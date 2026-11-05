@@ -1169,6 +1169,29 @@ static int prog_stage(VkExec *ex, int st, const uint8_t **ctl, const uint8_t **c
     return 1;
 }
 
+// FNV-1a of the bound program's fragment shader guest code, per program serial; 0 without one. *len: its length.
+#define FSH_N 256
+static struct { uint64_t serial, h; uint32_t len; } fsh[FSH_N];
+
+uint64_t vk_exec_fs_hash(VkExec *ex, uint32_t *len) {
+    const uint8_t *ctl, *code;
+    uint32_t n;
+    *len = 0;
+    if (!ex->prog || !prog_serial(ex)) return 0;
+    uint64_t serial = prog_serial(ex);
+    typeof(fsh[0]) *m = &fsh[serial * 0x9E3779B97F4A7C15ull >> 56];
+    if (m->serial != serial) {
+        m->serial = serial, m->h = 0, m->len = 0;
+        if (prog_stage(ex, NVN_STAGE_FS, &ctl, &code, &n, NULL)) {
+            uint64_t h = 0xcbf29ce484222325ull;
+            for (uint32_t i = 0; i < n; i++) h = (h ^ code[i]) * 0x100000001b3ull;
+            m->h = h, m->len = n;
+        }
+    }
+    *len = m->len;
+    return m->h;
+}
+
 // vk_texture_slot_token of the slot a texture or image handle names; an empty handle always resolves to nothing.
 static uint64_t token_of(uint64_t h) { return h ? vk_texture_slot_token((int)(h & 0xfffff)) : 1; }
 
@@ -2133,7 +2156,7 @@ int vk_exec_draw_samples(VkExec *ex, const GfxShader *fs, const VkTexImage *img)
 
 // The image descriptor of slot h; in a dispatch, a compare-sampled colour image the driver cannot compare is swapped
 // for its depth twin; in a pass larger than it, the scene's light target, once DLSS scaled it this frame, for DLSS's
-// output (vk_dlaa.c).
+// output (vk_dlaa.c); the game's blurred shadow mask, while the depth-aware one replaces it, for that (vk_shadowblur.c).
 static void tex_info(VkExec *ex, const GfxShaderRes *r, uint64_t h, int storage, int separate, VkDescriptorImageInfo *out,
                      int *locked) {
     VkExecDraw *D = ex->draw;
@@ -2142,6 +2165,13 @@ static void tex_info(VkExec *ex, const GfxShaderRes *r, uint64_t h, int storage,
         tex_lock(locked);
         if (vk_texture_by_id_locked((int)(h & 0xfffff), NULL, NULL) == vk_dlaa_swap_img)
             out->imageView = vk_dlaa_swap_view, out->imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    }
+    if (h && !storage && (vk_shadowblur_swap_img || vk_shadowblur_watch)) {
+        tex_lock(locked);
+        const VkTexImage *img = vk_texture_by_id_locked((int)(h & 0xfffff), NULL, NULL);
+        if (img && img == vk_shadowblur_swap_img)
+            out->imageView = vk_shadowblur_swap_view, out->imageLayout = VK_IMAGE_LAYOUT_GENERAL, vk_shadowblur_swap_hits++;
+        if (vk_shadowblur_watch) vk_shadowblur_sampled(ex, img);
     }
     if (!D->twin_dispatch || storage || separate || !h || !(r->type & 0x400)) return;
     VkImageViewType vt = res_view_type(r->type);
@@ -4083,6 +4113,7 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     VkRect2D sc = vk_exec_scissor(ex);
     if (!sc.extent.width || !sc.extent.height) return 0;
     if (!ex->prog) return warn_once(W_PROGRAM, "a draw without a bound program is skipped"), 0;
+    vk_shadowblur_draw(ex);
     int has_vs, has_fs, vs_wait = 0, fs_wait = 0, memo = shader_memo_on();
     const GfxShader *vs, *fs;
     // Before shader_for, whose lookups may bump it. In a chunk per pass too, as in bind_sig.
@@ -5300,6 +5331,7 @@ static void op_dispatch(VkExec *ex, const p_dispatch *d) {
     if (d->x <= 0 || d->y <= 0 || d->z <= 0) return;
     if (!ex->prog) return warn_once(W_PROGRAM, "a dispatch without a bound program is skipped");
     vk_contact_flush(ex);
+    vk_shadowblur_flush(ex);
     cb_res(ex);
     dummies_init();
     int present;

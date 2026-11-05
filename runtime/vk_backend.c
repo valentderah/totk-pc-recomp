@@ -244,6 +244,7 @@ static void present_image(const tex_t *t, const int crop[4], uint64_t at_ns, uin
     vk_dlaa_frame();
     vk_mvsurvey_frame();
     vk_mvprev_frame();
+    vk_shadowblur_present(frame);
     vk_mem_census(frame);
     if (frame % 1800 == 0) vk_waits_log(frame, 0);
     if (vk_dump_armed) vk_dump_present(frame);

@@ -164,6 +164,9 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_GRASS_RANGE_DESC] = "How far around the camera grass grows (the game's: 62.5 m). Higher keeps the "
                                  "grass in meadows further out instead of growing it in just in front of you; lower "
                                  "draws less of it. Takes effect at the next start.",
+    [UI_MENU_SHADOW_BLUR] = "Shadow edges",
+    [UI_MENU_SHADOW_BLUR_DESC] = "The game blurs its shadows without checking depth, which leaves a light strip on shadowed ground beside anything in front of it. Depth-aware stops the blur at those edges. Game keeps the original look. Applies at once.",
+    [UI_MENU_SHADOW_BLUR_DEPTH] = "Depth-aware",
     [UI_MENU_DLSS_PRESET] = "DLSS model",
     [UI_MENU_DLSS_PRESET_DESC] = "Which DLSS model runs. Automatic follows NVIDIA's advice per mode: K for DLAA, Quality "
                                  "and Balanced, M for Performance, L for Ultra Performance. J: slightly less ghosting "
@@ -845,6 +848,9 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_GRASS_RANGE_DESC] = "Как далеко вокруг камеры растёт трава (в игре 62,5 м). Выше: трава на лугах видна "
                                  "дальше и не вырастает прямо перед вами; ниже: травы меньше. Действует после "
                                  "перезапуска.",
+    [UI_MENU_SHADOW_BLUR] = "Края теней",
+    [UI_MENU_SHADOW_BLUR_DESC] = "Игра размывает тени без учёта глубины, из-за чего на затенённом фоне рядом с предметами перед ним остаётся светлая полоса. С учётом глубины размытие останавливается на этих краях. Игра сохраняет исходный вид. Применяется сразу.",
+    [UI_MENU_SHADOW_BLUR_DEPTH] = "С учётом глубины",
     [UI_MENU_DLSS_PRESET] = "Модель DLSS",
     [UI_MENU_DLSS_PRESET_DESC] = "Какая модель DLSS работает. «Автоматически» следует совету NVIDIA для каждого режима: K "
                                  "для DLAA, «Качества» и «Баланса», M для «Производительности», L для «Макс. "
@@ -2004,6 +2010,9 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
                           "Desempenho a desenham em 67, 58, 50 e 33 % e deixam o upscaler (DLSS ou FSR 3.1) ampliá-la, "
                           "o que poupa tempo da GPU; eles substituem a escala 3D. Vale na hora.",
     [UI_MENU_DLSS_DLAA] = "Nativo",
+    [UI_MENU_SHADOW_BLUR] = "Bordas das sombras",
+    [UI_MENU_SHADOW_BLUR_DESC] = "O jogo desfoca as sombras sem considerar a profundidade, o que deixa uma faixa clara no fundo sombreado ao lado do que está na frente dele. Com profundidade, o desfoque para nessas bordas. Jogo mantém o visual original. Aplica na hora.",
+    [UI_MENU_SHADOW_BLUR_DEPTH] = "Com profundidade",
     [UI_MENU_DLSS_QUALITY] = "Qualidade",
     [UI_MENU_DLSS_BALANCED] = "Equilibrado",
     [UI_MENU_DLSS_PERFORMANCE] = "Desempenho", [UI_MENU_DLSS_ULTRA] = "Ultra Desempenho",
@@ -2800,6 +2809,9 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_DLSS_DESC] = "原生以全分辨率对 3D 场景做抗锯齿。质量、平衡、性能和超级性能分别以 67%、58%、50% 和 33% 绘制，再由超分"
                           "（DLSS 或 FSR 3.1）放大，以节省 GPU 时间；它们会取代 3D 渲染比例。立即生效。",
     [UI_MENU_DLSS_DLAA] = "原生",
+    [UI_MENU_SHADOW_BLUR] = "阴影边缘",
+    [UI_MENU_SHADOW_BLUR_DESC] = "游戏模糊阴影时不考虑深度，使前方物体旁的阴影背景上留下一条亮带。深度感知会让模糊止于这些边缘。“游戏”保留原始效果。立即生效。",
+    [UI_MENU_SHADOW_BLUR_DEPTH] = "深度感知",
     [UI_MENU_DLSS_QUALITY] = "质量",
     [UI_MENU_DLSS_BALANCED] = "平衡",
     [UI_MENU_DLSS_PERFORMANCE] = "性能",
@@ -3087,6 +3099,9 @@ static const char *const text_de[UI_TEXT_COUNT] = {
     [UI_MENU_DLSS_BALANCED] = "Ausgewogen",
     [UI_MENU_DLSS_PERFORMANCE] = "Leistung",
     [UI_MENU_DLSS_ULTRA] = "Ultra-Leistung",
+    [UI_MENU_SHADOW_BLUR] = "Schattenkanten",
+    [UI_MENU_SHADOW_BLUR_DESC] = "Das Spiel zeichnet seine Schatten weich, ohne die Tiefe zu prüfen. Dadurch bleibt auf beschatteten Flächen neben Gegenständen davor ein heller Streifen. Tiefenabhängig stoppt die Weichzeichnung an diesen Kanten. Wirkt sofort.",
+    [UI_MENU_SHADOW_BLUR_DEPTH] = "Tiefenabhängig",
     [UI_MENU_FXAA] = "Kantenglättung des Spiels (FXAA)",
     [UI_MENU_FXAA_DESC] = "Die FXAA-Kantenglättung des Spiels. Sie verwischt feine Details etwas; mit DLAA wird sie "
                           "nicht gebraucht.",
@@ -4027,6 +4042,9 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
     [UI_MENU_DLSS_BALANCED] = "Équilibré",
     [UI_MENU_DLSS_PERFORMANCE] = "Performance",
     [UI_MENU_DLSS_ULTRA] = "Ultra Performance",
+    [UI_MENU_SHADOW_BLUR] = "Bords des ombres",
+    [UI_MENU_SHADOW_BLUR_DESC] = "Le jeu floute ses ombres sans tenir compte de la profondeur, ce qui laisse une bande claire sur le sol ombragé à côté de ce qui se trouve devant. Le mode selon la profondeur arrête le flou à ces bords. S'applique immédiatement.",
+    [UI_MENU_SHADOW_BLUR_DEPTH] = "Selon la profondeur",
     [UI_MENU_FXAA] = "Anticrénelage du jeu (FXAA)",
     [UI_MENU_FXAA_DESC] = "Le lissage des bords FXAA du jeu. Il floute un peu les détails fins ; avec DLAA, il n'est "
                           "pas nécessaire.",
@@ -4982,6 +5000,9 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_MENU_DLSS_BALANCED] = "Equilibrado",
     [UI_MENU_DLSS_PERFORMANCE] = "Rendimiento",
     [UI_MENU_DLSS_ULTRA] = "Ultrarrendimiento",
+    [UI_MENU_SHADOW_BLUR] = "Bordes de las sombras",
+    [UI_MENU_SHADOW_BLUR_DESC] = "El juego difumina sus sombras sin tener en cuenta la profundidad, lo que deja una franja clara en el suelo en sombra junto a lo que está delante. El modo según la profundidad detiene el difuminado en esos bordes. Se aplica al momento.",
+    [UI_MENU_SHADOW_BLUR_DEPTH] = "Según la profundidad",
     [UI_MENU_FXAA] = "Antialiasing del juego (FXAA)",
     [UI_MENU_FXAA_DESC] = "El suavizado de bordes FXAA del propio juego. Difumina un poco los detalles finos; con "
                           "DLAA no hace falta.",
@@ -5922,6 +5943,9 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_DLSS_BALANCED] = "Bilanciata",
     [UI_MENU_DLSS_PERFORMANCE] = "Prestazioni",
     [UI_MENU_DLSS_ULTRA] = "Ultra prestazioni",
+    [UI_MENU_SHADOW_BLUR] = "Bordi delle ombre",
+    [UI_MENU_SHADOW_BLUR_DESC] = "Il gioco sfoca le ombre senza considerare la profondità, lasciando una striscia chiara sul terreno in ombra accanto a ciò che sta davanti. La modalità in base alla profondità ferma la sfocatura su quei bordi. Si applica subito.",
+    [UI_MENU_SHADOW_BLUR_DEPTH] = "In base alla profondità",
     [UI_MENU_FXAA] = "Antialiasing del gioco (FXAA)",
     [UI_MENU_FXAA_DESC] = "Lo smussamento dei bordi FXAA del gioco. Sfoca un po' i dettagli fini; con DLAA attivo non "
                           "serve.",
@@ -6868,6 +6892,9 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
     [UI_MENU_DLSS_BALANCED] = "Gebalanceerd",
     [UI_MENU_DLSS_PERFORMANCE] = "Prestaties",
     [UI_MENU_DLSS_ULTRA] = "Ultraprestaties",
+    [UI_MENU_SHADOW_BLUR] = "Schaduwranden",
+    [UI_MENU_SHADOW_BLUR_DESC] = "Het spel vervaagt zijn schaduwen zonder op diepte te letten, waardoor er een lichte strook op beschaduwde grond naast voorwerpen ervoor blijft. Op diepte stopt de vervaging bij die randen. Geldt meteen.",
+    [UI_MENU_SHADOW_BLUR_DEPTH] = "Op diepte",
     [UI_MENU_FXAA] = "Anti-aliasing van het spel (FXAA)",
     [UI_MENU_FXAA_DESC] = "De eigen FXAA-randverzachting van het spel. Ze maakt fijne details iets vager; met DLAA is "
                           "ze niet nodig.",
@@ -7758,6 +7785,9 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_DLSS_BALANCED] = "バランス",
     [UI_MENU_DLSS_PERFORMANCE] = "パフォーマンス",
     [UI_MENU_DLSS_ULTRA] = "ウルトラパフォーマンス",
+    [UI_MENU_SHADOW_BLUR] = "影の輪郭",
+    [UI_MENU_SHADOW_BLUR_DESC] = "ゲームは奥行きを考慮せずに影をぼかすため、手前にある物の脇の影になった地面に明るい帯が残ります。奥行き考慮にすると、その境界でぼかしを止めます。すぐに反映されます。",
+    [UI_MENU_SHADOW_BLUR_DEPTH] = "奥行き考慮",
     [UI_MENU_FXAA] = "ゲームのアンチエイリアス (FXAA)",
     [UI_MENU_FXAA_DESC] = "ゲーム標準の FXAA による輪郭の平滑化です。細部が少しぼやけます。DLAA がオンなら不要です。",
     [UI_MENU_REFLEX] = "低遅延",
@@ -8541,6 +8571,9 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_DLSS_BALANCED] = "균형",
     [UI_MENU_DLSS_PERFORMANCE] = "성능",
     [UI_MENU_DLSS_ULTRA] = "울트라 성능",
+    [UI_MENU_SHADOW_BLUR] = "그림자 가장자리",
+    [UI_MENU_SHADOW_BLUR_DESC] = "게임은 깊이를 확인하지 않고 그림자를 흐리게 처리해, 앞에 있는 물체 옆의 그늘진 바닥에 밝은 띠가 남습니다. 깊이 인식은 그 가장자리에서 흐림을 멈춥니다. 바로 적용됩니다.",
+    [UI_MENU_SHADOW_BLUR_DEPTH] = "깊이 인식",
     [UI_MENU_FXAA] = "게임 안티에일리어싱 (FXAA)",
     [UI_MENU_FXAA_DESC] = "게임 기본 FXAA 윤곽 부드럽게 하기입니다. 세부가 약간 흐려집니다. DLAA가 켜져 있으면 필요 없습니다.",
     [UI_MENU_REFLEX] = "낮은 지연",
@@ -9309,6 +9342,9 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
                           "thời gian GPU; chúng thay thế Tỷ lệ kết xuất 3D. Có hiệu lực ngay.",
     [UI_MENU_DLSS_DLAA] = "Gốc", [UI_MENU_DLSS_QUALITY] = "Chất lượng", [UI_MENU_DLSS_BALANCED] = "Cân bằng",
     [UI_MENU_DLSS_PERFORMANCE] = "Hiệu năng", [UI_MENU_DLSS_ULTRA] = "Siêu hiệu năng",
+    [UI_MENU_SHADOW_BLUR] = "Viền bóng đổ",
+    [UI_MENU_SHADOW_BLUR_DESC] = "Game làm mờ bóng đổ mà không xét độ sâu, nên để lại một dải sáng trên mặt đất trong bóng cạnh vật ở phía trước. Chế độ theo độ sâu dừng làm mờ tại các viền đó. Có hiệu lực ngay.",
+    [UI_MENU_SHADOW_BLUR_DEPTH] = "Theo độ sâu",
     [UI_MENU_FXAA] = "Khử răng cưa của game (FXAA)",
     [UI_MENU_FXAA_DESC] = "FXAA làm mịn cạnh của chính game. Nó làm nhòe chi tiết nhỏ một chút; khi bật DLAA thì không cần.",
     [UI_MENU_REFLEX] = "Độ trễ thấp",

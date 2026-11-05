@@ -347,6 +347,7 @@ static const char *const known[] = {
     "SHADER_CACHE",
     "SHADER_MEMO",
     "SHADOW",
+    "SHADOW_BLUR",
     "SHADOW_DEFER",
     "SHADOW_RANGE",
     "SHADOW_RES",
@@ -483,6 +484,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"DISCORD_IMAGE", "discord"},
     {"CONSOLE", "diagnostics"},
     {"SHADOW_SCALE", "display"},
+    {"SHADOW_BLUR", "display"},
     {"SHADOW_RANGE", "display"},
     {"GRASS_RANGE", "display"},
     {"CONTACT_SHADOWS", "display"},
@@ -685,6 +687,7 @@ static const CfgMeta metas[] = {
     {"DEVICE_PROFILE", "auto", "auto|desktop|deck", RESTART},
     {"SHADOW_RES", "game", "game|256|512|768|1024|1536|2048", RESTART},
     {"SHADOW_SCALE", "1", "1..4", RESTART},
+    {"SHADOW_BLUR", "game", "game|depth", LIVE},   // the blur of the shadow mask (vk_shadowblur.c); applies at once
     {"SHADOW_RANGE", "100", "50..400", RESTART},
     {"GRASS_RANGE", "100", "50..400", RESTART},
     {"CONTACT_SHADOWS", "0", "0..100", RESTART},
