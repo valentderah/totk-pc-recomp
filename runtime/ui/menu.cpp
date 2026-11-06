@@ -1122,8 +1122,14 @@ static void ach_title(const StatsView *s, const StatsAch *a, char *out, size_t n
 
 static void tab_achievements(float scale) {
     static StatsView s;   // a copy per frame: stats.c updates it on its own thread
-    stats_view(&s);
     opt_begin("##achievements", scale);
+    opt_toggle("TOTK_ACHIEVEMENTS", UI_ACH_SWITCH, UI_ACH_SWITCH_DESC);
+    if (!cfg_bool("TOTK_ACHIEVEMENTS")) {   // off: only the switch, and stats.c reads and writes nothing
+        opt_end();
+        return;
+    }
+    stats_init();   // switched on in this run: starts the thread the first time (stats.c)
+    stats_view(&s);
     opt_group(UI_ACH_GROUP_STATS);
     if (!s.valid) {
         opt_text(UI_ACH_NO_SAVE);
