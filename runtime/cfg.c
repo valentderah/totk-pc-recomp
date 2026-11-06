@@ -39,6 +39,7 @@ static const char *const known[] = {
     "AB",
     "ABILITY_GUARD",
     "AB_ORDER",
+    "ACHIEVEMENTS",
     "ADDR_REPORT",
     "AMIIBO_DIR",
     "ANISO",
@@ -484,6 +485,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"SHADOW_RANGE", "display"},
     {"GRASS_RANGE", "display"},
     {"CONTACT_SHADOWS", "display"},
+    {"ACHIEVEMENTS", "achievements"},
     {"PCSS", "display"},
     {"MODS_DIR", "mods"},
     {"MODS_ORDER", "mods"},
@@ -771,6 +773,8 @@ static const CfgMeta metas[] = {
     {"DISCORD_IMAGE", "totk_512x512", NULL, LIVE},
     // loadwin.c: 1 keeps the console window of a game run and shows no loading window
     {"CONSOLE", "0", "0|1", RESTART},
+    // The Achievements tab (stats.c): off by default; the tab switches it.
+    {"ACHIEVEMENTS", "0", "0|1", LIVE},
     // Advanced: scheduling
     {"ASYNC_PREEMPT", "1", "0|1|2", RESTART},
     {"HOST_CHECKPOINT", "1", "0|1", RESTART},
