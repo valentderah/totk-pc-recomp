@@ -1,7 +1,8 @@
 // Game tab: Language & System, Port Features (Quick Save, Exit to Desktop, Free Camera, Gameplay Tweaks),
-// Profiles & Updates.
+// Profiles & Updates, Companion apps.
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "imgui.h"
@@ -20,10 +21,11 @@ extern "C" {
 #include "ui_text.h"
 extern const int rt_game_version;
 int playtime_get(uint64_t *total_s, uint64_t *session_s);
+int control_status(void);   // control.c
 }
 
 static const char *const kGameKeys[] = {
-    "LANG", "MENU_LANG", "OPERATION_MODE", "ASSUME_FOCUS", "DISCORD_RPC",
+    "LANG", "MENU_LANG", "OPERATION_MODE", "ASSUME_FOCUS", "DISCORD_RPC", "CONTROL",
     "QUICKSAVE", "QUICKSAVE_KEY", "QUICKLOAD_KEY", "EXIT_BUTTONS",
     "FREECAM_PATCH", "FREECAM_PAD", "FREECAM_KEY",
     "GAMEPLAY_TWEAKS_ENABLED", "GAMEPLAY_ULTRAHAND_ROTATE", "GAMEPLAY_ULTRAHAND_C_AXIS",
@@ -197,6 +199,25 @@ static void update_card(const updates::State &u, float scale) {
     opt_custom_item("##updates", details);
 }
 
+// The control socket (control.c): Off, or On with its port (7777 when none is set). The change applies at once; the note
+// under the value says whether the socket thread got the port.
+static void row_control(void) {
+    const char *set = cfg_value("TOTK_CONTROL");
+    char *end;
+    long p = strtol(set, &end, 10);
+    bool on = *set && !*end && p >= 1 && p <= 65535;
+    static char port[8], on_name[64];
+    snprintf(port, sizeof port, "%ld", on ? p : 7777L);
+    snprintf(on_name, sizeof on_name, menu_text(UI_MENU_CONTROL_ON), port);
+    const char *vals[] = {"0", port}, *names[] = {menu_text(UI_MENU_OFF), on_name};
+    int st = control_status();
+    const char *note = !on ? nullptr
+                       : st == p ? menu_text(UI_MENU_CONTROL_LISTENING)
+                       : st == -p ? menu_text(UI_MENU_CONTROL_BUSY)
+                                  : nullptr;   // the socket thread has not looked yet
+    opt_choice_list("TOTK_CONTROL", UI_MENU_CONTROL, vals, names, 2, UI_MENU_CONTROL_DESC, on ? 1 : 0, note);
+}
+
 void tab_game_rows(float scale, const updates::State &u) {
     // 1. Language & System
     opt_group(UI_MENU_GROUP_SYSTEM);
@@ -241,4 +262,8 @@ void tab_game_rows(float scale, const updates::State &u) {
         if (has_playtime) row_play_time();
         if (has_update) update_card(u, scale);
     }
+
+    // 4. Companion apps
+    opt_group(UI_MENU_GROUP_COMPANION);
+    row_control();
 }
