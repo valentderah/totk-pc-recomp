@@ -100,6 +100,7 @@ static const char *const known[] = {
     "CONSOLE",
     "CONTACT_DEBUG",
     "CONTACT_SHADOWS",
+    "CONTROL",
     "CORE_DIAG",
     "CRIT",
     "CRIT_OUT",
@@ -479,6 +480,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"DISCORD_APP_ID", "discord"},
     {"DISCORD_IMAGE", "discord"},
     {"CONSOLE", "diagnostics"},
+    {"CONTROL", "companion apps"},
     {"SHADOW_SCALE", "display"},
     {"SHADOW_RANGE", "display"},
     {"GRASS_RANGE", "display"},
@@ -770,6 +772,8 @@ static const CfgMeta metas[] = {
     {"DISCORD_IMAGE", "totk_512x512", NULL, LIVE},
     // loadwin.c: 1 keeps the console window of a game run and shows no loading window
     {"CONSOLE", "0", "0|1", RESTART},
+    // the control socket for companion apps (control.c): a port, 0 off; the Menu tab switches it
+    {"CONTROL", "0", NULL, LIVE},
     // Advanced: scheduling
     {"ASYNC_PREEMPT", "1", "0|1|2", RESTART},
     {"HOST_CHECKPOINT", "1", "0|1", RESTART},
