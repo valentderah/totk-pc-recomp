@@ -634,6 +634,12 @@
     [UI_MENU_DISCORD_RPC] = "Discord Rich Presence",
     [UI_MENU_DISCORD_RPC_DESC] = "Shows \"Playing TotK Recomp\" with the play time in your Discord status while the "
                                  "game runs. discord_app_id and discord_image in totk.ini choose the application.",
+    [UI_MENU_GROUP_COMPANION] = "Companion apps", [UI_MENU_CONTROL] = "Connection for map apps",
+    [UI_MENU_CONTROL_DESC] = "Lets a map or another app on this PC follow Link: it can read where he is and which way "
+                             "he faces. Only programs on this PC can connect, and they cannot change anything in the "
+                             "game. Another port: control in totk.ini.",
+    [UI_MENU_CONTROL_ON] = "On, port %s", [UI_MENU_CONTROL_LISTENING] = "listening",
+    [UI_MENU_CONTROL_BUSY] = "port in use",
 
     [UI_MENU_ADV_WARNING] = "These settings are for testing and troubleshooting. Change them only when you know why.",
     [UI_MENU_GROUP_SCHED] = "Scheduling", [UI_MENU_GROUP_SHADERS] = "Shaders and pipelines",

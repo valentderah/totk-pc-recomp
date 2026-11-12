@@ -606,6 +606,11 @@
     [UI_MENU_DISCORD_RPC] = "Discord Rich Presence",
     [UI_MENU_DISCORD_RPC_DESC] = "게임이 실행되는 동안 Discord 상태에 플레이 시간과 함께 \"TotK Recomp 플레이 중\"을 표시합니다. totk.ini의 "
                                  "discord_app_id와 discord_image로 애플리케이션을 고릅니다.",
+    [UI_MENU_GROUP_COMPANION] = "연동 앱", [UI_MENU_CONTROL] = "지도 앱 연결",
+    [UI_MENU_CONTROL_DESC] = "이 PC의 지도나 다른 앱이 링크를 따라갈 수 있게 합니다. 앱은 링크의 위치와 바라보는 방향을 읽을 수 있습니다. "
+                             "이 PC의 프로그램만 연결할 수 있으며 게임의 어떤 것도 바꿀 수 없습니다. 다른 포트: totk.ini의 control.",
+    [UI_MENU_CONTROL_ON] = "켜기, 포트 %s", [UI_MENU_CONTROL_LISTENING] = "연결 대기 중",
+    [UI_MENU_CONTROL_BUSY] = "포트 사용 중",
     [UI_MENU_ADV_WARNING] = "테스트와 문제 해결용 설정입니다. 이유를 알 때만 바꾸세요.",
     [UI_MENU_GROUP_SCHED] = "스케줄링",
     [UI_MENU_GROUP_SHADERS] = "셰이더와 파이프라인",

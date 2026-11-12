@@ -715,6 +715,12 @@
     [UI_MENU_DISCORD_RPC] = "Discord Rich Presence",
     [UI_MENU_DISCORD_RPC_DESC] = "Toont \"Speelt TotK Recomp\" met de speeltijd in je Discord-status terwijl het spel "
                                  "draait. discord_app_id en discord_image in totk.ini kiezen de applicatie.",
+    [UI_MENU_GROUP_COMPANION] = "Bijbehorende apps", [UI_MENU_CONTROL] = "Verbinding voor kaartapps",
+    [UI_MENU_CONTROL_DESC] = "Laat een kaart of een andere app op deze pc Link volgen: die kan lezen waar hij is en welke kant "
+                             "hij op kijkt. Alleen programma's op deze pc kunnen verbinding maken, en ze kunnen niets in het "
+                             "spel veranderen. Andere poort: control in totk.ini.",
+    [UI_MENU_CONTROL_ON] = "Aan, poort %s", [UI_MENU_CONTROL_LISTENING] = "luistert",
+    [UI_MENU_CONTROL_BUSY] = "poort in gebruik",
     [UI_MENU_ADV_WARNING] = "Deze instellingen zijn voor testen en probleemoplossing. Wijzig ze alleen als je weet "
                             "waarom.",
     [UI_MENU_GROUP_SCHED] = "Planning",

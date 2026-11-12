@@ -732,6 +732,12 @@
     [UI_MENU_DISCORD_RPC_DESC] = "Mostra \"Sta giocando a TotK Recomp\" con il tempo di gioco nel tuo stato Discord "
                                  "mentre il gioco è in esecuzione. discord_app_id e discord_image in totk.ini "
                                  "scelgono l'applicazione.",
+    [UI_MENU_GROUP_COMPANION] = "App complementari", [UI_MENU_CONTROL] = "Connessione per app di mappe",
+    [UI_MENU_CONTROL_DESC] = "Permette a una mappa o a un'altra app su questo PC di seguire Link: può leggere dove si trova e in "
+                             "che direzione guarda. Solo i programmi su questo PC possono connettersi, e non possono cambiare "
+                             "nulla nel gioco. Altra porta: control in totk.ini.",
+    [UI_MENU_CONTROL_ON] = "Sì, porta %s", [UI_MENU_CONTROL_LISTENING] = "in ascolto",
+    [UI_MENU_CONTROL_BUSY] = "porta in uso",
     [UI_MENU_ADV_WARNING] = "Queste impostazioni servono per test e risoluzione dei problemi. Cambiale solo se sai "
                             "perché.",
     [UI_MENU_GROUP_SCHED] = "Pianificazione",

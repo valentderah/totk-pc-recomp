@@ -727,6 +727,12 @@
     [UI_MENU_DISCORD_RPC] = "Discord Rich Presence",
     [UI_MENU_DISCORD_RPC_DESC] = "Zeigt \"Spielt TotK Recomp\" mit der Spielzeit in deinem Discord-Status, solange "
                                  "das Spiel läuft. discord_app_id und discord_image in totk.ini wählen die Anwendung.",
+    [UI_MENU_GROUP_COMPANION] = "Begleit-Apps", [UI_MENU_CONTROL] = "Verbindung für Karten-Apps",
+    [UI_MENU_CONTROL_DESC] = "Lässt eine Karte oder eine andere App auf diesem PC Link folgen: Sie kann lesen, wo er ist und "
+                             "wohin er blickt. Nur Programme auf diesem PC können sich verbinden, und sie können im Spiel "
+                             "nichts ändern. Anderer Port: control in totk.ini.",
+    [UI_MENU_CONTROL_ON] = "Ein, Port %s", [UI_MENU_CONTROL_LISTENING] = "wartet auf Verbindungen",
+    [UI_MENU_CONTROL_BUSY] = "Port belegt",
     [UI_MENU_ADV_WARNING] = "Diese Einstellungen dienen Tests und der Fehlersuche. Ändere sie nur, wenn du weißt, "
                             "warum.",
     [UI_MENU_GROUP_SCHED] = "Zeitplanung",
