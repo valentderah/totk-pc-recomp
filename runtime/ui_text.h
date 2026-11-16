@@ -309,6 +309,7 @@ typedef enum {
     UI_MENU_CHEAT_CODE_DESC, UI_MENU_CHEAT_KEY_DESC /* "%s": the buttons */, UI_MENU_CHEAT_DATA_DESC,
     UI_MENU_CHEAT_MASTER, UI_MENU_CHEAT_MASTER_DESC, UI_MENU_CHEAT_RESTORE, UI_MENU_CHEAT_RESTORE_DESC,
     UI_MENU_CHEAT_REBUILD, UI_MENU_CHEAT_REBUILD_DESC, UI_MENU_CHEAT_UNSUPPORTED, UI_MENU_CHEAT_UNSUPPORTED_DESC,
+    UI_MENU_PERF_WINDOW, UI_MENU_PERF_WINDOW_DESC,
     // The loading window (loadwin_win.c): its stages, the failure, the counts and times under the bar ("%s of %s"
     // with grouped numbers, "%d" seconds or minutes, "%d:%02d" elapsed), its buttons and the digit group separator
     UI_LW_STAGE_START, UI_LW_STAGE_GPU, UI_LW_STAGE_FILES, UI_LW_STAGE_SHADERS, UI_LW_STAGE_PIPELINES, UI_LW_STAGE_GAME,
