@@ -18,6 +18,7 @@
 #include <string.h>
 
 #include "cfg.h"
+#include "perf_panel.h"
 #include "flight.h"
 #include "fs.h"
 #include "gfx.h"
@@ -95,6 +96,8 @@ void gfx_window_focus_changed(int in) {
 void gfx_window_closed(void) {
     int restart = plat_cas32(&g_restart, 0, 0) != 0;
     rt_log("gfx: window closed; %s", restart ? "restarting" : "exiting");
+    // Draw callbacks do not acquire present or queue locks; join here without g_pl held.
+    perf_panel_close();
     fs_failed_summary();
     fs_save_flush();
     cfg_save();   // a menu edit may still be inside its 400 ms write debounce
@@ -1017,6 +1020,7 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
     gfx_window_start();
     VkCtx *c = vk_ctx();
     plat_rmutex_lock(&g_pl);
+    menu_perf_update(c->phys);   // Also process a closed panel when this present cannot draw an overlay.
     while (g_fence_waiters > 0 && g_started && !g_releasing) {
         plat_rmutex_unlock(&g_pl);
         plat_yield();
@@ -1485,4 +1489,5 @@ void gfx_window_start(void) {
     }
     plat_rmutex_unlock(&g_start_lock);
     vsync_ensure();
+    perf_panel_tick();
 }
