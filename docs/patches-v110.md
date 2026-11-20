@@ -23,8 +23,9 @@ The built-in table is [recomp/patches-v110.txt](../recomp/patches-v110.txt). The
 | mouse_direct | 82 | Direct raw-count mouse camera across camera input, activity, free orbit, Ultrahand and the 16 `ExecutePlayerCamera*` modes (`runtime/mouse_direct.c`, `layout_110`); follows `TOTK_MOUSE_DIRECT_PATCH` and `mouse_mode = direct`. |
 | optref | 1 | Treat a negative optional reference at object +0x6b0 (`main+0x163159c`) as absent instead of dereferencing it (#1005). Follows `TOTK_OPTREF_GUARD`. |
 | lightning | 3 | Scale the three thunderstorm chance draws by the time object's 30 Hz ratio, at most 1; `TOTK_LIGHTNING_FIX` defaults on. |
+| freecam | 1 | Reuse the existing free-camera hook with the proven 1.1.0 component layout; `TOTK_FREECAM_PATCH` defaults off. |
 
-The table has 22 sets and 155 instruction sites in total. Its 889 spin back-edges are unchanged. The sets use the existing runtime page and settings; no new allocator or renderer path is introduced.
+The table has 23 sets and 156 instruction sites in total. Its 889 spin back-edges are unchanged. The sets use the existing runtime page and settings; no new allocator or renderer path is introduced.
 
 The camera sites were cross-checked by normalized instruction-window matching from the local 1.0.0 main. The viewport routine has two matching copies: both are patched. Other sites were checked through their data flow: the equipment timer and its gate, the map clock, the ability clock, the NVN texture storage/package calls, the shadow size publication, the cascade parameter constructor and the shadow controller's per-frame cascade boundary stores (main+0xd076f4 and main+0xd0774c, where x3, s16 and s17 are dead). FOV's s8 is overwritten by the next original instruction; x10 is saved. The cursor sites use the same scratch registers as their 1.2.1 counterparts.
 
@@ -114,3 +115,42 @@ python tests/patches_v110_highfps_check.py --exefs <local ExeFS directory>
 ```
 
 The test lifts both sets and runs them against Unicorn on and off, at 30, 60, 120 and 240 Hz and slower steps, with zero and tiny deltas, adjacent ULPs around 0.5 and at each compare threshold, and all 16 NZCV values (3240 cases). It compares all general and full 128-bit SIMD registers, SP, NZCV and the whole scratch memory: only s0/s1 (climb), x1/s12 (gears) and the exact save slots may change. It also compiles [patches.c](../runtime/patches.c) with frame_step_init for the nine combinations of the three switches. With `--exefs` it checks every original word, the shipping constants, the d12 save, the vtable entry and the three compares with their branch targets. These are instruction and switch contracts; climbing and the shrine gears still need checks in the game.
+
+## Free camera
+
+The `freecam` set adds one site at main+0xcdb6cc to the existing hook in
+It is added as set 21, just ahead of the lightning set, so every set before it keeps its index.
+The runtime and Controls tab permit exactly 1.1.0 and 1.4.3; 1.2.1 and unknown versions remain unavailable.
+`freecam_patch = 0` (the default) runs the original load with no host call. No new setting or camera algorithm is added.
+
+Local 1.1.0 main has build ID `d5ad6ac71ef53e3e52417c1b81dbc9b4142aa3b3`. Its EH bounds are
+main+0xcdb628..0xcdc5d4. The original site is `ldr x8, [x19, #0x18]`; its replacement calls page +0xf50.
+The function sets x19 from x0 at +0xcdb654 and saves/restores x29/x30 at +0xcdb630/+0xcdc010,
+using stack +0x80. Its only reachable return is +0xcdc018. All 1003 reachable CFG instructions have resolved
+local branch edges. Removing the site makes all eye/target/up reads and both override cold blocks unreachable.
+This is a pre-copy hook, not the later FOV load. The caller at +0xe123b8 obtains the component through
++0xe1c0c0: actor +0x228, slot +0x270.
+
+The component fields match the existing hook: eye +0xe8, target +0x110 (three doubles each), up +0x128
+(three floats), one-shot eye/target +0x180/+0x198 and additive up +0x200. Reads at +0xcdb6d0, +0xcdb734,
++0xcdb764 and +0xcdb7a0, and override clear blocks +0xcdc250/+0xcdc264 establish those contracts.
+The host changes only x8 and those override fields; its retained up offset is restored on exit.
+
+```sh
+python tests/patches_v110_freecam_check.py
+python tests/patches_v110_freecam_check.py --cflags=-march=x86-64-v2
+python tests/patches_v110_freecam_check.py --exefs <local ExeFS directory>
+```
+
+The original load has 32 native/Unicorn comparisons with all GPRs, full SIMD, SP, all 16 NZCV states and memory.
+The native fixture compiles the real runtime, patch switch implementation and a synthetic function emitted by
+the actual generator. It checks registration and default/off/on settings on versions 100, 110, 121, 143 and 144;
+the emitted BL and restored link register; Off/Move/Lock/Off; shared/default/distant components; zero and
+one-nanosecond deltas; hitch clamping; lost-anchor replacement; complete Cpu preservation and exact write domains.
+It models the game consuming the one-shot overrides; it does not claim to execute a game function.
+The 110 registration assertion fails against the original 1.4.3-only runtime and passes after the version gate changes.
+With ExeFS, the test also checks every original site/spin, EH bounds, CFG dominance, actor getter and five
+window hashes stored in the test (addresses/hashes only, no extracted instruction arrays).
+
+World camera selection, real controller/keyboard input suppression, mouse turning, load transitions and visual
+acceptance remain gameplay checks. No game was run for these instruction/host tests.
