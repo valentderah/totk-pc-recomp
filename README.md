@@ -105,7 +105,7 @@ Requirements: as on Windows, plus Linux 6.7 or later and glibc 2.34 or later (Ub
 
 The installed game checks GitHub Releases at startup. Click the notification or open **Game → Updates** to see release notes and choose Stable or Preview. Save your game before selecting **Update**. The game closes after the download and Setup starts it again after a successful update. You can also run a newer setup on the same folder. Saves and settings are kept.
 
-Settings are in the in-game menu and in `totk.ini` ([totk.ini.example](totk.ini.example) lists every key). Controls: [docs/controls.md](docs/controls.md).
+Settings are in the in-game menu, in `totk-config.exe` next to `totk.exe` (a settings window with profiles, for before the game starts: [docs/configurator.md](docs/configurator.md)) and in `totk.ini` ([totk.ini.example](totk.ini.example) lists every key). Controls: [docs/controls.md](docs/controls.md).
 
 ## Credits
 
