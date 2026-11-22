@@ -290,6 +290,7 @@ static const char *const known[] = {
     "PERF_OVERLAY",
     "PERF_SLOW_MS",
     "PIPELINE_CACHE",
+    "PIPELINE_CACHE_RESET",
     "PIPE_CACHE_LOCK",
     "PIPE_KEEP",
     "PIPE_MEMO",
