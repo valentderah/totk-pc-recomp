@@ -2068,6 +2068,15 @@ static void refuse(PoolRec *r, int why, const char *what) {
     plat_add64(&m_refused_bytes[why], (int64_t)n);
 }
 
+// Bytes of device memory VMA holds in blocks and dedicated allocations, over every heap.
+static uint64_t vma_block_bytes(VkCtx *c) {
+    VmaBudget vb[VK_MAX_MEMORY_HEAPS];
+    vmaGetHeapBudgets(c->vma, vb);
+    uint64_t s = 0;
+    for (uint32_t h = 0; h < c->mem_props.memoryHeapCount && h < VK_MAX_MEMORY_HEAPS; h++) s += vb[h].statistics.blockBytes;
+    return s;
+}
+
 // Replay thread: the pool's mirror on its first buffer use.
 static void mirror_create(PoolRec *r) {
     VkCtx *c = vk_ctx();
@@ -2100,9 +2109,11 @@ static void mirror_create(PoolRec *r) {
                  n / 1048576.0, used / 1048576.0, budget / 1048576.0);
         return refuse(r, MR_BUDGET, why);
     }
-    uint64_t since = __atomic_load_n(&mirror_since, __ATOMIC_RELAXED);
+    // A mirror that finds no space in VMA's blocks makes a new one (vk_device.c: TOTK_VMA_BLOCK_MIB, 256), and the
+    // block's whole size is what the commit grows by, so a whole block has to fit above the floor.
+    uint64_t since = __atomic_load_n(&mirror_since, __ATOMIC_RELAXED), grow_by = n > c->vma_block ? n : c->vma_block;
     if (room != UINT64_MAX) room = room > since ? room - since : 0;
-    if (room != UINT64_MAX && room < mirror_floor + n) {
+    if (room != UINT64_MAX && room < mirror_floor + grow_by) {
         char why[160];
         snprintf(why, sizeof why, "its %.1f MiB mirror does not fit the system memory left (%.0f MiB, floor %.0f MiB)",
                  n / 1048576.0, room / 1048576.0, mirror_floor / 1048576.0);
@@ -2119,6 +2130,7 @@ static void mirror_create(PoolRec *r) {
                              .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE,
                                   .requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT};
+    uint64_t blocks0 = vma_block_bytes(c);
     VkResult res = vmaCreateBuffer(c->vma, &bi, &ai, &r->mbuf, &r->malloc_, NULL);
     if (res != VK_SUCCESS) {
         r->mbuf = VK_NULL_HANDLE, r->malloc_ = NULL;
@@ -2126,7 +2138,10 @@ static void mirror_create(PoolRec *r) {
         snprintf(why, sizeof why, "device-local allocation of %.1f MiB failed (%d)", n / 1048576.0, (int)res);
         return refuse(r, MR_ALLOC, why);
     }
-    __atomic_add_fetch(&mirror_since, n, __ATOMIC_RELAXED);
+    // What the commit grew by: a new block or a dedicated allocation, 0 when the mirror fit a block already made.
+    // Other threads' blocks made meanwhile count too, which only makes the next mirror more careful.
+    uint64_t blocks1 = vma_block_bytes(c);
+    __atomic_add_fetch(&mirror_since, blocks1 > blocks0 ? blocks1 - blocks0 : 0, __ATOMIC_RELAXED);
     plat_mutex_lock(&pool_lock);
     if (nm == mcap) grow((void **)&mlist, &mcap, sizeof *mlist);
     int at = nm;
