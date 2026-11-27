@@ -3849,6 +3849,9 @@ static const char *const text_de[UI_TEXT_COUNT] = {
     [UI_LW_COPIED] = "Kopiert",
     [UI_LW_CLOSE] = "Schließen und Spiel beenden",
     [UI_LW_THOUSANDS] = ".",
+    [UI_MENU_ANTIALIASING] = "Kantenglättung",
+    [UI_MENU_ANTIALIASING_DESC] = "SMAA glättet gezackte Kanten des fertigen Bildes in der Auflösung des Spiels, bevor es auf das Fenster skaliert wird. Das HUD wird mitgeglättet. Wirkt sofort.",
+    [UI_MENU_ANTIALIASING_SMAA] = "SMAA", [UI_MENU_ANTIALIASING_OFF] = "Aus",
 };
 
 // French
@@ -4808,6 +4811,9 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
     [UI_LW_COPIED] = "Copié",
     [UI_LW_CLOSE] = "Fermer et quitter le jeu",
     [UI_LW_THOUSANDS] = " ",
+    [UI_MENU_ANTIALIASING] = "Anticrénelage",
+    [UI_MENU_ANTIALIASING_DESC] = "SMAA lisse les bords crénelés de l'image finie à la résolution du jeu, avant sa mise à l'échelle de la fenêtre. Le HUD est lissé aussi. S'applique tout de suite.",
+    [UI_MENU_ANTIALIASING_SMAA] = "SMAA", [UI_MENU_ANTIALIASING_OFF] = "Désactivé",
 };
 
 // Spanish
@@ -5750,6 +5756,9 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_LW_COPIED] = "Copiado",
     [UI_LW_CLOSE] = "Cerrar y salir del juego",
     [UI_LW_THOUSANDS] = ".",
+    [UI_MENU_ANTIALIASING] = "Antialiasing",
+    [UI_MENU_ANTIALIASING_DESC] = "SMAA suaviza los bordes dentados de la imagen terminada a la resolución del juego, antes de escalarla a la ventana. El HUD también se suaviza. Se aplica al momento.",
+    [UI_MENU_ANTIALIASING_SMAA] = "SMAA", [UI_MENU_ANTIALIASING_OFF] = "No",
 };
 
 // Italian
@@ -6694,6 +6703,9 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_LW_COPIED] = "Copiato",
     [UI_LW_CLOSE] = "Chiudi ed esci dal gioco",
     [UI_LW_THOUSANDS] = ".",
+    [UI_MENU_ANTIALIASING] = "Antialiasing",
+    [UI_MENU_ANTIALIASING_DESC] = "SMAA smussa i bordi seghettati dell'immagine finita alla risoluzione del gioco, prima del ridimensionamento alla finestra. Anche l'HUD viene smussato. Si applica subito.",
+    [UI_MENU_ANTIALIASING_SMAA] = "SMAA", [UI_MENU_ANTIALIASING_OFF] = "No",
 };
 
 // Dutch
@@ -7620,6 +7632,9 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
     [UI_LW_COPIED] = "Gekopieerd",
     [UI_LW_CLOSE] = "Sluiten en spel afsluiten",
     [UI_LW_THOUSANDS] = ".",
+    [UI_MENU_ANTIALIASING] = "Anti-aliasing",
+    [UI_MENU_ANTIALIASING_DESC] = "SMAA maakt kartelranden van het afgewerkte beeld glad op de resolutie van het spel, voordat het naar het venster wordt geschaald. Ook de HUD wordt gladgemaakt. Werkt meteen.",
+    [UI_MENU_ANTIALIASING_SMAA] = "SMAA", [UI_MENU_ANTIALIASING_OFF] = "Uit",
 };
 
 // Japanese
@@ -8401,6 +8416,9 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_LW_COPIED] = "コピーしました",
     [UI_LW_CLOSE] = "閉じてゲームを終了",
     [UI_LW_THOUSANDS] = ",",
+    [UI_MENU_ANTIALIASING] = "アンチエイリアス",
+    [UI_MENU_ANTIALIASING_DESC] = "SMAA は完成した画像のギザギザをゲームの解像度で滑らかにしてから、ウィンドウに合わせて拡大縮小します。HUD も滑らかになります。すぐに反映されます。",
+    [UI_MENU_ANTIALIASING_SMAA] = "SMAA", [UI_MENU_ANTIALIASING_OFF] = "オフ",
 };
 
 // Korean
@@ -9183,6 +9201,9 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_LW_COPIED] = "복사됨",
     [UI_LW_CLOSE] = "닫고 게임 종료",
     [UI_LW_THOUSANDS] = ",",
+    [UI_MENU_ANTIALIASING] = "안티에일리어싱",
+    [UI_MENU_ANTIALIASING_DESC] = "SMAA는 완성된 화면의 계단 현상을 게임 해상도에서 부드럽게 한 뒤 창 크기에 맞춰 확대·축소합니다. HUD도 함께 부드러워집니다. 즉시 적용됩니다.",
+    [UI_MENU_ANTIALIASING_SMAA] = "SMAA", [UI_MENU_ANTIALIASING_OFF] = "끄기",
 };
 
 // Vietnamese: the software keyboard and the whole menu, so the menu and the overlay read Vietnamese when the menu
@@ -9841,6 +9862,9 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
     [UI_LW_COPIED] = "Đã sao chép",
     [UI_LW_CLOSE] = "Đóng và thoát game",
     [UI_LW_THOUSANDS] = ".",
+    [UI_MENU_ANTIALIASING] = "Khử răng cưa",
+    [UI_MENU_ANTIALIASING_DESC] = "SMAA làm mịn các cạnh răng cưa của hình hoàn chỉnh ở độ phân giải của game, trước khi phóng theo cửa sổ. HUD cũng được làm mịn. Áp dụng ngay.",
+    [UI_MENU_ANTIALIASING_SMAA] = "SMAA", [UI_MENU_ANTIALIASING_OFF] = "Tắt",
 };
 
 #define SWKBD_ONLY(name, ...) static const char *const name[UI_TEXT_COUNT] = {SWKBD(__VA_ARGS__)}
