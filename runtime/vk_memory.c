@@ -689,8 +689,12 @@ static int host_backed;
 // the GPU frame at 126 ms on an RTX 4060 Laptop), the mirrors together are bounded by the imported pools, and a failed
 // mirror allocation leaves the pool imported (mirror_create). Textures and the other allocations check no budget at
 // all, so refusing mirrors at the full reserve saved nothing: #1525's system commit still grew by 452 MB.
+// On a UMA GPU a mirror is physical RAM taken from the system, so there mirrors stop at the reserve as well.
 static uint64_t room_reserve, mirror_floor;
 static volatile uint64_t room_cached, room_ms;
+// Mirror bytes allocated since room_cached was read: the room is queried at most every 250 ms and the first uses of a
+// load make dozens of mirrors in that time, each of which would otherwise see the same room (mirror_create).
+static uint64_t mirror_since;
 
 // What the system can still give, before any reserve; UINT64_MAX when device memory takes no host memory.
 static uint64_t host_room_raw(void) {
@@ -704,6 +708,7 @@ static uint64_t host_room_raw(void) {
     uint64_t later = mem_heap_uncommitted();
     if (commit != UINT64_MAX) commit = commit > later ? commit - later : 0;
     uint64_t r = host_backed == HB_UMA && phys < commit ? phys : commit;
+    __atomic_store_n(&mirror_since, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&room_cached, r, __ATOMIC_RELAXED);
     __atomic_store_n(&room_ms, now | 1, __ATOMIC_RELEASE);
     return r;
@@ -2095,6 +2100,8 @@ static void mirror_create(PoolRec *r) {
                  n / 1048576.0, used / 1048576.0, budget / 1048576.0);
         return refuse(r, MR_BUDGET, why);
     }
+    uint64_t since = __atomic_load_n(&mirror_since, __ATOMIC_RELAXED);
+    if (room != UINT64_MAX) room = room > since ? room - since : 0;
     if (room != UINT64_MAX && room < mirror_floor + n) {
         char why[160];
         snprintf(why, sizeof why, "its %.1f MiB mirror does not fit the system memory left (%.0f MiB, floor %.0f MiB)",
@@ -2119,6 +2126,7 @@ static void mirror_create(PoolRec *r) {
         snprintf(why, sizeof why, "device-local allocation of %.1f MiB failed (%d)", n / 1048576.0, (int)res);
         return refuse(r, MR_ALLOC, why);
     }
+    __atomic_add_fetch(&mirror_since, n, __ATOMIC_RELAXED);
     plat_mutex_lock(&pool_lock);
     if (nm == mcap) grow((void **)&mlist, &mcap, sizeof *mlist);
     int at = nm;
@@ -3053,7 +3061,7 @@ void vk_mem_class_log(const VkPhysicalDeviceProperties *p, const VkPhysicalDevic
     room_reserve = (rs && *rs ? strtoull(rs, NULL, 10) : 1536) << 20;   // Windows, other programs, our own heap
     const char *fs = cfg_get("TOTK_MEM_MIRROR_FLOOR_MIB");
     mirror_floor = (fs && *fs ? strtoull(fs, NULL, 10) : 512) << 20;
-    if (mirror_floor > room_reserve) mirror_floor = room_reserve;   // mirrors never stop before the optional users
+    if (mirror_floor > room_reserve || host_backed == HB_UMA) mirror_floor = room_reserve;
     char line[2048];
     size_t k = (size_t)snprintf(line, sizeof line, "mem: class %s (%s; device type %d %s, %s)", cls, why, t, tn, p->deviceName);
     for (uint32_t h = 0; h < m->memoryHeapCount; h++)
