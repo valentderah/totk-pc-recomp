@@ -339,13 +339,11 @@ static int fonts_up(float scale) {
     // every horizontal stem on a 0.67 pixel edge, which draws as a thin, washed-out line: on a 1440-line window with a
     // 125% display (the usual 2K desktop) the whole menu reads light and fuzzy. Rounded, the stems keep their weight
     // and every row gets the same line height. TOTK_MENU_FONT_SHARP=0 keeps the fractional size, so a reviewer compares
-    // the two on one screen.
+    // the two on one screen. Oversampling stays on automatic (2 across under 36 px, 1 above), as it was.
     const int sharp = cfg_bool("TOTK_MENU_FONT_SHARP");
     const float px = sharp ? floorf(26.0f * scale + 0.5f) : 26.0f * scale;
     ImFontConfig fc;
     fc.FontDataOwnedByAtlas = false;
-    fc.OversampleH = sharp ? 2 : 1;   // a one-pixel stem keeps its weight when the glyph is drawn at a fractional x
-    fc.OversampleV = 1;
     fa->AddFontFromMemoryTTF((void *)roboto_ttf, (int)sizeof roboto_ttf, px, &fc, kRanges);
     uint8_t *data[N] = {};
     ImVector<ImWchar> ranges[N];
@@ -354,16 +352,14 @@ static int fonts_up(float scale) {
     // fonts share (直, 者, 每, 骨 ...) in its Japanese shape in a Simplified Chinese menu.
     const char *lang = menu_text_lang();
     int order[N];
-    {
-        int n = 0;
-        for (int i = 0; i < N; i++)
-            if (!strcmp(kCjk[i].lang, lang)) order[n++] = i;
-        for (int i = 0; i < N; i++)
-            if (strcmp(kCjk[i].lang, lang)) order[n++] = i;
-    }
+    int n = 0;
+    for (int i = 0; i < N; i++)
+        if (!strcmp(kCjk[i].lang, lang)) order[n++] = i;
+    for (int i = 0; i < N; i++)
+        if (strcmp(kCjk[i].lang, lang)) order[n++] = i;
     int merged = 0;
-    for (int k = 0; k < N; k++) {
-        const int i = order[k];
+    for (int pos = 0; pos < N; pos++) {
+        const int i = order[pos];
         char path[512];
         uint64_t size = 0;
         if (!plat_font_path(kCjk[i].lang, path, sizeof path) || !(data[i] = plat_file_read(path, &size))) continue;
@@ -391,18 +387,17 @@ static int fonts_up(float scale) {
         ImFontConfig mc;
         mc.MergeMode = true;
         mc.FontDataOwnedByAtlas = false;
-        mc.OversampleH = sharp ? 2 : 1;
-        mc.OversampleV = 1;
         fa->AddFontFromMemoryTTF(data[i], (int)size, px, &mc, ranges[i].Data);
     }
     vk_queue_lock();   // the upload submits on the queue and waits for it
     int ok = ImGui_ImplVulkan_CreateFontsTexture();
     vk_queue_unlock();
+    const int tex_w = fa->TexWidth, tex_h = fa->TexHeight;
     fa->ClearInputData();   // the glyphs are in the texture: the font files and the pixels are not needed again
     fa->ClearTexData();
     for (uint8_t *d : data) free(d);
-    rt_log("menu: font atlas at %.1f px (26 x %.3f, sharp %d), language names from %d of %d system fonts", px, scale,
-           sharp, merged, (int)N);
+    rt_log("menu: font atlas at %.1f px (26 x %.3f, sharp %d), texture %dx%d, language names from %d of %d system "
+           "fonts", px, scale, sharp, tex_w, tex_h, merged, (int)N);
     g_font_scale = ok ? scale : 0;
     return ok;
 }

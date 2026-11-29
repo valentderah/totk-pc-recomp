@@ -212,8 +212,8 @@ static const CfgMeta metas[] = {
     // plat_font_path on Linux: 1 asks fontconfig which file draws the language, 0 keeps the fixed distribution
     // paths. A rebuild of the atlas reads it, so a change shows on the next window size or language switch.
     {"MENU_FONT_FONTCONFIG", "1", "0|1", LIVE},
-    // ui/menu.cpp fonts_up: 1 rounds the atlas size to whole pixels and oversamples across, 0 keeps the fractional
-    // size (26 px per 1080 lines times the window height). A rebuild of the atlas reads it, like MENU_FONT_FONTCONFIG.
+    // ui/menu.cpp fonts_up: 1 rounds the atlas size (26 px per 1080 lines times the window height) to a whole pixel,
+    // 0 keeps the fraction. A rebuild of the atlas reads it, like MENU_FONT_FONTCONFIG.
     {"MENU_FONT_SHARP", "1", "0|1", LIVE},
     {"AMIIBO_DIR", "", NULL, LIVE},
     // Discord Rich Presence (discord_rpc.c): off by default, the Menu tab of the settings menu switches it.
