@@ -163,6 +163,18 @@ static void unlock(void) {
     tex_depth--;
     plat_rmutex_unlock(&tex_lock);
 }
+// vk_texture_register and vk_texture_release, which game threads reach from nvnTexturePoolRegisterTexture,
+// nvnTextureFinalize and a re-initialize: a lock another thread holds (through an upload or a GPU wait) is timed for the
+// `waits:` line (VKW_TEX). An uncontended take costs what lock() does.
+static void lock_counted(void) {
+    if (!__atomic_load_n(&tex_ready, __ATOMIC_ACQUIRE)) plat_once(&tex_once, tex_init, NULL);
+    if (!plat_rmutex_trylock(&tex_lock)) {
+        uint64_t t0 = plat_now_ns();
+        plat_rmutex_lock(&tex_lock);
+        vk_wait_note(VKW_TEX, plat_now_ns() - t0);
+    }
+    tex_depth++;
+}
 
 static uint32_t umax(uint32_t a, uint32_t b) { return a > b ? a : b; }
 static uint32_t mip(uint32_t v, unsigned lv) { return umax(v >> lv, 1); }
@@ -1643,7 +1655,7 @@ void vk_texture_release(const tex_t *t) {
     if (!t || !t->mem) return;
     TexKey k;
     make_key(t, &k);
-    lock();
+    lock_counted();
     Tex *e = nvn_hm_get(&by_key, &k);
     if (e && !e->released) {
         e->released = 1;
@@ -1674,7 +1686,7 @@ void vk_texture_range_gone(uint64_t lo, uint64_t size, VmaAllocation alloc) {
 // ---------------------------------------------------------------- descriptor slots
 void vk_texture_register(int id, const tex_t *t, const view_t *v) {
     if (id < 0 || id >= (1 << 20)) rt_fatal("vk: texture slot %d out of range", id);
-    lock();
+    lock_counted();
     if (id >= ntslots) {
         int n = ntslots ? ntslots : 1024;
         while (n <= id) n *= 2;

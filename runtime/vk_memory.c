@@ -357,12 +357,32 @@ static void pool_fini(const pool_t *p, int queued) {
     // Queued, the guest got the storage back when vk_pool_fini_begin returned, so a wait here protects nothing and
     // would hold the replay behind the GPU. The record goes by completion below; the open upload batch (a texture
     // upload may read the import buffer) is submitted first, so the retire value's signal covers it in queue order.
+    // Not queued, a used buffer or memory is waited for here: TOTK_POOL_FINI_MARKER=1 (default) submits the open
+    // upload batch and waits for a queue marker (vk_sync.c vk_queue_marker_wait) with the queue lock released, so the
+    // recorder, the present thread and other uploads keep queueing work during the drain; 0 waits for the batch's
+    // fence and then vkQueueWaitIdle under the queue lock, as before. Both cover every command submitted before them.
     if (queued) vk_upload_flush(0);
     else if (r->used && r->kind != POOL_VIRT) {
-        vk_upload_flush(1);
-        vk_queue_lock();
-        vkQueueWaitIdle(c->gfx_queue);
-        vk_queue_unlock();
+        static int marker = -1;
+        if (marker < 0) {
+            int m = rt_knob("POOL_FINI_MARKER", "1") != 0;
+            rt_log("mem: pool teardowns wait for %s (TOTK_POOL_FINI_MARKER=%d)",
+                   m ? "a queue marker outside the queue lock" : "the idle queue under the queue lock", m);
+            __atomic_store_n(&marker, m, __ATOMIC_RELAXED);
+        }
+        uint64_t t0 = plat_now_ns();
+        if (marker) {
+            vk_upload_flush(0);
+            vk_queue_marker_wait();
+        } else {
+            vk_upload_flush(1);
+            vk_queue_lock();
+            vk_queue_fini_hold(1);
+            vkQueueWaitIdle(c->gfx_queue);
+            vk_queue_fini_hold(0);
+            vk_queue_unlock();
+        }
+        vk_wait_note(VKW_FINI, plat_now_ns() - t0);
     }
     vk_mem_collect();
     // The record, its buffers and its memory outlive the submission being recorded, of any pool kind. The wait above

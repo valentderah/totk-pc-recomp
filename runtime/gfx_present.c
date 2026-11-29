@@ -39,13 +39,23 @@
 // The recorder queues the parts it records and submits them later (vk_rec.c rec_submit): the first lock of a thread
 // waits until the parts queued before it are submitted, so whatever it puts on the queue comes after them, as when
 // the submitting thread submitted them itself. Not inside a held lock: the recorder takes this lock to submit.
+// A contended lock is timed for the `waits:` line (VKW_QL); ql_fini marks a pool teardown holding it (VKW_QL_FINI).
 static PlatRMutex g_ql;
 static _Thread_local int ql_depth;
+static volatile int32_t ql_fini;
 void vk_queue_lock(void) {
     if (!ql_depth) rec_queue_wait();
-    plat_rmutex_lock(&g_ql);
+    if (!plat_rmutex_trylock(&g_ql)) {
+        uint64_t t0 = plat_now_ns();
+        int fini = __atomic_load_n(&ql_fini, __ATOMIC_RELAXED);
+        plat_rmutex_lock(&g_ql);
+        uint64_t ns = plat_now_ns() - t0;
+        vk_wait_note(VKW_QL, ns);
+        if (fini) vk_wait_note(VKW_QL_FINI, ns);
+    }
     ql_depth++;
 }
+void vk_queue_fini_hold(int on) { __atomic_store_n(&ql_fini, on, __ATOMIC_RELAXED); }
 void vk_queue_unlock(void) {
     ql_depth--;
     plat_rmutex_unlock(&g_ql);

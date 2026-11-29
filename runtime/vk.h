@@ -621,6 +621,27 @@ uint64_t vk_sync_fence_done(void);         // highest done value
 uint64_t vk_sync_issued(void);             // newest submitted value (the one being recorded is this + 1)
 void vk_sync_finish(void);                 // every submitted value done
 void vk_sync_shutdown(void);               // finish, stop the completion thread, free the command buffers
+// Until the GPU has finished everything submitted to the queue before the call, without holding the queue lock through
+// the wait: an empty submission signals a timeline value of its own under the lock, and the wait for it runs after the
+// unlock. A signal's first synchronization scope is every command earlier in submission order, so it waits for what
+// vkQueueWaitIdle would have waited for at that moment. A failed wait is a lost device (fatal).
+void vk_queue_marker_wait(void);
+// Wait counters for one `waits:` log line every 1800 frames and one at exit (vk_sync.c vk_waits_log): count, sum and
+// longest, kept with atomics. Each counter is one kind of wait a stall study needs sized in player logs.
+enum {
+    VKW_PUBLISH,    // completion thread: from vkWaitSemaphores returning to the `done` store (callbacks + collect)
+    VKW_LATE,       // fence waits that slept: n of them, ns the part after the GPU had reached their value
+    VKW_FINI,       // nvnMemoryPoolFinalize of a used pool: the GPU drain (marker or vkQueueWaitIdle, with the flush)
+    VKW_QL,         // vk_queue_lock taken while another thread held it: the wait
+    VKW_QL_FINI,    // the same, when a pool teardown held the queue lock at the start of the wait
+    VKW_TEX,        // vk_texture_register / vk_texture_release: the wait for a texture lock another thread held
+    VKW_PCOPY,      // pipeline cache saves: the vkGetPipelineCacheData copy
+    VKW_PBUILD,     // pipeline builds that waited for cache_use (a save's copy held it)
+    VKW_N
+};
+void vk_wait_note(int which, uint64_t ns);
+void vk_waits_log(uint64_t frame, int final);   // final: the run totals, once (gfx_exit_log)
+void vk_queue_fini_hold(int on);   // gfx_present.c: a pool teardown holds the queue lock (VKW_QL_FINI)
 // The op-stream replay (vk_exec.c): records the command handles of one submission into cb, which the caller has
 // begun and ends. fence is the value this submission will signal. Returns the number of commands recorded into the
 // command buffer it holds at the end (0: that one stays empty and is not submitted). A weak vk_sync.c version accepts
