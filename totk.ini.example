@@ -159,6 +159,8 @@
 # ability_guard = 1
 # A model scene report row with an out-of-range index is skipped for that frame (1.4.3 only).
 # report_guard = 1
+# An Autobuild preview of a blueprint holding an actor (such as Ganondorf) skips a flag it has no object for (1.2.1 only).
+# autobuild_guard = 1
 
 # Render fixes.
 # Wait for the game to finish rewriting level-of-detail data before the GPU reads it: stops objects flashing in the
