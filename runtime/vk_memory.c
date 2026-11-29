@@ -683,10 +683,21 @@ static uint64_t vram_limit(void) {
 // there only a UMA GPU's physical memory counts (plat_mem_room).
 enum { HB_NONE, HB_COMMIT, HB_UMA, HB_PROBE };
 static int host_backed;
-static uint64_t room_reserve;
+// Two lines in what the system can still give. The optional users of device memory (the headroom block, released
+// textures) give way at room_reserve. Pool mirrors give way only at mirror_floor, below it: a mirror is the most
+// valuable of them (a pool left imported is read over PCIe by every draw; #1525, 131 pools of 391 MiB refused, put
+// the GPU frame at 126 ms on an RTX 4060 Laptop), the mirrors together are bounded by the imported pools, and a failed
+// mirror allocation leaves the pool imported (mirror_create). Textures and the other allocations check no budget at
+// all, so refusing mirrors at the full reserve saved nothing: #1525's system commit still grew by 452 MB.
+// On a UMA GPU a mirror is physical RAM taken from the system, so there mirrors stop at the reserve as well.
+static uint64_t room_reserve, mirror_floor;
 static volatile uint64_t room_cached, room_ms;
+// Mirror bytes allocated since room_cached was read: the room is queried at most every 250 ms and the first uses of a
+// load make dozens of mirrors in that time, each of which would otherwise see the same room (mirror_create).
+static uint64_t mirror_since;
 
-uint64_t vk_mem_host_room(void) {
+// What the system can still give, before any reserve; UINT64_MAX when device memory takes no host memory.
+static uint64_t host_room_raw(void) {
     if (!host_backed) return UINT64_MAX;
     uint64_t now = plat_now_ms(), at = __atomic_load_n(&room_ms, __ATOMIC_ACQUIRE);
     if (at && now - at < 250) return __atomic_load_n(&room_cached, __ATOMIC_RELAXED);   // a query costs a system call
@@ -697,10 +708,15 @@ uint64_t vk_mem_host_room(void) {
     uint64_t later = mem_heap_uncommitted();
     if (commit != UINT64_MAX) commit = commit > later ? commit - later : 0;
     uint64_t r = host_backed == HB_UMA && phys < commit ? phys : commit;
-    r = r == UINT64_MAX ? r : r > room_reserve ? r - room_reserve : 0;
+    __atomic_store_n(&mirror_since, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&room_cached, r, __ATOMIC_RELAXED);
     __atomic_store_n(&room_ms, now | 1, __ATOMIC_RELEASE);
     return r;
+}
+
+uint64_t vk_mem_host_room(void) {
+    uint64_t r = host_room_raw();
+    return r == UINT64_MAX ? r : r > room_reserve ? r - room_reserve : 0;
 }
 
 int vk_mem_uma(void) { return host_backed == HB_UMA; }
@@ -735,12 +751,14 @@ void vk_mem_host_probe(void) {
     int64_t d = (int64_t)(p1 - p0);
     host_backed = d >= (int64_t)HB_PROBE_SIZE / 2 ? HB_COMMIT : HB_NONE;
     rt_log("mem: device memory against system memory: %s (a %llu MiB device-local allocation took %.0f MiB of process "
-           "commit), reserve %llu MiB (TOTK_MEM_RESERVE_MIB)", host_backed == HB_COMMIT ? "commit" : "not counted",
-           (unsigned long long)(HB_PROBE_SIZE >> 20), d / 1048576.0, (unsigned long long)(room_reserve >> 20));
+           "commit), reserve %llu MiB (TOTK_MEM_RESERVE_MIB), pool mirrors down to %llu MiB (TOTK_MEM_MIRROR_FLOOR_MIB)",
+           host_backed == HB_COMMIT ? "commit" : "not counted", (unsigned long long)(HB_PROBE_SIZE >> 20), d / 1048576.0,
+           (unsigned long long)(room_reserve >> 20), (unsigned long long)(mirror_floor >> 20));
 }
 
-// The budget is at most the use plus what the system can still give, so the paths that react to VRAM pressure (the
-// mirror refusal, released textures, the headroom block) react to a system short of memory too.
+// The budget is at most the use plus what the system can still give beyond room_reserve, so the paths that react to
+// VRAM pressure (released textures, the headroom block) react to a system short of memory too. The mirror refusal
+// reads the device budget and the system's room apart (mirror_create).
 static void host_cap(uint64_t used, uint64_t *budget) {
     uint64_t room = vk_mem_host_room();
     if (room == UINT64_MAX || used + room >= *budget) return;
@@ -751,7 +769,9 @@ static void host_cap(uint64_t used, uint64_t *budget) {
                "%.0f MiB (logged once)", used / 1048576.0, room / 1048576.0, room_reserve / 1048576.0);
 }
 
-int vk_mem_vram(uint64_t *used, uint64_t *budget, int *exact) {
+// The device-local use and budget as the driver (or the heap sizes) give them, TOTK_VRAM_LIMIT_MIB applied, the
+// system's memory not counted.
+static int vram_device(uint64_t *used, uint64_t *budget, int *exact) {
     VkCtx *c = vk_ctx();
     *used = *budget = 0, *exact = 0;
     if (!c) return 0;
@@ -765,18 +785,21 @@ int vk_mem_vram(uint64_t *used, uint64_t *budget, int *exact) {
             if (p2.memoryProperties.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
                 *used += b.heapUsage[h], *budget += b.heapBudget[h];
         *exact = 1;
-        if (limit && *budget > limit) *budget = limit;
-        if (*budget) host_cap(*used, budget);
-        return *budget != 0;
+    } else {
+        VmaBudget vb[VK_MAX_MEMORY_HEAPS];
+        vmaGetHeapBudgets(c->vma, vb);
+        for (uint32_t h = 0; h < mp->memoryHeapCount && h < VK_MAX_MEMORY_HEAPS; h++)
+            if (mp->memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+                *used += vb[h].statistics.blockBytes, *budget += mp->memoryHeaps[h].size;
     }
-    VmaBudget vb[VK_MAX_MEMORY_HEAPS];
-    vmaGetHeapBudgets(c->vma, vb);
-    for (uint32_t h = 0; h < mp->memoryHeapCount && h < VK_MAX_MEMORY_HEAPS; h++)
-        if (mp->memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
-            *used += vb[h].statistics.blockBytes, *budget += mp->memoryHeaps[h].size;
     if (limit && *budget > limit) *budget = limit;
-    if (*budget) host_cap(*used, budget);
     return *budget != 0;
+}
+
+int vk_mem_vram(uint64_t *used, uint64_t *budget, int *exact) {
+    if (!vram_device(used, budget, exact)) return 0;
+    host_cap(*used, budget);
+    return 1;
 }
 
 // ---------------------------------------------------------------- page write generations
@@ -1879,8 +1902,8 @@ static void dirty_frame(uint64_t frame) {
 //   submission, exact byte ranges, before the fence signals (vk_mem_mirror_end).
 // - TOTK_MEMORY=verify: every submission also copies up to VERIFY_BYTES of mirror pages, round robin, into host memory;
 //   at its fence the pages the CPU has not written since their sync are compared with guest memory.
-// A pool stays imported when its mirror would not fit the VRAM budget, its range is not write-watched, it overlaps
-// another pool or the allocation fails.
+// A pool stays imported when its mirror would not fit the VRAM budget or the system memory left above mirror_floor, its
+// range is not write-watched, it overlaps another pool or the allocation fails.
 #define VERIFY_BYTES (4u << 20)
 #define VERIFY_SAMPLES 64
 #define VERIFY_LOG 16
@@ -2045,6 +2068,15 @@ static void refuse(PoolRec *r, int why, const char *what) {
     plat_add64(&m_refused_bytes[why], (int64_t)n);
 }
 
+// Bytes of device memory VMA holds in blocks and dedicated allocations, over every heap.
+static uint64_t vma_block_bytes(VkCtx *c) {
+    VmaBudget vb[VK_MAX_MEMORY_HEAPS];
+    vmaGetHeapBudgets(c->vma, vb);
+    uint64_t s = 0;
+    for (uint32_t h = 0; h < c->mem_props.memoryHeapCount && h < VK_MAX_MEMORY_HEAPS; h++) s += vb[h].statistics.blockBytes;
+    return s;
+}
+
 // Replay thread: the pool's mirror on its first buffer use.
 static void mirror_create(PoolRec *r) {
     VkCtx *c = vk_ctx();
@@ -2067,12 +2099,24 @@ static void mirror_create(PoolRec *r) {
     if (!alone) return refuse(r, MR_OVERLAP, "it overlaps another pool");
     uint64_t r0 = r->import_lo >> SNAP_SHIFT, r1 = (r->import_hi - 1) >> SNAP_SHIFT;
     if (r1 >= SNAP_REGIONS) return refuse(r, MR_UNTRACKED, "outside the write-watched address space");
-    uint64_t used, budget;
+    // An eighth of the driver's VRAM budget stays free for textures and render targets; the system's memory has a line
+    // of its own, mirror_floor, below the reserve the optional users stop at (host_room_raw).
+    uint64_t used, budget, room = host_room_raw();
     int exact;
-    if (vk_mem_vram(&used, &budget, &exact) && used + n + budget / 8 > budget) {
+    if (vram_device(&used, &budget, &exact) && used + n + budget / 8 > budget) {
         char why[128];
         snprintf(why, sizeof why, "its %.1f MiB mirror does not fit the VRAM budget (%.0f of %.0f MiB in use)",
                  n / 1048576.0, used / 1048576.0, budget / 1048576.0);
+        return refuse(r, MR_BUDGET, why);
+    }
+    // A mirror that finds no space in VMA's blocks makes a new one (vk_device.c: TOTK_VMA_BLOCK_MIB, 256), and the
+    // block's whole size is what the commit grows by, so a whole block has to fit above the floor.
+    uint64_t since = __atomic_load_n(&mirror_since, __ATOMIC_RELAXED), grow_by = n > c->vma_block ? n : c->vma_block;
+    if (room != UINT64_MAX) room = room > since ? room - since : 0;
+    if (room != UINT64_MAX && room < mirror_floor + grow_by) {
+        char why[160];
+        snprintf(why, sizeof why, "its %.1f MiB mirror does not fit the system memory left (%.0f MiB, floor %.0f MiB)",
+                 n / 1048576.0, room / 1048576.0, mirror_floor / 1048576.0);
         return refuse(r, MR_BUDGET, why);
     }
     plat_mutex_lock(&gen_lock);
@@ -2086,6 +2130,7 @@ static void mirror_create(PoolRec *r) {
                              .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE,
                                   .requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT};
+    uint64_t blocks0 = vma_block_bytes(c);
     VkResult res = vmaCreateBuffer(c->vma, &bi, &ai, &r->mbuf, &r->malloc_, NULL);
     if (res != VK_SUCCESS) {
         r->mbuf = VK_NULL_HANDLE, r->malloc_ = NULL;
@@ -2093,6 +2138,10 @@ static void mirror_create(PoolRec *r) {
         snprintf(why, sizeof why, "device-local allocation of %.1f MiB failed (%d)", n / 1048576.0, (int)res);
         return refuse(r, MR_ALLOC, why);
     }
+    // What the commit grew by: a new block or a dedicated allocation, 0 when the mirror fit a block already made.
+    // Other threads' blocks made meanwhile count too, which only makes the next mirror more careful.
+    uint64_t blocks1 = vma_block_bytes(c);
+    __atomic_add_fetch(&mirror_since, blocks1 > blocks0 ? blocks1 - blocks0 : 0, __ATOMIC_RELAXED);
     plat_mutex_lock(&pool_lock);
     if (nm == mcap) grow((void **)&mlist, &mcap, sizeof *mlist);
     int at = nm;
@@ -3025,6 +3074,9 @@ void vk_mem_class_log(const VkPhysicalDeviceProperties *p, const VkPhysicalDevic
     host_backed = !discrete ? HB_UMA : HB_PROBE;   // a discrete GPU is measured once the device exists
     const char *rs = cfg_get("TOTK_MEM_RESERVE_MIB");
     room_reserve = (rs && *rs ? strtoull(rs, NULL, 10) : 1536) << 20;   // Windows, other programs, our own heap
+    const char *fs = cfg_get("TOTK_MEM_MIRROR_FLOOR_MIB");
+    mirror_floor = (fs && *fs ? strtoull(fs, NULL, 10) : 512) << 20;
+    if (mirror_floor > room_reserve || host_backed == HB_UMA) mirror_floor = room_reserve;
     char line[2048];
     size_t k = (size_t)snprintf(line, sizeof line, "mem: class %s (%s; device type %d %s, %s)", cls, why, t, tn, p->deviceName);
     for (uint32_t h = 0; h < m->memoryHeapCount; h++)
