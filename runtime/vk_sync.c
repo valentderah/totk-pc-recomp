@@ -47,6 +47,10 @@ static VkSemaphore part_sem;
 static uint64_t part_seq;     // sub_lock (atomic for readers): the number the latest part submitted signals
 static int part_untracked;    // sub_lock: the submission being recorded has chunks
 static struct { uint64_t fence, seq; } part_last[PART_RING];
+// The queue marker (vk_queue_marker_wait): a timeline semaphore of its own, made and destroyed with part_sem, whose
+// values only empty submissions signal. drain_val: under the queue lock.
+static VkSemaphore drain_sem;
+static uint64_t drain_val;
 
 // Shared with the completion thread (st_lock).
 static PlatMutex st_lock = PLAT_MUTEX_INIT;
@@ -270,6 +274,61 @@ WEAK int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint
     return 0;
 }
 
+// ---- wait counters (vk.h VKW_*): the window since the last `waits:` line and the run.
+typedef struct { volatile int64_t n, ns, max; } WaitCtr;
+static WaitCtr waits_win[VKW_N], waits_run[VKW_N];
+
+void vk_wait_note(int which, uint64_t ns) {
+    WaitCtr *w[2] = {&waits_win[which], &waits_run[which]};
+    for (int i = 0; i < 2; i++) {
+        plat_inc64(&w[i]->n);
+        plat_add64(&w[i]->ns, (int64_t)ns);
+        max64(&w[i]->max, (int64_t)ns);
+    }
+}
+
+void vk_waits_log(uint64_t frame, int final) {
+    static int32_t final_done;
+    if (final && plat_xchg32(&final_done, 1)) return;
+    static const char *const names[VKW_N] = {
+        "done publish", "fence waits past the GPU", "pool teardown drain", "queue lock", "queue lock during a teardown",
+        "texture lock (register/release)", "pipeline cache copy", "builds waiting for the copy"};
+    char buf[1024];
+    int k = 0;
+    for (int i = 0; i < VKW_N && k < (int)sizeof buf; i++) {
+        WaitCtr *w = final ? &waits_run[i] : &waits_win[i];
+        int64_t n = final ? w->n : plat_xchg64(&w->n, 0), ns = final ? w->ns : plat_xchg64(&w->ns, 0),
+                mx = final ? w->max : plat_xchg64(&w->max, 0);
+        k += snprintf(buf + k, sizeof buf - (size_t)k, "%s%s %lld / %.1f ms / max %.2f ms", i ? "; " : "", names[i],
+                      (long long)n, ns / 1e6, mx / 1e6);
+    }
+    rt_log("waits: %s frame %llu (n / sum / max): %s", final ? "over the run to" : "at", (unsigned long long)frame, buf);
+}
+
+// The completion thread's wait returns (value reached, time), for the late part of fence waits: a waiter takes the
+// first return that covered its value. A waiter whose return was overwritten (16 slots) counts with no late part.
+#define SEEN_RING 16
+static struct { volatile uint64_t val, ns; } seen[SEEN_RING];
+static uint32_t seen_i;   // completion thread
+
+static void seen_put(uint64_t val, uint64_t ns) {
+    uint32_t i = seen_i++ % SEEN_RING;
+    __atomic_store_n(&seen[i].val, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&seen[i].ns, ns, __ATOMIC_RELEASE);
+    __atomic_store_n(&seen[i].val, val, __ATOMIC_RELEASE);
+}
+
+// The earliest time a completion wait return at or after t0 covered value; 0 when none is left in the ring.
+static uint64_t seen_at(uint64_t value, uint64_t t0) {
+    uint64_t best = 0;
+    for (int i = 0; i < SEEN_RING; i++) {
+        uint64_t v = __atomic_load_n(&seen[i].val, __ATOMIC_ACQUIRE), ns = __atomic_load_n(&seen[i].ns, __ATOMIC_ACQUIRE);
+        if (__atomic_load_n(&seen[i].val, __ATOMIC_ACQUIRE) != v || v < value || ns < t0) continue;
+        if (!best || ns < best) best = ns;
+    }
+    return best;
+}
+
 static void completion_main(void *arg) {
     VkCtx *c = arg;
     plat_mutex_lock(&st_lock);
@@ -277,7 +336,7 @@ static void completion_main(void *arg) {
         while (!stop && done == issued && !(qn && queue[qhead].fence <= done))
             plat_cond_wait(&cv_work, &st_lock);
         if (stop) break;
-        uint64_t reached = done;
+        uint64_t reached = done, t_ret = 0;
         if (issued > done) {
             uint64_t want = done + 1;
             plat_mutex_unlock(&st_lock);
@@ -289,8 +348,11 @@ static void completion_main(void *arg) {
                 rt_fatal("vk: vkWaitSemaphores failed (%d; device lost?)", (int)r);
             }
             vkGetSemaphoreCounterValue(c->device, c->timeline, &reached);
+            t_ret = plat_now_ns();
             plat_mutex_lock(&st_lock);
             if (reached > issued) reached = issued;
+            if (reached > done) seen_put(reached, t_ret);
+            else t_ret = 0;
         }
         while (qn && queue[qhead].fence <= reached) {
             Pending p = queue[qhead++];
@@ -305,6 +367,7 @@ static void completion_main(void *arg) {
             plat_mutex_lock(&st_lock);
             __atomic_store_n(&done, reached, __ATOMIC_RELEASE);
             plat_cond_broadcast(&cv_done);
+            if (t_ret) vk_wait_note(VKW_PUBLISH, plat_now_ns() - t_ret);
         }
     }
     plat_mutex_unlock(&st_lock);
@@ -338,6 +401,15 @@ void vk_sync_start(void) {
             if (vkCreateSemaphore(c->device, &si, NULL, &part_sem) != VK_SUCCESS) {
                 part_sem = VK_NULL_HANDLE;
                 rt_log("vk: no part semaphore: CPU readers of GPU writes wait for the whole submission");
+            }
+        }
+        if (!drain_sem) {   // and the marker values
+            VkSemaphoreTypeCreateInfo ti = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
+                                            .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE, .initialValue = drain_val};
+            VkSemaphoreCreateInfo si = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = &ti};
+            if (vkCreateSemaphore(c->device, &si, NULL, &drain_sem) != VK_SUCCESS) {
+                drain_sem = VK_NULL_HANDLE;
+                rt_log("vk: no queue marker semaphore: pool teardowns wait for the idle queue under the queue lock");
             }
         }
         plat_mutex_lock(&st_lock);
@@ -630,8 +702,18 @@ int vk_sync_fence_wait(uint64_t value, uint64_t timeout_ns) {
     return ok;
 }
 
+// A wait that sleeps is counted (VKW_LATE) with its part after the GPU reached the value: from the wait's start when
+// the timeline was already there, else from the completion thread's first wait return that covered it. The second
+// misses the time the GPU was past the value while the completion thread was busy before its wait: a floor.
 static int fence_wait_impl(uint64_t value, uint64_t timeout_ns) {
     vk_sync_start();
+    uint64_t w0 = 0, gpu_at = 0;
+    if (__atomic_load_n(&done, __ATOMIC_ACQUIRE) < value) {
+        uint64_t gpu = 0;
+        w0 = plat_now_ns();
+        if (vkGetSemaphoreCounterValue(vk_ctx()->device, vk_ctx()->timeline, &gpu) == VK_SUCCESS && gpu >= value)
+            gpu_at = w0;
+    }
     plat_mutex_lock(&st_lock);
     int ok;
     if (value > issued && value > reserved) {
@@ -650,7 +732,45 @@ static int fence_wait_impl(uint64_t value, uint64_t timeout_ns) {
         ok = done >= value;
     }
     plat_mutex_unlock(&st_lock);
+    if (w0 && ok) {
+        uint64_t end = plat_now_ns();
+        if (!gpu_at) gpu_at = seen_at(value, w0);
+        vk_wait_note(VKW_LATE, gpu_at && end > gpu_at ? end - gpu_at : 0);
+    }
     return ok;
+}
+
+void vk_queue_marker_wait(void) {
+    VkCtx *c = vk_ctx();
+    if (!c) return;
+    vk_sync_start();
+    vk_queue_lock();
+    vk_queue_fini_hold(1);
+    if (!drain_sem) {   // no semaphore: the queue idles under the lock, as before
+        vkQueueWaitIdle(c->gfx_queue);
+        vk_queue_fini_hold(0);
+        vk_queue_unlock();
+        return;
+    }
+    uint64_t v = ++drain_val;
+    VkSemaphoreSubmitInfo sig = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = drain_sem, .value = v,
+                                 .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
+    VkSubmitInfo2 si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .signalSemaphoreInfoCount = 1,
+                        .pSignalSemaphoreInfos = &sig};
+    VkResult r = vkQueueSubmit2(c->gfx_queue, 1, &si, VK_NULL_HANDLE);
+    vk_queue_fini_hold(0);
+    vk_queue_unlock();
+    if (r != VK_SUCCESS) {
+        vk_device_fault_report(r);
+        rt_fatal("vk: vkQueueSubmit2 of queue marker %llu failed (%d)", (unsigned long long)v, (int)r);
+    }
+    VkSemaphoreWaitInfo wi = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, .semaphoreCount = 1,
+                              .pSemaphores = &drain_sem, .pValues = &v};
+    r = vkWaitSemaphores(c->device, &wi, UINT64_MAX);
+    if (r != VK_SUCCESS) {
+        vk_device_fault_report(r);
+        rt_fatal("vk: wait for queue marker %llu failed (%d; device lost?)", (unsigned long long)v, (int)r);
+    }
 }
 
 uint64_t vk_sync_fence_done(void) { return __atomic_load_n(&done, __ATOMIC_ACQUIRE); }
@@ -684,6 +804,8 @@ void vk_sync_shutdown(void) {
         ts_pool = VK_NULL_HANDLE;
         if (c && part_sem) vkDestroySemaphore(c->device, part_sem, NULL);
         part_sem = VK_NULL_HANDLE;
+        if (c && drain_sem) vkDestroySemaphore(c->device, drain_sem, NULL);
+        drain_sem = VK_NULL_HANDLE;
         ts_state = 0;
         ts_last_end = 0;
         memset((void *)ts_busy, 0, sizeof ts_busy);
