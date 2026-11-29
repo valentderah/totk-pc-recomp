@@ -17,7 +17,7 @@
 //   - set 0 is a push-descriptor set (VK_KHR_push_descriptor) when its descriptors fit maxPushDescriptors (32 on the RX
 //     9070; a pipeline layout may hold one push set only, which rules out a set per stage); larger ones (a vertex and a
 //     fragment stage near the census maxima of 15 and 27) are ordinary sets the replay allocates (VkPipeInfo.push 0).
-//     On Mesa's Intel driver no set is pushed (P.no_push, ensure_init).
+//     On a discrete GPU under Mesa's Intel driver no set is pushed (P.no_push, ensure_init).
 // A fixed layout per stage combination (Ryujinx's own back end: a binding per constant buffer, storage buffer, texture
 // and image slot per stage) would hold about 150 descriptors and could never be pushed, so layouts are made per distinct
 // binding list and shared by every pipeline with that list; VkPipeInfo.bindings tells the replay which NVN slot feeds
@@ -246,8 +246,9 @@ static int ensure_init(void) {
     // anv_push_descriptor_set_init, copy_old_descriptors), for the template and the plain push alike. A push per draw
     // pays that copy every time: on an Arc B580 it was 40-58% of the recording thread's cycles and held the Great Sky
     // Island at 15-20 fps (#1226). Sets from the pools are written once and kept while the draws repeat them
-    // (vk_exec_draw.c bind_resources), so on ANV no set is pushed.
-    P.no_push = ps && *ps ? !strcmp(ps, "none") : vk_caps.anv;
+    // (vk_exec_draw.c bind_resources), so on a discrete GPU under ANV no set is pushed. Integrated Intel GPUs keep
+    // pushing: their copy reads system memory, and the pool path has not been timed there.
+    P.no_push = ps && *ps ? !strcmp(ps, "none") : vk_caps.anv_discrete;
     P.vs_outs_all = vo && !strcmp(vo, "all");
     if (P.indep) rt_log("vk_pipeline: stage-independent layouts: vertex set 0, fragment set 1, %s; vertex outputs: %s",
                         P.no_push ? "no set pushed" : P.push_stage == GFX_STAGE_VS ? "vertex set pushed" : "fragment set pushed",
