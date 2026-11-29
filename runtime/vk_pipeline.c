@@ -17,6 +17,7 @@
 //   - set 0 is a push-descriptor set (VK_KHR_push_descriptor) when its descriptors fit maxPushDescriptors (32 on the RX
 //     9070; a pipeline layout may hold one push set only, which rules out a set per stage); larger ones (a vertex and a
 //     fragment stage near the census maxima of 15 and 27) are ordinary sets the replay allocates (VkPipeInfo.push 0).
+//     On a discrete GPU under Mesa's Intel driver no set is pushed (P.no_push, ensure_init).
 // A fixed layout per stage combination (Ryujinx's own back end: a binding per constant buffer, storage buffer, texture
 // and image slot per stage) would hold about 150 descriptors and could never be pushed, so layouts are made per distinct
 // binding list and shared by every pipeline with that list; VkPipeInfo.bindings tells the replay which NVN slot feeds
@@ -77,6 +78,7 @@ static struct {
     uint32_t max_push;
     int indep;                         // stage-independent layouts (vk_caps.gpl): vertex set 0, fragment set 1
     int push_stage;                    // GFX_STAGE_* whose set is pushed with independent layouts
+    int no_push;                       // TOTK_PUSH_STAGE=none (default on ANV): every set comes from the pools
     int gpl;                           // draws whose pipeline is building get a fast-linked one (vk_caps.gpl)
     struct { uint64_t links, wlinks, dlinks, requeued, link_fail, defer, lib_n[4], lib_fail, swaps, slow, pre_used[4]; double link_ms, link_max, lib_ms[4], lib_max[4], dlink_ms, dlink_max; } g;
     int vs_outs_all;                   // TOTK_VS_OUTS: 0 union of paired fragment inputs, 1 (all) all 32 output locations
@@ -239,9 +241,19 @@ static int ensure_init(void) {
                  : "vk_pipeline: graphics pipeline library off: draws wait for or skip pipelines that are building");
     const char *ps = cfg_get("TOTK_PUSH_STAGE"), *vo = cfg_get("TOTK_VS_OUTS");
     P.push_stage = ps && !strcmp(ps, "fs") ? GFX_STAGE_FS : GFX_STAGE_VS;
+    // Mesa's Intel driver gives a push set new descriptor memory whenever the previous one is still in use by the GPU
+    // and copies the whole previous set into it before the writes (Mesa src/intel/vulkan/anv_descriptor_set.c,
+    // anv_push_descriptor_set_init, copy_old_descriptors), for the template and the plain push alike. A push per draw
+    // pays that copy every time: on an Arc B580 it was 40-58% of the recording thread's cycles and held the Great Sky
+    // Island at 15-20 fps (#1226). Sets from the pools are written once and kept while the draws repeat them
+    // (vk_exec_draw.c bind_resources), so on a discrete GPU under ANV no set is pushed. Integrated Intel GPUs keep
+    // pushing: their copy reads system memory, and the pool path has not been timed there.
+    P.no_push = ps && *ps ? !strcmp(ps, "none") : vk_caps.anv_discrete;
     P.vs_outs_all = vo && !strcmp(vo, "all");
-    if (P.indep) rt_log("vk_pipeline: stage-independent layouts: vertex set 0, fragment set 1, %s set pushed; vertex outputs: %s",
-                        P.push_stage == GFX_STAGE_VS ? "vertex" : "fragment", P.vs_outs_all ? "all 32 locations" : "union of paired fragment inputs");
+    if (P.indep) rt_log("vk_pipeline: stage-independent layouts: vertex set 0, fragment set 1, %s; vertex outputs: %s",
+                        P.no_push ? "no set pushed" : P.push_stage == GFX_STAGE_VS ? "vertex set pushed" : "fragment set pushed",
+                        P.vs_outs_all ? "all 32 locations" : "union of paired fragment inputs");
+    else if (P.no_push) rt_log("vk_pipeline: no descriptor set pushed, every set comes from the pools");
     // vk_device.c enables every feature the GPU reports in this chain, so the query tells what is enabled.
     VkPhysicalDeviceExtendedDynamicState3FeaturesEXT e3 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT};
     VkPhysicalDeviceProvokingVertexFeaturesEXT pvf = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_FEATURES_EXT,
@@ -1198,7 +1210,7 @@ static Layout *layout_get(Bindings *B) {
     if (!l) return NULL;
     l->hash = h, l->n = B->n;
     memcpy(l->b, B->b, B->n * sizeof *B->b);
-    l->push = total <= (int64_t)P.max_push;
+    l->push = !P.no_push && total <= (int64_t)P.max_push;
     VkDescriptorSetLayoutCreateInfo si = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
                                           .flags = l->push ? VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR : 0,
                                           .bindingCount = l->n, .pBindings = l->b};
@@ -1244,8 +1256,8 @@ static Layout *layout_pair(Bindings *B, Bindings *F) {
     if (!l) return NULL;
     l->hash = h, l->n = n, l->n0 = n0;
     memcpy(l->b, B->b, n * sizeof *B->b);
-    l->push = P.push_stage == GFX_STAGE_VS && tv <= (int64_t)P.max_push;
-    l->push1 = P.push_stage == GFX_STAGE_FS && F->n && tf <= (int64_t)P.max_push;
+    l->push = !P.no_push && P.push_stage == GFX_STAGE_VS && tv <= (int64_t)P.max_push;
+    l->push1 = !P.no_push && P.push_stage == GFX_STAGE_FS && F->n && tf <= (int64_t)P.max_push;
     VkDescriptorSetLayoutCreateInfo s0 = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
                                           .flags = l->push ? VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR : 0,
                                           .bindingCount = n0, .pBindings = l->b};
