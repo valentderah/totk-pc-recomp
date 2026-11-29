@@ -70,6 +70,7 @@ static int pad_east_a;               // ... and labels its east face button A (N
 static int pad_layout = -1;          // PAD_LAYOUT_* in effect for the active gamepad, -1 to pick again; live (cfg_version)
 static unsigned pad_layout_seen;
 static volatile int32_t pad_layout_shown = -1;   // pad_layout for the menu (any thread), -1 without a gamepad
+static volatile int32_t pad_present;              // 1 with an active gamepad: input_pad_layout is -1 without one
 // Steam Input: a game Steam starts gets SDL_GAMECONTROLLER_IGNORE_DEVICES, the vendor/product pairs of the controllers
 // Steam reads itself, and sees Steam's virtual gamepad in their place. That pad has no motion sensors, so a Steam
 // Controller, a Steam Deck or a DualSense under Steam Input gives no gyro. steam_reveal keeps the list here and clears
@@ -636,6 +637,7 @@ static void pad_clear(void) {
     sensors_stop();
     pad = NULL;
     active_pad = -1;
+    __atomic_store_n(&pad_present, 0, __ATOMIC_RELAXED);
     pad_rumble = 0;
     plat_xchg32(&rumble_ready, 0);
     rumble_cancel();
@@ -663,6 +665,7 @@ static void pad_activate(int i, const char *why) {
     sensors_stop();
     active_pad = i;
     pad = pads[i].gp;
+    __atomic_store_n(&pad_present, 1, __ATOMIC_RELAXED);
     pad_rumble = pads[i].rumble;
     plat_xchg32(&rumble_ready, pad_rumble);
     rumble_cancel();
@@ -837,6 +840,8 @@ static int pad_layout_get(void) {
     int was = pad_layout;
     const char *set = cfg_value("TOTK_PAD_LAYOUT");
     pad_layout = input_pad_layout_pick(set, pad_east_a);
+    // Without a pad the free camera still needs a table for scripted combos, but there is no layout to show or log.
+    if (!__atomic_load_n(&pad_present, __ATOMIC_RELAXED)) return pad_layout;
     if (pad_layout != was)
         rt_log("input: gamepad layout %s (pad_layout = %s)", pad_layout == PAD_LAYOUT_XBOX ? "xbox" : "nintendo", set);
     plat_xchg32(&pad_layout_shown, pad_layout);
@@ -1467,7 +1472,7 @@ uint16_t rumble_motor(float a, float curve, float strength) {
 }
 
 int input_pad_layout(void) {
-    return (int)plat_cas32(&pad_layout_shown, 0, 0);
+    return __atomic_load_n(&pad_present, __ATOMIC_RELAXED) ? (int)plat_cas32(&pad_layout_shown, 0, 0) : -1;
 }
 
 int input_pad_list(int i, char *name, size_t cap, int *active) {
