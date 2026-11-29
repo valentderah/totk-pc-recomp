@@ -321,6 +321,13 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_PAD_LAYOUT_AUTO] = "Automatic", [UI_MENU_PAD_LAYOUT_NINTENDO] = "Nintendo (A right)",
     [UI_MENU_PAD_LAYOUT_XBOX] = "Xbox (A bottom)",
     [UI_MENU_PAD_LAYOUT_IN_USE] = "in use: %s",
+    [UI_MENU_PAD_FOLLOW] = "Follow the pad in use",
+    [UI_MENU_PAD_FOLLOW_DESC] = "The pad you press a button on, or hold a stick past a third of its travel, becomes the "
+                                "one the game plays with: no restart, at most once a second. Off: the pad the game has "
+                                "stays, and only a pad that is unplugged gives way. With one pad this changes nothing.",
+    [UI_MENU_PAD_NOW] = "Gamepad: %s",
+    [UI_MENU_PAD_NONE] = "Gamepad: none",
+    [UI_MENU_PAD_ACTIVE] = "%s (in use)",
     [UI_MENU_PROMPTS] = "Button prompts",
     [UI_MENU_PROMPTS_DESC] = "Which controller's buttons the game's prompts show. Nintendo: the game's own. Xbox: LB, "
                              "RB, LT, RT, Menu, View and a d-pad cross, and A, B, X and Y as labelled on the button "

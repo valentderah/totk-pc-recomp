@@ -100,6 +100,10 @@ uint32_t input_pad_combo(const char *env, const char *s);
 int input_pad_read(uint64_t *buttons, int32_t *lx, int32_t *ly);
 // The gamepad layout in effect (PAD_LAYOUT_*, input_map.h; TOTK_PAD_LAYOUT, live); -1 without a gamepad. Any thread.
 int input_pad_layout(void);
+// The gamepads the port has open, for the Controls tab: copies the i-th one's path ("XInput#0"), or SDL's name when it
+// has no path, into name (cap bytes), and sets *active for the pad the game reads. Returns how many are open (0 without
+// a gamepad, at most 8). Any thread.
+int input_pad_list(int i, char *name, size_t cap, int *active);
 
 // Free camera (freecam.c). input.c steps it with TOTK_FREECAM_PAD and, while it moves, hands it the gamepad and gives
 // the game none: sticks -1..1 with up +y after the dead zone, triggers 0..1; each L or R press is one speed click.
@@ -112,11 +116,11 @@ void freecam_cycle(void);      // off, move, lock, off; logs; input thread
 void freecam_pad(const FreecamPad *p);
 void freecam_speed_click(int faster);   // R (1) doubles the speed, L (0) halves it
 void freecam_mouse(double right_deg, double down_deg);   // a turn from the mouse, added at the next step
-// How far the open gamepad's left (pct[0]) and right (pct[1]) sticks are from the centre now, in percent of full
+// How far the active gamepad's left (pct[0]) and right (pct[1]) sticks are from the centre now, in percent of full
 // deflection, before the dead zone: the menu shows it on the dead zone rows, so a drifting stick's resting value can be
 // read off. 0 (and both 0) without a connected gamepad. Any thread.
 int input_pad_stick_percent(double pct[2]);
-// The label on a face button of the open gamepad (input_map.h PAD_SOUTH..PAD_NORTH, as SDL reports it); PAD_LABEL_NONE for another
+// The label on a face button of the active gamepad (input_map.h PAD_SOUTH..PAD_NORTH, as SDL reports it); PAD_LABEL_NONE for another
 // button, an unknown label or no gamepad. Any thread.
 enum { PAD_LABEL_NONE, PAD_LABEL_A, PAD_LABEL_B, PAD_LABEL_X, PAD_LABEL_Y, PAD_LABEL_CROSS, PAD_LABEL_CIRCLE,
        PAD_LABEL_SQUARE, PAD_LABEL_TRIANGLE };
@@ -140,7 +144,7 @@ int input_flight_key(void);
 void input_cursor_suspend(int on);
 int input_cursor_released(void);   // Esc or a non-client activation released the cursor (probe)
 
-// Rumble: SDL_RumbleGamepad on the open gamepad, low (heavy, left) and high (light, right) motor 0..65535 for ms
+// Rumble: SDL_RumbleGamepad on the active gamepad, low (heavy, left) and high (light, right) motor 0..65535 for ms
 // milliseconds. 1 if a gamepad with rumble took it. Callable from any thread.
 int input_rumble(uint16_t low, uint16_t high, uint32_t ms);
 // Motor value for a normalised amplitude: pow(a, curve) * strength, saturated to 0..65535. Pure.
@@ -153,7 +157,7 @@ int input_rumble_triggers_enabled(void);
 void input_motion_start(void);
 // TOTK_MOTION is not "0" (a live setting: read again when cfg_version changes). Off: the sensor reads at rest.
 int input_motion_enabled(void);
-// The Controls tab's Calibrate gyro row: start a bias measurement on the open gamepad (starts the sensor thread when
+// The Controls tab's Calibrate gyro row: start a bias measurement on the active gamepad (starts the sensor thread when
 // the game has not yet). Callable from any thread.
 void input_motion_calibrate(void);
 // What the Calibrate gyro row shows (MOTION_CALIB_*): NONE no bias for this controller, COLLECTING, DONE a bias in

@@ -944,6 +944,24 @@ static const char *pad_layout_note(void) {
     return note;
 }
 
+// The gamepads the port has open, with the path that tells two XInput pads apart and the active one marked. The switch
+// under it makes the pad a press comes from the active one (input.c pad_track).
+static void row_pad_list(void) {
+    static char line[512], list[384];
+    char name[80], one[128];
+    int n = input_pad_list(0, NULL, 0, NULL), active, len = 0;
+    for (int i = 0; i < n; i++) {
+        if (!input_pad_list(i, name, sizeof name, &active)) break;
+        if (active) snprintf(one, sizeof one, menu_text(UI_MENU_PAD_ACTIVE), name);
+        else snprintf(one, sizeof one, "%s", name);
+        if ((size_t)len < sizeof list - 1)
+            len += snprintf(list + len, sizeof list - (size_t)len, "%s%s", len ? ", " : "", one);
+    }
+    if (n) snprintf(line, sizeof line, menu_text(UI_MENU_PAD_NOW), list);
+    else snprintf(line, sizeof line, "%s", menu_text(UI_MENU_PAD_NONE));
+    opt_text_str(line);
+}
+
 // The action a key presses, or -1: the walk key is a key of its own, but Shift is B in the default bindings, and a
 // walk key that also presses something walks and does that something at the same time. The bindings come from a
 // snapshot, and every key of an action is looked at: binds_refresh rebuilds the live table on the polling thread while
@@ -1126,6 +1144,8 @@ static void tab_controls(float scale) {
     opt_begin("##controls", scale);
     static const UiTextId layout[] = {UI_MENU_PAD_LAYOUT_AUTO, UI_MENU_PAD_LAYOUT_NINTENDO, UI_MENU_PAD_LAYOUT_XBOX};
     opt_choice("TOTK_PAD_LAYOUT", UI_MENU_PAD_LAYOUT, layout, 3, UI_MENU_PAD_LAYOUT_DESC, pad_layout_note());
+    row_pad_list();
+    opt_toggle("TOTK_PAD_FOLLOW", UI_MENU_PAD_FOLLOW, UI_MENU_PAD_FOLLOW_DESC);
     static const UiTextId prompts[] = {UI_MENU_PROMPTS_NINTENDO, UI_MENU_PROMPTS_XBOX, UI_MENU_PROMPTS_PLAYSTATION,
                                        UI_MENU_PROMPTS_PC};
     bool restart;

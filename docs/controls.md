@@ -1,6 +1,6 @@
 # Controls
 
-Input comes from the first SDL3 gamepad, the keyboard and the mouse, merged into one Switch controller (`runtime/input_win.c`). Buttons are ORed; each stick takes the source with the larger deflection. Keys and mouse buttons count only while the game window is in the foreground. `TOTK_INPUT=none` disables both (automated runs). `TOTK_*` settings can also be set in `totk.ini` next to `totk.exe` (`input = none`, `motion = 0`, `rumble = 0`); the environment overrides the file. `TOTK_RUMBLE_STRENGTH` is the rumble strength in percent (0 to 300, default 130; 0 is the same as `rumble = 0`). `TOTK_RUMBLE_CURVE` is the exponent applied to the amplitude before the strength (0.2 to 1.5, default 0.6; lower makes weak pulses stronger, 1 is linear). `TOTK_RUMBLE_TRIGGERS=1` also drives the impulse triggers of an Xbox pad.
+Input comes from the SDL3 gamepads the port has open, the keyboard and the mouse, merged into one Switch controller. Every connected pad is open; one of them is active and is the pad the game reads (the one you used last, see [Several controllers](#several-controllers)), and the keyboard and the mouse are always read (`runtime/input.c`). Buttons are ORed; each stick takes the source with the larger deflection. Keys and mouse buttons count only while the game window is in the foreground. `TOTK_INPUT=none` disables both (automated runs). `TOTK_*` settings can also be set in `totk.ini` next to `totk.exe` (`input = none`, `motion = 0`, `rumble = 0`); the environment overrides the file. `TOTK_RUMBLE_STRENGTH` is the rumble strength in percent (0 to 300, default 130; 0 is the same as `rumble = 0`). `TOTK_RUMBLE_CURVE` is the exponent applied to the amplitude before the strength (0.2 to 1.5, default 0.6; lower makes weak pulses stronger, 1 is linear). `TOTK_RUMBLE_TRIGGERS=1` also drives the impulse triggers of an Xbox pad.
 
 `TOTK_PAD_LAYOUT` (`pad_layout`, the *Button layout* row on the Controls tab, live) picks which face button is Switch A:
 
@@ -30,6 +30,23 @@ The log names the layout in effect (`input: gamepad layout ...`); the menu shows
 | Right stick shaken left and right | shake the right stick | G | detach a fused part from what Ultrahand holds |
 
 Esc is unbound in the game; it opens the settings menu and releases the mouse cursor (see Mouse camera). Z and X duplicate ZL and ZR so menu pages turn with two neighbouring keys; the menu tabs (L, R) are Q and R. T duplicates Y for the game's menus, where the left mouse button is A while the pointer is shown (sort the inventory with T). The mouse wheel zooms the Purah Pad's map and its camera, steps the game's menus and the d-pad strips (see Mouse in the game's menus), and is unbound elsewhere. The bindings are the tables of `input_map` in `runtime/input_map.c`: the keys (platform-neutral key ids) and one gamepad table per layout (gamepad inputs by position); `runtime/input_win.c` translates Win32 virtual keys and SDL buttons.
+
+## Several controllers
+
+The port opens every gamepad SDL lists and keeps it open while it is connected, so a pad can be used the moment it is picked. One of them is the **active** pad: the one whose buttons, sticks, rumble motors and gyro the game gets. The log names each pad as it is opened, with the path that tells two XInput pads apart (their name and vendor/product ids are identical):
+
+```
+input: gamepad 0 "Xbox 360 Controller" 045e:028e path=XInput#0 (rumble, no motion sensors, east button not labelled A)
+input: gamepad 1 "Xbox 360 Controller" 045e:028e path=XInput#1 (rumble, no motion sensors, east button not labelled A)
+input: gamepad active XInput#0 (first pad)
+input: gamepad switched XInput#0 -> XInput#1 (button press, pad_follow = 1)
+```
+
+`pad_follow = 1` (the default) makes the pad you use last the active one: a new button press switches at once, a stick held past 30 % of its travel after 150 ms as well. At most one switch a second, so two pads used in turn do not flap; a stick that rests inside its dead zone (a drifting wheel or pad) never counts as use. `pad_follow = 0` keeps the pad the game has; only a pad that is unplugged gives way (and Steam's virtual pad, when it comes up under Steam Input).
+
+To pin one pad, set `pad_name` (part of SDL's name, any case) or `pad_serial` (the serial number exactly; it wins over the name). A pinned pad that is not connected leaves the automatic choice in charge and the log says so. All Xbox pads are called "Xbox 360 Controller" and usually report no serial, so with two of them the pin cannot tell them apart: use `pad_follow`, which needs no identity. A Switch Pro Controller and an Xbox pad do differ by name.
+
+Hotplug needs no restart: unplugging the active pad moves to the next pad (the one used last, else the first), and a pad plugged back in is available again and becomes active at its first press. The active pad's layout (`pad_layout = auto` picks by its labels), button labels, rumble and gyro/bias follow the switch; the keyboard and the mouse are unaffected, and without any pad they are the only input (`input_pad_layout()` is -1). The Controls tab lists the pads the port has open, marks the one in use and has the switch *Follow the pad in use* (`pad_follow`).
 
 ## Xbox and PlayStation button prompts
 

@@ -323,6 +323,44 @@ int probe_cfg(void) {
           "pad background: automatic is on, off when Steam started the game (its overlay takes the gamepad, #1462)");
     CHECK(input_pad_background_pick("1", 1) && !input_pad_background_pick("0", 0),
           "pad background: 1 and 0 win over the Steam check");
+    // Gamepad selection (input_map.c input_pad_choose, input.c pad_choose): the pin, follow with its hysteresis, the
+    // fallback and Steam's hidden controllers.
+    {
+        InputPadChoice p[3] = {
+            {"Xbox 360 Controller", "1", 0, 0},
+            {"Xbox 360 Controller", "2", 0, 0},
+            {"Switch Pro Controller", NULL, 1, 0},
+        };
+        CHECK(input_pad_choose(p, 0, -1, 0, 0, NULL, NULL, 1) == -1, "pad choice: none without a pad");
+        CHECK(input_pad_choose(p, 1, -1, 0, 0, NULL, NULL, 1) == 0, "pad choice: the only pad");
+        CHECK(input_pad_choose(p, 3, -1, 0, 0, NULL, NULL, 1) == 0,
+              "pad choice: the first pad that is not hidden while none was used");
+        p[1].last_input_ns = 2000000000ull;
+        p[2].last_input_ns = 3000000000ull;
+        CHECK(input_pad_choose(p, 3, 0, 5000000000ull, 0, NULL, NULL, 1) == 1, "pad choice: follow the pad used last");
+        CHECK(input_pad_choose(p, 3, 0, 5000000000ull, 0, NULL, NULL, 0) == 0, "pad choice: pad_follow = 0 keeps the pad");
+        InputPadChoice pin[2] = {{"Xbox 360 Controller", "1", 0, 2000000000ull},
+                                 {"Switch Pro Controller", "2", 0, 0}};
+        CHECK(input_pad_choose(pin, 2, 0, 5000000000ull, 0, "switch pro", NULL, 1) == 1,
+              "pad choice: pin by name, any case");
+        CHECK(input_pad_choose(pin, 2, 0, 5000000000ull, 0, "Xbox", "2", 1) == 1,
+              "pad choice: the serial wins over the name");
+        CHECK(input_pad_choose(p, 3, 0, 5000000000ull, 0, "switch pro", NULL, 1) == 1,
+              "pad choice: a hidden controller is not pinned while another pad is there");
+        CHECK(input_pad_choose(pin, 2, 1, 5000000000ull, 0, NULL, "2", 1) == 1, "pad choice: a pinned pad stays");
+        CHECK(input_pad_choose(pin, 2, 0, 5000000000ull, 0, "nope", NULL, 1) == 0,
+              "pad choice: a pin that names no pad falls back to follow");
+        InputPadChoice flap[2] = {{"Pad A", NULL, 0, 5500000000ull}, {"Pad B", NULL, 0, 5000000000ull}};
+        CHECK(input_pad_choose(flap, 2, 1, 5500000000ull, 5000000000ull, NULL, NULL, 1) == 1,
+              "pad choice: at most one switch a second");
+        flap[0].last_input_ns = 6500000000ull;
+        CHECK(input_pad_choose(flap, 2, 1, 6500000000ull, 5000000000ull, NULL, NULL, 1) == 0,
+              "pad choice: the next press after a second switches");
+        InputPadChoice steam[2] = {{"Xbox 360 Controller", "1", 1, 9000000000ull},
+                                   {"Steam Virtual Gamepad", NULL, 0, 0}};
+        CHECK(input_pad_choose(steam, 2, 1, 9500000000ull, 0, NULL, NULL, 1) == 1,
+              "pad choice: a hidden controller never takes over while another pad is there");
+    }
     // Button prompts (input_map.c)
     CHECK(input_prompts_pick(NULL, "auto") == PROMPTS_NINTENDO && input_prompts_pick("", "xbox") == PROMPTS_NINTENDO &&
               input_prompts_pick("Xbox", "nintendo") == PROMPTS_XBOX && input_prompts_pick("nintendo", "xbox") == PROMPTS_NINTENDO,
