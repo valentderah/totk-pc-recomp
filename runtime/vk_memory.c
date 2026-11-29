@@ -1495,7 +1495,7 @@ static uint64_t ah_inplace_bytes;   // mirror sync bytes still copied from guest
 enum { MF_PLAIN, MF_NOMASK, MF_REUSED, MF_SIZE, MF_FULL, MF_N };
 static const char *const mf_name[MF_N] = {"plain write-back", "no mask", "slot reused", "size", "resync queue full"};
 static int mask_wanted(void);
-static uint64_t ah_mask_n, ah_mask_ranges, ah_mask_words, ah_mask_older, ah_older_n, ah_older_ns, ah_resync_n,
+static uint64_t ah_mask_n, ah_mask_ranges, ah_mask_words, ah_mask_older, ah_older_n, ah_older_ns, ah_resync_n, ah_landed,
     ah_mask_fb[MF_N], ah_mask_pools, ah_mask_fail, ah_mask_bytes;
 // Replay thread: the parts of the submission being recorded take part numbers (latched per part, so A/B blocks of
 // TOTK_SYNC_AHEAD_PARTS switch between parts), and whether the part noted a GPU write into CPU-visible memory.
@@ -1726,10 +1726,11 @@ void vk_mem_ahead_log(void) {
             o += snprintf(fbs + o, sizeof fbs - (size_t)o, "%s%s %llu", k ? ", " : "", mf_name[k],
                           (unsigned long long)ah_mask_fb[k]);
         rt_log("mem: sync-ahead masked syncs %llu (ranges %llu, words %llu; %llu ranges an earlier value also wrote, "
-               "waited for it %llu times, %.1f ms), resynced %llu, fallbacks to the writer's wait by reason %s; masks "
+               "waited for it %llu times, %.1f ms), resynced %llu, copied plainly as their writer's part had landed %llu, "
+               "fallbacks to the writer's wait by reason %s; masks "
                "%llu (%.1f MiB), failed %llu", (unsigned long long)ah_mask_n, (unsigned long long)ah_mask_ranges,
                (unsigned long long)ah_mask_words, (unsigned long long)ah_mask_older, (unsigned long long)ah_older_n,
-               qpc_ms(ah_older_ns), (unsigned long long)ah_resync_n, fbs,
+               qpc_ms(ah_older_ns), (unsigned long long)ah_resync_n, (unsigned long long)ah_landed, fbs,
                (unsigned long long)ah_mask_pools, ah_mask_bytes / 1048576.0, (unsigned long long)ah_mask_fail);
     }
     plat_mutex_unlock(&aw_lock);
@@ -3078,8 +3079,8 @@ static void stage_ranges(VkCommandBuffer cb, MRange *a, int n, uint64_t fence) {
     }
     n = used;
     while (csmk < n) grow((void **)&smk, &csmk, sizeof *smk);
-    int masks = mask_wanted() && WM.ok, nmask = 0, nolder = 0;
-    uint64_t fb[MF_N] = {0}, mwords = 0, wold = 0;
+    int masks = mask_wanted() && WM.ok, nmask = 0, nolder = 0, pq = 0;
+    uint64_t fb[MF_N] = {0}, mwords = 0, wold = 0, pdone = 0, landed = 0;
     plat_mutex_lock(&aw_lock);
     aw_prune(done);
     for (int i = 0; i < n; i++) {
@@ -3095,6 +3096,17 @@ static void stage_ranges(VkCommandBuffer cb, MRange *a, int n, uint64_t fence) {
             if (aw[j].fence > done && aw[j].fence < fence && aw[j].fence > x) x = aw[j].fence;
         }
         if (!x) continue;
+        // Every part of x that wrote the range is past on the GPU (its merges landed in guest memory; earlier values
+        // finished before x's first part): the copy below reads their words, a plain copy is exact, and the CPU's
+        // writes after a merge landed reach the mirror too, which a masked copy would leave to the resync.
+        uint64_t q = aw_seq(lo, hi, x);
+        if (q) {
+            if (!pq) pdone = vk_sync_part_done(), pq = 1;
+            if (q <= pdone) {
+                landed++;
+                continue;
+            }
+        }
         // Only the newest writer x's words can be masked. Writes of earlier values (an entry of theirs, or one of x's
         // that stands for one, AK_MULTI) are waited for: the whole value x - 1, which the GPU finishes before any part
         // of x, so the copy below reads their words from guest memory.
@@ -3120,12 +3132,12 @@ static void stage_ranges(VkCommandBuffer cb, MRange *a, int n, uint64_t fence) {
             continue;
         }
         if (why < MF_N) fb[why]++;
-        uint64_t q = aw_seq(lo, hi, x);
         if (x > w) w = x, wseq = q;
         else if (x == w) wseq = seq_join(wseq, q);
     }
     if (nmask) ah_mask_n++, ah_mask_ranges += (uint64_t)nmask, ah_mask_words += mwords, ah_mask_older += (uint64_t)nolder;
     for (int k = 0; k < MF_N; k++) ah_mask_fb[k] += fb[k];
+    ah_landed += landed;
     plat_mutex_unlock(&aw_lock);
     if (wold && wold <= done) wold = 0;
     if (w || self || wold) {

@@ -624,6 +624,8 @@ uint64_t vk_sync_part_seq(void);
 void vk_sync_parts_untracked(void);
 uint64_t vk_sync_last_part(uint64_t fence);
 int vk_sync_part_wait(uint64_t seq, uint64_t fence);
+// vk_sync_part_done: the highest part number the GPU is past (0: parts not tracked or the query failed).
+uint64_t vk_sync_part_done(void);
 // Inside vk_exec_record: submits cb, a part recorded and ended on another thread, after the upload batch and the
 // mirror copies queued so far, without a signal (the submitting thread, in the order of the submission).
 void vk_sync_part(VkCommandBuffer cb);

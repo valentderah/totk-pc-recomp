@@ -471,6 +471,12 @@ uint64_t vk_sync_last_part(uint64_t fence) {
     return __atomic_load_n(&part_last[fence % PART_RING].fence, __ATOMIC_ACQUIRE) == fence ? s : 0;
 }
 
+uint64_t vk_sync_part_done(void) {
+    uint64_t v = 0;
+    if (part_sem && vkGetSemaphoreCounterValue(vk_ctx()->device, part_sem, &v) != VK_SUCCESS) v = 0;
+    return v;
+}
+
 int vk_sync_part_wait(uint64_t seq, uint64_t fence) {
     if (!seq || !part_sem || (fence && fence > vk_sync_issued())) return fence ? vk_sync_fence_wait(fence, UINT64_MAX) : 1;
     if (fence && vk_sync_fence_done() >= fence) return 1;
