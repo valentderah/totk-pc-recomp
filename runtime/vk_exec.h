@@ -219,6 +219,7 @@ int vk_exec_barrier_merge_on(void);   // TOTK_BARRIER_MERGE, read once (vk_exec.
 // the next barrier (barrier_to records them first), and a GPU write of another kind into [addr, addr+n) of this
 // submission (a copy, a fill, a storage write), which retires the overlays it touches.
 void vk_exec_ub_flush(VkExec *ex);
+int vk_exec_ub_pending(const VkExec *ex);   // overlaid updates of ex's submission wait for their copies
 void vk_exec_ub_foreign(VkExec *ex, uint64_t addr, uint64_t n);
 void vk_exec_ub_perf(void);
 // vk_texture.c (TOTK_TEX_ALIAS): commands that must run at the replay's current position. vk_exec_inline_begin returns

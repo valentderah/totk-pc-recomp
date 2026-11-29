@@ -4754,6 +4754,8 @@ void vk_exec_ub_foreign(VkExec *ex, uint64_t addr, uint64_t n) {
     ov_retire(addr, addr + n);
 }
 
+int vk_exec_ub_pending(const VkExec *ex) { return OV.np && OV.fence == ex->fence; }
+
 // Records the copies of the updates overlaid so far, behind a barrier against the draws that read the old bytes.
 void vk_exec_ub_flush(VkExec *ex) {
     if (!OV.np || OV.fence != ex->fence) return;
