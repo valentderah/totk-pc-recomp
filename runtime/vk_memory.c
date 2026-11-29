@@ -69,6 +69,7 @@ typedef struct PoolRec {
     VmaAllocation malloc_;
     uint32_t acc_sub;                  // replay: the last submission that synced the mirror (mirror_sync)
     uint32_t wb_sub;                   // replay: the last submission that wrote mirror bytes back to guest memory
+    uint32_t mk_sub;                   // replay: the submission that made the mirror (written before mstate turns MS_ON)
     uint32_t mgen;                     // gen_lock: every page write stamped up to this generation is in the mirror
                                        // (or in a copy queued before its next use)
     FlushRange fl[FLUSH_RANGES + 1];   // flush_lock: nvnMemoryPoolFlushMappedRange pages not copied yet (flush_add)
@@ -1791,6 +1792,7 @@ void vk_mem_shadow_sync(uint64_t fence) {
 }
 
 int vk_mem_shadow_deferred(void) { return ndq; }
+static uint32_t msub;   // the submission being recorded (VRAM mirror section)
 
 // Record time: the range's base is the shadow's bytes, except where an overlapping pending range has one: the GPU may
 // have written those shadow bytes since.
@@ -1804,7 +1806,11 @@ void vk_mem_gpu_pending(uint64_t addr, uint64_t size) {
             plat_mutex_lock_shared(&pool_lock);
             const pidx_ent *e = pidx_find(&pool_index, addr, size);
             const PoolRec *r = e ? e->buf : NULL;
-            if (r && r->kind == POOL_IMPORT && __atomic_load_n(&r->mstate, __ATOMIC_ACQUIRE) == MS_ON) k = 0;
+            // Not when the mirror was made in this submission: a parallel chunk worker (TOTK_REPLAY_WORKERS) may have
+            // recorded this write against the imported buffer before another one's first use made the mirror.
+            if (r && r->kind == POOL_IMPORT && __atomic_load_n(&r->mstate, __ATOMIC_ACQUIRE) == MS_ON &&
+                __atomic_load_n(&r->mk_sub, __ATOMIC_RELAXED) != __atomic_load_n(&msub, __ATOMIC_RELAXED))
+                k = 0;
             plat_mutex_unlock_shared(&pool_lock);
         }
         aw_put(addr, addr + size, f ? f : vk_sync_issued() + 1, seq, k);
@@ -2076,12 +2082,15 @@ static volatile int64_t m_live_n, m_live_bytes, m_refused_n[MR_N], m_refused_byt
 static volatile int32_t m_refused_logged[MR_N];
 
 // Pools refused for room (MR_BUDGET, MR_ALLOC) wait on rlist for another try (mirror_retry_pass), every RETRY_FRAMES
-// frames at most RETRY_PER_PASS of them; a pool refused again waits RETRY_FRAMES << min(refusals - 1,
+// frames at most RETRY_PER_PASS of them and RETRY_PASS_BYTES (one pool at least; pools are small, #1525's 131
+// refused held 391 MiB, so a pass's whole-range copies stay a few ms over PCIe and a slow game, 8 fps, gets them back
+// in tens of seconds, not minutes); a pool refused again waits RETRY_FRAMES << min(refusals - 1,
 // RETRY_BACKOFF_MAX) frames (0.5 s up to 32 s at 60 fps). The list holds live records only (pool_fini takes them off),
 // so it is bounded by the pools, not by the session's length. While a pool is listed its bytes count in m_refused_n
 // and m_refused_bytes, so the budget and failed counts are the pools imported for room now.
 #define RETRY_FRAMES 30
-#define RETRY_PER_PASS 4
+#define RETRY_PER_PASS 32
+#define RETRY_PASS_BYTES (64ull << 20)
 #define RETRY_BACKOFF_MAX 6
 static int mirror_retry;               // TOTK_MEM_MIRROR_RETRY (mirror_mode)
 static PoolRec **rlist;                // pool_lock
@@ -2365,6 +2374,7 @@ static void mirror_create(PoolRec *r) {
     range_add(&pend, &npend, &cpend, pend_seal, r, 0, n);
     if (r->smap) shadow_touch(r);   // the copy reads the shadow: see vk_mem_mirror_seal
     __atomic_store_n(&r->acc_sub, msub, __ATOMIC_RELEASE);
+    __atomic_store_n(&r->mk_sub, msub, __ATOMIC_RELAXED);   // vk_mem_gpu_pending: published by the MS_ON store
     __atomic_store_n(&r->mstate, MS_ON, __ATOMIC_RELEASE);
     mrep.first_n++, mrep.first_bytes += n;
     plat_inc64(&m_live_n);
@@ -3102,7 +3112,8 @@ static void mirror_retry_pass(void) {
     for (int i = 0; i < nrl && given < RETRY_PER_PASS;) {
         PoolRec *r = rlist[i];
         uint64_t n = r->import_hi - r->import_lo;
-        if (r->dying || frame < r->rafter || !mirror_fits(c, &room, n, taken, NULL, 0)) {
+        if (r->dying || frame < r->rafter || (given && taken + n > RETRY_PASS_BYTES) ||
+            !mirror_fits(c, &room, n, taken, NULL, 0)) {
             i++;
             continue;
         }
