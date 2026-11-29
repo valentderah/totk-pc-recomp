@@ -1480,13 +1480,24 @@ static int sensors_ready(SDL_Gamepad *src) {
 static const char* get_motion_mode() {
     static const char* motion_mode = NULL;
     static unsigned seen;
+
+    plat_mutex_lock(&lock);
     unsigned v = cfg_version();
     if (motion_mode == NULL || v != seen) {
         seen = v;
         motion_mode = cfg_value("TOTK_MOTION");
-        rt_logf("input: motion_mode update to %s\n", motion_mode);
+
+        // For backward capability, 0 maps to disabled, and 1 maps to native.
+        if (strcmp(motion_mode, "0") == 0) {
+            rt_log("input: you have a legacy TOTK_MOTION value `0`, which maps to `disabled`.");
+            motion_mode = "disabled";
+        } else if (strcmp(motion_mode, "1") == 0) {
+            rt_log("input: you have a legacy TOTK_MOTION value `1`, which maps to `native`.");
+            motion_mode = "native";
+        }
     }
 
+    plat_mutex_unlock(&lock);
     return motion_mode;
 }
 
