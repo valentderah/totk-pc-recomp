@@ -128,6 +128,50 @@ set fov      TOTK_FOV_PATCH      0
 site fov    main 628c3c bd413e60 f81f0fea @page:x10 bd413e60 bd403d48 1e280800 f84107ea   # ldr s0, [x19, #0x13c] (camera update)
 site fov    main b4342c bd4066c0 f81f0fea @page:x10 bd4066c0 bd403d48 1e280800 f84107ea   # ldr s0, [x22, #0x64] (camera setup)
 
+# The full map's icon groups (place and location names, caves, dungeons, Koroks, Zonai reliefs) are drawn only where a
+# record's offset from the map's centre, scaled by the zoom, lies within +-960 x +-540: the half size of the 1920x1080
+# layout, as immediates (movz of the float bits) in seven view tests that the map's per-frame update calls
+# (main+0x91ae10 and main+0x731220). With the map as wide or tall as the screen (tools/ultrawide_layout.py) the groups
+# past the middle 16:9 were missing (#1560). runtime/resolution.c res_init writes the screen's half size in the same
+# layout units to page +152..+167 (-w, w, -h, h) and switches the set on for an output of another shape than 16:9. Each
+# replacement loads the bound into the register the movz wrote: adrp to it, then a zero-extending ldr of the same width.
+set mapview  TOTK_MAP_VIEW_PATCH 0
+# main+0x7359c8: the map icon records at +0xb38
+site mapview main 735b00 52b88e0a @page:x10 b940994a   # mov w10, #-960.0 -> ldr w10, [x10, #152]
+site mapview main 735b1c 52a88e0a @page:x10 b9409d4a   # mov w10, #960.0 -> ldr w10, [x10, #156]
+site mapview main 735b28 52b880ea @page:x10 b940a14a   # mov w10, #-540.0 -> ldr w10, [x10, #160]
+site mapview main 735b34 52a880ea @page:x10 b940a54a   # mov w10, #540.0 -> ldr w10, [x10, #164]
+# main+0x7362c0: caves (N_CaveRoot_00)
+site mapview main 736310 52b88e08 @page:x8 b9409908   # mov w8, #-960.0 -> ldr w8, [x8, #152]
+site mapview main 736328 52a88e08 @page:x8 b9409d08   # mov w8, #960.0 -> ldr w8, [x8, #156]
+site mapview main 736334 52b880e8 @page:x8 b940a108   # mov w8, #-540.0 -> ldr w8, [x8, #160]
+site mapview main 736340 52a880e8 @page:x8 b940a508   # mov w8, #540.0 -> ldr w8, [x8, #164]
+# main+0x20f6f10: dungeons (N_DungeonRoot_00)
+site mapview main 20f6f64 52b88e08 @page:x8 b9409908   # mov w8, #-960.0 -> ldr w8, [x8, #152]
+site mapview main 20f6f7c 52a88e08 @page:x8 b9409d08   # mov w8, #960.0 -> ldr w8, [x8, #156]
+site mapview main 20f6f88 52b880e8 @page:x8 b940a108   # mov w8, #-540.0 -> ldr w8, [x8, #160]
+site mapview main 20f6f94 52a880e8 @page:x8 b940a508   # mov w8, #540.0 -> ldr w8, [x8, #164]
+# main+0x20f9d90: place names (N_MapNameRoot_00)
+site mapview main 20f9de4 52b88e08 @page:x8 b9409908   # mov w8, #-960.0 -> ldr w8, [x8, #152]
+site mapview main 20f9df8 52a88e08 @page:x8 b9409d08   # mov w8, #960.0 -> ldr w8, [x8, #156]
+site mapview main 20f9e04 52b880e8 @page:x8 b940a108   # mov w8, #-540.0 -> ldr w8, [x8, #160]
+site mapview main 20f9e10 52a880e8 @page:x8 b940a508   # mov w8, #540.0 -> ldr w8, [x8, #164]
+# main+0x20fa2b4: location names (N_LocationNameRoot_00)
+site mapview main 20fa308 52b88e08 @page:x8 b9409908   # mov w8, #-960.0 -> ldr w8, [x8, #152]
+site mapview main 20fa31c 52a88e08 @page:x8 b9409d08   # mov w8, #960.0 -> ldr w8, [x8, #156]
+site mapview main 20fa328 52b880e8 @page:x8 b940a108   # mov w8, #-540.0 -> ldr w8, [x8, #160]
+site mapview main 20fa334 52a880e8 @page:x8 b940a508   # mov w8, #540.0 -> ldr w8, [x8, #164]
+# main+0x20fc6c8: Koroks (N_KorokRoot_00)
+site mapview main 20fc760 52b88e08 @page:x8 b9409908   # mov w8, #-960.0 -> ldr w8, [x8, #152]
+site mapview main 20fc778 52a88e08 @page:x8 b9409d08   # mov w8, #960.0 -> ldr w8, [x8, #156]
+site mapview main 20fc784 52b880e8 @page:x8 b940a108   # mov w8, #-540.0 -> ldr w8, [x8, #160]
+site mapview main 20fc790 52a880e8 @page:x8 b940a508   # mov w8, #540.0 -> ldr w8, [x8, #164]
+# main+0x20ff0a4: Zonai reliefs (N_ZonauReliefRoot_00)
+site mapview main 20ff13c 52b88e08 @page:x8 b9409908   # mov w8, #-960.0 -> ldr w8, [x8, #152]
+site mapview main 20ff154 52a88e08 @page:x8 b9409d08   # mov w8, #960.0 -> ldr w8, [x8, #156]
+site mapview main 20ff160 52b880e8 @page:x8 b940a108   # mov w8, #-540.0 -> ldr w8, [x8, #160]
+site mapview main 20ff16c 52a880e8 @page:x8 b940a508   # mov w8, #540.0 -> ldr w8, [x8, #164]
+
 # The camera input update, after its stick dead zone, unit-radius clamp and StickExponent. The host callback
 # performs the displaced store and adds raw mouse counts to s9/s10 (runtime/mouse_direct.c camera_input).
 # Its address is page +0xfd0; the page is main+0x3adf000 on this verified build.

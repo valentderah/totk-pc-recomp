@@ -655,6 +655,21 @@ void res_init(void) {
     } else {
         rt_patch_switch(aspect, 0);   // the page holds no ratio
     }
+    // The full map draws its names and icon groups only within +-960 x +-540 of its centre, the 1920x1080 layout's half
+    // size (recomp/patches-v143.txt, set mapview). The screen's layout (tools/ultrawide_layout.py) makes the map as wide
+    // or as tall as the screen, which is 960 / k by 540 in those units on a wider screen and 960 by 540 / k on a narrower
+    // one (k: the layout's root scale), so the bounds take that size and the names fill the map (#1560).
+    int mapview = rt_patch_set("mapview");
+    if (mapview >= 0) {
+        int other = !res_is_16x9(R.ow, R.oh);
+        if (other) {
+            float w = (float)(960.0 * fmax(1.0, ratio / game)), h = (float)(540.0 * fmax(1.0, game / ratio));
+            float b[4] = {-w, w, -h, h};
+            memcpy(page + 152, b, sizeof b);   // before the switch: a site that sees it on reads the bounds
+            rt_log("resolution: the map's names and icons within %.0f x %.0f of its centre", w, h);
+        }
+        rt_patch_switch(mapview, other);
+    }
     shadow_init(page);
     rt_log("resolution: output %ux%u, scene %ux%u%s; texture heap +%llu KiB", R.ow, R.oh, R.sw, R.sh,
            scene_on ? "" : " (the game's own 5/6 of the output)", (unsigned long long)res_heap_extra_kib());
