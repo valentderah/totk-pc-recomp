@@ -218,10 +218,10 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_FRAME_QUEUE] = "Frame queue",
     [UI_MENU_FRAME_QUEUE_DESC] = "The game starts a frame while the previous one waits for its turn on screen: far fewer "
                                  "dropped frames at the limit, up to one frame more input delay. Applies at once.",
-    [UI_MENU_FRAME_GEN] = "Frame generation", [UI_MENU_FRAME_GEN_OFF] = "Off", [UI_MENU_FRAME_GEN_FSR3] = "AMD FSR 3",
+    [UI_MENU_FRAME_GEN] = "Frame generation", [UI_MENU_FRAME_GEN_OFF] = "Off", [UI_MENU_FRAME_GEN_FSR3] = "AMD FSR 3", [UI_MENU_FRAME_GEN_DLSSG] = "NVIDIA DLSS-G",
     [UI_MENU_FRAME_GEN_DESC] = "A generated picture between each two the game draws: twice the pictures on screen, the "
                                "game at half the frame limit and the controls about half a frame later. For displays "
-                               "of 120 Hz and more. Not with DLSS or HDR. Applies at once.",
+                               "of 120 Hz and more. Not with DLSS or HDR. Applies at once. NVIDIA DLSS-G (RTX 40 and newer) also works with DLSS and HDR and applies after a restart.",
     [UI_MENU_REALTIME] = "Game speed follows the clock",
     [UI_MENU_REALTIME_DESC] = "Steps the game by real time, so a slow frame does not slow the game down.",
     [UI_MENU_CLOTH_REALTIME] = "Cloth on the clock",
@@ -900,10 +900,10 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_FRAME_QUEUE] = "Очередь кадров",
     [UI_MENU_FRAME_QUEUE_DESC] = "Игра начинает кадр, пока предыдущий ждёт показа: намного меньше пропущенных кадров на "
                                  "лимите, задержка ввода больше не более чем на кадр. Применяется сразу.",
-    [UI_MENU_FRAME_GEN] = "Генерация кадров", [UI_MENU_FRAME_GEN_OFF] = "Выкл.", [UI_MENU_FRAME_GEN_FSR3] = "AMD FSR 3",
+    [UI_MENU_FRAME_GEN] = "Генерация кадров", [UI_MENU_FRAME_GEN_OFF] = "Выкл.", [UI_MENU_FRAME_GEN_FSR3] = "AMD FSR 3", [UI_MENU_FRAME_GEN_DLSSG] = "NVIDIA DLSS-G",
     [UI_MENU_FRAME_GEN_DESC] = "Сгенерированный кадр между каждыми двумя, что рисует игра: на экране вдвое больше "
                                "кадров, игра идёт на половине лимита, управление отвечает примерно на полкадра позже. "
-                               "Для мониторов от 120 Гц. Не работает с DLSS и HDR. Применяется сразу.",
+                               "Для мониторов от 120 Гц. Не работает с DLSS и HDR. Применяется сразу. NVIDIA DLSS-G (RTX 40 и новее) работает и с DLSS, и с HDR и включается после перезапуска.",
     [UI_MENU_REALTIME] = "Скорость игры по часам",
     [UI_MENU_REALTIME_DESC] = "Игра идёт по реальному времени, медленный кадр её не замедляет.",
     [UI_MENU_CLOTH_REALTIME] = "Ткань по часам",
@@ -1521,10 +1521,10 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_FRAME_QUEUE] = "Fila de quadros",
     [UI_MENU_FRAME_QUEUE_DESC] = "O jogo começa um quadro enquanto o anterior espera a vez de aparecer: muito menos quadros "
                                  "perdidos no limite, com até um quadro a mais de atraso na entrada. Vale na hora.",
-    [UI_MENU_FRAME_GEN] = "Geração de quadros", [UI_MENU_FRAME_GEN_OFF] = "Desligado", [UI_MENU_FRAME_GEN_FSR3] = "AMD FSR 3",
+    [UI_MENU_FRAME_GEN] = "Geração de quadros", [UI_MENU_FRAME_GEN_OFF] = "Desligado", [UI_MENU_FRAME_GEN_FSR3] = "AMD FSR 3", [UI_MENU_FRAME_GEN_DLSSG] = "NVIDIA DLSS-G",
     [UI_MENU_FRAME_GEN_DESC] = "Um quadro gerado entre cada dois que o jogo desenha: o dobro de quadros na tela, o "
                                "jogo na metade do limite e os controles cerca de meio quadro mais tarde. Para telas de "
-                               "120 Hz ou mais. Não funciona com DLSS nem HDR. Vale na hora.",
+                               "120 Hz ou mais. Não funciona com DLSS nem HDR. Vale na hora. NVIDIA DLSS-G (RTX 40 ou mais recente) também funciona com DLSS e HDR e vale após reiniciar.",
     [UI_MENU_REALTIME] = "Velocidade do jogo pelo relógio",
     [UI_MENU_REALTIME_DESC] = "Avança o jogo pelo tempo real, para que um quadro lento não deixe o jogo mais lento.",
     [UI_MENU_CLOTH_REALTIME] = "Tecidos pelo relógio",
@@ -2277,8 +2277,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_FPS_DISPLAY_HZ] = "显示器刷新率（%.0f Hz）",
     [UI_MENU_FRAME_QUEUE] = "帧队列",
     [UI_MENU_FRAME_QUEUE_DESC] = "前一帧等待显示时游戏就开始绘制下一帧：在帧率上限下掉帧大幅减少，输入延迟最多增加一帧。立即生效。",
-    [UI_MENU_FRAME_GEN] = "帧生成", [UI_MENU_FRAME_GEN_OFF] = "关", [UI_MENU_FRAME_GEN_FSR3] = "AMD FSR 3",
-    [UI_MENU_FRAME_GEN_DESC] = "在游戏绘制的每两帧之间插入一帧生成画面：屏幕上的帧数翻倍，游戏以帧率上限的一半运行，操作响应约晚半帧。适合 120 Hz 及以上的显示器。不能与 DLSS 或 HDR 同时使用。立即生效。",
+    [UI_MENU_FRAME_GEN] = "帧生成", [UI_MENU_FRAME_GEN_OFF] = "关", [UI_MENU_FRAME_GEN_FSR3] = "AMD FSR 3", [UI_MENU_FRAME_GEN_DLSSG] = "NVIDIA DLSS-G",
+    [UI_MENU_FRAME_GEN_DESC] = "在游戏绘制的每两帧之间插入一帧生成画面：屏幕上的帧数翻倍，游戏以帧率上限的一半运行，操作响应约晚半帧。适合 120 Hz 及以上的显示器。不能与 DLSS 或 HDR 同时使用。立即生效。NVIDIA DLSS-G（RTX 40 及更新）也可与 DLSS 和 HDR 一起使用，重启后生效。",
     [UI_MENU_REALTIME] = "游戏速度跟随时钟",
     [UI_MENU_REALTIME_DESC] = "按真实时间推进游戏，帧率低时游戏速度也不会变慢。",
     [UI_MENU_CLOTH_REALTIME] = "布料跟随时钟",
@@ -3133,11 +3133,11 @@ static const char *const text_de[UI_TEXT_COUNT] = {
                                  "Bild mehr Eingabeverzögerung. Wirkt sofort.",
     [UI_MENU_FRAME_GEN] = "Bildgenerierung",
     [UI_MENU_FRAME_GEN_OFF] = "Aus",
-    [UI_MENU_FRAME_GEN_FSR3] = "AMD FSR 3",
+    [UI_MENU_FRAME_GEN_FSR3] = "AMD FSR 3", [UI_MENU_FRAME_GEN_DLSSG] = "NVIDIA DLSS-G",
     [UI_MENU_FRAME_GEN_DESC] = "Ein erzeugtes Bild zwischen je zwei, die das Spiel zeichnet: doppelt so viele Bilder "
                                "auf dem Bildschirm, das Spiel bei der halben Bildratenbegrenzung und die Steuerung "
                                "etwa ein halbes Bild später. Für Bildschirme mit 120 Hz und mehr. Nicht mit DLSS oder "
-                               "HDR. Wirkt sofort.",
+                               "HDR. Wirkt sofort. NVIDIA DLSS-G (RTX 40 und neuer) läuft auch mit DLSS und HDR und gilt nach einem Neustart.",
     [UI_MENU_REALTIME] = "Spieltempo folgt der Uhr",
     [UI_MENU_REALTIME_DESC] = "Lässt das Spiel nach Echtzeit laufen, sodass ein langsames Bild das Spiel nicht "
                               "verlangsamt.",
@@ -4046,11 +4046,11 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
                                  "S'applique immédiatement.",
     [UI_MENU_FRAME_GEN] = "Génération d'images",
     [UI_MENU_FRAME_GEN_OFF] = "Désactivé",
-    [UI_MENU_FRAME_GEN_FSR3] = "AMD FSR 3",
+    [UI_MENU_FRAME_GEN_FSR3] = "AMD FSR 3", [UI_MENU_FRAME_GEN_DLSSG] = "NVIDIA DLSS-G",
     [UI_MENU_FRAME_GEN_DESC] = "Une image générée entre chaque paire d'images que dessine le jeu : deux fois plus "
                                "d'images à l'écran, le jeu à la moitié de la limite d'images et les commandes environ "
                                "une demi-image plus tard. Pour les écrans de 120 Hz et plus. Pas avec DLSS ni HDR. "
-                               "S'applique immédiatement.",
+                               "S'applique immédiatement. NVIDIA DLSS-G (RTX 40 et plus récentes) fonctionne aussi avec DLSS et HDR et s'applique après un redémarrage.",
     [UI_MENU_REALTIME] = "Vitesse du jeu selon l'horloge",
     [UI_MENU_REALTIME_DESC] = "Fait avancer le jeu en temps réel, pour qu'une image lente ne ralentisse pas le jeu.",
     [UI_MENU_CLOTH_REALTIME] = "Tissus selon l'horloge",
@@ -4974,11 +4974,11 @@ static const char *const text_es[UI_TEXT_COUNT] = {
                                  "de los controles. Se aplica al momento.",
     [UI_MENU_FRAME_GEN] = "Generación de fotogramas",
     [UI_MENU_FRAME_GEN_OFF] = "No",
-    [UI_MENU_FRAME_GEN_FSR3] = "AMD FSR 3",
+    [UI_MENU_FRAME_GEN_FSR3] = "AMD FSR 3", [UI_MENU_FRAME_GEN_DLSSG] = "NVIDIA DLSS-G",
     [UI_MENU_FRAME_GEN_DESC] = "Una imagen generada entre cada dos que dibuja el juego: el doble de imágenes en "
                                "pantalla, el juego a la mitad del límite de fotogramas y los controles, alrededor de "
                                "medio fotograma más tarde. Para pantallas de 120 Hz o más. No funciona con DLSS ni "
-                               "HDR. Se aplica al momento.",
+                               "HDR. Se aplica al momento. NVIDIA DLSS-G (RTX 40 o posterior) también funciona con DLSS y HDR y se aplica tras reiniciar.",
     [UI_MENU_REALTIME] = "Velocidad del juego según el reloj",
     [UI_MENU_REALTIME_DESC] = "Avanza el juego según el tiempo real, para que un fotograma lento no ralentice el "
                               "juego.",
@@ -5887,11 +5887,11 @@ static const char *const text_it[UI_TEXT_COUNT] = {
                                  "ritardo dei comandi. Si applica subito.",
     [UI_MENU_FRAME_GEN] = "Generazione fotogrammi",
     [UI_MENU_FRAME_GEN_OFF] = "No",
-    [UI_MENU_FRAME_GEN_FSR3] = "AMD FSR 3",
+    [UI_MENU_FRAME_GEN_FSR3] = "AMD FSR 3", [UI_MENU_FRAME_GEN_DLSSG] = "NVIDIA DLSS-G",
     [UI_MENU_FRAME_GEN_DESC] = "Un'immagine generata tra ogni due che il gioco disegna: il doppio delle immagini "
                                "sullo schermo, il gioco a metà del limite fotogrammi e i comandi circa mezzo "
                                "fotogramma più tardi. Per schermi da 120 Hz in su. Non con DLSS o HDR. Si applica "
-                               "subito.",
+                               "subito. NVIDIA DLSS-G (RTX 40 o successive) funziona anche con DLSS e HDR e si applica dopo un riavvio.",
     [UI_MENU_REALTIME] = "Velocità del gioco secondo l'orologio",
     [UI_MENU_REALTIME_DESC] = "Fa avanzare il gioco in tempo reale, così un fotogramma lento non rallenta il gioco.",
     [UI_MENU_CLOTH_REALTIME] = "Tessuti secondo l'orologio",
@@ -6805,11 +6805,11 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
                                  "invoervertraging. Werkt meteen.",
     [UI_MENU_FRAME_GEN] = "Beeldgeneratie",
     [UI_MENU_FRAME_GEN_OFF] = "Uit",
-    [UI_MENU_FRAME_GEN_FSR3] = "AMD FSR 3",
+    [UI_MENU_FRAME_GEN_FSR3] = "AMD FSR 3", [UI_MENU_FRAME_GEN_DLSSG] = "NVIDIA DLSS-G",
     [UI_MENU_FRAME_GEN_DESC] = "Een gegenereerd beeld tussen elke twee die het spel tekent: twee keer zoveel beelden "
                                "op het scherm, het spel op de helft van de beeldlimiet en de besturing ongeveer een "
                                "half beeld later. Voor schermen van 120 Hz en meer. Niet met DLSS of HDR. Werkt "
-                               "meteen.",
+                               "meteen. NVIDIA DLSS-G (RTX 40 en nieuwer) werkt ook met DLSS en HDR en geldt na een herstart.",
     [UI_MENU_REALTIME] = "Spelsnelheid volgt de klok",
     [UI_MENU_REALTIME_DESC] = "Laat het spel in echte tijd lopen, zodat een traag beeld het spel niet vertraagt.",
     [UI_MENU_CLOTH_REALTIME] = "Stof op de klok",
@@ -7663,9 +7663,9 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_FRAME_QUEUE_DESC] = "前のフレームが画面に出る順番を待つ間に、ゲームが次のフレームを始めます: 上限でのフレーム落ちが大幅に減り、入力遅延が最大 1 フレーム増えます。すぐに反映されます。",
     [UI_MENU_FRAME_GEN] = "フレーム生成",
     [UI_MENU_FRAME_GEN_OFF] = "オフ",
-    [UI_MENU_FRAME_GEN_FSR3] = "AMD FSR 3",
+    [UI_MENU_FRAME_GEN_FSR3] = "AMD FSR 3", [UI_MENU_FRAME_GEN_DLSSG] = "NVIDIA DLSS-G",
     [UI_MENU_FRAME_GEN_DESC] = "ゲームが描く 2 枚の画像の間に、生成した画像を 1 枚入れます: 画面上の画像は 2 倍になり、ゲームはフレーム上限の半分で動き、操作は約半フレーム遅れます。120 "
-                               "Hz 以上のディスプレイ向けです。DLSS や HDR とは併用できません。すぐに反映されます。",
+                               "Hz 以上のディスプレイ向けです。DLSS や HDR とは併用できません。すぐに反映されます。NVIDIA DLSS-G（RTX 40 以降）は DLSS や HDR とも使え、再起動後に反映されます。",
     [UI_MENU_REALTIME] = "ゲーム速度を時計に合わせる",
     [UI_MENU_REALTIME_DESC] = "ゲームを実時間で進め、遅いフレームがあってもゲームが遅くならないようにします。",
     [UI_MENU_CLOTH_REALTIME] = "布を時計に合わせる",
@@ -8421,9 +8421,9 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
                                  "1프레임 늘어납니다. 즉시 적용됩니다.",
     [UI_MENU_FRAME_GEN] = "프레임 생성",
     [UI_MENU_FRAME_GEN_OFF] = "끄기",
-    [UI_MENU_FRAME_GEN_FSR3] = "AMD FSR 3",
+    [UI_MENU_FRAME_GEN_FSR3] = "AMD FSR 3", [UI_MENU_FRAME_GEN_DLSSG] = "NVIDIA DLSS-G",
     [UI_MENU_FRAME_GEN_DESC] = "게임이 그리는 두 프레임 사이마다 생성된 프레임을 넣습니다. 화면의 프레임은 두 배가 되고, 게임은 프레임 제한의 절반으로 돌며 조작은 약 반 프레임 "
-                               "늦어집니다. 120 Hz 이상 디스플레이용입니다. DLSS나 HDR과는 함께 쓸 수 없습니다. 즉시 적용됩니다.",
+                               "늦어집니다. 120 Hz 이상 디스플레이용입니다. DLSS나 HDR과는 함께 쓸 수 없습니다. 즉시 적용됩니다. NVIDIA DLSS-G(RTX 40 이상)는 DLSS 및 HDR과도 함께 작동하며 재시작 후 적용됩니다.",
     [UI_MENU_REALTIME] = "게임 속도를 시계에 맞추기",
     [UI_MENU_REALTIME_DESC] = "게임을 실제 시간에 맞춰 진행해 느린 프레임이 있어도 게임이 느려지지 않게 합니다.",
     [UI_MENU_CLOTH_REALTIME] = "천을 시계에 맞추기",
@@ -9158,10 +9158,10 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
     [UI_MENU_FRAME_QUEUE] = "Hàng đợi khung hình",
     [UI_MENU_FRAME_QUEUE_DESC] = "Game bắt đầu một khung hình trong lúc khung trước đang chờ đến lượt lên màn hình: ít rớt "
                                  "khung hơn hẳn ở mức giới hạn, đổi lại trễ điều khiển thêm tối đa một khung hình. Áp dụng ngay.",
-    [UI_MENU_FRAME_GEN] = "Tạo khung hình", [UI_MENU_FRAME_GEN_OFF] = "Tắt", [UI_MENU_FRAME_GEN_FSR3] = "AMD FSR 3",
+    [UI_MENU_FRAME_GEN] = "Tạo khung hình", [UI_MENU_FRAME_GEN_OFF] = "Tắt", [UI_MENU_FRAME_GEN_FSR3] = "AMD FSR 3", [UI_MENU_FRAME_GEN_DLSSG] = "NVIDIA DLSS-G",
     [UI_MENU_FRAME_GEN_DESC] = "Một hình được tạo ra giữa mỗi hai hình game vẽ: số hình trên màn hình gấp đôi, game chạy ở "
                                "một nửa giới hạn khung hình và điều khiển trễ thêm khoảng nửa khung hình. Dành cho màn hình "
-                               "từ 120 Hz trở lên. Không dùng cùng DLSS hoặc HDR. Áp dụng ngay.",
+                               "từ 120 Hz trở lên. Không dùng cùng DLSS hoặc HDR. Áp dụng ngay. NVIDIA DLSS-G (RTX 40 trở lên) cũng chạy cùng DLSS và HDR, áp dụng sau khi khởi động lại.",
     [UI_MENU_REALTIME] = "Tốc độ game theo đồng hồ",
     [UI_MENU_REALTIME_DESC] = "Chạy game theo thời gian thực, để một khung hình chậm không làm game chậm theo.",
     [UI_MENU_CLOTH_REALTIME] = "Vải theo đồng hồ",
