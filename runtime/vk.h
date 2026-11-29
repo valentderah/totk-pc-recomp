@@ -353,6 +353,7 @@ void vk_mem_shadow_sync(uint64_t fence);   // fence: the value of the part about
 int vk_mem_shadow_deferred(void);
 void vk_mem_shadow_prologue(VkCommandBuffer cb, uint64_t fence);
 void vk_mem_shadow_read_log(void);   // at exit, with TOTK_SYNC_AHEAD: the run total of vk_mem_shadow_read's waits
+void vk_mem_verify_log(void);       // at exit, with TOTK_MEMORY=verify: the run total of the mirror verify counts
 void vk_mem_gpu_pending(uint64_t addr, uint64_t size);
 void vk_gpu_written(uint64_t addr, uint64_t size);
 int vk_mem_flush_add_probe(void);        // --probe-vkexec: the flush range list; 0 or the number of the failed check

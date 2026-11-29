@@ -1972,6 +1972,7 @@ static int nrl, crl;                   // nrl: stored atomically, read without t
 static uint64_t retry_frame;           // replay: the frame of the last pass
 static volatile int64_t m_retry_n, m_retry_made;   // pools given another try, mirrors made by one
 static volatile int64_t m_flush_calls, m_flush_bytes, v_pages, v_skipped, v_mismatch;
+static volatile int64_t vt_pages, vt_skipped, vt_mismatch, vt_race, vt_late_wb;   // verify: over the run (vk_mem_verify_log)
 
 static void mirror_mode(int discrete, int host_import) {
     const char *e = cfg_value("TOTK_MEMORY");
@@ -3016,15 +3017,30 @@ static int page_dirty(uint64_t a, uint32_t mgen) {
     return mem_written_peek(a, 1ull << GEN_PAGE_SHIFT, p, 1) != 0;   // UINT64_MAX (not watched) counts as written
 }
 
+// page_dirty under gen_lock shared. Every write-watch query resets the bits and stamps the pages it found written in one
+// step under gen_lock held exclusively (snap_regions, query_stamp, vk_mem_ahead_observe): a query between the two
+// reads of page_dirty, unlocked, makes a page the CPU wrote look clean. No fence wait happens under gen_lock, so the
+// completion thread may take it.
+static int page_dirty_locked(uint64_t a, uint32_t mgen) {
+    plat_mutex_lock_shared(&gen_lock);
+    int d = page_dirty(a, mgen);
+    plat_mutex_unlock_shared(&gen_lock);
+    return d;
+}
+
+static int later_wb(const PoolRec *r, uint32_t sub) {   // a later submission's write-back merge landed in the pool
+    uint32_t wb = __atomic_load_n(&r->wb_sub, __ATOMIC_RELAXED);
+    return wb != sub && wb - sub < 0x80000000u;
+}
+
 static void verify_cb(void *arg) {   // completion thread
     VJob *j = arg;
     static volatile int32_t logged;
-    uint64_t pages = 0, skipped = 0, bad = 0;
+    uint64_t pages = 0, skipped = 0, bad = 0, race = 0, late = 0;
     for (int i = 0; i < j->n; i++) {
         const VSample *s = &j->s[i];
         PoolRec *r = s->r;
-        uint32_t wb = __atomic_load_n(&r->wb_sub, __ATOMIC_RELAXED);
-        if (wb != j->sub && wb - j->sub < 0x80000000u) {   // a later submission wrote back into it
+        if (later_wb(r, j->sub)) {
             skipped += s->len >> GEN_PAGE_SHIFT;
             continue;
         }
@@ -3034,6 +3050,10 @@ static void verify_cb(void *arg) {   // completion thread
             pages++;
             if (!memcmp(m, g, 1ull << GEN_PAGE_SHIFT)) continue;
             if (page_dirty(a, s->mgen)) { skipped++; continue; }
+            if (page_dirty_locked(a, s->mgen)) { skipped++, race++; continue; }
+            // A later submission may have finished recording after the check above and merged its write-back into
+            // guest memory during this loop; a GPU write sets no write-watch bit.
+            if (later_wb(r, j->sub)) { skipped++, late++; continue; }
             bad++;
             if (plat_inc32(&logged) <= VERIFY_LOG) {
                 int k = 0, e = (1 << GEN_PAGE_SHIFT) - 1;
@@ -3050,8 +3070,22 @@ static void verify_cb(void *arg) {   // completion thread
     plat_add64(&v_pages, (int64_t)pages);
     plat_add64(&v_skipped, (int64_t)skipped);
     plat_add64(&v_mismatch, (int64_t)bad);
+    plat_add64(&vt_pages, (int64_t)pages);
+    plat_add64(&vt_skipped, (int64_t)skipped);
+    plat_add64(&vt_mismatch, (int64_t)bad);
+    plat_add64(&vt_race, (int64_t)race);
+    plat_add64(&vt_late_wb, (int64_t)late);
     vmaDestroyBuffer(vk_ctx()->vma, j->buf, j->alloc);
     free(j);
+}
+
+// The run total of the verify counts, once at exit: the mirror frame lines come at frames 600 and 1800 only.
+void vk_mem_verify_log(void) {
+    static int32_t done;
+    if (!vk_mirror_on || !mirror_verify || plat_xchg32(&done, 1)) return;
+    rt_log("mem: verify over the run: pages compared %lld, skipped %lld (written since; %lld of them written during the "
+           "check, %lld written back by a later submission), mismatches %lld", (long long)vt_pages,
+           (long long)vt_skipped, (long long)vt_race, (long long)vt_late_wb, (long long)vt_mismatch);
 }
 
 static int verify_record(VkCommandBuffer cb, uint64_t fence) {
