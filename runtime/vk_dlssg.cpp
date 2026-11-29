@@ -18,7 +18,10 @@
 // - The back buffer (the swapchain image) is the colour DLSS-G interpolates: SDR (8-bit sRGB) or HDR10 (A2B10G10R10
 //   with the ST.2084 colour space), both of which DLSS-G takes. The scene is smaller than the back buffer (the game's
 //   dynamic resolution moves it), so the dynamic resolution flag is set and each tag carries its extent.
-// - No HUD-less picture or UI alpha is tagged yet: the HUD is interpolated with the scene.
+// - The HUD-less picture (vk_dlssg.h, vk_dlssg_hudless_*): the replay copies the picture before the HUD's first draw
+//   (vk_dlaa.c vk_dlaa_hud, FSR 3's point), and the present thread makes it into a twin of the back buffer the way it
+//   makes the back buffer (the same HDR10 encode or colour adjustment, FSR or blit, and black bars), tagged for the
+//   frame. No UI alpha is tagged: DLSS-G finds the HUD from the difference.
 //
 // Written for this port from NVIDIA's Streamline programming guides (ProgrammingGuide.md, ProgrammingGuideDLSS_G.md,
 // ProgrammingGuideReflex.md); the Streamline headers (include/, MIT) are compiled against, Streamline's DLLs are loaded
@@ -36,6 +39,7 @@ extern "C" {
 #include "gfx.h"
 #include "host.h"
 #include "platform/platform.h"
+#include "vk.h"
 }
 
 // The loader's functions until Streamline is up (vk_dlssg_preinit)
@@ -254,6 +258,7 @@ static int preinit(void) {
         return 0;
     }
     S.up = 1;
+    plat_exit_hook(vk_dlssg_exit);   // every plat_exit from here on ends the process without unloading Streamline
     int x = cfg_int("TOTK_DLSSG_FRAMES");   // the multiplier: 2 (one generated frame per game frame) to 4
     if (x < 2) x = 2;
     if (x > 6) x = 6;
@@ -519,12 +524,196 @@ extern "C" int vk_dlssg_tag(VkCommandBuffer cb, uint64_t id, const VkFgScene *s,
     return 1;
 }
 
+// ---------------------------------------------------------------- the HUD-less picture
+struct HlImg {
+    VkImage img;
+    VmaAllocation mem;
+    uint32_t w, h;
+    VkFormat fmt;
+};
+
+static struct {
+    HlImg cap[2];                  // replay thread: the copies before the HUD, alternating (the present of the frame
+                                   // before may still read the other: the replay's next submission waits for its blit)
+    uint64_t cap_frame[2];         // the frame each copy holds (0: none), atomics
+    int k;
+    HlImg srgb, unorm;             // present thread: an 8-bit window texture's picture, sRGB-encoded (and its UNORM twin)
+    HlImg bb;                      // present thread: the back buffer's twin
+    uint64_t captured, tagged, null_tags;
+    int any;                       // a HUD-less picture was tagged (from then on a frame without one gets a null tag)
+} HL;
+
+static void hl_free(VkCtx *c, HlImg *m) {
+    if (m->img) vmaDestroyImage(c->vma, m->img, m->mem);
+    *m = HlImg{};
+}
+
+// m at w x h in fmt; another size or format waits for the device first (earlier submissions may still read the old)
+static int hl_ensure(VkCtx *c, HlImg *m, uint32_t w, uint32_t h, VkFormat fmt, VkImageUsageFlags usage) {
+    if (m->img && m->w == w && m->h == h && m->fmt == fmt) return 1;
+    if (m->img) {
+        vk_queue_lock();
+        vk_sl.DeviceWaitIdle(c->device);
+        vk_queue_unlock();
+        hl_free(c, m);
+    }
+    VkImageCreateInfo ii = {};
+    ii.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, ii.imageType = VK_IMAGE_TYPE_2D, ii.format = fmt;
+    ii.extent = {w, h, 1}, ii.mipLevels = 1, ii.arrayLayers = 1, ii.samples = VK_SAMPLE_COUNT_1_BIT;
+    ii.tiling = VK_IMAGE_TILING_OPTIMAL, ii.usage = usage, ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VmaAllocationCreateInfo ai = {};
+    ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+    if (vmaCreateImage(c->vma, &ii, &ai, &m->img, &m->mem, nullptr) != VK_SUCCESS) {
+        static int said;
+        if (!said++) rt_log("dlssg: no memory for a %ux%u HUD-less picture (format %d)", w, h, (int)fmt);
+        *m = HlImg{};
+        return 0;
+    }
+    m->w = w, m->h = h, m->fmt = fmt;
+    return 1;
+}
+
+static void hl_barrier(VkCommandBuffer cb, VkImage img, VkImageLayout from, VkImageLayout to, VkPipelineStageFlags2 ss,
+                       VkAccessFlags2 sa, VkPipelineStageFlags2 ds, VkAccessFlags2 da) {
+    VkImageMemoryBarrier2 b = {};
+    b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+    b.srcStageMask = ss, b.srcAccessMask = sa, b.dstStageMask = ds, b.dstAccessMask = da;
+    b.oldLayout = from, b.newLayout = to;
+    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.image = img, b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    VkDependencyInfo d = {};
+    d.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, d.imageMemoryBarrierCount = 1, d.pImageMemoryBarriers = &b;
+    vkCmdPipelineBarrier2(cb, &d);
+}
+
+static const VkPipelineStageFlags2 kAll = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, kXfer = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+static const VkImageUsageFlags kHlUsage =
+    VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+
+extern "C" int vk_dlssg_hudless_capture(VkCommandBuffer cb, uint64_t id, VkImage src, VkFormat fmt, uint32_t level,
+                                        uint32_t layer, uint32_t w, uint32_t h) {
+    if (!vk_dlssg_available() || !id || !src) return 0;
+    VkCtx *c = vk_ctx();
+    int k = HL.k ^ 1;
+    HlImg *m = &HL.cap[k];
+    if (!(m->img && m->w == w && m->h == h && m->fmt == fmt)) {
+        // a new size or format: both copies again, once every queued present (which may read them) was submitted
+        vk_present_drain();
+        __atomic_store_n(&HL.cap_frame[0], 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&HL.cap_frame[1], 0, __ATOMIC_RELEASE);
+        if (!hl_ensure(c, &HL.cap[0], w, h, fmt, kHlUsage) || !hl_ensure(c, &HL.cap[1], w, h, fmt, kHlUsage)) return 0;
+    }
+    __atomic_store_n(&HL.cap_frame[k], 0, __ATOMIC_RELEASE);
+    hl_barrier(cb, src, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, kAll, VK_ACCESS_2_MEMORY_WRITE_BIT, kXfer,
+               VK_ACCESS_2_TRANSFER_READ_BIT);
+    hl_barrier(cb, m->img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, kAll, 0, kXfer,
+               VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    VkImageCopy cp = {};
+    cp.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level, layer, 1};
+    cp.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    cp.extent = {w, h, 1};
+    vkCmdCopyImage(cb, src, VK_IMAGE_LAYOUT_GENERAL, m->img, VK_IMAGE_LAYOUT_GENERAL, 1, &cp);
+    // the HUD's draws into src wait for the copy's read; the present reads the copy
+    hl_barrier(cb, src, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, kXfer, 0, kAll, 0);
+    hl_barrier(cb, m->img, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, kXfer, VK_ACCESS_2_TRANSFER_WRITE_BIT, kAll,
+               VK_ACCESS_2_MEMORY_READ_BIT);
+    HL.k = k;
+    __atomic_store_n(&HL.cap_frame[k], id, __ATOMIC_RELEASE);
+    if (!HL.captured++)
+        rt_log("dlssg: first HUD-less picture: frame %llu, %ux%u format %d", (unsigned long long)id, w, h, (int)fmt);
+    return 1;
+}
+
+static int is_8bit(VkFormat f) {
+    return f == VK_FORMAT_R8G8B8A8_UNORM || f == VK_FORMAT_R8G8B8A8_SRGB || f == VK_FORMAT_B8G8R8A8_UNORM ||
+           f == VK_FORMAT_B8G8R8A8_SRGB;
+}
+
+extern "C" int vk_dlssg_hudless_source(VkCommandBuffer cb, uint64_t id, VkFormat fmt, uint32_t w, uint32_t h,
+                                       VkImage *img) {
+    *img = VK_NULL_HANDLE;
+    if (!vk_dlssg_available() || !id) return 0;
+    int k = -1;
+    for (int i = 0; i < 2; i++)
+        if (__atomic_load_n(&HL.cap_frame[i], __ATOMIC_ACQUIRE) == id) k = i;
+    if (k < 0) return 0;
+    const HlImg *m = &HL.cap[k];
+    if (m->w != w || m->h != h) return 0;
+    if (m->fmt == fmt) return *img = m->img, 1;   // the float picture (HDR10's present reads the game's float picture)
+    if (!is_8bit(fmt) || is_8bit(m->fmt)) return 0;
+    // the 8-bit window texture: the game's last copy sRGB-encodes the float picture into it. The blit into an sRGB
+    // image encodes the same way; a UNORM window texture holds those codes as they are (a copy of the bytes).
+    VkCtx *c = vk_ctx();
+    int bgra = fmt == VK_FORMAT_B8G8R8A8_UNORM || fmt == VK_FORMAT_B8G8R8A8_SRGB;
+    VkFormat sf = bgra ? VK_FORMAT_B8G8R8A8_SRGB : VK_FORMAT_R8G8B8A8_SRGB;
+    if (!hl_ensure(c, &HL.srgb, w, h, sf, kHlUsage)) return 0;
+    hl_barrier(cb, HL.srgb.img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, kAll, 0, kXfer,
+               VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    VkImageBlit b = {};
+    b.srcSubresource = b.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    b.srcOffsets[1] = b.dstOffsets[1] = {(int32_t)w, (int32_t)h, 1};
+    vkCmdBlitImage(cb, m->img, VK_IMAGE_LAYOUT_GENERAL, HL.srgb.img, VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_NEAREST);
+    hl_barrier(cb, HL.srgb.img, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, kXfer, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+               kAll, VK_ACCESS_2_MEMORY_READ_BIT);
+    if (fmt == sf) return *img = HL.srgb.img, 1;
+    if (!hl_ensure(c, &HL.unorm, w, h, fmt, kHlUsage)) return 0;
+    hl_barrier(cb, HL.unorm.img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, kAll, 0, kXfer,
+               VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    VkImageCopy cp = {};
+    cp.srcSubresource = cp.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    cp.extent = {w, h, 1};
+    vkCmdCopyImage(cb, HL.srgb.img, VK_IMAGE_LAYOUT_GENERAL, HL.unorm.img, VK_IMAGE_LAYOUT_GENERAL, 1, &cp);
+    hl_barrier(cb, HL.unorm.img, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, kXfer, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+               kAll, VK_ACCESS_2_MEMORY_READ_BIT);
+    return *img = HL.unorm.img, 1;
+}
+
+extern "C" VkImage vk_dlssg_hudless_target(VkCommandBuffer cb, uint32_t w, uint32_t h, VkFormat fmt) {
+    if (!vk_dlssg_available() || !hl_ensure(vk_ctx(), &HL.bb, w, h, fmt, kHlUsage)) return VK_NULL_HANDLE;
+    // the last frame's copy by Streamline is done before this frame writes it
+    hl_barrier(cb, HL.bb.img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, kAll, 0, kXfer,
+               VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    return HL.bb.img;
+}
+
+extern "C" void vk_dlssg_hudless_tag(VkCommandBuffer cb, uint64_t id, VkImage target) {
+    if (!vk_dlssg_available() || !id) return;
+    if (!target && !HL.any) return;   // never tagged: nothing older to clear
+    sl::FrameToken *t = token(id);
+    if (!t) return;
+    sl::Result r;
+    if (target) {
+        hl_barrier(cb, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, kXfer,
+                   VK_ACCESS_2_TRANSFER_WRITE_BIT, kAll, VK_ACCESS_2_MEMORY_READ_BIT);
+        sl::Resource res = image_res(target, VK_NULL_HANDLE, HL.bb.fmt, HL.bb.w, HL.bb.h, kHlUsage);
+        sl::Extent ext{0, 0, HL.bb.w, HL.bb.h};
+        sl::ResourceTag tag(&res, sl::kBufferTypeHUDLessColor, sl::ResourceLifecycle::eOnlyValidNow, &ext);
+        r = slSetTagForFrame(*t, kViewport, &tag, 1, (sl::CommandBuffer *)cb);
+        if (r == sl::Result::eOk) {
+            if (!HL.tagged++)
+                rt_log("dlssg: first HUD-less picture tagged: frame %llu, %ux%u format %d", (unsigned long long)id,
+                       HL.bb.w, HL.bb.h, (int)HL.bb.fmt);
+            HL.any = 1;
+        }
+    } else {
+        sl::ResourceTag tag(nullptr, sl::kBufferTypeHUDLessColor, sl::ResourceLifecycle::eValidUntilPresent);
+        r = slSetTagForFrame(*t, kViewport, &tag, 1, (sl::CommandBuffer *)cb);
+        HL.null_tags++;
+    }
+    if (r != sl::Result::eOk) {
+        static int said;
+        if (said++ < 4) rt_log("dlssg: the HUD-less tag failed (%s)", res_name(r));
+    }
+}
+
 extern "C" void vk_dlssg_frame(void) {
     if (!vk_dlssg_available()) return;
     if (S.tags >= S.logged_tags + 3000) {
         S.logged_tags = S.tags;
-        rt_log("dlssg: %llu frames tagged (%llu without history), %llu tag failures", (unsigned long long)S.tags,
-               (unsigned long long)S.cuts, (unsigned long long)S.tag_fail);
+        rt_log("dlssg: %llu frames tagged (%llu without history), %llu tag failures; HUD-less: %llu copied, %llu "
+               "tagged, %llu presents without one", (unsigned long long)S.tags, (unsigned long long)S.cuts,
+               (unsigned long long)S.tag_fail, (unsigned long long)HL.captured, (unsigned long long)HL.tagged,
+               (unsigned long long)HL.null_tags);
     }
 }
 
@@ -532,6 +721,11 @@ extern "C" void vk_dlssg_shutdown(void) {
     if (!S.up) return;
     rt_log("dlssg: over the run %llu frames tagged (%llu without history), %llu tag failures", (unsigned long long)S.tags,
            (unsigned long long)S.cuts, (unsigned long long)S.tag_fail);
+    VkCtx *c = vk_ctx();
+    if (c) {   // the device is idle (vk_device.c destroy_all)
+        for (int i = 0; i < 2; i++) hl_free(c, &HL.cap[i]), HL.cap_frame[i] = 0;
+        hl_free(c, &HL.srgb), hl_free(c, &HL.unorm), hl_free(c, &HL.bb);
+    }
     slShutdown();
     S.up = S.supported = 0;
 }
@@ -568,6 +762,24 @@ extern "C" int vk_dlssg_tag(VkCommandBuffer cb, uint64_t frame_id, const VkFgSce
     (void)cb, (void)frame_id, (void)s, (void)depth_view, (void)mv_view, (void)rows, (void)minus_w, (void)jitter_x,
         (void)jitter_y;
     return 0;
+}
+extern "C" int vk_dlssg_hudless_capture(VkCommandBuffer cb, uint64_t frame_id, VkImage src, VkFormat fmt, uint32_t level,
+                                        uint32_t layer, uint32_t w, uint32_t h) {
+    (void)cb, (void)frame_id, (void)src, (void)fmt, (void)level, (void)layer, (void)w, (void)h;
+    return 0;
+}
+extern "C" int vk_dlssg_hudless_source(VkCommandBuffer cb, uint64_t frame_id, VkFormat fmt, uint32_t w, uint32_t h,
+                                       VkImage *img) {
+    (void)cb, (void)frame_id, (void)fmt, (void)w, (void)h;
+    *img = VK_NULL_HANDLE;
+    return 0;
+}
+extern "C" VkImage vk_dlssg_hudless_target(VkCommandBuffer cb, uint32_t w, uint32_t h, VkFormat fmt) {
+    (void)cb, (void)w, (void)h, (void)fmt;
+    return VK_NULL_HANDLE;
+}
+extern "C" void vk_dlssg_hudless_tag(VkCommandBuffer cb, uint64_t frame_id, VkImage target) {
+    (void)cb, (void)frame_id, (void)target;
 }
 extern "C" void vk_dlssg_frame(void) {}
 extern "C" void vk_dlssg_shutdown(void) {}

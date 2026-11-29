@@ -370,6 +370,7 @@ static struct {
     VkExecTarget hud_t, win;     // the output-sized target the scene is scaled into; the window texture
     float cam_dr[2];             // the viewport depth range of the draw cam_addr was noted at
     int fg_mv_ok;                // the frame's motion is in the motion image (fg_motion)
+    int sl_ok;                   // DLSS frame generation tagged this frame's inputs (dlssg_tag): its HUD-less copy may go
     int fsr;                     // the AMD FSR engine (UPSCALER_FSR3 or UPSCALER_FSR4, picked at start), 0: DLSS
 } D = {.mv_ok = -1, .cfg_seen = ~0u};
 #define DLSS_SIZES (sizeof D.sizes / sizeof D.sizes[0])
@@ -1796,7 +1797,7 @@ static void dlssg_tag(VkExec *ex, const VkExecTarget *z, VkImageView zv, struct 
     int cut = vk_fg_camera(cam, nvn_depth_minus_w(), D.cam_dr, &s);
     s.reset = reset || cut;
     rec_drain();
-    vk_dlssg_tag(ex->cb, vk_reflex_submit_id(), &s, zv, e->mv_view, cam, nvn_depth_minus_w(), jx, jy);
+    D.sl_ok = vk_dlssg_tag(ex->cb, vk_reflex_submit_id(), &s, zv, e->mv_view, cam, nvn_depth_minus_w(), jx, jy);
     vk_exec_draw_new_cb(ex);
 }
 
@@ -1859,7 +1860,7 @@ static int rgba8(VkFormat f) {
 }
 
 void vk_dlaa_hud(VkExec *ex) {
-    if (!D.fg_mv_ok || !D.armed || !D.ended || !D.bloom || D.fin || ex->chunked) return;
+    if (!(D.fg_mv_ok || D.sl_ok) || !D.armed || !D.ended || !D.bloom || D.fin || ex->chunked) return;
     const VkExecTarget *c = &ex->color[0];
     if (ex->pass_ncolor != 1 || !c->image || ex->depth.image || c->level || c->is3d || c->samples > 1) return;
     unsigned o[2], sc[2];
@@ -1886,7 +1887,11 @@ void vk_dlaa_hud(VkExec *ex) {
     VkExecTarget p = *pic;
     vk_exec_pass_end(ex);
     vk_exec_barrier(ex);   // what drew the picture is done
-    vk_fg_hudless(ex->cb, p.image, p.format, p.level, p.base_layer, p.width, p.height);
+    if (D.sl_ok)   // DLSS frame generation: the copy for the present thread, which makes it like the back buffer
+        vk_dlssg_hudless_capture(ex->cb, vk_reflex_submit_id(), p.image, p.format, p.level, p.base_layer, p.width,
+                                 p.height);
+    else
+        vk_fg_hudless(ex->cb, p.image, p.format, p.level, p.base_layer, p.width, p.height);
     ex->recorded += 4;
     ex->dirty = VK_EXEC_DIRTY_ALL;
     vk_exec_pass_begin(ex);
@@ -1894,7 +1899,7 @@ void vk_dlaa_hud(VkExec *ex) {
 }
 
 void vk_dlaa_sub_end(VkExec *ex) {
-    if (!D.fin || D.gen || ex->chunked) return;
+    if (!D.fin || D.gen || ex->chunked || D.sl_ok) return;   // DLSS-G generates in Streamline's present
     D.gen = 1;
     uint64_t c0 = kern_now_ns();
     vk_exec_barrier(ex);   // the window texture is drawn
@@ -1987,10 +1992,11 @@ void vk_dlaa_frame(void) {
                engine_value(fsr));
     int fg = fsr && on ? 0 : vk_fg_wanted(on && !D.failed);
     // DLSS frame generation reads the scene's end: with DLSS on its point does (evaluate), with it off the scene is
-    // followed as for FSR 3's (fg_motion)
-    if (vk_dlssg_available() && !(on && !D.failed)) fg = 1;
+    // followed as for FSR 3's (fg_motion). Either way the scene is followed to the HUD's first draw (vk_dlaa_hud) for
+    // the HUD-less picture.
+    if (vk_dlssg_available()) fg = 1;
     vk_dlssg_frame();
-    D.bloom = D.hud = D.hud_wait = D.fin = D.gen = D.fg_mv_ok = 0;
+    D.bloom = D.hud = D.hud_wait = D.fin = D.gen = D.fg_mv_ok = D.sl_ok = 0;
     if (on != D.on || fg != D.fg) {
         if (on != D.on)
             rt_log("dlaa: %s%s%s", on ? "on" : "off", on && fsr ? " with " : "",

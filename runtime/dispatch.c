@@ -62,7 +62,7 @@ void rt_fatal(const char *fmt, ...) {
     fflush(stdout);
     fflush(stderr);
     lw_fatal(why);   // before the game window: the loading window shows the report until the player closes it
-    _Exit(70);
+    plat_exit(70);   // through plat_exit's hook (frame_gen = dlssg: Streamline stays loaded, vk_dlssg_exit)
 }
 
 static const RtModule *module_at(uint64_t pc) {

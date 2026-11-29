@@ -93,8 +93,7 @@ void gfx_window_closed(void) {
         plat_setenv("TOTK_REEXEC", NULL);   // the new process counts its own address-space retries (memory.c)
         if (!plat_restart()) rt_log("gfx: the restart could not start the game again");
     }
-    vk_dlssg_exit(0);
-    plat_exit(0);
+    plat_exit(0);   // with frame_gen = dlssg its hook ends the process without unloading Streamline (vk_dlssg_exit)
 }
 
 void gfx_window_request_restart(void) {
@@ -417,7 +416,16 @@ void vk_reflex_present_frame(uint64_t id) {
 }
 
 void vk_reflex_marker(int marker, uint64_t pid) {
-    if (vk_dlssg_available()) { vk_dlssg_marker(marker, pid); return; }   // Streamline's PCL markers (DLSS-G)
+    if (vk_dlssg_available()) {   // Streamline's PCL markers (DLSS-G)
+        // Streamline sets them with vkSetLatencyMarkerNV on the swapchain, which Vulkan wants externally synchronised
+        // with the acquire and the present (they run under g_pl on the present thread), as for the port's own markers
+        // below. The Reflex sleep stays outside the lock: Streamline's slReflexSleep also waits for the frame's start
+        // inside the call, and holding g_pl through that wait would stall the presents it waits for.
+        plat_rmutex_lock(&g_pl);
+        vk_dlssg_marker(marker, pid);
+        plat_rmutex_unlock(&g_pl);
+        return;
+    }
     VkCtx *c = vk_ctx();
     if (!c || !c->has_nv_reflex || !g_reflex_marker || g_reflex_mode <= 0 || !g_sc || !pid) return;
     plat_rmutex_lock(&g_pl);
@@ -434,7 +442,11 @@ void vk_reflex_marker(int marker, uint64_t pid) {
 
 void vk_reflex_sleep(void) {
     if (vk_dlssg_available()) {   // Streamline's Reflex sleep, for the frame about to begin (vk_reflex_frame_begin)
+        // slReflexSleep calls vkLatencySleepNV on the swapchain and waits for its semaphore before it returns. Keep
+        // both parts under the swapchain lock so acquire and present cannot use the swapchain at the same time.
+        plat_rmutex_lock(&g_pl);
         vk_dlssg_sleep(__atomic_load_n(&g_reflex_frame_next, __ATOMIC_RELAXED) + 1);
+        plat_rmutex_unlock(&g_pl);
         return;
     }
     VkCtx *c = vk_ctx();
@@ -880,6 +892,54 @@ void gfx_fit_rect(int cw, int ch, int dw, int dh, int out[4]) {
 static volatile int32_t g_hold;
 void gfx_present_hold(int on) { plat_xchg32(&g_hold, on != 0); }
 
+// DLSS frame generation's HUD-less picture for the frame this blit shows (g_blit_pid): the copy the replay took before
+// the HUD's first draw (vk_dlssg.h), made into a twin of the back buffer by the same steps present_image makes the back
+// buffer from the game's picture (black bars, HDR10 encode or colour adjustment, FSR or the blit; not the menu overlay,
+// which is UI), recorded first in cb and tagged for the frame. The vk_hdr/vk_color/vk_fsr calls take slots FRAMES * 2
+// on, apart from present_image's own (their source views are per slot); the intermediates they share are written
+// again by present_image's calls after this blit read them, which their barriers order (from every stage, UNDEFINED).
+// A frame without a copy gets a null tag.
+static void dlssg_hudless(VkCommandBuffer cb, unsigned slot, VkFormat fmt, int w, int h, const int rect[4],
+                          const int to[4]) {
+    uint64_t id = g_blit_pid;
+    VkImage src = VK_NULL_HANDLE, bb = VK_NULL_HANDLE;
+    if (vk_dlssg_hudless_source(cb, id, fmt, (uint32_t)w, (uint32_t)h, &src))
+        bb = vk_dlssg_hudless_target(cb, g_sc_ext.width, g_sc_ext.height, g_sc_fmt);
+    if (!bb) {
+        vk_dlssg_hudless_tag(cb, id, VK_NULL_HANDLE);
+        return;
+    }
+    int cw = rect[2], ch = rect[3];
+    unsigned hs = slot + FRAMES * 2;
+    if (to[2] != (int)g_sc_ext.width || to[3] != (int)g_sc_ext.height) {
+        VkClearColorValue black = {.float32 = {0, 0, 0, 1}};
+        VkImageSubresourceRange all = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        vkCmdClearColorImage(cb, bb, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &all);
+        sync_barrier(cb, bb, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                     VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                     VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    }
+    VkImage graded = g_sc_hdr ? vk_hdr_encode(cb, hs, src, fmt, rect) : vk_color_record(cb, hs, src, fmt, rect);
+    const int grect[4] = {0, 0, cw, ch};
+    VkImage psrc = graded ? graded : src;
+    VkFormat pfmt = graded ? VK_FORMAT_R16G16B16A16_SFLOAT : fmt;
+    const int *prect = graded ? grect : rect;
+    if (!vk_fsr_record(cb, hs, psrc, pfmt, graded ? cw : w, graded ? ch : h, prect, bb, to)) {
+        sync_barrier(cb, psrc, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                     VK_ACCESS_2_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+        VkImageBlit region = {
+            .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+            .srcOffsets = {{prect[0], prect[1], 0}, {prect[0] + cw, prect[1] + ch, 1}},
+            .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+            .dstOffsets = {{to[0], to[1], 0}, {to[0] + to[2], to[1] + to[3], 1}}};
+        vkCmdBlitImage(cb, psrc, VK_IMAGE_LAYOUT_GENERAL, bb, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region,
+                       VK_FILTER_LINEAR);
+        sync_barrier(cb, psrc, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT, 0,
+                     VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0);
+    }
+    vk_dlssg_hudless_tag(cb, id, bb);
+}
+
 // pair: 0 a present of its own; 1 frame generation's generated picture, the first of a pair; 2 the game's frame after
 // it, which leaves the first blit's present waiting in front of its own and draws the menu as that blit laid it out.
 // Returns 1 when the blit was submitted.
@@ -966,6 +1026,7 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
                      VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
                      VK_ACCESS_2_TRANSFER_WRITE_BIT);
     }
+    if (pair == 0 && general && vk_dlssg_available()) dlssg_hudless(cb, slot, fmt, w, h, rect, to);
     // Colour adjustment (TOTK_COLOR_*, vk_color.c), or on an HDR10 swapchain the PQ encode (vk_hdr.c; the adjustment is
     // for SDR): a copy of the crop takes the game image's place below
     VkImage graded = !general ? VK_NULL_HANDLE : g_sc_hdr ? vk_hdr_encode(cb, slot, src, fmt, rect)

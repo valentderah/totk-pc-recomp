@@ -1458,12 +1458,17 @@ int plat_stderr_path(char *out, size_t cap) {
 int __llvm_profile_dump(void);
 #endif
 
+static void (*volatile g_exit_hook)(int);
+void plat_exit_hook(void (*hook)(int code)) { g_exit_hook = hook; }
+
 void plat_exit(int code) {
 #ifdef TOTK_PGO_GEN
     __llvm_profile_dump();
 #endif
     fflush(stdout);
     fflush(stderr);
+    void (*hook)(int) = g_exit_hook;
+    if (hook) hook(code);
     _exit(code);
 }
 
