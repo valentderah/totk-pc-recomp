@@ -1451,20 +1451,36 @@ static uint64_t r_read_waits, r_read_ticks, r_read_max;   // shadow_lock: over t
 
 // ---------------------------------------------------------------- TOTK_SYNC_AHEAD=1 in place (vk_ahead.h)
 // Without shadow storage a GPU write into CPU-visible memory lands in guest memory on the GPU timeline: directly, or
-// through the mirror's write-back at the end of its submission (vk_mem_mirror_end). Once the frame wait returns a frame
-// early those bytes can still be on their way. aw: the writes recorded and not known done, {lo, hi, fence}; pruned
-// when a value completes (aw_prune), bounded: a full list joins a new write with its nearest entry (wider, never
-// narrower, so a reader waits for at least what it must). Used by the invalidates below and the staged mirror syncs.
+// through the mirror's write-back at the end of the part that wrote it (vk_mem_mirror_part_end) or of its submission
+// (vk_mem_mirror_end). Once the frame wait returns a frame early those bytes can still be on their way. aw: the writes
+// recorded and not known done, {lo, hi, fence, seq}; pruned when a value completes (aw_prune), bounded: a full list
+// joins a new write with its nearest entry (wider, never narrower, so a reader waits for at least what it must). Used
+// by the invalidates below and the staged mirror syncs.
+// seq: the part (vk_sync_part_seq) whose signal says the bytes are in guest memory: the part a write into an imported
+// pool was recorded in, the part whose end merged or copied a mirror's range back. A reader waits for that part, not
+// the whole value, as MacNativeGames' glue readback waits for its writer's chunk (nvnMemoryPoolInvalidateMappedRange,
+// TOTK_SYNC_LAG). 0: not known (a chunked submission, TOTK_SYNC_AHEAD_PARTS=0): the whole value. Parts are numbered in
+// queue order across values, so the larger of two numbers covers both writes (seq_join).
 #define AW_N 2048
-typedef struct { uint64_t lo, hi, fence; } AWrite;
+typedef struct { uint64_t lo, hi, fence, seq; } AWrite;
 static PlatMutex aw_lock = PLAT_MUTEX_INIT;   // after every other lock of this file
 static AWrite aw[AW_N];
 static int naw, aw_peak;
 static uint64_t aw_joined;
 // Run totals (aw_lock): invalidate waits, staged sync bytes and calls, CPU time of the copies, waits for an earlier
-// write-back into a synced range
+// write-back into a synced range; of the waits, those for a part before the writer's last (early), and the staged
+// syncs that waited for a write-back of an earlier part of their own value (self)
 static uint64_t ah_rd_waits, ah_rd_ns, ah_rd_max, ah_stage_bytes, ah_stage_n, ah_stage_ns, ah_ov_waits, ah_ov_ns, ah_ov_max;
+static uint64_t ah_rd_early_n, ah_rd_early_ns, ah_ov_early_n, ah_ov_early_ns, ah_self_n, ah_self_ns, ah_part_merges,
+    ah_part_barriers;
 static uint64_t ah_inplace_bytes;   // mirror sync bytes still copied from guest memory on the GPU (TOTK_SYNC_AHEAD_MSYNC=0)
+// Replay thread: the parts of the submission being recorded take part numbers (latched per part, so A/B blocks of
+// TOTK_SYNC_AHEAD_PARTS switch between parts), and whether the part noted a GPU write into CPU-visible memory.
+static int part_on, part_direct;
+
+static uint64_t part_seq_now(void) { return part_on ? vk_sync_part_seq() : 0; }
+int vk_mem_parts_on(void) { return part_seq_now() != 0; }
+static uint64_t seq_join(uint64_t a, uint64_t b) { return !a || !b ? 0 : a > b ? a : b; }
 
 static void aw_prune(uint64_t done) {   // aw_lock
     int k = 0;
@@ -1473,12 +1489,13 @@ static void aw_prune(uint64_t done) {   // aw_lock
     naw = k;
 }
 
-static void aw_add(uint64_t lo, uint64_t hi, uint64_t fence) {
+static void aw_add(uint64_t lo, uint64_t hi, uint64_t fence, uint64_t seq) {
     if (hi <= lo) return;
     plat_mutex_lock(&aw_lock);
     for (int i = naw; i-- > 0 && i >= naw - 16;)   // the same range again, as the replay notes it draw after draw
         if (aw[i].lo == lo && aw[i].hi == hi) {
-            if (fence > aw[i].fence) aw[i].fence = fence;
+            if (fence > aw[i].fence) aw[i].fence = fence, aw[i].seq = seq;
+            else if (fence == aw[i].fence) aw[i].seq = seq_join(aw[i].seq, seq);
             plat_mutex_unlock(&aw_lock);
             return;
         }
@@ -1493,9 +1510,10 @@ static void aw_add(uint64_t lo, uint64_t hi, uint64_t fence) {
         if (lo < aw[m].lo) aw[m].lo = lo;
         if (hi > aw[m].hi) aw[m].hi = hi;
         if (fence > aw[m].fence) aw[m].fence = fence;
+        aw[m].seq = seq_join(aw[m].seq, seq);
         aw_joined++;
     } else {
-        aw[naw++] = (AWrite){lo, hi, fence};
+        aw[naw++] = (AWrite){lo, hi, fence, seq};
         if (naw > aw_peak) aw_peak = naw;
     }
     plat_mutex_unlock(&aw_lock);
@@ -1507,6 +1525,14 @@ static uint64_t aw_writer(uint64_t lo, uint64_t hi, uint64_t done, uint64_t belo
     for (int i = 0; i < naw; i++)
         if (aw[i].fence > done && aw[i].fence < below && aw[i].fence > w && aw[i].lo < hi && aw[i].hi > lo) w = aw[i].fence;
     return w;
+}
+
+// aw_lock: the part to wait for so that value w's writes into [lo, hi) are in guest memory, 0: the whole value
+static uint64_t aw_seq(uint64_t lo, uint64_t hi, uint64_t w) {
+    uint64_t q = UINT64_MAX;
+    for (int i = 0; i < naw; i++)
+        if (aw[i].fence == w && aw[i].lo < hi && aw[i].hi > lo) q = q == UINT64_MAX ? aw[i].seq : seq_join(q, aw[i].seq);
+    return q == UINT64_MAX ? 0 : q;
 }
 
 static void ah_time(uint64_t *n, uint64_t *ns, uint64_t *mx, uint64_t dt) {
@@ -1568,6 +1594,7 @@ static void ahead_read(uint64_t addr, uint64_t size) {
     plat_mutex_lock(&aw_lock);
     aw_prune(done);
     uint64_t w = aw_writer(addr, addr + size, done, UINT64_MAX), wait = !known && w && w <= g ? w : 0;
+    uint64_t seq = wait ? aw_seq(addr, addr + size, wait) : 0;
     plat_mutex_unlock(&aw_lock);
     if (known || !w || wait) *e = (SRead){addr, size, now};
     plat_mutex_unlock(&shadow_lock);
@@ -1575,9 +1602,11 @@ static void ahead_read(uint64_t addr, uint64_t size) {
     uint64_t t0 = qpc();
     {
         NVN_BLOCKING();
-        vk_sync_fence_wait(wait, UINT64_MAX);
+        vk_sync_part_wait(seq, wait);
     }
-    ah_time(&ah_rd_waits, &ah_rd_ns, &ah_rd_max, qpc() - t0);
+    uint64_t dt = qpc() - t0, last = seq ? vk_sync_last_part(wait) : 0;
+    ah_time(&ah_rd_waits, &ah_rd_ns, &ah_rd_max, dt);
+    if (seq && seq < last) ah_time(&ah_rd_early_n, &ah_rd_early_ns, NULL, dt);
 }
 
 // --probe-vkmem: the pending-write list with values no submission has: the newest overlapping writer below a bound,
@@ -1591,11 +1620,25 @@ int vk_mem_ahead_selftest(void) {
     memcpy(saved, aw, sizeof aw);
     naw = 0;
     plat_mutex_unlock(&aw_lock);
-    aw_add(a, a + 0x100, f);
-    aw_add(a + 0x80, a + 0x200, f + 1);
-    aw_add(a, a + 0x100, f);   // the same range again: no new entry
+    // part numbers: the same range of one value keeps the later part, one write of an unknown part makes the value's
+    // whole wait, a newer value's write replaces the part
+    aw_add(a, a + 0x100, f, 5);
+    aw_add(a, a + 0x100, f, 7);
+    aw_add(a + 0x200, a + 0x300, f, 0);
+    aw_add(a + 0x400, a + 0x500, f, 3);
+    aw_add(a + 0x400, a + 0x500, f + 1, 9);
     plat_mutex_lock(&aw_lock);
-    if (naw != 2) bad = 1;
+    if (aw_seq(a, a + 0x10, f) != 7) bad = 8;
+    else if (aw_seq(a, a + 0x300, f) != 0) bad = 9;
+    else if (aw_seq(a + 0x400, a + 0x410, f + 1) != 9 || aw_seq(a + 0x400, a + 0x410, f) != 0) bad = 10;
+    naw = 0;
+    plat_mutex_unlock(&aw_lock);
+    aw_add(a, a + 0x100, f, 0);
+    aw_add(a + 0x80, a + 0x200, f + 1, 0);
+    aw_add(a, a + 0x100, f, 0);   // the same range again: no new entry
+    plat_mutex_lock(&aw_lock);
+    if (bad) {
+    } else if (naw != 2) bad = 1;
     else if (aw_writer(a, a + 0x40, 0, UINT64_MAX) != f) bad = 2;
     else if (aw_writer(a + 0xc0, a + 0xd0, 0, UINT64_MAX) != f + 1) bad = 3;
     else if (aw_writer(a + 0xc0, a + 0xd0, 0, f + 1) != f) bad = 4;   // below the value being recorded
@@ -1606,9 +1649,10 @@ int vk_mem_ahead_selftest(void) {
     }
     int fill = AW_N - naw;   // the entry check 6 left stays: fill up to exactly AW_N, so only the next add joins
     plat_mutex_unlock(&aw_lock);
-    for (int i = 0; !bad && i < fill; i++) aw_add(a + 0x1000 * (uint64_t)(i + 1), a + 0x1000 * (uint64_t)(i + 1) + 0x10, f + 2);
+    for (int i = 0; !bad && i < fill; i++)
+        aw_add(a + 0x1000 * (uint64_t)(i + 1), a + 0x1000 * (uint64_t)(i + 1) + 0x10, f + 2, 0);
     uint64_t lo = a + 0x1000 * (AW_N + 8);
-    if (!bad) aw_add(lo, lo + 0x10, f + 3);   // full: joined with the nearest
+    if (!bad) aw_add(lo, lo + 0x10, f + 3, 0);   // full: joined with the nearest
     plat_mutex_lock(&aw_lock);
     if (!bad && (naw != AW_N || aw_joined != joined0 + 1 || aw_writer(lo, lo + 0x10, 0, UINT64_MAX) != f + 3)) bad = 7;
     memcpy(aw, saved, sizeof aw);
@@ -1625,6 +1669,12 @@ void vk_mem_ahead_log(void) {
            "joined", (unsigned long long)ah_rd_waits, qpc_ms(ah_rd_ns), qpc_ms(ah_rd_max), ah_stage_bytes / 1048576.0,
            (unsigned long long)ah_stage_n, qpc_ms(ah_stage_ns), (unsigned long long)ah_ov_waits, qpc_ms(ah_ov_ns),
            qpc_ms(ah_ov_max), ah_inplace_bytes / 1048576.0, aw_peak, (unsigned long long)aw_joined);
+    rt_log("mem: sync-ahead waits for the writing part: game reads %llu (%.1f ms) and staged syncs %llu (%.1f ms) "
+           "waited for a part before their writer's last; staged syncs waited for an earlier part of their own value "
+           "%llu times, %.1f ms; parts that merged mirrors back %llu, made GPU writes visible to the CPU %llu",
+           (unsigned long long)ah_rd_early_n, qpc_ms(ah_rd_early_ns), (unsigned long long)ah_ov_early_n,
+           qpc_ms(ah_ov_early_ns), (unsigned long long)ah_self_n, qpc_ms(ah_self_ns), (unsigned long long)ah_part_merges,
+           (unsigned long long)ah_part_barriers);
     plat_mutex_unlock(&aw_lock);
 }
 
@@ -1676,8 +1726,9 @@ int vk_mem_shadow_deferred(void) { return ndq; }
 void vk_mem_gpu_pending(uint64_t addr, uint64_t size) {
     if (vk_ahead_on) vk_ahead_gpu_write(addr, size, AHW_WRITE, 0);
     if (vk_ahead_g.lag && size) {
-        uint64_t f = vk_exec_recording_fence();
-        aw_add(addr, addr + size, f ? f : vk_sync_issued() + 1);
+        uint64_t f = vk_exec_recording_fence(), seq = f ? part_seq_now() : 0;
+        if (seq) part_direct = 1;   // the part's end makes it visible to the CPU (vk_mem_mirror_part_end)
+        aw_add(addr, addr + size, f ? f : vk_sync_issued() + 1, seq);
     }
     if (!shadow_on || !size) return;
     uint64_t lo = addr, hi = addr + size;
@@ -2311,6 +2362,12 @@ typedef struct { VkBuffer buf; VmaAllocation alloc; uint64_t size, used; int hos
 typedef struct { int n; SnapChunk c[]; } SnapFree;   // a submission's chunks and range lists, pooled at its fence
 static SnapRange *snl;              // replay: this submission's merged ranges; [0, snl_copied) have their snapshot copy
 static int nsnl, csnl, snl_copied;
+// replay: [0, snl_merged) were merged back at the end of an earlier part (vk_mem_mirror_part_end) and are closed: a
+// later write of the same range takes a new one, whose snapshot is the state after that merge. Merged twice against
+// one snapshot, a word the later part put back to its old value would keep the earlier part's value.
+static int snl_merged;
+static int list_k = -1;             // replay: the chunk the merge range lists of this submission go in, -1 none yet
+static uint64_t list_used;
 static SnapChunk *chunks;           // replay: this submission's snapshot chunks and merge range lists
 static int nchunks, cchunks;
 // Chunks a finished submission used (snap_free) wait here for chunk_new, so a frame with merges creates no buffer once
@@ -2403,9 +2460,10 @@ static int chunk_new(uint64_t size, int host) {
     return nchunks++;
 }
 
-// Record time: room in a snapshot chunk for [off, off+size) of r's mirror, once per submission. 0: plain copy instead.
+// Record time: room in a snapshot chunk for [off, off+size) of r's mirror, once per submission and part merge (see
+// snl_merged). 0: plain copy instead.
 static int snap_add(PoolRec *r, uint64_t off, uint64_t size) {
-    for (int i = nsnl; i-- > 0;)
+    for (int i = nsnl; i-- > snl_merged;)
         if (snl[i].r == r && snl[i].off == off && snl[i].size == size) return 1;
     int k = -1;
     for (int i = nchunks; i-- > 0;)   // the newest snapshot chunk, if the range fits
@@ -2450,33 +2508,39 @@ static void merge_dispatch(VkCommandBuffer cb, const SnapRange *s, int n, uint64
     vkCmdDispatch(cb, (total + 63) / 64, 1, 1);
 }
 
-// vk_mem_mirror_end: the merge dispatches of this submission's ranges. Returns the commands recorded; 0 with nsnl
-// left as it was when the range list cannot be allocated (the caller copies them plainly).
-static int wb_merge_record(VkCommandBuffer cb) {
+// merge_back: the merge dispatches of the ranges snl[from, nsnl). Returns the commands recorded; 0 when the range list
+// cannot be allocated (the caller copies them plainly).
+static int wb_merge_record(VkCommandBuffer cb, int from) {
     VkCtx *c = vk_ctx();
     uint64_t align = c->props.limits.minStorageBufferOffsetAlignment;
     if (align < 16) align = 16;
-    SnapRange *s = malloc(sizeof *s * (size_t)nsnl);
+    int n = nsnl - from;   // the ranges merged here, in s[]
+    SnapRange *s = malloc(sizeof *s * (size_t)(n ? n : 1));
     if (!s) rt_fatal("vk: out of memory");
-    memcpy(s, snl, sizeof *s * (size_t)nsnl);
-    qsort(s, (size_t)nsnl, sizeof *s, snap_cmp);
-    // the range lists: at most one 16-byte entry per range, each dispatch's list at an aligned offset
-    int list = chunk_new((uint64_t)nsnl * 16 + (uint64_t)nsnl * align, 1);
-    if (list < 0) { free(s); return 0; }
-    chunks[list].used = UINT64_MAX;   // not a snapshot chunk
+    memcpy(s, snl + from, sizeof *s * (size_t)n);
+    qsort(s, (size_t)n, sizeof *s, snap_cmp);
+    // the range lists: at most one 16-byte entry per range, each dispatch's list at an aligned offset; the merges of a
+    // submission's parts share one chunk while it has room
+    uint64_t need = (uint64_t)n * 16 + (uint64_t)n * align;
+    int list = list_k;
+    if (list < 0 || chunks[list].size - list_used < need) {
+        if ((list = chunk_new(need, 1)) < 0) { free(s); return 0; }
+        chunks[list].used = UINT64_MAX;   // not a snapshot chunk
+        list_k = list, list_used = 0;
+    }
     VmaAllocationInfo li;
     vmaGetAllocationInfo(c->vma, chunks[list].alloc, &li);
     uint32_t *lm = li.pMappedData;
-    uint64_t lo = 0;
+    uint64_t lo = list_used;
     int rec = 0;
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, WM.pipe);
-    for (int i = 0; i < nsnl;) {
+    for (int i = 0; i < n;) {
         uint64_t base = s[i].off & ~(align - 1), end = s[i].off + s[i].size;
         uint32_t total = 0;
         int j = i;
         lo = (lo + align - 1) & ~(align - 1);
         uint64_t l0 = lo;
-        for (; j < nsnl && s[j].r == s[i].r && s[j].chunk == s[i].chunk; j++) {
+        for (; j < n && s[j].r == s[i].r && s[j].chunk == s[i].chunk; j++) {
             uint64_t e = s[j].off + s[j].size > end ? s[j].off + s[j].size : end;
             if (j > i && (e - base > MERGE_SPAN || total + s[j].size / 4 > MERGE_WORDS)) break;
             end = e;
@@ -2493,9 +2557,32 @@ static int wb_merge_record(VkCommandBuffer cb) {
         i = j;
     }
     vmaFlushAllocation(c->vma, chunks[list].alloc, 0, VK_WHOLE_SIZE);
-    for (int i = 0; i < nsnl; i++) snl[i].r->wb_sub = msub;
+    list_used = lo;
+    for (int i = 0; i < n; i++) s[i].r->wb_sub = msub;
     free(s);
     return rec;
+}
+
+// The word merge of the open ranges snl[snl_merged, nsnl) into guest memory, noted as landing with part seq (0: the
+// value); a range list that cannot be allocated leaves them to the plain copies at the submission's end. Closes them.
+static int merge_back(VkCommandBuffer cb, uint64_t fence, uint64_t seq) {
+    // the merge reads the mirror the submission's shaders wrote and writes the imported buffers
+    mbarrier(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+             VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
+    int m = wb_merge_record(cb, snl_merged);
+    if (m && vk_ahead_g.lag)
+        for (int i = snl_merged; i < nsnl; i++)
+            aw_add(snl[i].r->import_lo + snl[i].off, snl[i].r->import_lo + snl[i].off + snl[i].size, fence, seq);
+    if (m && vk_ahead_on)   // the merge writes guest memory when the GPU runs it
+        for (int i = snl_merged; i < nsnl; i++) vk_ahead_read(snl[i].r->import_lo + snl[i].off, snl[i].size, AH_WBM, fence);
+    if (!m) {   // no range list: copy them plainly
+        for (int i = snl_merged; i < nsnl; i++) range_add(&wbl, &nwbl, &cwbl, 0, snl[i].r, snl[i].off, snl[i].size);
+    }
+    snl_merged = nsnl;
+    mbarrier(cb, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+             VK_PIPELINE_STAGE_2_HOST_BIT | VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+             VK_ACCESS_2_HOST_READ_BIT | VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
+    return m + 1;
 }
 
 static void snap_free(void *arg) {   // completion thread: the submission is done with its chunks
@@ -2636,6 +2723,7 @@ static void freeze_pass(void) {
 }
 
 void vk_mem_mirror_begin(void) {
+    part_on = vk_ahead_g.lag && RT_KNOB_ON(vk_ahead_g.parts), part_direct = 0;
     if (!vk_mirror_on) {   // import mode: the texture checks' snapshots still skip frozen regions
         // TOTK_SYNC_AHEAD=check notes in-place bindings where the replay resolves them: a new generation per submission
         // makes it resolve them again in each, as mirror mode does.
@@ -2648,7 +2736,8 @@ void vk_mem_mirror_begin(void) {
         return;
     }
     uint64_t t0 = qpc();
-    nsnl = snl_seal = snl_copied = nchunks = 0;   // the previous submission handed its chunks to snap_free
+    nsnl = snl_seal = snl_copied = snl_merged = nchunks = 0;   // the previous submission handed its chunks to snap_free
+    list_k = -1, list_used = 0;
     uint32_t prev = msub;
     msub = msub + 1 ? msub + 1 : 1;
     __atomic_add_fetch(&mirror_gen, 1, __ATOMIC_RELEASE);
@@ -2713,23 +2802,38 @@ static void free_shadow_stg(void *arg) {
 // staging now, on the replay thread, and the GPU copies the staging into the mirrors: the frame wait returns only after
 // the replay submitted the value (nvn_api_core.c gfx_replay_wait_value), so the GPU gets this frame's bytes even when
 // it runs the copy after the game wrote the next frame's. A range an earlier value still writes back into (aw) would
-// lose those GPU words, which a copy on the GPU timeline would have read after them: that value is waited for first
-// (mirror_lock released meanwhile; the sealed entries stay, as only the prologue takes them). Staging buffers of at
-// most STG_BLOCK / 2, freed when fence completes. Replay thread, mirror_lock held.
+// lose those GPU words, which a copy on the GPU timeline would have read after them: the part that wrote them back is
+// waited for first (mirror_lock released meanwhile; the sealed entries stay, as only the prologue takes them). That
+// part may be an earlier one of this value (vk_mem_mirror_part_end), already submitted: waited for too. Staging buffers
+// of at most STG_BLOCK / 2, freed when fence completes. Replay thread, mirror_lock held.
 static void stage_ranges(VkCommandBuffer cb, MRange *a, int n, uint64_t fence) {
-    uint64_t done = vk_sync_fence_done(), w = 0;
+    uint64_t done = vk_sync_fence_done(), w = 0, wseq = 0, self = 0, cur = vk_sync_part_seq();
     plat_mutex_lock(&aw_lock);
     aw_prune(done);
     for (int i = 0; i < n && naw; i++) {
-        uint64_t lo = a[i].r->import_lo + a[i].off, x = aw_writer(lo, lo + a[i].size, done, fence);
-        if (x > w) w = x;
+        uint64_t lo = a[i].r->import_lo + a[i].off, hi = lo + a[i].size, x = aw_writer(lo, hi, done, fence);
+        if (x) {
+            uint64_t q = aw_seq(lo, hi, x);
+            if (x > w) w = x, wseq = q;
+            else if (x == w) wseq = seq_join(wseq, q);
+        }
+        // this value's earlier parts: a part number below the part this prologue precedes, so already submitted
+        for (int j = 0; cur && j < naw; j++)
+            if (aw[j].fence == fence && aw[j].seq && aw[j].seq < cur && aw[j].lo < hi && aw[j].hi > lo && aw[j].seq > self)
+                self = aw[j].seq;
     }
     plat_mutex_unlock(&aw_lock);
-    if (w) {
+    if (w || self) {
         plat_mutex_unlock(&mirror_lock);
         uint64_t t0 = qpc();
-        vk_sync_fence_wait(w, UINT64_MAX);
-        ah_time(&ah_ov_waits, &ah_ov_ns, &ah_ov_max, qpc() - t0);
+        if (self) vk_sync_part_wait(self, 0);   // after every earlier value's part too
+        else vk_sync_part_wait(wseq, w);
+        uint64_t dt = qpc() - t0;
+        if (self) ah_time(&ah_self_n, &ah_self_ns, NULL, dt);
+        else {
+            ah_time(&ah_ov_waits, &ah_ov_ns, &ah_ov_max, dt);
+            if (wseq && wseq < vk_sync_last_part(w)) ah_time(&ah_ov_early_n, &ah_ov_early_ns, NULL, dt);
+        }
         plat_mutex_lock(&mirror_lock);
         a = pend;   // the list may have grown meanwhile
     }
@@ -2924,24 +3028,8 @@ static int verify_record(VkCommandBuffer cb, uint64_t fence) {
 int vk_mem_mirror_end(VkCommandBuffer cb, uint64_t fence) {
     if (!vk_mirror_on) return 0;
     int rec = 0;
-    if (nsnl) {
-        // the merge reads the mirror the submission's shaders wrote and writes the imported buffers
-        mbarrier(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
-                 VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
-        int m = wb_merge_record(cb);
-        if (m && vk_ahead_g.lag)
-            for (int i = 0; i < nsnl; i++)
-                aw_add(snl[i].r->import_lo + snl[i].off, snl[i].r->import_lo + snl[i].off + snl[i].size, fence);
-        if (m && vk_ahead_on)   // the merge writes guest memory when the GPU runs it
-            for (int i = 0; i < nsnl; i++) vk_ahead_read(snl[i].r->import_lo + snl[i].off, snl[i].size, AH_WBM, fence);
-        if (!m) {   // no range list: copy them plainly
-            for (int i = 0; i < nsnl; i++) range_add(&wbl, &nwbl, &cwbl, 0, snl[i].r, snl[i].off, snl[i].size);
-        }
-        rec += m + 1;
-        mbarrier(cb, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-                 VK_PIPELINE_STAGE_2_HOST_BIT | VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
-                 VK_ACCESS_2_HOST_READ_BIT | VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
-    }
+    uint64_t seq = part_seq_now();   // the last part's: its signal is the value's
+    if (snl_merged < nsnl) rec += merge_back(cb, fence, seq);
     if (nchunks) {   // the last part's prologue still records snapshot copies into them; back to the pool at the fence
         SnapFree *f = malloc(sizeof *f + sizeof(SnapChunk) * (size_t)nchunks);
         if (!f) rt_fatal("vk: out of memory");
@@ -2955,7 +3043,7 @@ int vk_mem_mirror_end(VkCommandBuffer cb, uint64_t fence) {
         for (int i = 0; i < nwbl; i++) wbl[i].r->wb_sub = msub;
         if (vk_ahead_g.lag)
             for (int i = 0; i < nwbl; i++)
-                aw_add(wbl[i].r->import_lo + wbl[i].off, wbl[i].r->import_lo + wbl[i].off + wbl[i].size, fence);
+                aw_add(wbl[i].r->import_lo + wbl[i].off, wbl[i].r->import_lo + wbl[i].off + wbl[i].size, fence, seq);
         if (vk_ahead_on)
             for (int i = 0; i < nwbl; i++) vk_ahead_read(wbl[i].r->import_lo + wbl[i].off, wbl[i].size, AH_WB, fence);
         mrep.wb_ranges += (uint64_t)nwbl;
@@ -2971,6 +3059,39 @@ int vk_mem_mirror_end(VkCommandBuffer cb, uint64_t fence) {
     for (size_t i = 0; i < sizeof macc / sizeof(uint64_t); i++) d[i] += s[i];
     plat_mutex_unlock(&mirror_stat_lock);
     memset(&mrep, 0, sizeof mrep);
+    return rec;
+}
+
+// TOTK_SYNC_AHEAD in place, at a split: the game reads a GPU result after its frame wait, which returns a frame early,
+// and the CPU copies a mirror sync out of guest memory at submit (stage_ranges); both wait for the GPU write to be in
+// guest memory. A mirror's merge at the submission's end made them wait for all of the value's GPU work: the reads in
+// a 4K fight came 4.4 parts after their write, on average. So the ranges this part's shaders wrote are merged back at
+// its end (merge_back: one barrier, the merge dispatches, a barrier to the host), and a part with a GPU write into an
+// imported pool ends with a barrier that makes those writes visible to the host; the waits then wait for this part's
+// signal (vk_sync_part_wait). Each merged range closes (snl_merged): a later write of it, in a later part, takes a new
+// snapshot, so the next merge writes only what changed after this one. The CPU's words keep their place as before: the
+// merge writes only words the GPU changed. TOTK_SYNC_AHEAD_PARTS=0: no part merges, waits for the whole value.
+int vk_mem_mirror_part_end(VkCommandBuffer cb, uint64_t fence) {
+    uint64_t seq = part_seq_now();
+    int rec = 0, merged = 0;
+    if (seq && vk_mirror_on) {
+        plat_mutex_lock(&mirror_lock);
+        if (snl_merged < nsnl) rec += merge_back(cb, fence, seq), merged = 1;
+        plat_mutex_unlock(&mirror_lock);
+    }
+    if (seq && part_direct && !merged) {
+        mbarrier(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_2_HOST_BIT,
+                 VK_ACCESS_2_HOST_READ_BIT);
+        rec++;
+    }
+    if (merged || (seq && part_direct)) {
+        plat_mutex_lock(&aw_lock);
+        if (merged) ah_part_merges++;
+        else ah_part_barriers++;
+        plat_mutex_unlock(&aw_lock);
+    }
+    part_direct = 0;
+    part_on = vk_ahead_g.lag && RT_KNOB_ON(vk_ahead_g.parts);   // for the next part
     return rec;
 }
 

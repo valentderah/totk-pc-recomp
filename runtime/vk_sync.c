@@ -36,6 +36,17 @@ static CmdSlot *slots;
 static int nslots;
 static int cur_slot;          // the slot vk_sync_submit records into now (an index: take_slot may move slots)
 static uint64_t cur_fence;    // the value of the submission being recorded
+// Part signals (TOTK_SYNC_AHEAD in place, vk_memory.c vk_mem_mirror_part_end): every part of a submission, each
+// vk_sync_split and the last part in vk_sync_submit, also signals part_sem with the next part number, so a CPU reader
+// of a GPU write waits for the part that wrote it (vk_sync_part_wait) instead of the whole value. A chunked replay
+// (vk_sync_parts_untracked) records its chunks on other threads, where a write's part is not known: its parts count as
+// none. part_last: the number of each recent value's last part, to tell a wait for an earlier part from one for the
+// value's end (the wait counters of vk_memory.c).
+#define PART_RING 256
+static VkSemaphore part_sem;
+static uint64_t part_seq;     // sub_lock (atomic for readers): the number the latest part submitted signals
+static int part_untracked;    // sub_lock: the submission being recorded has chunks
+static struct { uint64_t fence, seq; } part_last[PART_RING];
 
 // Shared with the completion thread (st_lock).
 static PlatMutex st_lock = PLAT_MUTEX_INIT;
@@ -320,6 +331,15 @@ void vk_sync_start(void) {
             if (vkSignalSemaphore(c->device, &si) != VK_SUCCESS) rt_fatal("vk: timeline restart at %llu", (unsigned long long)issued);
             now = issued;
         }
+        if (!part_sem) {   // a new device continues the part numbers too
+            VkSemaphoreTypeCreateInfo ti = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
+                                            .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE, .initialValue = part_seq};
+            VkSemaphoreCreateInfo si = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = &ti};
+            if (vkCreateSemaphore(c->device, &si, NULL, &part_sem) != VK_SUCCESS) {
+                part_sem = VK_NULL_HANDLE;
+                rt_log("vk: no part semaphore: CPU readers of GPU writes wait for the whole submission");
+            }
+        }
         plat_mutex_lock(&st_lock);
         issued = done = now;
         if (reserved < now) reserved = now;
@@ -422,10 +442,14 @@ VkCommandBuffer vk_sync_split(void) {
     VkCommandBuffer pro = prologue(c, cur_fence, 0);
     VkCommandBufferSubmitInfo cbi[2] = {{.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = pro},
                                         {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = cb}};
+    VkSemaphoreSubmitInfo psig = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = part_sem,
+                                  .value = part_seq + 1, .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
     VkSubmitInfo2 si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .commandBufferInfoCount = pro ? 2 : 1,
-                        .pCommandBufferInfos = pro ? cbi : cbi + 1};
+                        .pCommandBufferInfos = pro ? cbi : cbi + 1, .signalSemaphoreInfoCount = part_sem ? 1 : 0,
+                        .pSignalSemaphoreInfos = &psig};
     ts_submitted();
     VkResult r = rec_submit(&si);   // by the recorder when it recorded the part
+    if (part_sem) __atomic_store_n(&part_seq, part_seq + 1, __ATOMIC_RELEASE);
     if (r != VK_SUCCESS) {
         vk_device_fault_report(r);
         rt_fatal("vk: vkQueueSubmit2 of a part of value %llu failed (%d)", (unsigned long long)cur_fence, (int)r);
@@ -434,6 +458,33 @@ VkCommandBuffer vk_sync_split(void) {
     rec_begin(s->cb, cur_fence, VK_CRUMB_SUBMIT, cur_fence);
     ts_begin(s->cb);
     return s->cb;
+}
+
+uint64_t vk_sync_part_seq(void) {
+    return part_sem && !part_untracked ? __atomic_load_n(&part_seq, __ATOMIC_ACQUIRE) + 1 : 0;
+}
+
+void vk_sync_parts_untracked(void) { part_untracked = 1; }
+
+uint64_t vk_sync_last_part(uint64_t fence) {
+    uint64_t s = part_last[fence % PART_RING].seq;
+    return __atomic_load_n(&part_last[fence % PART_RING].fence, __ATOMIC_ACQUIRE) == fence ? s : 0;
+}
+
+int vk_sync_part_wait(uint64_t seq, uint64_t fence) {
+    if (!seq || !part_sem || (fence && fence > vk_sync_issued())) return fence ? vk_sync_fence_wait(fence, UINT64_MAX) : 1;
+    if (fence && vk_sync_fence_done() >= fence) return 1;
+    VkCtx *c = vk_ctx();
+    VkSemaphore sem[2] = {part_sem, c->timeline};
+    uint64_t val[2] = {seq, fence};
+    VkSemaphoreWaitInfo wi = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, .flags = VK_SEMAPHORE_WAIT_ANY_BIT,
+                              .semaphoreCount = fence ? 2 : 1, .pSemaphores = sem, .pValues = val};
+    uint64_t p0 = perf_begin();
+    VkResult r = vkWaitSemaphores(c->device, &wi, UINT64_MAX);
+    perf_end(PERF_FENCE, p0);
+    perf_gpu_wait(p0);
+    if (r != VK_SUCCESS) return fence ? vk_sync_fence_wait(fence, UINT64_MAX) : 0;   // a lost device: as the value does
+    return 1;
 }
 
 // Asynchronous replay (vk_backend.c): the value the next queued submission or present will signal. Values are handed
@@ -454,6 +505,7 @@ uint64_t vk_sync_submit(const uint64_t *handles, int n) {
     vk_mem_dirty_submit();   // TOTK_TRACE=perf: what a mirror would upload before this submit
     uint64_t fence = __atomic_load_n(&issued, __ATOMIC_ACQUIRE) + 1;
     cur_fence = fence;
+    part_untracked = 0;
     // Before the first object is resolved: what any thread destroys from here on waits for this value (vk_memory.c
     // defer), since the recording may already name it.
     vk_mem_note_fence(fence);
@@ -476,8 +528,10 @@ uint64_t vk_sync_submit(const uint64_t *handles, int n) {
     s = &slots[cur_slot];
     VkCommandBufferSubmitInfo cbi[2] = {{.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = pro},
                                         {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = s->cb}};
-    VkSemaphoreSubmitInfo sig = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = c->timeline,
-                                 .value = fence, .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
+    VkSemaphoreSubmitInfo sig[2] = {{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = c->timeline,
+                                     .value = fence, .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT},
+                                    {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = part_sem,
+                                     .value = part_seq + 1, .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT}};
     VkLatencySubmissionPresentIdNV lsid = {
         .sType = VK_STRUCTURE_TYPE_LATENCY_SUBMISSION_PRESENT_ID_NV,
         .pNext = NULL,
@@ -486,8 +540,8 @@ uint64_t vk_sync_submit(const uint64_t *handles, int n) {
     VkSubmitInfo2 si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
                         .pNext = (c->has_nv_reflex) ? &lsid : NULL,
                         .commandBufferInfoCount = (pro ? 1u : 0u) + (recorded ? 1u : 0u),
-                        .pCommandBufferInfos = pro ? cbi : cbi + 1, .signalSemaphoreInfoCount = 1,
-                        .pSignalSemaphoreInfos = &sig};
+                        .pCommandBufferInfos = pro ? cbi : cbi + 1, .signalSemaphoreInfoCount = part_sem ? 2 : 1,
+                        .pSignalSemaphoreInfos = sig};
     ts_submitted();
     if (recorded && c->has_nv_reflex) vk_reflex_marker(2, lsid.presentID);   // VK_LATENCY_MARKER_RENDERSUBMIT_START_NV
     VkResult r = rec_submit(&si);   // by the recorder when it recorded the part
@@ -497,6 +551,11 @@ uint64_t vk_sync_submit(const uint64_t *handles, int n) {
         rt_fatal("vk: vkQueueSubmit2 of value %llu failed (%d)", (unsigned long long)fence, (int)r);
     }
     s->fence = recorded ? fence : 0;
+    if (part_sem) {
+        __atomic_store_n(&part_seq, part_seq + 1, __ATOMIC_RELEASE);
+        part_last[fence % PART_RING].seq = part_seq;
+        __atomic_store_n(&part_last[fence % PART_RING].fence, fence, __ATOMIC_RELEASE);
+    }
     plat_mutex_lock(&st_lock);
     __atomic_store_n(&issued, fence, __ATOMIC_RELEASE);
     plat_cond_broadcast(&cv_work);
@@ -617,6 +676,8 @@ void vk_sync_shutdown(void) {
         perf_gpu_stats = NULL;
         if (c && ts_pool) vkDestroyQueryPool(c->device, ts_pool, NULL);
         ts_pool = VK_NULL_HANDLE;
+        if (c && part_sem) vkDestroySemaphore(c->device, part_sem, NULL);
+        part_sem = VK_NULL_HANDLE;
         ts_state = 0;
         ts_last_end = 0;
         memset((void *)ts_busy, 0, sizeof ts_busy);
