@@ -37,6 +37,7 @@ typedef struct { struct PoolRec *phys; uint64_t off; } VPage;   // virtual page 
 
 #define FLUSH_RANGES 32                // flush ranges a mirrored pool keeps between two syncs (flush_add)
 typedef struct { uint64_t lo, hi; } FlushRange;
+#define MASK_SLOTS 4                   // change-mask slots of a mirrored pool (PoolRec.kbuf)
 
 typedef struct PoolRec {
     const pool_t *key;
@@ -67,6 +68,13 @@ typedef struct PoolRec {
     FlushRange fl[FLUSH_RANGES + 1];   // flush_lock: nvnMemoryPoolFlushMappedRange pages not copied yet (flush_add)
     int fl_n;                          // flush_lock: ranges in fl; read without the lock to skip an empty list
     uint64_t fl_calls, fl_sum;         // flush_lock: the calls and bytes behind fl, for mirror_sync's statistics
+    // Change masks of the write-back merges (replay thread, "change masks" below): MASK_SLOTS slots of one bit per
+    // word of the mirror, slot = value % MASK_SLOTS; kstamp: the value whose merges set the slot's bits, 0 none.
+    VkBuffer kbuf;
+    VmaAllocation kalloc;
+    uint64_t kslot;                    // bytes of one slot, aligned for a storage binding
+    uint64_t kstamp[MASK_SLOTS];
+    uint8_t kfail;                     // the allocation failed: merges of this pool stay unmasked
     // Shadow storage (POOL_IMPORT in shadow mode, "shadow storage" below): buf is a host-visible copy of the guest pages.
     VmaAllocation salloc;
     uint8_t *smap;                     // its mapping; offsets as in buf (from import_lo)
@@ -246,6 +254,7 @@ static PoolRec *phys_find(const pool_t *key) {
 
 static void destroy_rec(VkCtx *c, PoolRec *r) {
     if (r->mbuf) vmaDestroyBuffer(c->vma, r->mbuf, r->malloc_);
+    if (r->kbuf) vmaDestroyBuffer(c->vma, r->kbuf, r->kalloc);
     if (r->salloc) vmaDestroyBuffer(c->vma, r->buf, r->salloc), r->buf = VK_NULL_HANDLE;
     if (r->buf) vkDestroyBuffer(c->device, r->buf, NULL);
     if (r->mem) vkFreeMemory(c->device, r->mem, NULL);
@@ -1461,8 +1470,14 @@ static uint64_t r_read_waits, r_read_ticks, r_read_max;   // shadow_lock: over t
 // the whole value, as MacNativeGames' glue readback waits for its writer's chunk (nvnMemoryPoolInvalidateMappedRange,
 // TOTK_SYNC_LAG). 0: not known (a chunked submission, TOTK_SYNC_AHEAD_PARTS=0): the whole value. Parts are numbered in
 // queue order across values, so the larger of two numbers covers both writes (seq_join).
+// k: AK_PLAIN when a write of the entry reaches guest memory past the value's change mask: a plain write-back, a merge
+// without a mask, a GPU write into a pool without a mirror. Not plain: a word merge that set the mask (wb_merge_record,
+// mode 1), and the note of a GPU write into a mirrored pool (vk_mem_gpu_pending), whose bytes reach guest memory by
+// the merge or the write-back, which have entries of their own. AK_MULTI when the entry also stands for an earlier
+// value still in flight (the same range again, or a join), whose writes no single mask holds.
 #define AW_N 2048
-typedef struct { uint64_t lo, hi, fence, seq; } AWrite;
+enum { AK_PLAIN = 1, AK_MULTI = 2 };
+typedef struct { uint64_t lo, hi, fence, seq; int k; } AWrite;
 static PlatMutex aw_lock = PLAT_MUTEX_INIT;   // after every other lock of this file
 static AWrite aw[AW_N];
 static int naw, aw_peak;
@@ -1474,6 +1489,14 @@ static uint64_t ah_rd_waits, ah_rd_ns, ah_rd_max, ah_stage_bytes, ah_stage_n, ah
 static uint64_t ah_rd_early_n, ah_rd_early_ns, ah_ov_early_n, ah_ov_early_ns, ah_self_n, ah_self_ns, ah_part_merges,
     ah_part_barriers;
 static uint64_t ah_inplace_bytes;   // mirror sync bytes still copied from guest memory on the GPU (TOTK_SYNC_AHEAD_MSYNC=0)
+// Change masks (TOTK_SYNC_AHEAD_MASK): staged syncs with a masked range, their ranges and words; of the ranges, those
+// an earlier value also wrote, and the waits for that value (older); ranges queued again once their writer completed;
+// the ranges that waited for their writer instead, by reason (MF_*); masks made and failed, their bytes.
+enum { MF_PLAIN, MF_NOMASK, MF_REUSED, MF_SIZE, MF_FULL, MF_N };
+static const char *const mf_name[MF_N] = {"plain write-back", "no mask", "slot reused", "size", "resync queue full"};
+static int mask_wanted(void);
+static uint64_t ah_mask_n, ah_mask_ranges, ah_mask_words, ah_mask_older, ah_older_n, ah_older_ns, ah_resync_n,
+    ah_mask_fb[MF_N], ah_mask_pools, ah_mask_fail, ah_mask_bytes;
 // Replay thread: the parts of the submission being recorded take part numbers (latched per part, so A/B blocks of
 // TOTK_SYNC_AHEAD_PARTS switch between parts), and whether the part noted a GPU write into CPU-visible memory.
 static int part_on, part_direct;
@@ -1489,13 +1512,16 @@ static void aw_prune(uint64_t done) {   // aw_lock
     naw = k;
 }
 
-static void aw_add(uint64_t lo, uint64_t hi, uint64_t fence, uint64_t seq) {
+static void aw_put(uint64_t lo, uint64_t hi, uint64_t fence, uint64_t seq, int k) {
     if (hi <= lo) return;
     plat_mutex_lock(&aw_lock);
     for (int i = naw; i-- > 0 && i >= naw - 16;)   // the same range again, as the replay notes it draw after draw
         if (aw[i].lo == lo && aw[i].hi == hi) {
-            if (fence > aw[i].fence) aw[i].fence = fence, aw[i].seq = seq;
-            else if (fence == aw[i].fence) aw[i].seq = seq_join(aw[i].seq, seq);
+            if (fence > aw[i].fence) {
+                int multi = aw[i].fence > vk_sync_fence_done();   // the replaced value still writes it
+                aw[i].fence = fence, aw[i].seq = seq, aw[i].k = multi ? AK_MULTI : k;
+            } else if (fence == aw[i].fence) aw[i].seq = seq_join(aw[i].seq, seq), aw[i].k |= k;
+            else aw[i].k |= AK_MULTI;
             plat_mutex_unlock(&aw_lock);
             return;
         }
@@ -1511,13 +1537,16 @@ static void aw_add(uint64_t lo, uint64_t hi, uint64_t fence, uint64_t seq) {
         if (hi > aw[m].hi) aw[m].hi = hi;
         if (fence > aw[m].fence) aw[m].fence = fence;
         aw[m].seq = seq_join(aw[m].seq, seq);
+        aw[m].k = AK_MULTI | AK_PLAIN;
         aw_joined++;
     } else {
-        aw[naw++] = (AWrite){lo, hi, fence, seq};
+        aw[naw++] = (AWrite){lo, hi, fence, seq, k};
         if (naw > aw_peak) aw_peak = naw;
     }
     plat_mutex_unlock(&aw_lock);
 }
+
+static void aw_add(uint64_t lo, uint64_t hi, uint64_t fence, uint64_t seq) { aw_put(lo, hi, fence, seq, AK_PLAIN); }
 
 // aw_lock: the newest value in (done, below) that writes into [lo, hi), 0: none
 static uint64_t aw_writer(uint64_t lo, uint64_t hi, uint64_t done, uint64_t below) {
@@ -1633,6 +1662,21 @@ int vk_mem_ahead_selftest(void) {
     else if (aw_seq(a + 0x400, a + 0x410, f + 1) != 9 || aw_seq(a + 0x400, a + 0x410, f) != 0) bad = 10;
     naw = 0;
     plat_mutex_unlock(&aw_lock);
+    // change-mask flags: a range merged twice by one value stays masked, a plain write of it clears that, a newer
+    // value's merge of a range an unfinished one wrote stands for both (AK_MULTI)
+    aw_put(a, a + 0x100, f, 1, 0);
+    aw_put(a, a + 0x100, f, 2, 0);
+    aw_put(a + 0x200, a + 0x300, f, 1, 0);
+    aw_put(a + 0x200, a + 0x300, f, 2, AK_PLAIN);
+    aw_put(a + 0x400, a + 0x500, f, 1, 0);
+    aw_put(a + 0x400, a + 0x500, f + 1, 2, 0);
+    plat_mutex_lock(&aw_lock);
+    if (bad) {
+    } else if (naw != 3 || aw[0].k != 0) bad = 11;
+    else if (aw[1].k != AK_PLAIN) bad = 12;
+    else if (aw[2].k != AK_MULTI || aw[2].fence != f + 1) bad = 13;
+    naw = 0;
+    plat_mutex_unlock(&aw_lock);
     aw_add(a, a + 0x100, f, 0);
     aw_add(a + 0x80, a + 0x200, f + 1, 0);
     aw_add(a, a + 0x100, f, 0);   // the same range again: no new entry
@@ -1675,6 +1719,19 @@ void vk_mem_ahead_log(void) {
            (unsigned long long)ah_rd_early_n, qpc_ms(ah_rd_early_ns), (unsigned long long)ah_ov_early_n,
            qpc_ms(ah_ov_early_ns), (unsigned long long)ah_self_n, qpc_ms(ah_self_ns), (unsigned long long)ah_part_merges,
            (unsigned long long)ah_part_barriers);
+    if (mask_wanted()) {
+        char fbs[256];
+        int o = 0;
+        for (int k = 0; k < MF_N; k++)
+            o += snprintf(fbs + o, sizeof fbs - (size_t)o, "%s%s %llu", k ? ", " : "", mf_name[k],
+                          (unsigned long long)ah_mask_fb[k]);
+        rt_log("mem: sync-ahead masked syncs %llu (ranges %llu, words %llu; %llu ranges an earlier value also wrote, "
+               "waited for it %llu times, %.1f ms), resynced %llu, fallbacks to the writer's wait by reason %s; masks "
+               "%llu (%.1f MiB), failed %llu", (unsigned long long)ah_mask_n, (unsigned long long)ah_mask_ranges,
+               (unsigned long long)ah_mask_words, (unsigned long long)ah_mask_older, (unsigned long long)ah_older_n,
+               qpc_ms(ah_older_ns), (unsigned long long)ah_resync_n, fbs,
+               (unsigned long long)ah_mask_pools, ah_mask_bytes / 1048576.0, (unsigned long long)ah_mask_fail);
+    }
     plat_mutex_unlock(&aw_lock);
 }
 
@@ -1728,7 +1785,15 @@ void vk_mem_gpu_pending(uint64_t addr, uint64_t size) {
     if (vk_ahead_g.lag && size) {
         uint64_t f = vk_exec_recording_fence(), seq = f ? part_seq_now() : 0;
         if (seq) part_direct = 1;   // the part's end makes it visible to the CPU (vk_mem_mirror_part_end)
-        aw_add(addr, addr + size, f ? f : vk_sync_issued() + 1, seq);
+        int k = AK_PLAIN;
+        if (mask_wanted()) {   // into a mirror: the merge's or the write-back's entry says how it reaches guest memory
+            plat_mutex_lock_shared(&pool_lock);
+            const pidx_ent *e = pidx_find(&pool_index, addr, size);
+            const PoolRec *r = e ? e->buf : NULL;
+            if (r && r->kind == POOL_IMPORT && __atomic_load_n(&r->mstate, __ATOMIC_ACQUIRE) == MS_ON) k = 0;
+            plat_mutex_unlock_shared(&pool_lock);
+        }
+        aw_put(addr, addr + size, f ? f : vk_sync_issued() + 1, seq, k);
     }
     if (!shadow_on || !size) return;
     uint64_t lo = addr, hi = addr + size;
@@ -2391,14 +2456,14 @@ static struct {
 static int merge_init(VkCtx *c) {
     WM.tried = 1;
     WM.push = (PFN_vkCmdPushDescriptorSetKHR)vkGetDeviceProcAddr(c->device, "vkCmdPushDescriptorSetKHR");
-    VkDescriptorSetLayoutBinding b[4];
-    for (int i = 0; i < 4; i++)
+    VkDescriptorSetLayoutBinding b[5];
+    for (int i = 0; i < 5; i++)
         b[i] = (VkDescriptorSetLayoutBinding){.binding = (uint32_t)i, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
                                               .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT};
     VkDescriptorSetLayoutCreateInfo dci = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
                                            .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR,
-                                           .bindingCount = 4, .pBindings = b};
-    VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 8};
+                                           .bindingCount = 5, .pBindings = b};
+    VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 16};
     VkShaderModuleCreateInfo mi = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof wb_merge_spv,
                                    .pCode = wb_merge_spv};
     VkShaderModule m = VK_NULL_HANDLE;
@@ -2492,28 +2557,146 @@ static int snap_cmp(const void *x, const void *y) {
     return a->off < b->off ? -1 : a->off > b->off;
 }
 
-// One dispatch: ranges s[0..n) share a pool and a chunk and lie in [base, base + span) of the pool.
-static void merge_dispatch(VkCommandBuffer cb, const SnapRange *s, int n, uint64_t base, uint64_t span, int list,
-                           uint64_t list_off, uint32_t total) {
-    VkDescriptorBufferInfo bi[4] = {{s->r->mbuf, base, span}, {chunks[s->chunk].buf, 0, chunks[s->chunk].size},
-                                    {s->r->buf, base, span}, {chunks[list].buf, list_off, (uint64_t)n * 16}};
-    VkWriteDescriptorSet w[4];
-    for (int i = 0; i < 4; i++)
+// One dispatch of shaders/wb_merge.comp over n ranges of total words: bindings Post, Pre, Dst, Ranges, Mask; mode 0
+// merge, 1 merge that sets the change mask, 2 staged sync that skips the mask's words; wbase: the pool word at Dst's
+// offset (the mask's bit index of x = 0). The pipeline is bound.
+static void wm_dispatch(VkCommandBuffer cb, const VkDescriptorBufferInfo bi[5], uint32_t n, uint32_t total,
+                        uint32_t mode, uint32_t wbase) {
+    VkWriteDescriptorSet w[5];
+    for (int i = 0; i < 5; i++)
         w[i] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = (uint32_t)i,
                                       .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
                                       .pBufferInfo = &bi[i]};
-    rec_push(WM.push, cb, VK_PIPELINE_BIND_POINT_COMPUTE, WM.layout, 0, 4, w);   // in call order (vk_rec.h)
-    uint32_t pc[2] = {(uint32_t)n, total};
+    rec_push(WM.push, cb, VK_PIPELINE_BIND_POINT_COMPUTE, WM.layout, 0, 5, w);   // in call order (vk_rec.h)
+    uint32_t pc[4] = {n, total, mode, wbase};
     vkCmdPushConstants(cb, WM.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
     vkCmdDispatch(cb, (total + 63) / 64, 1, 1);
 }
 
+// ---- change masks (TOTK_SYNC_AHEAD_MASK)
+// A staged sync of value V (stage_ranges) copies guest memory on the CPU at submit. A range an earlier value W still
+// merges back into held W's GPU words only in the mirror then, so V waited for W's merge to land in guest memory before
+// it copied. Instead W's merges (mode 1) set a bit per word they wrote into W's slot of the pool's change mask, and V's
+// prologue copies the staged words of such a range with the merge shader (mode 2), skipping the words W's bit marks:
+// the mirror already holds those, and guest memory gets them from W's merge. A word the CPU wrote after W's merge landed
+// but before V's copy keeps the GPU's value in the mirror while guest memory has the CPU's: those ranges are synced
+// again once W completes (rs_add, vk_mem_mirror_begin). The slot of a value is cleared by its first merge into the
+// pool, in queue order after every earlier reader of the slot (the prologue ends with a barrier to all commands); V
+// reads W's slot only while no later value took it (kstamp). One bit per 4 bytes: a pool's 4 slots cost 1/8 of its
+// mirror, made on its first masked merge.
+static int mask_wanted(void) { return vk_ahead_g.lag && vk_ahead_g.msync && vk_ahead_g.mask; }
+
+static uint64_t storage_align(void) {
+    uint64_t a = vk_ctx()->props.limits.minStorageBufferOffsetAlignment;
+    return a < 16 ? 16 : a;
+}
+
+// Replay thread: value fence's slot of r's change mask, cleared by a fill recorded into cb if fence did not take it yet
+// (before the merge's barrier, which makes the fill visible to the merge). 0: no mask (its allocation failed once).
+static int mask_take(VkCommandBuffer cb, PoolRec *r, uint64_t fence) {
+    if (r->kfail || !fence) return 0;
+    if (!r->kbuf) {
+        uint64_t al = storage_align(), words = (r->import_hi - r->import_lo + 3) / 4;
+        r->kslot = ((words + 31) / 32 * 4 + al - 1) & ~(al - 1);
+        VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = r->kslot * MASK_SLOTS,
+                                 .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                 .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
+        VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+        if (vmaCreateBuffer(vk_ctx()->vma, &bi, &ai, &r->kbuf, &r->kalloc, NULL) != VK_SUCCESS) {
+            r->kbuf = VK_NULL_HANDLE, r->kalloc = NULL, r->kfail = 1;
+            plat_mutex_lock(&aw_lock);
+            ah_mask_fail++;
+            plat_mutex_unlock(&aw_lock);
+            return 0;
+        }
+        memset(r->kstamp, 0, sizeof r->kstamp);
+        plat_mutex_lock(&aw_lock);
+        ah_mask_pools++, ah_mask_bytes += r->kslot * MASK_SLOTS;
+        plat_mutex_unlock(&aw_lock);
+    }
+    int k = (int)(fence % MASK_SLOTS);
+    if (r->kstamp[k] != fence) {
+        vkCmdFillBuffer(cb, r->kbuf, r->kslot * (uint64_t)k, r->kslot, 0);
+        r->kstamp[k] = fence;
+    }
+    return 1;
+}
+
+static int mask_held(const PoolRec *r, uint64_t fence) {
+    return r->kbuf && fence && r->kstamp[fence % MASK_SLOTS] == fence;
+}
+
+// --probe-vkmem: modes 1 and 2 of the merge shader on known words in one host-visible buffer. A cleared mask, a merge
+// of two ranges that writes the words differing from their snapshot and sets their bits past wbase, then a staged copy
+// from another offset that skips the marked words. 0: passed, -1: no merge pipeline, else the failed check.
+int vk_mem_merge_selftest(void) {
+    VkCtx *c = vk_ctx();
+    if (!WM.tried) merge_init(c);
+    if (!WM.ok) return -1;
+    enum { NW = 256, WB = 40 };                                 // words per section; the pool word at x = 0
+    enum { POST, PRE, DST, STG, DST2, R1, R2, MASK, NSEC };     // sections of the buffer
+    uint64_t al = storage_align(), sec = (NW * 4 + al - 1) & ~(al - 1), off[NSEC];
+    for (int k = 0; k < NSEC; k++) off[k] = (uint64_t)k * sec;
+    uint64_t mbytes = (WB + NW + 31) / 32 * 4;
+    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = off[MASK] + sec,
+                             .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+    VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
+                                  .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT};
+    VkBuffer b;
+    VmaAllocation a;
+    VmaAllocationInfo info;
+    if (vmaCreateBuffer(c->vma, &bi, &ai, &b, &a, &info) != VK_SUCCESS) return 5;
+    uint8_t *m = info.pMappedData;
+    uint32_t *post = (uint32_t *)(m + off[POST]), *pre = (uint32_t *)(m + off[PRE]), *dst = (uint32_t *)(m + off[DST]);
+    uint32_t *stg = (uint32_t *)(m + off[STG]), *dst2 = (uint32_t *)(m + off[DST2]), *mask = (uint32_t *)(m + off[MASK]);
+    uint32_t *r1 = (uint32_t *)(m + off[R1]), *r2 = (uint32_t *)(m + off[R2]);
+    for (uint32_t i = 0; i < NW; i++) {
+        post[i] = 0x1000 + i * 7;
+        pre[i] = i % 5 ? post[i] : post[i] ^ 0xff;   // every fifth word changed on the GPU
+        dst[i] = 0xaa000000u | i, stg[i] = 0x55000000u | i, dst2[i] = 0x77000000u | i;
+    }
+    memset(mask, 0xff, mbytes);   // the fill clears it
+    const uint32_t l1[8] = {0, 0, 64, 0, 128, 128, 64, 64}, l2[4] = {0, 8, 200, 0};
+    memcpy(r1, l1, sizeof l1);
+    memcpy(r2, l2, sizeof l2);
+    vmaFlushAllocation(c->vma, a, 0, VK_WHOLE_SIZE);
+    VkCommandBuffer cb = vk_upload_begin();
+    vkCmdFillBuffer(cb, b, off[MASK], sec, 0);
+    mbarrier(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+             VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, WM.pipe);
+    VkDescriptorBufferInfo d1[5] = {{b, off[POST], NW * 4}, {b, off[PRE], NW * 4}, {b, off[DST], NW * 4},
+                                    {b, off[R1], sizeof l1}, {b, off[MASK], sec}};
+    wm_dispatch(cb, d1, 2, 128, 1, WB);
+    mbarrier(cb, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+    VkDescriptorBufferInfo d2[5] = {{b, off[STG], NW * 4}, {b, off[STG], NW * 4}, {b, off[DST2], NW * 4},
+                                    {b, off[R2], sizeof l2}, {b, off[MASK], sec}};
+    wm_dispatch(cb, d2, 1, 200, 2, WB);
+    mbarrier(cb, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_HOST_BIT,
+             VK_ACCESS_2_HOST_READ_BIT);
+    vk_upload_end();
+    vk_upload_flush(1);
+    vmaInvalidateAllocation(c->vma, a, 0, VK_WHOLE_SIZE);
+    int bad = 0;
+    for (uint32_t i = 0; i < NW && !bad; i++) {
+        int in = i < 64 || (i >= 128 && i < 192), changed = in && i % 5 == 0;
+        uint32_t bit = (mask[(WB + i) / 32] >> ((WB + i) % 32)) & 1;
+        if (dst[i] != (changed ? post[i] : (0xaa000000u | i))) bad = 1;
+        else if (bit != (uint32_t)changed) bad = 2;
+        else if (dst2[i] != (i < 200 && !changed ? stg[8 + i] : (0x77000000u | i))) bad = 4;
+    }
+    for (uint32_t i = 0; i < WB && !bad; i++)
+        if ((mask[i / 32] >> (i % 32)) & 1) bad = 3;
+    vmaDestroyBuffer(c->vma, b, a);
+    return bad;
+}
+
 // merge_back: the merge dispatches of the ranges snl[from, nsnl). Returns the commands recorded; 0 when the range list
 // cannot be allocated (the caller copies them plainly).
-static int wb_merge_record(VkCommandBuffer cb, int from) {
+static int wb_merge_record(VkCommandBuffer cb, int from, uint64_t fence) {
     VkCtx *c = vk_ctx();
-    uint64_t align = c->props.limits.minStorageBufferOffsetAlignment;
-    if (align < 16) align = 16;
+    uint64_t align = storage_align();
     int n = nsnl - from;   // the ranges merged here, in s[]
     SnapRange *s = malloc(sizeof *s * (size_t)(n ? n : 1));
     if (!s) rt_fatal("vk: out of memory");
@@ -2551,7 +2734,14 @@ static int wb_merge_record(VkCommandBuffer cb, int from) {
             lo += 16;
             mrep.merge_bytes += s[j].size;
         }
-        merge_dispatch(cb, s + i, j - i, base, end - base, list, l0, total);
+        PoolRec *r = s[i].r;
+        int mk = mask_wanted() && mask_held(r, fence);   // merge_back took the masks before its barrier
+        VkDescriptorBufferInfo lb = {chunks[list].buf, l0, (uint64_t)(j - i) * 16};
+        VkDescriptorBufferInfo bi[5] = {{r->mbuf, base, end - base}, {chunks[s[i].chunk].buf, 0, chunks[s[i].chunk].size},
+                                        {r->buf, base, end - base}, lb,
+                                        mk ? (VkDescriptorBufferInfo){r->kbuf, r->kslot * (fence % MASK_SLOTS), r->kslot}
+                                           : lb};   // mode 0 reads no mask
+        wm_dispatch(cb, bi, (uint32_t)(j - i), total, mk ? 1 : 0, (uint32_t)(base / 4));
         mrep.merge_dispatches++;
         rec += 3;
         i = j;
@@ -2566,13 +2756,17 @@ static int wb_merge_record(VkCommandBuffer cb, int from) {
 // The word merge of the open ranges snl[snl_merged, nsnl) into guest memory, noted as landing with part seq (0: the
 // value); a range list that cannot be allocated leaves them to the plain copies at the submission's end. Closes them.
 static int merge_back(VkCommandBuffer cb, uint64_t fence, uint64_t seq) {
-    // the merge reads the mirror the submission's shaders wrote and writes the imported buffers
+    int masks = mask_wanted();
+    for (int i = snl_merged; masks && i < nsnl; i++) mask_take(cb, snl[i].r, fence);
+    // the merge reads the mirror the submission's shaders wrote, writes the imported buffers and sets bits in the
+    // masks the fills above cleared
     mbarrier(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-             VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
-    int m = wb_merge_record(cb, snl_merged);
+             VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+    int m = wb_merge_record(cb, snl_merged, fence);
     if (m && vk_ahead_g.lag)
         for (int i = snl_merged; i < nsnl; i++)
-            aw_add(snl[i].r->import_lo + snl[i].off, snl[i].r->import_lo + snl[i].off + snl[i].size, fence, seq);
+            aw_put(snl[i].r->import_lo + snl[i].off, snl[i].r->import_lo + snl[i].off + snl[i].size, fence, seq,
+                   masks && mask_held(snl[i].r, fence) ? 0 : AK_PLAIN);
     if (m && vk_ahead_on)   // the merge writes guest memory when the GPU runs it
         for (int i = snl_merged; i < nsnl; i++) vk_ahead_read(snl[i].r->import_lo + snl[i].off, snl[i].size, AH_WBM, fence);
     if (!m) {   // no range list: copy them plainly
@@ -2708,6 +2902,57 @@ void nvn_pool_flushed(const pool_t *p, uint64_t off, uint64_t size) {
     plat_mutex_unlock_shared(&pool_lock);
 }
 
+// Masked staged syncs (change masks): smk[i], the value whose mask compacted range i of a stage_ranges call is copied
+// past (0: a plain copy); the ranges to sync again once that value completed (bounded: a full queue makes the range
+// wait instead). Replay thread, mirror_lock.
+#define RS_MAX 256
+#define STG_LIST (64u << 10)   // room for a masked staging buffer's range lists
+typedef struct { uint64_t lo, hi, w; } RSync;
+static RSync rsq[RS_MAX];
+static int nrsq;
+static uint64_t *smk;
+static int csmk;
+typedef struct { MRange m; uint64_t w; } MaskedR;
+static MaskedR *mtmp;
+static int cmtmp;
+
+static int rs_add(uint64_t lo, uint64_t hi, uint64_t w) {
+    if (hi <= lo) return 1;
+    for (int i = 0; i < nrsq; i++)
+        if (rsq[i].lo == lo && rsq[i].hi == hi) {
+            if (w > rsq[i].w) rsq[i].w = w;
+            return 1;
+        }
+    if (nrsq == RS_MAX) return 0;
+    rsq[nrsq++] = (RSync){lo, hi, w};
+    return 1;
+}
+
+// vk_mem_mirror_begin, mirror_lock held: the queued ranges whose writer completed go into this submission's syncs, by
+// guest address: the pool may have gone or lost its mirror meanwhile.
+static void rs_take(void) {
+    if (!nrsq) return;
+    uint64_t done = vk_sync_fence_done();
+    int k = 0, took = 0;
+    plat_mutex_lock_shared(&pool_lock);
+    for (int i = 0; i < nrsq; i++) {
+        if (rsq[i].w > done) { rsq[k++] = rsq[i]; continue; }
+        const pidx_ent *e = pidx_find(&pool_index, rsq[i].lo, rsq[i].hi - rsq[i].lo);
+        PoolRec *r = e ? e->buf : NULL;
+        if (!r || r->kind != POOL_IMPORT || r->mstate != MS_ON || rsq[i].lo < r->import_lo || rsq[i].hi > r->import_hi)
+            continue;
+        range_add(&pend, &npend, &cpend, pend_seal, r, rsq[i].lo - r->import_lo, rsq[i].hi - rsq[i].lo);
+        if (r->smap) shadow_touch(r);
+        took++;
+    }
+    nrsq = k;
+    plat_mutex_unlock_shared(&pool_lock);
+    if (!took) return;
+    plat_mutex_lock(&aw_lock);
+    ah_resync_n += (uint64_t)took;
+    plat_mutex_unlock(&aw_lock);
+}
+
 // gen_lock exclusive: freezes up to FREEZE_PER_SUB candidate regions still idle. The query after the
 // protection collects the writes made before it took effect.
 static void freeze_pass(void) {
@@ -2736,6 +2981,11 @@ void vk_mem_mirror_begin(void) {
         return;
     }
     uint64_t t0 = qpc();
+    if (nrsq) {
+        plat_mutex_lock(&mirror_lock);
+        rs_take();
+        plat_mutex_unlock(&mirror_lock);
+    }
     nsnl = snl_seal = snl_copied = snl_merged = nchunks = 0;   // the previous submission handed its chunks to snap_free
     list_k = -1, list_used = 0;
     uint32_t prev = msub;
@@ -2802,42 +3052,14 @@ static void free_shadow_stg(void *arg) {
 // staging now, on the replay thread, and the GPU copies the staging into the mirrors: the frame wait returns only after
 // the replay submitted the value (nvn_api_core.c gfx_replay_wait_value), so the GPU gets this frame's bytes even when
 // it runs the copy after the game wrote the next frame's. A range an earlier value still writes back into (aw) would
-// lose those GPU words, which a copy on the GPU timeline would have read after them: the part that wrote them back is
-// waited for first (mirror_lock released meanwhile; the sealed entries stay, as only the prologue takes them). That
-// part may be an earlier one of this value (vk_mem_mirror_part_end), already submitted: waited for too. Staging buffers
-// of at most STG_BLOCK / 2, freed when fence completes. Replay thread, mirror_lock held.
+// lose those GPU words, which a copy on the GPU timeline would have read after them. When that value's writes there are
+// all word merges that set its change mask, the range is copied with the merge shader past the words the mask marks
+// (mode 2, change masks above); otherwise the part that wrote them back is waited for first (mirror_lock released
+// meanwhile; the sealed entries stay, as only the prologue takes them). That part may be an earlier one of this value
+// (vk_mem_mirror_part_end), already submitted: waited for too. Staging buffers of at most STG_BLOCK / 2, freed when
+// fence completes. Replay thread, mirror_lock held.
 static void stage_ranges(VkCommandBuffer cb, MRange *a, int n, uint64_t fence) {
     uint64_t done = vk_sync_fence_done(), w = 0, wseq = 0, self = 0, cur = vk_sync_part_seq();
-    plat_mutex_lock(&aw_lock);
-    aw_prune(done);
-    for (int i = 0; i < n && naw; i++) {
-        uint64_t lo = a[i].r->import_lo + a[i].off, hi = lo + a[i].size, x = aw_writer(lo, hi, done, fence);
-        if (x) {
-            uint64_t q = aw_seq(lo, hi, x);
-            if (x > w) w = x, wseq = q;
-            else if (x == w) wseq = seq_join(wseq, q);
-        }
-        // this value's earlier parts: a part number below the part this prologue precedes, so already submitted
-        for (int j = 0; cur && j < naw; j++)
-            if (aw[j].fence == fence && aw[j].seq && aw[j].seq < cur && aw[j].lo < hi && aw[j].hi > lo && aw[j].seq > self)
-                self = aw[j].seq;
-    }
-    plat_mutex_unlock(&aw_lock);
-    if (w || self) {
-        plat_mutex_unlock(&mirror_lock);
-        uint64_t t0 = qpc();
-        if (self) vk_sync_part_wait(self, 0);   // after every earlier value's part too
-        else vk_sync_part_wait(wseq, w);
-        uint64_t dt = qpc() - t0;
-        if (self) ah_time(&ah_self_n, &ah_self_ns, NULL, dt);
-        else {
-            ah_time(&ah_ov_waits, &ah_ov_ns, &ah_ov_max, dt);
-            if (wseq && wseq < vk_sync_last_part(w)) ah_time(&ah_ov_early_n, &ah_ov_early_ns, NULL, dt);
-        }
-        plat_mutex_lock(&mirror_lock);
-        a = pend;   // the list may have grown meanwhile
-    }
-    uint64_t t0 = qpc(), bytes = 0;
     qsort(a, (size_t)n, sizeof *a, range_cmp);
     // Several consumers may request the same dirty pages. Stage their union once: two regions of one
     // vkCmdCopyBuffer must not write the same destination bytes. Only the sealed prefix may be compacted.
@@ -2854,12 +3076,98 @@ static void stage_ranges(VkCommandBuffer cb, MRange *a, int n, uint64_t fence) {
         } else a[used++] = cur;
     }
     n = used;
+    while (csmk < n) grow((void **)&smk, &csmk, sizeof *smk);
+    int masks = mask_wanted() && WM.ok, nmask = 0, nolder = 0;
+    uint64_t fb[MF_N] = {0}, mwords = 0, wold = 0;
+    plat_mutex_lock(&aw_lock);
+    aw_prune(done);
+    for (int i = 0; i < n; i++) {
+        smk[i] = 0;
+        if (!naw) continue;
+        PoolRec *r = a[i].r;
+        uint64_t lo = r->import_lo + a[i].off, hi = lo + a[i].size, x = 0;
+        int older = 0, plain = 0;
+        for (int j = 0; j < naw; j++) {
+            if (aw[j].lo >= hi || aw[j].hi <= lo) continue;
+            // this value's earlier parts: a part number below the part this prologue precedes, so already submitted
+            if (aw[j].fence == fence && cur && aw[j].seq && aw[j].seq < cur && aw[j].seq > self) self = aw[j].seq;
+            if (aw[j].fence > done && aw[j].fence < fence && aw[j].fence > x) x = aw[j].fence;
+        }
+        if (!x) continue;
+        // Only the newest writer x's words can be masked. Writes of earlier values (an entry of theirs, or one of x's
+        // that stands for one, AK_MULTI) are waited for: the whole value x - 1, which the GPU finishes before any part
+        // of x, so the copy below reads their words from guest memory.
+        for (int j = 0; j < naw; j++) {
+            if (aw[j].lo >= hi || aw[j].hi <= lo || aw[j].fence <= done || aw[j].fence > x) continue;
+            if (aw[j].fence < x || (aw[j].k & AK_MULTI)) older = 1;
+            if (aw[j].fence == x) plain |= (aw[j].k & AK_PLAIN) != 0;
+        }
+        int why = -1;
+        if (!masks) why = MF_N;   // not counted
+        else if (plain) why = MF_PLAIN;
+        else if (!r->kbuf) why = MF_NOMASK;
+        else if (!mask_held(r, x)) why = MF_REUSED;
+        else if (((a[i].off | a[i].size) & 3) || a[i].size > MERGE_MAX) why = MF_SIZE;
+        else {
+            uint64_t plo = lo > r->lo ? lo : r->lo, phi = hi < r->lo + r->size ? hi : r->lo + r->size;
+            if (!rs_add(plo, phi, x)) why = MF_FULL;
+        }
+        if (why < 0) {
+            smk[i] = x, nmask++, mwords += a[i].size / 4;
+            if (older && x - 1 > wold) wold = x - 1;
+            nolder += older;
+            continue;
+        }
+        if (why < MF_N) fb[why]++;
+        uint64_t q = aw_seq(lo, hi, x);
+        if (x > w) w = x, wseq = q;
+        else if (x == w) wseq = seq_join(wseq, q);
+    }
+    if (nmask) ah_mask_n++, ah_mask_ranges += (uint64_t)nmask, ah_mask_words += mwords, ah_mask_older += (uint64_t)nolder;
+    for (int k = 0; k < MF_N; k++) ah_mask_fb[k] += fb[k];
+    plat_mutex_unlock(&aw_lock);
+    if (wold && wold <= done) wold = 0;
+    if (w || self || wold) {
+        plat_mutex_unlock(&mirror_lock);
+        uint64_t t0 = qpc();
+        if (self) vk_sync_part_wait(self, 0);   // after every earlier value's part too
+        else if (w) vk_sync_part_wait(wseq, w);
+        uint64_t dt = qpc() - t0;
+        if (self) ah_time(&ah_self_n, &ah_self_ns, NULL, dt);
+        else if (w) {
+            ah_time(&ah_ov_waits, &ah_ov_ns, &ah_ov_max, dt);
+            if (wseq && wseq < vk_sync_last_part(w)) ah_time(&ah_ov_early_n, &ah_ov_early_ns, NULL, dt);
+        }
+        if (!self && wold && wold > vk_sync_fence_done()) {   // the masked ranges' earlier writers
+            t0 = qpc();
+            vk_sync_fence_wait(wold, UINT64_MAX);
+            ah_time(&ah_older_n, &ah_older_ns, NULL, qpc() - t0);
+        }
+        plat_mutex_lock(&mirror_lock);
+        a = pend;   // the list may have grown meanwhile
+        // a masked range whose writer completed during the wait is in guest memory whole: a plain copy is exact
+        uint64_t now = vk_sync_fence_done();
+        for (int i = 0; i < n; i++)
+            if (smk[i] && smk[i] <= now) smk[i] = 0;
+    }
+    // plain ranges first, masked ones after them, both in their sorted order
+    int np = 0;
+    if (nmask) {
+        int nm2 = 0;
+        while (cmtmp < n) grow((void **)&mtmp, &cmtmp, sizeof *mtmp);
+        for (int i = 0; i < n; i++)
+            if (smk[i]) mtmp[nm2++] = (MaskedR){a[i], smk[i]};
+            else a[np] = a[i], smk[np++] = 0;
+        for (int k = 0; k < nm2; k++) a[np + k] = mtmp[k].m, smk[np + k] = mtmp[k].w;
+        n = np + nm2;
+    } else np = n;
+    uint64_t t0 = qpc(), bytes = 0;
     const uint64_t lim = STG_BLOCK / 2;
     int i = 0;
     uint64_t at_i = 0;   // bytes of a[i] already staged
-    while (i < n) {
+    while (i < np) {
         uint64_t total = 0, jo = at_i;
-        for (int j = i; j < n && total < lim;) {
+        for (int j = i; j < np && total < lim;) {
             uint64_t sz = a[j].size;
             uint64_t left = sz - jo, take = left < lim - total ? left : lim - total;
             total += take;
@@ -2895,6 +3203,58 @@ static void stage_ranges(VkCommandBuffer cb, MRange *a, int n, uint64_t fence) {
         bytes += total;
         mrep.upload_copies += (uint64_t)k;
     }
+    // Masked ranges (4-byte aligned, at most MERGE_MAX each): a staging buffer holds whole ranges and, after them, the
+    // range lists of its dispatches, one per pool and value, each list at an aligned offset.
+    const uint64_t al = storage_align();
+    int bound = 0;
+    for (i = np; i < n;) {
+        uint64_t total = 0;
+        int j = i;
+        while (j < n && (j == i || (total + a[j].size <= lim - STG_LIST &&
+                                    (uint64_t)(j - i + 1) * (16 + al) + al <= STG_LIST)))
+            total += a[j].size, j++;
+        uint64_t lofs = (total + al - 1) & ~(al - 1);
+        VkBuffer sb;
+        VmaAllocation sa;
+        uint8_t *p = vk_staging(lofs + (uint64_t)(j - i) * (16 + al), &sb, &sa);
+        uint64_t so = 0;
+        for (int k = i; k < j; k++) {
+            memcpy(p + so, (const void *)(uintptr_t)(a[k].r->import_lo + a[k].off), a[k].size);
+            so += a[k].size;
+        }
+        if (!bound) vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, WM.pipe), bound = 1;
+        so = 0;
+        for (int g = i; g < j;) {
+            PoolRec *r = a[g].r;
+            uint64_t wv = smk[g], base = a[g].off & ~(al - 1), end = a[g].off + a[g].size;
+            lofs = (lofs + al - 1) & ~(al - 1);
+            uint64_t l0 = lofs;
+            uint32_t tot = 0;
+            int h = g;
+            for (; h < j && a[h].r == r && smk[h] == wv; h++) {
+                uint64_t e = a[h].off + a[h].size > end ? a[h].off + a[h].size : end;
+                if (h > g && (e - base > MERGE_SPAN || tot + a[h].size / 4 > MERGE_WORDS)) break;
+                end = e;
+                uint32_t *q = (uint32_t *)(p + lofs);
+                q[0] = (uint32_t)((a[h].off - base) / 4), q[1] = (uint32_t)(so / 4), q[2] = (uint32_t)(a[h].size / 4);
+                q[3] = tot;
+                tot += (uint32_t)(a[h].size / 4);
+                so += a[h].size, lofs += 16;
+            }
+            VkDescriptorBufferInfo bi[5] = {{sb, 0, total}, {sb, 0, total}, {r->mbuf, base, end - base},
+                                            {sb, l0, (uint64_t)(h - g) * 16},
+                                            {r->kbuf, r->kslot * (wv % MASK_SLOTS), r->kslot}};
+            wm_dispatch(cb, bi, (uint32_t)(h - g), tot, 2, (uint32_t)(base / 4));
+            g = h;
+        }
+        vmaFlushAllocation(vk_ctx()->vma, sa, 0, VK_WHOLE_SIZE);
+        StgFree *f = malloc(sizeof *f);
+        if (!f) rt_fatal("vk: out of memory");
+        f->b = sb, f->a = sa;
+        vk_completion_add(fence, free_shadow_stg, f);
+        bytes += total;
+        i = j;
+    }
     mrep.upload_bytes += bytes;
     uint64_t dt = qpc() - t0;
     plat_mutex_lock(&aw_lock);
@@ -2911,8 +3271,12 @@ void vk_mem_mirror_prologue(VkCommandBuffer cb, uint64_t fence) {
     int staged = vk_ahead_g.msync && pend_seal;
     if (vk_ahead_on && !staged)   // the copies read guest memory when the GPU runs them
         for (int i = 0; i < pend_seal; i++) vk_ahead_read(pend[i].r->import_lo + pend[i].off, pend[i].size, AH_MSYNC, fence);
-    mbarrier(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_2_COPY_BIT,
-             VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    // staged: the masked copies are compute dispatches (stage_ranges) that read the masks earlier merges wrote
+    VkPipelineStageFlags2 st = VK_PIPELINE_STAGE_2_COPY_BIT | (staged ? VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT : 0);
+    VkAccessFlags2 sw = VK_ACCESS_2_TRANSFER_WRITE_BIT | (staged ? VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT : 0);
+    mbarrier(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, st,
+             VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT |
+                 (staged ? VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT : 0));
     if (staged) stage_ranges(cb, pend, pend_seal, fence);
     else {
         uint64_t b0 = mrep.upload_bytes;
@@ -2924,12 +3288,11 @@ void vk_mem_mirror_prologue(VkCommandBuffer cb, uint64_t fence) {
         }
     }
     if (snl_copied < snl_seal) {   // the snapshots read what the uploads above wrote
-        if (pend_seal) mbarrier(cb, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COPY_BIT,
-                            VK_ACCESS_2_TRANSFER_READ_BIT);
+        if (pend_seal) mbarrier(cb, st, sw, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
         snap_copies(cb);
     }
-    mbarrier(cb, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
-             VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
+    // to every later command: also orders a later value's clear of a mask slot after the reads above
+    mbarrier(cb, st, sw, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
     memmove(pend, pend + pend_seal, sizeof *pend * (size_t)(npend - pend_seal));
     npend -= pend_seal, pend_seal = 0;
     mrep.prologues++;
@@ -3373,7 +3736,8 @@ static int staging_try(void *arg) {
 void *vk_staging(VkDeviceSize size, VkBuffer *buf, VmaAllocation *alloc) {
     VkCtx *c = vk_ctx();
     VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size ? size : 16,
-                             .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+                             .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+                                      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT};   // stage_ranges' masked copies read it
     VmaAllocationCreateInfo aci = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
                                    .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT};
     if (!__atomic_load_n(&stg_pool_tried, __ATOMIC_ACQUIRE)) {
