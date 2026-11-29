@@ -47,6 +47,10 @@ void vk_dlssg_device_ready(VkPhysicalDevice phys, VkDevice dev);
 int vk_dlssg_available(void);
 // 1 once a game frame was tagged (the game's screens are there to read).
 int vk_dlssg_live(void);
+// Maximum output frames per rendered frame, or 0 until Streamline reports the capability.
+unsigned vk_dlssg_max_multiplier(void);
+// Rendered-frame interval for dlssg_fps while generating, or 0 when the game runs at its normal limit.
+uint64_t vk_dlssg_frame_period_ns(void);
 
 // PC latency markers (sl::PCLMarker: 0 simulation start .. 5 present end) and the Reflex sleep, for frame id. The
 // markers use the swapchain, which Vulkan wants externally synchronised with the acquire and the present: the caller

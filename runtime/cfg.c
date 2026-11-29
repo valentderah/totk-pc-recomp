@@ -75,6 +75,7 @@ static const char *const known[] = {
 // The totk.ini section a key cfg_set may write goes to when the file lacks it (totk.ini.example's sections).
 static const struct { const char *key, *section; } sections[] = {
     {"FPS_LIMIT", "frame rate"}, {"FPS60", "frame rate"}, {"FRAME_QUEUE", "frame rate"}, {"FRAME_GEN", "frame rate"},
+    {"DLSSG_FRAMES", "frame rate"},
     {"REALTIME", "frame rate"}, {"CLOTH_REALTIME", "frame rate"}, {"HIGHFPS_FIX", "frame rate"},
     {"CLIMB_FIX", "frame rate"}, {"AUDIO_DRAIN_FIX", "frame rate"}, {"SHUTTER_FIX", "frame rate"},
     {"LIGHTNING_FIX", "frame rate"},
@@ -167,7 +168,7 @@ static const CfgMeta metas[] = {
     // Game
     {"FPS_LIMIT", "60", "30|40|45|60|90|120|144|display", LIVE}, {"FPS60", "1", "0|1", LIVE}, {"FRAME_QUEUE", "0", "0|1", LIVE},
     {"FRAME_GEN", "off", "off|fsr3|dlssg", LIVE},   // the generator; vk_fg.cpp vk_fg_engine maps it (dlssg: vk_dlssg.cpp, at start)
-    {"DLSSG_FRAMES", "2", "2|3|4", RESTART}, {"DLSSG_FPS", "0", "0..500", RESTART}, {"DLSSG_VERBOSE", "0", "0|1", RESTART},   // DLSS-G's multiplier, Streamline's log
+    {"DLSSG_FRAMES", "2", "2|3|4|5|6", RESTART}, {"DLSSG_FPS", "0", "0..500", RESTART}, {"DLSSG_VERBOSE", "0", "0|1", RESTART},   // DLSS-G's multiplier, Streamline's log
     {"REALTIME", "1", "0|1", RESTART}, {"CLOTH_REALTIME", "1", "0|1", RESTART},
     {"MODS_REBUILD", "auto", "auto|off", RESTART},
     {"MODS_WITHOUT_CODE", "0", "0|1", RESTART},   // 1: a mod is used without the code module it cannot run (mods.c)

@@ -47,6 +47,7 @@ extern "C" {
 #include "sysinfo.h"
 #include "ui/menu.h"
 #include "ui_text.h"
+#include "vk_dlssg.h"
 // host.h and vk.h pull in cpu.h, which is C only: the functions the menu needs from them, as declared there.
 void rt_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void vk_queue_lock(void);
@@ -883,6 +884,16 @@ static void tab_game(float scale) {
     row_fps_limit();
     static const UiTextId frame_gen[] = {UI_MENU_FRAME_GEN_OFF, UI_MENU_FRAME_GEN_FSR3, UI_MENU_FRAME_GEN_DLSSG};
     opt_choice("TOTK_FRAME_GEN", UI_MENU_FRAME_GEN, frame_gen, 3, UI_MENU_FRAME_GEN_DESC);
+#ifdef _WIN32
+    if (!strcmp(cfg_value("TOTK_FRAME_GEN"), "dlssg")) {
+        static const char *const values[] = {"2", "3", "4", "5", "6"};
+        static const char *const names[] = {"2x", "3x", "4x", "5x", "6x"};
+        constexpr unsigned count = sizeof values / sizeof values[0];
+        unsigned max = vk_dlssg_max_multiplier();
+        unsigned n = max >= 2 && max - 1 < count ? max - 1 : count;
+        opt_choice_list("TOTK_DLSSG_FRAMES", UI_MENU_DLSSG_MULTIPLIER, values, names, n, UI_MENU_DLSSG_MULTIPLIER_DESC);
+    }
+#endif
     opt_toggle("TOTK_FRAME_QUEUE", UI_MENU_FRAME_QUEUE, UI_MENU_FRAME_QUEUE_DESC);
     row_game_lang();
     static const UiTextId mode[] = {UI_MENU_MODE_DOCKED, UI_MENU_MODE_HANDHELD};

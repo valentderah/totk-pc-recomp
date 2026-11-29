@@ -26,13 +26,14 @@
 # menus and fades. Applies at once.
 # dlssg: NVIDIA DLSS Frame Generation through NVIDIA Streamline, on Windows with an RTX 40 or newer. It works with DLSS,
 # FSR and HDR. Streamline's sl.interposer.dll, sl.common.dll, sl.dlss_g.dll, sl.reflex.dll and sl.pcl.dll and NVIDIA's
-# nvngx_dlssg.dll go next to totk.exe (Streamline SDK 2.x, bind); without them it stays off. NVIDIA Reflex runs
+# nvngx_dlssg.dll go next to totk.exe (Streamline SDK 2.x); without them it stays off. NVIDIA Reflex runs
 # through Streamline in place of the reflex setting. Read at start.
 # frame_gen = off
-# DLSS-G's multiplier: pictures on screen per game frame (2, or 3 and 4 on an RTX 50). Read at start.
+# DLSS-G's multiplier: output frames per game frame (2, 3, 4, 5 or 6). Higher than 2 needs RTX 50 and a supporting
+# driver and Streamline runtime. The game uses the highest supported multiplier up to your selection. Read at start.
 # dlssg_frames = 2
-# DLSS-G's frame rate on screen, generated pictures included: Reflex holds the game to it over dlssg_frames
-# (157 at 2x: the game at 78.5). 0: fps_limit alone. Read at start.
+# DLSS-G's target output frame rate, including generated frames. The game pacer divides it by the active multiplier
+# and applies it along with fps_limit (180 at 6x caps the game at 30). 0 uses fps_limit alone. Read at start.
 # dlssg_fps = 0
 # Real-time frame step: game speed follows the clock instead of the frame count.
 # realtime = 1

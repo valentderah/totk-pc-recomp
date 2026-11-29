@@ -175,12 +175,14 @@ static void device_calls(VkDevice dev) {
 static struct {
     int up;              // slInit succeeded
     int supported;       // DLSS-G supported on the device
-    int frames;          // numFramesToGenerate wanted (dlssg_frames - 1)
-    int max_frames;      // DLSSGState::numFramesToGenerateMax, 0 until read
+    uint32_t requested_frames;   // generated frames (dlssg_frames - 1)
+    uint32_t max_multiplier;     // reported by Streamline, 0 until known
+    int fps;                     // target output rate, including generated frames
+    uint64_t period_ns;          // rendered-frame period while generation is enabled
     volatile int menu;   // vk_dlssg_menu
     // present thread
     int mode_set;        // the mode last given to slDLSSGSetOptions (-1: never)
-    int frames_set;
+    uint32_t frames_set;
     uint32_t sc_w, sc_h;
     VkFormat sc_fmt;
     uint64_t presents, last_state_present;
@@ -259,10 +261,11 @@ static int preinit(void) {
     }
     S.up = 1;
     plat_exit_hook(vk_dlssg_exit);   // every plat_exit from here on ends the process without unloading Streamline
-    int x = cfg_int("TOTK_DLSSG_FRAMES");   // the multiplier: 2 (one generated frame per game frame) to 4
+    int x = cfg_int("TOTK_DLSSG_FRAMES");
     if (x < 2) x = 2;
     if (x > 6) x = 6;
-    S.frames = x - 1;
+    S.requested_frames = x - 1;
+    S.fps = cfg_int("TOTK_DLSSG_FPS");
     rt_log("dlssg: Streamline up (SDK %llx), DLSS-G %dx requested", (unsigned long long)sl::kSDKVersion, x);
     return 1;
 }
@@ -284,28 +287,19 @@ extern "C" void vk_dlssg_device_ready(VkPhysicalDevice phys, VkDevice dev) {
         rt_log("dlssg: requirements: flags %#x, %u extra graphics and %u extra compute queues, %u instance and %u device "
                "extensions", (unsigned)req.flags, req.vkNumGraphicsQueuesRequired, req.vkNumComputeQueuesRequired,
                req.vkNumInstanceExtensions, req.vkNumDeviceExtensions);
-    sl::ReflexOptions ro{};
-    ro.mode = sl::ReflexMode::eLowLatency;
-    // dlssg_fps: the frame rate on screen, generated frames included; Reflex holds the game's frames to that over the
-    // multiplier (157 at 2x: 78.5 rendered). 0: the port's own pacer (fps_limit) alone.
-    int fps = cfg_int("TOTK_DLSSG_FPS");
-    ro.frameLimitUs = fps > 0 ? (uint32_t)(1e6 * (S.frames + 1) / fps) : 0;
-    if (fps > 0) rt_log("dlssg: %d fps on screen: the game's frames held to %.1f fps (%u us) by Reflex", fps,
-                        (double)fps / (S.frames + 1), ro.frameLimitUs);
-    PFun_slReflexSetOptions *set = nullptr;
-    void *f = nullptr;
-    if (slGetFeatureFunction(sl::kFeatureReflex, "slReflexSetOptions", f) == sl::Result::eOk && f) {
-        set = (PFun_slReflexSetOptions *)f;
-        r = set(ro);
-        rt_log("dlssg: Streamline Reflex low latency %s", r == sl::Result::eOk ? "on" : "FAILED");
-    } else {
-        rt_log("dlssg: no slReflexSetOptions: DLSS-G will refuse to run without Reflex");
-    }
+    sl::ReflexOptions reflex{};
+    reflex.mode = sl::ReflexMode::eLowLatency;
+    // With Vulkan frame generation, a Reflex frame limit can pace every Streamline present, including generated
+    // frames. The game's pacer applies dlssg_fps to rendered frames before they reach Streamline instead.
+    r = slReflexSetOptions(reflex);
+    rt_log("dlssg: Streamline Reflex low latency %s", r == sl::Result::eOk ? "on" : "FAILED");
     rt_log("dlssg: DLSS-G supported; it turns on at the first tagged frame");
 }
 
 extern "C" int vk_dlssg_available(void) { return S.up && S.supported; }
 extern "C" int vk_dlssg_live(void) { return vk_dlssg_available() && __atomic_load_n(&S.last_tag_frame, __ATOMIC_RELAXED) != 0; }
+extern "C" unsigned vk_dlssg_max_multiplier(void) { return __atomic_load_n(&S.max_multiplier, __ATOMIC_RELAXED); }
+extern "C" uint64_t vk_dlssg_frame_period_ns(void) { return __atomic_load_n(&S.period_ns, __ATOMIC_RELAXED); }
 
 static sl::FrameToken *token(uint64_t id) {
     sl::FrameToken *t = nullptr;
@@ -350,16 +344,26 @@ extern "C" void vk_dlssg_before_present(uint32_t sc_w, uint32_t sc_h, VkFormat s
     uint64_t last = __atomic_load_n(&S.last_tag_frame, __ATOMIC_RELAXED);
     uint64_t now = vk_reflex_frame();
     int on = last && now - last < 4 && !__atomic_load_n(&S.menu, __ATOMIC_RELAXED);
-    if (S.max_frames == 0 || S.presents - S.last_state_present > 600) {   // the state now and then: the max and the status
+    unsigned max_multiplier = vk_dlssg_max_multiplier();
+    if (S.presents == 1 || S.presents - S.last_state_present >= (max_multiplier ? 600u : 60u)) {
         S.last_state_present = S.presents;
         sl::DLSSGState st{};
         if (slDLSSGGetState(kViewport, st, nullptr) == sl::Result::eOk) {
-            if (st.numFramesToGenerateMax) S.max_frames = (int)st.numFramesToGenerateMax;
+            if (st.numFramesToGenerateMax) {
+                unsigned reported = st.numFramesToGenerateMax + 1;
+                if (reported != max_multiplier) {
+                    unsigned requested = S.requested_frames + 1;
+                    if (reported < requested)
+                        rt_log("dlssg: %ux requested, using %ux supported by Streamline", requested, reported);
+                    __atomic_store_n(&S.max_multiplier, reported, __ATOMIC_RELAXED);
+                    max_multiplier = reported;
+                }
+            }
             static unsigned said_status = ~0u;
-            if ((unsigned)st.status != said_status) {
+            if ((unsigned)st.status != said_status || cfg_bool("TOTK_DLSSG_VERBOSE")) {
                 said_status = (unsigned)st.status;
-                rt_log("dlssg: state: status %#x%s%s%s%s, up to %u generated frames, %.0f MB, %u presented since the "
-                       "last check", (unsigned)st.status,
+                rt_log("dlssg: state: status %#x%s%s%s%s, up to %u generated frames, %.0f MB, %u output frames in "
+                       "the last game present", (unsigned)st.status,
                        (st.status & sl::DLSSGStatus::eFailResolutionTooLow) ? " (resolution too low)" : "",
                        (st.status & sl::DLSSGStatus::eFailReflexNotDetectedAtRuntime) ? " (Reflex not detected)" : "",
                        (st.status & sl::DLSSGStatus::eFailHDRFormatNotSupported) ? " (HDR format not supported)" : "",
@@ -368,8 +372,9 @@ extern "C" void vk_dlssg_before_present(uint32_t sc_w, uint32_t sc_h, VkFormat s
             }
         }
     }
-    int frames = S.frames;
-    if (S.max_frames && frames > S.max_frames) frames = S.max_frames;
+    // Until the capability query succeeds, only request single-frame generation.
+    unsigned max_frames = max_multiplier ? max_multiplier - 1 : 1;
+    unsigned frames = S.requested_frames < max_frames ? S.requested_frames : max_frames;
     if (on == S.mode_set && frames == S.frames_set && sc_w == S.sc_w && sc_h == S.sc_h && sc_fmt == S.sc_fmt) return;
     sl::DLSSGOptions o{};
     o.mode = on ? sl::DLSSGMode::eOn : sl::DLSSGMode::eOff;
@@ -384,8 +389,15 @@ extern "C" void vk_dlssg_before_present(uint32_t sc_w, uint32_t sc_h, VkFormat s
     o.onErrorCallback = api_error;
     sl::Result r = slDLSSGSetOptions(kViewport, o);
     if (on != S.mode_set || frames != S.frames_set)
-        rt_log("dlssg: frame generation %s (%dx, back buffer %ux%u format %d)%s", on ? "on" : "off", frames + 1, sc_w, sc_h,
+        rt_log("dlssg: frame generation %s (%ux, back buffer %ux%u format %d)%s", on ? "on" : "off", frames + 1, sc_w, sc_h,
                (int)sc_fmt, r == sl::Result::eOk ? "" : " - slDLSSGSetOptions FAILED");
+    if (r == sl::Result::eOk) {
+        uint64_t period_ns = on && S.fps > 0 ? (1000000000ull * (frames + 1) + S.fps / 2) / S.fps : 0;
+        if (period_ns && (on != S.mode_set || frames != S.frames_set))
+            rt_log("dlssg: %d fps output target at %ux: game pacer cap %.1f rendered fps", S.fps, frames + 1,
+                   (double)S.fps / (frames + 1));
+        __atomic_store_n(&S.period_ns, period_ns, __ATOMIC_RELAXED);
+    }
     S.mode_set = on, S.frames_set = frames, S.sc_w = sc_w, S.sc_h = sc_h, S.sc_fmt = sc_fmt;
 }
 
@@ -751,6 +763,8 @@ extern "C" void vk_dlssg_instance_ready(VkInstance inst) { (void)inst; }
 extern "C" void vk_dlssg_device_ready(VkPhysicalDevice phys, VkDevice dev) { (void)phys, (void)dev; }
 extern "C" int vk_dlssg_available(void) { return 0; }
 extern "C" int vk_dlssg_live(void) { return 0; }
+extern "C" unsigned vk_dlssg_max_multiplier(void) { return 0; }
+extern "C" uint64_t vk_dlssg_frame_period_ns(void) { return 0; }
 extern "C" void vk_dlssg_marker(int marker, uint64_t frame_id) { (void)marker, (void)frame_id; }
 extern "C" void vk_dlssg_sleep(uint64_t frame_id) { (void)frame_id; }
 extern "C" void vk_dlssg_before_present(uint32_t sc_w, uint32_t sc_h, VkFormat sc_fmt) {
