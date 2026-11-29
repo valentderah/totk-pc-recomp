@@ -66,8 +66,8 @@ int probe_cfg(void) {
         "; keep this\r\n"
         "\r\n"
         "[input]\r\n"
-        "# Gamepad motion controls (0 = off) and vibration (0 = off).\r\n"
-        "# motion = 1\r\n"
+        "# Gamepad motion controls and vibration (0 = off).\r\n"
+        "# motion = native\r\n"
         "# rumble = 1\r\n"
         "rumble_curve = 0.6\r\n"
         "\r\n"
@@ -80,9 +80,9 @@ int probe_cfg(void) {
         "; keep this\r\n"
         "\r\n"
         "[input]\r\n"
-        "# Gamepad motion controls (0 = off) and vibration (0 = off).\r\n"
-        "# motion = 1\r\n"
-        "motion = 0\r\n"
+        "# Gamepad motion controls and vibration (0 = off).\r\n"
+        "# motion = native\r\n"
+        "motion = disabled\r\n"
         "# rumble = 1\r\n"
         "rumble_curve = 0.6\r\n"
         "rumble_strength = 80\r\n"
@@ -152,7 +152,7 @@ int probe_cfg(void) {
           "meta: keys the menu does not show are NULL");
 
     // cfg_reset: the key's active lines leave totk.ini, the commented example stays
-    static const char rbase[] = "[audio]\n# volume = 100\n[input]\nmotion = 0\n";
+    static const char rbase[] = "[audio]\n# volume = 100\n[input]\nmotion = disabled\n";
     static const char *const vol[] = {"VOLUME"};
     plat_setenv("TOTK_VOLUME", NULL);
     CHECK(plat_file_write(path, rbase, sizeof rbase - 1), "write the reset ini");
@@ -181,7 +181,7 @@ int probe_cfg(void) {
     free(got);
 
     // an active line with an empty value has no entry in memory; Reset still removes it from the file
-    static const char rempty[] = "[audio]\n# volume = 100\nvolume =\n[input]\nmotion = 0\n";
+    static const char rempty[] = "[audio]\n# volume = 100\nvolume =\n[input]\nmotion = disabled\n";
     CHECK(plat_file_write(path, rempty, sizeof rempty - 1) && cfg_load(path) == 1 && cfg_get("TOTK_VOLUME") == NULL,
           "reset: load an ini with an empty value");
     CHECK(cfg_reset(vol, 1) == 0 && cfg_save_to(path) == 1, "reset: an empty-valued key saves");
