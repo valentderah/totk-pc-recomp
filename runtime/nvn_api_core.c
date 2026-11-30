@@ -75,6 +75,12 @@ __attribute__((weak)) void nvn_submit_prepare(const uint64_t *handles, int n) { 
 __attribute__((weak)) void nvn_submit_prepare_async(const uint64_t *handles, uint64_t *out, int n) {
     memcpy(out, handles, sizeof *out * (size_t)n);
 }
+__attribute__((weak)) void nvn_submit_ubo_log(int on) { (void)on; }
+__attribute__((weak)) int nvn_submit_ubo_binds(const uint64_t *handles, int n, const p_bind_buf **binds, uint32_t *count) {
+    (void)handles, (void)n, (void)binds, (void)count;
+    return 0;
+}
+__attribute__((weak)) void nvn_submit_prepare_ns(uint64_t *ns, uint64_t *calls) { *ns = *calls = 0; }
 __attribute__((weak)) int gfx_replay_async(void) { return 0; }
 __attribute__((weak)) uint64_t gfx_replayed_submits(void) { return nvn_submit_count(); }
 

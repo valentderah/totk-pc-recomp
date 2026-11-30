@@ -330,7 +330,9 @@ const uint8_t *vk_usnap_bytes_ub(uint64_t addr, uint64_t n, int *host);
 // pass at with the ops they record (VkExec.drop_n) and find the copies only before it.
 void vk_usnap_drop_at(uint64_t addr, uint64_t n, uint32_t at);
 uint64_t vk_usnap_gen(void);                      // changes whenever a binding may resolve differently
-void vk_usnap_shutdown(void);                     // vk_exec_draw_shutdown: frees the arenas
+void vk_usnap_shutdown(void);
+// At exit: vk_usnap_begin's time per snapshot and the fast path's counts (TOTK_USNAP_FAST), and its check's mismatches.
+void vk_usnap_exit_log(void);                     // vk_exec_draw_shutdown: frees the arenas
 // The replay drew into the scene depth (vk_mvprev.c): with the per-object motion, this submission's arena is kept as
 // the last-frame copy until the next scene submission's fence.
 void vk_usnap_scene(void);
@@ -415,6 +417,12 @@ void vk_headroom_pool(VmaPool pool, uint32_t type, VkDeviceSize block);
 void vk_headroom_release(void);   // after a failed allocation: frees the spare blocks and keeps none for a while;
                                  // any thread that holds no VMA lock (takes only the headroom lock)
 int vk_mem_resolve(uint64_t addr, uint64_t size, VkMemSpan *out);   // 1 when all of [addr, addr+size) is backed
+// vk_mem_resolve with the caller's one-entry cache (zeroed before the first use) in front of the per-thread one: a
+// caller that resolves many ranges in address order (vk_usnap_begin's merge) finds the previous range's pool there,
+// where the per-thread cache, one slot per 4 KiB page, misses on each new page and takes the locked lookup. The answer
+// is vk_mem_resolve's: an entry counts only at the pool generation it was cached at, as in the per-thread cache.
+typedef struct { uint64_t gen, lo, hi, base, end; VkBuffer buf; VmaAllocation alloc; int cls; void *pool; } VkResolveMemo;
+int vk_mem_resolve_memo(uint64_t addr, uint64_t size, VkMemSpan *out, VkResolveMemo *m);
 // Changes whenever vk_mem_resolve plus VK_MEM_USE may give another span for an address: a pool added, finalized or
 // mapped, a mirror created, refused or forgotten, a submission started.
 uint64_t vk_mem_gen(void);
