@@ -930,6 +930,13 @@ def selftest(layout, shots=None):
 
 
 def main(argv=None):
+    raw = sys.argv[1:] if argv is None else list(argv)
+    if raw and raw[0] == '--make-romfs-patches':
+        import runpy
+        tool = Path(__file__).resolve().parents[1] / 'tools' / 'make_romfs_patches.py'
+        sys.argv = [str(tool), *raw[1:]]
+        runpy.run_path(str(tool), run_name='__main__')
+        return 0
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('--selftest', action='store_true')
     ap.add_argument('--shots', type=Path)

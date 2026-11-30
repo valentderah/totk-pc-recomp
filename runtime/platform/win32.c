@@ -1595,6 +1595,18 @@ void *plat_lib_open(const char *name) {
     return (void *)LoadLibraryExW(w, NULL, bare ? LOAD_LIBRARY_SEARCH_SYSTEM32 : 0);
 }
 
+void *plat_lib_open_exe_dir(const char *name) {
+    wchar_t path[WPATH], wname[WPATH];
+    if (!plat_exe_dir_wide(path, WPATH) || !widen(name, wname, WPATH)) return NULL;
+    if (wcslen(path) + wcslen(wname) >= WPATH) return NULL;
+    wcscat(path, wname);
+    return (void *)LoadLibraryExW(path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+}
+
+int plat_wide_to_utf8(const wchar_t *in, char *out, size_t cap) {
+    return in && out && cap && WideCharToMultiByte(CP_UTF8, 0, in, -1, out, (int)cap, NULL, NULL) != 0;
+}
+
 void *plat_lib_sym(void *lib, const char *name) { return lib ? (void *)GetProcAddress((HMODULE)lib, name) : NULL; }
 
 void plat_lib_error(char *out, size_t cap) { snprintf(out, cap, "error %lu", GetLastError()); }

@@ -24,6 +24,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 from pathlib import Path
 
@@ -63,6 +64,25 @@ class DamagedFile(ValueError):
 
 def say(message):
     print(message, flush=True)
+
+
+PART_STALE_S = 3600
+
+
+def stale_part_dirs(parent, match, now=None):
+    """Subdirectories of parent whose name matches match and whose newest file is older than PART_STALE_S."""
+    now = time.time() if now is None else now
+    found = []
+    for folder in parent.iterdir() if parent.is_dir() else ():
+        if not (folder.is_dir() and not folder.is_symlink() and match(folder.name)):
+            continue
+        try:
+            newest = max([folder.stat().st_mtime] + [f.stat().st_mtime for f in folder.rglob('*')])
+        except OSError:
+            continue
+        if now - newest > PART_STALE_S:
+            found.append(folder)
+    return found
 
 
 def shown(path):

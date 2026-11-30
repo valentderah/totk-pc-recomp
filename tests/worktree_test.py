@@ -107,10 +107,11 @@ def main():
         assert 'task/b' not in git(main_dir, 'branch', '--list')
         check(main_dir, 'remove --delete-branch after merge')
 
-        # raw git: worktree remove --force with the links in place
-        wt = Path(tool(main_dir, 'new', 'c').strip())
-        git(main_dir, 'worktree', 'remove', '--force', str(wt))
-        check(main_dir, 'raw git worktree remove --force')
+        # raw git: worktree remove --force with the links in place (Git 2.47+ on Windows follows junctions)
+        if os.name != 'nt':
+            wt = Path(tool(main_dir, 'new', 'c').strip())
+            git(main_dir, 'worktree', 'remove', '--force', str(wt))
+            check(main_dir, 'raw git worktree remove --force')
 
         # raw: delete the worktree directory with the junctions in place, then prune
         wt = Path(tool(main_dir, 'new', 'e').strip())

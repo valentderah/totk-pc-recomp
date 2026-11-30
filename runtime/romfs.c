@@ -1380,15 +1380,21 @@ static int prepare_tools(char *python, size_t pcap, char *script, size_t scap, c
         lines[k++] = p;
         p = e + 1;
     }
-    int ok = k >= 4 && !strcmp(lines[1], "-c");
+    int appimage = k >= 2 && !strcmp(lines[1], "--rebuild");
+    int ok = appimage || (k >= 4 && !strcmp(lines[1], "-c"));
     if (ok) {   // the build kit's lines are relative to the install folder
-        const char *at0 = plat_path_absolute(lines[0]) ? "" : dir, *at3 = plat_path_absolute(lines[3]) ? "" : dir;
-        ok = snprintf(python, pcap, "%s%s%s", at0, *at0 ? "/" : "", lines[0]) < (int)pcap &&
-             snprintf(script, scap, "%s%s%s/tools/make_romfs_patches.py", at3, *at3 ? "/" : "", lines[3]) < (int)scap;
+        const char *at0 = plat_path_absolute(lines[0]) ? "" : dir;
+        ok = snprintf(python, pcap, "%s%s%s", at0, *at0 ? "/" : "", lines[0]) < (int)pcap;
+        if (ok && appimage) {
+            ok = snprintf(script, scap, "--make-romfs-patches") < (int)scap;
+        } else if (ok) {
+            const char *at3 = plat_path_absolute(lines[3]) ? "" : dir;
+            ok = snprintf(script, scap, "%s%s%s/tools/make_romfs_patches.py", at3, *at3 ? "/" : "", lines[3]) < (int)scap;
+        }
     }
     free(text);
     snprintf(path, sizeof path, "%s/romfs/romfs.bin", dir);
-    return ok && plat_file_exists(python) && plat_file_exists(script) && plat_file_exists(path);
+    return ok && plat_file_exists(python) && (appimage || plat_file_exists(script)) && plat_file_exists(path);
 }
 
 // 1 when folder (a name next to romfs-index.bin) has a manifest.

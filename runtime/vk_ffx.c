@@ -19,6 +19,7 @@
 
 #include "cfg.h"
 #include "host.h"
+#include "platform/platform.h"
 
 #ifndef _WIN32
 int vk_ffx_wanted(void) { return 0; }
@@ -32,14 +33,13 @@ int vk_ffx_dispatch(VkCommandBuffer cb, const VkFfxDispatch *d) { return (void)c
 void vk_ffx_release(void) {}
 const char *vk_ffx_version(void) { return ""; }
 #else
-#include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "ffx_api_min.h"
 
-#define FFX_LOADER L"amd_fidelityfx_loader_vk.dll"
+#define FFX_LOADER "amd_fidelityfx_loader_vk.dll"
 #define FFX_MAX_VERSIONS 16
 // The SDK's Vulkan backend writes a dispatch's descriptor sets and constants into rings this deep and frees the views
 // of the dispatch that many back without knowing the GPU (FFX_MAX_QUEUED_FRAMES in the SDK's ffx_types.h, as
@@ -47,7 +47,7 @@ const char *vk_ffx_version(void) { return ""; }
 #define FFX_QUEUED 4
 
 static struct {
-    HMODULE dll;
+    void *dll;
     PfnFfxCreateContext create;
     PfnFfxDestroyContext destroy;
     PfnFfxQuery query;
@@ -66,22 +66,17 @@ int vk_ffx_wanted(void) { return vk_upscaler_engine() == UPSCALER_FSR4; }
 static int loader_load(void) {
     if (F.tried) return F.loaded;
     F.tried = 1;
-    wchar_t path[MAX_PATH + 64];
-    DWORD len = GetModuleFileNameW(NULL, path, MAX_PATH);
-    while (len && path[len - 1] != L'\\') len--;
-    path[len] = 0;
-    wcscat(path, FFX_LOADER);
-    // LOAD_WITH_ALTERED_SEARCH_PATH: the loader's own imports and the effect DLL resolve from the executable's folder
-    F.dll = LoadLibraryExW(path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+    F.dll = plat_lib_open_exe_dir(FFX_LOADER);
     if (!F.dll) {
-        rt_log("fsr4: cannot load amd_fidelityfx_loader_vk.dll next to totk.exe (error %lu): the scene upscaler is off",
-               GetLastError());
+        char err[128];
+        plat_lib_error(err, sizeof err);
+        rt_log("fsr4: cannot load %s next to totk.exe (%s): the scene upscaler is off", FFX_LOADER, err);
         return 0;
     }
-    F.create = (PfnFfxCreateContext)(void *)GetProcAddress(F.dll, "ffxCreateContext");
-    F.destroy = (PfnFfxDestroyContext)(void *)GetProcAddress(F.dll, "ffxDestroyContext");
-    F.query = (PfnFfxQuery)(void *)GetProcAddress(F.dll, "ffxQuery");
-    F.dispatch = (PfnFfxDispatch)(void *)GetProcAddress(F.dll, "ffxDispatch");
+    F.create = (PfnFfxCreateContext)plat_lib_sym(F.dll, "ffxCreateContext");
+    F.destroy = (PfnFfxDestroyContext)plat_lib_sym(F.dll, "ffxDestroyContext");
+    F.query = (PfnFfxQuery)plat_lib_sym(F.dll, "ffxQuery");
+    F.dispatch = (PfnFfxDispatch)plat_lib_sym(F.dll, "ffxDispatch");
     if (!F.create || !F.destroy || !F.query || !F.dispatch) {
         rt_log("fsr4: amd_fidelityfx_loader_vk.dll lacks the ffx-api entry points: the scene upscaler is off");
         return 0;
@@ -160,7 +155,7 @@ const char *vk_ffx_version(void) { return F.available ? F.version : ""; }
 // Messages from the upscaler (errors and warnings), in UTF-16; into the log as UTF-8.
 static void on_message(uint32_t type, const wchar_t *msg) {
     char s[512];
-    if (!msg || !WideCharToMultiByte(CP_UTF8, 0, msg, -1, s, (int)sizeof s, NULL, NULL)) return;
+    if (!plat_wide_to_utf8(msg, s, sizeof s)) return;
     rt_log("fsr4: %s: %s", type == FFX_API_MESSAGE_TYPE_ERROR ? "error" : "warning", s);
 }
 

@@ -75,11 +75,13 @@ static void nfp_user_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *r
             return;
         }
         amiibo_mount();
+        amiibo_touch_clock();
         rs->result = 0;
         return;
     }
     case 6: {   // UnmountNfp(DeviceHandle)
         amiibo_unmount();
+        amiibo_touch_clock();
         if (st && st->deactivate_event) {
             kern_event_signal(st->deactivate_event);
         }
@@ -117,6 +119,7 @@ static void nfp_user_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *r
             void *dst = ipc_guest(rq->b[0].addr, 0x58);
             amiibo_get_tag_info(dst);
         }
+        amiibo_touch_clock();
         rs->result = 0;
         return;
     }

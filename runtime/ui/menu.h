@@ -22,9 +22,12 @@
 extern "C" {
 #endif
 
+enum { TAB_SCREEN, TAB_GAME, TAB_SOUND, TAB_CONTROLS, TAB_AMIIBO, TAB_MENU, TAB_ADVANCED, TAB_MODS, TAB_CHEATS, TAB_COUNT };
+
 // ---- state, any thread
 int menu_is_open(void);
 void menu_toggle(void);                   // F1 / Esc on the keyboard, Minus+Plus on the pad
+void menu_open_tab(int tab);              // open menu directly on a given tab
 void menu_perf_cycle(void);               // F10: the performance overlay off, fps, full
 void menu_toast(int text, int ms);         // a short line (a UiTextId) at the top of the picture for ms, any thread
 
