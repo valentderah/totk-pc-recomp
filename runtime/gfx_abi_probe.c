@@ -94,6 +94,19 @@ static void check_write_watch(void) {
     CHECK(plat_mem_state(a, a + 0x10000, &end) == PLAT_PROT_RW && end == a + 0x4000, "the thawed pages are not read-write");
     CHECK(plat_mem_state(a + 0x4000, a + 0x4001, &end) == PLAT_MEM_RESERVED, "a hole got committed");
     printf("write-watch: region with reserved holes frozen and thawed by a write\n");
+    // A file read thaws its regions and keeps them from freezing until it returns, and no longer: the read's pages are
+    // still reported by the query after the next freeze.
+    mem_written_pages(ra, 0x200000, pages, 8);
+    CHECK(mem_freeze(ra) == 1, "refreeze of the region with holes");
+    mem_access_begin(a + 0x3000, 0x1000);
+    CHECK(!mem_frozen(ra) && mem_freeze(ra) == 0 && mem_freeze_refusal() == MEM_FRZ_ACCESS,
+          "mem_access_begin did not thaw the region and keep it from freezing");
+    *(volatile uint8_t *)(uintptr_t)(a + 0x3000) = 5;   // the kernel's write
+    mem_access_end(a + 0x3000, 0x1000);
+    CHECK(mem_freeze(ra) == 1, "the region did not freeze once the read returned");
+    n = mem_written_pages(ra, 0x200000, pages, 8);
+    CHECK(n == 1 && pages[0] == a + 0x3000, "the read's page: %llu reported after the freeze (want 1)", (unsigned long long)n);
+    printf("write-watch: a file read holds its region thawed until it returns, its page reported after the freeze\n");
     CHECK(mem_unmap_physical(a, 0x4000) == 0, "UnmapPhysicalMemory");
     CHECK(mem_written_pages(RT_KERNEL_BASE, 0x1000, pages, 8) == UINT64_MAX, "kernel region is not write-watched");
     CHECK(mem_set_heap_size(0, &heap) == 0, "SetHeapSize 0");
