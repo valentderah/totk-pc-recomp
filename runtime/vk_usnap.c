@@ -71,9 +71,27 @@ static struct {
     int nreg, creg;
     Wrote *wr;                  // GPU writes of submissions not known to be complete
     int nwr, cwr;
-    // since the last summary
-    uint64_t subs, regions, bytes, hbytes, copy_ns, hits, drops, inflight, refused, off_subs;
+    // since the last summary; hits: those of callers without a counter of their own and those vk_usnap_hits_add brings
+    // in from the replay contexts' counters
+    uint64_t subs, regions, bytes, hbytes, copy_ns, hits, drops, inflight, refused, off_subs, no_index;
+    int check;                  // TOTK_DRAWPLAN_CHECK: vk_usnap_find runs the binary search beside the index
 } U;
+
+// Direct index of the regions for vk_usnap_find: 256-byte granule (addr >> 8) -> the region that holds it. A region
+// starts on a 256-byte boundary and the next one starts past its end (the merge in vk_usnap_begin), so a granule
+// overlaps one region at most, and when addr lies in a region at all it is the one holding addr's granule, as the
+// binary search over region ends finds it. Open addressing with linear probing, at least twice as many slots as
+// granules; a slot belongs to the current build while its stamp equals IX.stamp, so the table is never cleared. It
+// grows to the largest submission's granule count, at most IX_MAX_GRANULES (64 MiB of regions, far above the few MiB
+// a frame copies); a submission above that uses the binary search (U.no_index counts them).
+#define IX_MAX_GRANULES (1u << 18)
+typedef struct { uint64_t g; uint32_t stamp; int32_t reg; } IxSlot;
+static struct {
+    IxSlot *s;
+    uint32_t mask, stamp;
+    int ok;                     // the index describes U.reg
+} IX;
+static uint64_t ck_finds, ck_bad;   // TOTK_DRAWPLAN_CHECK counts over the run (vk_usnap_check_counts)
 
 static Arena *free_arenas;
 // the last scene submission's arena and regions (vk_usnap_prev); its regions' drop_at final
@@ -266,14 +284,54 @@ static void summary(void) {
     double s = U.subs ? (double)U.subs : 1.0;
     rt_log("vk_usnap: %llu submissions with a snapshot, %llu without; per submission %.0f ranges, %.1f KiB copied "
            "(%.1f KiB of it into host memory too) in %.3f ms, %.0f uniform bindings from the copy, %.1f dropped by GPU "
-           "writes, %.1f left out (GPU writes in flight), %.1f refused (not an imported pool)",
+           "writes, %.1f left out (GPU writes in flight), %.1f refused (not an imported pool)%s",
            (unsigned long long)U.subs, (unsigned long long)U.off_subs, U.regions / s, U.bytes / s / 1024.0,
-           U.hbytes / s / 1024.0, U.copy_ns / s / 1e6, U.hits / s, U.drops / s, U.inflight / s, U.refused / s);
-    U.subs = U.off_subs = U.regions = U.bytes = U.hbytes = U.copy_ns = U.hits = U.drops = U.inflight = U.refused = 0;
+           U.hbytes / s / 1024.0, U.copy_ns / s / 1e6, __atomic_load_n(&U.hits, __ATOMIC_RELAXED) / s, U.drops / s,
+           U.inflight / s, U.refused / s, U.no_index ? "; some without the direct index (too large)" : "");
+    __atomic_store_n(&U.hits, 0, __ATOMIC_RELAXED);
+    U.subs = U.off_subs = U.regions = U.bytes = U.hbytes = U.copy_ns = U.drops = U.inflight = U.refused = U.no_index = 0;
+}
+
+static inline uint32_t ix_hash(uint64_t g) { return (uint32_t)(g * 0x9E3779B97F4A7C15ull >> 32); }
+
+// Builds IX over U.reg (sorted, disjoint, final for this submission).
+static void ix_build(void) {
+    IX.ok = 0;
+    uint64_t ng = 0;
+    for (int i = 0; i < U.nreg; i++) ng += ((U.reg[i].hi - 1) >> 8) - (U.reg[i].lo >> 8) + 1;
+    if (ng > IX_MAX_GRANULES) {
+        U.no_index++;
+        return;
+    }
+    uint32_t cap = 4096;
+    while (cap < 2 * ng) cap <<= 1;
+    if (!IX.s || cap > IX.mask + 1) {
+        free(IX.s);
+        if (!(IX.s = calloc(cap, sizeof *IX.s))) rt_fatal("vk_usnap: out of memory");
+        IX.mask = cap - 1, IX.stamp = 0;
+    }
+    if (!++IX.stamp) memset(IX.s, 0, ((size_t)IX.mask + 1) * sizeof *IX.s), IX.stamp = 1;   // the stamps wrapped
+    for (int i = 0; i < U.nreg; i++)
+        for (uint64_t g = U.reg[i].lo >> 8, ge = (U.reg[i].hi - 1) >> 8; g <= ge; g++) {
+            uint32_t k = ix_hash(g) & IX.mask;
+            while (IX.s[k].stamp == IX.stamp && IX.s[k].g != g) k = (k + 1) & IX.mask;
+            if (IX.s[k].stamp != IX.stamp) IX.s[k] = (IxSlot){g, IX.stamp, i};
+        }
+    IX.ok = 1;
+}
+
+// The region holding addr's granule, -1 none (IX.ok).
+static inline int ix_find(uint64_t addr) {
+    uint64_t g = addr >> 8;
+    for (uint32_t k = ix_hash(g) & IX.mask;; k = (k + 1) & IX.mask) {
+        const IxSlot *e = &IX.s[k];
+        if (e->stamp != IX.stamp) return -1;
+        if (e->g == g) return e->reg;
+    }
 }
 
 void vk_usnap_begin(const uint64_t *handles, int n, uint64_t fence) {
-    if (!U.mode) U.mode = rt_knob("UBO_SNAPSHOT", "1") + 1;   // stored +1: 0 is "not read yet"
+    if (!U.mode) U.mode = rt_knob("UBO_SNAPSHOT", "1") + 1, U.check = rt_knob("DRAWPLAN_CHECK", "0") != 0;   // mode +1: 0 is "not read yet"
     U.on = 0, U.fence = fence, U.gen++;
     summary();
     if (!RT_KNOB_ON(U.mode - 1)) {
@@ -329,6 +387,7 @@ void vk_usnap_begin(const uint64_t *handles, int n, uint64_t fence) {
         else memcpy(map + r->off, (const void *)(uintptr_t)r->lo, len);
     }
     vmaFlushAllocation(vk_ctx()->vma, U.arena->alloc, 0, total);   // a no-op on coherent memory
+    ix_build();
     U.on = 1;
     U.subs++, U.regions += (uint64_t)U.nreg, U.bytes += total, U.hbytes += hbytes, U.copy_ns += kern_now_ns() - t0;
 }
@@ -386,17 +445,57 @@ static int first_above(uint64_t a) {
     return lo;
 }
 
-int vk_usnap_find(uint64_t addr, uint64_t n, uint64_t at, uint64_t align, VkDescriptorBufferInfo *out) {
-    if (!U.on || !n) return 0;
-    int i = first_above(addr);
-    if (i >= U.nreg) return 0;
+// off is a multiple of align. Every caller passes a power of two (Vulkan's offset alignments are); the division stays
+// for any other value.
+static inline int misaligned(uint64_t off, uint64_t align) {
+    return (align & (align - 1)) ? off % align != 0 : (off & (align - 1)) != 0;
+}
+
+// vk_usnap_find's answer from region i (-1 or past the last: none): 1 and *off when [addr, addr+n) lies in it, it is
+// not dropped at at, and the copy's offset is aligned.
+static inline int find_in(int i, uint64_t addr, uint64_t n, uint64_t at, uint64_t align, uint64_t *off) {
+    if (i < 0 || i >= U.nreg) return 0;
     const Reg *r = &U.reg[i];
     if (__atomic_load_n(&r->drop_at, __ATOMIC_RELAXED) <= at || addr < r->lo || addr + n > r->hi) return 0;
-    uint64_t off = r->off + (addr - r->lo);
-    if (off % align) return 0;
+    *off = r->off + (addr - r->lo);
+    return !misaligned(*off, align);
+}
+
+// TOTK_DRAWPLAN_CHECK: the binary search's answer against the index's, both under the drop lock so that a drop by
+// another chunk's thread cannot fall between them.
+static void find_check(uint64_t addr, uint64_t n, uint64_t at, uint64_t align) {
+    uint64_t o1 = 0, o2 = 0;
+    plat_mutex_lock(&drop_lock);
+    int a = find_in(first_above(addr), addr, n, at, align, &o1);
+    int b = find_in(IX.ok ? ix_find(addr) : first_above(addr), addr, n, at, align, &o2);
+    plat_mutex_unlock(&drop_lock);
+    __atomic_add_fetch(&ck_finds, 1, __ATOMIC_RELAXED);
+    if (a != b || (a && o1 != o2)) {
+        uint64_t k = __atomic_add_fetch(&ck_bad, 1, __ATOMIC_RELAXED);
+        if (k <= 8)
+            rt_log("drawplan check: uniform snapshot lookup of %#llx+%#llx differs: search %d offset %#llx, index %d "
+                   "offset %#llx", (unsigned long long)addr, (unsigned long long)n, a, (unsigned long long)o1, b,
+                   (unsigned long long)o2);
+    }
+}
+
+int vk_usnap_find(uint64_t addr, uint64_t n, uint64_t at, uint64_t align, VkDescriptorBufferInfo *out, uint64_t *hits) {
+    if (!U.on || !n) return 0;
+    uint64_t off = 0;
+    if (U.check) find_check(addr, n, at, align);
+    if (!find_in(IX.ok ? ix_find(addr) : first_above(addr), addr, n, at, align, &off)) return 0;
     *out = (VkDescriptorBufferInfo){U.arena->buf, off, n};
-    __atomic_fetch_add(&U.hits, 1, __ATOMIC_RELAXED);
+    if (hits) ++*hits;
+    else __atomic_fetch_add(&U.hits, 1, __ATOMIC_RELAXED);
     return 1;
+}
+
+void vk_usnap_hits_add(uint64_t n) {
+    if (n) __atomic_fetch_add(&U.hits, n, __ATOMIC_RELAXED);
+}
+
+void vk_usnap_check_counts(uint64_t *finds, uint64_t *bad) {
+    *finds = __atomic_load_n(&ck_finds, __ATOMIC_RELAXED), *bad = __atomic_load_n(&ck_bad, __ATOMIC_RELAXED);
 }
 
 static void drop(uint64_t addr, uint64_t n, uint64_t at, int ub) {
