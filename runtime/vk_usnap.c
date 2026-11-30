@@ -55,7 +55,9 @@ typedef struct Arena {
 // host: a vertex-stage binding of a bank the per-object motion compares (vk_mvprev_kept) or of the camera (c4), whose
 // bytes the CPU reads (vk_exec_draw.c mo_prev_block, vk_mvprev_find, vk_dlaa.c): its region also gets a host copy
 typedef struct { uint64_t lo, hi; uint32_t host; } Rng;
-typedef struct { uint64_t lo, hi, off, drop_at; uint32_t host; } Reg;   // drop_at: dropped from this position on; UINT64_MAX not
+// drop_at: dropped from this position on; UINT64_MAX not. other: a drop came from a GPU write other than an
+// UpdateUniformBuffer of a replay that is not chunked (vk_usnap_bytes_ub)
+typedef struct { uint64_t lo, hi, off, drop_at; uint32_t host, other; } Reg;
 typedef struct { uint64_t lo, hi, fence; } Wrote;
 
 static struct {
@@ -305,7 +307,7 @@ void vk_usnap_begin(const uint64_t *handles, int n, uint64_t fence) {
             continue;
         }
         if (U.nreg == U.creg) U.reg = grow(U.reg, &U.creg, sizeof *U.reg);
-        U.reg[U.nreg++] = (Reg){lo, hi, total, UINT64_MAX, host};
+        U.reg[U.nreg++] = (Reg){lo, hi, total, UINT64_MAX, host, 0};
         total += (hi - lo + ALIGN - 1) & ~(uint64_t)(ALIGN - 1);
     }
     if (!U.nreg) return;
@@ -397,23 +399,27 @@ int vk_usnap_find(uint64_t addr, uint64_t n, uint64_t at, uint64_t align, VkDesc
     return 1;
 }
 
-static void drop(uint64_t addr, uint64_t n, uint64_t at) {
+static void drop(uint64_t addr, uint64_t n, uint64_t at, int ub) {
     if (!U.mode || !n) return;
     plat_mutex_lock(&drop_lock);
     if (U.nwr == U.cwr) U.wr = grow(U.wr, &U.cwr, sizeof *U.wr);
     U.wr[U.nwr++] = (Wrote){addr, addr + n, U.fence};
     if (U.on)
         for (int i = first_above(addr); i < U.nreg && U.reg[i].lo < addr + n; i++)
+        {
+            if (!ub) __atomic_store_n(&U.reg[i].other, 1, __ATOMIC_RELAXED);
             if (at < U.reg[i].drop_at) {
                 if (U.reg[i].drop_at == UINT64_MAX) U.drops++;
                 __atomic_store_n(&U.reg[i].drop_at, at, __ATOMIC_RELAXED);
                 __atomic_add_fetch(&U.gen, 1, __ATOMIC_RELAXED);
             }
+        }
     plat_mutex_unlock(&drop_lock);
 }
 
-void vk_usnap_drop(uint64_t addr, uint64_t n) { drop(addr, n, 0); }
-void vk_usnap_drop_at(uint64_t addr, uint64_t n, uint32_t at) { drop(addr, n, at); }
+void vk_usnap_drop(uint64_t addr, uint64_t n) { drop(addr, n, 0, 0); }
+void vk_usnap_drop_ub(uint64_t addr, uint64_t n) { drop(addr, n, 0, 1); }
+void vk_usnap_drop_at(uint64_t addr, uint64_t n, uint32_t at) { drop(addr, n, at, 0); }
 
 uint64_t vk_usnap_gen(void) { return __atomic_load_n(&U.gen, __ATOMIC_RELAXED); }
 
@@ -425,6 +431,19 @@ const uint8_t *vk_usnap_bytes(uint64_t addr, uint64_t n) {
     const Reg *r = &U.reg[i];
     if (__atomic_load_n(&r->drop_at, __ATOMIC_RELAXED) != UINT64_MAX || addr < r->lo || addr + n > r->hi) return NULL;
     return (r->host && U.arena->cpu ? U.arena->cpu : U.arena->map) + r->off + (addr - r->lo);
+}
+
+// The submit-time bytes of a region that only UpdateUniformBuffer dropped: with this submission's updates applied on
+// top in order they are the bytes a binding reads at this point. TOTK_BIND_STATS counts the merged copies they could
+// source (vk_exec_draw.c ub_stats). *host: they lie in host memory (the device copy is read through the BAR, slowly).
+const uint8_t *vk_usnap_bytes_ub(uint64_t addr, uint64_t n, int *host) {
+    if (!U.on || !n) return NULL;
+    int i = first_above(addr);
+    if (i >= U.nreg) return NULL;
+    const Reg *r = &U.reg[i];
+    if (__atomic_load_n(&r->other, __ATOMIC_RELAXED) || addr < r->lo || addr + n > r->hi) return NULL;
+    *host = r->host && U.arena->cpu;
+    return (*host ? U.arena->cpu : U.arena->map) + r->off + (addr - r->lo);
 }
 
 // The arenas back on the free list (vk_exec_draw_shutdown: the device is idle, every completion ran).

@@ -195,6 +195,18 @@ static void unlock(void) {
         plat_rmutex_unlock(&tex_lock);
     }
 }
+// vk_texture_register and vk_texture_release, which game threads reach from nvnTexturePoolRegisterTexture,
+// nvnTextureFinalize and a re-initialize: a lock another thread holds (through an upload or a GPU wait) is timed for the
+// `waits:` line (VKW_TEX). An uncontended take costs what lock() does.
+static void lock_counted(void) {
+    if (!__atomic_load_n(&tex_ready, __ATOMIC_ACQUIRE)) plat_once(&tex_once, tex_init, NULL);
+    if (!plat_rmutex_trylock(&tex_lock)) {
+        uint64_t t0 = plat_now_ns();
+        plat_rmutex_lock(&tex_lock);
+        vk_wait_note(VKW_TEX, plat_now_ns() - t0);
+    }
+    if (!tex_depth++ && __atomic_load_n(&pend_n, __ATOMIC_RELAXED)) pend_drain();   // as lock()
+}
 
 static uint32_t umax(uint32_t a, uint32_t b) { return a > b ? a : b; }
 static uint32_t mip(uint32_t v, unsigned lv) { return umax(v >> lv, 1); }
@@ -1698,7 +1710,7 @@ void vk_texture_release(const tex_t *t) {
     if (!t || !t->mem) return;
     TexKey k;
     make_key(t, &k);
-    lock();
+    lock_counted();
     Tex *e = nvn_hm_get(&by_key, &k);
     if (e && !e->released) {
         e->released = 1;
@@ -1732,7 +1744,7 @@ void vk_texture_register(int id, const tex_t *t, const view_t *v) {
     static int defer = -1;   // TOTK_TEX_REG_DEFER (vk_ran_default); 0: wait for the lock
     if (defer < 0) defer = rt_knob("TEX_REG_DEFER", vk_ran_default());
     if (!RT_KNOB_ON(defer) || tex_depth) {
-        lock();
+        lock_counted();
         register_apply(id, t, v);
         unlock();
         return;

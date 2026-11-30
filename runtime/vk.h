@@ -64,6 +64,7 @@ typedef struct {
     int amd;                           // an AMD GPU (vendor 0x1002), any driver
     int amd_sc;                        // AMD's Windows driver branch for RDNA 1 and 2 ("AMD proprietary shader compiler")
     int mesa;                          // a Mesa driver the game runs on: RADV, ANV or NVK
+    int anv_discrete;                  // Mesa's Intel driver (ANV, Linux) on a discrete GPU (Arc)
     int intel_igpu_win;                // Intel's Windows driver on an integrated GPU (UHD, Iris Xe, Core Ultra graphics)
     int demote;                        // shaderDemoteToHelperInvocation enabled: modules may use OpDemoteToHelperInvocation
     int null_attach;                   // TOTK_NULL_ATTACH=1: empty colour slots get a dummy attachment (vk_exec.c null_attach_view)
@@ -71,7 +72,7 @@ typedef struct {
                                        // default (vk_caps.c)
 } VkCaps;
 extern VkCaps vk_caps;
-void vk_caps_driver(VkPhysicalDevice p);             // first, before vk_mem_class_log: vk_caps.amd, amd_sc, mesa, radv, intel_igpu_win
+void vk_caps_driver(VkPhysicalDevice p);             // first, before vk_mem_class_log: vk_caps.amd, amd_sc, mesa, radv, anv_discrete, intel_igpu_win
 void vk_caps_features(VkPhysicalDeviceFeatures *f);   // before vkCreateDevice (TOTK_VK_NO_FLOAT64 clears shaderFloat64)
 // Before vkCreateDevice, with the driver's graphics pipeline library feature and properties: sets vk_caps.gpl,
 // 1 = enable the extensions (VK_KHR_pipeline_library, VK_EXT_graphics_pipeline_library) and the feature.
@@ -305,6 +306,7 @@ uint64_t vk_mem_ahead_written(uint64_t lo, uint64_t hi, uint32_t since, void (*f
 int vk_mem_pool_info(uint64_t addr, uint64_t *lo, uint64_t *size, uint32_t *flags, int *mirrored);   // 0: no pool
 void vk_mem_ahead_log(void);   // TOTK_SYNC_AHEAD=1 in place: the guards' waits and copies over the run, at exit
 int vk_mem_ahead_selftest(void);   // --probe-vkmem: the in-place form's pending-write list; 0 passed
+int vk_mem_merge_selftest(void);   // --probe-vkmem: the merge shader's change-mask modes on the GPU; 0 passed
 void vk_mem_gpu_wrote(const VkMemSpan *sp, uint64_t size);
 // A shader's storage-buffer write: goes back through the write-back merge (vk_memory.c), which keeps the words the GPU
 // did not change.
@@ -317,6 +319,9 @@ void vk_usnap_end(uint64_t fence);
 int vk_usnap_find(uint64_t addr, uint64_t n, uint64_t at, uint64_t align, VkDescriptorBufferInfo *out);
 const uint8_t *vk_usnap_bytes(uint64_t addr, uint64_t n);   // the copy of [addr, addr+n) as of the submit, NULL: none
 void vk_usnap_drop(uint64_t addr, uint64_t n);   // the replay makes the GPU write [addr, addr+n) of guest memory
+void vk_usnap_drop_ub(uint64_t addr, uint64_t n);   // the same by an UpdateUniformBuffer outside a chunked replay
+// The copy of [addr, addr+n) as of the submit when only vk_usnap_drop_ub dropped it, NULL: none; *host 1: host memory
+const uint8_t *vk_usnap_bytes_ub(uint64_t addr, uint64_t n, int *host);
 // The state scan of a chunked replay (vk_exec.c): the op that writes [addr, addr+n) is the at-th that may; the chunks
 // pass at with the ops they record (VkExec.drop_n) and find the copies only before it.
 void vk_usnap_drop_at(uint64_t addr, uint64_t n, uint32_t at);
@@ -339,8 +344,23 @@ int vk_mvprev_kept(int index);  // a vertex-stage binding index whose blocks the
 void vk_mvprev_want(uint32_t index_mask);   // also keep these binding indices' last-frame copies (bit n: index n)   // DLAA on and TOTK_DLAA_OBJMV not 0, as of the last present
 int vk_mvprev_find(int index, uint64_t addr, uint64_t size, uint64_t *prev, int *how);
 void vk_mvprev_frame(void);   // each present, beside vk_dlaa_frame
+// The table slot of a uniform block address (the caller masks it) for the tables the per-object motion reads for
+// every scene draw: blocks 256 bytes apart get slots next to each other, and each MiB of addresses starts at a place
+// of its own. The game writes the blocks of the objects it draws in a row next to each other (one frame at the Great
+// Sky Island: 2202 blocks, 57 % within 1 KiB of the one before in their bank), so the tables are read in address order.
+// A hash of the whole address sent each read to a cache line of its own: on a Steam Deck (4 MiB of L3 cache) the code
+// that reads them took 1.6 ms a frame, and 1.0 ms with the slots in address order. TOTK_MVOBJ_ADDR_SLOT=0
+// (vk_mv_addr_slot, read once) keeps that hash.
+static inline uint32_t vk_mv_slot(uint64_t addr) {
+    return (uint32_t)(addr >> 8) + (uint32_t)((addr >> 20) * 0x9E3779B97F4A7C15ull >> 40);
+}
+int vk_mv_addr_slot(void);
 void vk_mem_mirror_begin(void);
 int vk_mem_mirror_end(VkCommandBuffer cb, uint64_t fence);
+// At a split (vk_exec.c maybe_split), before vk_sync_split, outside a render pass: TOTK_SYNC_AHEAD in place merges
+// the mirror ranges the part wrote into guest memory at the part's end; returns the commands recorded.
+int vk_mem_mirror_part_end(VkCommandBuffer cb, uint64_t fence);
+int vk_mem_parts_on(void);   // the part being recorded is tracked: its writes count as landing at its end
 void vk_mem_mirror_seal(void);   // before vk_mem_shadow_sync: the copies the next vk_mem_mirror_prologue takes
 int vk_mem_mirror_pending(void);
 void vk_mem_mirror_prologue(VkCommandBuffer cb, uint64_t fence);   // fence: the value of the part it precedes
@@ -355,6 +375,7 @@ void vk_mem_shadow_sync(uint64_t fence);   // fence: the value of the part about
 int vk_mem_shadow_deferred(void);
 void vk_mem_shadow_prologue(VkCommandBuffer cb, uint64_t fence);
 void vk_mem_shadow_read_log(void);   // at exit, with TOTK_SYNC_AHEAD: the run total of vk_mem_shadow_read's waits
+void vk_mem_verify_log(void);       // at exit, with TOTK_MEMORY=verify: the run total of the mirror verify counts
 void vk_mem_gpu_pending(uint64_t addr, uint64_t size);
 void vk_gpu_written(uint64_t addr, uint64_t size);
 // Early reads (vk_memory.c; TOTK_EARLY_READ=0 turns them off): the replay notes a write of the open pass or dispatch
@@ -366,6 +387,10 @@ int vk_mem_flush_add_probe(void);        // --probe-vkexec: the flush range list
 uint64_t vk_mem_mirror_uploaded(void);   // --probe-vkexec: bytes copied into mirrors since the last summary line
 int vk_mem_mirror_probe(uint64_t addr);   // --probe-vkexec: the pool at addr gets its mirror as on a first buffer use;
                                           // 1 when it has one
+// --probe-vkexec: stage 0 refuses the mirror of the pool at addr for room, as an over-budget first use would (1: it is
+// refused and waits for a retry); stage 1 runs the retry pass with the pool's backoff over (2: it got its mirror).
+// 0: not done (import mode, TOTK_MEM_MIRROR_RETRY=0, or the pool was not in that state).
+int vk_mem_mirror_retry_probe(uint64_t addr, int stage);
 void vk_mem_class_log(const VkPhysicalDeviceProperties *p, const VkPhysicalDeviceMemoryProperties *m,
                       int host_import);   // once; host_import: VK_EXT_external_memory_host is enabled
 int vk_mem_class_of(uint64_t addr);               // VK_MCLS_* of the pool at addr (NONE when unbacked)
@@ -612,6 +637,27 @@ uint64_t vk_sync_fence_done(void);         // highest done value
 uint64_t vk_sync_issued(void);             // newest submitted value (the one being recorded is this + 1)
 void vk_sync_finish(void);                 // every submitted value done
 void vk_sync_shutdown(void);               // finish, stop the completion thread, free the command buffers
+// Until the GPU has finished everything submitted to the queue before the call, without holding the queue lock through
+// the wait: an empty submission signals a timeline value of its own under the lock, and the wait for it runs after the
+// unlock. A signal's first synchronization scope is every command earlier in submission order, so it waits for what
+// vkQueueWaitIdle would have waited for at that moment. A failed wait is a lost device (fatal).
+void vk_queue_marker_wait(void);
+// Wait counters for one `waits:` log line every 1800 frames and one at exit (vk_sync.c vk_waits_log): count, sum and
+// longest, kept with atomics. Each counter is one kind of wait a stall study needs sized in player logs.
+enum {
+    VKW_PUBLISH,    // completion thread: from vkWaitSemaphores returning to the `done` store (callbacks + collect)
+    VKW_LATE,       // fence waits that slept: n of them, ns the part after the GPU had reached their value
+    VKW_FINI,       // nvnMemoryPoolFinalize of a used pool: the GPU drain (marker or vkQueueWaitIdle, with the flush)
+    VKW_QL,         // vk_queue_lock taken while another thread held it: the wait
+    VKW_QL_FINI,    // the same, when a pool teardown held the queue lock at the start of the wait
+    VKW_TEX,        // vk_texture_register / vk_texture_release: the wait for a texture lock another thread held
+    VKW_PCOPY,      // pipeline cache saves: the vkGetPipelineCacheData copy
+    VKW_PBUILD,     // pipeline builds that waited for cache_use (a save's copy held it)
+    VKW_N
+};
+void vk_wait_note(int which, uint64_t ns);
+void vk_waits_log(uint64_t frame, int final);   // final: the run totals, once (gfx_exit_log)
+void vk_queue_fini_hold(int on);   // gfx_present.c: a pool teardown holds the queue lock (VKW_QL_FINI)
 // The op-stream replay (vk_exec.c): records the command handles of one submission into cb, which the caller has
 // begun and ends. fence is the value this submission will signal. Returns the number of commands recorded into the
 // command buffer it holds at the end (0: that one stays empty and is not submitted). A weak vk_sync.c version accepts
@@ -621,6 +667,17 @@ int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t 
 // batch) without a signal, and returns a new begun one for the rest of the submission. The submission's timeline value
 // is signalled by its last part, whose signal covers every earlier part in submission order.
 VkCommandBuffer vk_sync_split(void);
+// Part signals: each part of a submission also signals a part number on a second timeline semaphore.
+// vk_sync_part_seq: the number the part being recorded will signal, 0 when parts are not tracked (no semaphore, or a
+// chunked submission after vk_sync_parts_untracked). vk_sync_last_part: the number of a recent value's last part, 0
+// not known. vk_sync_part_wait: until the GPU is past part seq or value fence (0: the part alone), whichever comes
+// first; seq 0 waits for the value; 0 returned: the wait failed.
+uint64_t vk_sync_part_seq(void);
+void vk_sync_parts_untracked(void);
+uint64_t vk_sync_last_part(uint64_t fence);
+int vk_sync_part_wait(uint64_t seq, uint64_t fence);
+// vk_sync_part_done: the highest part number the GPU is past (0: parts not tracked or the query failed).
+uint64_t vk_sync_part_done(void);
 // Inside vk_exec_record: submits cb, a part recorded and ended on another thread, after the upload batch and the
 // mirror copies queued so far, without a signal (the submitting thread, in the order of the submission).
 void vk_sync_part(VkCommandBuffer cb);

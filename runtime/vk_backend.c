@@ -245,6 +245,7 @@ static void present_image(const tex_t *t, const int crop[4], uint64_t at_ns, uin
     vk_mvsurvey_frame();
     vk_mvprev_frame();
     vk_mem_census(frame);
+    if (frame % 1800 == 0) vk_waits_log(frame, 0);
     if (vk_dump_armed) vk_dump_present(frame);
     __atomic_store_n(&gfx_counters.validation_errors, (uint64_t)vk_validation_errors_total(), __ATOMIC_RELAXED);
     const VkTexImage *img = vk_texture_get(t);
@@ -579,6 +580,8 @@ void gfx_exit_log(void) {
     if (!plat_xchg32(&fs_done, 1)) fs_log(&fs_run, "over the run");
     vk_texture_eager_log();
     vk_mem_shadow_read_log();
+    vk_mem_verify_log();
+    vk_waits_log(__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), 1);
     vk_ahead_log_final();
     vk_ahead_log_guards();
     vk_counter_log();

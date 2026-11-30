@@ -102,6 +102,7 @@ void vk_exec_frame_log(const tex_t *p, uint64_t frame) {
 }
 
 WEAK void vk_exec_ub_flush(VkExec *ex) { (void)ex; }
+WEAK int vk_exec_ub_pending(const VkExec *ex) { return (void)ex, 0; }
 WEAK void vk_exec_ub_foreign(VkExec *ex, uint64_t addr, uint64_t n) { (void)ex, (void)addr, (void)n; }
 WEAK void vk_exec_ub_perf(void) {}
 
@@ -1127,6 +1128,11 @@ static void maybe_split(VkExec *ex) {
     if (split_ns && kern_now_ns() - ex->part_t0 < split_ns) return;   // split_draws stays: the next draw asks again
     ex->split_draws = 0;
     if (ex->recorded == ex->part_start) return;
+    // A part's GPU writes count as landing at its end (vk_mem_mirror_part_end): overlaid uniform updates still waiting
+    // for their copies get them now, behind the barrier, or the copies would land in the next part, after the merge
+    // that closed their ranges and after the part signal a reader of them waits for.
+    if (vk_mem_parts_on() && vk_exec_ub_pending(ex)) vk_exec_barrier(ex);
+    ex->recorded += vk_mem_mirror_part_end(ex->cb, ex->fence);   // the part's mirror writes reach guest memory with it
     ex->cb = vk_sync_split();
     ex->part_start = ex->recorded;
     ex->part_t0 = kern_now_ns();
@@ -1857,6 +1863,7 @@ static int state_differs(const VkExec *a, const VkExec *b) {
 static void record_chunks(VkExec *ex, const uint64_t *handles, int n, const OpCounts *cnt) {
     uint64_t t0 = SC.t0 = kern_now_ns();
     SC.prep_ns += t0 - SC.rec_t0;
+    vk_sync_parts_untracked();   // the chunks' writes are noted on other threads, in parts not known there
     recs_start();
     if (!SC.ch && !(SC.ch = calloc((size_t)SC.chunks + 1, sizeof *SC.ch))) rt_fatal("vk: out of memory");
     while (SC.cupd < cnt->upd) SC.upd = grow_n(SC.upd, &SC.cupd, sizeof *SC.upd);
@@ -1894,6 +1901,9 @@ static void record_chunks(VkExec *ex, const uint64_t *handles, int n, const OpCo
         rt_log("vk_exec: chunked replay: the state after the last chunk differs from the scan's at byte %d of VkExec", o);
     copy_state(ex, s);
     ex->rt_resolved = 0;
+    // The bound slots are the scan's now, not what the last draw of this context bound: bind_sig compares them again
+    // (vk_exec_bind bumps bind_gen only on a bind op that changes them).
+    vk_exec_draw_new_cb(ex);
 }
 
 int vk_exec_replay_workers(void) { return SC.workers; }

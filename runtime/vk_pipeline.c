@@ -17,6 +17,7 @@
 //   - set 0 is a push-descriptor set (VK_KHR_push_descriptor) when its descriptors fit maxPushDescriptors (32 on the RX
 //     9070; a pipeline layout may hold one push set only, which rules out a set per stage); larger ones (a vertex and a
 //     fragment stage near the census maxima of 15 and 27) are ordinary sets the replay allocates (VkPipeInfo.push 0).
+//     On a discrete GPU under Mesa's Intel driver no set is pushed (P.no_push, ensure_init).
 // A fixed layout per stage combination (Ryujinx's own back end: a binding per constant buffer, storage buffer, texture
 // and image slot per stage) would hold about 150 descriptors and could never be pushed, so layouts are made per distinct
 // binding list and shared by every pipeline with that list; VkPipeInfo.bindings tells the replay which NVN slot feeds
@@ -77,6 +78,7 @@ static struct {
     uint32_t max_push;
     int indep;                         // stage-independent layouts (vk_caps.gpl): vertex set 0, fragment set 1
     int push_stage;                    // GFX_STAGE_* whose set is pushed with independent layouts
+    int no_push;                       // TOTK_PUSH_STAGE=none (default on ANV): every set comes from the pools
     int gpl;                           // draws whose pipeline is building get a fast-linked one (vk_caps.gpl)
     struct { uint64_t links, wlinks, dlinks, requeued, link_fail, defer, lib_n[4], lib_fail, swaps, slow, pre_used[4]; double link_ms, link_max, lib_ms[4], lib_max[4], dlink_ms, dlink_max; } g;
     int vs_outs_all;                   // TOTK_VS_OUTS: 0 union of paired fragment inputs, 1 (all) all 32 output locations
@@ -103,11 +105,24 @@ static struct {
     VkPipeStats stats;
 } P = {.lock = PLAT_MUTEX_INIT};
 
-// Builds into P.cache take it shared, vk_pipeline_save takes it to copy the cache out. Vulkan lets
-// vkGetPipelineCacheData run alongside builds into a cache created without the EXTERNALLY_SYNCHRONIZED bit, but
-// Intel's Windows driver (101.7085, Iris Xe) faults in it (igvk64.dll, reading 0x170) when the first autosave meets the
-// boot's pipeline builds (#681). Nothing is taken while it is held.
+// Builds into P.cache take it shared, a cache save takes it to copy the cache out. Vulkan lets vkGetPipelineCacheData
+// run alongside builds into a cache created without the EXTERNALLY_SYNCHRONIZED bit, but Intel's Windows driver
+// (101.7085, Iris Xe) faults in it (igvk64.dll, reading 0x170) when the first autosave meets the boot's pipeline
+// builds (#681). The exit saves always take it; the autosave takes it only where cache_lock says so
+// (TOTK_PIPE_CACHE_LOCK: auto, the default, is on for Intel's drivers, vendor 0x8086, Arc included; 1 everywhere; 0
+// nowhere), since a build on the drawing thread (a compute miss) waited for the whole copy, up to 55 ms for 120 MB.
+// LAS Recomp and Savage Wind Recomp take no lock against builds. Nothing is taken while it is held.
 static PlatMutex cache_use = PLAT_MUTEX_INIT;
+static int cache_lock = 1;    // the autosave takes cache_use (ensure_init decides)
+static int save_quiet = 1;    // TOTK_PIPE_SAVE_QUIET: autosaves in quiet windows (autosave_once)
+
+// A build's take of cache_use: one that waits for a save's copy is timed for the `waits:` line (VKW_PBUILD).
+static void cache_use_build(void) {
+    if (plat_mutex_trylock_shared(&cache_use)) return;
+    uint64_t t0 = plat_now_ns();
+    plat_mutex_lock_shared(&cache_use);
+    vk_wait_note(VKW_PBUILD, plat_now_ns() - t0);
+}
 
 typedef struct Layout {
     struct Layout *next;
@@ -192,6 +207,7 @@ static void cache_load(VkCtx *c) {
             size = 0;
         }
     }
+    if (size) rt_log("vk_pipeline: cache read: %.1f MB", (double)size / 1e6);
     VkPipelineCacheCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO, .initialDataSize = size,
                                     .pInitialData = size ? data : NULL};
     if (vkCreatePipelineCache(c->device, &ci, NULL, &P.cache) != VK_SUCCESS) {
@@ -225,9 +241,19 @@ static int ensure_init(void) {
                  : "vk_pipeline: graphics pipeline library off: draws wait for or skip pipelines that are building");
     const char *ps = cfg_get("TOTK_PUSH_STAGE"), *vo = cfg_get("TOTK_VS_OUTS");
     P.push_stage = ps && !strcmp(ps, "fs") ? GFX_STAGE_FS : GFX_STAGE_VS;
+    // Mesa's Intel driver gives a push set new descriptor memory whenever the previous one is still in use by the GPU
+    // and copies the whole previous set into it before the writes (Mesa src/intel/vulkan/anv_descriptor_set.c,
+    // anv_push_descriptor_set_init, copy_old_descriptors), for the template and the plain push alike. A push per draw
+    // pays that copy every time: on an Arc B580 it was 40-58% of the recording thread's cycles and held the Great Sky
+    // Island at 15-20 fps (#1226). Sets from the pools are written once and kept while the draws repeat them
+    // (vk_exec_draw.c bind_resources), so on a discrete GPU under ANV no set is pushed. Integrated Intel GPUs keep
+    // pushing: their copy reads system memory, and the pool path has not been timed there.
+    P.no_push = ps && *ps ? !strcmp(ps, "none") : vk_caps.anv_discrete;
     P.vs_outs_all = vo && !strcmp(vo, "all");
-    if (P.indep) rt_log("vk_pipeline: stage-independent layouts: vertex set 0, fragment set 1, %s set pushed; vertex outputs: %s",
-                        P.push_stage == GFX_STAGE_VS ? "vertex" : "fragment", P.vs_outs_all ? "all 32 locations" : "union of paired fragment inputs");
+    if (P.indep) rt_log("vk_pipeline: stage-independent layouts: vertex set 0, fragment set 1, %s; vertex outputs: %s",
+                        P.no_push ? "no set pushed" : P.push_stage == GFX_STAGE_VS ? "vertex set pushed" : "fragment set pushed",
+                        P.vs_outs_all ? "all 32 locations" : "union of paired fragment inputs");
+    else if (P.no_push) rt_log("vk_pipeline: no descriptor set pushed, every set comes from the pools");
     // vk_device.c enables every feature the GPU reports in this chain, so the query tells what is enabled.
     VkPhysicalDeviceExtendedDynamicState3FeaturesEXT e3 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT};
     VkPhysicalDeviceProvokingVertexFeaturesEXT pvf = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_FEATURES_EXT,
@@ -324,6 +350,16 @@ static int ensure_init(void) {
     if (P.dyn_wmask) P.dyn[P.n_dyn++] = VK_DYNAMIC_STATE_COLOR_WRITE_MASK_EXT;
     if (P.dyn_a2c) P.dyn[P.n_dyn++] = VK_DYNAMIC_STATE_ALPHA_TO_COVERAGE_ENABLE_EXT;
     cache_load(c);
+    const char *cl = cfg_get("TOTK_PIPE_CACHE_LOCK");   // auto (default) | 1 | 0, see cache_use
+    int cl_auto = !cl || !*cl || !strcmp(cl, "auto");
+    if (!cl_auto && strcmp(cl, "0") && strcmp(cl, "1"))
+        rt_log("vk_pipeline: TOTK_PIPE_CACHE_LOCK=%s is not auto, 0 or 1: auto", cl), cl_auto = 1;
+    cache_lock = cl_auto ? c->props.vendorID == 0x8086 : !strcmp(cl, "1");
+    save_quiet = rt_knob("PIPE_SAVE_QUIET", "1") != 0;
+    rt_log("vk_pipeline: cache autosave %s builds (TOTK_PIPE_CACHE_LOCK=%s), %s (TOTK_PIPE_SAVE_QUIET=%d)",
+           cache_lock ? "holds back" : "runs beside", cl_auto ? "auto" : cl,
+           save_quiet ? "after 3 s without a new pipeline and 30 s since the last save, or after 120 s"
+                      : "every 20 s after new pipelines", save_quiet);
     rt_log("vk_pipeline: max push descriptors %u; dynamic vertex input %d, depth clamp %d, polygon mode %d, blend enable %d, "
            "blend equation %d, write mask %d, alpha to coverage %d; cache %s",
            P.max_push, P.dyn_vi, P.dyn_clamp, P.dyn_poly, P.dyn_blend_en, P.dyn_blend_eq, P.dyn_wmask, P.dyn_a2c,
@@ -1174,7 +1210,7 @@ static Layout *layout_get(Bindings *B) {
     if (!l) return NULL;
     l->hash = h, l->n = B->n;
     memcpy(l->b, B->b, B->n * sizeof *B->b);
-    l->push = total <= (int64_t)P.max_push;
+    l->push = !P.no_push && total <= (int64_t)P.max_push;
     VkDescriptorSetLayoutCreateInfo si = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
                                           .flags = l->push ? VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR : 0,
                                           .bindingCount = l->n, .pBindings = l->b};
@@ -1220,8 +1256,8 @@ static Layout *layout_pair(Bindings *B, Bindings *F) {
     if (!l) return NULL;
     l->hash = h, l->n = n, l->n0 = n0;
     memcpy(l->b, B->b, n * sizeof *B->b);
-    l->push = P.push_stage == GFX_STAGE_VS && tv <= (int64_t)P.max_push;
-    l->push1 = P.push_stage == GFX_STAGE_FS && F->n && tf <= (int64_t)P.max_push;
+    l->push = !P.no_push && P.push_stage == GFX_STAGE_VS && tv <= (int64_t)P.max_push;
+    l->push1 = !P.no_push && P.push_stage == GFX_STAGE_FS && F->n && tf <= (int64_t)P.max_push;
     VkDescriptorSetLayoutCreateInfo s0 = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
                                           .flags = l->push ? VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR : 0,
                                           .bindingCount = n0, .pBindings = l->b};
@@ -1575,7 +1611,7 @@ static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Lay
     if (k->fbl & 1) pi.flags |= VK_PIPELINE_CREATE_COLOR_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT;
     if (k->fbl & 2) pi.flags |= VK_PIPELINE_CREATE_DEPTH_STENCIL_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT;
     uint64_t p0 = perf_begin();
-    plat_mutex_lock_shared(&cache_use);
+    cache_use_build();
     VkResult r = vkCreateGraphicsPipelines(P.device, P.cache, 1, &pi, NULL, &pipe);
     plat_mutex_unlock_shared(&cache_use);
     perf_end(PERF_PIPE, p0);   // counts on the render thread only, so background builds stay out of it
@@ -1728,7 +1764,7 @@ static VkPipeline lib_create(int kind, const VkPipeState *s, const GKey *k, VkPi
         ri.depthAttachmentFormat = (VkFormat)k->depth, ri.stencilAttachmentFormat = (VkFormat)k->stencil;
         pi.pColorBlendState = &cb, pi.pMultisampleState = &ms;
     }
-    plat_mutex_lock_shared(&cache_use);
+    cache_use_build();
     if (vkCreateGraphicsPipelines(P.device, P.cache, 1, &pi, NULL, &pipe) != VK_SUCCESS) pipe = VK_NULL_HANDLE;
     plat_mutex_unlock_shared(&cache_use);
 out:
@@ -2681,7 +2717,7 @@ static VkPipeline compute_create(const GfxShader *cs, const Layout *l) {
                                       .layout = l->layout};
     pin_subgroup32(&ci.stage, &rqc, code, words);
     VkPipeline pipe = VK_NULL_HANDLE;
-    plat_mutex_lock_shared(&cache_use);
+    cache_use_build();
     if (vkCreateComputePipelines(P.device, P.cache, 1, &ci, NULL, &pipe) != VK_SUCCESS) pipe = VK_NULL_HANDLE;
     plat_mutex_unlock_shared(&cache_use);
     vkDestroyShaderModule(P.device, m, NULL);
@@ -3515,9 +3551,10 @@ static void cache_save(int wait) {
         return;
     }
     uint64_t t0 = qpc();
+    int locked = wait || cache_lock;
     if (wait) {
         plat_mutex_lock(&cache_use);
-    } else {
+    } else if (locked) {
         // The autosave never queues for cache_use: a queued exclusive request on an SRW lock holds back new shared
         // ones, so the drawing thread's next build would wait for a worker's build to end. It tries for about 2 s
         // and otherwise saves on its next round.
@@ -3532,13 +3569,30 @@ static void cache_save(int wait) {
     uint64_t t1 = qpc();
     size_t size = 0;
     void *data = NULL;
-    int ok = vkGetPipelineCacheData(P.device, P.cache, &size, NULL) == VK_SUCCESS && size && (data = malloc(size)) &&
-             vkGetPipelineCacheData(P.device, P.cache, &size, data) == VK_SUCCESS;
-    plat_mutex_unlock(&cache_use);
-    // The copy time is how long a pipeline build on the drawing thread (a compute miss, under P.lock) can wait for
-    // this save; the wait is how long the save waited for builds in flight.
-    rt_log("vk_pipeline: cache %s: %.1f MB copied in %.1f ms, after %.1f ms waiting for builds", wait ? "save" : "autosave",
-           (double)size / 1e6, ms_since(t1), (double)(t1 - t0) / 1e6);
+    int ok = 0, short_n = 0;
+    // Without cache_use builds may grow the cache between the size query and the copy: the copy gets 1/16 more room
+    // and, when that is not enough (VK_INCOMPLETE), up to 3 more tries; data that never fit is not written, so the file
+    // keeps the last whole copy (Savage Wind Recomp device.c pc_write sizes it the same way).
+    for (int tries = 0; tries < 4 && !ok; tries++) {
+        size_t need = 0;
+        if (vkGetPipelineCacheData(P.device, P.cache, &need, NULL) != VK_SUCCESS || !need) break;
+        size = locked ? need : need + need / 16;
+        free(data);
+        if (!(data = malloc(size))) break;
+        VkResult r = vkGetPipelineCacheData(P.device, P.cache, &size, data);
+        if (r == VK_SUCCESS) ok = 1;
+        else if (r == VK_INCOMPLETE) short_n++;
+        else break;
+    }
+    if (locked) plat_mutex_unlock(&cache_use);
+    uint64_t copy_ns = qpc() - t1;
+    vk_wait_note(VKW_PCOPY, copy_ns);
+    // The copy time is how long a pipeline build (a compute miss on the drawing thread, under P.lock) can wait for
+    // this save when it holds cache_use; the wait is how long the save waited for builds in flight.
+    rt_log("vk_pipeline: cache %s: %.1f MB copied in %.1f ms, after %.1f ms waiting for builds%s%s",
+           wait ? "save" : "autosave", (double)size / 1e6, copy_ns / 1e6, (double)(t1 - t0) / 1e6,
+           locked ? "" : " (builds not held back)", ok ? "" : short_n ? ": the cache kept growing, not written" : ": failed");
+    if (short_n) rt_log("vk_pipeline: cache copy came up short %d times (VK_INCOMPLETE)", short_n);
     if (ok && !plat_file_write_atomic(P.cache_path, data, size)) rt_log("vk_pipeline: cannot write %s", P.cache_path);
     free(data);
     plat_mutex_unlock(&save_lock);
@@ -3547,18 +3601,35 @@ static void cache_save(int wait) {
 void vk_pipeline_save(void) { cache_save(1); }
 
 // The game never shuts the device down (boot.c and the window end the process), so the cache is saved while it
-// runs: at most every 20 s, and only after new pipelines were built. New pipeline keys are appended every 2 s.
+// runs, only after new pipelines were built. TOTK_PIPE_SAVE_QUIET=1 (default) saves in a quiet window: 3 s without a
+// new pipeline and 30 s since the last save (the first counts from the autosave thread's start, so it misses the
+// boot's builds), or 120 s since it whatever the builds do, as Savage Wind Recomp device.c pc_saver does; a save
+// during a burst of builds is the one a build meets. 0 saves every 20 s after new pipelines, as before. New pipeline
+// keys are appended every 2 s either way. The 500 ms poll is the resolution of "without a new pipeline".
 static void autosave_once(void) {
-    static uint64_t last_n, last_ms, last_keys;
+    static uint64_t last_n, last_ms, last_keys, seen_n, last_new_ms;
     if (!P.ready) return;
     uint64_t now = plat_now_ms();
     if (*(volatile uint32_t *)&K.pend_n && now - last_keys >= 2000) last_keys = now, keys_flush();
     gfx_shader_record_flush(0);
-    if (now - last_ms < 20000) return;
+    if (!save_quiet) {
+        if (now - last_ms < 20000) return;
+        VkPipeStats s;
+        vk_pipeline_stats(&s);
+        if (s.graphics + s.compute == last_n) return;
+        last_n = s.graphics + s.compute, last_ms = now;
+        cache_save(0);
+        return;
+    }
     VkPipeStats s;
     vk_pipeline_stats(&s);
-    if (s.graphics + s.compute == last_n) return;
-    last_n = s.graphics + s.compute, last_ms = now;
+    uint64_t n = s.graphics + s.compute;
+    if (!last_ms) last_ms = now;
+    if (n != seen_n) seen_n = n, last_new_ms = now;
+    if (n == last_n) return;
+    uint64_t since = now - last_ms;
+    if (since < 120000 && (since < 30000 || now - last_new_ms < 3000)) return;
+    last_n = n, last_ms = now;
     cache_save(0);
 }
 

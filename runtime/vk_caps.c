@@ -48,6 +48,8 @@ void vk_caps_driver(VkPhysicalDevice p) {
 #ifndef _WIN32   // the Windows build meets RADV too, under Proton: the paths of this gate did not run there
     vk_caps.radv = drv.driverID == VK_DRIVER_ID_MESA_RADV;
 #endif
+    vk_caps.anv_discrete = drv.driverID == VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA &&
+                           p2.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
     vk_caps.intel_igpu_win = drv.driverID == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS &&
                              p2.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
 }
