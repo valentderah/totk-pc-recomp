@@ -231,6 +231,7 @@ void vk_exec_inline_end(int reopen);
 // vk_exec_draw.c: forget what the command buffer being recorded has bound (pipeline, sets, dynamic state, vertex
 // buffers): the replay continues in a new one (vk_sync_split).
 void vk_exec_draw_new_cb(VkExec *ex);
+void vk_exec_draw_flush(VkExec *ex);   // after a submission's or a chunk's recording: per-context counters into the summaries
 // Everything a context's next draw reads may differ from its last prepared draw's (VkExec.dirt, pipe_gen, fbl_serial):
 // its bound state was replaced or its command buffer state lost.
 static inline void vk_exec_dirty_all(VkExec *ex) {

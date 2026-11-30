@@ -707,7 +707,7 @@ static int mv_pass(VkExec *ex, struct Size *e, VkImageView zv, float jx, float j
     VkCommandBuffer cb = ex->cb;
     uint32_t w = e->w, h = e->h;
     VkDescriptorBufferInfo cam;
-    if (!mv_init() || !D.cam_addr || !vk_usnap_find(D.cam_addr, CAM_BLOCK, UINT32_MAX, 4, &cam)) {
+    if (!mv_init() || !D.cam_addr || !vk_usnap_find(D.cam_addr, CAM_BLOCK, UINT32_MAX, 4, &cam, NULL)) {
         D.mv_none++;
         D.cam_prev_ok = 0;
         e->chars_ok = 0;
@@ -1300,7 +1300,7 @@ static void cam_unjitter(VkExec *ex) {
         VkDescriptorBufferInfo bi;
         float sx, sy;
         const float *b = (const float *)vk_usnap_bytes(blocks[i], 0xb0);
-        if (!b || !cam_offset(blocks[i], &sx, &sy) || !vk_usnap_find(blocks[i], 0xb0, UINT32_MAX, 4, &bi)) continue;
+        if (!b || !cam_offset(blocks[i], &sx, &sy) || !vk_usnap_find(blocks[i], 0xb0, UINT32_MAX, 4, &bi, NULL)) continue;
         if (!any) full_barrier(ex->cb);   // the scene's draws read the jittered rows until here
         any |= unj_put(ex->cb, b, sx, sy, bi.buffer, bi.offset);
     }

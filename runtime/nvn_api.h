@@ -72,6 +72,13 @@ void nvn_submit_prepare(const uint64_t *handles, int n);   // weak no-op; the co
 // Asynchronous replay: as nvn_submit_prepare, writing the handles to replay to out (a clone where a still queued
 // submission uses the same recording with other deferred binds)
 void nvn_submit_prepare_async(const uint64_t *handles, uint64_t *out, int n);
+// The uniform snapshot's bind list (vk_usnap.c vk_usnap_begin). nvn_submit_ubo_log(1): nvn_submit_prepare gathers the
+// OP_BIND_UBO payloads of the handles it walks, in the order a walk of them meets the records. nvn_submit_ubo_binds: 1
+// and the list (valid until this thread's next nvn_submit_prepare) when this thread's last nvn_submit_prepare gathered
+// it for exactly these handles and it was not taken since; 0 otherwise (weak no-op: 0), and the caller walks itself.
+void nvn_submit_ubo_log(int on);
+int nvn_submit_ubo_binds(const uint64_t *handles, int n, const p_bind_buf **binds, uint32_t *count);
+void nvn_submit_prepare_ns(uint64_t *ns, uint64_t *calls);   // TOTK_TRACE=perf: nvn_submit_prepare's time and calls
 // After the back end took a submission as fence value `fence`: every sync an OP_FENCE_SYNC of the game's handles names
 // is fenced at that value. Returns at once while no recording ever held the op (the game records none; mod plugins do).
 void nvn_submit_fence_syncs(const uint64_t *handles, int n, uint64_t fence);

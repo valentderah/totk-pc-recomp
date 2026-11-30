@@ -467,7 +467,7 @@ static int rec_class(const PoolRec *r) {
          : r->flags & NVN_MEMORY_POOL_FLAGS_CPU_CACHED ? VK_MCLS_HOST_CACHED : VK_MCLS_HOST_UNC;
 }
 
-typedef struct { uint64_t gen, lo, hi, base, end; VkBuffer buf; VmaAllocation alloc; int cls; void *pool; } ResolveHit;
+typedef VkResolveMemo ResolveHit;
 #define RHIT_SLOTS 512
 static _Thread_local ResolveHit rhit[RHIT_SLOTS];
 
@@ -484,10 +484,9 @@ static int resolve_check_on(void) {
 
 static int resolve_locked(uint64_t addr, uint64_t size, VkMemSpan *out);
 
-int vk_mem_resolve(uint64_t addr, uint64_t size, VkMemSpan *out) {
-    memset(out, 0, sizeof *out);
-    uint64_t g = __atomic_load_n(&pool_gen, __ATOMIC_ACQUIRE), end = addr + size;
-    const ResolveHit *h = rhit_slot(addr);
+// A cache entry's answer for [addr, end) when it holds that range at pool generation g.
+static int rhit_take(const ResolveHit *h, uint64_t g, uint64_t addr, uint64_t size, VkMemSpan *out) {
+    uint64_t end = addr + size;
     if (end >= addr && h->gen == g && addr >= h->lo && end <= h->hi) {
         out->buffer = h->buf;
         out->offset = addr - h->base;
@@ -504,7 +503,28 @@ int vk_mem_resolve(uint64_t addr, uint64_t size, VkMemSpan *out) {
         }
         return 1;
     }
+    return 0;
+}
+
+int vk_mem_resolve(uint64_t addr, uint64_t size, VkMemSpan *out) {
+    memset(out, 0, sizeof *out);
+    uint64_t g = __atomic_load_n(&pool_gen, __ATOMIC_ACQUIRE);
+    if (rhit_take(rhit_slot(addr), g, addr, size, out)) return 1;
     return resolve_locked(addr, size, out);
+}
+
+int vk_mem_resolve_memo(uint64_t addr, uint64_t size, VkMemSpan *out, VkResolveMemo *m) {
+    memset(out, 0, sizeof *out);
+    uint64_t g = __atomic_load_n(&pool_gen, __ATOMIC_ACQUIRE);
+    if (rhit_take(m, g, addr, size, out)) return 1;
+    const ResolveHit *h = rhit_slot(addr);
+    if (rhit_take(h, g, addr, size, out)) {
+        *m = *h;
+        return 1;
+    }
+    int ok = resolve_locked(addr, size, out);
+    if (ok && h->gen == g && addr >= h->lo && addr + size <= h->hi) *m = *h;   // the lookup cached it: same answer
+    return ok;
 }
 
 int vk_mem_span_live(const VkMemSpan *sp) {

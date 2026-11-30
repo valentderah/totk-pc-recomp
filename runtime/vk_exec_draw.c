@@ -499,6 +499,7 @@ typedef struct VkExecDraw {
     uint64_t bind_gen;                   // bumped by every bind op that changes ex->prog, ubo, ssbo, tex or img
     int twin_dispatch;                   // op_dispatch*: the resources being bound are a dispatch's
     uint64_t wait_frame, wait_left_ns;   // prepare_draw: full-screen pipeline waits left in this frame
+    uint64_t usnap_hits;                 // ubo_info's bindings from the uniform snapshot, until vk_exec_draw_flush
     ShaderEnt shader_tab[SHADER_SETS][SHADER_WAYS];
     StageMemo stagem[STAGEM_N];
     AcSlots AC[6];
@@ -547,6 +548,13 @@ static void cb_done(void *arg) {   // completion thread
         if (!kept) vmaDestroyBuffer(c->vma, r->chunks[i].buf, r->chunks[i].alloc);
     }
     free(r->written), free(r->pools), free(r->chunks), free(r);
+}
+
+// The context's counters into the shared summaries, once per recorded submission or chunk.
+void vk_exec_draw_flush(VkExec *ex) {
+    if (!ex->draw) return;
+    vk_usnap_hits_add(ex->draw->usnap_hits);
+    ex->draw->usnap_hits = 0;
 }
 
 // Also after the bound state was replaced (a chunk's start): bind_sig compares the bound slots again.
@@ -1400,7 +1408,7 @@ static VkDescriptorBufferInfo ubo_info(VkExec *ex, int st, int slot) {
             return bi;
         }
         if (b->size && vk_usnap_find(b->addr, b->size < max ? b->size : max, ex->chunked ? ex->drop_n : UINT32_MAX, align,
-                                     &bi)) {   // as of the submit call
+                                     &bi, &ex->draw->usnap_hits)) {   // as of the submit call
             count_use(ex->draw, VK_MCLS_SCRATCH, VK_MUSE_UBO, bi.range);
             return bi;
         }
@@ -2599,6 +2607,54 @@ static inline int bi_again(const BiTest *t, const VkExecDirty *dt, int fl, uint8
            (((t->tex[0] & dt->tex[st][0]) | (t->tex[1] & dt->tex[st][1])) != 0);
 }
 
+// TOTK_DRAWPLAN_CHECK=1: bind_resources compares the pipeline's copies (VkPipeBinding.rc, VkPipeInfo.set_lo/set_hi)
+// with the reflection entries and the set ranges they come from, and vk_usnap_find its direct index with the binary
+// search; the counts go to the log at exit (vk_drawplan_check_log). Read once.
+static int drawplan_check(void) {
+    static int on = -1;
+    int v = __atomic_load_n(&on, __ATOMIC_RELAXED);
+    if (v < 0) __atomic_store_n(&on, v = rt_knob("DRAWPLAN_CHECK", "0") != 0, __ATOMIC_RELAXED);
+    return v;
+}
+static uint64_t plan_checked, plan_bad;
+
+static int res_differs(const GfxShaderRes *a, const GfxShaderRes *b) {
+    return a->set != b->set || a->binding != b->binding || a->slot != b->slot || a->type != b->type ||
+           a->format != b->format || a->flags != b->flags || a->cbuf_slot != b->cbuf_slot || a->handle != b->handle ||
+           a->count != b->count || a->separate != b->separate;
+}
+
+static void plan_check(const VkPipeInfo *info) {
+    uint32_t lo[2], hi[2];
+    vk_pipe_set_ranges(info, lo, hi);
+    uint64_t bad = memcmp(lo, info->set_lo, sizeof lo) || memcmp(hi, info->set_hi, sizeof hi);
+    if (bad && __atomic_load_n(&plan_bad, __ATOMIC_RELAXED) < 8)
+        rt_log("drawplan check: set ranges [%u, %u) [%u, %u) stored as [%u, %u) [%u, %u)", lo[0], hi[0], lo[1], hi[1],
+               info->set_lo[0], info->set_hi[0], info->set_lo[1], info->set_hi[1]);
+    static const GfxShaderRes none;
+    for (uint32_t i = 0; i < info->n_bindings; i++) {
+        const VkPipeBinding *b = &info->bindings[i];
+        if (!res_differs(&b->rc, b->res ? b->res : &none)) continue;
+        if (__atomic_load_n(&plan_bad, __ATOMIC_RELAXED) + bad < 8)
+            rt_log("drawplan check: binding %u (kind %d) copy slot %d flags %u type %#x differs from slot %d flags %u "
+                   "type %#x", (unsigned)b->binding, (int)b->kind, b->rc.slot, b->rc.flags, b->rc.type,
+                   b->res ? b->res->slot : 0, b->res ? b->res->flags : 0, b->res ? b->res->type : 0);
+        bad++;
+    }
+    __atomic_add_fetch(&plan_checked, (uint64_t)info->n_bindings + 1, __ATOMIC_RELAXED);
+    if (bad) __atomic_add_fetch(&plan_bad, bad, __ATOMIC_RELAXED);
+}
+
+void vk_drawplan_check_log(void) {
+    static int32_t done;
+    if (!drawplan_check() || plat_xchg32(&done, 1)) return;
+    uint64_t uf, ub;
+    vk_usnap_check_counts(&uf, &ub);
+    rt_log("drawplan check: bind plan %llu items compared (set ranges and bindings), %llu mismatches; uniform snapshot "
+           "%llu lookups compared, %llu mismatches", (unsigned long long)plan_checked, (unsigned long long)plan_bad,
+           (unsigned long long)uf, (unsigned long long)ub);
+}
+
 static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *bgt, const uint64_t *bgb) {
     VkExecDraw *D = ex->draw;
     VkWriteDescriptorSet *w = ex->draw->w;
@@ -2628,14 +2684,12 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
         D->RS.rec = 1, D->RS.ncnt = 0, D->RS.cnt_over = 0, D->RS.volatile_ = 0, D->RS.cmds = 0;
     }
     uint32_t n_sets = info->n_sets ? info->n_sets : 1;
-    uint32_t lo[2] = {0, 0}, hi[2] = {0, 0}, d0[2] = {0, 0};   // bindings [lo, hi) and first descriptor per set
-    int need_w = 0;                                             // a set without a template: fill the write structs
-    for (uint32_t s = 0, i0 = 0; s < n_sets; s++) {
-        uint32_t i1 = i0;
-        while (i1 < info->n_bindings && (n_sets == 1 || info->bindings[i1].set == s)) i1++;
-        lo[s] = i0, hi[s] = i1, i0 = i1;
-        if (i1 > lo[s] && !info->tpl[s]) need_w = 1;
-    }
+    const uint32_t *lo = info->set_lo, *hi = info->set_hi;   // bindings [lo, hi) per set
+    uint32_t d0[2] = {0, 0};                                  // first descriptor per set
+    int need_w = 0;                                           // a set without a template: fill the write structs
+    if (drawplan_check()) plan_check(info);
+    for (uint32_t s = 0; s < n_sets; s++)
+        if (hi[s] > lo[s] && !info->tpl[s]) need_w = 1;
     if (inc && need_w) inc = 0;   // a set without a template reads the write structs, which only a full build fills
     int changed[2] = {!inc, !inc};   // inc: a descriptor of the set differs from the last build's
     if (bim == 2 && inc) {   // check: the descriptors before the build, to compare those on would have kept
@@ -2651,7 +2705,7 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
     const VkExecDirty *dt = &ex->dirt;
     for (uint32_t i = 0; i < info->n_bindings; i++) {
         const VkPipeBinding *b = &info->bindings[i];
-        const GfxShaderRes *r = b->res;
+        const GfxShaderRes *r = &b->rc;   // the pipeline's copy of b->res (zero for the support buffer)
         uint32_t cnt = b->count ? b->count : 1;
         if (nd + cnt > MAX_DESC) rt_fatal("vk: %u descriptors exceed the replay's %d", nd + cnt, MAX_DESC);
         if (n_sets == 2 && i == lo[1]) d0[1] = nd;
@@ -2745,7 +2799,7 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
                     continue;
                 bi_mismatch(ex, BIM_DESC, "binding %u (stage %d, kind %d, slot %d + %u, set %u): kept %016llx %016llx %016llx, "
                             "built %016llx %016llx %016llx; census %d/%d/%llu x%u, now %d/%d/%llu x%u", (unsigned)b->binding,
-                            st, (int)b->kind, r ? r->slot : -1, k, set_of, (unsigned long long)D->BI.old[nd + k].w[0],
+                            st, (int)b->kind, b->res ? r->slot : -1, k, set_of, (unsigned long long)D->BI.old[nd + k].w[0],
                             (unsigned long long)D->BI.old[nd + k].w[1], (unsigned long long)D->BI.old[nd + k].w[2],
                             (unsigned long long)o[k].w[0], (unsigned long long)o[k].w[1], (unsigned long long)o[k].w[2],
                             mo->cls, mo->use, (unsigned long long)mo->bytes, mo->n, mn->cls, mn->use,
@@ -4018,7 +4072,7 @@ static int mo_prev_block(int index, const p_bind_buf *u, VkDescriptorBufferInfo 
     if (index >= 0 && index < 14) MO.lk[index][found ? how : MVPREV_NONE]++;
     if (!found) return 0;
     // bound at the same address last frame: not written again, this frame's copy
-    if (how == MVPREV_SELF) return vk_usnap_find(pa, n, UINT32_MAX, LIM.ubo_align, out);
+    if (how == MVPREV_SELF) return vk_usnap_find(pa, n, UINT32_MAX, LIM.ubo_align, out, NULL);
     const uint8_t *old, *cur;   // last frame's from last frame's snapshot (vk_usnap_prev), this frame's
     if (!vk_usnap_prev(pa, n, LIM.ubo_align, out, &old)) return 0;
     if (vk_mvprev_checking()) {   // the neighbour copy the snapshot took before last frame's was kept: the same bytes?
