@@ -1346,6 +1346,17 @@ void vk_pipe_set_ranges(const VkPipeInfo *info, uint32_t lo[2], uint32_t hi[2]) 
     }
 }
 
+uint32_t vk_pipe_tex_mask(const VkPipeInfo *info) {
+    uint32_t m = 0;
+    for (uint32_t i = 0; i < info->n_bindings && i < 32; i++) {
+        const VkPipeBinding *b = &info->bindings[i];
+        if (b->kind == GFX_RES_TEX && b->type != VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER &&
+            b->type != VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER)
+            m |= 1u << i;
+    }
+    return m;
+}
+
 static Pipe *pipe_find(const void *key, size_t size, uint64_t h) {
     for (Pipe *p = pipes[h % PIPE_BUCKETS]; p; p = p->next)
         if (p->hash == h && p->key_size == size && MX_EQ(p->key, key, size)) return p;
@@ -1370,6 +1381,7 @@ static Pipe *pipe_add(const void *key, size_t size, uint64_t h, VkPipeline pipel
     p->info.n_sets = l && l->set1 ? 2 : 1;
     if (l) p->info.tpl[0] = l->tpl[0], p->info.tpl[1] = l->tpl[1];
     vk_pipe_set_ranges(&p->info, p->info.set_lo, p->info.set_hi);
+    p->info.tex_mask = vk_pipe_tex_mask(&p->info);
     p->lay = l;
     Pipe **head = &pipes[h % PIPE_BUCKETS];
     p->next = *head;
