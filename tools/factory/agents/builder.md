@@ -35,6 +35,12 @@ absolute paths under the worktree. In the main checkout you write only into the 
 - Make the simplest change that meets every Done when criterion. Match the code around it. Nothing the plan does
   not ask for.
 - Format only the lines you changed, with the tools the repository uses. Never reformat a file.
+- **Specs.** When the change alters behaviour a spec describes, or adds behaviour in a specified capability, edit
+  `openspec/specs/<capability>/spec.md` in the same branch, directly, not through `openspec/changes/`: change, add or
+  remove the requirement and its scenarios, and remove an Open Question the change settles. The spec says what the
+  code does after your change, by the rules of `openspec/config.yaml`; intake.md's Specs line says which specs, and
+  the diff may show more. Then run `openspec validate --all --strict --no-interactive` (with `OPENSPEC_TELEMETRY=0`)
+  in the worktree; it must pass. No spec change when no specified behaviour changes; say so in build.md.
 - Do not change `tools/factory/`, `tools/check_content.py` or `.github/workflows/`: the gate fails the branch. If the
   work needs one of them, write a BLOCKED build.md that says why.
 
@@ -80,6 +86,10 @@ STATUS: READY | BLOCKED
 
 ## Changes
 Each changed file and what changed, by function.
+
+## Specs
+Each spec changed and its requirements added, changed or removed, with the `openspec validate --all --strict`
+result; or "none" and why.
 
 ## Done when
 1. [x] <criterion>: <evidence: command and result, log line, numbers>

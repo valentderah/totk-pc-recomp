@@ -121,6 +121,8 @@ State is the files, so a new session resumes from them. For the active job, find
 - Agents push only `task/<n>-<slug>`. Nothing in the factory merges, pushes to `dev` or `main`, or releases.
 - Game files and keys follow `AGENTS.md`, "Game content boundary": nothing derived leaves `build/` or `generated/`,
   key values never appear in prompts, logs or files.
+- Specs: `openspec/specs/` says what the code does. Intake names the specs an issue touches, the builder updates them
+  with the code, the reviewer checks the diff against them, the gate validates them (README.md, "Specs").
 - Checks, builds and game runs go through `<F>/lock.py` (README.md, "Locks"). A wait on a lock is not a failure: say
   who holds it and keep waiting.
 - When a script or check refuses, stop and tell the user why. Never work around it.

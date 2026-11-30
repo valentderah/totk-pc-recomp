@@ -7,7 +7,10 @@ Runs from the main checkout's copy, so a branch cannot change what judges it. Ch
 1. the worktree has no uncommitted changes (the gate judges the head commit);
 2. the branch modifies or deletes nothing under PROTECTED (adding files is fine);
 3. tools/check_content.py of the main checkout passes on the worktree's tracked files, as CI runs it;
-4. tests/run_all.py (the quick set) is green: every failing test fails the gate. A red test is either the branch's or
+4. when the branch changes openspec/, `openspec validate --all --strict` passes on the worktree. The OpenSpec CLI is
+   the one the OPENSPEC variable names, else `openspec` on PATH; without either the gate says so in its summary and
+   skips this check;
+5. tests/run_all.py (the quick set) is green: every failing test fails the gate. A red test is either the branch's or
    one that is red on dev too; the gate says which, from the branch's merge base with origin/dev, so the builder knows
    whether to fix its change or to stop and report dev. Base results are cached per base commit and interpreter under
    build/factory/baseline/.
@@ -22,6 +25,8 @@ gate.log. Exit 0 on PASS, 1 on FAIL, 2 when the gate itself cannot run. Standard
 import fnmatch
 import hashlib
 import json
+import os
+import shutil
 import subprocess
 import sys
 import time
@@ -40,9 +45,9 @@ def die(msg):
     sys.exit(2)
 
 
-def run(cmd, cwd):
+def run(cmd, cwd, env=None):
     t0 = time.monotonic()
-    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding='utf-8', errors='replace')
+    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding='utf-8', errors='replace', env=env)
     return r.returncode, r.stdout + r.stderr, time.monotonic() - t0
 
 
@@ -60,6 +65,22 @@ def protected_changes(wt, base):
         if not status.startswith('A') and any(fnmatch.fnmatch(path, p) for p in PROTECTED):
             hits.append(f'{status[0]} {path}')
     return hits
+
+
+def openspec_check(wt, base):
+    """(fact, problem or None, log) for check 4; (None, None, None) when the branch leaves openspec/ alone."""
+    if not git(wt, 'diff', '--name-only', f'{base}...HEAD', '--', 'openspec/'):
+        return None, None, None
+    cli = os.environ.get('OPENSPEC') or shutil.which('openspec')
+    if not cli:
+        return ('openspec validate: not run, no OpenSpec CLI (set OPENSPEC to it or put openspec on PATH)', None,
+                None)
+    env = dict(os.environ, OPENSPEC_TELEMETRY='0', DO_NOT_TRACK='1')
+    code, out, dt = run([cli, 'validate', '--all', '--strict', '--no-interactive'], wt, env)
+    log = f'$ openspec validate --all --strict --no-interactive  (exit {code}, {dt:.0f}s)\n{out}'
+    if code:
+        return f'openspec validate: failed, exit {code}', 'openspec validate --all --strict failed', log
+    return 'openspec validate: passed', None, log
 
 
 def python_of(wt):
@@ -136,6 +157,14 @@ def main(argv):
     facts.append(f'check_content.py: {"passed" if code == 0 else f"failed, exit {code}"}')
     if code:
         problems.append('tools/check_content.py failed: game content or generated code is tracked')
+
+    fact, problem, out = openspec_check(wt, base)
+    if fact:
+        facts.append(fact)
+    if out:
+        log.append(out)
+    if problem:
+        problems.append(problem)
 
     py = python_of(wt)
     facts.append(f'tests run with {py}')

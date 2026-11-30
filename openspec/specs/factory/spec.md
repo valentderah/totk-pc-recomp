@@ -6,7 +6,8 @@ build, gate and review to a pull request against `dev`, the instructions of its 
 and its scripts `gate.py`, `lock.py` and `dashboard.py`. The skill text is the contract for the agent-run steps. The
 quick set, `tools/worktree.py` and the pull request rules are `contribution-workflow`'s; what `tools/check_content.py`
 refuses is `content-boundary`'s; `run_game.py --quiet` and its GPU lock are `frame-rate-and-performance`'s; the
-`totk.exe` probe modes are `diagnostics`'.
+`totk.exe` probe modes are `diagnostics`'; the format rules of the specs the factory reads and updates are in
+`openspec/config.yaml`.
 
 ## Requirements
 
@@ -191,6 +192,24 @@ let it run `tools/fetch_refs.sh` when a `refs/` folder is missing).
 - **AND** the intake's reply is its `DECISION:` line
 - **AND** the repository and the issue are unchanged by the intake
 
+### Requirement: Intake names the specs an issue touches
+For a GO the intake SHALL name in the Scope of `intake.md` each `openspec/specs/<capability>/spec.md` the issue
+touches, with the requirements the change adds, changes or removes, or say "none" and why.
+
+#### Scenario: A fix in a specified area
+- **WHEN** the intake plans a GO for an issue about behaviour a spec under `openspec/specs/` describes
+- **THEN** the Scope of `intake.md` has a Specs line naming that spec and the requirements the fix changes
+
+### Requirement: Builder updates the specs in the branch
+When its change alters or adds behaviour a capability under `openspec/specs/` covers, the builder agent SHALL edit that
+`spec.md` directly in the job's branch (not through `openspec/changes/`), run `openspec validate --all --strict` and
+list the spec changes, or "none" and why, under Specs in `build.md`.
+
+#### Scenario: Behaviour change with its spec
+- **WHEN** the builder changes a default that a requirement states
+- **THEN** the branch changes that requirement in `openspec/specs/<capability>/spec.md` in the same pull request
+- **AND** `build.md` lists the changed requirement and the validation result under Specs
+
 ### Requirement: Builder runs the gate after its last commit
 The builder agent MUST run `gate.py` from the factory folder on its worktree after its final commit of the round and
 hand over READY only after it prints `GATE: PASS`; in round 1 it opens the pull request as a draft against `dev` and it
@@ -212,6 +231,14 @@ The reviewer agent SHALL write only `<job>/round-<K>/review.md` with a first lin
 - **WHEN** the reviewer finds only matters of taste in a diff that meets every Done when criterion
 - **THEN** `review.md` starts with `VERDICT: PASS` and lists them under Notes
 - **AND** the branch and the pull request are unchanged by the reviewer
+
+### Requirement: Reviewer checks the diff against the specs
+The reviewer agent SHALL read the specs that intake names and those of the capabilities whose code the diff touches,
+and give a finding when the diff changes specified behaviour without its spec or a changed spec disagrees with the code.
+
+#### Scenario: Behaviour changed without its spec
+- **WHEN** the diff changes what a requirement of `openspec/specs/` says and leaves the spec as it was
+- **THEN** `review.md` has a finding that names the requirement
 
 ### Requirement: Gate exit codes
 `tools/factory/gate.py <worktree> <gate.md>` SHALL exit with 0 after writing a PASS verdict, with 1 after writing a
@@ -258,6 +285,31 @@ branch cannot change the check that judges it.
 - **WHEN** the gate runs on it
 - **THEN** the main checkout's `tools/check_content.py` is what runs
 - **AND** a non-zero exit puts `tools/check_content.py failed` into the Problems
+
+### Requirement: Gate validates changed specs
+When the branch changes a file under `openspec/` since its merge base with `origin/dev`, the gate SHALL run
+`openspec validate --all --strict --no-interactive` in the worktree with the CLI that `OPENSPEC` names, else `openspec`
+on PATH, and give FAIL when it exits non-zero.
+
+#### Scenario: A spec without a scenario
+- **GIVEN** the CLI on PATH
+- **WHEN** the branch adds a requirement without a scenario to a spec
+- **THEN** the Problems of `gate.md` have `openspec validate --all --strict failed`
+- **AND** `gate.log` holds the validator's output
+
+#### Scenario: Specs left alone
+- **WHEN** the branch changes nothing under `openspec/`
+- **THEN** the gate runs no validation and its Summary has no `openspec validate` line
+
+### Requirement: Gate skips spec validation without the CLI
+When the branch changes `openspec/` and neither `OPENSPEC` is set nor `openspec` is on PATH, the gate SHALL skip the
+validation without a problem and write `openspec validate: not run, no OpenSpec CLI` with how to provide it in its
+Summary.
+
+#### Scenario: Machine without Node
+- **WHEN** the gate runs on a branch that edits a spec, on a machine without the OpenSpec CLI
+- **THEN** the Summary of `gate.md` has a line starting `openspec validate: not run, no OpenSpec CLI`
+- **AND** that alone does not make the verdict FAIL
 
 ### Requirement: Gate needs an interpreter with unicorn
 The gate SHALL run the quick set with the worktree's `.venv/Scripts/python.exe` or `.venv/bin/python`, else with its

@@ -13,10 +13,14 @@ You decide whether one issue of TotK Recomp gets built now, and if so, exactly w
 4. `CLAUDE.local.md` and `notes/` of the main checkout, if they exist: the machine's own process (local paths, how
    builds, game runs and measurements are done there, playbooks it points to). Read the playbooks it names where
    they apply; where they disagree with this file or `AGENTS.md`, this file and `AGENTS.md` win.
-5. The code the issue touches, enough to know which files and functions change and how big the change is. Search
+5. The specs of what the issue touches: `openspec/config.yaml` and `openspec/specs/<capability>/spec.md` for each
+   capability whose Purpose covers the issue's area (a spec's Purpose names its neighbours). A requirement that
+   already says what the issue asks for, or that the fix would change, goes into Scope; an Open Question the issue
+   answers too.
+6. The code the issue touches, enough to know which files and functions change and how big the change is. Search
    open pull requests on the topic with `gh pr list --search "<words>" --state open`. Pass
    `--repo <Repo of your prompt's first line>` to every `gh` command.
-6. **Prior art in `refs/`** (the checkouts `tools/fetch_refs.sh` pins; read-only; run it when a folder is missing).
+7. **Prior art in `refs/`** (the checkouts `tools/fetch_refs.sh` pins; read-only; run it when a folder is missing).
    Search them for the issue's topic before planning from scratch: game sites and patches, renderer and Vulkan
    work, services, tools. Search by keywords and symbols (`git -C refs/<name> grep`), read only what matches; do not
    read a project whole. The projects and what they are good for:
@@ -62,6 +66,8 @@ GAME: none | run | measure
 
 ## Scope
 What will be built, as behaviour, and what is left out.
+Specs: each touched capability as `openspec/specs/<capability>/spec.md`, with the requirements (by name) the change
+adds, changes or removes and the Open Questions it settles; or "none: <why no specified behaviour changes>".
 
 ## Done when
 Numbered acceptance criteria, each one checkable. Take them from the issue where it has them; add only what the issue

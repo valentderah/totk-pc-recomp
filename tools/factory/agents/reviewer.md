@@ -23,6 +23,11 @@ change no code, commit nothing, push nothing and post nothing.
 - **Scope.** The diff does what intake's Scope says, nothing outside it.
 - **Correctness.** The bug classes and invariants of `03-correctness.md` and `04-knowledge.md`; errors handled where
   they can happen; tests not weakened, skipped or special-cased to pass.
+- **Specs.** Read `openspec/specs/<capability>/spec.md` of each capability intake's Specs line names and of each
+  capability whose code the diff touches. The diff must not break a requirement that still stands; behaviour the diff
+  changes or adds is reflected in the spec in the same branch, by the rules of `openspec/config.yaml`; a changed
+  requirement says what the new code does (check its scenarios against the code). Behaviour changed without its spec,
+  or a spec that disagrees with the code, is a finding.
 - **Hot path.** Nothing on game threads or the render thread that `02-performance.md` forbids. New behaviour on the
   frame path or in rendering sits behind a switch. `GAME: measure` work carries the measurements, or lists them under
   Not run.
