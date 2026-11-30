@@ -393,7 +393,7 @@ static uint64_t merge_col(Reg **reg, int *nreg, int *creg) {
 //   their counts taken in one read. The merge takes the largest end and ORs the host bits among equal starts, so the
 //   order of equal granules does not matter.
 // - The pool check of a region goes through a one-entry resolve cache (vk_mem_resolve_memo): sorted regions lie in a
-//   few dozen pools, and the per-thread resolve cache, one slot per 4 KiB page, missed on most of them.
+//   few dozen pools, so most regions are answered by one compare before the per-thread resolve cache's set lookup.
 // - The GPU writes in flight are pruned by sorting only the writes appended since the last prune and merging them
 //   into that prune's sorted result (wr_prune_fast); the regions, sorted, meet them in one forward pass.
 // TOTK_USNAP_FAST=check builds the regions both ways, compares the region tables and the pruned writes, and copies
