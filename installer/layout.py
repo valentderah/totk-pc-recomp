@@ -47,7 +47,7 @@ from pathlib import Path
 WIN = os.name == 'nt'
 EXE = '.exe' if WIN else ''
 UCRT = Path(r'C:\msys64\ucrt64\bin')
-SUPPORTED = ('1.2.1', '1.4.3', '1.1.0')   # updates the installer builds; the check identifies the player's by hash
+SUPPORTED = ('1.2.1', '1.4.3', '1.1.0', '1.1.1')   # updates the installer builds; the check identifies the player's by hash
 KIT = 'build-kit'   # the build kit's folder in the install folder
 # What the build kit holds of a release folder (tools/make_release.py writes them): all but TotK-Setup.exe. licenses/
 # and THIRD_PARTY_NOTICES.md go along with the binaries they cover.
