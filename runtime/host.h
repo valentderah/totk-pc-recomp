@@ -172,14 +172,23 @@ uint64_t mem_written_peek(uint64_t addr, uint64_t size, uint64_t *pages, uint64_
 int mem_freeze(uint64_t a);                                // makes the 2 MiB region at a (2 MiB aligned, watched,
                                                            // committed PAGE_READWRITE) read-only until a write or
                                                            // mem_thaw thaws it; 1 frozen (or already), 0 refused
-enum { MEM_FRZ_UNWATCHED = 1, MEM_FRZ_HOLD, MEM_FRZ_PROT, MEM_FRZ_RUNS, MEM_FRZ_EMPTY, MEM_FRZ_FAIL };
+enum { MEM_FRZ_UNWATCHED = 1, MEM_FRZ_HOLD, MEM_FRZ_PROT, MEM_FRZ_RUNS, MEM_FRZ_EMPTY, MEM_FRZ_FAIL, MEM_FRZ_ACCESS };
 int mem_freeze_refusal(void);                              // why the last mem_freeze refused: unaligned or not watched,
                                                            // a mem_thaw held it thawed, a page not read-write, over 16
-                                                           // runs, no committed page, the protection failed; 0 froze
+                                                           // runs, no committed page, the protection failed, a file
+                                                           // read or pool import over it has not returned; 0 froze
 int mem_frozen(uint64_t a);                                // the 2 MiB region of a is frozen: no page in it changed
                                                            // since its freeze
-void mem_thaw(uint64_t a, uint64_t n);                     // makes the frozen regions over [a, a+n) writable again;
-                                                           // before a kernel write (file read) into guest memory
+void mem_thaw(uint64_t a, uint64_t n);                     // makes the frozen regions over [a, a+n) writable again
+                                                           // and holds them so for 5 s (pool teardown, GPU writes,
+                                                           // shadow copies)
+void mem_access_begin(uint64_t a, uint64_t n);             // before a kernel or driver access that needs [a, a+n)
+                                                           // writable (file read, pool import): thaws its regions and
+                                                           // keeps them from freezing until mem_access_end
+void mem_access_end(uint64_t a, uint64_t n);               // after that access returned (same range)
+void mem_access_stats(uint64_t *accesses, uint64_t *refused);
+                                                           // accesses bracketed and freezes refused for one in flight,
+                                                           // since the last call
 void mem_freeze_stats(uint64_t *frozen, uint64_t *freezes, uint64_t *fault_thaws, uint64_t *other_thaws);
                                                            // regions frozen now; freezes and thaws since the last call
 void mem_kernel_free(void *p, uint64_t size);              // TLR/TLS reuse after thread exit

@@ -67,17 +67,26 @@ static int reserve_at(uint64_t at, uint64_t size, int watch) { return plat_mem_r
 // A 2 MiB region of the watched reservations that nothing wrote for a while can be made read-only (mem_freeze), so the
 // back end's write-watch queries skip it: no page of a frozen region changes before a thaw. The first write faults and
 // thaw_handler makes the region writable again before the write retries. A kernel write into guest memory (a file
-// read) fails on a read-only page instead of faulting, so file reads thaw their buffer first (mem_thaw), and so does
-// every commit, decommit and protection change here. A region stays thawed for FRZ_HOLD_MS after a mem_thaw: a file
-// read still in flight writes its buffer later. frz_lock is a leaf lock: nothing writes guest memory under it.
+// read) fails on a read-only page instead of faulting, and so may a driver that imports guest memory, so a file read
+// and a pool import thaw their range and keep it from freezing until they returned (mem_access_begin,
+// mem_access_end); every commit, decommit and protection change here thaws too. A plain mem_thaw (pool teardown, whose
+// GPU work may still run, and shadow copies) holds the region thawed for FRZ_HOLD_MS instead. File reads and imports
+// used to take that hold too, which kept every region they touched in every write-watch query for 5 s after they had
+// returned: 37-43 MiB of queries a frame over regions with no written page on the island and fight saves, and the
+// imports of a load through the first seconds of play. The kernel's writes into an unfrozen region set its write-watch
+// bits like any other write, so the queries after the read collect them, and a freeze queries the region once more
+// after the protection took effect (vk_memory.c freeze_pass).
+// frz_lock is a leaf lock: nothing writes guest memory under it.
 #define FRZ_SHIFT 21
 #define FRZ_SIZE (1ull << FRZ_SHIFT)
 #define FRZ_HOLD_MS 5000u
 static volatile uint8_t frz[RT_ADDRESS_LIMIT >> FRZ_SHIFT];
 static uint32_t thaw_ms[RT_ADDRESS_LIMIT >> FRZ_SHIFT];   // frz_lock: GetTickCount of the last thaw request, 0 never
+static uint16_t frz_access[RT_ADDRESS_LIMIT >> FRZ_SHIFT]; // frz_lock: file reads and imports over it in flight
+static volatile int64_t frz_acc_n, frz_acc_refused;         // accesses bracketed; freezes refused for one in flight
 static volatile int32_t nfrz;
 static PlatMutex frz_lock = PLAT_MUTEX_INIT;
-static volatile int64_t frz_count[4];   // freezes; thaws by a write fault, by mem_thaw, by a mapping change
+static volatile int64_t frz_count[5];   // freezes; thaws by a write fault, by mem_thaw, by a mapping change, by a read
 
 static int watched(uint64_t addr, uint64_t size) {
     const RtGuestLayout *g = &L;
@@ -85,7 +94,8 @@ static int watched(uint64_t addr, uint64_t size) {
            (addr >= g->alias.base && size <= ALIAS_SIZE && addr - g->alias.base <= ALIAS_SIZE - size);
 }
 
-// frz_lock held exclusively. why: 1 a write fault, 2 mem_thaw (holds the region thawed), 3 a mapping change here.
+// frz_lock held exclusively. why: 1 a write fault, 2 mem_thaw (holds the region thawed), 3 a mapping change here,
+// 4 mem_access_begin.
 static void thaw_locked(uint64_t r, int why) {
     if (why == 2) thaw_ms[r] = (uint32_t)plat_now_ms() | 1;
     if (!frz[r]) return;
@@ -115,6 +125,48 @@ void mem_thaw(uint64_t a, uint64_t n) {
     thaw_range_locked(a, n, 2);
     plat_mutex_unlock(&frz_lock);
     heap_commit_range(a, n);
+}
+
+// The first and last region over [a, a+n), a below RT_ADDRESS_LIMIT and n above 0, as thaw_range_locked counts them.
+static void read_regions(uint64_t a, uint64_t n, uint64_t *r0, uint64_t *r1) {
+    *r0 = a >> FRZ_SHIFT;
+    *r1 = (a + n - 1 < RT_ADDRESS_LIMIT ? a + n - 1 : RT_ADDRESS_LIMIT - 1) >> FRZ_SHIFT;
+}
+
+void mem_access_begin(uint64_t a, uint64_t n) {
+    if (n && a < RT_ADDRESS_LIMIT) {
+        uint64_t r0, r1;
+        read_regions(a, n, &r0, &r1);
+        plat_mutex_lock(&frz_lock);
+        for (uint64_t r = r0; r <= r1; r++) {
+            if (frz_access[r] == UINT16_MAX) rt_fatal("memory: %u file reads or imports in flight over %#llx", UINT16_MAX,
+                                                     (unsigned long long)(r << FRZ_SHIFT));
+            frz_access[r]++;
+            thaw_locked(r, 4);
+        }
+        plat_mutex_unlock(&frz_lock);
+        plat_inc64(&frz_acc_n);
+    }
+    heap_commit_range(a, n);
+}
+
+void mem_access_end(uint64_t a, uint64_t n) {
+    if (!n || a >= RT_ADDRESS_LIMIT) return;
+    uint64_t r0, r1;
+    read_regions(a, n, &r0, &r1);
+    plat_mutex_lock(&frz_lock);
+    for (uint64_t r = r0; r <= r1; r++) {
+        if (!frz_access[r] || frz[r])   // a freeze in between would have failed the kernel's write
+            rt_fatal("memory: file read or import at %#llx ended with %u in flight, region %s", (unsigned long long)a,
+                     frz_access[r], frz[r] ? "frozen" : "thawed");
+        frz_access[r]--;
+    }
+    plat_mutex_unlock(&frz_lock);
+}
+
+void mem_access_stats(uint64_t *accesses, uint64_t *refused) {
+    *accesses = (uint64_t)plat_xchg64(&frz_acc_n, 0);
+    *refused = (uint64_t)plat_xchg64(&frz_acc_refused, 0);
 }
 
 static volatile int frz_why;   // why the last mem_freeze refused (MEM_FRZ_*), 0 when it froze
@@ -151,6 +203,7 @@ int mem_freeze(uint64_t a) {
     frz_why = 0;
     plat_mutex_lock(&frz_lock);
     if (frz[r]) ok = 1;
+    else if (frz_access[r]) ok = 0, frz_why = MEM_FRZ_ACCESS, plat_inc64(&frz_acc_refused);
     else if (thaw_ms[r] && (int32_t)((uint32_t)plat_now_ms() - thaw_ms[r]) < (int32_t)FRZ_HOLD_MS) ok = 0, frz_why = MEM_FRZ_HOLD;   // |1 may be ahead
     else if (freeze_locked(r)) {
         __atomic_store_n(&frz[r], 1, __ATOMIC_RELEASE);
@@ -168,7 +221,8 @@ void mem_freeze_stats(uint64_t *frozen, uint64_t *freezes, uint64_t *fault_thaws
     *frozen = (uint64_t)__atomic_load_n(&nfrz, __ATOMIC_RELAXED);
     *freezes = (uint64_t)plat_xchg64(&frz_count[0], 0);
     *fault_thaws = (uint64_t)plat_xchg64(&frz_count[1], 0);
-    *other_thaws = (uint64_t)plat_xchg64(&frz_count[2], 0) + (uint64_t)plat_xchg64(&frz_count[3], 0);
+    *other_thaws = (uint64_t)plat_xchg64(&frz_count[2], 0) + (uint64_t)plat_xchg64(&frz_count[3], 0) +
+                   (uint64_t)plat_xchg64(&frz_count[4], 0);
 }
 
 // The first write into a frozen region thaws it and retries. A fault in a region another thread thawed meanwhile
@@ -218,7 +272,7 @@ static void commit(uint64_t a, uint64_t n, const char *what) {
 // SetHeapSize adds stays reserved: the first read or write of a reserved page faults, and heap_fault commits its
 // LAZY_CHUNK and retries. Freshly committed pages read as zero, as the Switch's heap does. Access by the kernel or the GPU
 // driver does not fault: a file read into the heap, a save written from it and a Vulkan import of it would fail on a
-// reserved page. File reads and Vulkan imports call mem_thaw first, so mem_thaw commits the reserved chunks of its
+// reserved page. File reads and Vulkan imports call mem_access_begin first, which commits the reserved chunks of its
 // range too (heap_commit_range); save writes only need the pages to exist and call mem_heap_commit. Linux backs mprotect'ed pages on first use by itself and keeps committing eagerly.
 //
 // lazy_map holds one byte per chunk, set once the chunk is committed, so neither path asks the OS for the page state:
