@@ -2,20 +2,27 @@
 
 ## Purpose
 Which game updates the port builds (1.1.0, 1.2.1, 1.4.3), how the tools name a version, how a built `totk.exe` knows
-its game version and shows it, and what differs per version at the level of whole files (patch tables, profile folder,
+its game version and shows it, and what differs per version at the level of whole files (patch tables,
 game languages). Identifying an update by its hash and extracting it are `game-extraction`'s; the patch-file format and
 the content of each patch set are `recompiler`'s; version restrictions of single features (free camera, direct mouse,
-upscalers) are owned by the capability of that feature; the installer's other steps are `installer`'s.
+upscalers) are owned by the capability of that feature; the installer's other steps, including its stop on an
+unsupported update (`check.update_wrong_version`), are `installer`'s; `tools/build_game.py`'s `v121` default, its
+expected-hash file per version (and the error for an unknown tag) and its profile folder per version are
+`native-build`'s.
 
 ## Requirements
 
-### Requirement: Updates the installer builds
-The installer SHALL build only from an update identified as 1.1.0, 1.2.1 or 1.4.3 and stop with the error
-`check.update_wrong_version` for any other identified or unidentified update.
+### Requirement: Supported updates
+The installer's list of supported updates (`SUPPORTED` in `installer/layout.py`) SHALL be 1.2.1, 1.4.3 and 1.1.0, the
+updates that have a patch table under `recomp/`.
+
+#### Scenario: A 1.1.0 update
+- **WHEN** the check step identifies the update as 1.1.0
+- **THEN** the install goes on to extract and build it
 
 #### Scenario: A 1.1.2 update
-- **WHEN** the check step identifies the update as 1.1.2, or as no known version
-- **THEN** the install stops with `The update is version <found>; this release takes 1.2.1 / 1.4.3 / 1.1.0.`
+- **WHEN** the check step identifies the update as 1.1.2
+- **THEN** the install stops with the installer's wrong-version error (`installer`)
 
 ### Requirement: Version tags
 The tools SHALL name a game version by the tag `v` followed by the digits of its display version (`v110`, `v121`,
@@ -29,12 +36,12 @@ patch table names.
   by default, and its patch table is `recomp/patches-v143.txt`
 
 ### Requirement: Default version of the build tools
-`tools/build_game.py`, `tools/make_romfs_patches.py`, `tools/prepare_shaders.py` and `tools/package_build.py` SHALL use
-`v121` when `--version` is not given.
+`tools/make_romfs_patches.py`, `tools/prepare_shaders.py` and `tools/package_build.py` SHALL use `v121` when
+`--version` is not given, the same default `tools/build_game.py` has (`native-build`).
 
 #### Scenario: No version argument
-- **WHEN** `tools/build_game.py` runs without `--version`
-- **THEN** it builds `generated/v121` into `build/v121`
+- **WHEN** `tools/prepare_shaders.py` runs without `--version`
+- **THEN** it reads `build/extracted/v121`
 
 ### Requirement: Patch table per version
 The installer SHALL lift the game with `recomp/patches-<tag>.txt` of the identified update, and the table is part of the
@@ -53,15 +60,6 @@ Each version's patch table SHALL declare its own sets: the 1.4.3 table has the s
   compared
 - **THEN** 1.1.0 and 1.2.1 declare the same set names and 1.4.3 differs by exactly those nine sets
 
-### Requirement: Expected hashes chosen by version
-Without `--expected`, `tools/build_game.py` SHALL read the ExeFS hashes from
-`tools/data/expected-v<display version>.json` of its `--version` and stop with
-`no expected hashes known for <version>; pass --expected` for a version tag it does not know.
-
-#### Scenario: Unknown tag
-- **WHEN** `tools/build_game.py --version v999 --no-romfs` runs without `--expected`
-- **THEN** it stops with `no expected hashes known for v999; pass --expected`
-
 ### Requirement: Game version compiled into the build
 `tools/build_game.py` SHALL write `rt_game_version` into `modules.c` as the digits of the display version of its
 `--version` (100, 110, 112, 121 or 143 for the tags of `DISPLAY_VERSIONS`), or 0 for a tag it does not know.
@@ -71,22 +69,28 @@ Without `--expected`, `tools/build_game.py` SHALL read the ExeFS hashes from
 - **THEN** it has `const int rt_game_version = 121;`
 
 ### Requirement: ExeFS of the build's version required at start
-`totk.exe` SHALL log `FATAL: loader: <path> has SHA-256 <hash>, expected <hash>` and exit with code 70 when an ExeFS
-file it loads differs from the hash its build took from the expected file, and log `FATAL: loader: cannot read <path>
-(extract the game first: tools/extract.py)` and exit with code 70 when the file is missing.
+`totk.exe` SHALL stop through the fatal path (`diagnostics`) with `loader: <path> has SHA-256 <hash>, expected <hash>`
+when an ExeFS file it loads differs from the hash its build took from the expected-hash file.
 
 #### Scenario: ExeFS of another version
-- **WHEN** a 1.4.3 build is pointed at a 1.2.1 ExeFS folder
-- **THEN** the log has the `FATAL: loader: ... has SHA-256 ...` line, followed by the fatal handler's further lines,
-  and the process exits with code 70
+- **WHEN** a 1.4.3 build starts the game with a 1.2.1 ExeFS folder
+- **THEN** it stops through the fatal path with `loader: <exefs>/main.npdm has SHA-256 <hash>, expected <hash>`, `main.npdm` being the first ExeFS file the boot (`rt_boot`) reads
+
+### Requirement: Missing ExeFS stops the game
+`totk.exe` SHALL stop through the fatal path (`diagnostics`) with `loader: cannot read <path> (extract the game first:
+tools/extract.py)` when an ExeFS file it loads is missing.
+
+#### Scenario: No extraction
+- **WHEN** the game starts with `--exefs` naming a folder that does not exist
+- **THEN** it stops through the fatal path with `loader: cannot read <exefs>/main.npdm (extract the game first: tools/extract.py)`
 
 ### Requirement: Versions in the log
-`totk.exe` SHALL write `[host] version: TotK Recomp <port version>, game <x.y.z>` to its log at start, before the
-restart wait and the crash hook.
+`totk.exe` SHALL log a line `version: TotK Recomp <port version>, game <x.y.z>` at start, right after claiming the guest
+address space and before the restart wait and the crash hook.
 
 #### Scenario: Start of a 1.4.3 build
 - **WHEN** a 1.4.3 build starts
-- **THEN** its log has `[host] version: TotK Recomp <port version>, game 1.4.3`
+- **THEN** its log has a line `version: TotK Recomp <port version>, game 1.4.3`
 
 ### Requirement: Versions in the menu and the overlay
 The settings menu's title line and the full view of the performance overlay SHALL show the port version and the game version, in the
@@ -110,15 +114,7 @@ version, or `unknown` when that file does not exist.
 
 #### Scenario: No VERSION file
 - **WHEN** a build runs in a tree without `VERSION`
-- **THEN** the log line of the built exe has `TotK Recomp unknown`
-
-### Requirement: Profile folder per version in a source build
-`tools/build_game.py` SHALL make `build/profile` the default save profile folder of a `v121` build and
-`build/profile-<tag>` the default of any other version, unless `--profile` names another.
-
-#### Scenario: 1.4.3 source build
-- **WHEN** `tools/build_game.py --version v143` runs without `--profile`
-- **THEN** `modules.c` names `build/profile-v143` (absolute) as `rt_default_profile`
+- **THEN** `modules.c` has `const char rt_port_version[] = "unknown";` and the built exe logs `version: TotK Recomp unknown, game ...`
 
 ### Requirement: Changing the update rebuilds the install
 When the installer's check identifies another update than the recorded one (1.2.1 when none is recorded), it SHALL log
@@ -148,8 +144,8 @@ The installer SHALL treat an install whose state records no game version as 1.2.
 - **THEN** it uses 1.2.1
 
 ### Requirement: Game languages per version
-The settings menu SHALL offer Brazilian Portuguese (`pt-BR`) as a game language only on a 1.4.3 build, and the
-other fourteen game languages on every version.
+The settings menu SHALL offer Brazilian Portuguese (`pt-BR`) as a game language only on a build whose game version is
+1.4.3 or later, and the other fourteen game languages on every version.
 
 #### Scenario: 1.2.1 build
 - **WHEN** the player opens the game language row on a 1.2.1 build

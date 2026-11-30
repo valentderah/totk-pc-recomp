@@ -20,6 +20,13 @@ rules:
       or "otherwise" only after reading every path that can produce them
     - A requirement never contradicts an Open Question of its own spec; when the code is doubtful, the requirement
       states what the code does and the Open Question asks whether that is intended
+    - Requirement text stays under about 350 characters; a list of independent cases, or a ";" joining behaviours,
+      becomes several requirements
+    - A behaviour that holds on one platform, display shape, device profile, GPU feature or game version says so
+    - A scenario is something a test could check (an observable result, a timing with its tolerance), never a
+      prerequisite-only or reviewer-judgement scenario
+    - Host log lines are quoted as the text after the "[host] " prefix that rt_log writes (diagnostics owns the
+      prefix); a quoted start of a longer line ends with "..."
   proposal:
     - Name the capabilities under openspec/specs/ the change touches
   tasks:

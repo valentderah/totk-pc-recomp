@@ -16,6 +16,7 @@ Windows) through a `build.ninja` it writes into that folder, where `<version>` d
 `--out` replace the generated C folder and the build folder.
 
 #### Scenario: Build without options
+- **GIVEN** `<work dir>/extracted/v121/romfs/index.json` and `generated/v121/layout.json` exist
 - **WHEN** `tools/build_game.py` runs on Windows without `--version`, `--gen` or `--out`
 - **THEN** it reads `generated/v121`, writes `build/v121/build.ninja` and `build/v121/modules.c`
 - **AND** a successful link produces `build/v121/totk.exe`
@@ -34,17 +35,19 @@ to recompile from their inputs, depfiles and flags.
 - **THEN** `build.ninja` and `modules.c` keep their modification times and Ninja recompiles no object
 
 ### Requirement: Missing RomFS index stops the build
-The build MUST stop when the RomFS folder has no `index.json`, unless `--no-romfs`, `--compile-only` or
-`--make-runtime-lib` is given, in which case it writes `game-extraction`'s placeholder `romfs_config.h` (removing
-`romfs-index.bin`) and warns on stderr that the executable will have no RomFS.
+Without `--no-romfs`, `--compile-only` and `--make-runtime-lib`, the build MUST exit before writing any build file when the RomFS folder has no `index.json`.
 
 #### Scenario: No extracted RomFS
-- **WHEN** `<work dir>/extracted/<version>/romfs/index.json` does not exist and no `--romfs` names another folder
+- **WHEN** `<work dir>/extracted/<version>/romfs/index.json` does not exist, no `--romfs` names another folder and no `--pgo gen` stops a Windows build first
 - **THEN** the build exits with a message naming that `index.json` and the options `--romfs DIR` and `--no-romfs`
+- **AND** `build/<version>/build.ninja` is not written
+
+### Requirement: Build without the RomFS index
+With `--no-romfs`, `--compile-only` or `--make-runtime-lib` and no `index.json` in the RomFS folder, the build MUST write the placeholder RomFS index (its content is `game-extraction`'s), warn on stderr that the executable will have no RomFS, and go on.
 
 #### Scenario: Build without the RomFS on purpose
-- **WHEN** the same build runs with `--no-romfs`
-- **THEN** it prints a warning on stderr that the executable will have no RomFS and goes on building
+- **WHEN** a build whose RomFS folder has no `index.json` runs with `--no-romfs`
+- **THEN** stderr has `build_game: warning: no <romfs folder>/index.json; totk.exe will have no RomFS` (`totk` off Windows) and the build goes on
 
 ### Requirement: Work folder for the game inputs
 The default ExeFS and RomFS folders MUST be `extracted/<version>/exefs` and `extracted/<version>/romfs` below the
@@ -58,7 +61,7 @@ The default ExeFS and RomFS folders MUST be `extracted/<version>/exefs` and `ext
 ### Requirement: Defaults baked into the executable
 The build MUST write into `modules.c` the module layout, the linked function tables, the expected ExeFS SHA-256 of
 each module from `tools/data/expected-v<display version>.json` (or `--expected`), the default ExeFS, RomFS and profile
-folders, the game version number and the `VERSION` string.
+folders, and the game and port versions (their values are `game-versions`'s).
 
 #### Scenario: Default profile folder per version
 - **WHEN** `v121` is built without `--profile`
@@ -70,18 +73,23 @@ folders, the game version number and the `VERSION` string.
   `--no-romfs` keeps the RomFS check from stopping the build first
 - **THEN** the build exits with `no expected hashes known for <version>; pass --expected`
 
-### Requirement: Prerequisite checks before compiling
-The build MUST exit before compiling when clang or Ninja is missing, when `layout.json` is missing from the generated
-C folder, when `--modules` names a module the layout lacks, or when the expected-hash file has no entry for a layout
-module that is not a plugin.
+### Requirement: Compiler and Ninja locations
+The build MUST take clang from `--toolchain DIR/bin`, else MSYS2 UCRT64 on Windows or PATH elsewhere, and Ninja from `--ninja`, else MSYS2 UCRT64 on Windows or PATH elsewhere, else the `bin/ninja` of the release folder, and exit before compiling when the chosen clang or Ninja is no file.
 
 #### Scenario: No compiler
-- **WHEN** the clang the build would use does not exist (MSYS2 UCRT64 on Windows, PATH elsewhere, `--toolchain` bin)
-- **THEN** the build exits with a message that names the missing tool and refers to `docs/building.md`
+- **WHEN** the clang the build would use does not exist and the RomFS and expected-hash checks passed
+- **THEN** the build exits with `<path> not found: install ...` naming the missing tool and `(docs/building.md)`
+
+#### Scenario: Release folder Ninja
+- **WHEN** a Linux build without `--ninja` finds no `ninja` on PATH and the checkout has `bin/ninja`
+- **THEN** the build runs `bin/ninja`
+
+### Requirement: Generated C must match the build request
+The build MUST exit before compiling when `layout.json` is missing from the generated C folder, when `--modules` names a module the layout lacks, or when the expected-hash file has no entry for a layout module that is not a plugin.
 
 #### Scenario: Generator not run
-- **WHEN** `generated/<version>/layout.json` does not exist
-- **THEN** the build exits with a message saying to run the generator first
+- **WHEN** `generated/<version>/layout.json` does not exist and the clang and Ninja checks passed
+- **THEN** the build exits with `<path>/layout.json not found: run the generator first`
 
 ### Requirement: Compile jobs sized by memory
 Without `--jobs`, the number of parallel generated-C compiles MUST be the CPU count capped by a memory budget divided by
@@ -106,9 +114,8 @@ for `--cpu v2`, passing `RT_CPU_LEVEL` so that the self-test checks the same lev
 - **THEN** every C and C++ compile uses `-march=x86-64-v2` and the runtime is compiled with `-DRT_CPU_LEVEL=2`
 
 ### Requirement: Instruction-set check of v2 builds
-A `--cpu v2` build MUST disassemble the runtime objects changed since the last clean scan and stop before linking when
-a function not listed in `DISPATCHED` holds an instruction above x86-64-v2, and it skips the check with a warning when
-no `llvm-objdump` or `objdump` is found.
+A `--cpu v2` build that finds `llvm-objdump` or `objdump` MUST disassemble the runtime objects changed since the last
+clean scan and stop before linking when a function not listed in `DISPATCHED` holds an instruction above x86-64-v2.
 
 #### Scenario: AVX instruction in the runtime
 - **GIVEN** a runtime object whose function uses a YMM register
@@ -120,8 +127,8 @@ no `llvm-objdump` or `objdump` is found.
 - **THEN** the check prints that the v2 instruction check is skipped and the build goes on
 
 ### Requirement: check_isa command line
-`tools/check_isa.py FILE...` MUST exit with a failure report when any given object, archive or executable has a
-function outside `DISPATCHED` with an instruction above x86-64-v2, and with a message when no disassembler is found.
+`tools/check_isa.py FILE...` MUST exit with status 1 and a report when any given object, archive or executable has a
+function outside `DISPATCHED` with an instruction above x86-64-v2.
 
 #### Scenario: Clean files
 - **WHEN** it runs on objects built for x86-64-v2 without such instructions
@@ -129,7 +136,11 @@ function outside `DISPATCHED` with an instruction above x86-64-v2, and with a me
 
 #### Scenario: Linked image
 - **WHEN** it runs on a linked executable that contains an AVX2 function
-- **THEN** it reports that function, as `tests/check_isa_test.py` checks for object and linked-image disassembly
+- **THEN** it exits with status 1 and a report line `  <function> in <file>: <mnemonic> x<count>...` for that function
+
+#### Scenario: No disassembler
+- **WHEN** neither `--objdump` nor PATH gives `llvm-objdump` or `objdump`
+- **THEN** it exits with status 1 and `check_isa: no llvm-objdump or objdump found`
 
 ### Requirement: Object hash verification before linking
 After compiling, the build MUST hash every object it owns against `obj/objects.sha256` (size, mtime, SHA-256),
@@ -143,9 +154,8 @@ print an `objects verified:` line with the recompile count.
 
 ### Requirement: Reuse of the main build's objects
 A build whose `--out` differs from `build/<version>`, without `--full-build`, `--toolchain` or `--make-runtime-lib`,
-MUST hardlink (or copy) the main build's generated objects whose compile is provably identical (same compiler, flags
-and rule, no `CPATH`-like variable set, up-to-date main build, byte-identical inputs from the main Ninja deps log
-unchanged since the object was written) and print `reused N of M generated objects`.
+MUST hardlink (copy where linking fails) the main build's generated objects it can reuse and print a line
+`build_game: reused <N> of <M> generated objects of ...`.
 
 #### Scenario: Private build after a one-chunk change
 - **GIVEN** an up-to-date `build/<version>` and a `--gen` folder that differs from `generated/<version>` in one chunk
@@ -155,7 +165,18 @@ unchanged since the object was written) and print `reused N of M generated objec
 
 #### Scenario: Reuse switched off
 - **WHEN** the private build runs with `--full-build` or `--toolchain`
-- **THEN** it prints `compiling all generated C:` with that reason and reuses none of the main build's objects
+- **THEN** it prints `build_game: compiling all generated C: <reason>` and reuses none of the main build's objects
+
+### Requirement: Reuse needs a provably identical compile
+The build MUST compile a generated object instead of reusing the main build's unless the main `build.ninja` has the same compiler, flags and rule, no `CPATH`-like variable is set, the main build is up to date, and every input its Ninja deps log lists is byte-identical and unchanged since the object was written.
+
+#### Scenario: Include path variable set
+- **WHEN** a private build runs with `CPATH` set
+- **THEN** it prints `build_game: compiling all generated C: CPATH is set`
+
+#### Scenario: Stale main build
+- **WHEN** a dry run of the main `build.ninja` finds work for the candidate objects
+- **THEN** it prints `build_game: compiling all generated C: main generated objects are stale (... needs a build)`
 
 ### Requirement: Bad shared object stops a private build
 A private build MUST stop when a hardlinked object of the main build no longer matches the main build's
@@ -201,18 +222,20 @@ header or one that records another source hash, telling to run `tools/build_shad
 - **THEN** the build exits with a message naming the first such source and `python tools/build_shaders.py`
 
 ### Requirement: Split runtime library build
-`--make-runtime-lib` MUST archive every runtime source except the install-side ones (`romfs.c`, `patches.c`,
-`ov_zstd.c`, `mouse_direct.c`, `ov_ability.c`, `plugin_init.c`, `freecam.c`) into `<out>/libtotkrt.a`, and stop when a
-library source includes `patches.h` or `romfs_config.h`.
+`--make-runtime-lib` MUST archive every runtime source of this OS except the install-side ones (`romfs.c`, `patches.c`,
+`ov_zstd.c`, `mouse_direct.c`, `ov_ability.c`, `plugin_init.c`, `freecam.c`) into `<out>/libtotkrt.a`.
 
 #### Scenario: Library build
 - **GIVEN** `generated/<version>/layout.json` exists (the library build still reads the layout and writes `modules.c`)
 - **WHEN** `tools/build_game.py --make-runtime-lib --out <dir>` runs
 - **THEN** it compiles no generated C, writes `<dir>/libtotkrt.a` and links no executable
 
+### Requirement: Per-version headers stay out of the runtime library
+A `--make-runtime-lib` build MUST exit when a library source (a `.c` or `.cpp` outside the install-side list) contains `"patches.h"` or `"romfs_config.h"`.
+
 #### Scenario: Per-version header in a library source
-- **WHEN** a runtime source outside the install-side list includes `"patches.h"`
-- **THEN** the build exits naming that source and saying to add it to `INSTALL_SIDE`
+- **WHEN** a runtime source outside the install-side list includes `"patches.h"` and `--make-runtime-lib` is given
+- **THEN** the build exits with `build_game: library sources with a per-version header (...): <source>; add them to INSTALL_SIDE`
 
 ### Requirement: Linking against a prebuilt runtime library
 With `--runtime-lib PATH` the build MUST compile only the generated C, `modules.c` and the install-side sources and
@@ -221,6 +244,10 @@ link them with the whole library, and stop when the library or an install-side s
 #### Scenario: Library missing
 - **WHEN** `--runtime-lib` names a file that does not exist
 - **THEN** the build exits with `<path> not found: build it with --make-runtime-lib`
+
+#### Scenario: Install-side source missing
+- **WHEN** `--runtime-lib` names an existing library and the runtime folder has no `freecam.c`
+- **THEN** the build exits with `build_game: freecam.c missing from ...`
 
 #### Scenario: New library over old objects
 - **GIVEN** a release extracted over an older install whose files carry older dates
@@ -243,10 +270,9 @@ The build MUST compile the generated C at -O2 under `--pgo`, instrumented to wri
 An executable built with `--pgo gen` MUST write its profile counters when the process exits through `plat_exit`, and
 on Windows also add them to the `.profraw` file every minute.
 
-#### Scenario: Long training session on Windows
-- **WHEN** an instrumented `totk.exe` runs for several minutes and then exits through `plat_exit`
-- **THEN** its `.profraw` holds the counts of each minute and of the time up to the exit, less those taken between a
-  periodic write and its counter reset
+#### Scenario: Killed after a minute on Windows
+- **WHEN** an instrumented `totk.exe` runs for more than 60 s and is then killed without `plat_exit`
+- **THEN** `<out>/pgo` holds a `.profraw` with the counts written by the first periodic flush
 
 #### Scenario: Linux
 - **WHEN** an instrumented `totk` on Linux exits through `plat_exit`
@@ -288,16 +314,24 @@ over the script, `Program.cs`, the csproj, the patches and the vendor tree.
 files whose stem ends in `_win`, for Win32 includes (comments included) and Win32 API names outside comments and
 strings, print a `FAIL` line per file with uses that is not in `ALLOWED`, and exit 1 when there is one.
 
-#### Scenario: Run on this branch
-- **WHEN** `python tools/check_platform.py` runs on this branch
-- **THEN** it prints `FAIL` lines for `runtime/vk_ffx.c`, `runtime/vk_fg.cpp` and `runtime/vk_fsr3.cpp`
-- **AND** it prints `total 0 in 0 files` for the empty allowlist and exits 1
+#### Scenario: A Win32 call in a shared file
+- **WHEN** a shared runtime file not in `ALLOWED` calls `CreateFileW` outside comments and strings
+- **THEN** it prints `FAIL runtime/<file>: <n> Win32 uses outside runtime/platform/ (...)` and exits 1
 
-### Requirement: Linux build
+#### Scenario: A Win32 back end
+- **WHEN** the only Win32 uses are in files whose stem ends in `_win` and in comments or strings of other files
+- **THEN** it prints no `FAIL` line and exits 0
+
+### Requirement: Linux sources
 Off Windows the build MUST compile the `*_sdl.*` sources and `platform/linux.c` in place of the `*_win.*` ones,
-`platform/win32.c` and `totk.rc`, and link `totk` with the clang and lld from PATH (or `--toolchain DIR/bin`) through
-the Ninja from PATH (or `--ninja`) against the system libraries, with `libstdc++` static, `-no-pie` and an `$ORIGIN`
-rpath.
+`platform/win32.c` and `totk.rc`.
+
+#### Scenario: Linux source list
+- **WHEN** a Linux build writes its Ninja file
+- **THEN** it has compile edges for `platform/linux.c` and the `*_sdl.*` sources and none for `platform/win32.c`, `totk.rc` or a `*_win.*` source
+
+### Requirement: Linux link
+Off Windows the build MUST link `totk` with lld against the system Vulkan, SDL3, Opus, libvpx and zstd, with `libstdc++` static, `-no-pie` and an `$ORIGIN` rpath.
 
 #### Scenario: Release-style Linux build
 - **WHEN** a Linux build runs with `--deps DIR` and `--sysroot DIR`

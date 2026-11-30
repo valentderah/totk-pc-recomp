@@ -33,16 +33,34 @@ recomp/layout.py SHALL refuse a layout whose aligned end lies above 2^39, the li
 - **WHEN** the 2 MiB-aligned end of the last module is above 1 << 39
 - **THEN** layout() raises ValueError "modules end at <address>, above 2^39" and gen.py lifts nothing
 
-### Requirement: Function starts
-gen.py SHALL take as function starts the module's seeds (.eh_frame_hdr entries, defined FUNC symbols, R_AARCH64_RELATIVE targets in .text, and for a plugin its DT_INIT and DT_INIT_ARRAY entries and its `stub` and `seed` offsets), every BL target in .text, the code addresses ADR or ADRP plus ADD materialise, and the patch table's `entry` offsets with the resolved table targets of the function each one lies in.
+### Requirement: Function start seeds
+gen.py SHALL take as function starts the module's seeds that lie in .text: .eh_frame_hdr entries, defined FUNC symbols and R_AARCH64_RELATIVE targets, and for a plugin module also its DT_INIT and DT_INIT_ARRAY entries and its `stub` and `seed` offsets.
+
+#### Scenario: A defined function symbol
+- **WHEN** a module's symbol table has a defined FUNC symbol whose address lies in .text
+- **THEN** that address is a function start, listed in `<mod>_fn_addrs` of `<mod>/<mod>_table.c`
+
+#### Scenario: Init functions of a plugin
+- **WHEN** a `--plugins` module has DT_INIT_ARRAY entries pointing into its .text
+- **THEN** each entry's target is a function start of that plugin
+
+### Requirement: Branch and address targets become function starts
+gen.py SHALL add as function starts every BL target in .text and every aligned .text address an ADR, or an ADRP followed within 8 instructions by an unshifted 64-bit ADD immediate of the same register, materialises, except the ADR anchors of jump tables.
 
 #### Scenario: A BL target
 - **WHEN** a module's .text has a BL whose target lies in .text
-- **THEN** the target is a function start, listed in `<mod>_fn_addrs` of `<mod>/<mod>_table.c`
+- **THEN** the target is a function start
 
 #### Scenario: A jump table anchor is no start
 - **WHEN** an ADR has a `br` within its next 16 instructions, or an ADD (shifted or extended register) within its next 4 instructions uses its register as base
 - **THEN** the ADR's target does not become a function start
+
+### Requirement: Entry lines add function starts
+For each `entry` offset of the patch table, gen.py SHALL make the offset a function start and, when it lies inside an existing function, also every resolved jump-table target of that function.
+
+#### Scenario: An entry inside a function with a table
+- **WHEN** an `entry` offset lies inside a function whose computed `br` the resolver proves
+- **THEN** the entry and each target of that table are function starts
 
 #### Scenario: An entry outside .text
 - **WHEN** an `entry` line names an offset outside the module's .text
@@ -158,7 +176,7 @@ gen.py SHALL write `<mod>/folded.txt` listing, as hex module offsets `[start, en
 - **THEN** folded.txt still lists its table's bytes, taken from the cache entry
 
 ### Requirement: Function-local flags
-In a function without an unresolved computed `br` that reads or writes flags, the generated C SHALL keep the guest NZCV in a local `Flags F` and write `c->nzcv` from it at exits that leave for another function other than by a call or a return, and in a plugin module also before calls and at returns.
+In a function without an unresolved computed `br` that uses flags, the generated C SHALL keep NZCV in a local `Flags F` and write `c->nzcv` where another function can see it: at tail exits (no call or return), before a plugin's inline hook call, and in a plugin module also before calls and at returns.
 
 #### Scenario: Compare and branch
 - **WHEN** a function holds `cmp x1, x2` followed by `b.lt` inside the function
@@ -228,12 +246,30 @@ Unless `--no-cache` is given or TOTK_LIFT_CACHE is 0, gen.py SHALL reuse a chunk
 - **WHEN** a chunk file's bytes or modification time differ from its cache entry
 - **THEN** that chunk is lifted again
 
-### Requirement: Emit worker pool size
-gen.py SHALL run `--jobs` emit workers, else the positive integer in TOTK_LIFT_JOBS, else the CPU count capped by 80 percent of the free memory at 1.5 GiB per worker (uncapped when free memory is unknown), at most the number of chunks left to lift, and halve the pool after a MemoryError down to one worker.
+### Requirement: Emit worker count
+gen.py SHALL run `--jobs` emit workers, else the positive integer in TOTK_LIFT_JOBS, else the CPU count, never more than the number of chunks left to lift (at least one).
 
 #### Scenario: Invalid environment value
 - **WHEN** TOTK_LIFT_JOBS holds no positive integer and `--jobs` is not given
-- **THEN** stderr has `ignoring TOTK_LIFT_JOBS='<value>': not a positive integer` and the count follows from the CPUs and free memory
+- **THEN** stderr has `ignoring TOTK_LIFT_JOBS='<value>': not a positive integer` and the count follows from the CPUs (and, on Windows, the free memory)
+
+#### Scenario: Few chunks left
+- **WHEN** `--jobs 8` is given and three chunks need lifting
+- **THEN** stderr has `emitting with 3 workers (3 chunks to lift)`
+
+### Requirement: Free memory caps the default worker count on Windows
+On Windows, when neither `--jobs` nor a valid TOTK_LIFT_JOBS is given, gen.py SHALL cap the CPU count at 80 percent of the available physical memory (capped by a job object's memory limit) divided by 1.5 GiB, at least one worker, while elsewhere the free memory is unknown and the CPU count stands.
+
+#### Scenario: Little free memory
+- **WHEN** gen.py runs on Windows with 16 CPUs, 6 GiB available, no job memory limit, no `--jobs` and at least 3 chunks to lift
+- **THEN** stderr has `emitting with 3 workers (16 CPUs, 6.0 GiB free memory allows 3)`
+
+#### Scenario: Linux
+- **WHEN** gen.py runs on Linux with 16 CPUs, no `--jobs` and at least 16 chunks to lift
+- **THEN** stderr has `emitting with 16 workers (16 CPUs, free memory unknown)`
+
+### Requirement: Out-of-memory halves the worker pool
+gen.py SHALL answer a MemoryError from a pool of more than one emit worker by halving the pool and emitting again the chunks not yet done, and let it end the run with one worker.
 
 #### Scenario: Out of memory
 - **WHEN** a worker raises MemoryError in a pool of N > 1 workers
@@ -250,16 +286,30 @@ gen.py SHALL exit with status 1 and list the paths when a chunk file could not b
 - **WHEN** a chunk file stays locked while gen.py writes it
 - **THEN** stderr has `<n> files could not be written or removed (held open by another process?):` followed by the paths, and the exit status is 1
 
-### Requirement: Patch table validation
-gen.py SHALL stop before lifting any chunk, with a PatchError naming the file and line or the module offset, when the `--patches` table has a line it cannot parse, a set defined twice, an unknown set or module, a site one set patches twice, or a site or `code` line whose expected word differs from the module's.
-
-#### Scenario: Wrong original word
-- **WHEN** a `site` line's original word differs from the word the module has at that offset
-- **THEN** gen.py stops with "<module>+<offset>: module has <word>, the patch expects <word>"
+### Requirement: Unknown patch line forms are refused
+Loading a `--patches` table SHALL raise a PatchError "<file>:<line>: cannot parse ..." for a line whose keyword, field count or trailing word it does not know, before gen.py lifts anything.
 
 #### Scenario: Unknown keyword
 - **WHEN** a `set` line ends in a word other than `ordered`
 - **THEN** loading the table raises PatchError "<file>:<line>: cannot parse ..."
+
+#### Scenario: A number field that is no number
+- **WHEN** a `site` line has a known form but its offset field is not hexadecimal
+- **THEN** loading the table raises a plain ValueError from int(), with no file and line in its message
+
+### Requirement: Conflicting patch lines are refused
+Loading a `--patches` table SHALL raise a PatchError naming the file and line for a set defined twice, a `site` of an unknown set or of a module not in the layout, or a site one set patches twice.
+
+#### Scenario: A set defined twice
+- **WHEN** two `set` lines give the same name
+- **THEN** loading the table raises PatchError "<file>:<line>: set <name> defined twice"
+
+### Requirement: Patched words match the module
+Before discovering a module's functions, gen.py SHALL stop with a PatchError when a `site` or `code` line's expected word differs from the module's word at that offset or the offset lies outside .text.
+
+#### Scenario: Wrong original word
+- **WHEN** a `site` line's original word differs from the word the module has at that offset
+- **THEN** gen.py stops with "<module>+<offset>: module has <word>, the patch expects <word>"
 
 ### Requirement: Patched sites switch at run time
 The generated C of a patched site SHALL run the replacement words of the first set, in patch file order, whose `rt_patch_on[<set>]` byte is set, and the original instruction when none is set.
@@ -331,7 +381,7 @@ gen.py SHALL lift a module that has a `plugin` line from the line's post-init im
 - **THEN** gen.py stops with "<module>+<offset>: no inline-hook stub (its fourth word <word> is no b)"
 
 ### Requirement: Spin wait search
-tools/spin_waits.py SHALL print, for each module of `--modules` (default main,subsdk0,sdk), a `spin <module> <head> <back-edges>` line for each loop within 512 bytes that it proves cannot leave by itself, keeping every site of the `--patches` table out of the loop regions it reports.
+tools/spin_waits.py SHALL print, for each module of `--modules` (default main,subsdk0,sdk), a line `spin <module> <head> <back-edges>   # ...` for each loop within 512 bytes that it proves cannot leave by itself, keeping every site of the `--patches` table out of the loop regions it reports.
 
 #### Scenario: A plain test loop
 - **WHEN** a module holds `ldr w8, [x0]; cbz w8, <the ldr>`
@@ -345,45 +395,70 @@ tools/spin_waits.py SHALL print, for each module of `--modules` (default main,su
 - **WHEN** a site of the patch table lies on the only path of a loop back to its head
 - **THEN** the loop is not reported
 
-### Requirement: Differential tests against Unicorn
-tests/diff/lift.py, simd.py, atomic.py and func.py SHALL compile the lifted C with clang into a harness, run it against Unicorn on the same states, and exit with status 1 when a case differs or the harness run fails.
+### Requirement: Differential tests fail on a differing case
+tests/diff/lift.py, simd.py, atomic.py and func.py (they need unicorn, capstone and clang with lld, and lift.py and func.py also an extracted ExeFS, default `build/extracted/v121/exefs`) SHALL exit with status 1 when a case of the clang-built harness differs from Unicorn or the harness run fails.
 
-#### Scenario: Prerequisites
-- **WHEN** any of the four runs
-- **THEN** it needs the `.venv` with unicorn and capstone (imported by tests/diff/common.py) and clang from CC, the MSYS2 UCRT64 folder or PATH, with lld for the link
-- **AND** lift.py and func.py also need an extracted ExeFS (default `build/extracted/v121/exefs`), while simd.py and atomic.py need no game files
+#### Scenario: A wrong lift
+- **WHEN** the lifter's C for one sampled encoding leaves another value in a register than Unicorn does
+- **THEN** the script prints the failing encoding and exits with status 1
 
-#### Scenario: What is compared
-- **WHEN** lift.py, simd.py or atomic.py compares a case
-- **THEN** X0-X30, SP, NZCV and V0-V31 must match, the scratch buffer too for memory instructions (stores only in simd.py, every case in atomic.py), and PC too for branches in lift.py
-- **AND** func.py compares X0-X30, SP, V0-V31 and the scratch buffer but not NZCV, which a generated function keeps local
+#### Scenario: A clean run
+- **WHEN** every case matches and the harness ran every case
+- **THEN** the script exits with status 0
+
+### Requirement: Differential state compared per instruction
+tests/diff/lift.py, simd.py and atomic.py SHALL compare X0-X30, SP, NZCV and V0-V31 after each case, plus the scratch buffer for memory instructions (stores only in simd.py, every case in atomic.py), and lift.py also the PC when the harness reports one.
+
+#### Scenario: A flag difference
+- **WHEN** a lifted compare leaves NZCV different from Unicorn's while every register matches
+- **THEN** lift.py counts the case as failing with `nzcv: got <x> want <x>`
+
+### Requirement: Whole-function differential test ignores NZCV
+tests/diff/func.py SHALL compare X0-X30, SP, V0-V31 and the scratch buffer after a lifted function returns, and not NZCV, which a generated function keeps in a local.
+
+#### Scenario: Flags left differently
+- **WHEN** a lifted function leaves `c->nzcv` other than Unicorn's NZCV while registers and memory match
+- **THEN** func.py counts no failure for that case
+
+### Requirement: Lifter coverage listing
+tests/diff/lift.py with `--coverage` SHALL lift every distinct word of each chosen module's .text, list the words the lifter rejects or turns into an `rt_udf` trap by mnemonic, and exit with status 0 without building a harness.
 
 #### Scenario: Coverage listing
-- **WHEN** lift.py runs with `--coverage`
-- **THEN** it lifts every distinct word of each module's .text, lists the words the lifter rejects or traps by mnemonic, builds no harness and exits with status 0
+- **WHEN** lift.py runs with `--coverage` on an extracted ExeFS
+- **THEN** it prints the rejected words per module and exits with status 0, compiling nothing
 
 ### Requirement: Jump table oracle check
-tests/jumptables_check.py SHALL exit with status 1 when, over every `br` of the chosen modules, a resolver result disagrees with LAS Recomp's Unicorn oracle without independent evidence, a hoisted table base is not verified, or a PLT stub counts as computed or resolved.
+tests/jumptables_check.py (an extracted ExeFS, unicorn and capstone) SHALL exit with status 1 when, over every `br` of the chosen modules, the resolver and LAS Recomp's Unicorn oracle both resolve a table to different targets without independent evidence, a hoisted table base is not verified, or a PLT stub counts as computed or resolved.
 
-#### Scenario: Prerequisites
-- **WHEN** it runs
-- **THEN** it needs an extracted ExeFS (default `build/extracted/v121/exefs`) and the `.venv` with unicorn and capstone, and compiles nothing
+#### Scenario: A disagreement
+- **WHEN** the resolver and the oracle give different target lists for one `br` and oracle_wrong finds no evidence against the oracle
+- **THEN** the module's report counts it under `disagree` and the script exits with status 1
+
+#### Scenario: A table only the oracle resolves
+- **WHEN** the oracle resolves a `br` the resolver leaves unresolved, and nothing else fails
+- **THEN** the report counts it under `only oracle` and the script exits with status 0
 
 #### Scenario: Reports
 - **WHEN** it finishes
-- **THEN** its report is in build/logs/jumptables-check.log and one row per table-like `br` is in build/logs/jumptables-<module>.tsv
+- **THEN** its report is in build/logs/jumptables-check.log and the rows of table-like `br` sites are in build/logs/jumptables-<module>.tsv
 
-### Requirement: Checks without game files
-tests/flags_check.py, tests/excl_mt.py, tests/spin_waits_test.py and tests/lift_cache_test.py SHALL run on inputs they make themselves, without game files, and exit non-zero when a check fails.
+### Requirement: Flag and exclusive-monitor helper checks
+tests/flags_check.py and tests/excl_mt.py SHALL build a C program with clang against runtime/cpu.h from sources they hold or write themselves, without game files, and exit with a non-zero status when that program reports a failure.
 
-#### Scenario: C helper checks
-- **WHEN** flags_check.py or excl_mt.py runs
-- **THEN** it compiles a C program with clang against runtime/cpu.h (flags_check.c at -O0 and at -O1; excl_mt at -O2 with -march=x86-64-v3 and pthreads) and runs it
-- **AND** it imports tests/diff/common.py, so it needs unicorn and capstone installed although it uses neither
+#### Scenario: A failing flag helper
+- **WHEN** the compiled flags_check program exits non-zero at -O0 or at -O1
+- **THEN** flags_check.py exits with status 1
 
-#### Scenario: Generator unit tests
-- **WHEN** spin_waits_test.py or lift_cache_test.py runs
-- **THEN** spin_waits_test.py checks tools/spin_waits.py on hand-assembled loops (needs capstone, and lz4 through recomp/nso.py), and lift_cache_test.py runs gen.py on a module it writes itself and compares cached lifts with `--no-cache` lifts
+#### Scenario: A lost exclusive store
+- **WHEN** excl_mt's program sees a store-exclusive succeed after another thread's ABA change, or a wrong counter total
+- **THEN** it prints `FAILED` and excl_mt.py exits non-zero
+
+### Requirement: Generator unit tests without game files
+tests/spin_waits_test.py and tests/lift_cache_test.py SHALL check tools/spin_waits.py on hand-assembled loops and gen.py's lift cache on a module the test writes itself, without game files, and exit non-zero when a case fails.
+
+#### Scenario: Cached lift equals a fresh one
+- **WHEN** lift_cache_test.py runs and a cached lift's output differs from a `--no-cache` lift's
+- **THEN** the unittest run fails and exits non-zero
 
 ## Open Questions
 - The patches.py docstring says a site's original may be any instruction but `br` and `ret`, while Emitter.patch in recomp/gen.py also refuses a trap (BRK, an undecodable word); should the docstring name traps too?
@@ -394,4 +469,5 @@ tests/flags_check.py, tests/excl_mt.py, tests/spin_waits_test.py and tests/lift_
 - gen.py writes layout.h and layout.json with write_text on every run (new modification times) while its other outputs keep theirs when unchanged (write_if_changed); is that intended?
 - gen.py catches OSError for chunk writes and stale removals and reports them with exit status 1, but `<mod>_table.c`, folded.txt and manifest.json are written outside any handler, so a failure there ends the run with a traceback instead of the list; intended?
 - tests/excl_mt.py and tests/flags_check.py have no `--cflags`, and excl_mt always compiles with -march=x86-64-v3, while docs/building.md says a `--cpu v2` build passes the same differential tests with `--cflags=-march=x86-64-v2`; are these two outside that rule?
+- recomp/patches.py load() converts number fields with int() outside any handler, so a `set`, `site`, `code`, `spin`, `entry` or `hook` line with a field that is no number ends in a plain ValueError without the file and line a PatchError carries; should it raise PatchError?
 - tools/exefs_plugins.py repeats SPIN_WIN (512) from tools/spin_waits.py as its own constant; should one import the other?

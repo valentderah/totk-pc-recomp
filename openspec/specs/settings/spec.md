@@ -2,15 +2,16 @@
 
 ## Purpose
 How the runtime reads its settings: the `TOTK_*` environment variables, `totk.ini` next to the executable, the
-device-profile and display-shape defaults, and the defaults table in `runtime/cfg.c`; how live changes are kept and
-written back; and the checks that keep `totk.ini.example`, `docs/settings.md` and the code in step. What each key does
-belongs to the capability that consumes it; the menu rows that show and change settings are `settings-ui`'s, the
-display-shape sizes and layout folders are `display`'s, the system info report is `diagnostics`'.
+Steam Deck device profile and the defaults table in `runtime/cfg.c`; how live changes are kept and written back; and
+the checks that keep `totk.ini.example`, `docs/settings.md` and the code in step. What each key does belongs to the
+capability that consumes it; the menu rows that show and change settings are `settings-ui`'s; the display-shape
+default of `output_res` and the layout folders are `display`'s; the system info report and the fatal path are
+`diagnostics`'.
 
 ## Requirements
 
 ### Requirement: Settings file next to the executable
-The runtime MUST read `totk.ini` from the folder of the running executable once at start, before the first setting is read, and log the path and its key count.
+At start the runtime MUST read `totk.ini` from the folder of the running executable and log the path with its key count, or that no file is there.
 
 #### Scenario: File present
 - **GIVEN** a `totk.ini` next to `totk.exe` with three key lines of three different keys, each with a value
@@ -38,7 +39,7 @@ A `totk.ini` line of the form `key = value` MUST set the setting named by the ke
 - **THEN** the first key and every value read without the mark and without the CR
 
 ### Requirement: Comments and sections
-A line whose first non-blank character is `#`, `;` or `[` MUST set nothing, so comments and `[section]` headers only group lines.
+A line whose first non-blank character is a hash, a semicolon or an opening bracket MUST set nothing, so comments and `[section]` headers only group lines.
 
 #### Scenario: Comment and section lines
 - **GIVEN** the lines `# comment`, `; another comment` and `[Display]`
@@ -47,7 +48,7 @@ A line whose first non-blank character is `#`, `;` or `[` MUST set nothing, so c
 - **AND** a key line after `[Display]` is read as if the header were absent
 
 ### Requirement: No inline comments
-The parser MUST keep a `#` or `;` that follows a value as part of that value.
+The parser MUST keep a hash or semicolon that follows a value as part of that value.
 
 #### Scenario: Trailing hash
 - **GIVEN** the line `fps_limit = 60 # my limit`
@@ -75,63 +76,79 @@ When a key appears on more than one line of `totk.ini`, the value of the last su
 - **WHEN** the file is loaded
 - **THEN** `TOTK_TRACE` reads `a`
 
-### Requirement: Malformed and unknown lines are logged
-The loader MUST log a key line without `=`, and a non-empty key that is neither in the `known[]` list of `runtime/cfg.c` nor starts with `CHEAT_`, while still reading the unknown key's value.
+### Requirement: Line without an equals sign is logged
+The loader MUST log a non-blank `totk.ini` line that is not a comment or section line and has no `=`, with its line number, and set nothing from it.
 
 #### Scenario: No equals sign
 - **GIVEN** line 13 of `totk.ini` is `no equals sign`
 - **WHEN** the file is loaded
 - **THEN** the log has `cfg: totk.ini line 13: no '=' in 'no equals sign'`
 
+### Requirement: Unknown key is logged and kept
+The loader MUST log a non-empty key that is neither in the `known[]` list of `runtime/cfg.c` nor starts with `CHEAT_`, and still keep its value readable.
+
 #### Scenario: Unknown key
 - **GIVEN** the line `no_such_setting = 1`
 - **WHEN** the file is loaded
-- **THEN** the log has a line `cfg: totk.ini line <n>: unknown key 'NO_SUCH_SETTING'`
+- **THEN** the log has `cfg: totk.ini line <n>: unknown key 'NO_SUCH_SETTING'`
 - **AND** `TOTK_NO_SUCH_SETTING` reads `1`
 
 ### Requirement: Environment wins over the file
-A `TOTK_*` environment variable MUST take precedence over the `totk.ini` key of the same name and over a value the menu set, and the start log names each `totk.ini` key the environment overrides.
+A `TOTK_*` environment variable MUST take precedence over the `totk.ini` value of the same key and over a value set through `cfg_set`.
 
 #### Scenario: Both set
 - **GIVEN** `fps60 = 0` in `totk.ini` and the environment variable `TOTK_FPS60=1`
 - **WHEN** `TOTK_FPS60` is read
 - **THEN** it reads `1`
-- **AND** the start log has `cfg: <variable> is set in the environment and overrides totk.ini` for `TOTK_FPS60`
 
 #### Scenario: Variable removed
 - **GIVEN** the same file and the variable removed
 - **WHEN** `TOTK_FPS60` is read
 - **THEN** it reads `0` again
 
+### Requirement: Overridden file keys are logged
+At start the runtime MUST log each key `totk.ini` gives a non-empty value for that a `TOTK_*` environment variable also sets.
+
+#### Scenario: Both set at start
+- **GIVEN** `fps60 = 0` in `totk.ini` and `TOTK_FPS60=1` in the environment
+- **WHEN** the game starts
+- **THEN** the log has `cfg: TOTK_FPS60 is set in the environment and overrides totk.ini`
+
 ### Requirement: Empty environment variable is set
 A `TOTK_*` variable the process environment holds with an empty value MUST count as set: it hides the `totk.ini` value of the key, and the typed reads give the defaults table's value.
 
 #### Scenario: Empty variable over a file value
-- **GIVEN** `volume = 40` in `totk.ini` and `TOTK_VOLUME` set to the empty string
+- **GIVEN** `volume = 40` in `totk.ini` and `TOTK_VOLUME` held in the environment as the empty string
 - **WHEN** the volume is read through the typed reads
 - **THEN** it gives the table default `100`, not `40`
 
 ### Requirement: Defaults table
-For a key with a row in the `metas[]` table of `runtime/cfg.c`, the typed reads MUST return the row's default when neither the environment, `totk.ini`, a device profile nor the display-shape default gives a non-empty value.
+For a key with a row in the `metas[]` table of `runtime/cfg.c`, the typed reads MUST return the row's default when neither the environment, `totk.ini`, `cfg_set`, the device profile nor the display-shape default (`display`) gives a non-empty value.
 
 #### Scenario: Unset keys
-- **GIVEN** no device profile, and no environment variable, `totk.ini` line or menu change for `vk_present` and `split_draws`
+- **GIVEN** no device profile, and no environment variable, `totk.ini` line or `cfg_set` for `vk_present` and `split_draws`
 - **WHEN** they are read
 - **THEN** `TOTK_VK_PRESENT` gives `mailbox` and `TOTK_SPLIT_DRAWS` gives 64
+
+### Requirement: Typed read of a key without a row stops the game
+`cfg_value` and the typed reads over it MUST stop the game through the fatal path (`diagnostics`) when they read a key that is unset or empty and has no `metas[]` row.
 
 #### Scenario: A read of a key without a row
 - **GIVEN** code that reads a key through `cfg_value` that has no `metas[]` row
 - **WHEN** the key is unset or empty
-- **THEN** the log has `FATAL: cfg: <name> has no row in the settings table`, followed by the fatal handler's `fatal: memory commit:` line
-- **AND** the process exits with code 70 (after the player closes the loading window, when it shows the report)
+- **THEN** the log has `FATAL: cfg: <name> has no row in the settings table`
+- **AND** the process stops through the fatal path (`diagnostics`)
 
-### Requirement: Typed reads of bad values
-The typed reads MUST give the row's default number for a set value that does not parse as a number, and for a boolean false for exactly `0` and true for any other value.
+### Requirement: Number read of a bad value
+The number reads MUST give the row's default number for a set value that does not parse in full, as a base-10 integer for `cfg_int` or as a number other than NaN for `cfg_double`.
 
 #### Scenario: Number that does not parse
 - **GIVEN** `TOTK_MOUSE_SENS=fast`
 - **WHEN** the mouse sensitivity is read as a number
 - **THEN** it reads 1, the table default
+
+### Requirement: Boolean read
+`cfg_bool` MUST read false for a value of exactly `0` and true for any other value, the row's default standing in for an unset value.
 
 #### Scenario: Boolean
 - **GIVEN** `free_cores` set to `0`, then to `1`, then unset
@@ -139,45 +156,44 @@ The typed reads MUST give the row's default number for a set value that does not
 - **THEN** it reads false, true, false
 
 ### Requirement: Steam Deck device profile
-On the Steam Deck profile, the keys `fullscreen`, `window_size`, `output_res`, `render_scale`, `vk_present` and `fps_limit` MUST default to `1`, `1280x800`, `1280x800`, `game`, `fifo` and `40` while neither the environment, `totk.ini` nor a menu change sets them.
+Under the Steam Deck profile, the keys `fullscreen`, `window_size`, `output_res`, `render_scale`, `vk_present` and `fps_limit` MUST default to `1`, `1280x800`, `1280x800`, `game`, `fifo` and `40` while neither the environment, `totk.ini` nor `cfg_set` sets them.
 
 #### Scenario: Deck with no totk.ini line
 - **GIVEN** the Steam Deck profile and no `fps_limit` in the environment or `totk.ini`
 - **WHEN** the frame limit is read
 - **THEN** it reads `40`
-- **AND** the start log has a line beginning `cfg: device profile Steam Deck`
+- **AND** the log has a line `cfg: device profile Steam Deck: ...`
 
 #### Scenario: Player value wins
 - **GIVEN** the Steam Deck profile and `fps_limit = 60` in `totk.ini`
 - **WHEN** the frame limit is read
 - **THEN** it reads `60`
 
-### Requirement: Device profile choice
-`device_profile` MUST pick the Steam Deck profile for `deck`, no profile for any other non-empty value than `auto`, and for `auto` or unset the Steam Deck profile only when the variable `SteamDeck` is `1` or the DMI board vendor is `Valve` with product `Jupiter` or `Galileo`.
+### Requirement: Device profile setting
+`device_profile` MUST pick the Steam Deck profile for `deck`, no profile for any other non-empty value than `auto`, and the detected one for `auto`, an empty value or no value.
 
 #### Scenario: Forced off
-- **GIVEN** `TOTK_DEVICE_PROFILE=desktop` on a Steam Deck
+- **GIVEN** `TOTK_DEVICE_PROFILE=desktop` and `SteamDeck=1`
 - **WHEN** the game starts
 - **THEN** no profile default applies
 
-#### Scenario: Detected
+#### Scenario: Forced on
+- **GIVEN** `device_profile = deck` in `totk.ini` on a desktop PC
+- **WHEN** the frame limit is read with no `fps_limit` setting
+- **THEN** it reads `40`
+
+### Requirement: Steam Deck detection
+The detection MUST find a Steam Deck when the environment variable `SteamDeck` is `1`, or, on Linux, when the DMI board vendor is `Valve` and the product `Jupiter` or `Galileo`.
+
+#### Scenario: Detected through the variable
 - **GIVEN** no `device_profile` setting and `SteamDeck=1` in the environment
 - **WHEN** the game starts
 - **THEN** the Steam Deck profile is in use
 
-### Requirement: Display-shape default for the game resolution
-Without a device profile, while neither the environment nor `totk.ini` sets `output_res` and the primary display is not 16:9 within 1%, `output_res` MUST default to one of the sizes `runtime/cfg.c` lists for the display's shape (within 1%) that fits it, when there is one and the button prompts in effect have their folder at that size.
-
-#### Scenario: Ultrawide display
-- **GIVEN** a 3440x1440 primary display, the Nintendo prompts and no `output_res` setting
+#### Scenario: Not detected
+- **GIVEN** no `device_profile` setting, no `SteamDeck` variable and a machine whose DMI board vendor is not `Valve`
 - **WHEN** the game starts
-- **THEN** `output_res` reads a 21:9 size instead of 1920x1080
-- **AND** the log has a line `cfg: the display is 3440x1440: output_res defaults to <size>, its shape (totk.ini output_res sets another)`
-
-#### Scenario: Prompts folder missing
-- **GIVEN** the same display, Xbox prompts and no Xbox prompts folder for that shape
-- **WHEN** `output_res` is read
-- **THEN** it falls back to the table default 1920x1080
+- **THEN** no profile default applies
 
 ### Requirement: Old pad layout value migrates
 A `totk.ini` with `pad_layout = xbox_prompts` MUST be read as `pad_layout = nintendo` plus `prompts = xbox`, unless the file has its own `prompts` line with a value, which then keeps it.
@@ -194,52 +210,79 @@ A `totk.ini` with `pad_layout = xbox_prompts` MUST be read as `pad_layout = nint
 - **THEN** `TOTK_PROMPTS` reads `nintendo`
 
 ### Requirement: Old DLAA switch names the scene upscaler
-The scene upscaler the settings name MUST be, while `scene_upscaler` is unset, `dlss` when `dlaa` reads true and `off` otherwise, and with `scene_upscaler` set, its value when that is `dlss`, `fsr3` or `fsr4` and `off` for any other.
+While the environment does not hold `TOTK_SCENE_UPSCALER` and neither `totk.ini` nor `cfg_set` gives it a value, the scene upscaler the settings name MUST be `dlss` when `dlaa` reads true and `off` otherwise.
 
 #### Scenario: totk.ini before scene_upscaler
 - **GIVEN** `dlaa = 1` and no `scene_upscaler` line
 - **WHEN** the scene upscaler setting is read
 - **THEN** it is `dlss`
 
+#### Scenario: Neither set
+- **GIVEN** no `dlaa` and no `scene_upscaler` setting
+- **WHEN** the scene upscaler setting is read
+- **THEN** it is `off`
+
+### Requirement: Unknown scene upscaler is off
+With `scene_upscaler` set, the scene upscaler the settings name MUST be its value when that is `dlss`, `fsr3` or `fsr4`, and `off` for any other value.
+
 #### Scenario: Unknown value
-- **GIVEN** `scene_upscaler = xess`
+- **GIVEN** `scene_upscaler = xess` and `dlaa = 1`
 - **WHEN** it is read
 - **THEN** it is `off`
 
 ### Requirement: Live changes in memory
-A change the menu makes through `cfg_set` MUST be readable at once by later reads of the key unless the environment sets that key, and it advances the settings version counter that consumers compare.
+A value set through `cfg_set` MUST be readable at once by later reads of the key while the environment does not set that key (and the key is held or fewer than 512 keys are), and each such call advances the settings version counter that consumers compare.
 
 #### Scenario: Set without the environment
 - **GIVEN** no `TOTK_VOLUME` variable
-- **WHEN** the menu sets volume to 40
+- **WHEN** `cfg_set` sets volume to 40
 - **THEN** `TOTK_VOLUME` reads `40` and the version counter has moved
+- **AND** `totk.ini` does not have `volume = 40` before a save runs
 
 #### Scenario: Set under the environment
 - **GIVEN** `TOTK_VOLUME=70`
-- **WHEN** the menu sets volume to 90
+- **WHEN** `cfg_set` sets volume to 90
 - **THEN** `TOTK_VOLUME` reads `70` while the variable is set and `90` once it is removed
 
-### Requirement: Save changes only the changed lines
-A save MUST rewrite only the keys changed since the last save: the last active line of a changed key gets the new value with its indentation and key spelling kept, and every other byte of the file stays as it was, including comments, the byte order mark and the CR LF or LF line endings.
+### Requirement: Save rewrites the changed key's line
+A save MUST give a changed key that has an active line the new value on its last active line, written as the line's indentation and key spelling, ` = ` and the value, closed with the file's line ending when the line had one.
 
 #### Scenario: One value changed
 - **GIVEN** a file with a BOM, CR LF endings, comments and the line `  FPS60 = 1`
 - **WHEN** fps60 is set to 0 and the settings are saved
-- **THEN** that line becomes `  FPS60 = 0`
-- **AND** the comments, the BOM and the other lines are unchanged
+- **THEN** that line becomes `  FPS60 = 0` with CR LF
+
+### Requirement: Save keeps the other lines
+A save MUST copy byte for byte each line of `totk.ini` that is not the rewritten line of a changed key and not an active line of a reset key, the byte order mark included.
+
+#### Scenario: Comments kept
+- **GIVEN** a file with a BOM, CR LF endings, comments and the line `  FPS60 = 1`
+- **WHEN** fps60 is set to 0 and the settings are saved
+- **THEN** the BOM, the comments and the other lines are unchanged
 
 #### Scenario: Nothing changed
 - **GIVEN** no change since the last save
 - **WHEN** the settings are saved
 - **THEN** the file is not rewritten and the save reports success
 
-### Requirement: Placement of a new key
-A save MUST write a changed key that has no active line as `key = value` with the key in lower case: after the key's last commented example line in its section (the `sections[]` table of `runtime/cfg.c`), else after that section's last non-blank line, else at the end of the file under a new header of that section (with no header for a key the table gives no section).
+### Requirement: New key after its commented example
+A save MUST write a changed key that has no active line as `key = value`, with the key in lower case, right after the last commented example line of that key inside the key's section of the `sections[]` table of `runtime/cfg.c`.
 
 #### Scenario: Commented example present
 - **GIVEN** an `[input]` section with the line `# motion = 1` and no active `motion` line
 - **WHEN** motion is set to 0 and saved
 - **THEN** `motion = 0` follows `# motion = 1`
+
+### Requirement: New key at the end of its section
+A save MUST write a changed key that has no active line and no commented example in its section after that section's last non-blank line, or after the header when the section has none.
+
+#### Scenario: Section without the example
+- **GIVEN** an `[audio]` section whose last line is `volume_music = 50` and no `volume` line
+- **WHEN** volume is set to 40 and saved
+- **THEN** `volume = 40` follows `volume_music = 50`
+
+### Requirement: New key in a new section
+A save MUST append a changed key whose section the file lacks at the end of the file under a new header of that section, after a blank line when the file is not empty, and a key the `sections[]` table gives no section at the end with no header.
 
 #### Scenario: Section missing
 - **GIVEN** a non-empty file without an `[audio]` section and no other change
@@ -253,7 +296,7 @@ A save MUST write a changed key that has no active line as `key = value` with th
 - **THEN** a file is created whose whole content is `[audio]` and `volume = 90`, each closed with LF
 
 ### Requirement: Failed save keeps the values
-When a save cannot read an existing non-empty `totk.ini` or cannot write it, the save MUST report failure, keep the changed values in memory and pending, and leave a later save free to write them.
+When a save cannot read an existing non-empty `totk.ini` or cannot write it, the save MUST report failure and keep the changed values in memory and pending for a later save.
 
 #### Scenario: Read-only file
 - **GIVEN** a read-only `totk.ini` and volume set to 21
@@ -266,10 +309,10 @@ When a save cannot read an existing non-empty `totk.ini` or cannot write it, the
 - **THEN** the save succeeds and the file has `volume = 21`
 
 ### Requirement: Reset removes a key's lines
-A reset of a key MUST clear its value in memory and remove every active line of the key from `totk.ini` at the next save, keep its commented example lines, and skip a key the environment sets.
+A reset of a key the environment does not set MUST clear its value in memory and, at the next save, remove every active line of the key from `totk.ini` while keeping its commented example lines.
 
 #### Scenario: Reset after a save
-- **GIVEN** `volume = 40` saved under `[audio]` next to `# volume = 100`
+- **GIVEN** `volume = 40` saved under `[audio]` next to `# volume = 100`, no device profile
 - **WHEN** volume is reset and the settings are saved
 - **THEN** volume reads as unset and the file keeps `# volume = 100` with no active volume line
 
@@ -278,13 +321,16 @@ A reset of a key MUST clear its value in memory and remove every active line of 
 - **WHEN** volume is reset and saved
 - **THEN** the `volume =` line is gone
 
+### Requirement: Reset skips environment keys
+A reset MUST leave a key the environment sets untouched, in memory and in `totk.ini`, and not count it.
+
 #### Scenario: Environment-set key
 - **GIVEN** `volume = 60` in the file and `TOTK_VOLUME=70`
-- **WHEN** volume is reset
+- **WHEN** volume is reset and the settings are saved
 - **THEN** the reset counts 0 keys and the file keeps `volume = 60`
 
 ### Requirement: Active settings listing
-The settings listing for a bug report MUST give each key with a value from `totk.ini` or a menu change, marked as not from the environment, followed by each `known[]` key the environment sets, marked as from the environment.
+The settings listing for the system info report MUST give each key with a value from `totk.ini` or `cfg_set`, marked as not from the environment, followed by each `known[]` key the environment sets, marked as from the environment.
 
 #### Scenario: File and environment
 - **GIVEN** `volume = 40` in `totk.ini` and `TOTK_TRACE=perf`
@@ -292,21 +338,29 @@ The settings listing for a bug report MUST give each key with a value from `totk
 - **THEN** it has `VOLUME` with `40` not from the environment and `TRACE` with `perf` from the environment
 
 ### Requirement: Settings probe
-`totk.exe --probe-cfg` MUST check the parser, the environment override, save, reset, migration and the defaults table (each default one of its row's values, no key with two rows), and exit 0 after printing `probe-cfg: ok` only when every check holds.
+`totk.exe --probe-cfg` MUST run its checks, among them the parser, the environment override, save, reset, migration and the defaults table, and print `probe-cfg: ok` and exit 0 when none fails.
 
 #### Scenario: Probe run
 - **GIVEN** a built `totk.exe` and no game files
-- **WHEN** `totk.exe --probe-cfg` runs
-- **THEN** it writes and deletes a `cfg-probe.ini` next to the executable and leaves a `cfg-probe-shapes` folder there
-- **AND** prints `probe-cfg: ok` and exits 0 when every check holds
+- **WHEN** `totk.exe --probe-cfg` runs and no check fails
+- **THEN** it prints `probe-cfg: ok` and exits 0
+- **AND** it has written and deleted a `cfg-probe.ini` next to the executable and left a `cfg-probe-shapes` folder there
+
+### Requirement: Probe checks the defaults table
+`totk.exe --probe-cfg` MUST fail for a `metas[]` row whose non-empty default is not one of its values (or outside its range), and for a key with two rows.
 
 #### Scenario: Default outside its values
-- **GIVEN** a `metas[]` row whose default is not in its values list
+- **GIVEN** a `metas[]` row whose non-empty default is not in its values list
 - **WHEN** the probe runs
-- **THEN** it prints a `FAIL cfg: default` line for it on stderr and `probe-cfg: FAIL` on stdout, and exits 1
+- **THEN** it prints `FAIL cfg: default '<default>' of <KEY> is not one of its values '<values>'` on stderr and `probe-cfg: FAIL` on stdout, and exits 1
 
-### Requirement: Documentation check
-`tests/settings_doc_check.py` MUST print each problem and exit 1 when a `known[]` name is described in neither `totk.ini.example` nor `docs/settings.md`, when `docs/settings.md` lists a name `known[]` lacks, when a `docs/settings.md` row lacks or differs from a default the code has (`metas[]` or an `rt_knob` call), or when a runtime line reads a literal key without a `metas[]` row through the typed reads without testing `cfg_get` of it.
+#### Scenario: Two rows
+- **GIVEN** two `metas[]` rows with the same key
+- **WHEN** the probe runs
+- **THEN** it prints `FAIL cfg: <KEY> has two rows in the defaults table` on stderr and exits 1
+
+### Requirement: Doc check finds undocumented settings
+`tests/settings_doc_check.py` MUST print a problem and exit 1 for each `known[]` name described in neither `totk.ini.example` nor `docs/settings.md`.
 
 #### Scenario: Undocumented setting
 - **GIVEN** a name added to `known[]` with no line in `totk.ini.example` and no row in `docs/settings.md`
@@ -318,6 +372,30 @@ The settings listing for a bug report MUST give each key with a value from `totk
 - **WHEN** the check runs with plain Python and no game files or build
 - **THEN** it prints a `settings_doc_check:` summary with `0 problems` and exits 0
 
+### Requirement: Doc check finds unknown documented names
+`tests/settings_doc_check.py` MUST print a problem and exit 1 for each name a `docs/settings.md` row lists that `known[]` lacks.
+
+#### Scenario: Stale row
+- **GIVEN** a `docs/settings.md` row for `no_such_key`
+- **WHEN** the check runs
+- **THEN** it prints `NO_SUCH_KEY: in docs/settings.md, not in runtime/cfg.c known[]` and exits 1
+
+### Requirement: Doc check compares defaults
+`tests/settings_doc_check.py` MUST print a problem and exit 1 for a `docs/settings.md` row whose written default is missing or differs from a non-empty default the code has in `metas[]` or an `rt_knob` call.
+
+#### Scenario: Default differs
+- **GIVEN** `metas[]` gives `volume` the default 100 and the `docs/settings.md` row of `volume` gives the default 90
+- **WHEN** the check runs
+- **THEN** it prints a line `volume: docs/settings.md says default ...` that names 90 and 100, and exits 1
+
+### Requirement: Doc check finds typed reads without a row
+`tests/settings_doc_check.py` MUST print a problem and exit 1 for a runtime source line that reads a literal key through `cfg_value`, `cfg_int`, `cfg_double` or `cfg_bool` when the key has no `metas[]` row and the line does not test `cfg_get` of it.
+
+#### Scenario: Unsafe read
+- **GIVEN** a runtime line `int x = cfg_int("TOTK_NO_ROW");` and no `metas[]` row for `NO_ROW`
+- **WHEN** the check runs
+- **THEN** it prints `NO_ROW: <file> reads it through cfg_value, runtime/cfg.c metas[] has no row: the game stops when it is unset` and exits 1
+
 ## Open Questions
 - `totk.ini.example` (header, lines 1-4) says `'#' and ';' start a comment`, but `runtime/cfg.c` `cfg_load` treats them as comments only at the start of a line; a trailing `# note` becomes part of the value (`add`). Is that intended, and should the example say so?
 - `totk.ini.example` says "Each line shows the default", but its `walk_key = lshift` line differs from the `metas[]` default `none` (`runtime/cfg.c`), and the `freecam_pad` and `freecam_key` lines show examples rather than their `none` defaults; `tests/settings_doc_check.py` compares only `docs/settings.md` defaults. Should the example lines show the defaults, or the check cover the example?
@@ -327,3 +405,5 @@ The settings listing for a bug report MUST give each key with a value from `totk
 - `profile_of` in `runtime/cfg.c` compares `device_profile` case-sensitively, so `Deck` picks no profile although keys are case-insensitive. Intended?
 - `add` and `cfg_set` in `runtime/cfg.c` drop keys silently once 512 keys (`CFG_MAX_KEYS`) are held. Should that be logged?
 - The DMI check of `on_steam_deck` reads `/sys/class/dmi/id`, which exists on Linux only; on Windows on a Steam Deck the profile is detected only through `SteamDeck=1`. Intended?
+- `cfg_double` and `cfg_int` (`runtime/cfg.c`) call `default_number`, which dereferences `cfg_meta(name)` without a NULL check, so a key without a `metas[]` row that is set to a value that does not parse crashes instead of reaching the `rt_fatal` of `cfg_value`. Should `default_number` check the row?
+- A save rewrites a changed key's line with the file's line ending (`cfg_save_to`: CR LF when the file has any CR LF), so in a file with mixed endings an LF line becomes CR LF. Intended?

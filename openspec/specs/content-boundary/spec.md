@@ -6,18 +6,18 @@ and names, the size limit, the generated-code marker, key lines), the pre-commit
 `Content guard` CI workflow, the `.gitignore` rules for game inputs, derived files and `config.local.toml`, and the
 marker in generated files. Pull request rules are `contribution-workflow`'s, the release-folder scan of
 `tools/make_release.py` is `release`'s, the factory gate's run of the check is `factory`'s; how extraction reads
-`config.local.toml` and the keys, the work folder and how key values stay out of hactool's command line and logs are
-`game-extraction`'s; where the lifter and the build write their output is `recompiler`'s and `native-build`'s.
+`config.local.toml` and the keys, and what `romfs_config.h` holds (`ROMFS_MISSING` included), are `game-extraction`'s;
+where the lifter and the build write their output is `recompiler`'s and `native-build`'s.
 
 ## Requirements
 
 ### Requirement: Blocked file types
 `tools/check_content.py` MUST report each listed file whose extension, compared in lower case, is one of the Switch
 container, executable and game data types of `BLOCKED_SUFFIXES` (among them `.nsp`, `.xci`, `.nca`, `.keys`, `.nso`,
-`.bfres`, `.sarc`, `.zs`, `.msbt`, `.webm`) with the problem `blocked file type <extension>`.
+`.bfres`, `.sarc`, `.zs`, `.msbt`, `.webm`) with the problem `blocked file type <extension as written>`.
 
 #### Scenario: A container is listed
-- **WHEN** a file `base.NSP` is force-added and staged
+- **WHEN** a file `base.NSP` is force-added and staged and `python tools/check_content.py --staged` runs
 - **THEN** the check prints `base.NSP: blocked file type .NSP`
 
 #### Scenario: A blocked extension that does not exist on disk
@@ -31,7 +31,7 @@ container, executable and game data types of `BLOCKED_SUFFIXES` (among them `.ns
 
 #### Scenario: An ExeFS module without extension
 - **WHEN** the file list contains `exefs/main`
-- **THEN** the check prints `exefs/main: name of a Switch executable module`
+- **THEN** the check prints `exefs/main: name of a Switch executable module` (with `\` as the separator on Windows)
 
 ### Requirement: Size limit of a tracked file
 `tools/check_content.py` MUST report a listed file larger than 1048576 bytes with the problem
@@ -55,7 +55,7 @@ with the problem `generated from game code`.
 - **THEN** the check prints `<path>: generated from game code`
 
 ### Requirement: Key lines refused
-`tools/check_content.py` MUST report a listed file of at most 1048576 bytes that has a whole line of the form
+`tools/check_content.py` MUST report a listed file of at most 1048576 bytes that has a line of the form
 `<name> = <hex>`, where the name is letters, digits and `_` containing `key`, `kek` or `seed` in lower case (the match
 is case-sensitive) and the value has at least 32 hex digits, with the problem `contains a key in prod.keys format`.
 
@@ -76,9 +76,9 @@ is case-sensitive) and the value has at least 32 hex digits, with the problem `c
 --exclude-standard` lists, that is the tracked files plus the untracked files that no ignore rule covers.
 
 #### Scenario: An untracked file that is not ignored
-- **GIVEN** an untracked `notes.byml` in a folder that no `.gitignore` rule covers (`.byml` is not an ignored extension)
-- **WHEN** `python tools/check_content.py` runs
-- **THEN** the file is checked like a tracked one
+- **GIVEN** an untracked `notes.byml` at the repository root (no `.gitignore` rule covers `.byml`)
+- **WHEN** `python tools/check_content.py` runs from the repository root
+- **THEN** it prints `notes.byml: blocked file type .byml` and exits 1
 
 #### Scenario: Files under ignored folders
 - **WHEN** extracted files sit under `build/`
@@ -91,68 +91,84 @@ index, reading each file's content from the working tree.
 
 #### Scenario: A staged deletion
 - **WHEN** the only staged change deletes a file
-- **THEN** that path is not checked and the check passes
+- **THEN** that path is not checked and the exit status is 0
 
 #### Scenario: A staged new file
 - **WHEN** a new file is staged
 - **THEN** its name, extension, size and working-tree content are checked
 
-### Requirement: Result and exit status of the content check
-`tools/check_content.py` MUST print one line `<path>: <problem>` for each problem found, followed by an empty line and
-the lines `Game content, keys and generated game code never go into the repository.` and `See CONTRIBUTING.md.` and
-exit with status 1 when any problem was found, and exit with status 0 when git listed the files and none had a problem.
+### Requirement: Problem lines and closing text
+When it found a problem, `tools/check_content.py` MUST print one line `<path>: <problem>` per problem, then an empty
+line and the lines `Game content, keys and generated game code never go into the repository.` and
+`See CONTRIBUTING.md.`
 
 #### Scenario: One bad file
 - **WHEN** one staged file has two problems
 - **THEN** two `<path>: <problem>` lines are printed, then an empty line and the two closing lines
-- **AND** the exit status is 1
+
+#### Scenario: Clean tree
+- **WHEN** git lists the files and no listed file has a problem
+- **THEN** nothing is printed
+
+### Requirement: Exit status of the content check
+After git listed the files, `tools/check_content.py` MUST exit with status 1 when it printed a problem and with
+status 0 when no listed file had a problem.
+
+#### Scenario: One bad file
+- **WHEN** one listed file has a blocked extension
+- **THEN** the exit status is 1
 
 #### Scenario: Clean tree
 - **WHEN** no listed file has a problem
-- **THEN** nothing is printed and the exit status is 0
+- **THEN** the exit status is 0
 
-#### Scenario: Git cannot list the files
-- **WHEN** the check runs outside a git working tree
-- **THEN** the failing git command raises a Python traceback and the exit status is 1
+### Requirement: Git failure stops the content check
+When the git command that lists the files fails, `tools/check_content.py` MUST stop with a Python traceback of
+`subprocess.CalledProcessError` and exit status 1, before it checks any file.
+
+#### Scenario: Outside a git working tree
+- **WHEN** the check runs in a folder that is not in a git working tree
+- **THEN** stderr has a `CalledProcessError` traceback, no `<path>: <problem>` line is printed and the exit status is 1
 
 ### Requirement: Content check needs no installed packages
-`tools/check_content.py` MUST import only modules of the Python standard library, so it runs before any project
-virtual environment exists, under Python 3.9 or newer (its `list[Path]` annotation is evaluated when the module loads).
+`tools/check_content.py` MUST import only modules of the Python standard library and load under Python 3.9 or newer
+(its `list[Path]` return annotation is evaluated when the module loads).
 
-#### Scenario: Fresh clone
-- **WHEN** a contributor runs `python tools/check_content.py --staged` in a fresh clone with a plain Python 3.9 or newer and git
-- **THEN** the check runs without installing anything
+#### Scenario: Plain Python
+- **WHEN** a Python 3.9 or newer with no third-party packages runs `python tools/check_content.py` from the root of a clean checkout
+- **THEN** the check runs to its end and exits 0
 
 ### Requirement: Pre-commit hook
-Once a clone sets `git config core.hooksPath .githooks`, each `git commit` MUST run `python tools/check_content.py
---staged` through `.githooks/pre-commit` and stop the commit when the check exits non-zero.
+`.githooks/pre-commit` MUST run `python tools/check_content.py --staged` and end with that command's exit status, so
+that when git runs the hook (a clone that set `git config core.hooksPath .githooks`, a commit without `--no-verify`)
+a non-zero status stops the commit.
 
-#### Scenario: Hook enabled and a key staged
-- **GIVEN** `core.hooksPath` is `.githooks`
-- **WHEN** a commit is made with a staged file holding a prod.keys line
-- **THEN** the check prints the problem and the commit is not created
+#### Scenario: Hook run with a key staged
+- **GIVEN** git runs `.githooks/pre-commit` for a commit
+- **WHEN** a staged file holds a prod.keys line
+- **THEN** the check prints the problem, the hook exits 1 and the commit is not created
 
 #### Scenario: Hook not enabled
 - **GIVEN** a clone that never set `core.hooksPath`
-- **WHEN** a commit is made
-- **THEN** the hook does not run, and the CI workflow is the remaining check
+- **WHEN** a commit is made with a staged `.bfres` file
+- **THEN** `tools/check_content.py` does not run and prints nothing
 
 ### Requirement: Content guard in CI
 The `Content guard` workflow MUST run `python tools/check_content.py` without arguments under Python 3.12 on
-`ubuntu-latest` for each push and each pull request, so that a problem fails the workflow.
+`ubuntu-latest` for each push and each pull request, so that a problem fails its `check` job.
 
 #### Scenario: A pull request adds a blocked file
 - **WHEN** a pull request adds a `.bfres` file
-- **THEN** the `check` job of `Content guard` fails with the check's problem line
+- **THEN** the `check` job of `Content guard` fails and its log has the check's `<path>: blocked file type .bfres` line
 
 ### Requirement: Game inputs and derived folders are ignored
 `.gitignore` MUST ignore the folders `/game/`, `/build/` and `/generated/` at the repository root and the files with
 the extensions `.xci`, `.xcz`, `.nsp`, `.nsz`, `.nca`, `.ncz`, `.tik`, `.keys`, `.nso`, `.npdm`, `.zs`, `.pack`,
 `.sarc`, `.bfres`, `.bntx`, `.bnsh` and `.webm` anywhere in the tree.
 
-#### Scenario: Extraction output
-- **WHEN** `tools/extract.py` writes `build/extracted/v143/romfs`
-- **THEN** `git status` does not show the files
+#### Scenario: Files under build
+- **WHEN** a file is written under `build/` at the repository root
+- **THEN** `git check-ignore` names the `/build/` rule for it and `git status` does not show it
 
 #### Scenario: A keys file dropped in a source folder
 - **WHEN** a `prod.keys` file is placed in `tools/`
@@ -160,8 +176,7 @@ the extensions `.xci`, `.xcz`, `.nsp`, `.nsz`, `.nca`, `.ncz`, `.tik`, `.keys`, 
 
 ### Requirement: Local configuration is ignored
 `.gitignore` MUST ignore `/config.local.toml`, `/refs/`, `/toolchain/`, `/.venv/` and `/.venv-py314/` at the
-repository root, so personal paths, upstream checkouts, downloaded toolchains and Python environments stay out of
-commits.
+repository root.
 
 #### Scenario: Personal config created from the example
 - **WHEN** a contributor copies `config.example.toml` to `config.local.toml` and fills in the paths
@@ -169,17 +184,16 @@ commits.
 
 ### Requirement: Generated files carry the marker
 The generated C chunk and function-table files of `recomp/gen.py`, the module glue that `tools/build_game.py` writes
-and the `romfs_config.h` of `tools/romfs_index.py` MUST start with a comment line that contains `GENERATED_MARKER`
-imported from `tools/check_content.py`.
+and the `romfs_config.h` of `tools/romfs_index.py` MUST have `GENERATED_MARKER`, imported from
+`tools/check_content.py`, in their first line.
 
 #### Scenario: A generated chunk copied into the tree
-- **WHEN** a chunk from `generated/<version>` is copied into a tracked folder and staged
-- **THEN** `tools/check_content.py --staged` reports `generated from game code` for it when it is at most 1 MiB, and the
-  size problem otherwise (`recomp/gen.py` aims at about 3000000 bytes of C per chunk by default)
+- **WHEN** a chunk of at most 1 MiB from `generated/<version>` is copied into a tracked folder and staged
+- **THEN** `tools/check_content.py --staged` reports `generated from game code` for it
 
-#### Scenario: Placeholder RomFS config
-- **WHEN** `tools/romfs_index.py` writes the placeholder `romfs_config.h` because no RomFS was found
-- **THEN** that file also carries the marker
+#### Scenario: Module glue
+- **WHEN** `tools/build_game.py` writes the module glue `modules.c`
+- **THEN** its first line contains `GENERATED_MARKER`
 
 ## Open Questions
 - The docstring of `tools/check_content.py` says that without arguments it checks "every tracked file", and
@@ -205,3 +219,8 @@ imported from `tools/check_content.py`.
   check change to the root itself (`git rev-parse --show-toplevel`)?
 - `.githooks/pre-commit` runs `python` from PATH; on a system with only `python3` the hook cannot start and the commit
   is refused. Is that intended?
+- `.githooks/pre-commit` is tracked with mode 100644 (not executable). Git skips a hook file it cannot execute, so on a
+  checkout that keeps file modes (Linux, macOS) the hook may not run even with `core.hooksPath` set. Should the file
+  be tracked as 100755?
+- `KEY_LINE` uses `\s`, which also matches line breaks, so a name, `=` and hex value spread over several lines also
+  match. Is a match only within one line intended?

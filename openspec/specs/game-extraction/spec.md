@@ -36,7 +36,7 @@ base without `romfs/` under `--skip-base-romfs`), and the logs of the tools it r
 
 ### Requirement: ExeFS verified block by block
 The ExeFS extraction SHALL check the section's FS header hash, the ExeFS hash table and the hash of every ExeFS data
-block before it writes any file; RSA signatures are not checked.
+block before it writes any ExeFS file.
 
 #### Scenario: A damaged ExeFS block
 - **WHEN** one ExeFS data block of the game file does not match its hash
@@ -54,13 +54,13 @@ without `--skip-base-romfs`.
 - **THEN** the run stops with an error that has `Base game is not TotK 1.0.0`
 
 ### Requirement: A different main.npdm is reported, not fatal
-`tools/extract.py` SHALL continue when only `main.npdm` differs from the expected hash of its version, printing
-`main.npdm differs from the reference <version> dump; only the code modules are used`.
+When the four code modules match their version and only `main.npdm` differs from its expected hash, `tools/extract.py`
+SHALL print a line saying so and go on to the RomFS.
 
 #### Scenario: Re-signed npdm
 - **GIVEN** an update whose four code modules match 1.2.1 and whose `main.npdm` does not
 - **WHEN** the extraction runs
-- **THEN** it prints the `main.npdm differs` line and goes on to the RomFS
+- **THEN** it prints `  main.npdm differs from the reference 1.2.1 dump; only the code modules are used` and goes on to the RomFS
 
 ### Requirement: Update identified by the hash of its main
 `tools/extract.py` SHALL identify each update's version by the SHA-256 of its extracted `main` among the
@@ -84,16 +84,28 @@ After identifying an update, `tools/extract.py` SHALL stop with `Update <version
 - **WHEN** the extraction runs
 - **THEN** it stops with `Update 1.4.3: sdk differ`
 
-### Requirement: Verified output is reused
-`tools/extract.py` SHALL skip extracting an ExeFS whose four code modules already match their expected hashes (for an
-update, only in a folder whose `extraction-manifest.json` names the same update file), and a RomFS whose `index.json`
-records the expected size and SHA-256 beside an existing `romfs.bin`; an unreadable `index.json` makes it extract that
-RomFS again.
+### Requirement: Verified ExeFS is reused
+`tools/extract.py` SHALL skip extracting an ExeFS whose four code modules already match their expected hashes, for an
+update only in an `extracted/v*` folder whose `extraction-manifest.json` names the same update file path.
 
 #### Scenario: Second run
 - **GIVEN** a complete earlier extraction of the same files at the same paths
 - **WHEN** `tools/extract.py` runs again
-- **THEN** it prints no `extracting` or `merging` line and checks the recorded RomFS hashes again
+- **THEN** it prints no `extracting ExeFS` line and prints the `ExeFS <version>: main, sdk, subsdk0, rtld match` lines again
+
+#### Scenario: Update file moved
+- **GIVEN** an earlier extraction of an update from another path
+- **WHEN** `tools/extract.py` runs with the same update file at a new path
+- **THEN** it extracts that update's ExeFS again
+
+### Requirement: Verified RomFS is reused
+`tools/extract.py` SHALL skip extracting or merging a RomFS whose readable `index.json` records the expected size and
+SHA-256 of its version beside an existing `romfs.bin`, and extract or merge it again when `index.json` is not valid JSON.
+
+#### Scenario: Recorded hash matches
+- **GIVEN** an `extracted/v143/romfs` whose `index.json` records 1.4.3's size and SHA-256 and a `romfs.bin`
+- **WHEN** `tools/extract.py` runs on the same update
+- **THEN** it prints no `merging RomFS with the update` line and prints the `RomFS 1.4.3:` line
 
 #### Scenario: Damaged index file
 - **WHEN** `index.json` of a RomFS is not valid JSON
@@ -107,7 +119,7 @@ expected ones.
 #### Scenario: Intact base RomFS
 - **WHEN** every IVFC block of the base game matches its hash
 - **THEN** `extracted/v0/romfs` holds `romfs.bin` and `index.json`
-- **AND** the run prints a `RomFS 1.0.0:` line ending in `hash matches`
+- **AND** the run prints a line `  RomFS 1.0.0: <size> bytes, <count> files, hash matches`
 
 ### Requirement: Skipping the base RomFS
 With `--skip-base-romfs`, `tools/extract.py` SHALL neither extract nor check the base game's RomFS while still checking
@@ -135,8 +147,9 @@ hold the update's `romfs` has more free space than the base and update Program N
 - **THEN** the merge stops with the `Need` error and no Program NCA is copied
 
 ### Requirement: Merged RomFS requires all six IVFC levels
-The update merge SHALL fail with `hactool did not verify all six IVFC levels` and leave no update RomFS unless the
-hactool output reports `Level 0 (GOOD)` through `Level 5 (GOOD)`.
+When hactool exits 0 with no hash failure or error line, the update merge SHALL fail with
+`hactool did not verify all six IVFC levels` and leave no update RomFS unless the hactool output reports
+`Level 0 (GOOD)` through `Level 5 (GOOD)`.
 
 #### Scenario: A level missing
 - **WHEN** hactool exits 0 with no failure or error line but its output lacks one of the six `Level <n> (GOOD)` lines
@@ -153,12 +166,13 @@ present.
 - **THEN** the merge writes `romfs.bin` and an `index.json` with status `pass`
 
 ### Requirement: Other hactool errors fail the merge
-The update merge SHALL fail with `hactool merge failed; see <log>` when hactool exits non-zero or its output has another
-`(FAIL)`, an `(INVALID)`, `Failed to` or `Error:` that is not a data hash failure.
+When hactool's output has no level, superblock or hash-table failure, the update merge SHALL fail with a
+`hactool merge failed` message naming its log if hactool exits non-zero or a line other than a signature warning has
+`(FAIL)`, `(INVALID)`, `Failed to` or `Error:`.
 
 #### Scenario: Non-zero exit
 - **WHEN** hactool exits with code 1 and its output has no level, superblock or hash-table failure
-- **THEN** the merge fails with `hactool merge failed` and the output folder does not exist
+- **THEN** the merge fails with `hactool merge failed; see <work>/logs/merge_romfs-<version folder>.log` and the output folder does not exist
 
 ### Requirement: Damaged merge input is named
 When a RomFS level, `Superblock Hash` or `Hash Table` check of the merge fails, the update merge SHALL check the base
@@ -182,13 +196,17 @@ truncated read or an out-of-bounds section of a game file, or the file ends insi
 - **WHEN** the base game file was copied only partly
 - **THEN** the run stops with the damaged-or-incomplete error naming that file
 
-### Requirement: Failures exit with status 1
-`tools/extract.py` SHALL print `error: ` followed by the message on stderr and exit with status 1 when the run fails with a
-`ValueError`, which includes the damaged-file error and a malformed config file.
+### Requirement: ValueError failures exit with an error line
+`tools/extract.py` SHALL print `error: ` followed by the message on stderr and exit with status 1 when the run fails with
+a `ValueError`, which includes the damaged-file error, the `require` checks of the extraction and a TOML syntax error in the config.
 
 #### Scenario: Unknown update
 - **WHEN** the update matches no supported version
 - **THEN** the process prints `error: Update main` and the rest of the message, and its exit status is 1
+
+#### Scenario: Config without a base game
+- **WHEN** the config file has no `base` under `[input]` and `--base` is not given
+- **THEN** the run ends with a KeyError traceback and no `error: ` line
 
 ### Requirement: Merged RomFS appears only after its checks
 The update merge SHALL build the merged image and its `index.json` in a temporary `update-merge-*` folder beside the
@@ -208,14 +226,18 @@ more hexadecimal digits replaced by `<hex removed>`.
 - **THEN** the merge log has `<hex removed>` in its place
 
 ### Requirement: Merge key files stay private and temporary
-The update merge SHALL hand hactool the title keys and its copy of the keys file as files created exclusively with
-mode 0600 in the temporary `update-merge-*` folder, passed by path (`-k` and `MNG_TITLE_KEYS`), and remove that folder
-when the merge returns or raises.
+The update merge SHALL hand hactool the title keys and its copy of the keys file as files created exclusively (mode
+0600 on POSIX systems) in the temporary `update-merge-*` folder, passed by path (`-k` and `MNG_TITLE_KEYS`), and remove
+that folder when the merge returns or raises.
 
 #### Scenario: Merge finished
 - **WHEN** a merge succeeds or fails with an error
 - **THEN** no `title.keys` or `hactool.keys` file remains beside the output
 - **AND** no key value appears on hactool's command line
+
+#### Scenario: Key file mode on Linux
+- **WHEN** hactool runs during a merge on Linux
+- **THEN** `title.keys` and `hactool.keys` in the `update-merge-*` folder have mode 0600
 
 ### Requirement: Keys file adapted for hactool
 The copy of the keys file made for hactool SHALL keep only `name = value` lines without comments, cut the trailing
@@ -315,5 +337,8 @@ When a build has no RomFS, the placeholder writer of `tools/romfs_index.py` SHAL
   `compressed` returns) instead of a clear message. Intended?
 - The `merge_update_romfs` docstring in `tools/extract.py` speaks of about 17 GB for both Program NCAs plus about 17 GB
   for the image, while the check requires both NCA sizes plus 18 GiB; which figure is the contract?
+- `tools/extract.py` catches only `ValueError` at the top: a missing `config.local.toml`, or a config without `base` or
+  `keys` under `[input]`, ends in a FileNotFoundError or KeyError traceback instead of an `error: ` line. Should
+  `main` report those like the other failures?
 - `docs/building.md` line 82 has control characters in place of the `extracted\v0\romfs` path (a vertical tab and a
   carriage return), so the path renders garbled.
