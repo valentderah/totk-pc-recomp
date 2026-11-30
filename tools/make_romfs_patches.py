@@ -78,7 +78,6 @@ left by a run that was stopped is removed by the next run for that folder once i
 import argparse
 import compression.zstd as zstd
 import ctypes
-import glob
 import hashlib
 import importlib.util
 import json
@@ -86,8 +85,12 @@ import os
 import re
 import shutil
 import struct
+import sys
 import time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import extract  # noqa: E402
 
 root = Path(__file__).resolve().parents[1]
 ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -136,31 +139,14 @@ if not args.out:
     if args.aspect: name += '-' + args.aspect
     if args.hud != 'full': name += '-hud' + args.hud.replace(':', 'x')
     args.out = root / 'build' / args.version / name
-PART_STALE_S = 3600   # a .part folder untouched this long belongs to a run that was stopped
-
-
 def finished(folder):
     return (folder / 'manifest.tsv').is_file()
 
 
-def newest_mtime(folder):
-    times = [folder.stat().st_mtime]
-    for path in folder.rglob('*'):
-        try:
-            times.append(path.stat().st_mtime)
-        except OSError:
-            pass
-    return max(times)
-
-
 def remove_stale_parts(out):
     """Remove the <out>.part-* folders of runs that were stopped (none of their files changed for PART_STALE_S)."""
-    for part in out.parent.glob(glob.escape(out.name) + '.part-*'):
-        try:
-            if part.is_dir() and time.time() - newest_mtime(part) > PART_STALE_S:
-                shutil.rmtree(part, ignore_errors=True)
-        except OSError:
-            pass
+    for part in extract.stale_part_dirs(out.parent, lambda n: n.startswith(out.name + '.part-')):
+        shutil.rmtree(part, ignore_errors=True)
 
 
 def lower_priority():

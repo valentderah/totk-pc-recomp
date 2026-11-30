@@ -422,9 +422,13 @@ int plat_open_folder(const char *path);                   // shows the folder in
 // ---- dynamic libraries: a library some machines lack (a GPU vendor's), loaded at run time. A bare name is searched
 // in the system directories only. NULL when missing.
 void *plat_lib_open(const char *name);
+// Opens a library next to the running executable (with its folder on the dependency search path). NULL when missing.
+void *plat_lib_open_exe_dir(const char *name);
 void *plat_lib_sym(void *lib, const char *name);
 // Why the calling thread's last plat_lib_open failed, for a log line (the OS error code on Windows, dlerror on Linux).
 void plat_lib_error(char *out, size_t cap);
+// Wide string (UTF-16 on Windows, UTF-32 on Linux) to UTF-8; 0 on malformed input or when out has no room.
+int plat_wide_to_utf8(const wchar_t *in, char *out, size_t cap);
 
 // ---- NVIDIA NGX (vk_dlaa.c). The path of the driver's NGX core library into out: on Windows _nvngx.dll in the folder
 // the driver records in the registry (NGXCore FullPath), on Linux libnvidia-ngx.so.1, which the dynamic loader finds

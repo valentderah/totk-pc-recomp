@@ -1619,6 +1619,31 @@ int plat_open_folder(const char *path) {
 // ---- dynamic libraries
 
 void *plat_lib_open(const char *name) { return dlopen(name, RTLD_NOW | RTLD_LOCAL); }
+
+void *plat_lib_open_exe_dir(const char *name) {
+    char path[PLAT_PATH_MAX];
+    char *cut = plat_exe_path(path, sizeof path) ? plat_last_sep(path) : NULL;
+    if (!cut || snprintf(cut + 1, sizeof path - (size_t)(cut + 1 - path), "%s", name) >= (int)(sizeof path - (size_t)(cut + 1 - path)))
+        return NULL;
+    return dlopen(path, RTLD_NOW | RTLD_LOCAL);
+}
+
+int plat_wide_to_utf8(const wchar_t *in, char *out, size_t cap) {
+    if (!in || !out || !cap) return 0;
+    size_t n = 0;
+    while (*in) {
+        uint32_t c = (uint32_t)*in++;
+        size_t need = c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : c <= 0x10FFFF ? 4 : 0;
+        if (!need || n + need >= cap) return 0;
+        if (need == 1) out[n++] = (char)c;
+        else {
+            out[n++] = (char)((0xF0u << (4 - need)) | (c >> (6 * (need - 1))));
+            for (size_t k = need - 1; k > 0; k--) out[n++] = (char)(0x80u | ((c >> (6 * (k - 1))) & 0x3Fu));
+        }
+    }
+    out[n] = 0;
+    return 1;
+}
 void *plat_lib_sym(void *lib, const char *name) { return lib ? dlsym(lib, name) : NULL; }
 
 void plat_lib_error(char *out, size_t cap) {

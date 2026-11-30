@@ -91,6 +91,7 @@ def parse(text, mod):
 
 
 TITLE = '0100F2C0115B6000'
+CHEAT_PLACES = ('cheats', f'atmosphere/contents/{TITLE}/cheats', f'contents/{TITLE}/cheats', f'{TITLE}/cheats')
 
 
 def cheat_files(mods, bid):
@@ -98,7 +99,7 @@ def cheat_files(mods, bid):
     (runtime/mods.c find_root), the file name in any case."""
     out = []
     for mod in sorted((d for d in mods.iterdir() if d.is_dir()), key=lambda d: d.name) if mods.is_dir() else []:
-        for where in ('cheats', f'atmosphere/contents/{TITLE}/cheats', f'contents/{TITLE}/cheats', f'{TITLE}/cheats'):
+        for where in CHEAT_PLACES:
             folder = mod / where
             if folder.is_dir():
                 f = next((p for p in sorted(folder.iterdir()) if p.is_file() and p.name.lower() == f'{bid}.txt'.lower()),

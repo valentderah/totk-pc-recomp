@@ -28,6 +28,7 @@
 extern "C" {
 #include "cfg.h"
 #include "host.h"
+#include "platform/platform.h"
 #include "vk.h"
 }
 
@@ -76,22 +77,12 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL device_proc(VkDevice d, const ch
 
 // The backend's scratch memory holds its context, whose members the compiler aligns past malloc's 16 bytes
 static void *scratch_alloc(size_t n) {
-#ifdef _WIN32
-    void *p = _aligned_malloc(n, 256);
-#else
-    void *p = aligned_alloc(256, n);
-#endif
+    void *p = plat_aligned_alloc(n, 256);
     if (p) memset(p, 0, n);
     return p;
 }
 
-static void scratch_free(void *p) {
-#ifdef _WIN32
-    _aligned_free(p);
-#else
-    free(p);
-#endif
-}
+static void scratch_free(void *p) { plat_aligned_free(p); }
 
 static void message(FfxMsgType type, const wchar_t *msg) {
     static int n;

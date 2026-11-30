@@ -53,11 +53,16 @@ from .layout import EXE, SUPPORTED, version_tag
 from .runner import InstallError, Step
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'tools'))
+import cheats  # noqa: E402
+import exefs_patches  # noqa: E402
 import extract  # noqa: E402
 import ncz  # noqa: E402
 import shader_list  # noqa: E402
 from extract_exefs import (common_tickets, container_entries, load_keys, nca_ctr_key, nca_inventory,  # noqa: E402
                            program_nca)
+
+CHEAT_PLACES = cheats.CHEAT_PLACES
+EXEFS_PLACES = exefs_patches.EXEFS_PLACES
 
 GiB = 1 << 30
 DEST_EXTRA = 4 * GiB      # beside the RomFS: shader and pipeline caches (about 2 GB), exefs, totk.exe, seed files
@@ -1152,10 +1157,6 @@ EMITTED = re.compile(r'^emitted (\d+)/(\d+) chunks')
 DISCOVERED = re.compile(r'^(\w+): \d+ functions \(.*discovery')
 
 
-CHEAT_PLACES = ('cheats', 'atmosphere/contents/0100F2C0115B6000/cheats', 'contents/0100F2C0115B6000/cheats',
-                '0100F2C0115B6000/cheats')
-
-
 def cheat_files(ctx):
     """The Atmosphere cheat files of the mods folder (<dest>/mods/<mod>/cheats/*.txt and the Atmosphere places, as
     tools/cheats.py finds them), for the lift key. All of them: the ones the build reads go by the build id of the
@@ -1166,10 +1167,6 @@ def cheat_files(ctx):
         return []
     return sorted(f for mod in mods.iterdir() if mod.is_dir() for where in CHEAT_PLACES
                   for f in ((mod / where).glob('*.txt') if (mod / where).is_dir() else ()))
-
-
-EXEFS_PLACES = ('exefs', 'atmosphere/contents/0100F2C0115B6000/exefs', 'contents/0100F2C0115B6000/exefs',
-                '0100F2C0115B6000/exefs')
 
 
 def exefs_files(ctx):
@@ -1226,13 +1223,7 @@ def built_plugins(status, files, mods):
     built = {line.split('\t')[0] for line in status.read_text(encoding='utf-8').splitlines()
              if len(line.split('\t')) >= 3 and line.split('\t')[2] == 'plugin'}
 
-    def key(f):
-        rel = f.relative_to(mods).as_posix()
-        h = 0x811C9DC5
-        for b in rel.encode():
-            h = ((h ^ b) * 0x01000193) & 0xFFFFFFFF
-        return f'{h:08X}'
-    return [f for f in files if key(f) in built]
+    return [f for f in files if cheats.fnv(f.relative_to(mods).as_posix().encode()) in built]
 
 
 def exefs_status(ctx):
@@ -1659,23 +1650,12 @@ SHAPED_FOLDER = re.compile(r'^romfs-patches(?:-(?:%s))?-\d+x\d+(?:-hud(?:16|21)x
 # folder behind: one whose files did not change for PART_STALE_S is such a leftover, a younger one may belong to a
 # generator running now. SHAPED_FOLDER matches neither.
 PART_FOLDER = re.compile(r'^romfs-patches[\w.-]*\.part-[\w-]+$')
-PART_STALE_S = 3600
+PART_STALE_S = extract.PART_STALE_S
 
 
 def stale_parts(dest, now=None):
     """The leftover .part folders of make_romfs_patches.py runs in dest."""
-    now = time.time() if now is None else now
-    found = []
-    for folder in dest.iterdir() if dest.is_dir() else ():
-        if not (folder.is_dir() and not folder.is_symlink() and PART_FOLDER.match(folder.name)):
-            continue
-        try:
-            newest = max([folder.stat().st_mtime] + [f.stat().st_mtime for f in folder.rglob('*')])
-        except OSError:
-            continue
-        if now - newest > PART_STALE_S:
-            found.append(folder)
-    return found
+    return extract.stale_part_dirs(dest, PART_FOLDER.match, now)
 
 
 def hud_width(dest):

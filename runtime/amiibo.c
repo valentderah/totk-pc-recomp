@@ -25,6 +25,7 @@ static float g_auto_remove_delay_s = 2.5f;
 static bool g_random_uid = true;
 static bool g_repeat_orig_uid = false;
 static int64_t g_clock_offset = 0;
+static uint64_t g_clock_active_until_ns = 0;
 
 static uint64_t g_tap_timestamp_ns = 0;
 static bool g_timer_active = false;
@@ -137,18 +138,8 @@ void amiibo_init(void) {
     memset(g_dump, 0, sizeof(g_dump));
     memset(g_orig_dump, 0, sizeof(g_orig_dump));
     memset(&g_info, 0, sizeof(g_info));
-    const char *cfg_val = cfg_get("TOTK_AMIIBO_RANDOM_UID");
-    if (cfg_val && *cfg_val) {
-        g_random_uid = (strcmp(cfg_val, "1") == 0 || strcmp(cfg_val, "true") == 0 || strcmp(cfg_val, "on") == 0);
-    } else {
-        g_random_uid = true;
-    }
-    const char *cfg_repeat = cfg_get("TOTK_AMIIBO_REPEAT_ORIG_UID");
-    if (cfg_repeat && *cfg_repeat) {
-        g_repeat_orig_uid = (strcmp(cfg_repeat, "1") == 0 || strcmp(cfg_repeat, "true") == 0 || strcmp(cfg_repeat, "on") == 0);
-    } else {
-        g_repeat_orig_uid = false;
-    }
+    g_random_uid = cfg_bool("TOTK_AMIIBO_RANDOM_UID");
+    g_repeat_orig_uid = cfg_bool("TOTK_AMIIBO_REPEAT_ORIG_UID");
     if (g_repeat_orig_uid) {
         g_random_uid = false;
     }
@@ -303,6 +294,7 @@ void amiibo_tap_tag(void) {
         restore_original_uid_locked();
         // Advance virtual calendar date by 24h per tap so the game's daily scan check passes.
         g_clock_offset += 86400;
+        g_clock_active_until_ns = plat_now_ns() + 5000000000ull;
     } else if (g_random_uid) {
         randomize_uid_locked();
     }
@@ -433,15 +425,36 @@ int64_t amiibo_get_clock_offset(void) {
     return off;
 }
 
+int64_t amiibo_get_active_clock_offset(void) {
+    plat_mutex_lock(&g_amiibo_lock);
+    int64_t off = 0;
+    if (g_repeat_orig_uid && g_clock_offset > 0 &&
+        (g_tag_present || g_mounted || (g_clock_active_until_ns && plat_now_ns() < g_clock_active_until_ns))) {
+        off = g_clock_offset;
+    }
+    plat_mutex_unlock(&g_amiibo_lock);
+    return off;
+}
+
+void amiibo_touch_clock(void) {
+    plat_mutex_lock(&g_amiibo_lock);
+    if (g_repeat_orig_uid && g_clock_offset > 0) {
+        g_clock_active_until_ns = plat_now_ns() + 5000000000ull;
+    }
+    plat_mutex_unlock(&g_amiibo_lock);
+}
+
 void amiibo_advance_day(void) {
     plat_mutex_lock(&g_amiibo_lock);
     g_clock_offset += 86400;
+    g_clock_active_until_ns = plat_now_ns() + 5000000000ull;
     plat_mutex_unlock(&g_amiibo_lock);
 }
 
 void amiibo_reset_clock_offset(void) {
     plat_mutex_lock(&g_amiibo_lock);
     g_clock_offset = 0;
+    g_clock_active_until_ns = 0;
     plat_mutex_unlock(&g_amiibo_lock);
 }
 
