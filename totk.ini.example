@@ -451,6 +451,8 @@
 # your gamepad motion is supported by SDL. Set to dsu if you are using motion
 # control via Cemuhook/DSU protocal.
 # motion = native
+# The address the Cemuhook/DSU server runs on. You only look at it when motion = dsu.
+# dsu_address = 127.0.0.1
 # The port the Cemuhook/DSU server runs on. You only look at it when motion = dsu.
 # dsu_port = 26760
 # Gyro bias calibration (1 = on): the Controls tab's "Calibrate gyro" row measures the controller's resting drift over

@@ -55,16 +55,24 @@ int dsu_open(socket_t* sock, struct sockaddr_in* server_addr) {
         return 1;
     }
 
-    uint16_t port = (uint16_t) cfg_int("DSU_PORT");
-    rt_logf("dsu: client starting on 127.0.0.1:%u\n", port);
+    const char *address = cfg_value("TOTK_DSU_ADDRESS");
+    uint16_t port = (uint16_t) cfg_int("TOTK_DSU_PORT");
 
     *server_addr = (struct sockaddr_in){0};
     server_addr->sin_family = AF_INET;
     server_addr->sin_port = htons(port);
-    if (inet_pton(AF_INET, "127.0.0.1", &server_addr->sin_addr) <= 0) {
+
+    int result = inet_pton(AF_INET, address, &server_addr->sin_addr);
+    if (result <= 0) {
+        if (result == 0) {
+            rt_fatal("Invalid DSU address: %s\n", address);
+        }
+
         dsu_close(sock);
         return 1;
     }
+
+    rt_logf("dsu: client starting on %s:%u\n", address, port);
 
     // make it nonblocking
 #ifdef _WIN32
