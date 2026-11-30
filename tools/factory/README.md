@@ -47,14 +47,21 @@ tracking, per-job ports.
 - the gate runs the same validation when the branch changes `openspec/`;
 - the reviewer checks the diff against the specs and that changed behaviour is in them.
 
-The builder edits `openspec/specs/` directly rather than writing a delta under `openspec/changes/<name>/`. A factory
-job is one issue and one pull request, and the pull request's diff already shows the spec change next to the code
-change for review. A delta would have to be archived into `openspec/specs/` after the merge, a step the factory never
-takes (it does not merge), so specs on `dev` would lag the code until someone did.
+The builder edits `openspec/specs/` directly rather than writing a delta under `openspec/changes/<name>/` and
+archiving it (`openspec archive`, which could run in the job branch too). A job already writes its proposal and
+tasks as `intake.md` and its record as `build.md`, and the pull request body carries them; one job is one pull
+request, whose diff shows the spec edit next to the code. A change folder would add a second proposal and task list
+to every branch, and its archive a second copy of each spec edit, for the same review.
 
 The gate looks for the OpenSpec CLI (npm package `@fission-ai/openspec`) in the `OPENSPEC` variable, then on PATH as
-`openspec`; without it the gate writes `openspec validate: not run` in its summary and goes on. The builder and the
-reviewer use the same CLI, or `npx @fission-ai/openspec validate --all --strict`.
+`openspec`; when there is none, or it cannot start, the gate writes `openspec validate: not run, <why>` in its summary
+and goes on. On Windows `OPENSPEC` names `openspec.cmd`: the extensionless `openspec` of `node_modules/.bin` is a
+shell script Windows cannot start. The builder and the reviewer use the same CLI; a builder without one lists the
+validation under Not run.
+
+The specs are as true as the last change that touched them: factory jobs keep the specs of their own diff in step,
+and the reviewer treats older drift as a note, not a finding. Human pull requests follow CONTRIBUTING.md ("What the
+change must keep").
 
 ## Dashboard
 
@@ -159,5 +166,6 @@ New-Item -ItemType Junction -Path .venv -Target <the existing .venv>
 ```
 
 For the spec checks, install the OpenSpec CLI (Node.js 22.12 or later) where the gate finds it ("Specs"):
-`npm install -g @fission-ai/openspec`, or set `OPENSPEC` to the `openspec` of a local install. Never run
+`npm install -g @fission-ai/openspec`, or set `OPENSPEC` to the `openspec` (on Windows `openspec.cmd`) of a local
+install. Never run
 `openspec init` with a tool list other than `none` in the checkout: it writes skills into `.claude/`.

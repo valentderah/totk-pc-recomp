@@ -8,12 +8,12 @@ Runs from the main checkout's copy, so a branch cannot change what judges it. Ch
 2. the branch modifies or deletes nothing under PROTECTED (adding files is fine);
 3. tools/check_content.py of the main checkout passes on the worktree's tracked files, as CI runs it;
 4. when the branch changes openspec/, `openspec validate --all --strict` passes on the worktree. The OpenSpec CLI is
-   the one the OPENSPEC variable names, else `openspec` on PATH; without either the gate says so in its summary and
-   skips this check;
+   the one the OPENSPEC variable names, else `openspec` on PATH; without either, or when it cannot start, the gate
+   says so in its summary and skips this check;
 5. tests/run_all.py (the quick set) is green: every failing test fails the gate. A red test is either the branch's or
    one that is red on dev too; the gate says which, from the branch's merge base with origin/dev, so the builder knows
-   whether to fix its change or to stop and report dev. Base results are cached per base commit and interpreter under
-   build/factory/baseline/.
+   whether to fix its change or to stop and report dev. A test the base's run_all.py does not list counts as the
+   branch's. Base results are cached per base commit and interpreter under build/factory/baseline/.
 
 The tests run with the worktree's .venv (docs/building.md; tools/worktree.py links the main checkout's), else with the
 Python that runs the gate. That interpreter must import unicorn, which the quick set's harnesses need: without it every
@@ -76,7 +76,10 @@ def openspec_check(wt, base):
         return ('openspec validate: not run, no OpenSpec CLI (set OPENSPEC to it or put openspec on PATH)', None,
                 None)
     env = dict(os.environ, OPENSPEC_TELEMETRY='0', DO_NOT_TRACK='1')
-    code, out, dt = run([cli, 'validate', '--all', '--strict', '--no-interactive'], wt, env)
+    try:
+        code, out, dt = run([cli, 'validate', '--all', '--strict', '--no-interactive'], wt, env)
+    except OSError as e:   # a missing file, or one Windows cannot start (the extensionless npm shim)
+        return f'openspec validate: not run, cannot start {cli}: {e}', None, None
     log = f'$ openspec validate --all --strict --no-interactive  (exit {code}, {dt:.0f}s)\n{out}'
     if code:
         return f'openspec validate: failed, exit {code}', 'openspec validate --all --strict failed', log
@@ -109,25 +112,35 @@ def test_results(out):
 
 
 def base_results(base, names, py):
-    """run_all results of `names` at commit `base` with interpreter `py`, from the cache or a throwaway worktree."""
+    """run_all results of `names` at commit `base` with interpreter `py`, from the cache or a throwaway worktree.
+
+    A name the base's run_all.py does not list (a test the branch adds) is ABSENT; a listed test the base run printed
+    no line for is NONE and not cached. Only FAIL means red on the base."""
     tag_py = hashlib.sha256(str(Path(py).resolve()).lower().encode()).hexdigest()[:8]
-    cache = MAIN / 'build' / 'factory' / 'baseline' / f'{base}-{tag_py}.json'
+    cache = MAIN / 'build' / 'factory' / 'baseline' / f'{base}-{tag_py}-v2.json'
     known = json.loads(cache.read_text()) if cache.exists() else {}
     missing = [n for n in names if n not in known]
+    got = {}
     if missing:
         tag = f'base-{base[:12]}'
         code, out, _ = run([sys.executable, 'tools/worktree.py', 'new', tag, '--base', base], MAIN)
         if code:
             die(f'cannot make the base worktree: {out.strip()}')
         try:
-            _, out, _ = run([py, 'tests/run_all.py', '--only', ','.join(missing)], out.splitlines()[0])
-            got = test_results(out)
-            known.update({n: got.get(n, 'FAIL') for n in missing})
+            bwt = out.splitlines()[0]
+            code, out, _ = run([py, 'tests/run_all.py', '--list'], bwt)
+            listed = {line.split()[0] for line in out.splitlines() if line.strip()} if code == 0 else set(missing)
+            known.update({n: 'ABSENT' for n in missing if n not in listed})
+            run_now = [n for n in missing if n in listed]
+            if run_now:
+                _, out, _ = run([py, 'tests/run_all.py', '--only', ','.join(run_now)], bwt)
+                got = test_results(out)
+                known.update({n: got[n] for n in run_now if n in got})
         finally:
             run([sys.executable, 'tools/worktree.py', 'remove', tag, '--delete-branch', '--force'], MAIN)
         cache.parent.mkdir(parents=True, exist_ok=True)
         cache.write_text(json.dumps(known, indent=1, sort_keys=True))
-    return {n: known[n] for n in names}
+    return {n: known.get(n, 'NONE') for n in names}
 
 
 def main(argv):
@@ -183,7 +196,8 @@ def main(argv):
     counts = {s: sum(1 for v in results.values() if v == s) for s in ('PASS', 'FAIL', 'SKIP')}
     facts.append(f'run_all quick set: {counts["PASS"]} passed, {counts["FAIL"]} failed, {counts["SKIP"]} skipped')
     if new:
-        problems.append(f'new test failures (pass on the base {base[:7]}): {", ".join(new)}')
+        problems.append(f'new test failures (they do not fail on the base {base[:7]}, or the base has no such test): '
+                        f'{", ".join(new)}')
     if known:
         problems.append(f'red on the base {base[:7]} too, so dev is red: {", ".join(known)}; the gate asks for a green '
                         f'quick set, so report it as BLOCKED unless fixing it is part of this issue')

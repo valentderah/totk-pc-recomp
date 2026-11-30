@@ -41,12 +41,33 @@ paste issue text into an agent prompt.
 - **THEN** the prompt is the header line, the pointer to the agent's instruction file and what the round is for, without issue text
 
 ### Requirement: A closed issue stops the job
-The skill SHALL stop at **Start** and say so when the issue's state is closed.
+The skill SHALL stop at **Start** when the issue's state is closed, before it writes `build/factory/active` or any
+file of the job.
 
 #### Scenario: Closed issue
-- **GIVEN** issue 1234 is closed
+- **GIVEN** issue 1234 is closed and `build/factory/active` is empty
 - **WHEN** the user types `/totk-factory 1234`
 - **THEN** no intake is spawned and the reply says the issue is closed
+- **AND** `build/factory/active` is still empty and `build/factory/1234/issue.md` is not written
+
+### Requirement: An issue run again after ASK, SPLIT or SKIP
+When **Start** finds `<job>/done.md` recording ASK, SPLIT or SKIP, the skill SHALL move it to `done-<k>.md` and
+`intake.md` to `intake-<k>.md`, with `<k>` the next number free for both, before it writes `active` and runs intake.
+
+#### Scenario: Answered question
+- **GIVEN** job 1234 ended with ASK, so `build/factory/1234/` has `done.md` and `intake.md` and no `done-1.md`
+- **WHEN** the user types `/totk-factory 1234` after answering on the issue
+- **THEN** the folder has `done-1.md` and `intake-1.md`, no `done.md`, and `active` names 1234
+- **AND** a new intake runs and writes `intake.md`
+
+### Requirement: A finished job is not started again
+When **Start** finds `<job>/done.md` recording an outcome other than ASK, SPLIT or SKIP, the skill SHALL stop and
+say the job is over, leaving the job folder and `active` as they are.
+
+#### Scenario: Rerun of a merged job
+- **GIVEN** `build/factory/998/done.md` starts with `READY FOR MERGE`
+- **WHEN** the user types `/totk-factory 998` and 998 is not the active job
+- **THEN** no intake runs and the reply says the job is over
 
 ### Requirement: Origin must be the factory repository
 The skill SHALL check at **Start** that `git remote get-url origin` names `valentderah/totk-pc-recomp` and stop with
@@ -99,35 +120,61 @@ of the branch against `dev` exists, before it spawns the reviewer.
 - **THEN** the skill spawns the reviewer for that round
 
 ### Requirement: Review changes are capped at three rounds
-The skill SHALL start another build round on `VERDICT: CHANGES` only while the round number K is below 3, and go to
-**Finish** on `VERDICT: PASS` or on CHANGES in round 3.
+On `VERDICT: CHANGES` the skill SHALL start another build round only while fewer than three build rounds have run
+since the job's start or its last feedback, and otherwise go to **Finish**.
 
 #### Scenario: CHANGES in round 1
 - **WHEN** `round-1/review.md` starts with `VERDICT: CHANGES`
 - **THEN** the builder runs round 2 with `round-1/review.md` as what the round is for
 
 #### Scenario: CHANGES in round 3
+- **GIVEN** no feedback was given in the job
 - **WHEN** `round-3/review.md` starts with `VERDICT: CHANGES`
 - **THEN** no round 4 starts and the job goes to **Finish**
 
-### Requirement: Finish records the outcome
-At **Finish** the skill SHALL mark an existing pull request ready for review unless the job ended BLOCKED, post one
-pull request comment with the outcome, the reviewer's `## For the human` and the build's `## Not run`, write
-`done.md` with the outcome, the pull request link and the rounds, and clear `active`.
+#### Scenario: CHANGES after feedback
+- **GIVEN** feedback started round 4
+- **WHEN** `round-4/review.md` starts with `VERDICT: CHANGES`
+- **THEN** the builder runs round 5
+
+### Requirement: Finish on a passing review
+The skill SHALL go to **Finish** when the last round's `review.md` starts with `VERDICT: PASS`.
+
+#### Scenario: PASS in round 2
+- **WHEN** `round-2/review.md` starts with `VERDICT: PASS`
+- **THEN** no round 3 starts and the job goes to **Finish**
+
+### Requirement: Finish marks the pull request ready
+At **Finish** the skill SHALL run `gh pr ready --repo <repo>` on the job's pull request unless the job ended BLOCKED.
 
 #### Scenario: Review passed
 - **WHEN** the review of the last round says PASS
-- **THEN** `gh pr ready --repo <repo>` runs and `done.md` starts with the outcome `READY FOR MERGE`
-- **AND** the user gets the pull request link
+- **THEN** `gh pr ready --repo <repo>` runs and the pull request is no longer a draft
 
 #### Scenario: Builder blocked
 - **WHEN** `build.md` starts with `STATUS: BLOCKED`
 - **THEN** the pull request, if one exists, stays a draft
-- **AND** `done.md` records `BLOCKED: <why>`
+
+### Requirement: Finish comments on the pull request
+At **Finish** the skill SHALL post one pull request comment with how the job ended, the reviewer's
+`## For the human` section and the build's `## Not run` section.
+
+#### Scenario: Comment after a pass
+- **WHEN** a job with a pull request reaches **Finish**
+- **THEN** the pull request has one new comment holding the outcome and those two sections
+
+### Requirement: Finish writes done.md
+At **Finish** the skill SHALL write `done.md` with the outcome (`READY FOR MERGE`, `NEEDS HUMAN: <why>` or
+`BLOCKED: <why>`), the pull request link and the rounds, and clear `build/factory/active`.
+
+#### Scenario: Ready for merge
+- **WHEN** the review of the last round says PASS
+- **THEN** `done.md` starts with `READY FOR MERGE` and names the pull request link
+- **AND** `build/factory/active` is empty
 
 ### Requirement: The factory does not merge
-The factory SHALL NOT merge a pull request, push to `dev` or `main`, or make a release; its agents push only the job's
-branch `task/<n>-<slug>`, and a person merges.
+The factory SHALL NOT merge a pull request, push to `dev` or `main`, make a release, or push any branch but the
+job's `task/<n>-<slug>`.
 
 #### Scenario: Ready for merge
 - **WHEN** a job ends `READY FOR MERGE`
@@ -162,15 +209,22 @@ without a cleanup note whose pull request `gh pr view` reports MERGED, run
 - **AND** the reply gives the active job, its round, its last verdict and what it waits for
 
 ### Requirement: Feedback opens a new round
-On `/totk-factory <words>` the skill SHALL save the words verbatim as `<job>/feedback-<k>.md` and start a new build
-round with a fresh budget of three, first moving `done.md` to `done-<k>.md` and writing `active` when the job had
-ended.
+On `/totk-factory <words>` the skill SHALL save the words verbatim as `<job>/feedback-<k>.md` and start build round
+`K` + 1 with that file as what the round is for.
+
+#### Scenario: Feedback during a job
+- **GIVEN** job 998 is active and its last round is 2
+- **WHEN** the user types `/totk-factory keep the old default on 1.2.1`
+- **THEN** `feedback-<k>.md` holds those words and the builder runs round 3 with it
+
+### Requirement: Feedback reopens a finished job
+When the job given feedback has `done.md`, the skill SHALL move it to `done-<k>.md` and write `active` before the
+new build round starts.
 
 #### Scenario: Feedback on a finished job
 - **GIVEN** job 998 has `done.md` with `READY FOR MERGE`
 - **WHEN** the user types `/totk-factory keep the old default on 1.2.1`
-- **THEN** `feedback-<k>.md` holds those words, `done.md` becomes `done-<k>.md` and `active` names 998
-- **AND** the builder runs a new round with `feedback-<k>.md` as what it is for
+- **THEN** `done.md` becomes `done-<k>.md` and `active` names 998
 
 ### Requirement: Drop ends the job and keeps the branch
 On `/totk-factory drop` the skill SHALL write `done.md` with `DROPPED` and the user's reason, convert an open pull
@@ -183,14 +237,13 @@ request to a draft, clear `active`, and keep the worktree and the branch.
 
 ### Requirement: Intake decides without changing anything
 The intake agent SHALL write only `<job>/intake.md`, whose first two lines are `DECISION: GO | ASK | SPLIT | SKIP`
-and `GAME: none | run | measure`, and change neither the repository, the issue nor a pull request (its instructions
-let it run `tools/fetch_refs.sh` when a `refs/` folder is missing).
+and `GAME: none | run | measure`, and change neither the repository, the issue nor a pull request.
 
-#### Scenario: Intake on a docs issue
-- **WHEN** the intake reads an issue that asks for a docs fix
-- **THEN** `intake.md` starts with a `DECISION:` line and then `GAME: none`
-- **AND** the intake's reply is its `DECISION:` line
-- **AND** the repository and the issue are unchanged by the intake
+#### Scenario: Intake ends
+- **WHEN** the intake returns
+- **THEN** the first line of `intake.md` is one of `DECISION: GO`, `DECISION: ASK`, `DECISION: SPLIT`, `DECISION: SKIP`
+- **AND** its second line is one of `GAME: none`, `GAME: run`, `GAME: measure`
+- **AND** the intake's reply is its `DECISION:` line, and `git status` of the main checkout is as before
 
 ### Requirement: Intake names the specs an issue touches
 For a GO the intake SHALL name in the Scope of `intake.md` each `openspec/specs/<capability>/spec.md` the issue
@@ -202,18 +255,26 @@ touches, with the requirements the change adds, changes or removes, or say "none
 
 ### Requirement: Builder updates the specs in the branch
 When its change alters or adds behaviour a capability under `openspec/specs/` covers, the builder agent SHALL edit that
-`spec.md` directly in the job's branch (not through `openspec/changes/`), run `openspec validate --all --strict` and
-list the spec changes, or "none" and why, under Specs in `build.md`.
+`spec.md` directly in the job's branch, not through `openspec/changes/`, and list the change under Specs in `build.md`.
 
 #### Scenario: Behaviour change with its spec
 - **WHEN** the builder changes a default that a requirement states
 - **THEN** the branch changes that requirement in `openspec/specs/<capability>/spec.md` in the same pull request
-- **AND** `build.md` lists the changed requirement and the validation result under Specs
+- **AND** `build.md` lists the changed requirement under Specs
+
+### Requirement: Builder validates the specs
+The builder agent SHALL run `openspec validate --all --strict --no-interactive` in the worktree after a spec edit
+and record the result under Specs in `build.md`, or list the validation under Not run when the machine has no
+OpenSpec CLI.
+
+#### Scenario: No CLI on the machine
+- **GIVEN** no OpenSpec CLI on the machine
+- **WHEN** the builder edits a spec
+- **THEN** `build.md` lists the validation under Not run and the round can still end READY
 
 ### Requirement: Builder runs the gate after its last commit
 The builder agent MUST run `gate.py` from the factory folder on its worktree after its final commit of the round and
-hand over READY only after it prints `GATE: PASS`; in round 1 it opens the pull request as a draft against `dev` and it
-never marks it ready or merges it.
+hand over READY only after it prints `GATE: PASS`.
 
 #### Scenario: Gate fails
 - **WHEN** `gate.py` prints `GATE: FAIL`
@@ -222,6 +283,14 @@ never marks it ready or merges it.
 #### Scenario: Work needs a protected file
 - **WHEN** the plan needs a change under `tools/factory/`, to `tools/check_content.py` or under `.github/workflows/`
 - **THEN** the builder writes `build.md` with `STATUS: BLOCKED` and says why
+
+### Requirement: Builder opens a draft pull request
+In round 1 the builder agent SHALL open the job's pull request as a draft against `dev`, and never mark it ready or
+merge it.
+
+#### Scenario: Round 1 hand-over
+- **WHEN** round 1 ends READY
+- **THEN** `gh pr view task/<n>-<slug> --repo <repo>` shows a draft pull request against `dev`
 
 ### Requirement: Reviewer changes nothing
 The reviewer agent SHALL write only `<job>/round-<K>/review.md` with a first line `VERDICT: PASS` or
@@ -233,27 +302,57 @@ The reviewer agent SHALL write only `<job>/round-<K>/review.md` with a first lin
 - **AND** the branch and the pull request are unchanged by the reviewer
 
 ### Requirement: Reviewer checks the diff against the specs
-The reviewer agent SHALL read the specs that intake names and those of the capabilities whose code the diff touches,
-and give a finding when the diff changes specified behaviour without its spec or a changed spec disagrees with the code.
+The reviewer agent SHALL give a finding when the diff changes behaviour a requirement of `openspec/specs/` states
+without changing that requirement, or adds or changes a requirement that disagrees with the code.
 
 #### Scenario: Behaviour changed without its spec
 - **WHEN** the diff changes what a requirement of `openspec/specs/` says and leaves the spec as it was
 - **THEN** `review.md` has a finding that names the requirement
 
-### Requirement: Gate exit codes
-`tools/factory/gate.py <worktree> <gate.md>` SHALL exit with 0 after writing a PASS verdict, with 1 after writing a
-FAIL verdict, and with 2 when it cannot run: wrong argument count, a path that is not a worktree, a failing git
-command, an interpreter without `unicorn`, or a base worktree it cannot make (`-h` or `--help` prints the usage and
-exits with 0).
+### Requirement: Reviewer notes older spec drift
+The reviewer agent SHALL report a requirement that already disagreed with the code before the branch as a Note, not
+a finding.
+
+#### Scenario: Drift the branch did not cause
+- **GIVEN** a requirement of a touched spec disagrees with code the branch does not change
+- **WHEN** the reviewer writes `review.md`
+- **THEN** the disagreement is under Notes and alone does not make the verdict CHANGES
+
+### Requirement: Reviewer flags rule changes of the specs
+The reviewer agent SHALL say under For the human when the branch changes `openspec/config.yaml`.
+
+#### Scenario: Branch edits the spec rules
+- **WHEN** the diff changes `openspec/config.yaml`
+- **THEN** `review.md` names that change under `## For the human`
+
+### Requirement: Gate exit codes for a verdict
+`tools/factory/gate.py <worktree> <gate.md>` SHALL exit with 0 after writing a PASS verdict and with 1 after writing
+a FAIL verdict.
+
+#### Scenario: Passing branch
+- **WHEN** every check of the gate holds
+- **THEN** `gate.md` starts with `GATE: PASS` and the gate exits with 0
+
+#### Scenario: Failing branch
+- **WHEN** the worktree has an uncommitted change
+- **THEN** `gate.md` starts with `GATE: FAIL` and the gate exits with 1
+
+### Requirement: Gate exits with 2 when it cannot run
+The gate SHALL print `gate: <why>` to stderr and exit with 2, without writing `gate.md`, on a wrong argument count, a
+path that is not a worktree, a failing git command, an interpreter without `unicorn`, or a base worktree it cannot
+make.
 
 #### Scenario: Not a worktree
 - **WHEN** the first argument is a folder without `.git`
 - **THEN** the gate prints `gate: <path> is not a worktree` to stderr and exits with 2
 - **AND** it writes no `gate.md`
 
-#### Scenario: Passing branch
-- **WHEN** every check of the gate holds
-- **THEN** `gate.md` starts with `GATE: PASS` and the gate exits with 0
+### Requirement: Gate help
+The gate SHALL print its usage and exit with 0 when its first argument is `-h` or `--help`.
+
+#### Scenario: Help
+- **WHEN** the gate runs with `--help`
+- **THEN** it prints its usage and exits with 0
 
 ### Requirement: Gate fails a dirty worktree
 The gate SHALL give FAIL when `git status --porcelain` in the worktree is not empty, because it judges the head commit.
@@ -287,9 +386,9 @@ branch cannot change the check that judges it.
 - **AND** a non-zero exit puts `tools/check_content.py failed` into the Problems
 
 ### Requirement: Gate validates changed specs
-When the branch changes a file under `openspec/` since its merge base with `origin/dev`, the gate SHALL run
-`openspec validate --all --strict --no-interactive` in the worktree with the CLI that `OPENSPEC` names, else `openspec`
-on PATH, and give FAIL when it exits non-zero.
+When the branch changes a file under `openspec/` since its merge base with `origin/dev` and the OpenSpec CLI starts,
+the gate SHALL run `openspec validate --all --strict --no-interactive` in the worktree and give FAIL when it exits
+non-zero.
 
 #### Scenario: A spec without a scenario
 - **GIVEN** the CLI on PATH
@@ -297,19 +396,39 @@ on PATH, and give FAIL when it exits non-zero.
 - **THEN** the Problems of `gate.md` have `openspec validate --all --strict failed`
 - **AND** `gate.log` holds the validator's output
 
+#### Scenario: Valid specs
+- **GIVEN** the CLI on PATH
+- **WHEN** the branch edits a spec and the validation exits with 0
+- **THEN** the Summary of `gate.md` has `openspec validate: passed`
+
 #### Scenario: Specs left alone
 - **WHEN** the branch changes nothing under `openspec/`
 - **THEN** the gate runs no validation and its Summary has no `openspec validate` line
 
-### Requirement: Gate skips spec validation without the CLI
-When the branch changes `openspec/` and neither `OPENSPEC` is set nor `openspec` is on PATH, the gate SHALL skip the
-validation without a problem and write `openspec validate: not run, no OpenSpec CLI` with how to provide it in its
-Summary.
+### Requirement: Gate finds the OpenSpec CLI
+The gate SHALL take the OpenSpec CLI from the `OPENSPEC` variable when it is set and not empty, else `openspec` on
+PATH as `shutil.which` finds it.
+
+#### Scenario: Variable over PATH
+- **GIVEN** `OPENSPEC` names an `openspec.cmd` and another `openspec` is on PATH
+- **WHEN** the gate validates
+- **THEN** it runs the one `OPENSPEC` names
+
+### Requirement: Gate skips spec validation without a usable CLI
+When the branch changes `openspec/` and there is no CLI, or the one found cannot be started, the gate SHALL skip the
+validation without a problem, write `openspec validate: not run, <why>` in its Summary, and go on to `gate.md`.
 
 #### Scenario: Machine without Node
-- **WHEN** the gate runs on a branch that edits a spec, on a machine without the OpenSpec CLI
+- **GIVEN** neither `OPENSPEC` is set nor `openspec` is on PATH
+- **WHEN** the gate runs on a branch that edits a spec
 - **THEN** the Summary of `gate.md` has a line starting `openspec validate: not run, no OpenSpec CLI`
 - **AND** that alone does not make the verdict FAIL
+
+#### Scenario: Extensionless shim on Windows
+- **GIVEN** `OPENSPEC` names the extensionless `node_modules/.bin/openspec`, or a file that does not exist
+- **WHEN** the gate runs on Windows on a branch that edits a spec
+- **THEN** the Summary of `gate.md` has a line starting `openspec validate: not run, cannot start`
+- **AND** the gate writes `gate.md` and exits with 0 or 1 by its other checks
 
 ### Requirement: Gate needs an interpreter with unicorn
 The gate SHALL run the quick set with the worktree's `.venv/Scripts/python.exe` or `.venv/bin/python`, else with its
@@ -322,7 +441,7 @@ own interpreter, and exit with 2 when that interpreter cannot import `unicorn`.
 
 ### Requirement: Gate requires a green quick set
 The gate SHALL give FAIL when `tests/run_all.py` (the quick set) reports any test as FAIL, or exits non-zero without
-any per-test result line; SKIP results do not fail it.
+any per-test result line, and SKIP results do not fail it.
 
 #### Scenario: Red test on dev too
 - **GIVEN** a quick-set test fails both on the branch and on its merge base
@@ -334,19 +453,40 @@ any per-test result line; SKIP results do not fail it.
 - **THEN** the quick set adds no problem
 
 ### Requirement: Gate tells new failures from a red base
-For each failing quick-set test the gate SHALL run that test at the branch's merge base with `origin/dev` in a
-throwaway worktree, report the failures that pass there as new, and cache the base results per base commit and
-interpreter under `build/factory/baseline/`.
+For each failing quick-set test the gate SHALL take its result at the branch's merge base with `origin/dev`, run in
+a throwaway worktree, and report it as new unless that result is FAIL.
 
 #### Scenario: Branch breaks a test
 - **GIVEN** a test passes at the merge base and fails on the branch
 - **WHEN** the gate runs
-- **THEN** the Problems have `new test failures (pass on the base <sha7>): <test>`
+- **THEN** the Problems have `new test failures (they do not fail on the base <sha7>, or the base has no such test): <test>`
+
+#### Scenario: A failing test the branch adds
+- **GIVEN** the branch adds a test to `tests/run_all.py` that fails, and breaks another test
+- **WHEN** the gate runs
+- **THEN** both are reported as new failures, not as red on the base
+
+### Requirement: Gate asks the base which tests it has
+The gate SHALL run `tests/run_all.py --list` in the base worktree and run `--only` there with just the failing tests
+that list names, so a test the base lacks does not stop the base run.
+
+#### Scenario: Base without the new test
+- **GIVEN** failing tests `new_test`, which the base does not list, and `old_test`
+- **WHEN** the gate takes the base results
+- **THEN** the base runs `tests/run_all.py --only old_test`
+
+### Requirement: Gate caches base results
+The gate SHALL cache base results per base commit and interpreter in `build/factory/baseline/<base>-<py>-v2.json`,
+keeping a test the base lacks and each test the base run printed a result for, and not a test it printed none for.
 
 #### Scenario: Second run on the same base
 - **GIVEN** an earlier gate run cached that test's base result for this base and interpreter
 - **WHEN** the gate runs again
 - **THEN** it takes the base result from the cache without a new base worktree
+
+#### Scenario: No result line at the base
+- **WHEN** the base run prints no result line for a listed test
+- **THEN** the test counts as new and the cache does not keep it
 
 ### Requirement: Gate report files
 The gate SHALL write `<gate.md>` with the lines `GATE: PASS|FAIL`, `COMMIT: <sha>` and `BASE: <sha>`, a summary, the
@@ -386,42 +526,56 @@ and `build` work runs beside each other.
 - **THEN** both run at once
 
 ### Requirement: Game and measure runs run alone
-`lock.py` SHALL start a `game` or `measure` command only when it holds `exclusive.lock`, no `cc`, `tests` or `build`
-work holds a lock, `build/.gpu-run.lock` is free and no `totk.exe` process runs (off Windows: no `totk` that `pgrep -x`
-finds; none counted without `pgrep`), and new `cc`, `tests` and `build` work waits while it runs.
+`lock.py` SHALL start a `game` or `measure` command only while it holds `exclusive.lock`, no `cc`, `tests` or `build`
+work holds a lock, `build/.gpu-run.lock` is free and no game process runs.
 
 #### Scenario: Measure while a build runs
 - **GIVEN** a `build` command holds its lock
 - **WHEN** `lock.py measure -- python tools/run_game.py --quiet ...` starts
 - **THEN** it takes `exclusive.lock`, waits until the build ends, then runs
 
-#### Scenario: Build during a game run
-- **GIVEN** a `game` command runs
-- **WHEN** `lock.py build -- python tools/build_game.py ...` starts
-- **THEN** it waits until the game command ends
-
 #### Scenario: Timed run started by hand
 - **GIVEN** `tools/run_game.py --quiet` started outside the factory holds `build/.gpu-run.lock`
 - **WHEN** any `lock.py <class> -- <command>` starts
 - **THEN** it waits until that lock is free
 
+### Requirement: Game processes seen by the lock
+`lock.py` SHALL count a running `totk.exe` on Windows, and elsewhere a `totk` process that `pgrep -x` finds, as a
+game process, and none where `pgrep` is missing.
+
+#### Scenario: Game started by hand
+- **GIVEN** a person started `totk.exe` on Windows without `lock.py`
+- **WHEN** `lock.py game -- ...` starts
+- **THEN** it waits until that process ends
+
+### Requirement: Work waits for a game or measure run
+While a `game` or `measure` command runs, `lock.py` SHALL make new `cc`, `tests` and `build` work wait until it ends.
+
+#### Scenario: Build during a game run
+- **GIVEN** a `game` command runs
+- **WHEN** `lock.py build -- python tools/build_game.py ...` starts
+- **THEN** it waits until the game command ends
+
 ### Requirement: Dashboard reports the factory state
-`tools/factory/dashboard.py` SHALL report every job folder (a folder with a numeric name) under `build/factory/` with its steps and first-line
-verdicts, its next step and its pull request, plus the lock holders, running game processes and worktrees, as
-`build/factory/dashboard.html` (no argument), as JSON (`--json`), or served on `127.0.0.1` (`--serve [PORT]`).
+`tools/factory/dashboard.py` SHALL report every job folder with a numeric name under `build/factory/`, with its steps,
+first-line verdicts, next step and pull request, plus the lock holders, running game processes and worktrees.
 
 #### Scenario: Default run
 - **WHEN** `python tools/factory/dashboard.py` runs
 - **THEN** it writes `build/factory/dashboard.html`, prints its path and exits with 0
 - **AND** the page reloads itself every 30 seconds
 
-#### Scenario: Served
-- **WHEN** `dashboard.py --serve` runs
-- **THEN** `http://127.0.0.1:8765/` returns the page built for that request and `/status.json` returns the JSON
-
 #### Scenario: Unknown argument
 - **WHEN** `dashboard.py --foo` runs
 - **THEN** it prints its usage and exits with 1
+
+### Requirement: Dashboard as JSON or served
+`dashboard.py` SHALL print the same report as JSON with `--json` and serve it on `127.0.0.1` with `--serve [PORT]`,
+port 8765 by default, building it again for each request.
+
+#### Scenario: Served
+- **WHEN** `dashboard.py --serve` runs
+- **THEN** `http://127.0.0.1:8765/` returns the page built for that request and `/status.json` returns the JSON
 
 ### Requirement: Needs a person list
 The dashboard SHALL list under "Needs a person" (`needs_person` in the JSON) each job without `done.md` whose last
@@ -439,17 +593,6 @@ CHANGES, NEEDS HUMAN or DROPPED.
 - **THEN** that job is not under "Needs a person"
 
 ## Open Questions
-- An answered ASK is to be picked up by running `/totk-factory <n>` again, with intake running anew
-  (`tools/factory/SKILL.md`, **Intake**), but ASK writes `done.md`, and the resume table says a job with `done.md`
-  needs nothing; no step moves that `done.md` aside as **Feedback** does. How does a rerun after an answer get past
-  `done.md`?
-- **Start** writes `active` before it reads the issue, and a closed issue stops there without `done.md` and without
-  clearing `active` (`tools/factory/SKILL.md`, **Start**), so the next `/totk-factory <m>` is refused under "One job at
-  a time" until a drop. Should a closed issue clear `active` or write `done.md`?
-- **Feedback** starts a round "with a fresh budget of 3", but **Review** tests the round number `K` against 3 and
-  `tools/factory/SKILL.md` does not say how a feedback round is numbered; if `K` keeps counting, a CHANGES on a feedback
-  round after round 3 goes straight to **Finish** (`tools/factory/SKILL.md`, **Review** and **Other commands**). How
-  is the budget counted after feedback?
 - `tools/factory/agents/intake.md` says the intake runs "no command that changes anything" but also tells it to run
   `tools/fetch_refs.sh` when a `refs/` folder is missing, which clones into the checkout's `refs/`. Is that the one
   intended exception?
@@ -460,9 +603,6 @@ CHANGES, NEEDS HUMAN or DROPPED.
   appear there. Which is intended?
 - README.md says the dashboard "changes nothing", but it creates `build/factory/` and, through
   `lock.heavy_holders()`, deletes stale lock files under `build/factory/locks/heavy/`. Is that within "changes nothing"?
-- `gate.py` `base_results()` runs `tests/run_all.py --only <failed tests>` at the base; when one of them is unknown to
-  the base's `run_all.py` (a test the branch adds), it exits with 2 and prints no per-test line, so every failing
-  test is counted as red on the base, not as new. Should a test unknown to the base count as new?
 - `gate.py` exits with 2 before writing `gate.md`, so a `gate.md` of an earlier run stays in place; an uncaught
   exception (for example an unreadable baseline cache file) exits with 1, the FAIL code, also without writing
   `gate.md`. The skill's `COMMIT:` check catches a stale file, but should the gate write a verdict file for these?
