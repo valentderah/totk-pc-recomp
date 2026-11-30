@@ -468,8 +468,10 @@ static void replay_main(void *arg) {
         plat_mutex_lock(&rl);
         if (it.kind == RI_SUBMIT || it.kind == RI_PRESENT) r_value_done = it.value;
         if (it.kind == RI_SUBMIT) r_submit_done = it.submit_no;
-        else if (it.kind == RI_PRESENT || it.kind == RI_RELEASE) r_presents_done++;
-        else pending_remove_locked(it.pend);
+        // Only presents count toward the frame bound: a texture release is queued without counting as a present, so
+        // counting it here would let the game run one more frame ahead of the replay for every release.
+        else if (it.kind == RI_PRESENT) r_presents_done++;
+        else if (it.kind != RI_RELEASE) pending_remove_locked(it.pend);
         r_busy = 0;
         plat_cond_broadcast(&rcv);
     }
