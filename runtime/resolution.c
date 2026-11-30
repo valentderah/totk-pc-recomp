@@ -591,7 +591,7 @@ static void res_grass_range(void) {
     memcpy(page + 128, f, sizeof f);
     memcpy(page + 136, t, sizeof t);
     memcpy(page + 144, &half, sizeof half);
-    if (RT_V110) {
+    if (RT_V110 || RT_V111) {   // the blade and cross-grass distance sites of patches-v110.txt / v111.txt
         float inverse = 100.0f / (float)pct;
         memcpy(page + 148, &inverse, sizeof inverse);
     }

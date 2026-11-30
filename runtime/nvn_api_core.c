@@ -503,11 +503,13 @@ void nvn_sync_fence(sync_t *s, uint64_t fence) {
 // pa_fence: the newest fence at the latest present and the one before, present thread only for writes. pa_guard: the
 // newest value the game was told is done early.
 static uint64_t pa_fence[2], pa_guard;
-// The return address of that wait. 1.1.0: 0x7000b39aa4, 1.2.1: 0x7000b23dfc, 1.4.3: 0x70002db99c. The second
-// nvnSyncWait in 1.1.0 f_7000b39a00 and 1.4.3 f_70002db8ac uses the per-frame sync, like on 1.2.1; the first
-// call waits on one object's sync behind a mode check. 0: no site known, the switch stays off.
+// The return address of that wait. 1.1.0: 0x7000b39aa4, 1.1.1: 0x7000b03188, 1.2.1: 0x7000b23dfc, 1.4.3:
+// 0x70002db99c. The second nvnSyncWait in 1.1.0 f_7000b39a00, 1.1.1 f_7000b030e4 (the same +0xa4) and 1.4.3
+// f_70002db8ac uses the per-frame sync, like on 1.2.1; the first call waits on one object's sync behind a mode
+// check. 0: no site known, the switch stays off.
 static uint64_t frame_wait_lr(void) {
     if (rt_game_version == 110) return 0x7000b39aa4ull;
+    if (rt_game_version == 111) return 0x7000b03188ull;
     return rt_game_version == 121 ? 0x7000b23dfcull : rt_game_version == 143 ? 0x70002db99cull : 0;
 }
 // TOTK_SYNC_AHEAD=check (vk_ahead.c): the wait stays exact; the presents and the wait note what the one-frame-late
