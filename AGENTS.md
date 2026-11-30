@@ -36,7 +36,7 @@ This repository is public. Game data lives outside it and every derived file sta
 
 ## Pull requests
 
-Preparing a pull request: target `dev`; the checks by changed area, the proof and the performance runs it carries are in [CONTRIBUTING.md](CONTRIBUTING.md), "Pull requests". Reviewing one: [docs/pr-review-kit/](docs/pr-review-kit/).
+Preparing a pull request: target `dev`; the checks by changed area, the proof and the performance runs it carries are in [CONTRIBUTING.md](CONTRIBUTING.md), "Pull requests". Reviewing one: [docs/pr-review-kit/](docs/pr-review-kit/). A change to behaviour that [openspec/specs/](openspec/specs/) describes updates that spec in the same pull request.
 
 ## Software factory (totk-factory)
 
