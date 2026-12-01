@@ -140,7 +140,7 @@ double gfx_window_refresh_hz(void) { return plat_cas32(&g_rate_mhz, 0, 0) / 1000
 static PlatRMutex g_pl;
 static VkSwapchainKHR g_sc;
 static VkFormat g_sc_fmt;
-static int g_sc_hdr;                        // HDR10 (TOTK_HDR, vk_hdr.c): PQ code values in Rec. 2020
+static int g_sc_hdr;                        // VK_HDR_* from vk_hdr_surface_format
 static VkExtent2D g_sc_ext;
 static int g_scaler;                        // the last present: 0 the game image 1:1, 1 scaled by the blit, 2 by FSR
 static uint32_t g_sc_n;
@@ -642,7 +642,7 @@ static int build_swapchain(void) {
     g_sc_fmt = sf.format;
     g_sc_hdr = hdr;
     vk_hdr_set_active(hdr);
-    if (hdr) vk_hdr_metadata(g_sc, 1);
+    if (hdr == VK_HDR_HDR10) vk_hdr_metadata(g_sc, 1);
     g_sc_ext = ext;
     g_sc_n = MAX_IMAGES;
     vkGetSwapchainImagesKHR(c->device, g_sc, &g_sc_n, g_sc_img);
@@ -691,7 +691,7 @@ static void sync_barrier(VkCommandBuffer cb, VkImage img, VkImageLayout from, Vk
 
 static int ensure_capture_buffer(void) {
     VkCtx *c = vk_ctx();
-    VkDeviceSize need = (VkDeviceSize)g_sc_ext.width * g_sc_ext.height * 4;
+    VkDeviceSize need = (VkDeviceSize)g_sc_ext.width * g_sc_ext.height * (g_sc_hdr == VK_HDR_SCRGB ? 8 : 4);
     if (g_cap_buf && g_cap_size == need) return 1;
     free_capture();
     VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = need, .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
@@ -838,7 +838,7 @@ static void save_capture(const char *path) {
     uint8_t *px = malloc(n);
     if (!px) return;
     int bgra = g_sc_fmt == VK_FORMAT_B8G8R8A8_UNORM || g_sc_fmt == VK_FORMAT_B8G8R8A8_SRGB;
-    if (g_sc_hdr) vk_hdr_to_srgb8(g_cap_ptr, px, n / 4, g_sc_fmt == VK_FORMAT_A2R10G10B10_UNORM_PACK32);
+    if (g_sc_hdr) vk_hdr_to_srgb8(g_cap_ptr, px, n / 4, g_sc_fmt);
     else for (size_t i = 0; i < n; i += 4) {
         px[i] = g_cap_ptr[i + (bgra ? 2 : 0)];
         px[i + 1] = g_cap_ptr[i + 1];
@@ -933,7 +933,7 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) goto out;     // lost, not ready: skip the frame
     if (r == VK_SUBOPTIMAL_KHR) plat_xchg32(&g_dirty, 1);
     vkResetFences(c->device, 1, &g_fence[slot]);
-    if (g_sc_hdr) vk_hdr_metadata(g_sc, 0);   // a changed peak or white goes to the display
+    if (g_sc_hdr == VK_HDR_HDR10) vk_hdr_metadata(g_sc, 0);   // a changed peak or white goes to the display
     if (g_th_pending[slot]) {   // that fence has signalled: the thumbnail its submission wrote is complete
         g_th_tag[g_th_pending[slot] % (uint64_t)g_th_n] = g_th_pending[slot];
         g_th_pending[slot] = 0;
@@ -996,10 +996,10 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
     VkFormat pfmt = graded ? VK_FORMAT_R16G16B16A16_SFLOAT : fmt;
     const int *prect = graded ? grect : rect;
     // FSR (TOTK_UPSCALER) when the picture's rectangle is larger than the crop; else the bilinear blit
-    int hdr10 = g_sc_hdr && graded;
-    int fsr = general && vk_fsr_record(cb, slot, psrc, pfmt, graded ? cw : w, graded ? ch : h, prect, dst, to, hdr10);
+    int hdr_output = graded ? g_sc_hdr : VK_HDR_SDR;
+    int fsr = general && vk_fsr_record(cb, slot, psrc, pfmt, graded ? cw : w, graded ? ch : h, prect, dst, to, hdr_output);
     g_scaler = fsr ? 2 : cw != to[2] || ch != to[3];
-    if (!fsr) present_blit(cb, psrc, dst, prect, to, general, hdr10);
+    if (!fsr) present_blit(cb, psrc, dst, prect, to, general, hdr_output == VK_HDR_HDR10);
     // last: the image's layout, and the stage and access of its last write, as each step leaves it
     VkImageLayout last = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     VkPipelineStageFlags2 last_stage = VK_PIPELINE_STAGE_2_TRANSFER_BIT;

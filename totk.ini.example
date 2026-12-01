@@ -398,6 +398,8 @@
 # display's peak); hdr_game_nits is the picture's white (paper white, 203 is the HDR reference) and hdr_ui_nits the
 # HUD's and the menu's. hdr is read at start, the nits at once. The colour profile above is for SDR only.
 # hdr = 0
+# HDR output format preference: auto, hdr10, scrgb. scRGB uses a floating-point output when the display offers it.
+# hdr_format = auto
 # hdr_peak_nits = 1000
 # hdr_game_nits = 203
 # hdr_ui_nits = 203
@@ -409,6 +411,10 @@
 # Dither the final 10-bit output after scaling. Takes effect immediately.
 # hdr_dither = 1
 # hdr_dither_strength = 100
+# Scale the HDR extension above game white, in percent. Zero holds highlights at game white.
+# hdr_highlight_boost = 100
+# Move highly saturated HDR colours toward Display P3, in percent.
+# hdr_color_expansion = 0
 
 [language]
 # Language: a Windows locale such as de-DE, or a Switch code (en-US, ja, zh-Hant, ...). Default: the Windows locale.

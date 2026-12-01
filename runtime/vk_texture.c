@@ -480,9 +480,10 @@ static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init) {
     // mantissa bits in blue, which can leave visible steps in the sky even before the HDR10 output is quantized.
     // Game storage shaders can declare the packed format in their SPIR-V. The contact-shadow pass has both variants.
     int fp16 = 0;
-    if (f.vk == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && d->target == NVN_TEXTURE_TARGET_2D && samples == 1 &&
+    if (f.vk == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && type == VK_IMAGE_TYPE_2D && samples == 1 &&
         (d->flags & (NVN_TEXTURE_FLAGS_COMPRESSIBLE | NVN_TEXTURE_FLAGS_DISPLAY)) &&
-        !(d->flags & (NVN_TEXTURE_FLAGS_IMAGE | NVN_TEXTURE_FLAGS_SPARSE)) && nvn_gpu_only(k->addr) &&
+        !(d->flags & (NVN_TEXTURE_FLAGS_IMAGE | NVN_TEXTURE_FLAGS_SPARSE)) &&
+        !t->has_layout && nvn_gpu_only(k->addr) &&
         vk_hdr_active() && cfg_bool("TOTK_HDR_SCENE_FP16")) {
         VkFormatFeatureFlags required = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
             VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
@@ -490,7 +491,7 @@ static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init) {
             VK_FORMAT_FEATURE_BLIT_DST_BIT;
         VkImageCreateInfo candidate = ci;
         candidate.format = VK_FORMAT_R16G16B16A16_SFLOAT;
-        if (w >= 640 && vk_contact_strength()) {
+        if (d->target == NVN_TEXTURE_TARGET_2D && w >= 640 && vk_contact_strength()) {
             candidate.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
             required |= VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT;
         }
@@ -570,7 +571,8 @@ static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init) {
     p->scale = (uint8_t)scale;
     if (fp16) {
         static volatile int32_t n_hdr;
-        log_limited(&n_hdr, "HDR scene: %ux%u R11G11B10F render target backed by RGBA16F (%u levels)", w, h, levels);
+        log_limited(&n_hdr, "HDR scene: %ux%u R11G11B10F render target backed by RGBA16F (%u levels, %u layers)",
+                    w, h, levels, layers);
     }
 
     if (!defer_init) init_new(e);

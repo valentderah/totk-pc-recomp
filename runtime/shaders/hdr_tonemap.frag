@@ -28,7 +28,7 @@ layout(location = 0) out vec4 color;
 
 layout(set = 0, binding = 0, std140) uniform SupportBuffer {
     vec4 pad[92];
-    vec4 hdr;   // byte 1472 (vk_exec_draw.c support_fill): game white / HUD white, peak / game white, hue correction
+    vec4 hdr;   // byte 1472 (vk_exec_draw.c support_fill): game white / HUD white, peak / game white, hue correction, boost
 } support_buffer;
 layout(set = 0, binding = 1) uniform sampler2D fp_t_tcb_8;
 layout(set = 0, binding = 2) uniform sampler2D fp_t_tcb_A;
@@ -319,6 +319,9 @@ void main() {
     // RenoDX's default BT.709 clamp is a non-negative clamp. Final display mapping is per-channel Neutwo in BT.2020,
     // which allows bright colors to converge toward white instead of preserving max-channel RGB ratios.
     c = max(c, vec3(0.0));
+    // Scale the portion above game white without changing the hue or the midtones.
+    float top = maxc(c), boost = support_buffer.hdr.w;
+    if (top > 1.0 && boost != 1.0) c *= (1.0 + (top - 1.0) * boost) / top;
     c = per_channel_neutwo_bt2020(c, peak);
 
     // Fold RenoDX's default 2.2 intermediate gamma correction into this native linear path. RenoDX first maps the

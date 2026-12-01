@@ -157,7 +157,7 @@ static void bind_pass(VkCommandBuffer cb, VkPipeline p, VkImageView in, VkImageV
 }
 
 int vk_fsr_record(VkCommandBuffer cb, unsigned slot, VkImage src, VkFormat fmt, int sw, int sh, const int crop[4],
-                  VkImage dst, const int out[4], int hdr10) {
+                  VkImage dst, const int out[4], int hdr_output) {
     int cw = crop[2], ch = crop[3];
     uint32_t dw = (uint32_t)out[2], dh = (uint32_t)out[3];
     if (strcmp(cfg_value("TOTK_UPSCALER"), "fsr") || (dw <= (uint32_t)cw && dh <= (uint32_t)ch) || !fmt) return 0;
@@ -198,12 +198,13 @@ int vk_fsr_record(VkCommandBuffer cb, unsigned slot, VkImage src, VkFormat fmt, 
     if (sharp > 0) {
         barrier(cb, F.img[0], VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, CS, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
                 CS, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-        float rcas[8] = {(float)dw, (float)dh, (float)(100 - sharp) / 50.0f, 0, 0, 0, 0, 0};
+        float scale = hdr_output == VK_HDR_SCRGB ? (float)cfg_double("TOTK_HDR_PEAK_NITS") / 80.0f : 1.0f;
+        float rcas[8] = {(float)dw, (float)dh, (float)(100 - sharp) / 50.0f, scale, 0, 0, 0, 0};
         bind_pass(cb, F.rcas, F.view[0], F.view[1], rcas);
         vkCmdDispatch(cb, gx, gy, 1);
         last = 1;
     }
-    VkImage output = hdr10 ? vk_hdr_dither(cb, F.img[last], F.view[last], out) : VK_NULL_HANDLE;
+    VkImage output = hdr_output == VK_HDR_HDR10 ? vk_hdr_dither(cb, F.img[last], F.view[last], out) : VK_NULL_HANDLE;
     if (!output) {
         output = F.img[last];
         barrier(cb, output, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, CS, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,

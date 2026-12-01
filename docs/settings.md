@@ -201,9 +201,12 @@ Many rows below are developer tools that only act together with another setting 
 
 | Setting | Effect |
 |---|---|
+| `hdr_format` (default `auto`) | HDR output preference. Auto prefers HDR10 with scRGB available as a fallback. Choose `scrgb` to prefer a floating-point linear signal and bypass the 10-bit PQ step. Takes effect after restart. |
 | `hdr_scene_fp16` (default `1`) | On an active HDR10 swapchain, eligible GPU-only R11G11B10F render targets use RGBA16F. The blue channel goes from 5 to 10 mantissa bits before tone mapping. Requires Vulkan format support and uses up to twice the storage for those targets. The contact-shadow pass supports both formats. The game's storage-image targets retain their declared format. Set to `0` to compare with the packed scene. Takes effect after restart. |
 | `hdr_dither` (default `1`) | Stochastically rounds the HDR10 picture to adjacent PQ codes after scaling or sharpening. The screen-space pattern is stable between frames. Set to `0` to compare with ordinary rounding. Applies immediately. |
 | `hdr_dither_strength` (default `100`) | Sets the amount of HDR10 output dithering in percent. Zero uses ordinary rounding. Applies immediately. |
+| `hdr_highlight_boost` (default `100`) | Scales the HDR extension above game white, from 0 to 200 percent. Applies immediately. |
+| `hdr_color_expansion` (default `0`) | Moves highly saturated HDR colours toward Display P3, from 0 to 100 percent. Applies immediately. |
 
 F1 → Screen shows the picture controls for the active output. The HDR switch is available in both modes. Drag a visible slider with the mouse or step it with left and right.
 

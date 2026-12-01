@@ -519,7 +519,7 @@ static int buffer_side(const VkExec *ex, const Sub *s, uint64_t addr, uint64_t *
 static int copy_fp16_buffer(VkExec *ex, const Sub *s, VkBuffer buffer, VkBufferImageCopy copy, int to_image) {
     VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
                             .format = VK_FORMAT_B10G11R11_UFLOAT_PACK32, .extent = {s->w, s->h, 1},
-                            .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
+                            .mipLevels = 1, .arrayLayers = s->nz, .samples = VK_SAMPLE_COUNT_1_BIT,
                             .tiling = VK_IMAGE_TILING_OPTIMAL,
                             .usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT};
     VkImage packed;
@@ -528,7 +528,7 @@ static int copy_fp16_buffer(VkExec *ex, const Sub *s, VkBuffer buffer, VkBufferI
         warn_once(W_BUFFER, "HDR scene: packed texture transfer image allocation failed");
         return 0;
     }
-    const VkImageSubresourceLayers layer = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    const VkImageSubresourceLayers layer = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, s->nz};
     const VkOffset3D end = {(int32_t)s->w, (int32_t)s->h, 1};
     const VkOffset3D origin = sub_offset(s);
     const VkOffset3D edge = {origin.x + end.x, origin.y + end.y, 1};
@@ -537,7 +537,7 @@ static int copy_fp16_buffer(VkExec *ex, const Sub *s, VkBuffer buffer, VkBufferI
         .dstStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT, .dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT,
         .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = general,
         .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-        .image = packed, .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+        .image = packed, .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, s->nz}};
     VkDependencyInfo dep = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1,
                             .pImageMemoryBarriers = &first};
     vkCmdPipelineBarrier2(ex->cb, &dep);

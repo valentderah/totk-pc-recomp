@@ -53,6 +53,7 @@ void vk_queue_lock(void);
 void vk_queue_unlock(void);
 int vk_exec_replay_workers(void);
 int vk_hdr_active(void);
+int vk_hdr_is_pq(void);
 void res_sizes(unsigned out[2], unsigned scene[2]);
 double frame_step_limit_hz(void);
 uint64_t gfx_presents_shown(void);   // gfx_present.c
@@ -861,15 +862,22 @@ static void tab_screen(float scale) {
     opt_group(UI_MENU_HDR_GROUP);
     opt_toggle("TOTK_HDR", UI_MENU_HDR, UI_MENU_HDR_DESC);
     if (hdr_active) {
+        const char *const formats[] = {"auto", "hdr10", "scrgb"};
+        const char *const names[] = {menu_text(UI_MENU_AUTO), "HDR10", "scRGB"};
+        opt_choice_list("TOTK_HDR_FORMAT", UI_MENU_HDR_FORMAT, formats, names, 3, UI_MENU_HDR_FORMAT_DESC);
         opt_slider_track("TOTK_HDR_PEAK_NITS", UI_MENU_HDR_PEAK, 400, 10000, UI_MENU_HDR_PEAK_DESC, 50, "%.0f");
         opt_slider_track("TOTK_HDR_GAME_NITS", UI_MENU_HDR_GAME, 80, 500, UI_MENU_HDR_GAME_DESC, 5, "%.0f");
         opt_slider_track("TOTK_HDR_UI_NITS", UI_MENU_HDR_UI, 80, 500, UI_MENU_HDR_UI_DESC, 5, "%.0f");
         opt_slider_track("TOTK_HDR_HUE", UI_MENU_HDR_HUE, 0, 100, UI_MENU_HDR_HUE_DESC, 5, "%.0f %%");
+        opt_slider_track("TOTK_HDR_HIGHLIGHT_BOOST", UI_MENU_HDR_BOOST, 0, 200, UI_MENU_HDR_BOOST_DESC, 5, "%.0f %%");
+        opt_slider_track("TOTK_HDR_COLOR_EXPANSION", UI_MENU_HDR_EXPANSION, 0, 100, UI_MENU_HDR_EXPANSION_DESC, 5, "%.0f %%");
         opt_toggle("TOTK_HDR_SCENE_FP16", UI_MENU_HDR_SCENE_FP16, UI_MENU_HDR_SCENE_FP16_DESC);
-        opt_toggle("TOTK_HDR_DITHER", UI_MENU_HDR_DITHER, UI_MENU_HDR_DITHER_DESC);
-        if (cfg_bool("TOTK_HDR_DITHER"))
-            opt_slider_track("TOTK_HDR_DITHER_STRENGTH", UI_MENU_HDR_DITHER_STRENGTH, 0, 100, UI_MENU_HDR_DITHER_DESC,
-                             5, "%.0f %%");
+        if (vk_hdr_is_pq()) {
+            opt_toggle("TOTK_HDR_DITHER", UI_MENU_HDR_DITHER, UI_MENU_HDR_DITHER_DESC);
+            if (cfg_bool("TOTK_HDR_DITHER"))
+                opt_slider_track("TOTK_HDR_DITHER_STRENGTH", UI_MENU_HDR_DITHER_STRENGTH, 0, 100, UI_MENU_HDR_DITHER_DESC,
+                                 5, "%.0f %%");
+        }
     }
     opt_end();
 }

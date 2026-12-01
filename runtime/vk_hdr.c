@@ -1,4 +1,4 @@
-// HDR output (TOTK_HDR=1): an HDR10 swapchain (Rec. 2020 primaries, PQ) and a game picture with highlights above the
+// HDR output (TOTK_HDR=1): an HDR10 or scRGB swapchain and a game picture with highlights above the
 // SDR white. Settings: TOTK_HDR (read at start), TOTK_HDR_PEAK_NITS (the display's peak), TOTK_HDR_GAME_NITS (the
 // picture's white, "paper white") and TOTK_HDR_UI_NITS (the HUD's and this menu's white), the three read when the
 // settings change. With TOTK_HDR=0 nothing here runs and the present is what it was.
@@ -15,7 +15,7 @@
 //    draw into it leaves the window texture, decoded from sRGB: menus and movies stay SDR at the HUD's white.
 //    The present is queued before the next frame's work (vk_backend.c), so the float target is read before the game
 //    draws into it again.
-// 3. vk_hdr_encode: on the present, the crop rectangle goes to PQ code values in an RGBA16F image (shaders/hdr_encode.comp)
+// 3. vk_hdr_encode: on the present, the crop rectangle goes to PQ or scRGB in an RGBA16F image (shaders/hdr_encode.comp)
 //    that FSR 1 or the blit scale into the swapchain. vk_hdr_ui_*: the in-game menu draws into an RGBA8 image and
 //    shaders/hdr_ui.frag blends it onto the swapchain at the HUD's white.
 // The tonemap's colour reconstruction is adapted from RenoDX's TotK mod by souperman9 and Musa on ShortFuse's RenoDX
@@ -52,7 +52,7 @@ void vk_hdr_off(void) { g_wanted = 0; }
 
 // The three nits, read again when the settings change. The replay (every draw's support buffer) and the present
 // thread read them: an update fills the snapshot not in use and then publishes it.
-typedef struct { float peak, game, ui, hue; } Nits;
+typedef struct { float peak, game, ui, hue, boost, expansion; } Nits;
 static struct { unsigned seen; int cur; Nits snap[2]; PlatMutex lock; } N = {.seen = ~0u, .lock = PLAT_MUTEX_INIT};
 
 static Nits nits(void) {
@@ -65,6 +65,8 @@ static Nits nits(void) {
             n->game = fmaxf((float)cfg_double("TOTK_HDR_GAME_NITS"), 80.0f);
             n->ui = fmaxf((float)cfg_double("TOTK_HDR_UI_NITS"), 80.0f);
             n->hue = fminf(fmaxf((float)cfg_double("TOTK_HDR_HUE"), 0.0f), 100.0f) / 100.0f;
+            n->boost = fminf(fmaxf((float)cfg_double("TOTK_HDR_HIGHLIGHT_BOOST"), 0.0f), 200.0f) / 100.0f;
+            n->expansion = fminf(fmaxf((float)cfg_double("TOTK_HDR_COLOR_EXPANSION"), 0.0f), 100.0f) / 100.0f;
             __atomic_store_n(&N.cur, !N.cur, __ATOMIC_RELEASE);
             __atomic_store_n(&N.seen, v, __ATOMIC_RELEASE);
         }
@@ -78,7 +80,7 @@ void vk_hdr_support(float out[4]) {
     out[0] = n.game / n.ui;                              // the picture's white against the HUD's
     out[1] = n.peak > n.game ? n.peak / n.game : 1.0f;   // the peak against the picture's white
     out[2] = n.hue;                                      // hue correction of highlights (hdr_tonemap.frag)
-    out[3] = 0;
+    out[3] = n.boost;
 }
 
 // ---- 1. the tonemap shader
@@ -242,7 +244,7 @@ void vk_hdr_shader_swap(uint32_t **spirv, uint64_t *words) {
 // ---- 2. the picture the window texture is copied from
 
 int vk_hdr_track;                 // vk_exec_draw.c calls vk_hdr_draw: set at the first present with TOTK_HDR=1
-static volatile int32_t g_active;   // the swapchain is HDR10 (gfx_present.c vk_hdr_set_active)
+static volatile int32_t g_active;   // the swapchain's encoding (gfx_present.c build_swapchain)
 static PlatMutex rec_lock = PLAT_MUTEX_INIT;
 // Per presented window image: what the last draw in replay order copied, and where that draw is. Chunks of a replay
 // record at once, so a draw of an earlier chunk can get here after one of a later chunk.
@@ -251,6 +253,7 @@ static int nrecs;
 
 void vk_hdr_set_active(int on) { plat_xchg32(&g_active, on); }
 int vk_hdr_active(void) { return plat_cas32(&g_active, 0, 0); }
+int vk_hdr_is_pq(void) { return vk_hdr_active() == VK_HDR_HDR10; }
 
 static int is_float(VkFormat f) {
     return f == VK_FORMAT_B10G11R11_UFLOAT_PACK32 || f == VK_FORMAT_R16G16B16A16_SFLOAT ||
@@ -312,8 +315,7 @@ void vk_hdr_image_gone(VkImage image) {   // a texture image went away: forget i
 
 // ---- swapchain
 
-// With TOTK_HDR=1, the HDR10 format among the surface's (10-bit UNORM, ST 2084): 1 with *out set, else 0 and the
-// reason logged once.
+// Set out to the preferred usable HDR surface format and return its encoding.
 int vk_hdr_surface_format(const VkSurfaceFormatKHR *f, uint32_t n, VkSurfaceFormatKHR *out) {
     if (!vk_hdr_wanted()) return 0;
     static int logged;
@@ -324,17 +326,34 @@ int vk_hdr_surface_format(const VkSurfaceFormatKHR *f, uint32_t n, VkSurfaceForm
             o += snprintf(b + o, sizeof b - (size_t)o, " %d/%d", (int)f[i].format, (int)f[i].colorSpace);
         rt_log("hdr: surface formats (VkFormat/VkColorSpaceKHR):%s", b);
     }
-    for (int pass = 0; pass < 2; pass++)
-        for (uint32_t i = 0; i < n; i++)
-            if (f[i].colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT &&
-                f[i].format == (pass ? VK_FORMAT_A2R10G10B10_UNORM_PACK32 : VK_FORMAT_A2B10G10R10_UNORM_PACK32)) {
-                *out = f[i];
-                if (!logged) rt_log("hdr: HDR10 swapchain (format %d)", (int)f[i].format);
-                logged = 1;
-                return 1;
+    const char *pref = cfg_value("TOTK_HDR_FORMAT");
+    const int scrgb_first = !strcmp(pref, "scrgb");
+    const VkSurfaceFormatKHR formats[] = {
+        {VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_COLOR_SPACE_HDR10_ST2084_EXT},
+        {VK_FORMAT_A2R10G10B10_UNORM_PACK32, VK_COLOR_SPACE_HDR10_ST2084_EXT},
+        {VK_FORMAT_R16G16B16A16_SFLOAT, VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT},
+    };
+    VkFormatFeatureFlags need = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT |
+                                VK_FORMAT_FEATURE_BLIT_DST_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT |
+                                VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+    for (int pass = 0; pass < 3; pass++) {
+        int k = (pass + (scrgb_first ? 2 : 0)) % 3;
+        for (uint32_t i = 0; i < n; i++) {
+            if (f[i].format != formats[k].format || f[i].colorSpace != formats[k].colorSpace) continue;
+            int scrgb = k == 2;
+            if (scrgb) {
+                VkFormatProperties props;
+                vkGetPhysicalDeviceFormatProperties(vk_ctx()->phys, f[i].format, &props);
+                if ((props.optimalTilingFeatures & need) != need) continue;
             }
+            *out = f[i];
+            if (!logged) rt_log("hdr: %s swapchain (format %d)", scrgb ? "scRGB" : "HDR10", (int)f[i].format);
+            logged = 1;
+            return scrgb ? VK_HDR_SCRGB : VK_HDR_HDR10;
+        }
+    }
     if (!logged)
-        rt_log("hdr: the display offers no HDR10 format, so the picture stays SDR (Windows: turn on \"Use HDR\" in the "
+        rt_log("hdr: the display offers no usable HDR10 or scRGB format, so the picture stays SDR (Windows: turn on \"Use HDR\" in the "
                "display settings; Linux: a Wayland compositor with colour management and HDR on)");
     logged = 1;
     return 0;
@@ -464,7 +483,7 @@ static int init(VkCtx *c) {
                               .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .maxLod = 0};
     if (!H.push || vkCreateSampler(c->device, &si, NULL, &H.sampler) != VK_SUCCESS ||
         !(H.dsl_enc = set_layout(c, enc, 2)) || !(H.dsl_ui = set_layout(c, &ui, 1)) ||
-        !(H.enc_layout = pipe_layout(c, &H.dsl_enc, VK_SHADER_STAGE_COMPUTE_BIT, 32)) ||
+        !(H.enc_layout = pipe_layout(c, &H.dsl_enc, VK_SHADER_STAGE_COMPUTE_BIT, 48)) ||
         !(H.ui_layout = pipe_layout(c, &H.dsl_ui, VK_SHADER_STAGE_FRAGMENT_BIT, 16))) {
         rt_log("hdr: the present passes could not be created; the picture goes out unconverted");
         return 0;
@@ -515,8 +534,9 @@ VkImage vk_hdr_encode(VkCommandBuffer cb, unsigned slot, VkImage src, VkFormat f
          .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &oi}};
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, H.enc);
     rec_push(H.push, cb, VK_PIPELINE_BIND_POINT_COMPUTE, H.enc_layout, 0, 2, w);
-    struct { int32_t offset[2], size[2]; float p[4]; } pc = {{crop[0], crop[1]}, {crop[2], crop[3]},
-                                                            {n.ui, n.peak, decode ? 1.0f : 0.0f, 0}};
+    struct { int32_t offset[2], size[2]; float p[4], grade[4]; } pc = {{crop[0], crop[1]}, {crop[2], crop[3]},
+                                                            {n.ui, n.peak, decode ? 1.0f : 0.0f,
+                                                             vk_hdr_active() == VK_HDR_SCRGB}, {n.expansion}};
     vkCmdPushConstants(cb, H.enc_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
     vkCmdDispatch(cb, ((uint32_t)crop[2] + 7) / 8, ((uint32_t)crop[3] + 7) / 8, 1);
     barrier(cb, src, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, CS, 0, ALL, 0);
@@ -673,7 +693,7 @@ void vk_hdr_ui_compose(VkCommandBuffer cb, VkImageView dst_view, VkFormat fmt, u
     VkWriteDescriptorSet wr = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 0, .descriptorCount = 1,
                                .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii};
     rec_push(H.push, cb, VK_PIPELINE_BIND_POINT_GRAPHICS, H.ui_layout, 0, 1, &wr);
-    float pc[4] = {nits().ui, 0, 0, 0};
+    float pc[4] = {nits().ui, fmt == VK_FORMAT_R16G16B16A16_SFLOAT, 0, 0};
     vkCmdPushConstants(cb, H.ui_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, pc);
     vkCmdDraw(cb, 3, 1, 0, 0);
     vkCmdEndRendering(cb);
@@ -706,18 +726,32 @@ static float pq_nits(float e) {
     return 10000.0f * powf(fmaxf(p - c1, 0.0f) / (c2 - c3 * p), 1.0f / m1);
 }
 
-void vk_hdr_to_srgb8(const uint8_t *in, uint8_t *out, size_t px, int a2r) {
+static float half_to_float(uint16_t bits) {
+    int e = (bits >> 10) & 31, m = bits & 1023;
+    float v = e == 31 ? (m ? 0.0f : INFINITY) : ldexpf((float)(e ? 1024 + m : m), (e ? e : 1) - 25);
+    return bits & 0x8000 ? -v : v;
+}
+
+void vk_hdr_to_srgb8(const uint8_t *in, uint8_t *out, size_t px, VkFormat format) {
     float ui = nits().ui;
     // Rec. 2020 to Rec. 709 (the inverse of ITU-R BT.2087's matrix)
     static const float m[9] = {1.6605f, -0.5876f, -0.0728f, -0.1246f, 1.1329f, -0.0083f, -0.0182f, -0.1006f, 1.1187f};
     for (size_t i = 0; i < px; i++) {
-        uint32_t v;
-        memcpy(&v, in + 4 * i, 4);
-        float c[3] = {(float)(v & 1023), (float)(v >> 10 & 1023), (float)(v >> 20 & 1023)};   // A2B10G10R10: R low
-        if (a2r) { float t = c[0]; c[0] = c[2]; c[2] = t; }
-        for (int k = 0; k < 3; k++) c[k] = pq_nits(c[k] / 1023.0f) / ui;
+        float c[3];
+        if (format == VK_FORMAT_R16G16B16A16_SFLOAT) {
+            uint16_t channels[4];
+            memcpy(channels, in + 8 * i, sizeof channels);
+            for (int k = 0; k < 3; k++) c[k] = half_to_float(channels[k]) * (80.0f / ui);
+        } else {
+            uint32_t v;
+            memcpy(&v, in + 4 * i, sizeof v);
+            float pq[3] = {(float)(v & 1023), (float)(v >> 10 & 1023), (float)(v >> 20 & 1023)};
+            if (format == VK_FORMAT_A2R10G10B10_UNORM_PACK32) { float t = pq[0]; pq[0] = pq[2]; pq[2] = t; }
+            for (int k = 0; k < 3; k++) pq[k] = pq_nits(pq[k] / 1023.0f) / ui;
+            for (int k = 0; k < 3; k++) c[k] = m[3 * k] * pq[0] + m[3 * k + 1] * pq[1] + m[3 * k + 2] * pq[2];
+        }
         for (int k = 0; k < 3; k++) {
-            float l = fminf(fmaxf(m[3 * k] * c[0] + m[3 * k + 1] * c[1] + m[3 * k + 2] * c[2], 0.0f), 1.0f);
+            float l = fminf(fmaxf(c[k], 0.0f), 1.0f);
             float s = l <= 0.0031308f ? 12.92f * l : 1.055f * powf(l, 1.0f / 2.4f) - 0.055f;
             out[4 * i + k] = (uint8_t)(s * 255.0f + 0.5f);
         }
