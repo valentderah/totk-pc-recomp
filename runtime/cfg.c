@@ -109,6 +109,7 @@ static const char *const known[] = {
     "CRIT",
     "CRIT_OUT",
     "CUBEMAP_DIV",
+    "DECK_GYRO",
     "DEMOTE",
     "DESC_TEMPLATE",
     "DESWIZZLE",
@@ -544,6 +545,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"MOTION", "input"},
     {"GYRO_CALIBRATION", "input"},
     {"GYRO_AUTO_BIAS", "input"},
+    {"DECK_GYRO", "input"},
     {"RUMBLE_STRENGTH", "input"},
     {"RUMBLE_CURVE", "input"},
     {"RUMBLE_TRIGGERS", "input"},
@@ -770,6 +772,7 @@ static const CfgMeta metas[] = {
     {"MOTION", "1", "0|1", LIVE},
     {"GYRO_CALIBRATION", "1", "0|1", LIVE},
     {"GYRO_AUTO_BIAS", "0", "0|1", LIVE},
+    {"DECK_GYRO", "0", "0|1", LIVE},   // input.c deck_source: the Steam Deck's sensors from its hidraw node (Linux)
     {"RUMBLE_STRENGTH", "130", "0..300", LIVE},
     {"RUMBLE_CURVE", "0.6", "0.2..1.5", LIVE},
     // Written by the Calibrate gyro row (motion_fusion.c save_bias), not by hand; read by input.c pad_bias_select when a
