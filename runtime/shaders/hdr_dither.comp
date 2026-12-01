@@ -7,6 +7,7 @@ layout(binding = 1, rgba16f) writeonly uniform image2D dst;
 layout(push_constant) uniform Params {
     ivec2 offset;
     ivec2 size;
+    float strength;
 } pc;
 
 void main() {
@@ -20,7 +21,7 @@ void main() {
     hash = (hash ^ (hash >> 15)) * 0x846ca68bu;
     hash ^= hash >> 16;
     float noise = float(hash >> 8) / 16777216.0;
-    vec3 code = min(floor(pq * 1023.0 + noise), 1023.0);
+    vec3 code = min(floor(pq * 1023.0 + mix(0.5, noise, pc.strength)), 1023.0);
     // ST 2084's positive code for zero nits lies below the first 10-bit step. Keep black at code zero.
     code = mix(code, vec3(0.0), lessThanEqual(pq, vec3(0.000001)));
     imageStore(dst, pixel, vec4(code / 1023.0, 1.0));

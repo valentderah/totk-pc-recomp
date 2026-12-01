@@ -527,6 +527,8 @@ VkImage vk_hdr_encode(VkCommandBuffer cb, unsigned slot, VkImage src, VkFormat f
 
 VkImage vk_hdr_dither(VkCommandBuffer cb, VkImage src, VkImageView view, const int rect[4]) {
     if (!H.ok || !cfg_bool("TOTK_HDR_DITHER")) return VK_NULL_HANDLE;
+    float strength = fminf(1.0f, (float)cfg_double("TOTK_HDR_DITHER_STRENGTH") / 100.0f);
+    if (!(strength > 0.0f)) return VK_NULL_HANDLE;
     if (!view && src == H.out.img) view = H.out.view;
     if (!view) return VK_NULL_HANDLE;
     VkCtx *c = vk_ctx();
@@ -572,7 +574,8 @@ VkImage vk_hdr_dither(VkCommandBuffer cb, VkImage src, VkImageView view, const i
          .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &output}};
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, H.dither);
     rec_push(H.push, cb, VK_PIPELINE_BIND_POINT_COMPUTE, H.enc_layout, 0, 2, writes);
-    vkCmdPushConstants(cb, H.enc_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 4 * sizeof *rect, rect);
+    struct { int rect[4]; float strength; } pc = {{rect[0], rect[1], rect[2], rect[3]}, strength};
+    vkCmdPushConstants(cb, H.enc_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
     vkCmdDispatch(cb, (w + 7) / 8, (h + 7) / 8, 1);
     barrier(cb, H.dithered.img, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, cs,
             VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, xf, VK_ACCESS_2_TRANSFER_READ_BIT);
