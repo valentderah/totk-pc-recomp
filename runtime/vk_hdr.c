@@ -97,18 +97,17 @@ static int name_is(const uint32_t *a, uint32_t len, const char *s) {   // OpName
 }
 
 // The game's FSR 1 pass after the tonemap (some frames take it in place of the plain pass, at 1:1 as well as when it
-// scales up; what picks it is not known yet) ends with clamp(colour, 0.0, 1.0) per channel, which cuts the HDR
-// highlights back to the HUD's white for as long as the game takes it. Its own 0..1 clamps of the filter weights each
-// feed a float bit trick (OpBitcast), so only the clamps whose result is stored to the shader's output change, to
-// max(x, 0.0): one word shorter, so the words after it move down and the module shrinks. Recognised by FSR's two
+// scales up) clamps colour per channel. The 1.4.3 shader stores clamp(colour / 3.5, 0.0, 1.0) * 3.5.
+// The filter weights have their own 0..1 clamps. Change only the clamps feeding an output store, directly or
+// through the 3.5 multiplier, to max(x, 0.0). This shortens each changed instruction by one word. Recognised by FSR's two
 // reciprocal constants (0x7ef07ebb, 0x7ef19fff) and its one texture fp_t_tcb_8. Returns the clamps changed, -1 for
 // that shader with no output clamp found (a translator that stores the colour another way), 0 for any other shader.
 enum { SPV_OP_EXT_INST_IMPORT = 11, SPV_OP_EXT_INST = 12, SPV_OP_VARIABLE = 59, SPV_OP_STORE = 62,
-       SPV_OP_ACCESS_CHAIN = 65, SPV_SC_OUTPUT = 3, GLSL_FMAX = 40, GLSL_FCLAMP = 43 };
+       SPV_OP_ACCESS_CHAIN = 65, SPV_OP_FMUL = 133, SPV_SC_OUTPUT = 3, GLSL_FMAX = 40, GLSL_FCLAMP = 43 };
 
 static int fsr_unclamp(uint32_t *w, uint64_t *words) {
     uint64_t n = *words;
-    uint32_t bound = w[3], glsl = 0, float_type = 0, zero = 0, one = 0;
+    uint32_t bound = w[3], glsl = 0, float_type = 0, zero = 0, one = 0, scale = 0;
     int magic = 0, tex = 0;
     for (uint64_t i = 5; i < n;) {
         uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
@@ -120,6 +119,7 @@ static int fsr_unclamp(uint32_t *w, uint64_t *words) {
             magic |= (a[2] == 0x7ef07ebbu) | (a[2] == 0x7ef19fffu) << 1;
             if (a[0] == float_type && float_type && a[2] == 0) zero = a[1];
             if (a[0] == float_type && float_type && a[2] == 0x3f800000u) one = a[1];
+            if (a[0] == float_type && float_type && a[2] == 0x40600000u) scale = a[1];   // 3.5
         } else if (op == SPV_OP_NAME && len >= 3 && name_is(a, len, "fp_t_tcb_8")) tex = 1;
         i += len;
     }
@@ -133,6 +133,13 @@ static int fsr_unclamp(uint32_t *w, uint64_t *words) {
         if (op == SPV_OP_VARIABLE && len >= 4 && a[2] == SPV_SC_OUTPUT && a[1] < bound) out[a[1]] = 1;
         else if (op == SPV_OP_ACCESS_CHAIN && len >= 4 && a[2] < bound && out[a[2]] == 1 && a[1] < bound) out[a[1]] = 1;
         else if (op == SPV_OP_STORE && len >= 3 && a[0] < bound && out[a[0]] == 1 && a[1] < bound) out[a[1]] = 2;
+    }
+    for (uint64_t i = 5; scale && i < n; i += w[i] >> 16) {
+        const uint32_t *a = w + i + 1;
+        if ((w[i] & 0xffff) != SPV_OP_FMUL || (w[i] >> 16) != 5 || a[0] != float_type || a[1] >= bound || out[a[1]] != 2)
+            continue;
+        if (a[2] == scale && a[3] < bound) out[a[3]] = 2;
+        if (a[3] == scale && a[2] < bound) out[a[2]] = 2;
     }
     int changed = 0;
     uint64_t k = 5;   // the write position: never past the read position, as instructions only shrink
