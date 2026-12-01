@@ -577,11 +577,22 @@ uint64_t nvn_handle_bytes(uint64_t handle) {
 }
 
 // Marks a live copy used by submission now; its size from OP_BEGIN to OP_END inclusive.
+// TOTK_KWORK (rt_kwork): about half of the calls find used_at already at now (1.4.3 play, 210k calls a second from
+// CallCommands/CopyCommands on several recording threads); the store then goes to a stack slot instead, picked
+// without a branch, so the copy's prefix line is not dirtied and stays shared between the threads that read it. The
+// map lookup stays: it is what rejects a released handle, whose block may be freed.
 static uint64_t copy_touch(uint64_t handle, uint64_t now, const char *what, uint64_t *hw) {
+    static int mode = -1;
+    if (__builtin_expect(mode < 0, 0)) mode = rt_kwork();
     plat_mutex_lock_shared(&copy_lock);
     copy_prefix *pf = copy_find(handle);
     uint64_t bytes = 0;
-    if (pf) __atomic_store_n(&pf->used_at, now, __ATOMIC_RELAXED), bytes = pf->bytes;
+    if (pf) {
+        uint64_t sink, *at = &pf->used_at;
+        if (RT_KNOB_ON(mode)) at = __atomic_load_n(&pf->used_at, __ATOMIC_RELAXED) == now ? &sink : at;
+        __atomic_store_n(at, now, __ATOMIC_RELAXED);
+        bytes = pf->bytes;
+    }
     if (hw) *hw = pf ? pf->hw : 0;
     plat_mutex_unlock_shared(&copy_lock);
     if (!pf) rt_fatal("nvn: %s: command handle %#llx is not a live recording (released or never recorded)", what,

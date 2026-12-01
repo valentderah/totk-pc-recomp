@@ -67,6 +67,8 @@ struct RtThread {
     uint32_t wtag, wres;
     uint64_t wseq;             // registration order: equal priority wakes first come first
     RtThread *next;            // wait list
+    RtThread *lnext;           // lock waiter list (g_lockw), with TOTK_KWORK
+    int in_lockw;              // on g_lockw
     RtThread *all;             // every thread
     // virtual core
     int cur_core;              // core held while running guest code, -1 while blocked
@@ -207,7 +209,37 @@ static RtThread *cur(uint32_t svc) {
 }
 
 // ---- wait primitives (holding G)
+// TOTK_KWORK (default 1, read once by rt_kwork): the threads on g_wait whose wkind is W_LOCK are also on g_lockw, so
+// eff_prio and the lock hand-off walk only the lock waiters (under one in the 1.4.3 islands and fort scenes) instead of
+// every waiting thread (about 40). Invariant while the mode is not 0: in_lockw == (on g_wait and wkind == W_LOCK).
+// wkind becomes W_LOCK in block_inner and lock_acquire_for, which link; a thread leaves g_wait only by wait_unlink,
+// which unlinks. "ab" keeps the list in both blocks and walks it in the B blocks only.
+static RtThread *g_lockw;
+static int g_kw = -1;
+static int kw(void) {
+    if (g_kw < 0) g_kw = rt_kwork();
+    return g_kw;
+}
+
+static void lockw_link(RtThread *t) {
+    if (!kw() || t->in_lockw) return;
+    t->lnext = g_lockw;
+    g_lockw = t;
+    t->in_lockw = 1;
+}
+
+static void lockw_unlink(RtThread *t) {
+    for (RtThread **p = &g_lockw; *p; p = &(*p)->lnext)
+        if (*p == t) {
+            *p = t->lnext;
+            break;
+        }
+    t->lnext = NULL;
+    t->in_lockw = 0;
+}
+
 static void wait_unlink(RtThread *t) {
+    if (t->in_lockw) lockw_unlink(t);
     for (RtThread **p = &g_wait; *p; p = &(*p)->next)
         if (*p == t) {
             *p = t->next;
@@ -220,6 +252,13 @@ static void wait_unlink(RtThread *t) {
 // address.
 static RtThread *pick(int kind, uint64_t a) {
     RtThread *b = NULL;
+    if (kind == W_LOCK && RT_KNOB_ON(kw())) {   // the same set as below; the (prio, wseq) order makes the walk's order moot
+        for (RtThread *t = g_lockw; t; t = t->lnext) {
+            if (t->wkind != kind || t->waddr != a) continue;
+            if (!b || t->prio < b->prio || (t->prio == b->prio && t->wseq < b->wseq)) b = t;
+        }
+        return b;
+    }
     for (RtThread *t = g_wait; t; t = t->next) {
         if (t->wkind != kind || (kind == W_CONDVAR ? t->wkey : t->waddr) != a) continue;
         if (!b || t->prio < b->prio || (t->prio == b->prio && t->wseq < b->wseq)) b = t;
@@ -292,6 +331,7 @@ static uint32_t block_inner(RtThread *t, int kind, int64_t ns) {
     t->wseq = ++g_wseq;
     t->next = g_wait;
     g_wait = t;
+    if (kind == W_LOCK) lockw_link(t);
     if (ns == 0) {
         wait_unlink(t);
         t->wkind = W_NONE;
@@ -452,6 +492,13 @@ static void ap_init(void) {
 // owner is read from the mutex word, so it follows hand-offs). Holding G.
 static int eff_prio(const RtThread *o) {
     int p = o->prio;
+    if (RT_KNOB_ON(kw())) {   // TOTK_KWORK: the lock waiters alone; the minimum does not depend on the walk's order
+        for (const RtThread *w = g_lockw; w; w = w->lnext)
+            if (w->wkind == W_LOCK && w->prio < p && w->waddr &&
+                (__atomic_load_n((const uint32_t *)(uintptr_t)w->waddr, __ATOMIC_RELAXED) & ~WAITERS_BIT) == o->handle)
+                p = w->prio;
+        return p;
+    }
     for (const RtThread *w = g_wait; w; w = w->next)
         if (w->wkind == W_LOCK && w->prio < p && w->waddr &&
             (__atomic_load_n((const uint32_t *)(uintptr_t)w->waddr, __ATOMIC_RELAXED) & ~WAITERS_BIT) == o->handle)
@@ -1431,11 +1478,15 @@ static void lock_handoff(uint64_t addr) {
         st32(addr, 0);
         return;
     }
-    for (RtThread *t = g_wait; t; t = t->next)
-        if (t != w && t->wkind == W_LOCK && t->waddr == addr) {
-            more = 1;
-            break;
-        }
+    if (RT_KNOB_ON(kw())) {
+        for (RtThread *t = g_lockw; t && !more; t = t->lnext) more = t != w && t->wkind == W_LOCK && t->waddr == addr;
+    } else {
+        for (RtThread *t = g_wait; t; t = t->next)
+            if (t != w && t->wkind == W_LOCK && t->waddr == addr) {
+                more = 1;
+                break;
+            }
+    }
     st32(addr, w->wtag | (more ? WAITERS_BIT : 0));
     wake(w, 0);
 }
@@ -1459,6 +1510,7 @@ static void lock_acquire_for(RtThread *t, uint64_t addr, uint32_t tag) {
     t->waddr = addr;
     t->wtag = tag;
     t->wseq = ++g_wseq;
+    lockw_link(t);   // t stays on g_wait, now as a lock waiter
 }
 
 // ---- threads

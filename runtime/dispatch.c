@@ -41,6 +41,16 @@ static uint64_t g_table_bytes, g_functions;
 static struct { uint64_t addr; GuestFn fn; } g_host[HOST_CAP];
 static uint64_t g_nhost;
 
+// TOTK_KWORK (rt_kwork): the host-function window (hostfn.c hostfn_register: RT_HOSTFN_BASE + 16 * i for slots
+// 0..n-1, every one registered to hostfn_entry) is found by a range check instead of host_lookup's hash. Guest calls to
+// the window take dispatch_slow about 0.6 million times a second in 1.4.3 play. bytes: the length of the run of
+// registered addresses from RT_HOSTFN_BASE that share one function, 0 with the switch off.
+static struct __attribute__((aligned(64))) {
+    uint64_t bytes;
+    GuestFn fn;
+    int mode;
+} W;
+
 void rt_fatal(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
@@ -175,6 +185,13 @@ void rt_dispatch_init(const RtModule *mods, int count) {
     D.anchor = anchor;
     D.lo = lo;
     D.slots = slots;
+    W.mode = rt_kwork();
+    GuestFn wf = W.mode ? host_lookup(RT_HOSTFN_BASE) : NULL;
+    uint64_t wn = 0;
+    if (wf)
+        while (wn < RT_HOSTFN_SIZE / 16 && host_lookup(RT_HOSTFN_BASE + 16 * wn) == wf) wn++;
+    W.fn = wf;
+    W.bytes = 16 * wn;
     __atomic_store_n(&g_ready, true, __ATOMIC_RELEASE);
 }
 
@@ -195,8 +212,22 @@ __attribute__((noinline, noreturn, cold)) static void dispatch_fail(Cpu *c) {
              rt_guest_name(c->x[30], lr, sizeof lr));
 }
 
+// TOTK_KWORK=ab: the window in the B blocks, the hash in the A blocks. Out of line, so the rt_ab call gives
+// dispatch_slow no stack frame.
+__attribute__((noinline)) static void dispatch_window_ab(Cpu *c) {
+    if (rt_ab()) __attribute__((musttail)) return W.fn(c);
+    GuestFn f = host_lookup(c->pc);
+    if (!f) dispatch_fail(c);
+    __attribute__((musttail)) return f(c);
+}
+
 // Host functions, and the fatal error. A separate tail call keeps the fast path below free of a stack frame.
 __attribute__((noinline)) static void dispatch_slow(Cpu *c) {
+    uint64_t k = c->pc - RT_HOSTFN_BASE;   // W: what host_lookup returns for these addresses
+    if (k < W.bytes && !(k & 15)) {
+        if (W.mode == 2) __attribute__((musttail)) return dispatch_window_ab(c);
+        __attribute__((musttail)) return W.fn(c);
+    }
     GuestFn f = g_ready ? host_lookup(c->pc) : NULL;
     if (!f) dispatch_fail(c);
     __attribute__((musttail)) return f(c);
