@@ -248,7 +248,9 @@ static int ensure_init(void) {
     // Island at 15-20 fps (#1226). Sets from the pools are written once and kept while the draws repeat them
     // (vk_exec_draw.c bind_resources), so on a discrete GPU under ANV no set is pushed. Integrated Intel GPUs keep
     // pushing: their copy reads system memory, and the pool path has not been timed there.
-    P.no_push = ps && *ps ? !strcmp(ps, "none") : vk_caps.anv_discrete;
+    // The validation layer can retain an old push set across independent graphics layouts and drop writes to the
+    // new bindings (vk_exec_draw.c bind_resources). Default to allocated sets under validation on this path.
+    P.no_push = ps && *ps ? !strcmp(ps, "none") : vk_caps.anv_discrete || (c->validation && P.indep);
     P.vs_outs_all = vo && !strcmp(vo, "all");
     if (P.indep) rt_log("vk_pipeline: stage-independent layouts: vertex set 0, fragment set 1, %s; vertex outputs: %s",
                         P.no_push ? "no set pushed" : P.push_stage == GFX_STAGE_VS ? "vertex set pushed" : "fragment set pushed",
