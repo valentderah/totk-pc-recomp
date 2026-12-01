@@ -254,7 +254,7 @@ static void handle_data_packet(DsuClientState* state, const DsuPacket* packet) {
 
 void dsu_process_incoming_packets(socket_t sock, DsuClientState* state) {
     if (state->slot == 0 && kern_now_ns() - state->last_received_ns >= 2e9) {
-        rt_log("dsu: motion timeout.");
+        rt_log("dsu: motion receive timeout.");
         state->slot = -1;
     }
 
