@@ -201,8 +201,8 @@ class LiftCache(unittest.TestCase):
         self.assertEqual(self.gen(patch_file(MOV_W8_200) + code(MOV_W8_300))['chunks_reused'], 2)
         text, h = self.chunk(2).read_text(), layout.FIRST_BASE + H
         self.assertIn(f'if (rt_patch_on[1]) {{ __attribute__((musttail)) return fw1_{h:x}(c); }}', text)
-        self.assertIn(f'static void fw1_{h:x}(Cpu *c) {{', text)
-        self.assertIn('x8 = (uint32_t)(0x300ull);', text[text.index(f'static void fw1_{h:x}(Cpu *c) {{'):])
+        self.assertIn(f'static void fw1_{h:x}(Cpu *c_) {{', text)
+        self.assertIn('x8 = (uint32_t)(0x300ull);', text[text.index(f'static void fw1_{h:x}(Cpu *c_) {{'):])
         self.assert_like_fresh(patch_file(MOV_W8_200) + code(MOV_W8_300))
         self.assertEqual(self.gen(patch_file(MOV_W8_200) + code(MOV_W8_200))['chunks_reused'], 2)
         self.assert_like_fresh(patch_file(MOV_W8_200) + code(MOV_W8_200))

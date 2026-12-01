@@ -101,6 +101,13 @@ def code_name(k, a, orig=False):
     return f'fw{"o" if orig else ""}{k}_{a:x}'
 
 
+def fn_head(name, static=False):
+    """Opening line of an emitted function. The caller passes the Cpu pointer as c_; the body works with
+    c = rt_cpu_rebase(c_) (runtime/cpu.h), the same address that clang keeps as c_ + 128 in a register, so x0-x30 and
+    sp take an 8-bit displacement. recomp/vlocals.py FN matches this line."""
+    return f'{"static " if static else ""}void {name}(Cpu *c_) {{ Cpu *const c = rt_cpu_rebase(c_);'
+
+
 def open_module(name, path, base, table, plugin=False):
     """Module name for lifting: a plugin with a `plugin` line of the patch table (recomp/patches.py) is lifted from its
     image after the init, its inline-hook stubs returning where they would branch to their trampolines. A game module's
@@ -497,11 +504,11 @@ class Emitter:
         refs |= r
         name = code_name(k, entry, orig)
         text = '\n'.join(lines).replace(f'fb_{entry:x}(', f'fbw{"o" if orig else ""}{k}_{entry:x}(')
-        head = f'void {fname(entry)}(Cpu *c) {{'
+        head = fn_head(fname(entry))
         if head not in text:
             raise patches.PatchError(f'{entry:#x}: no function head to rename for its code copy')
         self.stats['code_copies'] += 1
-        return text.replace(head, f'static void {name}(Cpu *c) {{', 1)
+        return text.replace(head, fn_head(name, static=True), 1)
 
     def constant_branches(self, insns, entry, end):
         """In a code copy: each br / blr among the copy set's words whose register those words make a constant
@@ -534,10 +541,10 @@ class Emitter:
             self.patched, self.orig_copy = kept, False
         refs |= r
         text = '\n'.join(lines).replace(f'fb_{entry:x}(', f'fbo_{entry:x}(')
-        head = f'void {fname(entry)}(Cpu *c) {{'
+        head = fn_head(fname(entry))
         if head not in text:
             raise patches.PatchError(f'{entry:#x}: no function head to rename for its unpatched copy')
-        return text.replace(head, f'void {orig_name(entry)}(Cpu *c) {{', 1)
+        return text.replace(head, fn_head(orig_name(entry)), 1)
 
     def function(self, entry, end):
         """(lines of C, referenced function starts) for the guest function [entry, end)."""
@@ -614,13 +621,13 @@ class Emitter:
             cases = ' '.join(f'case {hx(t)}: goto L_{t:x};' for t in range(entry, end, 4))
             redispatch = f'{MUSTTAIL} {fb}(c);'
             out = [f'static void {fb}(Cpu *c);',
-                   f'void {fname(entry)}(Cpu *c) {{', *enter, f'    c->pc = {hx(entry)};',
+                   fn_head(fname(entry)), *enter, f'    c->pc = {hx(entry)};',
                    f'    {redispatch}', '}',
-                   f'static void {fb}(Cpu *c) {{', f'    switch (c->pc) {{ {cases} default: break; }}',
+                   fn_head(fb, static=True), f'    switch (c->pc) {{ {cases} default: break; }}',
                    f'    {MUSTTAIL} rt_dispatch(c);']
         else:
             redispatch = f'{MUSTTAIL} rt_dispatch(c);'
-            out = [f'void {fname(entry)}(Cpu *c) {{', *enter]
+            out = [fn_head(fname(entry)), *enter]
             if fp.used:
                 out.append('    ' + fp.decl())
 
