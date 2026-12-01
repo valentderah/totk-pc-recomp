@@ -307,6 +307,10 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_GYRO_AUTO_BIAS_DESC] = "Learns the drift left in the gyro whenever the controller lies still on a "
                                     "table, and subtracts it. For a bow aim that slowly slides even after "
                                     "calibration. A controller held in the hand is not learned from. Experimental.",
+    [UI_MENU_DECK_GYRO] = "Steam Deck gyro directly",
+    [UI_MENU_DECK_GYRO_DESC] = "Reads the Steam Deck's gyro from its own controller, past Steam Input, so motion "
+                               "aiming is meant to work without a gyro binding in the Steam layout. Calibrate the "
+                               "gyro again after turning it on. Experimental.",
     [UI_MENU_RUMBLE_STRENGTH] = "Vibration strength",
     [UI_MENU_RUMBLE_STRENGTH_DESC] = "How strong the controller vibrates.",
     [UI_MENU_RUMBLE_CURVE] = "Vibration curve",
@@ -988,6 +992,10 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_GYRO_AUTO_BIAS_DESC] = "Измеряет остаточный дрейф гироскопа, пока контроллер лежит на столе, и вычитает "
                                     "его. Для прицела лука, который медленно уплывает даже после калибровки. В руке "
                                     "контроллер не измеряется. Экспериментально.",
+    [UI_MENU_DECK_GYRO] = "Гироскоп Steam Deck напрямую",
+    [UI_MENU_DECK_GYRO_DESC] = "Читает гироскоп Steam Deck с его собственного контроллера, минуя Steam Input: "
+                               "прицеливание наклоном должно работать и без привязки гироскопа в раскладке Steam. "
+                               "После включения откалибруйте гироскоп заново. Экспериментально.",
     [UI_MENU_RUMBLE_STRENGTH] = "Сила вибрации",
     [UI_MENU_RUMBLE_STRENGTH_DESC] = "Насколько сильно вибрирует контроллер.",
     [UI_MENU_RUMBLE_CURVE] = "Кривая вибрации",
@@ -1568,6 +1576,10 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_GYRO_AUTO_BIAS_DESC] = "Mede o desvio que resta no giroscópio sempre que o controle fica parado sobre a "
                                     "mesa e o subtrai. Para a mira do arco que desliza devagar mesmo após a "
                                     "calibração. Na mão, o controle não é medido. Experimental.",
+    [UI_MENU_DECK_GYRO] = "Giroscópio do Steam Deck direto",
+    [UI_MENU_DECK_GYRO_DESC] = "Lê o giroscópio do Steam Deck no próprio controle, sem passar pelo Steam Input, para "
+                               "que a mira por movimento funcione sem o giroscópio atribuído no layout do Steam. "
+                               "Calibre o giroscópio de novo depois de ativar. Experimental.",
     [UI_MENU_RUMBLE_STRENGTH] = "Intensidade da vibração",
     [UI_MENU_RUMBLE_STRENGTH_DESC] = "Quão forte o controle vibra.",
     [UI_MENU_RUMBLE_CURVE] = "Curva da vibração",
@@ -2328,6 +2340,9 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_GYRO_AUTO_BIAS] = "静止时学习陀螺仪漂移",
     [UI_MENU_GYRO_AUTO_BIAS_DESC] = "手柄平放在桌上不动时测量陀螺仪的剩余漂移并将其减去。适用于校准后弓箭准星仍缓慢漂"
                                     "移的情况。手持时不会测量。实验性功能。",
+    [UI_MENU_DECK_GYRO] = "直接读取 Steam Deck 陀螺仪",
+    [UI_MENU_DECK_GYRO_DESC] = "绕过 Steam Input，直接从 Steam Deck 自带的控制器读取陀螺仪，使体感瞄准无需在 Steam 布"
+                               "局中绑定陀螺仪。开启后请重新校准陀螺仪。实验性功能。",
     [UI_MENU_RUMBLE_STRENGTH] = "振动强度",
     [UI_MENU_RUMBLE_STRENGTH_DESC] = "手柄振动的强弱。",
     [UI_MENU_RUMBLE_CURVE] = "振动曲线",
@@ -3238,6 +3253,10 @@ static const char *const text_de[UI_TEXT_COUNT] = {
                                     "einem Tisch liegt, und zieht sie ab. Für Bogenzielen, das auch nach der "
                                     "Kalibrierung langsam wegdriftet. Von einem Controller in der Hand wird nicht "
                                     "gelernt. Experimentell.",
+    [UI_MENU_DECK_GYRO] = "Steam-Deck-Gyro direkt lesen",
+    [UI_MENU_DECK_GYRO_DESC] = "Liest das Gyroskop des Steam Deck an Steam Input vorbei direkt von dessen "
+                               "Controller, damit das Zielen per Bewegung auch ohne Gyro-Belegung im Steam-Layout "
+                               "funktioniert. Nach dem Einschalten das Gyroskop neu kalibrieren. Experimentell.",
     [UI_MENU_RUMBLE_STRENGTH] = "Vibrationsstärke",
     [UI_MENU_RUMBLE_STRENGTH_DESC] = "Wie stark der Controller vibriert.",
     [UI_MENU_RUMBLE_CURVE] = "Vibrationskurve",
@@ -4179,6 +4198,10 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
                                     "immobile sur une table, et la soustrait. Pour une visée à l'arc qui glisse "
                                     "lentement même après le calibrage. Une manette tenue en main n'est pas prise en "
                                     "compte. Expérimental.",
+    [UI_MENU_DECK_GYRO] = "Gyroscope du Steam Deck en direct",
+    [UI_MENU_DECK_GYRO_DESC] = "Lit le gyroscope du Steam Deck sur sa propre manette, sans passer par Steam Input, "
+                               "pour que la visée par mouvement fonctionne sans gyroscope assigné dans la "
+                               "configuration Steam. Recalibrez le gyroscope après l'activation. Expérimental.",
     [UI_MENU_RUMBLE_STRENGTH] = "Intensité des vibrations",
     [UI_MENU_RUMBLE_STRENGTH_DESC] = "La force des vibrations de la manette.",
     [UI_MENU_RUMBLE_CURVE] = "Courbe des vibrations",
@@ -5132,6 +5155,10 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_MENU_GYRO_AUTO_BIAS_DESC] = "Aprende la deriva que queda en el giroscopio cada vez que el mando está quieto "
                                     "sobre una mesa, y la resta. Para una mira del arco que se desliza lentamente "
                                     "incluso tras calibrar. No aprende de un mando sostenido en la mano. Experimental.",
+    [UI_MENU_DECK_GYRO] = "Giroscopio de Steam Deck directo",
+    [UI_MENU_DECK_GYRO_DESC] = "Lee el giroscopio de Steam Deck desde su propio mando, sin pasar por Steam Input, "
+                               "para que el apuntado por movimiento funcione sin asignar el giroscopio en la "
+                               "configuración de Steam. Vuelve a calibrar el giroscopio tras activarlo. Experimental.",
     [UI_MENU_RUMBLE_STRENGTH] = "Intensidad de la vibración",
     [UI_MENU_RUMBLE_STRENGTH_DESC] = "Con qué fuerza vibra el mando.",
     [UI_MENU_RUMBLE_CURVE] = "Curva de vibración",
@@ -6073,6 +6100,10 @@ static const char *const text_it[UI_TEXT_COUNT] = {
                                     "su un tavolo, e la sottrae. Per una mira con l'arco che scivola lentamente anche "
                                     "dopo la calibrazione. Un controller tenuto in mano non viene usato per "
                                     "l'apprendimento. Sperimentale.",
+    [UI_MENU_DECK_GYRO] = "Giroscopio di Steam Deck diretto",
+    [UI_MENU_DECK_GYRO_DESC] = "Legge il giroscopio di Steam Deck dal suo controller, senza passare da Steam Input, "
+                               "perché la mira con il movimento funzioni senza assegnare il giroscopio nel layout di "
+                               "Steam. Calibra di nuovo il giroscopio dopo l'attivazione. Sperimentale.",
     [UI_MENU_RUMBLE_STRENGTH] = "Intensità della vibrazione",
     [UI_MENU_RUMBLE_STRENGTH_DESC] = "Quanto forte vibra il controller.",
     [UI_MENU_RUMBLE_CURVE] = "Curva della vibrazione",
@@ -7013,6 +7044,10 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
     [UI_MENU_GYRO_AUTO_BIAS_DESC] = "Leert de drift die in de gyro overblijft wanneer de controller stil op een tafel "
                                     "ligt, en trekt die af. Voor een boogrichting die zelfs na kalibratie langzaam "
                                     "wegglijdt. Van een controller in de hand wordt niet geleerd. Experimenteel.",
+    [UI_MENU_DECK_GYRO] = "Steam Deck-gyro rechtstreeks",
+    [UI_MENU_DECK_GYRO_DESC] = "Leest de gyro van de Steam Deck rechtstreeks van de eigen controller, buiten Steam "
+                               "Input om, zodat richten met beweging ook werkt zonder gyro-toewijzing in de "
+                               "Steam-indeling. Kalibreer de gyro opnieuw na het inschakelen. Experimenteel.",
     [UI_MENU_RUMBLE_STRENGTH] = "Trilsterkte",
     [UI_MENU_RUMBLE_STRENGTH_DESC] = "Hoe sterk de controller trilt.",
     [UI_MENU_RUMBLE_CURVE] = "Trilcurve",
@@ -7878,6 +7913,11 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_GYRO_AUTO_BIAS] = "静止時のジャイロドリフト学習",
     [UI_MENU_GYRO_AUTO_BIAS_DESC] = "コントローラーが机の上に静かに置かれているたびに、ジャイロに残ったドリフトを学習して差し引きます。キャリブレーション後も"
                                     "弓の狙いがゆっくりずれる場合に使います。手に持っているコントローラーからは学習しません。実験的な機能です。",
+    [UI_MENU_DECK_GYRO] = "Steam Deckのジャイロを直接読み取る",
+    [UI_MENU_DECK_GYRO_DESC] = "Steam Inputを通さず、Steam Deck本体のコントローラーからジャイロを読み取ります。Steam"
+                               "のレイアウトでジャイロを割り当てなくてもモーション照準を使えるようにするための設定で"
+                               "す。オンにした後はジャイロをもう一度キャリブレーションしてください。実験的な機能です"
+                               "。",
     [UI_MENU_RUMBLE_STRENGTH] = "振動の強さ",
     [UI_MENU_RUMBLE_STRENGTH_DESC] = "コントローラーの振動の強さです。",
     [UI_MENU_RUMBLE_CURVE] = "振動カーブ",
@@ -8661,6 +8701,10 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_GYRO_AUTO_BIAS] = "정지 시 자이로 드리프트 학습",
     [UI_MENU_GYRO_AUTO_BIAS_DESC] = "컨트롤러가 책상 위에 가만히 놓여 있을 때마다 자이로에 남은 드리프트를 학습해 뺍니다. 보정 후에도 활 조준이 천천히 흘러갈 때 쓰세요. 손에 "
                                     "든 컨트롤러로는 학습하지 않습니다. 실험적 기능입니다.",
+    [UI_MENU_DECK_GYRO] = "Steam Deck 자이로 직접 읽기",
+    [UI_MENU_DECK_GYRO_DESC] = "Steam Input을 거치지 않고 Steam Deck 자체 컨트롤러에서 자이로를 읽어, Steam "
+                               "레이아웃에 자이로를 지정하지 않아도 모션 조준을 쓸 수 있게 합니다. 켠 뒤에는 "
+                               "자이로를 다시 보정하세요. 실험적 기능입니다.",
     [UI_MENU_RUMBLE_STRENGTH] = "진동 세기",
     [UI_MENU_RUMBLE_STRENGTH_DESC] = "컨트롤러 진동의 세기입니다.",
     [UI_MENU_RUMBLE_CURVE] = "진동 곡선",
@@ -9428,6 +9472,10 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
     [UI_MENU_GYRO_AUTO_BIAS_DESC] = "Học độ trôi còn lại trong con quay mỗi khi tay cầm nằm yên trên bàn, rồi trừ nó đi. Dành "
                                     "cho cú ngắm cung từ từ trượt dù đã hiệu chỉnh. Tay cầm đang cầm trên tay thì không được "
                                     "học. Thử nghiệm.",
+    [UI_MENU_DECK_GYRO] = "Đọc trực tiếp con quay Steam Deck",
+    [UI_MENU_DECK_GYRO_DESC] = "Đọc con quay của Steam Deck từ chính tay cầm của máy, không qua Steam Input, để ngắm "
+                               "bằng chuyển động dùng được mà không cần gán con quay trong bố cục Steam. Hãy hiệu "
+                               "chỉnh lại con quay sau khi bật. Thử nghiệm.",
     [UI_MENU_RUMBLE_STRENGTH] = "Cường độ rung",
     [UI_MENU_RUMBLE_STRENGTH_DESC] = "Tay cầm rung mạnh đến mức nào.",
     [UI_MENU_RUMBLE_CURVE] = "Đường cong rung",
