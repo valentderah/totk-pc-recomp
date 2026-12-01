@@ -378,8 +378,9 @@ int64_t frame_step_world_us(void);                         // game time since th
                                                            // (TOTK_FPS_LIMIT, live)
 uint64_t frame_step_ticks(void);                           // game time since the first present in 60 Hz ticks (input scripts)
 // In-launch A/B measurement: TOTK_AB=<seconds> splits the world clock (frame_step_world_us) into blocks of that much
-// game time in the order A B B A (repeated); rt_ab() is 1 in the B blocks, 0 in A blocks, before the world clock and
-// without TOTK_AB. rt_knob(name, def) reads the switch
+// game time in the order A B B A (repeated), or B A A B with TOTK_AB_ORDER=baab; rt_ab() is 1 in the B blocks, 0 in A
+// blocks, before the world clock and without TOTK_AB. A route's heavy stretches fall into the same blocks every run, so
+// one block order alone is biased by the scene; a pair of runs, one per order, cancels that (tools/ab_summary.py). rt_knob(name, def) reads the switch
 // TOTK_<name> once per call (def when unset): 0 off, 2 for "ab" (on in the B blocks only), 1 for anything else;
 // callers keep it and test it with RT_KNOB_ON. The perf line counts the B frames of its window (tools/ab_summary.py
 // compares the windows that are wholly A or wholly B).

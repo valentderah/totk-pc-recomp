@@ -361,7 +361,8 @@ static uint8_t *draw_prefix(uint8_t *q, prog_t *prog, const pool_t *pool, tex_t 
     memset(&vp, 0, sizeof vp);
     vp.n = 1, vp.v[0][2] = TEX_W, vp.v[0][3] = TEX_H, vp.v[0][5] = 1.0f;
     q = put(q, OP_VIEWPORTS, &vp, sizeof vp);
-    const p_bind_program bp = {prog, 3};
+    p_bind_program bp;
+    nvn_bind_program(&bp, prog, 3);
     q = put(q, OP_BIND_PROGRAM, &bp, sizeof bp);
     p_bind_vattr va;
     memset(&va, 0, sizeof va);
@@ -408,11 +409,12 @@ static int test_marks(const GfxBackend *b, pool_t *pool, tex_t *color, prog_t *g
     uint8_t *q = draw_prefix(stream, gfx, pool, color);
     const p_draw d = {NVN_DRAW_PRIMITIVE_TRIANGLES, 0, 3, 0, 0};
     for (int i = 0; i < 2; i++) q = put(q, OP_DRAW, &d, sizeof d);
-    const p_bind_program bc = {cs, 1 << 5};
+    p_bind_program bc, bg;
+    nvn_bind_program(&bc, cs, 1 << 5);
     q = put(q, OP_BIND_PROGRAM, &bc, sizeof bc);
     const p_dispatch dp = {2, 1, 1, 0};
     q = put(q, OP_DISPATCH, &dp, sizeof dp);
-    const p_bind_program bg = {gfx, 3};
+    nvn_bind_program(&bg, gfx, 3);
     q = put(q, OP_BIND_PROGRAM, &bg, sizeof bg);
     p_set_rt rt;
     memset(&rt, 0, sizeof rt);
@@ -660,7 +662,8 @@ static int test_draw(const GfxBackend *b, uint8_t *guest, int *n_drawn, int *n_t
         cs_prog = prog;
         uint8_t *q = stream;
         q = put(q, OP_BEGIN, NULL, 0);
-        const p_bind_program bp = {prog, 1 << 5};
+        p_bind_program bp;
+        nvn_bind_program(&bp, prog, 1 << 5);
         q = put(q, OP_BIND_PROGRAM, &bp, sizeof bp);
         const p_dispatch dp = {1, 1, 1, 0};
         q = put(q, OP_DISPATCH, &dp, sizeof dp);

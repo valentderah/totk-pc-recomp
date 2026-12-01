@@ -226,14 +226,17 @@ static void perf_gpu_line(uint64_t frame, double interval_ms, double pace_share,
 
 int rt_ab(void) {
     static int64_t period = -1;   // us of world clock; 0: off
+    static int flip;              // TOTK_AB_ORDER=baab: the blocks run B A A B
     if (period < 0) {
-        const char *e = cfg_get("TOTK_AB");
+        const char *e = cfg_get("TOTK_AB"), *o = cfg_get("TOTK_AB_ORDER");
         period = e && *e ? (int64_t)(atof(e) * 1e6) : 0;
+        flip = o && !strcmp(o, "baab");
+        if (period) rt_log("perf: A/B blocks of %.1f s of world clock, order %s", period / 1e6, flip ? "baab" : "abba");
     }
     int64_t w = period ? frame_step_world_us() : -1;
     if (w < 0) return 0;   // before the world clock: A
     int64_t k = w / period % 4;
-    return k == 1 || k == 2;
+    return (k == 1 || k == 2) ^ flip;
 }
 
 int rt_knob(const char *name, const char *def) {
