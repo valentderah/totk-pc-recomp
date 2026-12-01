@@ -382,15 +382,22 @@ static int create_device(void) {
     // Low latency (the reflex setting). on and boost: NVIDIA Reflex (VK_NV_low_latency2, which requires
     // VK_KHR_present_id), as before Anti-Lag came in, so a GPU without Reflex still gets nothing new from them. auto:
     // Reflex, or AMD Anti-Lag 2 (VK_AMD_anti_lag: RADV and AMD's Windows driver) on a GPU without Reflex. Only one of
-    // the two runs. off (the default) enables neither extension.
-    const char *rv = vk_dlssg_wanted() ? "off" : cfg_value("TOTK_REFLEX");   // DLSS-G: Streamline's Reflex instead
-    if (strcmp(rv, "off") != 0 && strcmp(rv, "0") != 0) {
+    // the two runs. off (the default) enables neither extension on the native path.
+    int stream_reflex = vk_dlssg_wanted();
+    const char *rv = cfg_value("TOTK_REFLEX");
+    int native_reflex = !stream_reflex && strcmp(rv, "off") != 0 && strcmp(rv, "0") != 0;
+    int has_present_id = has_ext(ep, ne, VK_KHR_PRESENT_ID_EXTENSION_NAME);
+    int has_low_latency = has_ext(ep, ne, VK_NV_LOW_LATENCY_2_EXTENSION_NAME);
+    // Streamline adds VK_NV_low_latency2 when it creates the device. Provide its dependency here.
+    if (has_present_id && has_low_latency && (stream_reflex || native_reflex)) {
+        ext[n_ext++] = VK_KHR_PRESENT_ID_EXTENSION_NAME;
+        CHAIN(pid, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR);
+    }
+    if (native_reflex) {
         int want_antilag = !strcmp(rv, "auto");
-        if (has_ext(ep, ne, VK_KHR_PRESENT_ID_EXTENSION_NAME) && has_ext(ep, ne, "VK_NV_low_latency2")) {
+        if (has_present_id && has_low_latency) {
             g_vk.has_nv_reflex = 1;
-            ext[n_ext++] = VK_KHR_PRESENT_ID_EXTENSION_NAME;
-            ext[n_ext++] = "VK_NV_low_latency2";
-            CHAIN(pid, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR);
+            ext[n_ext++] = VK_NV_LOW_LATENCY_2_EXTENSION_NAME;
         } else if (want_antilag && has_ext(ep, ne, VK_AMD_ANTI_LAG_EXTENSION_NAME)) {
             g_vk.has_amd_antilag = 1;
             ext[n_ext++] = VK_AMD_ANTI_LAG_EXTENSION_NAME;
