@@ -264,6 +264,7 @@ typedef struct {
     int ds_pushed[2];                    // set number holds the push of DS.psig under ds_layout
     int res_valid;                       // the graphics sets bound hold what the inputs in RS give (bind_resources)
     int bi_valid;                        // TOTK_BIND_INC: VkExecDraw.BL holds this command buffer's last prepared draw
+    int fs_valid;                        // TOTK_FRAGSKIP: ds_last[1] holds the fragment set the inputs in RS.fh give
 } CbState;
 
 // Contents of CbState.ds_last: the set's packed descriptors (VkDescSlot), which with its layout determine every write. A draw
@@ -300,6 +301,19 @@ typedef struct {
     int cmds;                            // check mode: pushes, binds and set writes the build recorded
     uint32_t ckn;                        // check mode: the last build's packed descriptors (bytes in ck)
     uint8_t ck[DS_SIG_BYTES];
+    // TOTK_FRAGSKIP: where bind_sig put its words in h (the support inputs, c0's base instance, the storage addresses
+    // read from uniform blocks) and its overlay hash over the fragment stage's bindings alone (ovf).
+    uint32_t hsup, hc0, hptr;
+    uint64_t ovf;
+    // The fragment set's inputs of the last draw (frag_sig): fh, and the bound-slot bytes of its ranges in fbody as of
+    // fs_gen fgen under the key fkey (0: none stored).
+    uint32_t fhn;
+    uint64_t fh[40];
+    uint64_t fkey, fgen;
+    uint8_t fbody[RS_BYTES];
+    int frec, fvol;                      // a fragment set build is running: count_use also records into fcnt
+    RsCount fcnt[2 * VK_MCLS_N], pfcnt[2 * VK_MCLS_N];
+    int fncnt, pfncnt, fcnt_over;
 } RsState;
 
 // UpdateUniformBuffer overlays of the submission being replayed (op_update_ub, TOTK_UB_OVERLAY). Here because
@@ -358,7 +372,13 @@ typedef struct {
 // it again (bi_tests). f: BT_* flags; st: the stage the masks are of; the masks: the slots of that stage it reads.
 enum { BT_ALWAYS = 1, BT_C0 = 2, BT_C1 = 4, BT_BUF = 8, BT_TEX = 16 };
 typedef struct { uint8_t f, st, dep; uint32_t ubo, ssbo, img; uint64_t tex[2]; } BiTest;
-typedef struct { uint32_t n, bytes; uint8_t sup, c0, ok, np; RsPtr p[RS_PTRS]; BiMask m; BiTest *t; RsRange r[]; } RsList;
+// TOTK_FRAGSKIP (frag_sig): the fragment set's part, set 1 of a pipeline with independent sets. fok: it may be kept
+// (allocated, not pushed; every binding a fragment one or its support buffer; no storage the shader writes). fkey:
+// a hash of its bindings (resource, kind, type, count, binding) and set layout, equal for pipelines whose set 1 builds
+// alike; fn ranges after the n of r, from the fragment stage's slots only; fnd descriptors; fsup, fc0, fc1: it binds
+// the support buffer, c0, the compiler constants (slot 1, read from the program).
+typedef struct { uint64_t fkey; uint32_t fn, fnd; uint8_t fok, fsup, fc0, fc1; } RsFrag;
+typedef struct { uint32_t n, bytes; uint8_t sup, c0, ok, np; RsPtr p[RS_PTRS]; BiMask m; BiTest *t; RsFrag f; RsRange r[]; } RsList;
 // (program, stage, answers) -> shader, 4-way set-associative, most recently used first. A miss costs a SHA-256 of the
 // whole shader code (gfx_shader.c req_init), slow on CPUs without SHA instructions: a field frame looks up ~3000 and
 // the 2048-slot direct-mapped table this replaced missed 3% of them on conflicts.
@@ -497,6 +517,8 @@ typedef struct VkExecDraw {
     const RsList *rs_last_l;
     uint32_t c0_dim[3], c0_binst;        // the dispatch size and base instance of the draw or dispatch being bound
     uint64_t bind_gen;                   // bumped by every bind op that changes ex->prog, ubo, ssbo, tex or img
+    uint64_t fs_gen;                     // the same, for the fragment stage's ubo, ssbo, tex and img only (frag_sig)
+    uint64_t fs_n[4];                    // TOTK_FRAGSKIP counters not yet added to FSC (draws, whole, kept, built)
     int twin_dispatch;                   // op_dispatch*: the resources being bound are a dispatch's
     uint64_t wait_frame, wait_left_ns;   // prepare_draw: full-screen pipeline waits left in this frame
     ShaderEnt shader_tab[SHADER_SETS][SHADER_WAYS];
@@ -512,14 +534,14 @@ typedef struct VkExecDraw {
     VkWriteDescriptorSet w[MAX_BINDINGS];   // bind_resources' scratch
     VkDescSlot d[MAX_DESC];
     VkBufferView bv[MAX_DESC];
-    RsRange rs_tmp[MAX_DESC];               // rs_list's
+    RsRange rs_tmp[MAX_DESC], rs_ftmp[MAX_DESC];   // rs_list's
     struct { uint64_t addr; float key[8], out[8]; int valid; } PCSS;   // pcss_cascades' last camera block and answer
 } VkExecDraw;
 
 static VkExecDraw *draw_new(VkExec *ex) {
     VkExecDraw *D = calloc(1, sizeof *D);
     if (!D) rt_fatal("vk: out of memory (replay context)");
-    D->bind_gen = 1;
+    D->bind_gen = 1, D->fs_gen = 1;
     return ex->draw = D;
 }
 
@@ -554,7 +576,7 @@ void vk_exec_draw_new_cb(VkExec *ex) {
     vk_exec_dirty_all(ex);
     if (!ex->draw) return;
     memset(&ex->draw->B, 0, sizeof ex->draw->B);
-    ex->draw->bind_gen++;
+    ex->draw->bind_gen++, ex->draw->fs_gen++;
 }
 
 void vk_exec_draw_shaders(const VkExec *ex, const GfxShader **vs, const GfxShader **fs) {
@@ -1322,6 +1344,13 @@ static void count_use(VkExecDraw *D, int cls, int use, uint64_t n) {
         m->cls = (int16_t)cls, m->use = use, m->bytes = n;
     }
     if (!D->RS.rec) return;
+    if (D->RS.frec) {
+        int i = 0;
+        while (i < D->RS.fncnt && (D->RS.fcnt[i].cls != cls || D->RS.fcnt[i].use != use)) i++;
+        if (i < D->RS.fncnt) D->RS.fcnt[i].bytes += n;
+        else if (i < (int)(sizeof D->RS.fcnt / sizeof D->RS.fcnt[0])) D->RS.fcnt[D->RS.fncnt++] = (RsCount){cls, use, n};
+        else D->RS.fcnt_over = 1;
+    }
     for (int i = 0; i < D->RS.ncnt; i++)
         if (D->RS.cnt[i].cls == cls && D->RS.cnt[i].use == use) {
             D->RS.cnt[i].bytes += n;
@@ -2488,31 +2517,51 @@ static const RsList *rs_list(const VkExec *ex, const VkPipeInfo *info) {
     if (!D->rs_lists.klen) nvn_hm_init(&D->rs_lists, sizeof info);
     RsList *l = nvn_hm_get(&D->rs_lists, &info);
     if (!l) {
-        RsRange *tmp = ex->draw->rs_tmp;
+        RsRange *tmp = ex->draw->rs_tmp, *ft = ex->draw->rs_ftmp;
         RsPtr ptr[RS_PTRS];
+        RsFrag f = {0};
         uint32_t n = 0, nd = 0, np = 0;
         int sup = 0, c0 = 0, ok = 1;
+        // set 1 of independent sets: its bindings also go into the fragment list (ft, f)
+        int two = info->n_sets == 2 && info->bind_point == VK_PIPELINE_BIND_POINT_GRAPHICS, fok = two && !info->push1;
+        uint64_t fkey = 1469598103934665603ull ^ (uintptr_t)info->set_layout1;
+#define RS_ADD(at, len) do { rs_add(tmp, &n, ex, at, len); if (fs) rs_add(ft, &f.fn, ex, at, len); } while (0)
         for (uint32_t i = 0; i < info->n_bindings && ok; i++) {
             const VkPipeBinding *b = &info->bindings[i];
             const GfxShaderRes *r = b->res;
             uint32_t cnt = b->count ? b->count : 1;
             if ((nd += cnt) > MAX_DESC) { ok = 0; break; }   // the build stops on it
-            int st = nvn_stage_of(b->stage);
+            int st = nvn_stage_of(b->stage), fs = two && b->set == 1;
+            if (fs) {
+                const uint64_t k[5] = {(uintptr_t)r, (uint64_t)b->kind, (uint64_t)b->type, cnt, b->binding};
+                for (int j = 0; j < 5; j++) fkey = (fkey ^ k[j]) * 1099511628211ull;
+                f.fnd += cnt;
+                if (b->kind != VK_PIPE_SUPPORT && st != NVN_STAGE_FS) fok = 0;
+                if (b->kind == GFX_RES_SSBO && (r->flags & 1)) fok = 0;   // its build notes the writes
+            }
             if (b->kind == VK_PIPE_SUPPORT) {
                 sup = 1;
+                if (fs) f.fsup = 1;
             } else if (b->kind == GFX_RES_UBO) {
                 for (uint32_t k = 0; k < cnt; k++) {
                     int slot = r->slot + (int)k;
-                    if (slot == 0 && c0_on()) c0 = 1, rs_add(tmp, &n, ex, ex->ssbo[st], sizeof ex->ssbo[st]);
-                    else if (slot >= 3 && slot - 3 < 18) rs_add(tmp, &n, ex, &ex->ubo[st][slot - 3], sizeof(p_bind_buf));
+                    if (slot == 0 && c0_on()) {
+                        c0 = 1;
+                        RS_ADD(ex->ssbo[st], sizeof ex->ssbo[st]);
+                        if (fs) f.fc0 = 1;
+                    } else if (slot >= 3 && slot - 3 < 18) {
+                        RS_ADD(&ex->ubo[st][slot - 3], sizeof(p_bind_buf));
+                    } else if (slot == 1 && fs) {
+                        f.fc1 = 1;
+                    }
                 }   // slot 1: the program (bind_sig); others: the zero buffer
             } else if (b->kind == GFX_RES_SSBO) {   // every descriptor of the binding is the same range
                 int ubo, slot = ssbo_slot(r, st, &ubo);
                 if (slot >= 0 && slot < 16) {
-                    rs_add(tmp, &n, ex, ubo ? &ex->ubo[st][slot] : &ex->ssbo[st][slot], sizeof(p_bind_buf));
+                    RS_ADD(ubo ? &ex->ubo[st][slot] : &ex->ssbo[st][slot], sizeof(p_bind_buf));
                 } else if (ubo_ptr_res(r)) {
                     if (np == RS_PTRS) { ok = 0; break; }
-                    rs_add(tmp, &n, ex, &ex->ubo[st][r->cbuf_slot - 3], sizeof(p_bind_buf));
+                    RS_ADD(&ex->ubo[st][r->cbuf_slot - 3], sizeof(p_bind_buf));
                     ptr[np++] = (RsPtr){st, r};
                 }
             } else if ((b->kind == GFX_RES_TEX || b->kind == GFX_RES_IMG) && b->type != VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER &&
@@ -2520,23 +2569,28 @@ static const RsList *rs_list(const VkExec *ex, const VkPipeInfo *info) {
                 int img = b->kind == GFX_RES_IMG, cap = img ? 32 : 128;
                 for (uint32_t k = 0; k < cnt; k++) {
                     int slot = r->slot + (int)k;
-                    if (slot >= 0 && slot < cap) rs_add(tmp, &n, ex, img ? &ex->img[st][slot] : &ex->tex[st][slot], 8);
+                    if (slot >= 0 && slot < cap) RS_ADD(img ? &ex->img[st][slot] : &ex->tex[st][slot], 8);
                 }
             }
         }
+#undef RS_ADD
         uint64_t bytes = 0;
         for (uint32_t i = 0; i < n; i++) bytes += tmp[i].len;
         BiMask m;
         bi_mask(info, &m);
         if (bytes > RS_BYTES) ok = 0;
-        l = malloc(sizeof *l + sizeof *tmp * n);
+        f.fok = (uint8_t)(fok && ok && f.fnd), f.fkey = fkey | 1;
+        if (!f.fok) f.fn = 0;
+        l = malloc(sizeof *l + sizeof *tmp * (n + f.fn));
         if (!l) rt_fatal("vk: out of memory");
         l->n = n, l->bytes = (uint32_t)bytes, l->sup = (uint8_t)sup, l->c0 = (uint8_t)c0, l->ok = (uint8_t)ok;
         l->np = (uint8_t)np;
         l->m = m;
         l->t = bi_tests(info);
+        l->f = f;
         memcpy(l->p, ptr, sizeof *ptr * np);
         memcpy(l->r, tmp, sizeof *tmp * n);
+        memcpy(l->r + n, ft, sizeof *ft * f.fn);
         nvn_hm_put(&D->rs_lists, &info, l);
     }
     D->rs_last = info, D->rs_last_l = l;
@@ -2561,6 +2615,7 @@ static int bind_sig(const VkExec *ex, const VkPipeInfo *info) {
     PUT(ex->chunked ? ex->pass_serial : 0);
     PUT(vk_mem_gen() + vk_usnap_gen() + ex->drop_n);   // all only grow in a submission; drop_n: copies a chunk passed
     for (int i = 0; i < ex->nfbl && i < 9; i++) PUT((uintptr_t)ex->fbl_img[i]);
+    D->RS.hsup = n;
     if (l->sup) {
         float in[SUP_IN + 1] = {0};
         support_in(ex, in);
@@ -2570,13 +2625,17 @@ static int bind_sig(const VkExec *ex, const VkPipeInfo *info) {
             PUT(a);
         }
     }
+    D->RS.hc0 = n;
     if (l->c0) PUT(D->c0_binst);
+    D->RS.hptr = n;
     for (int i = 0; i < l->np; i++) PUT(ubo_ptr(ex, l->p[i].st, l->p[i].res));
     // The uniform overlays the draw's uniform and storage bindings read (op_update_ub): a draw of an updated block binds
     // other bytes after each update, every other draw is left to skip
+    // ovf: the same over the fragment stage's slots alone (frag_sig)
     if (OV.n) {
-        uint64_t ov = 0;
+        uint64_t ov = 0, ovf = 0;
         const size_t lo = offsetof(VkExec, ubo), hi = offsetof(VkExec, ssbo) + sizeof ex->ssbo;
+        const size_t fu = offsetof(VkExec, ubo[NVN_STAGE_FS]), fs = offsetof(VkExec, ssbo[NVN_STAGE_FS]);
         for (uint32_t i = 0; i < l->n; i++) {
             const RsRange *r = &l->r[i];
             if (r->off + r->len <= lo || r->off >= hi) continue;
@@ -2585,16 +2644,25 @@ static int bind_sig(const VkExec *ex, const VkPipeInfo *info) {
                 if (at < lo || at + sizeof(p_bind_buf) > hi) continue;
                 if ((at < offsetof(VkExec, ssbo) ? at - lo : at - offsetof(VkExec, ssbo)) % sizeof(p_bind_buf)) continue;
                 const p_bind_buf *b = (const p_bind_buf *)((const uint8_t *)ex + at);
-                if (b->addr) ov = ov * 1099511628211ull ^ ov_at(ex, b->addr, b->size ? b->size : ov_rest(b->addr));
+                if (!b->addr) continue;
+                uint64_t v = ov_at(ex, b->addr, b->size ? b->size : ov_rest(b->addr));
+                ov = ov * 1099511628211ull ^ v;
+                if ((at >= fu && at < fu + sizeof ex->ubo[0]) || (at >= fs && at < fs + sizeof ex->ssbo[0]))
+                    ovf = ovf * 1099511628211ull ^ v;
             }
         }
         for (int i = 0; i < l->np; i++) {   // storage read through an address in a uniform block: no size either
             uint64_t a = ubo_ptr(ex, l->p[i].st, l->p[i].res);
-            if (a) ov = ov * 1099511628211ull ^ ov_at(ex, a, ov_rest(a));
+            if (!a) continue;
+            uint64_t v = ov_at(ex, a, ov_rest(a));
+            ov = ov * 1099511628211ull ^ v;
+            if (l->p[i].st == NVN_STAGE_FS) ovf = ovf * 1099511628211ull ^ v;
         }
         PUT(ov);
+        D->RS.ovf = ovf;
     } else {
         PUT(0);
+        D->RS.ovf = 0;
     }
 #undef PUT
     diff |= n != D->RS.hn;
@@ -2613,6 +2681,141 @@ static int bind_sig(const VkExec *ex, const VkPipeInfo *info) {
     if (fast && bd) rt_fatal("vk_exec: descriptor build skip check: bound slots changed without a bind op");
     D->RS.info = info, D->RS.gen = D->bind_gen;
     return !diff && !bd;
+}
+
+// TOTK_FRAGSKIP: a graphics draw whose fragment set (set 1 of independent sets) would be built from the same inputs as
+// the last draw's keeps that draw's set (ds_last[1]) and builds only the vertex set. Half of the draws in the field
+// repeat their fragment inputs while the vertex stage's per-object uniforms change (TOTK_DIAG_BIND census on 1.4.3).
+// The rule is bind_sig's, for one set: the last draw of this command buffer and submission (CbState.fs_valid, cleared
+// by vk_exec_draw_new_cb), the set built without a transient copy of guest bytes (RS.volatile_ during its build) and
+// with its census counts recorded (RS.fcnt, counted again when kept); its inputs (frag_sig) equal: the set's bindings
+// and layout (RsFrag.fkey), the program where it binds the compiler constants, the generations bind_sig reads, which
+// the vertex set's build must not have moved either (fs_gens_same), the feedback images, DLAA's swap, the support and
+// c0 inputs, the addresses read from uniform blocks, the overlays and the fragment stage's slot bytes.
+// 0 off, 1 on (default), 2 ab, 3 check: builds every set and compares the descriptors and census counts of each set
+// on would have kept with the built ones, logging the mismatches.
+static int frag_skip_mode(void) {
+    static int mode = -1;
+    if (mode < 0) {
+        const char *e = cfg_get("TOTK_FRAGSKIP");
+        int m = e && !strcmp(e, "check") ? 3 : rt_knob("FRAGSKIP", "1");
+        if (m != 1)
+            rt_log("vk_exec: fragment set keep (TOTK_FRAGSKIP) %s",
+                   m == 3 ? "check" : m == 2 ? "on in the B blocks (TOTK_AB)" : "off");
+        mode = m;
+    }
+    return mode;
+}
+
+static struct {
+    uint64_t n[4];                       // graphics draws tracked, skipped whole by bind_sig, fragment set kept, built
+    uint64_t mism, logged, frame;        // check mode: mismatches; gfx_counters.frames at the last perf line
+} FSC;
+
+static void fs_count(VkExecDraw *D, int k) {
+    if (++D->fs_n[k] < 256) return;
+    __atomic_fetch_add(&FSC.n[k], D->fs_n[k], __ATOMIC_RELAXED);
+    D->fs_n[k] = 0;
+}
+
+static void fs_perf(void) {
+    uint64_t n[4], f = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
+    for (int k = 0; k < 4; k++) n[k] = __atomic_exchange_n(&FSC.n[k], 0, __ATOMIC_RELAXED);
+    double fr = f > FSC.frame ? (double)(f - FSC.frame) : 1, d = n[0] ? (double)n[0] : 1;
+    FSC.frame = f;
+    if (!n[0]) return;
+    rt_log("perf: fragment sets per frame: %.0f draws tracked, %.0f skipped whole (%.1f%%), %.0f kept (%.1f%%), %.0f built%s",
+           n[0] / fr, n[1] / fr, 100 * n[1] / d, n[2] / fr, 100 * n[2] / d, n[3] / fr,
+           frag_skip_mode() == 3 ? " (check: kept means compared)" : "");
+    if (frag_skip_mode() == 3)
+        rt_log("perf: fragment set keep check: %llu mismatches", (unsigned long long)__atomic_load_n(&FSC.mism, __ATOMIC_RELAXED));
+}
+
+// The fragment set's inputs of this draw into RS.fh, after bind_sig filled RS.h; 1 when they equal the last draw's.
+// The slot bytes are compared only when a fragment bind op ran since they were stored (fs_gen) or the key changed;
+// check mode compares them anyway and counts a difference the generation missed as a mismatch.
+static int frag_sig(VkExec *ex, const RsList *l) {
+    VkExecDraw *D = ex->draw;
+    RsState *R = &D->RS;
+    const RsFrag *f = &l->f;
+    const uint64_t *h = R->h;
+    uint64_t *fh = R->fh, diff = 0;
+    uint32_t n = 0;
+#define FPUT(v) do { uint64_t v_ = (uint64_t)(v); diff |= fh[n] ^ v_; fh[n++] = v_; } while (0)
+    FPUT(f->fkey);
+    if (f->fc1) {   // the program and its serial
+        FPUT(h[1]);
+        FPUT(h[2]);
+    }
+    for (uint32_t i = 3; i < R->hsup; i++) FPUT(h[i]);          // generations, pass, feedback images
+    FPUT((uintptr_t)vk_dlaa_swap_img);
+    int swap = vk_dlaa_swap_img && ex->in_pass && ex->pass_w > vk_dlaa_swap_img->width + 1;   // tex_info's swap test
+    FPUT(swap ? (uint64_t)(uintptr_t)vk_dlaa_swap_view | 1 : 0);
+    if (f->fsup)
+        for (uint32_t i = R->hsup; i < R->hc0; i++) FPUT(h[i]);
+    if (f->fc0) FPUT(h[R->hc0]);
+    for (int i = 0; i < l->np; i++)
+        if (l->p[i].st == NVN_STAGE_FS) FPUT(h[R->hptr + i]);
+    FPUT(R->ovf);
+#undef FPUT
+    diff |= n != R->fhn;
+    R->fhn = n;
+    int fast = R->fkey == f->fkey && R->fgen == D->fs_gen, check = frag_skip_mode() == 3;
+    if (fast && !check) return !diff;
+    const uint8_t *e = (const uint8_t *)ex;
+    uint8_t *d = R->fbody;
+    int bd = R->fkey != f->fkey;
+    for (uint32_t i = 0; i < f->fn; i++) {
+        const RsRange *r = &l->r[l->n + i];
+        if (memcmp(d, e + r->off, r->len)) {
+            if (fast) {
+                if (__atomic_fetch_add(&FSC.mism, 1, __ATOMIC_RELAXED) < 16)
+                    rt_log("vk_exec: fragment set keep check: the fragment slots changed without a fragment bind op "
+                           "(program %llu)", (unsigned long long)ex->prog->serial);
+                fast = 0;
+            }
+            bd = 1;
+            memcpy(d, e + r->off, r->len);
+        }
+        d += r->len;
+    }
+    R->fkey = f->fkey, R->fgen = D->fs_gen;
+    return !diff && !bd;
+}
+
+// The generations frag_sig took from bind_sig's words, read again before the fragment set's build: the vertex set's
+// build may move them (an entry or mirror made), and the kept set was built before they moved.
+static int fs_gens_same(const VkExec *ex) {
+    const uint64_t *h = ex->draw->RS.h;
+    return h[3] == ((uint64_t)vk_texture_slots_gen() << 32 | vk_texture_epoch()) &&
+           h[4] == ((uint64_t)vk_sampler_gen() << 32 | (uint32_t)ex->nfbl) && h[6] == vk_mem_gen() + vk_usnap_gen() + ex->drop_n;
+}
+
+// check mode: the fragment set built for a draw on would have kept, against the kept one (DS.sig[1], RS.pfcnt).
+static void fs_check(VkExec *ex, const VkDescSlot *d, uint32_t nd) {
+    VkExecDraw *D = ex->draw;
+    uint32_t n = nd * (uint32_t)sizeof *d, at = 0;
+    const char *what = NULL;
+    if (n != D->DS.n[1]) {
+        what = "another size";
+    } else if (memcmp(D->DS.sig[1], d, n)) {
+        what = "other descriptors";
+        while (at < nd && !memcmp((const VkDescSlot *)D->DS.sig[1] + at, d + at, sizeof *d)) at++;
+    } else if (D->RS.fncnt != D->RS.pfncnt || memcmp(D->RS.fcnt, D->RS.pfcnt, sizeof D->RS.fcnt[0] * (size_t)D->RS.fncnt)) {
+        what = "other census counts";
+    } else if (D->RS.fvol || D->RS.fcnt_over) {
+        what = "a transient copy";
+    }
+    if (!what) return;
+    uint64_t k = __atomic_fetch_add(&FSC.mism, 1, __ATOMIC_RELAXED);
+    if (k >= 16) return;
+    const VkDescSlot *o = (const VkDescSlot *)D->DS.sig[1] + at;
+    int in = at < nd;
+    rt_log("vk_exec: fragment set keep check: mismatch %llu: program %llu gets %s (descriptor %u of %u: kept %016llx %016llx "
+           "%016llx, built %016llx %016llx %016llx)", (unsigned long long)k + 1, (unsigned long long)ex->prog->serial, what,
+           at, nd, in ? (unsigned long long)o->w[0] : 0ull, in ? (unsigned long long)o->w[1] : 0ull,
+           in ? (unsigned long long)o->w[2] : 0ull, in ? (unsigned long long)d[at].w[0] : 0ull,
+           in ? (unsigned long long)d[at].w[1] : 0ull, in ? (unsigned long long)d[at].w[2] : 0ull);
 }
 
 // Writes allocated set s from its packed descriptors d: through the layout's update template, or with the write
@@ -2685,14 +2888,30 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
     VkDescSlot *d = bim ? D->BI.d : ex->draw->d;
     BiMeta *meta = bim ? D->BI.meta : NULL;
     int skip = gfx && bim != 1 ? bind_skip_on() : 0, same = 0, was_valid = D->B.res_valid;
+    // TOTK_FRAGSKIP (frag_skip_mode): ftrack, the fragment set's inputs are compared and its build recorded; fcand, they
+    // equal the last draw's and ds_last[1] holds that draw's set; fchk, check mode builds it anyway.
+    int fm = skip == 1 && !bim ? frag_skip_mode() : 0, fchk = fm == 3;
+    int ftrack = fchk || RT_KNOB_ON(fm), fcand = 0, fkeep = 0, fbuilt = 0, fvol0 = 0;
+    const RsList *frl = NULL;
     if (skip) {
         same = bind_sig(ex, info);
+        if (ftrack) {
+            frl = rs_list(ex, info);
+            ftrack = frl->f.fok;
+        }
+        int fsame = ftrack && frag_sig(ex, frl);
+        if (ftrack) fs_count(D, 0);
         if (same && was_valid && skip == 1) {
             for (int i = 0; i < D->RS.ncnt && vk_mem_counting; i++) vk_mem_count(D->RS.cnt[i].cls, D->RS.cnt[i].use, D->RS.cnt[i].bytes);
             D->BS.bind_skip++;
             ex->recorded++;
+            if (ftrack) fs_count(D, 1);
+            else D->B.fs_valid = 0;
             return;
         }
+        fcand = fsame && D->B.fs_valid && D->B.ds_last[1] && D->B.ds_last_layout[1] == info->set_layout1 &&
+                D->DS.n[1] == frl->f.fnd * (uint32_t)sizeof(VkDescSlot);
+        D->B.fs_valid = 0;    // until the build below ends
         D->B.res_valid = 0;   // until the build below ends
         if (skip == 2) memcpy(D->RS.pcnt, D->RS.cnt, sizeof D->RS.cnt), D->RS.pncnt = D->RS.ncnt;
         D->RS.rec = 1, D->RS.ncnt = 0, D->RS.cnt_over = 0, D->RS.volatile_ = 0, D->RS.cmds = 0;
@@ -2724,7 +2943,22 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
         const GfxShaderRes *r = b->res;
         uint32_t cnt = b->count ? b->count : 1;
         if (nd + cnt > MAX_DESC) rt_fatal("vk: %u descriptors exceed the replay's %d", nd + cnt, MAX_DESC);
-        if (n_sets == 2 && i == lo[1]) d0[1] = nd;
+        if (n_sets == 2 && i == lo[1]) {
+            d0[1] = nd;
+            if (ftrack) {   // the fragment set: kept, or built with its census counts and transient copies recorded apart
+                if (fcand && !fs_gens_same(ex)) fcand = 0;
+                if (fcand && !fchk) {
+                    for (int k = 0; k < D->RS.fncnt; k++) count_use(D, D->RS.fcnt[k].cls, D->RS.fcnt[k].use, D->RS.fcnt[k].bytes);
+                    nd += frl->f.fnd;
+                    fkeep = 1;
+                    break;
+                }
+                if (fchk) memcpy(D->RS.pfcnt, D->RS.fcnt, sizeof D->RS.fcnt), D->RS.pfncnt = D->RS.fncnt;
+                fvol0 = D->RS.volatile_;
+                D->RS.volatile_ = 0, D->RS.frec = 1, D->RS.fncnt = 0, D->RS.fcnt_over = 0;
+                fbuilt = 1;
+            }
+        }
         VkDescSlot *o = &d[nd];
         int st = nvn_stage_of(b->stage), kind = 0;   // kind: 0 buffer, 1 image, 2 texel buffer view
         uint32_t set_of = n_sets == 2 && i >= lo[1] ? 1 : 0;
@@ -2832,6 +3066,11 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
         }
         nd += cnt;
     }
+    if (fbuilt) {
+        D->RS.frec = 0, D->RS.fvol = D->RS.volatile_;
+        D->RS.volatile_ |= fvol0;
+        if (fcand) fs_check(ex, &d[d0[1]], nd - d0[1]);   // check mode: what on would have kept
+    }
     // Under the validation layer, a new graphics layout binds set 1 before set 0 is pushed or bound. The layer (SDK
     // 1.4.363, PipelineLayoutCompatDef::operator==) takes any two INDEPENDENT_SETS layouts as compatible, so
     // vkCmdPushDescriptorSetKHR keeps the push set it made for an earlier layout and drops writes to bindings that
@@ -2882,7 +3121,8 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
         } else {
             VkDescriptorSetLayout sl = s ? info->set_layout1 : info->set_layout;
             VkDescriptorSet set = D->B.ds_last[s];
-            int kept = inc && bim == 1 && !changed[s] && set && D->B.ds_last_layout[s] == sl && D->DS.n[s] == dbytes;
+            int kept = (inc && bim == 1 && !changed[s] && set && D->B.ds_last_layout[s] == sl && D->DS.n[s] == dbytes) ||
+                       (s == 1 && fkeep);   // fcand checked ds_last[1]
             if (!kept && (!set || D->B.ds_last_layout[s] != sl || D->DS.n[s] != dbytes || MX_NE(D->DS.sig[s], ds, dbytes))) {
                 set = bim == 1 && !ex->chunked ? alloc_set_batched(ex, sl) : alloc_set(ex, sl);
                 write_set(info, s, set, ds, w, i0, i1);
@@ -2920,6 +3160,10 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
             memcpy(D->RS.ck, d, n);
         }
         D->B.res_valid = valid;
+        if (ftrack) {
+            D->B.fs_valid = fkeep || (fbuilt && !D->RS.fvol && !D->RS.fcnt_over);
+            fs_count(D, fkeep || (fchk && fcand) ? 2 : 3);
+        }
     }
     if (bim) D->BI.info = info;
     ex->recorded++;
@@ -4965,8 +5209,9 @@ static void ub_stats_log(void) {
 
 // TOTK_TRACE=perf, every 600 submissions: per submission, the updates and how many stayed in their pass.
 void vk_exec_ub_perf(void) {
-    static unsigned subs, dsubs;
+    static unsigned subs, dsubs, fsubs;
     ub_stats_log();
+    if (++fsubs % 600 == 0) fs_perf();
     if (DD.mode >= 0 && ++dsubs % 600 == 0 && DD.calls) {
         rt_log("perf: dynamic state per submission: %.1f calls, %.1f commands (a full set counts 1), %.1f calls with "
                "nothing changed%s", DD.calls / 600.0, DD.cmds / 600.0, DD.empty / 600.0,
@@ -5245,7 +5490,15 @@ void vk_exec_op_draw(VkExec *ex, uint32_t op, const void *payload) {
     switch (op) {
     case OP_BIND_PROGRAM: case OP_BIND_STATE: case OP_BIND_VATTR: case OP_BIND_VSTREAM: case OP_BIND_VBUF:
     case OP_BIND_UBO: case OP_BIND_SSBO: case OP_BIND_TEX: case OP_BIND_SAMP: case OP_BIND_IMG:
-        if (vk_exec_bind(ex, op, payload)) D->bind_gen++;
+        if (vk_exec_bind(ex, op, payload)) {
+            D->bind_gen++;
+            // The stage is the payload's first field for the slot ops (p_bind_buf, p_bind_handles)
+            if (op == OP_BIND_UBO || op == OP_BIND_SSBO || op == OP_BIND_TEX || op == OP_BIND_IMG) {
+                int32_t st;
+                memcpy(&st, payload, sizeof st);
+                if (st == NVN_STAGE_FS) D->fs_gen++;
+            }
+        }
         break;
     case OP_UPDATE_UB: op_update_ub(ex, payload); break;
     case OP_DRAW: op_draw(ex, payload); break;
