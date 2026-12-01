@@ -5,23 +5,12 @@
 // shader when TOTK_HDR=1). Same inputs as the game's: fp_t_tcb_8 (bloom, clamped to 10000 as the game does) plus
 // fp_t_tcb_A (the scene), weights in c1[0] and the saturation grade in c3[0].
 //
-// The HDR reconstruction follows RenoDX's TotK defaults more closely than the original recomp implementation:
-// - the game's 1 - e^-x tone curve is extended along its tangent above 0.18;
-// - the vanilla SDR tonemap is kept as a donor for hue and purity;
-// - MacLeod-Boynton hue/purity transfer is performed through XYZ/LMS in BT.2020. hdr.z (TOTK_HDR_HUE, 0..1) scales
-//   both: at its default 0.7 the hue moves 70% and the purity 65% of the way to the SDR donor, RenoDX's defaults
-//   ("Hue Shift" and "SDR Blowout"); at 0 bright colours keep the extended curve's saturation. This replaces the
-//   earlier blend towards the SDR result scaled to the HDR luminance, which the same setting drove;
-// - the game's saturation grade is applied after a temporary neutral max-channel compression, then expanded back;
-// - the result is constrained to non-negative BT.709 and display-mapped with per-channel Neutwo in linear BT.2020;
-// - RenoDX's default 2.2 gamma correction is folded into the native linear path: the Neutwo peak is corrected before
-//   display mapping and the corresponding sRGB-to-gamma-2.2 appearance correction is applied after tone mapping.
-// The output remains linear BT.709 relative to the HUD's white (1.0), so the game's later HUD passes and the existing
-// HDR10 present encoder continue to work unchanged.
-//
-// Color reconstruction, gamma correction and Neutwo math adapted from RenoDX (MIT), clshortfuse/renodx commit
-// 43c067b755a6a741f6500b2b936570f1462dcfbe, notably src/games/totk/tonemap.slang,
-// src/games/totk/macleod_boynton.hlsli, src/shaders/colorcorrect.hlsl and src/shaders/tonemap/neutwo.hlsl.
+// Preserve TotK's SDR toe, middle and grade. Extend its exponential shoulder only after
+// the original curve reaches 90% of game white. As in fefw-recomp, the join preserves
+// the value and slope, while the shoulder approaches the selected HDR peak.
+// MacLeod-Boynton highlight colour and gamma helpers are adapted from RenoDX (MIT),
+// clshortfuse/renodx commit 43c067b755a6a741f6500b2b936570f1462dcfbe.
+// The output is linear BT.709 relative to HUD white for the later game UI passes.
 // Bindings are those of the game's translated shader: vk_hdr.c rewrites them from the original's names.
 layout(location = 0) in vec4 uv;
 layout(location = 0) out vec4 color;
@@ -35,7 +24,8 @@ layout(set = 0, binding = 2) uniform sampler2D fp_t_tcb_A;
 layout(set = 0, binding = 3, std140) uniform C1 { vec4 v[4096]; } fp_c1;
 layout(set = 0, binding = 4, std140) uniform C3 { vec4 v[4096]; } fp_c3;
 
-const float PIVOT = 0.18;
+const float SHOULDER_START = 2.302585093;  // -ln(0.1)
+const float SHOULDER_VALUE = 0.9;
 const float PURITY_PER_HUE = 0.65 / 0.70;   // RenoDX's default SDR blowout against its default hue shift
 const float GAMMA = 2.2;
 const float MB_EPSILON = 1e-20;
@@ -84,25 +74,12 @@ float div_safe(float a, float b, float fallback) { return b == 0.0 ? fallback : 
 vec3 to_bt2020(vec3 c) { return BT709_TO_BT2020 * c; }
 vec3 to_bt709(vec3 c) { return BT2020_TO_BT709 * c; }
 
-// RenoDX GammaSafe(c, true, 2.2): sRGBDecode(GammaEncode(c, 2.2)). Used on the peak ratio before Neutwo.
-float srgb_decode(float c) {
-    return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4);
-}
-float gamma22_to_srgb_linear(float c) {
-    float a = abs(c);
-    float v = srgb_decode(pow(a, 1.0 / GAMMA));
-    return c < 0.0 ? -v : v;
-}
-
-// RenoDX GammaSafe(c, false, 2.2): GammaDecode(sRGBEncode(c), 2.2). In RenoDX this is paired with a gamma-2.2
-// intermediate encode/decode. The native recomp stays linear, so applying this once here gives the same linear result.
+// Match a 2.2 display response below game white. Values above one are already HDR.
 float srgb_encode(float c) {
     return c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1.0 / 2.4) - 0.055;
 }
 float srgb_linear_to_gamma22_linear(float c) {
-    float a = abs(c);
-    float v = pow(srgb_encode(a), GAMMA);
-    return c < 0.0 ? -v : v;
+    return c >= 1.0 ? c : pow(srgb_encode(c), GAMMA);
 }
 vec3 srgb_linear_to_gamma22_linear(vec3 c) {
     return vec3(srgb_linear_to_gamma22_linear(c.r),
@@ -111,12 +88,14 @@ vec3 srgb_linear_to_gamma22_linear(vec3 c) {
 }
 
 float vanilla_curve(float x) { return 1.0 - exp(-x); }
-float extended_curve(float x) {
-    float y0 = vanilla_curve(PIVOT);
-    return x <= PIVOT ? vanilla_curve(x) : y0 + exp(-PIVOT) * (x - PIVOT);
+float extended_curve(float x, float peak) {
+    if (x <= SHOULDER_START || peak <= 1.0) return vanilla_curve(x);
+    float headroom = peak - SHOULDER_VALUE;
+    float distance = x - SHOULDER_START;
+    return SHOULDER_VALUE + headroom * (1.0 - exp(-distance * (1.0 - SHOULDER_VALUE) / headroom));
 }
-vec3 extended_curve3(vec3 x) {
-    return vec3(extended_curve(x.r), extended_curve(x.g), extended_curve(x.b));
+vec3 extended_curve3(vec3 x, float peak) {
+    return vec3(extended_curve(x.r, peak), extended_curve(x.g, peak), extended_curve(x.b, peak));
 }
 
 // RenoDX's generic TotK extended-vanilla path uses BT.601 luma for the SDR donor and HDR extension.
@@ -131,11 +110,11 @@ vec3 vanilla_tonemap(vec3 x) {
     return mix(by_lum, by_channel, blend * blend);
 }
 
-vec3 extended_vanilla_tonemap(vec3 x) {
+vec3 extended_vanilla_tonemap(vec3 x, float peak) {
     float lum_in = bt601_luma(x);
-    float lum_out = extended_curve(lum_in);
+    float lum_out = extended_curve(lum_in, peak);
     vec3 by_lum = x * div_safe(lum_out, lum_in, 0.0);
-    vec3 by_channel = extended_curve3(x);
+    vec3 by_channel = extended_curve3(x, peak);
     float blend = clamp(vanilla_curve(lum_in), 0.0, 1.0);
     return mix(by_lum, by_channel, blend * blend);
 }
@@ -274,25 +253,11 @@ float hue_transfer_gate(vec3 donor) {
     return smoothstep(0.02, 0.12, chroma);
 }
 
-float neutwo(float x) { return x * inversesqrt(x * x + 1.0); }
-float neutwo(float x, float peak) { return peak * x * inversesqrt(x * x + peak * peak); }
-
-float max_channel_neutwo_scale(vec3 c) {
-    float top = maxc(abs(c));
-    return top > 0.0 ? neutwo(top) / top : 1.0;
-}
-
 vec3 saturation_grade(vec3 c, vec4 w, vec4 g) {
     float d = c.r * 0.6666667 + (c.g + c.b) * w.z - 1.0;
     float grade = g.y * (1.0 - d * d) + g.x;
     float m = maxc(c);
     return vec3(m) + (c - vec3(m)) * grade;
-}
-
-vec3 per_channel_neutwo_bt2020(vec3 c709, float peak) {
-    vec3 c = max(to_bt2020(c709), vec3(0.0));
-    c = vec3(neutwo(c.r, peak), neutwo(c.g, peak), neutwo(c.b, peak));
-    return to_bt709(c);
 }
 
 void main() {
@@ -301,33 +266,22 @@ void main() {
     float game = support_buffer.hdr.x > 0.0 ? support_buffer.hdr.x : 1.0;
     float peak = support_buffer.hdr.y > 1.0 ? support_buffer.hdr.y : 1.0;
 
-    // RenoDX's default Gamma Correction = 2.2 adjusts the peak in the opposite direction of its post-tonemap
-    // appearance correction. At 1000/203 this raises the Neutwo peak from about 4.926 to about 5.33.
-    peak = gamma22_to_srgb_linear(peak);
+    float boost = support_buffer.hdr.w;
+    float target_peak = 1.0 + (peak - 1.0) * boost;
+    vec3 c = extended_vanilla_tonemap(x, target_peak);
 
-    // Extended HDR carrier plus the original bounded SDR rendering used as RenoDX's color donor.
-    vec3 c = extended_vanilla_tonemap(x);
-    vec3 donor = clamp(vanilla_tonemap(x), vec3(0.0), vec3(1.0));
+    // The authored saturation grade takes SDR-range input. Restore only the extra highlight
+    // range after grading, so ordinary colours follow the same grade as they do in SDR.
+    vec3 bounded = clamp(c, vec3(0.0), vec3(1.0));
+    c = saturation_grade(bounded, w, g) * max(c, vec3(1.0));
+
     float hue = clamp(support_buffer.hdr.z, 0.0, 1.0);
-    c = correct_hue_and_purity(c, donor, hue * hue_transfer_gate(donor), hue * PURITY_PER_HUE);
-
-    // RenoDX temporarily compresses the largest channel with neutral Neutwo while the original TotK saturation grade
-    // runs, then divides the compression back out. This avoids feeding the SDR-authored grade arbitrarily large HDR RGB.
-    float grade_scale = max_channel_neutwo_scale(c);
-    c = saturation_grade(c * grade_scale, w, g) / grade_scale;
-
-    // RenoDX's default BT.709 clamp is a non-negative clamp. Final display mapping is per-channel Neutwo in BT.2020,
-    // which allows bright colors to converge toward white instead of preserving max-channel RGB ratios.
-    c = max(c, vec3(0.0));
-    // Scale the portion above game white without changing the hue or the midtones.
-    float top = maxc(c), boost = support_buffer.hdr.w;
-    if (top > 1.0 && boost != 1.0) c *= (1.0 + (top - 1.0) * boost) / top;
-    c = per_channel_neutwo_bt2020(c, peak);
-
-    // Fold RenoDX's default 2.2 intermediate gamma correction into this native linear path. RenoDX first maps the
-    // linear result from an sRGB display response to a pure 2.2 response, then encodes/decodes the intermediate as 2.2;
-    // those latter two operations cancel, leaving this corrected linear value for HDR output.
-    c = srgb_linear_to_gamma22_linear(c);
-
-    color = vec4(max(c, vec3(0.0)) * game, 0.0);
+    float hue_weight = hue * smoothstep(SHOULDER_VALUE, 1.5, maxc(c));
+    if (hue_weight > 0.0) {
+        vec3 donor = clamp(vanilla_tonemap(x), vec3(0.0), vec3(1.0));
+        donor = saturation_grade(donor, w, g);
+        c = correct_hue_and_purity(c, donor, hue_weight * hue_transfer_gate(donor), hue_weight * PURITY_PER_HUE);
+    }
+    c = srgb_linear_to_gamma22_linear(max(c, vec3(0.0)));
+    color = vec4(c * game, 0.0);
 }

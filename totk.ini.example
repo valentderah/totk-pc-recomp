@@ -395,7 +395,7 @@
 
 # HDR output: hdr = 1 sends the picture as HDR10 (needs HDR on in Windows, "Use HDR", or a Wayland compositor with
 # colour management; without it the picture stays SDR). The game's tonemap keeps highlights up to hdr_peak_nits (your
-# display's peak); hdr_game_nits is the picture's white (paper white, 203 is the HDR reference) and hdr_ui_nits the
+# display's peak). hdr_game_nits sets Game brightness in nits (203 by default), and hdr_ui_nits sets the
 # HUD's and the menu's. hdr is read at start, the nits at once. The colour profile above is for SDR only.
 # hdr = 0
 # HDR output format preference: auto, hdr10, scrgb. scRGB uses a floating-point output when the display offers it.
