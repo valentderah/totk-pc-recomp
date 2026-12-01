@@ -292,7 +292,16 @@ static const char *const text_en[UI_TEXT_COUNT] = {
                                   "Applies at once.",
     [UI_MENU_AUDIO_DEVICE_DEFAULT] = "System default",
 
-    [UI_MENU_MOTION] = "Motion controls", [UI_MENU_MOTION_DESC] = "Aiming with the controller's gyroscope.",
+    [UI_MENU_MOTION] = "Motion controls",
+    [UI_MENU_MOTION_DESC] = "Choose how motion controls receive gyroscope input.\n"
+                            "Disabled: Turn off motion controls.\n"
+                            "Native: Use motion data from an SDL-supported controller.\n"
+                            "Cemuhook/DSU: Use motion data from a DSU server.\n"
+                            "Set the address via dsu_address and port via dsu_port under "
+                            "[input] in totk.ini (restart required).",
+    [UI_MENU_MOTION_DISABLED] = "Disabled",
+    [UI_MENU_MOTION_NATIVE] = "Native",
+    [UI_MENU_MOTION_DSU] = "Cemuhook/DSU",
     [UI_MENU_GYRO_CALIBRATION] = "Gyro bias calibration",
     [UI_MENU_GYRO_CALIBRATION_DESC] = "Subtracts the controller's resting drift, measured with the calibrate row "
                                       "below. The measured values stay saved when this is off.",
@@ -973,7 +982,16 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
                                   "не вернётся. Применяется сразу.",
     [UI_MENU_AUDIO_DEVICE_DEFAULT] = "Системное по умолчанию",
 
-    [UI_MENU_MOTION] = "Управление движением", [UI_MENU_MOTION_DESC] = "Прицеливание гироскопом контроллера.",
+    [UI_MENU_MOTION] = "Управление движением",
+    [UI_MENU_MOTION_DESC] = "Выберите способ получения данных гироскопа для управления движением.\n"
+                            "Отключено: Отключить управление движением.\n"
+                            "Нативный: Использовать данные движения с контроллера с поддержкой SDL.\n"
+                            "Cemuhook/DSU: Использовать данные движения с сервера DSU.\n"
+                            "Укажите адрес в dsu_address и порт в dsu_port в разделе "
+                            "[input] файла totk.ini (требуется перезапуск).",
+    [UI_MENU_MOTION_DISABLED] = "Отключено",
+    [UI_MENU_MOTION_NATIVE] = "Нативный",
+    [UI_MENU_MOTION_DSU] = "Cemuhook/DSU",
     [UI_MENU_GYRO_CALIBRATION] = "Калибровка смещения гироскопа",
     [UI_MENU_GYRO_CALIBRATION_DESC] = "Убирает покоящееся смещение контроллера, измеренное строкой калибровки ниже. "
                                       "Измеренные значения сохраняются и при выключенном состоянии.",
@@ -1553,7 +1571,16 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
                                   "reaparecer. Vale na hora.",
     [UI_MENU_AUDIO_DEVICE_DEFAULT] = "Padrão do sistema",
 
-    [UI_MENU_MOTION] = "Controles de movimento", [UI_MENU_MOTION_DESC] = "Mirar com o giroscópio do controle.",
+    [UI_MENU_MOTION] = "Controles de movimento",
+    [UI_MENU_MOTION_DESC] = "Escolha como os controles de movimento recebem a entrada do giroscópio.\n"
+                            "Desativado: Desativa os controles de movimento.\n"
+                            "Nativo: Usa dados de movimento de um controle compatível com SDL.\n"
+                            "Cemuhook/DSU: Usa dados de movimento de um servidor DSU.\n"
+                            "Defina o endereço em dsu_address e a porta em dsu_port na seção "
+                            "[input] do arquivo totk.ini (requer reinicialização).",
+    [UI_MENU_MOTION_DISABLED] = "Desativado",
+    [UI_MENU_MOTION_NATIVE] = "Nativo",
+    [UI_MENU_MOTION_DSU] = "Cemuhook/DSU",
     [UI_MENU_GYRO_CALIBRATION] = "Calibração do desvio do giroscópio",
     [UI_MENU_GYRO_CALIBRATION_DESC] = "Remove o desvio de repouso do controle, medido pela linha de calibração "
                                       "abaixo. Os valores medidos ficam salvos mesmo com isto desligado.",
@@ -2316,7 +2343,15 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
                                   "设备重新连接后恢复。立即生效。",
     [UI_MENU_AUDIO_DEVICE_DEFAULT] = "系统默认",
     [UI_MENU_MOTION] = "体感操作",
-    [UI_MENU_MOTION_DESC] = "用手柄的陀螺仪瞄准。",
+    [UI_MENU_MOTION_DESC] = "选择体感控制接收陀螺仪输入的方式。\n"
+                            "禁用：关闭体感控制。\n"
+                            "原生：使用支持 SDL 的控制器提供的体感数据。\n"
+                            "Cemuhook/DSU：使用来自 DSU 服务器的体感数据。\n"
+                            "请在 totk.ini 的 [input] 下通过 dsu_address 设置地址，"
+                            "并通过 dsu_port 设置端口（需要重启）。",
+    [UI_MENU_MOTION_DISABLED] = "禁用",
+    [UI_MENU_MOTION_NATIVE] = "原生",
+    [UI_MENU_MOTION_DSU] = "Cemuhook/DSU",
     [UI_MENU_GYRO_CALIBRATION] = "陀螺仪偏置校准",
     [UI_MENU_GYRO_CALIBRATION_DESC] = "减去下面校准行测得的手柄静止偏移。关闭时测量值仍然保留。",
     [UI_MENU_GYRO_CALIBRATE] = "校准陀螺仪",
@@ -3222,7 +3257,15 @@ static const char *const text_de[UI_TEXT_COUNT] = {
                                   "es wieder da ist. Wirkt sofort.",
     [UI_MENU_AUDIO_DEVICE_DEFAULT] = "Systemstandard",
     [UI_MENU_MOTION] = "Bewegungssteuerung",
-    [UI_MENU_MOTION_DESC] = "Zielen mit dem Gyroskop des Controllers.",
+    [UI_MENU_MOTION_DESC] = "Wählen Sie aus, wie die Bewegungssteuerung Gyroskop-Eingaben empfängt.\n"
+                            "Deaktiviert: Bewegungssteuerung deaktivieren.\n"
+                            "Nativ: Bewegungsdaten eines SDL-unterstützten Controllers verwenden.\n"
+                            "Cemuhook/DSU: Bewegungsdaten von einem DSU-Server verwenden.\n"
+                            "Legen Sie die Adresse über dsu_address und den Port über dsu_port "
+                            "unter [input] in der totk.ini fest (Neustart erforderlich).",
+    [UI_MENU_MOTION_DISABLED] = "Deaktiviert",
+    [UI_MENU_MOTION_NATIVE] = "Nativ",
+    [UI_MENU_MOTION_DSU] = "Cemuhook/DSU",
     [UI_MENU_GYRO_CALIBRATION] = "Gyro-Nullpunktkorrektur",
     [UI_MENU_GYRO_CALIBRATION_DESC] = "Zieht die Ruhedrift des Controllers ab, gemessen mit der Kalibrieren-Zeile "
                                       "darunter. Die Messwerte bleiben gespeichert, wenn dies aus ist.",
@@ -4162,7 +4205,15 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
                                   "du système jusqu'à son retour. S'applique immédiatement.",
     [UI_MENU_AUDIO_DEVICE_DEFAULT] = "Par défaut du système",
     [UI_MENU_MOTION] = "Commandes par mouvement",
-    [UI_MENU_MOTION_DESC] = "Visée avec le gyroscope de la manette.",
+    [UI_MENU_MOTION_DESC] = "Choisissez comment les commandes par mouvements reçoivent les données du gyroscope.\n"
+                            "Désactivé : Désactiver les commandes par mouvements.\n"
+                            "Natif : Utiliser les données de mouvement d'une manette compatible SDL.\n"
+                            "Cemuhook/DSU : Utiliser les données de mouvement d'un serveur DSU.\n"
+                            "Définissez l'adresse via dsu_address et le port via dsu_port sous "
+                            "[input] dans totk.ini (redémarrage requis).",
+    [UI_MENU_MOTION_DISABLED] = "Désactivé",
+    [UI_MENU_MOTION_NATIVE] = "Natif",
+    [UI_MENU_MOTION_DSU] = "Cemuhook/DSU",
     [UI_MENU_GYRO_CALIBRATION] = "Calibrage du gyroscope",
     [UI_MENU_GYRO_CALIBRATION_DESC] = "Soustrait la dérive au repos de la manette, mesurée avec la ligne de calibrage "
                                       "ci-dessous. Les valeurs mesurées restent enregistrées quand ce réglage est "
@@ -5117,7 +5168,15 @@ static const char *const text_es[UI_TEXT_COUNT] = {
                                   "predeterminado del sistema hasta que vuelva. Se aplica al momento.",
     [UI_MENU_AUDIO_DEVICE_DEFAULT] = "Predeterminado del sistema",
     [UI_MENU_MOTION] = "Control por movimiento",
-    [UI_MENU_MOTION_DESC] = "Apuntar con el giroscopio del mando.",
+    [UI_MENU_MOTION_DESC] = "Elige cómo los controles de movimiento reciben la entrada del giroscopio.\n"
+                            "Desactivado: Desactiva los controles de movimiento.\n"
+                            "Nativo: Usa los datos de movimiento de un mando compatible con SDL.\n"
+                            "Cemuhook/DSU: Usa los datos de movimiento de un servidor DSU.\n"
+                            "Configura la dirección mediante dsu_address y el puerto mediante "
+                            "dsu_port bajo [input] en totk.ini (requiere reiniciar).",
+    [UI_MENU_MOTION_DISABLED] = "Desactivado",
+    [UI_MENU_MOTION_NATIVE] = "Nativo",
+    [UI_MENU_MOTION_DSU] = "Cemuhook/DSU",
     [UI_MENU_GYRO_CALIBRATION] = "Calibración del giroscopio",
     [UI_MENU_GYRO_CALIBRATION_DESC] = "Resta la deriva del mando en reposo, medida con la fila de calibración de "
                                       "abajo. Los valores medidos siguen guardados cuando esto está desactivado.",
@@ -6056,7 +6115,15 @@ static const char *const text_it[UI_TEXT_COUNT] = {
                                   "al predefinito di sistema finché non viene ricollegato. Si applica subito.",
     [UI_MENU_AUDIO_DEVICE_DEFAULT] = "Predefinito di sistema",
     [UI_MENU_MOTION] = "Comandi di movimento",
-    [UI_MENU_MOTION_DESC] = "Mira con il giroscopio del controller.",
+    [UI_MENU_MOTION_DESC] = "Scegli come i comandi di movimento ricevono l'input del giroscopio.\n"
+                            "Disattivato: Disattiva i comandi di movimento.\n"
+                            "Nativo: Usa i dati di movimento da un controller supportato da SDL.\n"
+                            "Cemuhook/DSU: Usa i dati di movimento da un server DSU.\n"
+                            "Imposta l'indirizzo tramite dsu_address e la porta tramite "
+                            "dsu_port sotto [input] in totk.ini (riavvio richiesto).",
+    [UI_MENU_MOTION_DISABLED] = "Disattivato",
+    [UI_MENU_MOTION_NATIVE] = "Nativo",
+    [UI_MENU_MOTION_DSU] = "Cemuhook/DSU",
     [UI_MENU_GYRO_CALIBRATION] = "Correzione deriva giroscopio",
     [UI_MENU_GYRO_CALIBRATION_DESC] = "Sottrae la deriva a riposo del controller, misurata con la riga di "
                                       "calibrazione qui sotto. I valori misurati restano salvati anche quando è "
@@ -6998,7 +7065,15 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
                                   "het er weer is. Werkt meteen.",
     [UI_MENU_AUDIO_DEVICE_DEFAULT] = "Systeemstandaard",
     [UI_MENU_MOTION] = "Bewegingsbesturing",
-    [UI_MENU_MOTION_DESC] = "Richten met de gyroscoop van de controller.",
+    [UI_MENU_MOTION_DESC] = "Kies hoe bewegingsbesturing gyroscoopinvoer ontvangt.\n"
+                            "Uitgeschakeld: Schakel bewegingsbesturing uit.\n"
+                            "Native: Gebruik bewegingsgegevens van een door SDL ondersteunde controller.\n"
+                            "Cemuhook/DSU: Gebruik bewegingsgegevens van een DSU-server.\n"
+                            "Stel het adres in via dsu_address en de poort via dsu_port onder "
+                            "[input] in totk.ini (opnieuw opstarten vereist).",
+    [UI_MENU_MOTION_DISABLED] = "Uitgeschakeld",
+    [UI_MENU_MOTION_NATIVE] = "Native",
+    [UI_MENU_MOTION_DSU] = "Cemuhook/DSU",
     [UI_MENU_GYRO_CALIBRATION] = "Kalibratie gyroafwijking",
     [UI_MENU_GYRO_CALIBRATION_DESC] = "Trekt de rustdrift van de controller af, gemeten met de kalibratierij "
                                       "hieronder. De gemeten waarden blijven bewaard als dit uit staat.",
@@ -7866,7 +7941,15 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
                                   "戻るまでシステムの既定を使います。すぐに反映されます。",
     [UI_MENU_AUDIO_DEVICE_DEFAULT] = "システムの既定",
     [UI_MENU_MOTION] = "モーション操作",
-    [UI_MENU_MOTION_DESC] = "コントローラーのジャイロで狙いを付けます。",
+    [UI_MENU_MOTION_DESC] = "モーション操作でジャイロ入力を受け取る方法を選択します。\n"
+                            "無効: モーション操作を無効にします。\n"
+                            "ネイティブ: SDL対応コントローラーのモーションデータを使用します。\n"
+                            "Cemuhook/DSU: DSUサーバーからのモーションデータを使用します。\n"
+                            "totk.ini の [input] セクションにある dsu_address でアドレスを、"
+                            "dsu_port でポートを設定してください（再起動が必要です）。",
+    [UI_MENU_MOTION_DISABLED] = "無効",
+    [UI_MENU_MOTION_NATIVE] = "ネイティブ",
+    [UI_MENU_MOTION_DSU] = "Cemuhook/DSU",
     [UI_MENU_GYRO_CALIBRATION] = "ジャイロのバイアス補正",
     [UI_MENU_GYRO_CALIBRATION_DESC] = "下のキャリブレーションの行で測った、静止時のコントローラーのドリフトを差し引きます。オフにしても測定値は保存されたままです。",
     [UI_MENU_GYRO_CALIBRATE] = "ジャイロのキャリブレーション",
@@ -8649,7 +8732,15 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
                                   "출력합니다. 즉시 적용됩니다.",
     [UI_MENU_AUDIO_DEVICE_DEFAULT] = "시스템 기본값",
     [UI_MENU_MOTION] = "모션 조작",
-    [UI_MENU_MOTION_DESC] = "컨트롤러의 자이로로 조준합니다.",
+    [UI_MENU_MOTION_DESC] = "모션 조작이 자이로스코프 입력을 받는 방식을 선택합니다.\n"
+                            "비활성화: 모션 조작을 끕니다.\n"
+                            "네이티브: SDL 지원 컨트롤러의 모션 데이터를 사용합니다.\n"
+                            "Cemuhook/DSU: DSU 서버의 모션 데이터를 사용합니다.\n"
+                            "totk.ini의 [input] 항목 아래에서 dsu_address로 주소를, "
+                            "dsu_port로 포트를 설정하세요(재시작 필요).",
+    [UI_MENU_MOTION_DISABLED] = "비활성화",
+    [UI_MENU_MOTION_NATIVE] = "네이티브",
+    [UI_MENU_MOTION_DSU] = "Cemuhook/DSU",
     [UI_MENU_GYRO_CALIBRATION] = "자이로 오프셋 보정",
     [UI_MENU_GYRO_CALIBRATION_DESC] = "아래 '자이로 보정'으로 측정한, 정지 상태에서의 컨트롤러 드리프트를 뺍니다. 이 설정을 꺼도 측정값은 저장된 채로 남습니다.",
     [UI_MENU_GYRO_CALIBRATE] = "자이로 보정",
@@ -9413,7 +9504,16 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
                                   "mà bị rút ra sẽ quay về mặc định hệ thống cho đến khi nó trở lại. Áp dụng ngay.",
     [UI_MENU_AUDIO_DEVICE_DEFAULT] = "Mặc định hệ thống",
 
-    [UI_MENU_MOTION] = "Điều khiển chuyển động", [UI_MENU_MOTION_DESC] = "Ngắm bằng con quay hồi chuyển của tay cầm.",
+    [UI_MENU_MOTION] = "Điều khiển chuyển động",
+    [UI_MENU_MOTION_DESC] = "Chọn cách điều khiển chuyển động nhận dữ liệu đầu vào từ con quay hồi chuyển.\n"
+                            "Tắt: Tắt điều khiển chuyển động.\n"
+                            "Gốc: Sử dụng dữ liệu chuyển động từ tay cầm được SDL hỗ trợ.\n"
+                            "Cemuhook/DSU: Sử dụng dữ liệu chuyển động từ máy chủ DSU.\n"
+                            "Đặt địa chỉ qua dsu_address và cổng qua dsu_port trong mục "
+                            "[input] của tệp totk.ini (yêu cầu khởi động lại).",
+    [UI_MENU_MOTION_DISABLED] = "Tắt",
+    [UI_MENU_MOTION_NATIVE] = "Gốc",
+    [UI_MENU_MOTION_DSU] = "Cemuhook/DSU",
     [UI_MENU_GYRO_CALIBRATION] = "Hiệu chỉnh độ lệch con quay",
     [UI_MENU_GYRO_CALIBRATION_DESC] = "Trừ độ trôi lúc nghỉ của tay cầm, đo bằng dòng hiệu chỉnh bên dưới. Các giá trị đã đo "
                                       "vẫn được lưu khi tắt mục này.",
