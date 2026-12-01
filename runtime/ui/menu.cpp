@@ -862,6 +862,10 @@ static void tab_screen(float scale) {
     opt_slider("TOTK_HDR_GAME_NITS", UI_MENU_HDR_GAME, 80, 500, UI_MENU_HDR_GAME_DESC, 5, "%.0f");
     opt_slider("TOTK_HDR_UI_NITS", UI_MENU_HDR_UI, 80, 500, UI_MENU_HDR_UI_DESC, 5, "%.0f");
     opt_slider("TOTK_HDR_HUE", UI_MENU_HDR_HUE, 0, 100, UI_MENU_HDR_HUE_DESC, 5, "%.0f %%");
+    if (cfg_bool("TOTK_HDR")) {
+        opt_toggle("TOTK_HDR_SCENE_FP16", UI_MENU_HDR_SCENE_FP16, UI_MENU_HDR_SCENE_FP16_DESC);
+        opt_toggle("TOTK_HDR_DITHER", UI_MENU_HDR_DITHER, UI_MENU_HDR_DITHER_DESC);
+    }
     opt_end();
 }
 

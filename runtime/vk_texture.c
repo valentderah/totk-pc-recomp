@@ -285,7 +285,7 @@ static int bind_pool_memory(VkCtx *c, Tex *e, VkImage img, uint64_t guest_size) 
 // docs/agents/04-graphics.md, Breath of the Wild and Tears of the Kingdom sections). Vulkan does it with an uncompressed
 // view of a BLOCK_TEXEL_VIEW_COMPATIBLE image; EXTENDED_USAGE lets the BC image carry the COLOR_ATTACHMENT usage that
 // only such views support. Whether the device takes that combination for this format and shape:
-static int block_views_ok(const VkImageCreateInfo *ci) {
+static int image_supported(const VkImageCreateInfo *ci) {
     VkPhysicalDeviceImageFormatInfo2 fi = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
                                            .format = ci->format, .type = ci->imageType, .tiling = ci->tiling,
                                            .usage = ci->usage, .flags = ci->flags};
@@ -459,12 +459,12 @@ static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init) {
         bc.flags |= VK_IMAGE_CREATE_BLOCK_TEXEL_VIEW_COMPATIBLE_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
         if (type == VK_IMAGE_TYPE_3D) bc.flags |= VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT;
         VkImageUsageFlags hidden = 0;   // creation usage the replay never uses (views restrict theirs, vk_exec.c)
-        int ok = block_views_ok(&bc);
+        int ok = image_supported(&bc);
         if (ok && type == VK_IMAGE_TYPE_3D && !image_size(&bc)) {
             // STORAGE usage keeps RADV on GFX9 from the thin layout (image_size), so agl's BC4 encoder still renders
             // into the volume; else the image is made without block views and its encoder passes are left out
             bc.usage |= VK_IMAGE_USAGE_STORAGE_BIT, hidden = VK_IMAGE_USAGE_STORAGE_BIT;
-            ok = block_views_ok(&bc) && image_size(&bc);
+            ok = image_supported(&bc) && image_size(&bc);
             log_limited(&n_thick, "texture fmt %#x %ux%ux%u: the device cannot lay out a 3D image with block views; %s",
                         d->format, w, h, depth, ok ? "made with storage usage (a thick layout)" : "made without them");
         }
@@ -476,6 +476,31 @@ static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init) {
     int fb_usage = c->feedback == VK_FEEDBACK_LAYOUT && !block_views &&
                    (usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT));
     if (fb_usage) ci.usage = usage |= VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT;
+    // Keep the scene and post-processing passes in half float before the HDR tone map. R11G11B10F has only five
+    // mantissa bits in blue, which can leave visible steps in the sky even before the HDR10 output is quantized.
+    // Game storage shaders can declare the packed format in their SPIR-V. The contact-shadow pass has both variants.
+    int fp16 = 0;
+    if (f.vk == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && d->target == NVN_TEXTURE_TARGET_2D && samples == 1 &&
+        (d->flags & (NVN_TEXTURE_FLAGS_COMPRESSIBLE | NVN_TEXTURE_FLAGS_DISPLAY)) &&
+        !(d->flags & (NVN_TEXTURE_FLAGS_IMAGE | NVN_TEXTURE_FLAGS_SPARSE)) && nvn_gpu_only(k->addr) &&
+        vk_hdr_active() && cfg_bool("TOTK_HDR_SCENE_FP16")) {
+        VkFormatFeatureFlags required = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
+            VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+            VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT |
+            VK_FORMAT_FEATURE_BLIT_DST_BIT;
+        VkImageCreateInfo candidate = ci;
+        candidate.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+        if (w >= 640 && vk_contact_strength()) {
+            candidate.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+            required |= VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT;
+        }
+        VkFormatFeatureFlags packed_blit = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
+        if ((ff & packed_blit) == packed_blit && (features_of(candidate.format) & required) == required &&
+            image_supported(&candidate)) {
+            fp16 = 1;
+            ci = candidate;
+        }
+    }
     Tex *e = calloc(1, sizeof *e);
     if (!e) rt_fatal("vk: out of memory for a texture");
     e->key = *k;
@@ -483,7 +508,12 @@ static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init) {
     e->f = f;
     e->pub.addr = k->addr;
     VkImage img = VK_NULL_HANDLE;
-    if (scale == 1 && nvn_gpu_only(k->addr)) {   // storage in a physical or virtual pool: alias the pool memory (section 3.2)
+    if (fp16 && (rt_oom_forced(RT_OOM_IMAGE) || vk_texture_image(&ci, &img, &e->alloc) != VK_SUCCESS)) {
+        fp16 = 0;
+        ci.format = f.vk;
+        ci.usage = usage;
+    }
+    if (!fp16 && scale == 1 && nvn_gpu_only(k->addr)) {   // storage in a physical or virtual pool: alias the pool memory (section 3.2)
         if (vkCreateImage(c->device, &ci, NULL, &img) == VK_SUCCESS && !bind_pool_memory(c, e, img, L.size)) {
             vkDestroyImage(c->device, img, NULL);
             img = VK_NULL_HANDLE;
@@ -514,9 +544,10 @@ static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init) {
     }
     VkTexImage *p = &e->pub;
     p->image = img;
-    p->format = f.vk;
+    p->format = ci.format;
+    p->hdr_fp16 = (uint8_t)fp16;
     p->type = type;
-    p->usage = usage;
+    p->usage = fp16 ? ci.usage : usage;
     p->aspect = aspect_of(&f);
     p->width = w, p->height = h, p->depth = depth, p->levels = levels, p->layers = layers, p->samples = samples;
     p->view_type = type == VK_IMAGE_TYPE_1D ? (d->target == NVN_TEXTURE_TARGET_1D_ARRAY ? VK_IMAGE_VIEW_TYPE_1D_ARRAY : VK_IMAGE_VIEW_TYPE_1D)
@@ -525,7 +556,7 @@ static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init) {
                  : d->target == NVN_TEXTURE_TARGET_CUBEMAP_ARRAY && (flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT) ? VK_IMAGE_VIEW_TYPE_CUBE_ARRAY
                  : layers > 1 || d->target == NVN_TEXTURE_TARGET_2D_ARRAY || d->target == NVN_TEXTURE_TARGET_2D_MULTISAMPLE_ARRAY
                      ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
-    p->alpha_one = f.alpha_one;
+    p->alpha_one = fp16 || f.alpha_one;
     memcpy(p->chan, f.chan, sizeof p->chan);
     p->swz[0] = (uint8_t)d->swizzle_r, p->swz[1] = (uint8_t)d->swizzle_g;
     p->swz[2] = (uint8_t)d->swizzle_b, p->swz[3] = (uint8_t)d->swizzle_a;
@@ -537,6 +568,10 @@ static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init) {
     p->block_views = (uint8_t)block_views;
     p->fb_usage = (uint8_t)fb_usage;
     p->scale = (uint8_t)scale;
+    if (fp16) {
+        static volatile int32_t n_hdr;
+        log_limited(&n_hdr, "HDR scene: %ux%u R11G11B10F render target backed by RGBA16F (%u levels)", w, h, levels);
+    }
 
     if (!defer_init) init_new(e);
     return e;
@@ -1319,6 +1354,7 @@ static void make_fresh_snap(Tex *e) {
 // Bytes per block and block size of the image's VkFormat (ASTC decodes to RGBA8, RGB expands to RGBA); 0 when the
 // VkFormat substitutes another one of unknown size.
 static int img_block(const Tex *e, int *bw, int *bh) {
+    if (e->pub.hdr_fp16) { *bw = *bh = 1; return 8; }
     if (e->f.astc_bc) { *bw = *bh = 4; return 16; }
     if (e->f.astc_bw) { *bw = *bh = 1; return 4; }
     int b = nvn_fmt_bpb(e->t.d.format, bw, bh);
@@ -1331,6 +1367,7 @@ static int img_block(const Tex *e, int *bw, int *bh) {
 static int alias_compatible(const Tex *e, const Tex *src) {
     const VkTexImage *p = &e->pub, *q = &src->pub;
     if (e->f.depth || e->f.stencil || src->f.depth || src->f.stencil || p->samples > 1 || q->samples > 1) return 0;
+    if (p->hdr_fp16 != q->hdr_fp16) return 0;    // raw image copies must use the same backing texel size
     if (p->type != q->type || p->width != q->width || p->height != q->height || p->depth != q->depth) return 0;
     if (e->t.L.size != src->t.L.size || nvn_tex_is_linear(&e->t.d) != nvn_tex_is_linear(&src->t.d)) return 0;
     int ew, eh, sw, sh, eb = img_block(e, &ew, &eh), sb = img_block(src, &sw, &sh);

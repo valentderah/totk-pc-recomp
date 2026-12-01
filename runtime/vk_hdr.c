@@ -28,6 +28,7 @@
 #include "cfg.h"
 #include "gfx.h"
 #include "hdr_encode_spv.h"
+#include "hdr_dither_spv.h"
 #include "hdr_fullscreen_spv.h"
 #include "hdr_tonemap_spv.h"
 #include "hdr_ui_spv.h"
@@ -409,14 +410,17 @@ static int img_ensure(VkCtx *c, Img *m, uint32_t w, uint32_t h, VkFormat fmt, Vk
 
 static struct {
     int tried, ok;
+    int dither_tried;
     PFN_vkCmdPushDescriptorSetKHR push;
-    VkSampler sampler;
+    VkSampler sampler, linear;
     VkDescriptorSetLayout dsl_enc, dsl_ui;
     VkPipelineLayout enc_layout, ui_layout;
     VkPipeline enc;
+    VkPipeline dither;
     VkPipeline ui;                  // for ui_fmt
     VkFormat ui_fmt;
     Img out;                        // PQ code values of the crop, RGBA16F
+    Img dithered;                   // PQ codes rounded to the 10-bit grid, at output size
     Img menu;                       // the in-game menu, RGBA8
     VkImageView src_view[SLOTS];
 } H;
@@ -521,6 +525,60 @@ VkImage vk_hdr_encode(VkCommandBuffer cb, unsigned slot, VkImage src, VkFormat f
     return H.out.img;
 }
 
+VkImage vk_hdr_dither(VkCommandBuffer cb, VkImage src, VkImageView view, const int rect[4]) {
+    if (!H.ok || !cfg_bool("TOTK_HDR_DITHER")) return VK_NULL_HANDLE;
+    if (!view && src == H.out.img) view = H.out.view;
+    if (!view) return VK_NULL_HANDLE;
+    VkCtx *c = vk_ctx();
+    if (!H.dither_tried) {
+        H.dither_tried = 1;
+        VkFormatProperties props;
+        vkGetPhysicalDeviceFormatProperties(c->phys, VK_FORMAT_R16G16B16A16_SFLOAT, &props);
+        VkSamplerCreateInfo sampler = {.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+            .magFilter = VK_FILTER_LINEAR, .minFilter = VK_FILTER_LINEAR,
+            .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+            .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+            .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE};
+        if ((props.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) &&
+            vkCreateSampler(c->device, &sampler, NULL, &H.linear) == VK_SUCCESS) {
+            VkShaderModule m = module(c, hdr_dither_spv, sizeof hdr_dither_spv);
+            VkComputePipelineCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+                .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                          .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = m, .pName = "main"},
+                .layout = H.enc_layout};
+            if (m) {
+                if (vkCreateComputePipelines(c->device, VK_NULL_HANDLE, 1, &ci, NULL, &H.dither) != VK_SUCCESS)
+                    H.dither = VK_NULL_HANDLE;
+                vkDestroyShaderModule(c->device, m, NULL);
+            }
+        }
+        rt_log("hdr: HDR10 output dithering %s", H.dither ? "ready" : "unavailable");
+    }
+    uint32_t w = (uint32_t)rect[2], h = (uint32_t)rect[3];
+    if (!H.dither || !img_ensure(c, &H.dithered, w, h, VK_FORMAT_R16G16B16A16_SFLOAT,
+                                VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT))
+        return VK_NULL_HANDLE;
+    const VkPipelineStageFlags2 cs = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, xf = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+    barrier(cb, src, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, cs, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+            cs, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    barrier(cb, H.dithered.img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, xf, 0,
+            cs, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+    VkDescriptorImageInfo input = {H.linear, view, VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorImageInfo output = {VK_NULL_HANDLE, H.dithered.view, VK_IMAGE_LAYOUT_GENERAL};
+    VkWriteDescriptorSet writes[2] = {
+        {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 0, .descriptorCount = 1,
+         .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &input},
+        {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 1, .descriptorCount = 1,
+         .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &output}};
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, H.dither);
+    rec_push(H.push, cb, VK_PIPELINE_BIND_POINT_COMPUTE, H.enc_layout, 0, 2, writes);
+    vkCmdPushConstants(cb, H.enc_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 4 * sizeof *rect, rect);
+    vkCmdDispatch(cb, (w + 7) / 8, (h + 7) / 8, 1);
+    barrier(cb, H.dithered.img, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, cs,
+            VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, xf, VK_ACCESS_2_TRANSFER_READ_BIT);
+    return H.dithered.img;
+}
+
 // The in-game menu's target: an RGBA8 image of the swapchain's size in COLOR_ATTACHMENT_OPTIMAL (its old content
 // dropped); the caller renders the menu into the view with a clear to 0.
 VkImageView vk_hdr_ui_target(VkCommandBuffer cb, uint32_t w, uint32_t h) {
@@ -623,14 +681,17 @@ void vk_hdr_release(void) {
     for (int i = 0; i < SLOTS; i++)
         if (H.src_view[i]) vkDestroyImageView(c->device, H.src_view[i], NULL), H.src_view[i] = VK_NULL_HANDLE;
     img_free(c, &H.out);
+    img_free(c, &H.dithered);
     img_free(c, &H.menu);
     if (H.enc) vkDestroyPipeline(c->device, H.enc, NULL);
+    if (H.dither) vkDestroyPipeline(c->device, H.dither, NULL);
     if (H.ui) vkDestroyPipeline(c->device, H.ui, NULL);
     if (H.enc_layout) vkDestroyPipelineLayout(c->device, H.enc_layout, NULL);
     if (H.ui_layout) vkDestroyPipelineLayout(c->device, H.ui_layout, NULL);
     if (H.dsl_enc) vkDestroyDescriptorSetLayout(c->device, H.dsl_enc, NULL);
     if (H.dsl_ui) vkDestroyDescriptorSetLayout(c->device, H.dsl_ui, NULL);
     if (H.sampler) vkDestroySampler(c->device, H.sampler, NULL);
+    if (H.linear) vkDestroySampler(c->device, H.linear, NULL);
     memset(&H, 0, sizeof H);
 }
 

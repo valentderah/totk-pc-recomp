@@ -404,6 +404,10 @@
 # Highlight hue correction in percent (0 to 100): bright colours such as fire turn towards white as in the game's SDR
 # picture, matching the light they cast; 0 keeps them fully saturated. Changes take effect at once.
 # hdr_hue = 70
+# Smooth HDR10 sky gradients by keeping eligible GPU-only scene targets in half float. Takes effect after restart.
+# hdr_scene_fp16 = 1
+# Dither the final 10-bit output after scaling. Takes effect immediately.
+# hdr_dither = 1
 
 [language]
 # Language: a Windows locale such as de-DE, or a Switch code (en-US, ja, zh-Hant, ...). Default: the Windows locale.

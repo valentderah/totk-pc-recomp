@@ -197,6 +197,13 @@ Many rows below are developer tools that only act together with another setting 
 | `wb_exact` (default `1`) | `0` decides write-back of GPU-written textures by page only. | A target that shares a page with data the CPU writes can go unwritten, so a name label next to the reticle can blink. | Caution |
 | `wb_merge` (default `1`) | `0` copies GPU-written ranges back as plain copies instead of writing word by word the words that changed; with `shadow = 1` it also leaves ranges the GPU has yet to write back out of the copy into the shadow. | In mirror memory mode, and with `shadow = 1`, the GPU's copy can overwrite words the CPU wrote, which breaks effects such as falling rain and waterfall splashes. | Caution |
 
+## HDR gradient precision
+
+| Setting | Effect |
+|---|---|
+| `hdr_scene_fp16` (default `1`) | On an active HDR10 swapchain, eligible GPU-only R11G11B10F render targets use RGBA16F. The blue channel goes from 5 to 10 mantissa bits before tone mapping. Requires Vulkan format support and uses up to twice the storage for those targets. The contact-shadow pass supports both formats. The game's storage-image targets retain their declared format. Set to `0` to compare with the packed scene. Takes effect after restart. |
+| `hdr_dither` (default `1`) | Stochastically rounds the HDR10 picture to adjacent PQ codes after scaling or sharpening. The screen-space pattern is stable between frames. Set to `0` to compare with ordinary rounding. Applies immediately. |
+
 ## Motion vectors and DLSS
 
 | Setting | What it does | Effect of changing it | Safety |
