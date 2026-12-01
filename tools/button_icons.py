@@ -194,6 +194,13 @@ def xbox_icons(g):
     }
 
 
+def deck_icons(g):
+    """The Steam Deck's names (as Savage Wind draws them): the Xbox icons with numbered shoulders and triggers, L1 R1
+    L2 R2. For --prompts live only."""
+    return xbox_icons(g) | {0xE044: bumper(g, 'L1'), 0xE045: bumper(g, 'R1'), 0xE046: trigger(g, 'L2'),
+                            0xE047: trigger(g, 'R2')}
+
+
 # ---- PlayStation prompts (--prompts playstation, playstation-xbox): the shapes on a PlayStation pad, in the same
 # filled-shape style. The game's text fonts have ○ U+25CB, × U+00D7, △ U+25B3 and □ U+25A1, so the diamond's letters
 # become those characters (make_romfs_patches.py pane_letters). The face buttons are the shapes; the shoulders and
@@ -207,29 +214,39 @@ PS_HUD_TEXTURES = {'Nt_KeyTexA_00': 0xE040, 'Nt_KeyTexB_00': 0xE041, 'Nt_KeyTexX
 
 
 def ps_shape(shape, advance):
-    """The filled outline of a PlayStation face button (○ × △ □) in the font's 1000-unit em, centred on the glyph's
-    advance. The ring, square and triangle are outlines about a tenth of their size wide, as on the controller; the
-    cross is a thick X."""
-    cx, cy = advance / 2, CY
+    """A PlayStation face button (○ × △ □) in the font's 1000-unit em, centred on the glyph's advance, drawn as the
+    other styles draw their face buttons: a disc the size of the game's A B X Y with the symbol cut out of it, about
+    as large as their letters. The ring, square and triangle are outlines about a fifth of their size wide, the cross
+    a thick X."""
+    cx, cy, k = advance / 2, CY, 0.5   # k: the symbol's size against the disc's
+
+    def disc(pen):
+        circle(pen, cx, cy, R)
+        return ReverseContourPen(pen)   # the symbol's outer contours cut holes; its inner ones fill back
+
     if shape == '○':
         def draw(pen):
-            circle(pen, cx, cy, R)
-            circle(ReverseContourPen(pen), cx, cy, R * 0.81)
+            hole = disc(pen)
+            circle(hole, cx, cy, R * k)
+            circle(pen, cx, cy, R * k * 0.74)
     elif shape == '×':
         def draw(pen):
-            l, w = 270.0, 55.0
-            polygon(pen, [(cx - l, cy - l + w), (cx - l + w, cy - l), (cx, cy - w), (cx + l - w, cy - l),
-                          (cx + l, cy - l + w), (cx + w, cy), (cx + l, cy + l - w), (cx + l - w, cy + l),
-                          (cx, cy + w), (cx - l + w, cy + l), (cx - l, cy + l - w), (cx - w, cy)])
+            hole = disc(pen)
+            l, w = 270.0 * k, 62.0 * k
+            polygon(hole, [(cx - l, cy - l + w), (cx - l + w, cy - l), (cx, cy - w), (cx + l - w, cy - l),
+                           (cx + l, cy - l + w), (cx + w, cy), (cx + l, cy + l - w), (cx + l - w, cy + l),
+                           (cx, cy + w), (cx - l + w, cy + l), (cx - l, cy + l - w), (cx - w, cy)])
     elif shape == '△':
         def draw(pen):
-            polygon(pen, [(cx - 280, cy - 270), (cx + 280, cy - 270), (cx, cy + 270)])
-            polygon(ReverseContourPen(pen), [(cx - 215, cy - 205), (cx + 215, cy - 205), (cx, cy + 205)])
+            hole = disc(pen)
+            polygon(hole, [(cx - 300 * k, cy - 250 * k), (cx + 300 * k, cy - 250 * k), (cx, cy + 290 * k)])
+            polygon(pen, [(cx - 185 * k, cy - 185 * k), (cx + 185 * k, cy - 185 * k), (cx, cy + 165 * k)])
     elif shape == '□':
         def draw(pen):
-            polygon(pen, [(cx - 270, cy - 270), (cx + 270, cy - 270), (cx + 270, cy + 270), (cx - 270, cy + 270)])
-            polygon(ReverseContourPen(pen), [(cx - 216, cy - 216), (cx + 216, cy - 216), (cx + 216, cy + 216),
-                                             (cx - 216, cy + 216)])
+            hole = disc(pen)
+            a, i = 250.0 * k, 172.0 * k
+            polygon(hole, [(cx - a, cy - a), (cx + a, cy - a), (cx + a, cy + a), (cx - a, cy + a)])
+            polygon(pen, [(cx - i, cy - i), (cx + i, cy - i), (cx + i, cy + i), (cx - i, cy + i)])
     else:
         raise ValueError(f'no PlayStation shape {shape!r}')
     return draw
@@ -476,6 +493,125 @@ def redraw_font(otf, icons, swaps=()):
     return out.getvalue()
 
 
+# ---- live prompts: every style in one font, each style's button glyphs at the game's code point + LIVE_BLOCK * n
+# (runtime/ov_font.c LIVE_*). 1.4.3's button glyphs are U+E040..U+E092, so the blocks stay in the private-use area.
+LIVE_BLOCK = 0x100
+LIVE_STYLES = ('xbox', 'xbox-label', 'playstation', 'playstation-xbox', 'pc', 'deck', 'deck-label')   # block 1, 2, ...
+BUTTONS = range(0xE040, 0xE100)
+# Every key and mouse button a binding can name, by runtime/input_map.c id (key_names, KEY_* order; 0 is no key):
+# the live font has each one's keycap at LIVE_KEY_BASE + id, and runtime/ov_font.c shows the one bound to a button,
+# so the keyboard prompts follow the bindings as they change. tests/live_keys_test.py checks the order.
+KEY_NAMES = (None, *'abcdefghijklmnopqrstuvwxyz', *'0123456789',
+             'space', 'tab', 'lshift', 'lctrl', 'up', 'down', 'left', 'right',
+             'mouse_l', 'mouse_r', 'mouse_m', 'mouse_x1', 'mouse_x2',
+             'enter', 'backspace', 'rshift', 'rctrl', 'lalt', 'capslock', 'insert', 'delete', 'home', 'end',
+             'pageup', 'pagedown', 'f2', 'f3', 'f4', 'f5', 'f6', 'f7', 'f9', 'f12',
+             *(f'num{i}' for i in range(10)), 'num_add', 'num_sub', 'num_mul', 'num_div', 'num_decimal',
+             'minus', 'equals', 'lbracket', 'rbracket', 'semicolon', 'apostrophe', 'comma', 'period', 'slash',
+             'backslash', 'grave')
+LIVE_KEY_BASE = 0xE900
+LIVE_SIZER = 0x800   # each button's sizer glyph at its code + this (U+E840..), between the styles and the keycaps
+
+
+def live_key_icons(g, adv):
+    """LIVE_KEY_BASE + id -> (advance, draw) of the keycap (or mouse button) of each key of KEY_NAMES, drawn as the
+    keyboard prompts draw a button bound to it (pc_icons), at the advance of a face button."""
+    return {LIVE_KEY_BASE + i: pc_icons(g, adv, dict(PC_BINDS, A=name))[0xE040]
+            for i, name in enumerate(KEY_NAMES) if name}
+
+
+def live_font(otf, blocks, extra=None):
+    """The OpenType font otf with its own glyphs kept and, for each (offset, icons, swaps) of blocks, a copy of every
+    button glyph at code point + offset: drawn from icons (code point -> (advance, draw)) where it has one, else the
+    font's glyph of the same button, or of the one swaps pairs it with. Written again by fontTools, timestamps kept."""
+    font = TTFont(io.BytesIO(otf), recalcTimestamp=False)
+    assert font['head'].unitsPerEm == 1000, f'em of {font["head"].unitsPerEm} units, the drawings assume 1000'
+    cff = font['CFF '].cff
+    top = cff.topDictIndex[0]
+    assert not hasattr(top, 'ROS'), 'CID-keyed CFF'
+    charstrings, private, hmtx, cmap = top.CharStrings, top.Private, font['hmtx'], font.getBestCmap()
+    nominal = getattr(private, 'nominalWidthX', 0)
+    buttons = sorted(cp for cp in cmap if cp in BUTTONS)
+    order = list(font.getGlyphOrder())
+    tables = [t for t in font['cmap'].tables if t.isUnicode()]
+    drawn, added = [], []
+
+    def add(name, charstring):
+        if charstrings.charStringsAreIndexed:
+            charstrings.charStringsIndex.append(charstring)
+            charstrings.charStrings[name] = len(charstrings.charStringsIndex) - 1
+        else:
+            charstrings.charStrings[name] = charstring
+        top.charset.append(name)
+        order.append(name)
+        added.append(name)
+
+    for offset, icons, swaps in blocks:
+        partner = {a: b for a, b in swaps} | {b: a for a, b in swaps}
+        for cp in buttons:
+            new = cp + offset
+            assert new not in cmap, f'U+{new:04X} is taken in the font'
+            name = f'uni{new:04X}'
+            if cp in icons:
+                advance, draw = icons[cp]
+                pen = T2CharStringPen(advance - nominal, None); draw(pen)
+                add(name, pen.getCharString(private=private, globalSubrs=cff.GlobalSubrs))
+                hmtx.metrics[name] = (advance, 0)   # the side bearing follows from the outline below
+                drawn.append((name, advance))
+            else:
+                source = cmap[partner.get(cp, cp)]
+                add(name, charstrings[source])
+                hmtx.metrics[name] = hmtx[source]
+            for t in tables:
+                t.cmap[new] = name
+    for new, (advance, draw) in (extra or {}).items():   # glyphs of their own (the keycaps): a drawing that fails
+        name = f'uni{new:04X}'                          # (a label the text fonts lack) leaves its code out
+        assert new not in cmap, f'U+{new:04X} is taken in the font'
+        pen = T2CharStringPen(advance - nominal, None)
+        try:
+            draw(pen)
+        except (KeyError, ValueError, AssertionError, ZeroDivisionError):
+            continue
+        add(name, pen.getCharString(private=private, globalSubrs=cff.GlobalSubrs))
+        hmtx.metrics[name] = (advance, 0)
+        drawn.append((name, advance))
+        for t in tables:
+            t.cmap[new] = name
+    font.setGlyphOrder(order)
+    glyphs = font.getGlyphSet()
+    for name, advance in drawn:
+        box = BoundsPen(glyphs); glyphs[name].draw(box)
+        hmtx.metrics[name] = (advance, int(round(box.bounds[0])) if box.bounds else 0)
+    # The sizers: for each button, at LIVE_SIZER + its code, a glyph as large as every button glyph (the game's, each
+    # style's, each keycap) put together, marked by a square in each corner. The game sizes a glyph's cell in its
+    # texture cache by the glyph it plots first (the engine trims a glyph map to its ink); runtime/ov_font.c hands the
+    # plot the sizer, so every button's cell is large enough for any style's glyph, and draws the style's glyph into
+    # the cell before anything shows it.
+    icons = [n for n in dict.fromkeys([cmap[cp] for cp in buttons] + added) if n in glyphs]
+    x0 = y0 = 1e9; x1 = y1 = -1e9
+    for name in icons:
+        box = BoundsPen(glyphs); glyphs[name].draw(box)
+        if box.bounds:
+            x0, y0 = min(x0, box.bounds[0]), min(y0, box.bounds[1])
+            x1, y1 = max(x1, box.bounds[2]), max(y1, box.bounds[3])
+    x0, y0, x1, y1 = (int(round(v)) for v in (x0, y0, x1, y1))
+    sizers = []
+    for cp in buttons:
+        advance = hmtx[cmap[cp]][0]
+        pen = T2CharStringPen(advance - nominal, None)
+        for sx, sy in ((x0, y0), (x1 - 24, y0), (x0, y1 - 24), (x1 - 24, y1 - 24)):
+            polygon(pen, [(sx, sy), (sx + 24, sy), (sx + 24, sy + 24), (sx, sy + 24)])
+        name = f'uni{cp + LIVE_SIZER:04X}'
+        add(name, pen.getCharString(private=private, globalSubrs=cff.GlobalSubrs))
+        hmtx.metrics[name] = (advance, x0)
+        for t in tables:
+            t.cmap[cp + LIVE_SIZER] = name
+        sizers.append(name)
+    font.setGlyphOrder(order)
+    out = io.BytesIO(); font.save(out)
+    return out.getvalue()
+
+
 # ---- the button guide's images: square R8_UNORM masks (white key, black letter), one mip, block-linear, 72x72 up to
 # 1.2.1 and 108x108 in 1.4.3. Each is drawn from the icon of the same Switch button, fitted into the square.
 R8_UNORM, HUD_MARGIN, SUPERSAMPLE = 0x201, 4, 4
@@ -585,4 +721,94 @@ def grow_restbl(table, growth):
         h = zlib.crc32(path.removesuffix('.zs').encode())
         assert h in at, f'{path} has no entry in the resource size table'
         struct.pack_into('<I', out, at[h], struct.unpack_from('<I', out, at[h])[0] + extra)
+    return bytes(out)
+
+
+# ---- live prompts' HUD images: every style's drawing of the button guide's and the action button's images
+# (PC_HUD_TEXTURES: the face buttons, L, ZL and the left stick, R8 masks of one size), written next to the live font as
+# hud_icons.bin. runtime/ov_hudtex.c finds the game's images by the hash of their bytes when they are first uploaded and
+# writes the drawing of the style in use over them; the graphics back end sees the write and uploads them again.
+# Every button a binding can put on one of those images has a drawing (LIVE_HUD_CODES), so the images follow the
+# bindings as the font's glyphs do (runtime/ov_font.c follow_binding).
+LIVE_HUD_CODES = (0xE040, 0xE041, 0xE042, 0xE043, 0xE044, 0xE045, 0xE046, 0xE047, 0xE04B, 0xE04C, 0xE056, 0xE057,
+                  0xE060, 0xE061, 0xE062, 0xE063, 0xE052, 0xE05E)
+
+
+def fnv1a64(data):
+    h = 0xcbf29ce484222325
+    for b in data:
+        h = ((h ^ b) * 0x100000001b3) & 0xffffffffffffffff
+    return h
+
+
+def bntx_textures(data, base):
+    """Name (without the ^ suffix) -> (format, width, height, mips, block height, start, size) of each texture of the
+    BNTX at data[base:]."""
+    assert data[base:base + 4] == b'BNTX' and data[base + 0x20:base + 0x24] == b'NX  '
+    count, table = struct.unpack_from('<IQ', data, base + 0x24)
+    out = {}
+    for k in range(count):
+        info = base + struct.unpack_from('<Q', data, base + table + 8 * k)[0]
+        at = base + struct.unpack_from('<Q', data, info + 0x60)[0]
+        name = data[at + 2:at + 2 + struct.unpack_from('<H', data, at)[0]].decode().split('^')[0]
+        mips, fmt = struct.unpack_from('<H', data, info + 0x16)[0], struct.unpack_from('<I', data, info + 0x1c)[0]
+        (w, h), layout = struct.unpack_from('<II', data, info + 0x24), struct.unpack_from('<I', data, info + 0x34)[0]
+        start = base + struct.unpack_from('<Q', data, base + struct.unpack_from('<Q', data, info + 0x70)[0])[0]
+        out[name] = (fmt, w, h, mips, 1 << (layout & 7), start, struct.unpack_from('<I', data, info + 0x50)[0])
+    return out
+
+
+def swizzled_mask(draw, w, h, block, size):
+    """draw's coverage mask (rasterize) in the block-linear layout of an R8 image of that shape, size bytes."""
+    mask, out = rasterize(draw, w), bytearray(size)
+    for y in range(h):
+        for x in range(w):
+            out[gob_offset(x, y, (w + 63) // 64, block)] = mask[y * w + x]
+    return bytes(out)
+
+
+def live_hud_icons(blarc, bntx_base, otf, styles, keys=None):
+    """hud_icons.bin for the live prompts. styles: one (icons, swaps) per block of LIVE_STYLES order, block 0 the
+    game's own first (({}, ()) ); icons as live_font takes them (the keyboard's drawn for the button guide, not text).
+    A button a style does not draw is the game's own image of the same button (or of the one swaps pairs it with), else
+    its glyph of the button font. keys (live_key_icons): every key's keycap too, after the styles' images, one per
+    KEY_NAMES id (blank for id 0 and for a key whose label cannot be drawn), for the keyboard prompts to follow the
+    bindings (version 2 of the file). None when the game's images are not all of one shape."""
+    tex = bntx_textures(blarc, bntx_base)
+    names = [n for n in PC_HUD_TEXTURES if n in tex]
+    shapes = {tex[n][:5] + (tex[n][6],) for n in names}
+    if len(shapes) != 1:
+        return None
+    fmt, w, h, mips, block, size = next(iter(shapes))
+    if fmt != R8_UNORM or w != h or mips != 1:
+        return None
+    original = {PC_HUD_TEXTURES[n]: bytes(blarc[tex[n][5]:tex[n][5] + size]) for n in names}
+    font = TTFont(io.BytesIO(otf))
+    glyphs, cmap = font.getGlyphSet(), font.getBestCmap()
+
+    def own(cp):   # the game's image of a button: its texture, or its glyph of the button font
+        if cp in original:
+            return original[cp]
+        if cp not in cmap:
+            return bytes(size)
+        return swizzled_mask(lambda pen: glyphs[cmap[cp]].draw(pen), w, h, block, size)
+
+    n_keys = len(KEY_NAMES) if keys else 0
+    out = bytearray(b'TKHI')
+    out += struct.pack('<8I', 2, w, h, size, len(original), len(styles), len(LIVE_HUD_CODES), n_keys)
+    out += struct.pack(f'<{len(LIVE_HUD_CODES)}I', *LIVE_HUD_CODES)
+    for cp, data in original.items():
+        out += struct.pack('<QII', fnv1a64(data), cp, 0)
+    for icons, swaps in styles:
+        partner = {a: b for a, b in swaps} | {b: a for a, b in swaps}
+        for cp in LIVE_HUD_CODES:
+            out += (swizzled_mask(icons[cp][1], w, h, block, size) if cp in icons else own(partner.get(cp, cp)))
+    for i in range(n_keys):
+        image = bytes(size)
+        if LIVE_KEY_BASE + i in keys:
+            try:
+                image = swizzled_mask(keys[LIVE_KEY_BASE + i][1], w, h, block, size)
+            except (KeyError, ValueError, AssertionError, ZeroDivisionError):
+                pass
+        out += image
     return bytes(out)

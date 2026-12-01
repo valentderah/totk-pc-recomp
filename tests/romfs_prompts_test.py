@@ -633,9 +633,11 @@ class PromptsTest(unittest.TestCase):
                                          sum(op == 'moveTo' for op, _ in rec.value), f'U+{cp:04X} contours')
                     elif cp not in FACE.values():
                         self.assertEqual((outline, advance), glyph(original, cp), f'U+{cp:04X} kept')
-                # A circle, square and triangle are outlines with a counter; the cross is a filled X.
+                # Each is a disc with its symbol cut out, as the other styles' buttons are discs with a letter: the
+                # cross is the disc and the X's hole; the circle, square and triangle are the disc and the symbol's
+                # ring (its outer and inner edges).
                 moves = sorted(sum(op == 'moveTo' for op, _ in glyph(drawn, cp)[0]) for cp in FACE.values())
-                self.assertEqual(moves, [1, 2, 2, 2])
+                self.assertEqual(moves, [2, 3, 3, 3])
                 # The text fonts and the archives' other members stay byte for byte; both archives hold the same font.
                 before = sarc_files(romfs.contents[DEFAULT_FONT])
                 self.assertEqual({k: v for k, v in default.items() if k != 'scft/External.bfotf'},

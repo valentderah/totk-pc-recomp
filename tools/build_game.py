@@ -168,7 +168,12 @@ else:
     # -no-pie: the lifted modules' function tables (hundreds of thousands of pointers) need no load-time relocation.
     # $ORIGIN: a libSDL3.so.0 next to totk comes before the system's (the release's portable folder).
     LINK_FLAGS = ['-fuse-ld=lld', '-no-pie', '-Wl,-z,noexecstack', "'-Wl,-rpath,$$ORIGIN'"]
-    LINK_LIBS = ['-lvulkan', '-lSDL3', '-lopus', '-lvpx', '-lzstd', '-l:libstdc++.a', '-lm', '-lpthread', '-ldl']
+    # TOTK_LIBSTDCXX: the libstdc++.a to link instead of the compiler's own. A distribution that builds its packages for
+    # newer CPUs (CachyOS's x86-64-v4 repositories: AVX-512) ships a libstdc++.a whose code an older CPU cannot run (a
+    # Steam Deck stops with an illegal instruction in std::filesystem), whatever -march the game's own code takes; the
+    # same version's generic build (Arch's core gcc package) links instead.
+    LIBSTDCXX = os.environ.get('TOTK_LIBSTDCXX') or '-l:libstdc++.a'
+    LINK_LIBS = ['-lvulkan', '-lSDL3', '-lopus', '-lvpx', '-lzstd', LIBSTDCXX, '-lm', '-lpthread', '-ldl']
     VMA_INCLUDE = Path('/usr/include')   # vk_mem_alloc.h; Arch (AUR) vulkan-memory-allocator, Debian libvulkan-memory-allocator-dev
 # Without a system vk_mem_alloc.h, the header the Windows release pins (tools/make_release.py, VMA 3.4.0) is fetched once
 # into toolchain/vma: one MIT header (THIRD_PARTY_NOTICES.md), checked against its hash.

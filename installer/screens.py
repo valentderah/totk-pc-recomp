@@ -184,23 +184,24 @@ def ini_value(text, name):
 # The pad prompts' folder suffixes (make_romfs_patches.py --prompts), each written at 16:9 on every install
 # (steps.Prepare): the Xbox and PlayStation ones, for the Nintendo pad layout and for xbox and auto
 PAD_PROMPTS = ('xbox', 'xbox-label', 'playstation', 'playstation-xbox')
-# Every prompts folder suffix: the pad ones and the keyboard and mouse one (steps.PcPrompts)
-PROMPTS_STYLES = PAD_PROMPTS + ('pc',)
+# Every prompts folder suffix: the pad ones, the keyboard and mouse one and the live one (steps.PcPrompts)
+PROMPTS_STYLES = PAD_PROMPTS + ('pc', 'live')
 
 
 def prompts_style(text):
     """The prompts' folder suffix the settings select, as runtime/input_map.c input_prompts_pick and
-    input_prompts_folder pick it at start: 'pc', 'xbox' or 'playstation' (Nintendo pad layout), 'xbox-label' or
-    'playstation-xbox' (any other), or None for the game's own prompts, the default without a totk.ini."""
+    input_prompts_folder pick it at start: 'live' (the icons of the device in use; game 1.4.3), 'pc', 'xbox' or
+    'playstation' (Nintendo pad layout), 'xbox-label' or 'playstation-xbox' (any other), or None for the game's own
+    prompts, the default without a totk.ini."""
     p, layout = (ini_value(text, 'prompts') or '').lower(), (ini_value(text, 'pad_layout') or '').lower()
-    if p == 'pc':
-        return 'pc'
+    if p in ('pc', 'live'):
+        return p
     nintendo = layout in ('nintendo', 'xbox_prompts')
     if p in ('playstation', 'ps'):
         return 'playstation' if nintendo else 'playstation-xbox'
-    if not (p == 'xbox' if p else layout == 'xbox_prompts'):
-        return None
-    return 'xbox' if nintendo else 'xbox-label'
+    if p == 'xbox' or (not p and layout == 'xbox_prompts'):
+        return 'xbox' if nintendo else 'xbox-label'
+    return None   # nintendo, or a value the game also reads as nintendo
 
 
 def wanted(dest, screens=None):

@@ -99,7 +99,7 @@ ap.add_argument('--aspect', help='<w>x<h> of a game resolution of another shape 
 ap.add_argument('--hud', choices=('full', '21:9', '16:9'), default='full',
                 help='with --aspect on a wider screen: the HUD stays within the middle 21:9 or 16:9 (default full: the '
                      'screen\'s corners); the default --out gets a -hud21x9 or -hud16x9 suffix')
-ap.add_argument('--prompts', choices=('xbox', 'xbox-label', 'playstation', 'playstation-xbox', 'pc'),
+ap.add_argument('--prompts', choices=('xbox', 'xbox-label', 'playstation', 'playstation-xbox', 'pc', 'live'),
                 help='Xbox or PlayStation button icons in the prompts: xbox for pad_layout = nintendo (A shown as B, '
                      'X as Y), xbox-label for pad_layout = xbox or auto (the face buttons keep their letters), '
                      'playstation for the PlayStation shapes on the Nintendo layout and playstation-xbox for xbox and '
@@ -283,6 +283,50 @@ def bflyt_letters(data, base, end, swap):
     return changed
 
 
+def bflyt_use_font(flyt, font, pattern, scale=1.0, rise=0.0):
+    """The BFLYT flyt (bytes) with font in its font list (fnl1, added at the end when missing) and the text panes whose
+    name matches pattern drawing with it, their font size (txt1 +0x70, +0x74) times scale, raised by rise (their y,
+    +0x30, up), and the names of those panes.
+    The list is the only part that grows: the other sections' offsets are their own."""
+    assert flyt[:4] == b'FLYT'
+    out, pos, end = bytearray(flyt), struct.unpack_from('<H', flyt, 6)[0], len(flyt)
+    index, changed = None, []
+    while pos + 8 <= len(out):
+        magic, size = bytes(out[pos:pos + 4]), struct.unpack_from('<I', out, pos + 4)[0]
+        if magic == b'fnl1' and index is None:
+            n = struct.unpack_from('<H', out, pos + 8)[0]
+            names = []
+            for i in range(n):
+                at = pos + 12 + struct.unpack_from('<I', out, pos + 12 + 4 * i)[0]
+                names.append(bytes(out[at:out.index(0, at)]))
+            if font.encode() not in names:
+                names.append(font.encode())
+                table, strings = b'', b''
+                for name in names:   # offsets from the start of the table, strings after it
+                    table += struct.pack('<I', 4 * len(names) + len(strings))
+                    strings += name + b'\0'
+                body = struct.pack('<HH', len(names), 0) + table + strings
+                body += bytes(-(8 + len(body)) % 4)
+                section = b'fnl1' + struct.pack('<I', 8 + len(body)) + body
+                out[pos:pos + size] = section
+                size = len(section)
+            index = names.index(font.encode())
+        elif magic == b'txt1' and index is not None:
+            name = out[pos + 12:pos + 36].split(b'\0')[0].decode()
+            if re.fullmatch(pattern, name):
+                struct.pack_into('<H', out, pos + 0x5a, index)
+                w, h = struct.unpack_from('<ff', out, pos + 0x70)
+                struct.pack_into('<ff', out, pos + 0x70, w * scale, h * scale)
+                struct.pack_into('<f', out, pos + 0x30, struct.unpack_from('<f', out, pos + 0x30)[0] + rise)
+                changed.append(name)
+        if not size:
+            break
+        pos += size
+    assert index is not None, 'no font list'
+    struct.pack_into('<I', out, 0x0c, len(out))
+    return bytes(out), changed
+
+
 def bflyt_panes(data, base, end):
     """name -> absolute offset of each pane section (pan1, pic1, txt1, wnd1, ...) of the BFLYT at data[base:end], and
     name -> absolute offset of each material of its mat1, and its texture names (txl1)."""
@@ -441,7 +485,9 @@ by_position = args.prompts == 'xbox'   # the face buttons' prompts swapped to th
 pc = args.prompts == 'pc'
 ps = args.prompts in ('playstation', 'playstation-xbox')
 ps_layout = 'nintendo' if args.prompts == 'playstation' else 'xbox'
-letter_panes = by_position or pc or ps      # the one-letter panes around the action prompt change
+# the one-letter panes around the action prompt change (live: to the button font's characters, which the live font
+# draws in the style in use)
+letter_panes = by_position or pc or ps or args.prompts == 'live'
 if args.prompts:
     assert FONTS, 'no Font/Font*.Nin_NX_NVN.bfarc.zs in the RomFS'
     assert MALS or not letter_panes, 'no Mals/<language>.Product.<version>.sarc.zs in the RomFS'
@@ -508,7 +554,200 @@ touched = [members[m] for m in (*MEMBERS, *layout) if m in members]
 assert (diff or args.archive) and all(any(lo <= i < hi for lo, hi in touched) for i in diff), diff
 outputs = {ARCHIVE: bytes(blarc)}   # RomFS path -> new contents (before compression)
 prompts = None
-if args.prompts:
+LIVE_LETTER_SCALE = 1.8   # the diamond's button glyphs fill its discs about as the letters did
+LIVE_LETTER_RISE = 3.0    # and sit this much higher (layout units), a glyph's disc being lower on its line than a capital
+extra = {}   # files of the folder that are no RomFS file (no manifest line): the live prompts' hud_icons.bin
+devices = {}   # live: device name -> its Common archive (the Controls page's picture), written to device-<name>/
+if args.prompts == 'live':
+    # Every style's button glyphs in one font (button_icons.live_font), the rest as romfs-patches: runtime/ov_font.c
+    # picks the block of the device in use. The action prompt's letters and the button guide's images keep the game's.
+    sizes = {ARCHIVE: len(original)}
+
+    def unpack(path):
+        frame = zstd.get_frame_info(originals[path])
+        data = zstd.decompress(originals[path], zstd_dict=dictionaries.get(frame.dictionary_id))
+        sizes[path] = len(data)
+        return data
+    archives = {path: unpack(path) for path in FONTS}
+    text = sarc_members(archives[icons.TEXT_ARCHIVE])
+    missing = [name for name in icons.TEXT_FONTS if name not in text]
+    assert not missing, f'no {", ".join(missing)} in {icons.TEXT_ARCHIVE}'
+    glyphs = icons.text_glyphs(archives[icons.TEXT_ARCHIVE][slice(*text[name])] for name in icons.TEXT_FONTS)
+    advances = icons.font_advances(archives[icons.TEXT_ARCHIVE][slice(*text[icons.FONT])])
+    ini = args.binds.read_text(encoding='utf-8', errors='replace') if args.binds else None
+    style_icons = {
+        'xbox': (icons.xbox_icons(glyphs), KEY_GLYPHS), 'xbox-label': (icons.xbox_icons(glyphs), ()),
+        'playstation': (icons.playstation_icons(glyphs, advances, 'nintendo'), ()),
+        'playstation-xbox': (icons.playstation_icons(glyphs, advances, 'xbox'), ()),
+        'pc': (icons.pc_icons(glyphs, advances, icons.pc_binds(ini, text=True)), ()),
+        'deck': (icons.deck_icons(glyphs), KEY_GLYPHS), 'deck-label': (icons.deck_icons(glyphs), ()),
+    }
+    blocks = [(icons.LIVE_BLOCK * (n + 1), *style_icons[s]) for n, s in enumerate(icons.LIVE_STYLES)]
+    key_icons = icons.live_key_icons(glyphs, advances)   # every key's keycap: the keyboard prompts follow the bindings
+    fonts = {}
+    for path, bfarc in archives.items():
+        lo, hi = sarc_members(bfarc)[icons.FONT]
+        otf, key = icons.bfotf_decode(bfarc[lo:hi])
+        if otf not in fonts:
+            fonts[otf] = icons.live_font(otf, blocks, key_icons)
+        outputs[path] = sarc_replace(bfarc, {icons.FONT: icons.bfotf_encode(fonts[otf], key, bfarc[lo:hi])})
+    # The button guide's and the action button's images in every style (button_icons.live_hud_icons); the keyboard's
+    # as the button guide shows them (the left mouse button on Y), as for --prompts pc.
+    text_otf = icons.bfotf_decode(archives[icons.TEXT_ARCHIVE][slice(*text[icons.FONT])])[0]
+    hud_styles = [({}, ())] + [style_icons[s] for s in icons.LIVE_STYLES]
+    hud_styles[1 + icons.LIVE_STYLES.index('pc')] = (icons.pc_icons(glyphs, advances, icons.pc_binds(ini)), ())
+    hud = icons.live_hud_icons(blarc, members['timg/__Combined.bntx'][0], text_otf, hud_styles, key_icons)
+    if hud:
+        extra['hud_icons.bin'] = hud
+    # The diamond around the action button names the other face buttons with one-letter text panes (T_<letter>_<n>),
+    # filled from the messages of the same name (LayoutMsg/DoCommand_00.msbt of each Mals archive) over the layout's
+    # own text, as Savage Wind's hud_letters_patch does for BOTW: both become the button font's character of that
+    # button, so the live font draws them in the style in use and after the bindings (runtime/ov_font.c).
+    live_letters = {letter: chr(0xE040 + i) for i, letter in enumerate('ABXY')}
+    letters = {}
+    for member, (lo, hi) in members.items():
+        if member.endswith('.bflyt'):
+            changed = bflyt_letters(blarc, lo, hi, live_letters)
+            if changed:
+                letters[member] = changed
+    assert 'blyt/DoCommand_00.bflyt' in letters, 'no letter panes in blyt/DoCommand_00.bflyt'
+    # Those panes draw with the layout's text font (Normal_00), which has no button characters: they take the button
+    # font (External_00, which other HUD layouts such as PaActionGuide_00 list) instead. A button glyph is a disc with
+    # the letter inside, smaller than a capital at the same size, so the panes' font size grows (LIVE_LETTER_SCALE).
+    lo, hi = members['blyt/DoCommand_00.bflyt']
+    flyt, fonted = bflyt_use_font(bytes(blarc[lo:hi]), 'External_00.fcpx', r'T_[ABXY]_\d+', LIVE_LETTER_SCALE,
+                                  LIVE_LETTER_RISE)
+    assert sorted(fonted) == sorted(letters['blyt/DoCommand_00.bflyt']), fonted
+    blarc = bytearray(sarc_replace(bytes(blarc), {'blyt/DoCommand_00.bflyt': flyt}))
+    outputs[ARCHIVE] = bytes(blarc)
+    # The Controls page's controller picture for each device (tools/controller_art.py): device-<name>/ holds the Common
+    # archive with it in place of the Switch's front views (Controller_Pro, _Grip, _Console: ASTC 4x4, encoded by
+    # tools/astc_encode.py), with a manifest of its own; runtime/romfs.c serves the one of the device in use at start.
+    spec = importlib.util.spec_from_file_location('controller_art', Path(__file__).with_name('controller_art.py'))
+    art = importlib.util.module_from_spec(spec); spec.loader.exec_module(art)
+    spec = importlib.util.spec_from_file_location('astc_encode', Path(__file__).with_name('astc_encode.py'))
+    astc = importlib.util.module_from_spec(spec); spec.loader.exec_module(astc)
+    spec = importlib.util.spec_from_file_location('controls_page', Path(__file__).with_name('controls_page.py'))
+    page = importlib.util.module_from_spec(spec); spec.loader.exec_module(page)
+    bntx_at = sarc_members(blarc)['timg/__Combined.bntx'][0]   # (the diamond's layout grew: the members moved)
+    textures = icons.bntx_textures(blarc, bntx_at)
+    pictures = [n for n in ('Controller_Pro', 'Controller_Grip', 'Controller_Console') if n in textures]
+    devices = {}
+    def put(variant, name, blocks, bpb):   # blocks (row-major, bpb bytes each) over a texture's block-linear storage
+        fmt, w, h, mips, block, start, size = textures[name]
+        bw, bh = (w + 3) // 4, (h + 3) // 4
+        assert len(blocks) == bw * bh * bpb and mips == 1, name
+        for by in range(bh):
+            for bx in range(bw):
+                at = icons.gob_offset(bx * bpb, by, (bw * bpb + 63) // 64, block)
+                assert at + bpb <= size
+                variant[start + at:start + at + bpb] = blocks[(by * bw + bx) * bpb:(by * bw + bx + 1) * bpb]
+
+    lmem = sarc_members(blarc)
+    # (the Minus and Plus lines' verticals animated: in the game's own set too, which keeps its places)
+    blarc[slice(*lmem[page.PAGE])], blarc[slice(*lmem[page.PATTERN])] = page.free_verticals(
+        bytes(blarc[slice(*lmem[page.PAGE])]), bytes(blarc[slice(*lmem[page.PATTERN])]))
+    outputs[ARCHIVE] = bytes(blarc)
+    flyt, flan = blarc[slice(*lmem[page.PAGE])], blarc[slice(*lmem[page.PATTERN])]
+    # The Special Controls tips (tools/action_guide.py): each controller type's Pattern animation with the callouts on
+    # the device's controls and its front drawing in every tip; the keyboard's without callouts
+    spec = importlib.util.spec_from_file_location('action_guide', Path(__file__).with_name('action_guide.py'))
+    guide = importlib.util.module_from_spec(spec); spec.loader.exec_module(guide)
+    guide_flyt = bytes(blarc[slice(*lmem[guide.PAGE])])
+    guide_flans = {kind: bytes(blarc[slice(*lmem[path])]) for kind, path in guide.PATTERNS.items()}
+    pointed = guide.controls_pointed(guide_flyt, guide_flans)
+    def guide_for(device):   # {member: BFLAN}
+        controls = art.controls(device) if device else None
+        return {path: guide.retarget(guide_flyt, guide_flans[kind], kind, controls, pointed)[0]
+                for kind, path in guide.PATTERNS.items()}
+    guides = {}
+    for device in art.DEVICES:
+        rgba, places, diamonds = art.draw(device)
+        # the page's lines to the device's controls (the layout and its Pattern animation keep their sizes)
+        new_flyt, new_flan = page.page_for(flyt, flan, places, diamonds)
+        shadow = page.bc4(page.shadow(rgba, art.W, art.H), page.SHADOW_W, page.SHADOW_H)   # (of the drawing alone)
+        blocks = astc.encode_image(bytes(rgba), art.W, art.H)
+        variant = bytearray(blarc)
+        for name in page.SHADOWS:
+            if name in textures:
+                assert textures[name][0] >> 8 == 0x1d and textures[name][1:3] == (page.SHADOW_W, page.SHADOW_H), name
+                put(variant, name, shadow, 8)
+        for name in pictures:
+            assert textures[name][0] >> 8 == 0x2d and textures[name][1:3] == (art.W, art.H), name
+            put(variant, name, blocks, 16)
+        assert len(new_flyt) == len(flyt) and len(new_flan) == len(flan)
+        variant[slice(*lmem[page.PAGE])] = new_flyt
+        variant[slice(*lmem[page.PATTERN])] = new_flan
+        guides[device] = guide_for(device)
+        for path, data in guides[device].items():
+            variant[slice(*lmem[path])] = data
+        devices[device] = bytes(variant)
+    # controls.bin: the same for the page to change with the controller while the game runs (runtime/ov_controls.c).
+    # The game reads the archive's textures where it loaded it, so one texture's address gives the archive's: the
+    # offsets in it of every texture that can tell it (the button guide's images, the pictures, the shadows), then for
+    # the game's own drawing and each device's: the pictures' storage, the shadows' and the Pattern animation.
+    pat_lo, pat_hi = lmem[page.PATTERN]
+    slots = [(n, 0) for n in icons.PC_HUD_TEXTURES if n in textures] + [(n, 1) for n in pictures] + \
+            [(n, 2) for n in page.SHADOWS if n in textures]
+    pic_size, sh_size = textures[pictures[0]][6], textures[page.SHADOWS[0]][6]
+    blob = bytearray(b'TKCP') + struct.pack('<7I', 3, len(blarc), len(slots), pat_lo, pat_hi - pat_lo, pic_size, sh_size)
+    blob += struct.pack('<I', 1 + len(devices))
+    for name, kind in slots:
+        blob += struct.pack('<II', textures[name][5], kind)
+    for contents in [bytes(blarc)] + [devices[d] for d in art.DEVICES]:   # the game's own, then DEVICES order
+        p0, s0 = textures[pictures[0]][5], textures[page.SHADOWS[0]][5]
+        blob += contents[p0:p0 + pic_size] + contents[s0:s0 + sh_size] + contents[pat_lo:pat_hi]
+    # version 2: the keyboard's page, which the game draws from the bindings (runtime/ov_controls.c): the picture's
+    # block-linear shape, the keyboard and mouse picture as luminance and alpha, its shadow's storage, each key's place
+    # (by runtime/input_map.c id) and the mouse's, and the lines' table (controls_page.lines_section)
+    kbd_rgba, kbd_keys, mouse = art.keyboard(glyphs)
+    kshadow = bytearray(blarc)
+    # (the page mirrors the shadow's left half for its right: of the drawing's texels, only those that have drawing at
+    # their mirror too, so the keyboard's left end does not shade the empty space by the mouse)
+    both = bytearray(kbd_rgba)
+    for y in range(art.H):
+        for x in range(art.W):
+            i, j = (y * art.W + x) * 4 + 3, (y * art.W + art.W - 1 - x) * 4 + 3
+            both[i] = min(kbd_rgba[i], kbd_rgba[j])
+    put(kshadow, page.SHADOWS[0], page.bc4(page.shadow(bytes(both), art.W, art.H), page.SHADOW_W, page.SHADOW_H), 8)
+    s0 = textures[page.SHADOWS[0]][5]
+    _, pw, ph, _, pblock, _, _ = textures[pictures[0]]
+    blob += struct.pack('<4I', (pw + 3) // 4, (ph + 3) // 4, pblock, len(icons.KEY_NAMES))
+    blob += bytes(v for i in range(art.W * art.H) for v in (kbd_rgba[4 * i], kbd_rgba[4 * i + 3]))
+    blob += bytes(kshadow[s0:s0 + sh_size])
+    for name in icons.KEY_NAMES:
+        blob += struct.pack('<4h', *(round(v) for v in kbd_keys.get(name, (0, 0, 0, 0))))
+    blob += struct.pack('<4h', *(round(v) for v in mouse))
+    blob += page.lines_section(flyt, flan)
+    # version 3: the Special Controls tips' Pattern animations (their offsets and sizes in the archive), then for the
+    # game's own, each device's (DEVICES order) and the keyboard's, their contents
+    paths = list(guide.PATTERNS.values())
+    blob += b'TKAG' + struct.pack('<I', len(paths))
+    for path in paths:
+        lo, hi = lmem[path]
+        blob += struct.pack('<II', lo, hi - lo)
+    keyboard_guide = guide_for(None)
+    for set_guides in [{p: bytes(blarc[slice(*lmem[p])]) for p in paths}] + [guides[d] for d in art.DEVICES] + \
+            [keyboard_guide]:
+        for path in paths:
+            blob += set_guides[path]
+    extra['controls.bin'] = bytes(blob)
+    messages = {}
+    for path in MALS:
+        mals = bytearray(unpack(path))
+        lo, hi = sarc_members(mals)[LAYOUT_MSG]
+        msbt = bytearray(mals[lo:hi])
+        changed = msbt_letters(msbt, live_letters)
+        assert len(changed) == sum(len(v) for v in letters.values()), (path, changed)
+        mals[lo:hi] = msbt
+        outputs[path] = bytes(mals)
+        messages[path] = len(changed)
+    grown = {path: len(data) - sizes[path] for path, data in outputs.items() if len(data) > sizes[path]}
+    if grown:
+        outputs[RESTBL] = icons.grow_restbl(unpack(RESTBL), grown)
+    prompts = dict(style='live', hud_icons=len(hud) if hud else None, letters=letters, messages=messages,
+                   controller_pictures=sorted(devices), blocks=list(icons.LIVE_STYLES), fonts=FONTS, grown=grown)
+elif args.prompts:
     sizes = {ARCHIVE: len(original)}   # RomFS path -> size of the original's contents
 
     def unpack(path):
@@ -653,6 +892,20 @@ try:
             target.write_bytes(data)
         sizes[path] = len(data)
         lines.append('\t'.join([path, str(len(data)), hashlib.sha256(data).hexdigest(), hashlib.sha256(raw).hexdigest()]))
+    for name, data in extra.items():
+        (part / name).write_bytes(data)
+    for device, contents in devices.items():   # live: an overlay of its own per device (runtime/romfs.c device_init)
+        raw = originals[ARCHIVE]
+        dictionary = dictionaries.get(zstd.get_frame_info(raw).dictionary_id)
+        data = zstd.compress(contents, level=12, zstd_dict=dictionary)
+        assert zstd.decompress(data, zstd_dict=dictionary) == contents
+        target = part / f'device-{device}' / ARCHIVE
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        (part / f'device-{device}' / 'manifest.tsv').write_text(
+            '# path\tsize\tsha256\toriginal_sha256 (tools/make_romfs_patches.py, the Controls page for one device)\n'
+            + '\t'.join([ARCHIVE, str(len(data)), hashlib.sha256(data).hexdigest(), hashlib.sha256(raw).hexdigest()])
+            + '\n')
     (part / 'manifest.tsv').write_text('# path\tsize\tsha256\toriginal_sha256 (tools/make_romfs_patches.py)\n'
                                        + ''.join(line + '\n' for line in lines))
     published = publish(part, args.out, sizes, args.background)
