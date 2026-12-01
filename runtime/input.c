@@ -780,11 +780,11 @@ static void pad_track(uint64_t now) {
         }
         if (!far) e->move_from = 0;
         else if (!e->move_from) e->move_from = now;
-        else if (i != active_pad && now - e->move_from >= PAD_INPUT_NS) {
-            // A pad whose stick is held keeps its claim while it is not active, so a player still holding it gets it
-            // back after a press on another pad took it. The active pad's own held stick does not count again: that
-            // would let it take the role back from every later press.
-            e->last_input_ns = now;
+        else if (now - e->move_from >= PAD_INPUT_NS && e->last_input_ns < e->move_from) {
+            // One deflection counts once, not once per poll: a pad whose stick rests at its edge and never returns (a
+            // broken pad, an adapter's unused axis) must not take the role every INPUT_PAD_SWITCH_NS. A press, or a
+            // stick returned to the centre and pushed again, is its next input.
+            e->last_input_ns = e->move_from + PAD_INPUT_NS;
             e->last_press = 0;
             moved_any = 1;
         }
