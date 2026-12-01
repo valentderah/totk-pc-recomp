@@ -481,6 +481,12 @@
 # without a calibration. The log says "gyro drift at rest learned" once it has settled. A controller held in the hand
 # is not learned from, and there is no dead zone, so slow aiming is untouched. Off, nothing is learned or subtracted.
 # gyro_auto_bias = 0
+# The Steam Deck's own gyro and accelerometer (Linux only; 1 = on, off by default): under Steam Input, read them
+# directly from the Deck's controller, so motion aiming is meant to work without a gyro binding in the Steam layout.
+# SDL's sensors are used until the first reading arrives, and again when none has arrived for 3 seconds. The readings
+# keep a gyro bias of their own (gyro_bias_pad = Steam Deck (hidraw)): calibrate again after turning this on.
+# Experimental.
+# deck_gyro = 0
 # The measured bias in rad/s and the controller it was measured from, written by the game when calibration finishes;
 # they are not meant to be typed. The bias applies only while gyro_bias_pad names the connected controller (its name,
 # plus a hash of its serial number when it reports one), so another controller starts with no bias. One controller's
