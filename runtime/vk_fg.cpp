@@ -30,7 +30,8 @@
 // from, so that one is interpolated instead: linear Rec. 709 with the HUD's white at 1.0, which the SDK takes as scRGB
 // with a luminance range that puts the display's peak at 1 (hdr_range). The HUD-less picture is then a plain copy of
 // the float picture before the HUD (the same bits wherever the HUD is not), the generated frame an RGBA16F image the
-// present encodes to PQ as it does the game's.
+// present encodes to PQ as it does the game's. vk_fg_wanted keeps frame generation off with HDR output until this path
+// has been tested on an HDR display.
 #include "vk_fg.h"
 #include "vk_fsr3.h"
 
@@ -114,10 +115,11 @@ static struct {
     unsigned toggle;
     uint64_t frame_id, last_prep_ns, made;
     // settings read at start (vk_fg_init)
-    int test, debug, times;
+    int hdr, test, debug, times;
     uint64_t shot_at;               // TOTK_FG_SHOT: the first present shot, or (shot_w) the first after that world time
     int64_t shot_w;
     char shot_dir[260];
+    bool hdr_said;                  // vk_fg_wanted's HDR line logged
     volatile int menu;              // vk_fg_menu
     // this frame
     bool prepared, hl_ok, gen_ok, chain, reset;
@@ -317,6 +319,7 @@ static void start(void) {
         return;
     }
     g.win_fmt = VK_FORMAT_R8G8B8A8_UNORM;
+    g.hdr = vk_hdr_wanted();
     g.test = knob_int("TOTK_FG_TEST");
     g.debug = knob_int("TOTK_FG_DEBUG");
     g.times = !cfg_get("TOTK_FG_TIMES") || knob_int("TOTK_FG_TIMES");
@@ -352,6 +355,12 @@ extern "C" int vk_fg_wanted(void) {
     // sync_ahead only moves the game's frame wait; the replay and the presents keep their order, and the replay's
     // next submission waits until the present thread submitted the blit (vk_backend.c submit_sync, vk_present_drain),
     // so out[] and hl[] alternate safely with it on.
+    // HDR output (hdr = 1, read at start) keeps it off for now: the float-picture path below (vk_fg_hudless's hdr,
+    // hdr_range, vk_dlaa.c vk_dlaa_sub_end) awaits a test on an HDR display.
+    if (g.hdr) {
+        if (!g.hdr_said) g.hdr_said = true, rt_log("fg: frame generation off while HDR output (hdr = 1)");
+        return 0;
+    }
     return !__atomic_load_n(&g.menu, __ATOMIC_RELAXED);
 }
 

@@ -29,8 +29,8 @@ int vk_fg_active(void);
 // vk_device.c destroy_all, before the device goes away; harmless when nothing was made.
 void vk_fg_release(void);
 
-// vk_dlaa.c vk_dlaa_frame, once per present: 1 when frame generation follows the scene in the next frame. 0 while
-// the game shows a menu without its world (vk_fg_menu).
+// vk_dlaa.c vk_dlaa_frame, once per present: 1 when frame generation follows the scene in the next frame. 0 with HDR
+// output (logged once) or while the game shows a menu without its world (vk_fg_menu).
 int vk_fg_wanted(void);
 // vk_dlaa.c, the game's thread at each present: 1 while the map or a loading or event fade is open (sampled there,
 // read by vk_fg_wanted).

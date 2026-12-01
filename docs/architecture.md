@@ -142,7 +142,8 @@ Every guest thread is a host thread. TotK assumes Horizon's scheduler: three app
   swapchain, which FSR 1 or the blit then scale; the in-game menu is drawn into an RGBA8 image and blended on at the
   HUD's white. Without an HDR10 surface format (Windows with "Use HDR" off, a compositor without colour management)
   the swapchain stays SDR. `TOTK_SHOTS` reads the window texture, so its pictures clip highlights in HDR. Frame
-  generation (`frame_gen = fsr3`, `vk_fg.cpp`) then interpolates that float target instead of the window texture: the
+  generation (`frame_gen = fsr3`, `vk_fg.cpp`) stays off with HDR output until it is tested on an HDR display
+  (`vk_fg_wanted`); its HDR path interpolates that float target instead of the window texture: the
   FidelityFX SDK takes it as scRGB, the picture before the HUD is a copy of the same target taken before the HUD's
   first draw, and the generated frame is an RGBA16F image the same compute pass encodes.
 - DLAA (`vk_dlaa.c`, `dlaa`, off by default). NVIDIA DLSS at the scene's own size, through the driver's NGX core loaded
