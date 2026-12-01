@@ -34,6 +34,7 @@
 
 #include "cfg.h"
 #include "fs.h"
+#include "input.h"
 #include "host.h"
 #include "input_map.h"
 #include "loadwin.h"
@@ -214,6 +215,16 @@ static int folder_exists(const char *folder) {
 }
 
 // The overlay slot + 1 that replaces RomFS file i, or 0.
+static uint32_t overlay_slot_in(uint64_t i, size_t n) {
+    size_t lo = 0, hi = n;
+    while (lo < hi) {
+        size_t m = lo + (hi - lo) / 2;
+        if (overlays[m].index < i) lo = m + 1;
+        else hi = m;
+    }
+    return lo < n && overlays[lo].index == i ? (uint32_t)(lo + 1) : 0;
+}
+
 static uint32_t overlay_slot(uint64_t i) {
     size_t lo = 0, hi = noverlay;
     while (lo < hi) {
@@ -222,6 +233,21 @@ static uint32_t overlay_slot(uint64_t i) {
         else hi = m;
     }
     return lo < noverlay && overlays[lo].index == i ? (uint32_t)(lo + 1) : 0;
+}
+
+// ---- the Controls page's picture for the device in use (make_romfs_patches.py --prompts live): the live prompts'
+// folder has device-<name>/, an overlay of its own each with the Common layout archive drawing that device (Savage
+// Wind's choice: decided once, as the game opens the archive at start). They are checked with the rest at start
+// (device_init) and kept out of the table: a handle on one carries DEVICE_SLOT | its place in device_ov.
+enum { DEV_DECK, DEV_XBOX, DEV_PS5, DEV_STEAM, DEV_COUNT, DEV_MAX_FILES = 4 };   // controller_art.py DEVICES
+#define DEVICE_SLOT 0x80000000u
+static const char *const dev_names[DEV_COUNT] = {"deck", "xbox", "ps5", "steam"};
+static Overlay device_ov[DEV_COUNT][DEV_MAX_FILES];
+static size_t device_n[DEV_COUNT];
+static volatile int32_t device_pick = -2;   // DEV_* chosen, -1 the game's own picture, -2 not decided yet
+
+static const Overlay *ov_entry(uint32_t ov) {
+    return ov & DEVICE_SLOT ? &device_ov[(ov >> 8) & 0xff][(ov & 0xff) - 1] : &overlays[ov - 1];
 }
 
 // ---- overlays
@@ -1079,12 +1105,14 @@ static void camera_overlay(void) {
 // did not load (ROMFS_PROMPTS_*). The menu compares them with the settings in effect (ui/menu.cpp prompts_note).
 // Each folder keeps its name, but at a game resolution of another shape than 16:9 its files come from dir,
 // <name>-<w>x<h> (overlay_init), and ready is that one's.
-#define PROMPTS_FOLDERS 5   // the two Xbox folders, the two PlayStation ones, the PC one (overlay_init)
+#define PROMPTS_FOLDERS 6   // the two Xbox folders, the two PlayStation ones, the PC one, the live one (overlay_init)
 static struct { const char *name; int ready; char dir[64]; } prompts_folders[PROMPTS_FOLDERS];
 static const char *prompts_wanted, *prompts_loaded;
 static int prompts_off;
 
+static char prompts_loaded_dir[1024];   // the folder prompts_loaded came from, its full path
 const char *romfs_prompts(void) { return prompts_loaded; }
+const char *romfs_prompts_dir(void) { return prompts_loaded ? prompts_loaded_dir : NULL; }
 
 int romfs_prompts_ready(const char *folder) {
     for (int i = 0; i < PROMPTS_FOLDERS; i++)
@@ -1170,6 +1198,21 @@ static int port_layout_loaded(void) {
     return 0;
 }
 
+// The device folders of the live prompts' folder that loaded, checked as overlays and moved out of the table. A file
+// a device folder has must be one the live folder replaces too, so its copy has a table row to stand in for.
+static void device_init(void) {
+    if (!prompts_loaded || strcmp(prompts_loaded, "romfs-patches-live")) return;
+    for (int d = 0; d < DEV_COUNT; d++) {
+        char dir[2200];
+        if (snprintf(dir, sizeof dir, "%s/device-%s", prompts_loaded_dir, dev_names[d]) >= (int)sizeof dir) continue;
+        size_t before = noverlay;
+        if (!overlay_load(dir, 1, 0)) { noverlay = before; continue; }
+        for (size_t k = before; k < noverlay && device_n[d] < DEV_MAX_FILES; k++)
+            if (overlay_slot_in(overlays[k].index, before)) device_ov[d][device_n[d]++] = overlays[k];
+        noverlay = before;
+    }
+}
+
 static void overlay_init(void) {
     // TOTK_ROMFS_PATCHES unset: romfs-patches next to romfs-index.bin if it has a manifest (tools/make_romfs_patches.py).
     // A game resolution that is not 16:9 takes romfs-patches-<w>x<h> instead when it is there (shaped_name: the exact
@@ -1214,7 +1257,8 @@ static void overlay_init(void) {
     for (int i = 0; i < PROMPTS_FOLDERS; i++) {
         const char *name = i < 2 ? input_prompts_folder(PROMPTS_XBOX, layouts[i])
                           : i < 4 ? input_prompts_folder(PROMPTS_PLAYSTATION, layouts[i - 2])
-                                  : input_prompts_folder(PROMPTS_PC, 0);
+                          : i < 5 ? input_prompts_folder(PROMPTS_PC, 0)
+                                  : input_prompts_folder(PROMPTS_LIVE, 0);
         char *dir = prompts_folders[i].dir;
         prompts_folders[i].name = name;
         if (wide) {
@@ -1228,7 +1272,8 @@ static void overlay_init(void) {
     }
     const char *layout = cfg_value("TOTK_PAD_LAYOUT");
     int pick = input_prompts_pick(cfg_get("TOTK_PROMPTS"), layout);
-    const char *style = pick == PROMPTS_PC            ? "keyboard and mouse"
+    const char *style = pick == PROMPTS_LIVE          ? "live (the device in use)"
+                        : pick == PROMPTS_PC            ? "keyboard and mouse"
                         : pick == PROMPTS_PLAYSTATION ? "PlayStation"
                                                       : "Xbox";
     prompts_wanted = input_prompts_folder(pick, layout);
@@ -1250,6 +1295,7 @@ static void overlay_init(void) {
         snprintf(path, sizeof path, "%s/%s", index_dir, wanted_dir);
         if (overlay_load(path, 1, 0)) {
             prompts_loaded = prompts_wanted;
+            snprintf(prompts_loaded_dir, sizeof prompts_loaded_dir, "%s", path);
             rt_log("RomFS overlay: %s button prompts (%s)", style, path);
             if (wide) patches = NULL;   // in place of romfs-patches-<w>x<h>, whose UI layout it carries
         } else {
@@ -1266,7 +1312,8 @@ static void overlay_init(void) {
                                                 ? "TOTK_ROMFS_PATCHES is set"
                                                 : "their folder has no manifest.tsv (run the setup again)");
         rt_log("RomFS overlay: prompts = %s, but %s; Switch prompts stay",
-               pick == PROMPTS_PC ? "pc" : pick == PROMPTS_PLAYSTATION ? "playstation" : "xbox", why);
+               pick == PROMPTS_LIVE ? "live" : pick == PROMPTS_PC ? "pc" : pick == PROMPTS_PLAYSTATION ? "playstation" : "xbox",
+               why);
     }
     // A folder the settings in effect ask for and the install lacks (an older setup, a failed setup step, a display
     // of another shape): its generator starts in the background for the next start when the setup's tools are next to
@@ -1312,6 +1359,7 @@ static void overlay_init(void) {
         if (overlays[k].index == overlays[k - 1].index)
             rt_fatal("RomFS overlay: %s and %s replace the same file %s", overlays[k - 1].path, overlays[k].path,
                      overlays[k].name);
+    device_init();
 }
 
 // ---- start
@@ -1476,7 +1524,8 @@ int romfs_folders_prepare(unsigned w, unsigned h, const char *prompts_folder) {
     // The keyboard and mouse prompts are drawn from totk.ini's bind_ lines, as the setup's PcPrompts and Shapes steps
     // draw them (installer/steps.py pc_binds); a file without such lines gives the keyboard defaults.
     snprintf(binds, sizeof binds, "%s/totk.ini", dir);
-    int pc = style && !strcmp(style, "pc") && plat_file_exists(binds);
+    // The live font's keyboard block is drawn the same way (make_romfs_patches.py --prompts live).
+    int pc = style && (!strcmp(style, "pc") || !strcmp(style, "live")) && plat_file_exists(binds);
     static const int order[3] = {ROMFS_NEED_PROMPTS, ROMFS_NEED_LAYOUT, ROMFS_NEED_SHAPED_PROMPTS};
     int started = 0, failed = 0;
     for (int k = 0; k < 3; k++) {
@@ -1825,7 +1874,7 @@ static void open_note(const char *p, uint32_t ov) {
     int32_t n = plat_inc32(&open_count);
     OpenNote *o = &open_ring[(uint32_t)(n - 1) % OPEN_RING];
     __atomic_store_n(&o->seq, 0, __ATOMIC_RELEASE);
-    o->who = ov ? owner_name(&overlays[ov - 1]) : "game";
+    o->who = ov ? owner_name(ov_entry(ov)) : "game";
     snprintf(o->path, sizeof o->path, "%s", p);
     __atomic_store_n(&o->seq, n, __ATOMIC_RELEASE);
 }
@@ -1850,6 +1899,50 @@ const char *romfs_handle_name(uint64_t h) {
     return i < file_count ? entry_name(entry(i)) : i - file_count < nadded ? added[i - file_count] : NULL;
 }
 
+// The device whose picture the Controls page shows: the one Button icons names, else the controller in use when the
+// game first opens the archive (at start, before it reads a pad: the controllers connected then, one of its own over
+// a Steam Deck's controls), else the Steam Deck's own on a Deck; -1 for the game's own (a Nintendo controller, the
+// keyboard).
+static int controls_device(void) {
+    const char *v = cfg_get("TOTK_BUTTON_ICONS");
+    if (v && !strcmp(v, "xbox")) return DEV_XBOX;
+    if (v && !strcmp(v, "playstation")) return DEV_PS5;
+    if (v && !strcmp(v, "steamdeck")) return DEV_DECK;
+    if (v && (!strcmp(v, "nintendo") || !strcmp(v, "keyboard"))) return -1;
+    int family = input_pad_family();
+    if (family == PAD_FAMILY_NONE) family = input_pad_family_connected();   // the game has read no pad yet
+    switch (family) {
+    case PAD_FAMILY_DECK: return DEV_DECK;
+    case PAD_FAMILY_STEAM: return DEV_STEAM;
+    case PAD_FAMILY_PLAYSTATION: return DEV_PS5;
+    case PAD_FAMILY_XBOX: return DEV_XBOX;
+    case PAD_FAMILY_NINTENDO: return -1;
+    default: return !strcmp(cfg_device_profile(), "deck") ? DEV_DECK : -1;
+    }
+}
+
+// ov, or the chosen device's file for index i: decided on the first open of a file a device folder has
+static uint32_t device_slot(uint64_t i, uint32_t ov) {
+    for (int d = 0; d < DEV_COUNT; d++)
+        for (size_t k = 0; k < device_n[d]; k++) {
+            if (device_ov[d][k].index != i) continue;
+            int pick = plat_cas32(&device_pick, 0, 0);
+            if (pick == -2) {
+                pick = controls_device();
+                if (plat_cas32(&device_pick, pick, -2) == -2)   // (xchg, cmp)
+                    rt_log("RomFS overlay: the Controls page shows %s", pick < 0 ? "the game's own controller"
+                           : pick == DEV_DECK ? "the Steam Deck" : pick == DEV_XBOX ? "an Xbox controller"
+                           : pick == DEV_PS5 ? "a DualSense" : "a Steam Controller");
+                pick = plat_cas32(&device_pick, 0, 0);
+            }
+            if (pick < 0) return ov;
+            for (size_t j = 0; j < device_n[pick]; j++)
+                if (device_ov[pick][j].index == i) return DEVICE_SLOT | ((uint32_t)pick << 8) | (uint32_t)(j + 1);
+            return ov;
+        }
+    return ov;
+}
+
 uint32_t romfs_open(uint64_t *out, const char *path, int mode) {
     fs_trace("rom", path);
     if (!out || mode != FS_OPEN_READ) return FS_R_UNSUPPORTED_OPEN;
@@ -1857,10 +1950,10 @@ uint32_t romfs_open(uint64_t *out, const char *path, int mode) {
     if (!p) return FS_R_PATH_NOT_FOUND;
     uint64_t i = file_index(p);
     if (i == UINT64_MAX) return FS_R_PATH_NOT_FOUND;
-    uint32_t ov = overlay_slot(i);
+    uint32_t ov = device_slot(i, overlay_slot(i));
     PlatFile *f = NULL;
     if (ov) {
-        const Overlay *o = &overlays[ov - 1];
+        const Overlay *o = ov_entry(ov);
         f = open_read(o->path);
         Identity id;
         if (f) id = identity_of(f);
@@ -1905,7 +1998,7 @@ static int handle_source(uint64_t h, PlatFile **f, uint64_t *base, uint64_t *siz
     if (ov) {
         *f = of;
         *base = 0;
-        *size = overlays[ov - 1].size;
+        *size = ov_entry(ov)->size;
     } else {
         Entry e = entry(i - 1);
         *f = image;

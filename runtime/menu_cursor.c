@@ -621,6 +621,44 @@ int menu_ui_open(const char *layout) {
     return 0;
 }
 
+int menu_ui_panes(const char *layout, void (*fn)(void *arg, uint64_t pane, const char *name), void *arg) {
+    main_range();
+    uint64_t sm = screen_mgr();
+    if (!sm) return 0;
+    int32_t n = (int32_t)rd32(sm + SM_COUNT);
+    uint64_t arr = rd64(sm + SM_SCREENS), root = 0;
+    if (n <= 0 || n > 1024 || !ok_at(arr, 8ull * (uint64_t)n)) return 0;
+    for (int32_t i = 0; i < n && !root; i++) {
+        uint64_t scr = rd64(arr + 8ull * (uint64_t)i);
+        if (!game_object(scr, SCR_REQUEST + 1) || rd8(scr + SCR_STATE) != SCR_OPENED) continue;
+        char nm[48];
+        layout_name(scr, nm, sizeof nm);
+        uint64_t lyt = rd64(scr + SCR_LAYOUT);
+        if (!strcmp(nm, layout) && ok_at(lyt, LYT_ROOT + 8)) root = rd64(lyt + LYT_ROOT);
+    }
+    static uint64_t todo[1024];   // game thread only
+    int left = 0, seen = 0;
+    if (root) todo[left++] = root;
+    while (left && seen < 2048) {
+        uint64_t pane = todo[--left];
+        if (!ok_at(pane, PANE_NAME + PANE_NAME_MAX)) return 0;
+        char nm[PANE_NAME_MAX + 1];
+        memcpy(nm, (const void *)(uintptr_t)(pane + PANE_NAME), PANE_NAME_MAX);
+        nm[PANE_NAME_MAX] = 0;
+        fn(arg, pane, nm);
+        seen++;
+        uint64_t head = pane + PANE_CHILDREN;
+        int k = 0;
+        for (uint64_t link = rd64(head); link != head && k < 256; link = rd64(link), k++) {
+            if (!ok_at(link, 16) || !ok_at(link - PANE_LINK, PANE_MTX) || rd64(link - PANE_LINK + PANE_PARENT) != pane ||
+                left == (int)(sizeof todo / sizeof *todo))
+                return 0;
+            todo[left++] = link - PANE_LINK;
+        }
+    }
+    return left ? 0 : seen;
+}
+
 int menu_ui_focus(char *screen, size_t n, uint64_t *node) {
     main_range();
     Focus f = focus_now();

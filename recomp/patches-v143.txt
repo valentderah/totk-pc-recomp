@@ -1377,3 +1377,16 @@ set spurchime TOTK_HORSE_SPUR_CHIME_FIX 1
 site spurchime main 215028c f9400d00 f9400d00 bd405000 1e203920 1e260009 37f800c9
 #   ldr x0, [x8, #0x18] (Recover); ldr s0, [x0, #0x50] (speed); fsub s0, s9, s0; fmov w9, s0;
 #   tbnz w9, #31, 0x21502a4 (frame < speed: skip Play)
+
+# Live button prompts (runtime/ov_font.c pfont_capture, page +0xf40 and +0xf30). nn::font plots glyphs on demand
+# into a texture cache (main+0xcd8810) and keeps them there, keyed by character code; text already laid out points at
+# a glyph's cell. ov_font.c remaps button codes where the engine rasterizes (nn::fontll imports), so new glyphs take
+# the current prompt style; each time the game plots, ov_font.c plots first and rasterizes the button glyphs now in
+# the cache in every style, and a style change copies the right one into each glyph's own cell, so prompts already on
+# screen change on the next frame (as BOTW's prompts do). The plot has two callers, both covered: the cache's update
+# (main+0xcd87e8, in play), whose load of the cache the host function performs, and main+0xc624e8 (the title and
+# load screens), whose call of the plot it replaces. Both functions save x30 in their prologue, so the bl's link
+# write is harmless.
+set pfont    TOTK_PROMPTS_LIVE   1
+site pfont main cd87f8 f9406c00 94b81dd2    # ldr x0, [x0, #0xd8]
+site pfont main c624e8 9401d8ca 94b9f692    # bl main+0xcd8810 (x0: the cache)
