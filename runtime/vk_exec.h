@@ -132,10 +132,15 @@ typedef struct VkExec {
     // begin, color_fmt, depth_fmt and samples; vk_exec_draw.c owns every other field (shaders, prim, y_flip, state
     // objects, vertex input). Every write that changes it bumps pipe_gen.
     VkPipeState pipe;
+    // TOTK_DRAWCUT: the shader answers pipe gives (vk_pipeline_answers), vertex attribute types valid with bit 0 of
+    // ans_ok, fragment output types with bit 1. A write that changes pipe.vattr or pipe.color_fmt clears its bit.
+    uint8_t ans_ok, ans_attr[16], ans_frag[8];
 
     // ---- vk_exec_draw.c slots (draws, binds, dispatch): left empty by vk_exec.c
     const prog_t *prog;                  // OP_BIND_PROGRAM
     int32_t prog_stages;
+    uint64_t prog_serial;                // the program's serial and stages at the bind (p_bind_program)
+    p_prog_stage prog_st[3];
     NVNbufferRange vbuf[16];             // OP_BIND_VBUF
     p_bind_buf ubo[6][18], ssbo[6][16];  // OP_BIND_UBO / OP_BIND_SSBO per stage and index
     uint64_t tex[6][128], samp[6][128], img[6][32];   // OP_BIND_TEX / OP_BIND_SAMP / OP_BIND_IMG handles per stage
@@ -231,6 +236,10 @@ void vk_exec_inline_end(int reopen);
 // vk_exec_draw.c: forget what the command buffer being recorded has bound (pipeline, sets, dynamic state, vertex
 // buffers): the replay continues in a new one (vk_sync_split).
 void vk_exec_draw_new_cb(VkExec *ex);
+// TOTK_DRAWCUT (0, 1 default, ab): per-draw work the replay can do without; vk_exec_drawcut_begin reads the switch at
+// the start of each submission (vk_exec_record) into vk_drawcut, which the other threads only read.
+extern int vk_drawcut;
+void vk_exec_drawcut_begin(void);
 // Everything a context's next draw reads may differ from its last prepared draw's (VkExec.dirt, pipe_gen, fbl_serial):
 // its bound state was replaced or its command buffer state lost.
 static inline void vk_exec_dirty_all(VkExec *ex) {

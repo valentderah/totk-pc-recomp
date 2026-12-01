@@ -458,6 +458,7 @@ static void resolve_rt_as(VkExec *ex, int peek) {
     ex->pipe.samples = (uint8_t)ex->pass_samples;
     if (memcmp(fmt0, ex->pipe.color_fmt, sizeof fmt0) || ds0[0] != ex->pipe.depth_fmt || ds0[1] != ex->pipe.samples)
         ex->pipe_gen++;   // the pipeline's target formats changed
+    if (memcmp(fmt0, ex->pipe.color_fmt, sizeof fmt0)) ex->ans_ok &= (uint8_t)~2u;   // VkExec.ans_ok
 }
 
 static void resolve_rt(VkExec *ex) { resolve_rt_as(ex, 0); }
@@ -1777,6 +1778,8 @@ static int state_differs(const VkExec *a, const VkExec *b) {
         e[i]->pass_depth = e[i]->pass_stencil = VK_FORMAT_UNDEFINED, e[i]->pass_ncolor = e[i]->pass_samples = 0;
         memset(e[i]->pipe.color_fmt, 0, sizeof e[i]->pipe.color_fmt);
         e[i]->pipe.depth_fmt = 0, e[i]->pipe.samples = 0;
+        e[i]->ans_ok = 0;   // a cache of pipe, filled when a context looks a shader up
+        memset(e[i]->ans_attr, 0, sizeof e[i]->ans_attr), memset(e[i]->ans_frag, 0, sizeof e[i]->ans_frag);
     }
     const uint8_t *p = (const uint8_t *)&x, *q = (const uint8_t *)&y;
     for (size_t o = VK_EXEC_STATE_BEGIN; o < VK_EXEC_STATE_END; o++)
@@ -1858,6 +1861,7 @@ static int chunked_on(void) {
 int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t fence) {
     VkExec *ex = &X;
     SC.rec_t0 = kern_now_ns();
+    vk_exec_drawcut_begin();
     if (!x_ready) state_reset(ex), vk_dump_init(), x_ready = 1;
     const tex_t *keep[9];   // the render targets carry over to this submission (set_rt compares them by pointer)
     memcpy(keep, ex->rt.color, sizeof ex->rt.color);

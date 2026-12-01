@@ -46,7 +46,7 @@
 #define NVN_STAGE_CS 5
 #define ONESHOT_WAIT_MS 30000u   // prepare_draw: how long a one-shot draw waits for its pipeline before it is skipped
 
-enum { W_PROGRAM, W_SHADER, W_PIPELINE, W_NO_VS, W_INDEX, W_UB, W_BIND, W_SSBO_ALIGN, W_SSBO_SLOT, W_RESTART, W_INDIRECT, W_COUNT };
+enum { W_PROGRAM, W_SHADER, W_PIPELINE, W_NO_VS, W_INDEX, W_UB, W_BIND, W_SSBO_ALIGN, W_SSBO_SLOT, W_RESTART, W_INDIRECT, W_PROGRAM_SET, W_COUNT };
 
 static void warn_once(int key, const char *fmt, ...) {
     static volatile int32_t seen[W_COUNT];
@@ -1015,6 +1015,21 @@ void vk_exec_image_gone(VkImage image) {
     }
 }
 
+// ---- TOTK_DRAWCUT
+
+int vk_drawcut;
+
+void vk_exec_drawcut_begin(void) {
+    static int mode = -1;
+    if (mode < 0) {
+        mode = rt_knob("DRAWCUT", "1");
+        rt_log("vk_exec: per-draw cuts (TOTK_DRAWCUT) %s", mode == 2 ? "in the B blocks" : mode ? "on" : "off");
+    }
+    int on = RT_KNOB_ON(mode);
+    __atomic_store_n(&vk_drawcut, on, __ATOMIC_RELAXED);
+    __atomic_store_n(&vk_mem_counting, !on, __ATOMIC_RELAXED);
+}
+
 // ---- program to shaders
 
 
@@ -1054,6 +1069,30 @@ static int find_stage(VkExecDraw *D, const prog_t *p, int nvn_stage, const uint8
 }
 
 
+// The bound program's serial and stages: TOTK_DRAWCUT takes them from the bind op (p_bind_program, vk_exec.h prog_st),
+// read with the op stream, instead of the program object and its control sections in guest memory, a few cache misses
+// per draw. Vertex, fragment and compute stages; others are looked up in the program.
+static inline uint64_t prog_serial(const VkExec *ex) { return vk_drawcut ? ex->prog_serial : ex->prog->serial; }
+
+static const p_prog_stage *bound_stage(const VkExec *ex, int st) {
+    int k = st == NVN_STAGE_VS ? 0 : st == NVN_STAGE_FS ? 1 : st == NVN_STAGE_CS ? 2 : -1;
+    return vk_drawcut && k >= 0 ? &ex->prog_st[k] : NULL;
+}
+
+// find_stage for the bound program; *c1 (may be NULL) the offset of its compiler constants after the code.
+static int prog_stage(VkExec *ex, int st, const uint8_t **ctl, const uint8_t **code, uint32_t *len, uint32_t *c1) {
+    const p_prog_stage *b = bound_stage(ex, st);
+    if (b) {
+        if (!b->ctl) return 0;
+        *ctl = b->ctl, *code = b->code, *len = b->len;
+        if (c1) *c1 = b->c1;
+        return 1;
+    }
+    if (!find_stage(ex->draw, ex->prog, st, ctl, code, len)) return 0;
+    if (c1) memcpy(c1, *ctl + 0x700, 4);
+    return 1;
+}
+
 // vk_texture_slot_token of the slot a texture or image handle names; an empty handle always resolves to nothing.
 static uint64_t token_of(uint64_t h) { return h ? vk_texture_slot_token((int)(h & 0xfffff)) : 1; }
 
@@ -1087,6 +1126,7 @@ static void slot_mask_learn(VkExecDraw *D, uint64_t serial, int st, const GfxSha
 
 // The shader of each (program, stage) a context translated, for the state scan of a chunked replay
 // (vk_exec_draw_writes): which storage buffers a stage writes is a property of its code, the same in every translation.
+// Nothing else reads it: without replay threads (TOTK_REPLAY_WORKERS 0, read at start) TOTK_DRAWCUT leaves it empty.
 // s NULL: the program has no such stage, or it failed to translate. Shared by the contexts and read by the scan without
 // a lock: a writer takes wt_lock and clears the key while it changes the entry, a reader checks the key before and
 // after reading the shader. A program not found holds the chunks after its draw (vk_exec.c scan_writes), so the table
@@ -1109,6 +1149,11 @@ static int wt_way(const typeof(WT[0][0]) *set, uint64_t k) {
 }
 
 static void wt_learn(uint64_t serial, int st, const GfxShader *s) {
+    static int need = -1;   // a chunked replay may read it
+    if (vk_drawcut) {
+        if (need < 0) need = cfg_int("TOTK_REPLAY_WORKERS") > 0;
+        if (!need) return;
+    }
     uint64_t k = wt_key(serial, st);
     typeof(WT[0][0]) *set = wt_set(k);
     if (!serial || wt_way(set, k) >= 0) return;
@@ -1140,12 +1185,35 @@ static uint8_t type_of_handle(uint64_t h) {   // texture lock held
     return img ? (uint8_t)gfx_type_of(img, &v, hv) : 0;
 }
 
+// The vertex (st VS) or fragment answers of ex->pipe into a, zeroed: with TOTK_DRAWCUT kept in ex until a write to
+// the fields they derive from (VkExec.ans_ok), since draws look shaders up far more often than the game binds vertex
+// formats or render targets. TOTK_SHADER_MEMO=check computes them again and stops on a difference.
+static void pipe_answers(VkExec *ex, int st, GfxShaderAnswers *a) {
+    int vs = st == NVN_STAGE_VS, bit = vs ? 1 : 2;
+    uint8_t *keep = vs ? ex->ans_attr : ex->ans_frag, *out = vs ? a->attr_type : a->frag_out_type;
+    size_t n = vs ? sizeof ex->ans_attr : sizeof ex->ans_frag;
+    _Static_assert(sizeof ex->ans_attr <= sizeof a->attr_type && sizeof ex->ans_frag <= sizeof a->frag_out_type,
+                   "kept answers fit");
+    if (!vk_drawcut || !(ex->ans_ok & bit)) {
+        vk_pipeline_answers(&ex->pipe, vs ? a : NULL, vs ? NULL : a);
+        if (vk_drawcut) memcpy(keep, out, n), ex->ans_ok |= (uint8_t)bit;
+        return;
+    }
+    memcpy(out, keep, n);
+    if (shader_memo_on() == 2) {
+        GfxShaderAnswers c;
+        memset(&c, 0, sizeof c);
+        vk_pipeline_answers(&ex->pipe, vs ? &c : NULL, vs ? NULL : &c);
+        if (memcmp(vs ? c.attr_type : c.frag_out_type, out, n))
+            rt_fatal("vk_exec: kept %s answers differ from the pipeline state", vs ? "vertex" : "fragment");
+    }
+}
+
 // The answers of stage st for the slots in mask; the types of other slots stay zero.
 static void answers_for(VkExec *ex, int st, const uint8_t *ctl, uint32_t mask, GfxShaderAnswers *a) {
     VkExecDraw *D = ex->draw;
     memset(a, 0, sizeof *a);
-    if (st == NVN_STAGE_VS) vk_pipeline_answers(&ex->pipe, a, NULL);
-    else if (st == NVN_STAGE_FS) vk_pipeline_answers(&ex->pipe, NULL, a);
+    if (st == NVN_STAGE_VS || st == NVN_STAGE_FS) pipe_answers(ex, st, a);
     else
         for (int k = 0; k < 3; k++) {
             uint32_t l;
@@ -1190,13 +1258,16 @@ static const GfxShader *shader_for(VkExec *ex, int st, int *present, int *pendin
     *present = 0;
     if (pending) *pending = 0;
     if (!ex->prog) return NULL;
-    if (!find_stage(ex->draw, ex->prog, st, &ctl, &code, &len)) {
-        wt_learn(ex->prog->serial, st, NULL);
+    uint64_t serial = prog_serial(ex);
+    if (vk_drawcut && serial != ex->prog->serial && shader_memo_on() == 2)   // TOTK_SHADER_MEMO=check
+        warn_once(W_PROGRAM_SET, "program %llu was set again after its bind: draws recorded before keep its stages",
+                  (unsigned long long)serial);
+    if (!prog_stage(ex, st, &ctl, &code, &len, NULL)) {
+        wt_learn(serial, st, NULL);
         return NULL;
     }
     *present = 1;
     GfxShaderAnswers a;
-    uint64_t serial = ex->prog->serial;
     answers_for(ex, st, ctl, slot_mask_of(D, serial, st), &a);
     a.mvprev = (uint8_t)(sf_mvprev && st == NVN_STAGE_VS);
     ShaderEnt *set = NULL;
@@ -1388,8 +1459,7 @@ static VkDescriptorBufferInfo ubo_info(VkExec *ex, int st, int slot) {
     if (slot == 1 && ex->prog) {   // compiler constants stored after the shader code
         const uint8_t *ctl, *code;
         uint32_t len, c1;
-        if (find_stage(ex->draw, ex->prog, st, &ctl, &code, &len)) {
-            memcpy(&c1, ctl + 0x700, 4);
+        if (prog_stage(ex, st, &ctl, &code, &len, &c1)) {
             if (c1 < len && bind_range(ex, (uint64_t)(uintptr_t)code + c1, len - c1, align, max, VK_MUSE_UBO, 0, &bi))
                 return bi;
         }
@@ -1532,7 +1602,7 @@ int vk_exec_draw_writes(const VkExec *s, int dispatch, uint64_t (*out)[2], int m
     const int *st = dispatch ? cs : gfx, nst = dispatch ? 1 : 2;
     const GfxShader *sh[2];
     for (int i = 0; i < nst; i++)
-        if (!wt_find(s->prog->serial, st[i], &sh[i])) return -1;
+        if (!wt_find(prog_serial(s), st[i], &sh[i])) return -1;
     if (!__atomic_load_n(&LIM.ubo_max, __ATOMIC_ACQUIRE)) limits_init();
     int n = 0;
     for (int i = 0; i < nst; i++) {
@@ -2485,7 +2555,7 @@ static int bind_sig(const VkExec *ex, const VkPipeInfo *info) {
 #define PUT(v) do { uint64_t v_ = (uint64_t)(v); diff |= h[n] ^ v_; h[n++] = v_; } while (0)
     PUT((uintptr_t)info);
     PUT((uintptr_t)ex->prog);
-    PUT(ex->prog->serial);
+    PUT(prog_serial(ex));
     PUT((uint64_t)vk_texture_slots_gen() << 32 | vk_texture_epoch());
     PUT((uint64_t)vk_sampler_gen() << 32 | (uint32_t)ex->nfbl);
     PUT(ex->chunked ? ex->pass_serial : 0);
@@ -2586,7 +2656,7 @@ static const BiTest *bi_plan(VkExec *ex, const VkPipeInfo *info, const uint64_t 
     int f = BT_ALWAYS;
     if (memcmp(gt, L->gt, 4 * sizeof *gt)) f |= BT_TEX;
     if (memcmp(gb, L->gb, 4 * sizeof *gb)) f |= BT_BUF;
-    if (ex->dirt.prog || ex->prog != L->prog || ex->prog->serial != L->serial) f |= BT_C1;
+    if (ex->dirt.prog || ex->prog != L->prog || prog_serial(ex) != L->serial) f |= BT_C1;
     if (D->c0_binst != L->binst) f |= BT_C0;
     *fl = f;
     return l->t;
@@ -2618,7 +2688,7 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
     if (skip) {
         same = bind_sig(ex, info);
         if (same && was_valid && skip == 1) {
-            for (int i = 0; i < D->RS.ncnt; i++) vk_mem_count(D->RS.cnt[i].cls, D->RS.cnt[i].use, D->RS.cnt[i].bytes);
+            for (int i = 0; i < D->RS.ncnt && vk_mem_counting; i++) vk_mem_count(D->RS.cnt[i].cls, D->RS.cnt[i].use, D->RS.cnt[i].bytes);
             D->BS.bind_skip++;
             ex->recorded++;
             return;
@@ -3030,7 +3100,7 @@ static int pipe_skip_mode(void) {
 // they were compared, so the 1 KiB compare is skipped; a rebind to the same handles still matches by the compare.
 
 static void memo_key(const VkExec *ex, uint32_t gen, MemoKey *k) {
-    k->prog = ex->prog, k->serial = ex->prog->serial, k->gen = gen, k->tex_serial = ex->tex_serial;
+    k->prog = ex->prog, k->serial = prog_serial(ex), k->gen = gen, k->tex_serial = ex->tex_serial;
     k->pipe_gen = ex->pipe_gen;
     memcpy(k->tex[0], ex->tex[NVN_STAGE_VS], sizeof k->tex[0]), memcpy(k->tex[1], ex->tex[NVN_STAGE_FS], sizeof k->tex[1]);
     memcpy(k->img[0], ex->img[NVN_STAGE_VS], sizeof k->img[0]), memcpy(k->img[1], ex->img[NVN_STAGE_FS], sizeof k->img[1]);
@@ -3043,7 +3113,7 @@ static void bi_mismatch(VkExec *ex, int kind, const char *fmt, ...);
 // TOTK_BIND_INC: pipe equals the key's while pipe_gen does (no write changed it since the copy), so the 360-byte
 // compare is skipped; check compares anyway and counts a difference the generation missed.
 static int memo_match(VkExec *ex, uint32_t gen, MemoKey *k) {
-    if (k->prog != ex->prog || k->serial != ex->prog->serial || k->gen != gen) return 0;
+    if (k->prog != ex->prog || k->serial != prog_serial(ex) || k->gen != gen) return 0;
     int bim = bind_inc_mode(), same_gen = k->pipe_gen == ex->pipe_gen;
     if (!(bim == 1 && same_gen && !ex->chunked) && MX_NE(&k->pipe, &ex->pipe, sizeof k->pipe)) {
         if (bim == 2 && same_gen && !ex->chunked) bi_mismatch(ex, BIM_PIPE, "shader memo: bound state changed without its generation");
@@ -3277,7 +3347,7 @@ static void bi_census(VkExec *ex, const VkPipeInfo *info, const VkPipeState *s, 
                      gb[3] != L->gb[3], ex->pass_serial != L->pass_serial};
     for (int i = 0; i < BI_MV; i++) c->mv[i] += (uint64_t)mv[i];
     int tmv = mv[0] || mv[1] || mv[2] || mv[3] || mv[4], bmv = mv[5] || mv[6] || mv[7] || mv[8];
-    int prog = dt->prog || ex->prog != L->prog || ex->prog->serial != L->serial;
+    int prog = dt->prog || ex->prog != L->prog || prog_serial(ex) != L->serial;
     int binst = D->c0_binst != L->binst;
     uint32_t du = 0, ds = 0, di = 0, c0d = 0;
     int ndt = 0;
@@ -3309,11 +3379,11 @@ static void bi_census(VkExec *ex, const VkPipeInfo *info, const VkPipeState *s, 
     c->rec[cls] += rec;
     // Step candidates: shaders (the masked slots of both stages), pipeline state (the generation and the per-draw
     // fields), vertex buffers (the streams the state reads), feedback scan (the fragment stage's textures).
-    if (!dt->prog && ex->prog == L->prog && ex->prog->serial == L->serial && ex->pipe_gen == L->pipe_gen &&
+    if (!dt->prog && ex->prog == L->prog && prog_serial(ex) == L->serial && ex->pipe_gen == L->pipe_gen &&
         slots_gen == L->slots_gen) {
         int keep = 1;
         for (int k = 0; k < 2 && keep; k++) {
-            uint32_t sm = slot_mask_of(D, ex->prog->serial, k);
+            uint32_t sm = slot_mask_of(D, prog_serial(ex), k);
             keep = !((uint32_t)dt->tex[k][0] & sm) && !(dt->img[k] & sm);
         }
         c->sh_keep += (uint64_t)keep;
@@ -3335,7 +3405,7 @@ static void bi_done(VkExec *ex, const VkPipeInfo *info, const VkPipeState *s, co
                     uint32_t slots_gen) {
     VkExecDraw *D = ex->draw;
     BiLast *L = &D->BL;
-    L->info = info, L->prog = ex->prog, L->serial = ex->prog->serial, L->pipe_gen = ex->pipe_gen;
+    L->info = info, L->prog = ex->prog, L->serial = prog_serial(ex), L->pipe_gen = ex->pipe_gen;
     memcpy(L->gt, gt, sizeof L->gt), memcpy(L->gb, gb, sizeof L->gb);
     L->binst = D->c0_binst, L->slots_gen = slots_gen, L->pass_serial = ex->pass_serial, L->tex_serial = ex->tex_serial;
     L->vs = s->vs, L->fs = s->fs;
@@ -3394,9 +3464,9 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     // the program's translation reads (slot_mask_of; ~0u while unknown): shader_for would answer the same.
     int sh_keep = 0;
     if (bim && memo && D->SM.valid && D->B.bi_valid && D->BL.sm_ok && !ex->chunked && !ex->dirt.prog &&
-        ex->prog == D->BL.prog && ex->prog->serial == D->BL.serial && ex->pipe_gen == D->BL.pipe_gen &&
+        ex->prog == D->BL.prog && prog_serial(ex) == D->BL.serial && ex->pipe_gen == D->BL.pipe_gen &&
         bsg == D->BL.slots_gen) {
-        uint32_t m0 = slot_mask_of(D, ex->prog->serial, NVN_STAGE_VS), m1 = slot_mask_of(D, ex->prog->serial, NVN_STAGE_FS);
+        uint32_t m0 = slot_mask_of(D, prog_serial(ex), NVN_STAGE_VS), m1 = slot_mask_of(D, prog_serial(ex), NVN_STAGE_FS);
         sh_keep = !((uint32_t)ex->dirt.tex[NVN_STAGE_VS][0] & m0) && !(ex->dirt.img[NVN_STAGE_VS] & m0) &&
                   !((uint32_t)ex->dirt.tex[NVN_STAGE_FS][0] & m1) && !(ex->dirt.img[NVN_STAGE_FS] & m1);
     }
@@ -5085,8 +5155,10 @@ int vk_exec_bind(VkExec *ex, uint32_t op, const void *payload) {
     switch (op) {
     case OP_BIND_PROGRAM: {
         const p_bind_program *b = payload;
-        if (ex->prog != b->prog || ex->prog_stages != b->stages) ex->dirt.prog = 1, gen = 1;
-        ex->prog = b->prog, ex->prog_stages = b->stages;
+        if (ex->prog != b->prog || ex->prog_stages != b->stages || ex->prog_serial != b->serial)
+            ex->dirt.prog = 1, gen = 1;
+        ex->prog = b->prog, ex->prog_stages = b->stages, ex->prog_serial = b->serial;
+        memcpy(ex->prog_st, b->st, sizeof ex->prog_st);
         break;
     }
     case OP_BIND_STATE: {
@@ -5111,7 +5183,7 @@ int vk_exec_bind(VkExec *ex, uint32_t op, const void *payload) {
         if (b->first < 0 || b->n < 0 || b->first + b->n > 16) break;
         uint32_t v[16] = {0};   // MNG: the new list replaces the old one
         MX_CPY(&v[b->first], b->st, sizeof(uint32_t) * (size_t)b->n);
-        pipe_put(ex, ex->pipe.vattr, v, sizeof v);
+        if (put_changed(ex->pipe.vattr, v, sizeof v)) ex->pipe_gen++, ex->ans_ok &= (uint8_t)~1u;
         break;
     }
     case OP_BIND_VSTREAM: {

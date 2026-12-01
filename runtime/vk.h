@@ -254,7 +254,13 @@ typedef struct {
 enum { VK_MCLS_NONE, VK_MCLS_HOST_NOACC, VK_MCLS_HOST_UNC, VK_MCLS_HOST_CACHED, VK_MCLS_DEVICE, VK_MCLS_SCRATCH, VK_MCLS_N };
 enum { VK_MUSE_VB, VK_MUSE_IB, VK_MUSE_UBO, VK_MUSE_SSBO, VK_MUSE_IND, VK_MUSE_COPY_SRC, VK_MUSE_GPU_WRITE,
        VK_MUSE_CPU_READ, VK_MUSE_N };
-void vk_mem_count(int cls, int use, uint64_t bytes);
+// vk_mem_count adds only while vk_mem_counting is set: TOTK_DRAWCUT on clears it (vk_exec_draw.c vk_exec_drawcut_begin),
+// since only the census line reads the table and the replay calls it about ten times a draw.
+extern int vk_mem_counting;
+void vk_mem_count_add(int cls, int use, uint64_t bytes);
+static inline void vk_mem_count(int cls, int use, uint64_t bytes) {
+    if (vk_mem_counting) vk_mem_count_add(cls, use, bytes);
+}
 // A thread recording a chunk of a submission (vk_exec.c) counts into its own acc from vk_mem_count_local(acc) on, until
 // vk_mem_count_local(NULL); vk_mem_count_flush adds acc into the census and clears it.
 void vk_mem_count_local(int64_t (*acc)[VK_MUSE_N]);
