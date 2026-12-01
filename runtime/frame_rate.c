@@ -195,9 +195,12 @@ static uint64_t read_ptr(uint64_t a) {
 // TOTK_GAME_V121/V143). The 1.1.0 slot was measured from its own dereference chain: 181 scene accesses in that build
 // read it, and one of them reproduces this walk (the 14-component check, component 13, the 0x70 stride and the name
 // compare) instruction for instruction. Its slot is a GOT entry pointing to the singleton's storage, so it needs
-// one more dereference than the direct singleton slots of 1.2.1 and 1.4.3.
+// one more dereference than the direct singleton slots of 1.2.1 and 1.4.3. The 1.1.1 slot ([main+0x4732b78], direct
+// like 1.2.1's) was mapped from 1.4.3's: of the 760 places that load 1.4.3's slot, the 35 whose instruction window
+// matches exactly one place in 1.1.1 (offsets and branch targets masked) all load this one.
 static int player_pos(float xyz[3]) {
-    uint64_t module = read_ptr(MOD_MAIN_BASE + (RT_V143 ? 0x3add238 : RT_V110 ? 0x4630a68 : 0x4728538));
+    uint64_t module = read_ptr(MOD_MAIN_BASE + (RT_V143 ? 0x3add238 : RT_V111 ? 0x4732b78 : RT_V110 ? 0x4630a68
+                                                                                                  : 0x4728538));
     if (RT_V110) module = read_ptr(module);
     uint64_t scene = module ? read_ptr(module + 0x1e8) : 0;
     int32_t count = 0;
