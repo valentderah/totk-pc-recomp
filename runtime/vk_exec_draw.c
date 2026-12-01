@@ -2476,7 +2476,8 @@ static const RsList *rs_list(const VkExec *ex, const VkPipeInfo *info) {
                 for (uint32_t k = 0; k < cnt; k++) {
                     int slot = r->slot + (int)k;
                     if (slot == 0 && c0_on()) {
-                        c0 = 1, RS_ADD(ex->ssbo[st], sizeof ex->ssbo[st]);
+                        c0 = 1;
+                        RS_ADD(ex->ssbo[st], sizeof ex->ssbo[st]);
                         if (fs) f.fc0 = 1;
                     } else if (slot >= 3 && slot - 3 < 18) {
                         RS_ADD(&ex->ubo[st][slot - 3], sizeof(p_bind_buf));
@@ -2672,7 +2673,10 @@ static int frag_sig(VkExec *ex, const RsList *l) {
     uint32_t n = 0;
 #define FPUT(v) do { uint64_t v_ = (uint64_t)(v); diff |= fh[n] ^ v_; fh[n++] = v_; } while (0)
     FPUT(f->fkey);
-    if (f->fc1) FPUT(h[1]), FPUT(h[2]);                         // the program and its serial
+    if (f->fc1) {   // the program and its serial
+        FPUT(h[1]);
+        FPUT(h[2]);
+    }
     for (uint32_t i = 3; i < R->hsup; i++) FPUT(h[i]);          // generations, pass, feedback images
     FPUT((uintptr_t)vk_dlaa_swap_img);
     int swap = vk_dlaa_swap_img && ex->in_pass && ex->pass_w > vk_dlaa_swap_img->width + 1;   // tex_info's swap test
@@ -2818,14 +2822,14 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
     // equal the last draw's and ds_last[1] holds that draw's set; fchk, check mode builds it anyway.
     int fm = skip == 1 && !bim ? frag_skip_mode() : 0, fchk = fm == 3;
     int ftrack = fchk || RT_KNOB_ON(fm), fcand = 0, fkeep = 0, fbuilt = 0, fvol0 = 0;
-    const RsList *fl = NULL;
+    const RsList *frl = NULL;
     if (skip) {
         same = bind_sig(ex, info);
         if (ftrack) {
-            fl = rs_list(ex, info);
-            ftrack = fl->f.fok;
+            frl = rs_list(ex, info);
+            ftrack = frl->f.fok;
         }
-        int fsame = ftrack && frag_sig(ex, fl);
+        int fsame = ftrack && frag_sig(ex, frl);
         if (ftrack) fs_count(D, 0);
         if (same && was_valid && skip == 1) {
             for (int i = 0; i < D->RS.ncnt; i++) vk_mem_count(D->RS.cnt[i].cls, D->RS.cnt[i].use, D->RS.cnt[i].bytes);
@@ -2836,7 +2840,7 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
             return;
         }
         fcand = fsame && D->B.fs_valid && D->B.ds_last[1] && D->B.ds_last_layout[1] == info->set_layout1 &&
-                D->DS.n[1] == fl->f.fnd * (uint32_t)sizeof(VkDescSlot);
+                D->DS.n[1] == frl->f.fnd * (uint32_t)sizeof(VkDescSlot);
         D->B.fs_valid = 0;    // until the build below ends
         D->B.res_valid = 0;   // until the build below ends
         if (skip == 2) memcpy(D->RS.pcnt, D->RS.cnt, sizeof D->RS.cnt), D->RS.pncnt = D->RS.ncnt;
@@ -2875,7 +2879,7 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
                 if (fcand && !fs_gens_same(ex)) fcand = 0;
                 if (fcand && !fchk) {
                     for (int k = 0; k < D->RS.fncnt; k++) count_use(D, D->RS.fcnt[k].cls, D->RS.fcnt[k].use, D->RS.fcnt[k].bytes);
-                    nd += fl->f.fnd;
+                    nd += frl->f.fnd;
                     fkeep = 1;
                     break;
                 }
