@@ -1005,6 +1005,91 @@ static void pin_subgroup32(VkPipelineShaderStageCreateInfo *st, VkPipelineShader
     st->pNext = rq;
 }
 
+// Export the alpha of the HUD's color output as a scalar alongside the original draw.
+static uint32_t *spirv_hud_alpha(const uint32_t *w, uint64_t n, int mode, uint64_t *out_n) {
+    enum { OP_LOAD = 61, OP_STORE = 62, OP_COMPOSITE_EXTRACT = 81, OP_FSUB = 131, OP_RETURN = 253 };
+    uint32_t color = 0, pointer_type = 0, color_type = 0, scalar = 0, main_fn = 0, fn = 0;
+    uint64_t entry = 0, annotations = 0, function = 0;
+    unsigned returns = 0;
+    if (!w || n < 5) return NULL;
+    for (uint64_t i = 5; i < n;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (!len || i + len > n) return NULL;
+        if (op == SPV_OP_ENTRY_POINT) {
+            if (entry) return NULL;
+            entry = i;
+            main_fn = w[i + 2];
+        } else if (op == SPV_OP_TYPE_FLOAT && len == 3 && w[i + 2] == 32) {
+            scalar = w[i + 1];
+        } else if (op == SPV_OP_DECORATE) {
+            annotations = i + len;
+        } else if (op == SPV_OP_VARIABLE && !function && len >= 4 && w[i + 3] == SPV_SC_OUTPUT) {
+            for (uint64_t j = 5; j < i; j += w[j] >> 16) {
+                if (w[j] != (4u << 16 | SPV_OP_DECORATE) || w[j + 1] != w[i + 2] || w[j + 2] != SPV_DEC_LOCATION)
+                    continue;
+                if (w[j + 3] == 1) return NULL;
+                if (w[j + 3] == 0) color = w[i + 2], pointer_type = w[i + 1];
+            }
+        } else if (op == SPV_OP_FUNCTION) {
+            if (!function) function = i;
+            fn = w[i + 2];
+        } else if (op == OP_RETURN && fn == main_fn) {
+            returns++;
+        }
+        i += len;
+    }
+    if (!color || !scalar || !entry || !annotations || !function || !returns) return NULL;
+    if (mode != 1) {
+        for (uint64_t i = 5; i < function; i += w[i] >> 16)
+            if (w[i] == (4u << 16 | SPV_OP_TYPE_POINTER) && w[i + 1] == pointer_type) color_type = w[i + 3];
+        int vec4 = 0;
+        for (uint64_t i = 5; i < function; i += w[i] >> 16)
+            if (w[i] == (4u << 16 | SPV_OP_TYPE_VECTOR) && w[i + 1] == color_type && w[i + 2] == scalar && w[i + 3] == 4)
+                vec4 = 1;
+        if (!vec4) return NULL;
+    }
+    uint32_t *o = malloc((n + 17 + (uint64_t)returns * 17) * sizeof *o);
+    if (!o) return NULL;
+    memcpy(o, w, 5 * sizeof *o);
+    uint32_t next = w[3], ptr = next++, one = next++, output = next++;
+    uint32_t *p = o + 5;
+    for (uint64_t i = 5; i < n;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (i == annotations) {
+            *p++ = 4u << 16 | SPV_OP_DECORATE, *p++ = output, *p++ = SPV_DEC_LOCATION, *p++ = 1;
+        }
+        if (i == function) {
+            *p++ = 4u << 16 | SPV_OP_TYPE_POINTER, *p++ = ptr, *p++ = SPV_SC_OUTPUT, *p++ = scalar;
+            if (mode != 2) *p++ = 4u << 16 | SPV_OP_CONSTANT, *p++ = scalar, *p++ = one, *p++ = 0x3f800000;
+            *p++ = 4u << 16 | SPV_OP_VARIABLE, *p++ = ptr, *p++ = output, *p++ = SPV_SC_OUTPUT;
+        }
+        if (op == SPV_OP_FUNCTION) fn = w[i + 2];
+        if (op == OP_RETURN && fn == main_fn) {
+            uint32_t alpha = one;
+            if (mode != 1) {
+                uint32_t rgba = next++;
+                alpha = next++;
+                *p++ = 4u << 16 | OP_LOAD, *p++ = color_type, *p++ = rgba, *p++ = color;
+                *p++ = 5u << 16 | OP_COMPOSITE_EXTRACT, *p++ = scalar, *p++ = alpha, *p++ = rgba, *p++ = 3;
+                if (mode == 3) {
+                    uint32_t opacity = next++;
+                    *p++ = 5u << 16 | OP_FSUB, *p++ = scalar, *p++ = opacity, *p++ = one, *p++ = alpha;
+                    alpha = opacity;
+                }
+            }
+            *p++ = 3u << 16 | OP_STORE, *p++ = output, *p++ = alpha;
+        }
+        memcpy(p, w + i, len * sizeof *p);
+        if (i == entry) *p += 1u << 16;
+        p += len;
+        if (i == entry) *p++ = output;
+        i += len;
+    }
+    o[3] = next;
+    *out_n = (uint64_t)(p - o);
+    return o;
+}
+
 static VkShaderModule make_module(const uint32_t *w, uint64_t words) {
     uint64_t fixed_n = 0;
     uint32_t *fixed = spirv_fixup(w, words, &fixed_n);
@@ -1202,8 +1287,9 @@ static Layout *layout_get(Bindings *B) {
 // VK_PIPELINE_LAYOUT_CREATE_INDEPENDENT_SETS_BIT_EXT so stage libraries can use it. Only the P.push_stage set is a
 // push-descriptor set (a layout holds one), when it fits maxPushDescriptors; the other is allocated per draw from the
 // command buffer's pools. On success *B holds both lists, set 0 first, VkPipeBinding.set filled in. Caller holds P.lock.
-static Layout *layout_pair(Bindings *B, Bindings *F) {
+static Layout *layout_pair(Bindings *B, Bindings *F, int push) {
     uint64_t h = fnv(FNV0, "indep", 5);
+    if (!push) h = fnv(h, "sets", 4);
     int64_t tv = bindings_sort(B, &h);
     h = fnv(h, "|", 1);
     int64_t tf = bindings_sort(F, &h);
@@ -1220,8 +1306,8 @@ static Layout *layout_pair(Bindings *B, Bindings *F) {
     if (!l) return NULL;
     l->hash = h, l->n = n, l->n0 = n0;
     memcpy(l->b, B->b, n * sizeof *B->b);
-    l->push = P.push_stage == GFX_STAGE_VS && tv <= (int64_t)P.max_push;
-    l->push1 = P.push_stage == GFX_STAGE_FS && F->n && tf <= (int64_t)P.max_push;
+    l->push = push && P.push_stage == GFX_STAGE_VS && tv <= (int64_t)P.max_push;
+    l->push1 = push && P.push_stage == GFX_STAGE_FS && F->n && tf <= (int64_t)P.max_push;
     VkDescriptorSetLayoutCreateInfo s0 = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
                                           .flags = l->push ? VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR : 0,
                                           .bindingCount = n0, .pBindings = l->b};
@@ -1336,7 +1422,7 @@ typedef struct {                       // normalized: zero where the state is dy
     uint32_t color[8], depth, stencil; // VkFormat
     uint8_t n_color, samples, topo_class, minus_w;
     uint8_t clamp, poly_mode, a2c, logic_op;   // logic_op: VkLogicOp + 1 when enabled
-    uint8_t blend_en, dsb, fbl, pad;  // dsb: an enabled target blends with a SRC1 factor; fbl: VkPipeState.feedback
+    uint8_t blend_en, dsb, fbl, hud_alpha;  // dsb: an enabled target blends with a SRC1 factor; fbl: VkPipeState.feedback
     uint32_t wmask;
     uint8_t blend[8][6];               // src, dst, op, src alpha, dst alpha, alpha op (VkBlendFactor / VkBlendOp)
     uint32_t attr_fmt[32], attr_off[32];
@@ -1380,6 +1466,7 @@ static int uses_src1(const VkPipeState *s) {
 // writes only targets 0-2, 4 and 5; zeroed, the depth that later passes rebuild from it was 0 in tiles, and the fog
 // over distant geometry showed rectangles of clear sky.
 static uint32_t target_wmask(const VkPipeState *s, int i) {
+    if (i == 1 && s->hud_alpha) return VK_COLOR_COMPONENT_R_BIT;
     uint32_t m = s->chmask.mask >> (4 * i) & 0xf;
     if (s->fs && !(gfx_shader_outputs(s->fs, NULL) >> i & 1)) m = 0;
     if (i == 1 && s->fs && P.f_dual_src && uses_src1(s)) m = 0;   // output 1 is the second blend source (spirv_dual_source)
@@ -1392,6 +1479,7 @@ uint32_t vk_pipeline_target_wmask(const VkPipeState *s, int i) { return target_w
 static void gkey_fill(const VkPipeState *s, GKey *k) {
     memset(k, 0, sizeof *k);
     k->vs = s->vs, k->fs = s->fs;
+    k->hud_alpha = s->hud_alpha;
     k->indep = (uint8_t)P.indep;
     k->n_color = (uint8_t)target_count(s);
     for (int i = 0; i < k->n_color; i++) k->color[i] = target_format(s->color_fmt[i], NULL, NULL);
@@ -1499,6 +1587,13 @@ static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Lay
             uint32_t *r = !fcode ? NULL : l->set1 ? spirv_set(fcode, fw, 1) : spirv_rebind(fcode, fw, fs_off);
             free(fpatched);
             fcode = fpatched = r;
+        }
+        if (k->hud_alpha) {
+            uint64_t n2;
+            uint32_t *r = spirv_hud_alpha(fcode, fw, k->hud_alpha, &n2);
+            free(fpatched);
+            fcode = fpatched = r;
+            if (r) fw = n2;
         }
         // A bound colour target outside the shader's output map gets write mask 0 (target_wmask)
         if (fcode) fm = make_module(fcode, fw);
@@ -1612,8 +1707,8 @@ typedef struct Lib { struct Lib *next; uint64_t hash; VkPipeline pipe; uint32_t 
 static Lib *libs[LIB_BUCKETS];
 
 typedef struct { uint32_t kind, topo_class, attr_fmt[32], attr_off[32]; uint8_t attr_bind[32], rate[17], pad[3]; } ViKey;
-typedef struct { uint32_t kind, missing; const GfxShader *vs; uint8_t clamp, poly_mode, minus_w, pad; GfxShaderIo fin[32]; } PrKey;
-typedef struct { uint32_t kind; uint8_t dsb, samples, a2c, pad; const GfxShader *fs; } FsKey;
+typedef struct { uint32_t kind, missing; const GfxShader *vs; uint8_t clamp, poly_mode, minus_w, ordinary_sets; GfxShaderIo fin[32]; } PrKey;
+typedef struct { uint32_t kind; uint8_t dsb, samples, a2c, hud_alpha; const GfxShader *fs; } FsKey;
 typedef struct { uint32_t kind; uint8_t n_color, samples, a2c, logic_op, blend_en, pad[3]; uint32_t color[8], depth, stencil, wmask;
                  uint8_t blend[8][6]; } FoKey;
 
@@ -1705,6 +1800,12 @@ static VkPipeline lib_create(int kind, const VkPipeState *s, const GKey *k, VkPi
             }
             patched = fcode ? spirv_set(fcode, fw, 1) : NULL;
             free(d);
+            if (k->hud_alpha) {
+                uint32_t *r = spirv_hud_alpha(patched, fw, k->hud_alpha, &n2);
+                free(patched);
+                patched = r;
+                if (r) fw = n2;
+            }
             if (!patched || !(m = make_module(patched, fw))) goto out;
             st.stage = VK_SHADER_STAGE_FRAGMENT_BIT, st.module = m;
             pin_subgroup32(&st, &rq, scode, sw);
@@ -1879,10 +1980,12 @@ static void lib_keys(const VkPipeState *s, const GKey *k, ViKey *v, PrKey *pk, F
     GfxShaderIo fin[32];
     pk->kind = LIB_PR, pk->vs = s->vs, pk->clamp = k->clamp, pk->poly_mode = k->poly_mode, pk->minus_w = k->minus_w;
     pk->missing = vs_union_missing(s, fin);
+    pk->ordinary_sets = k->hud_alpha != 0;
     for (int i = 0; i < 32; i++)
         if (pk->missing >> i & 1) pk->fin[i] = fin[i];
     memset(fk, 0, sizeof *fk);
     fk->kind = LIB_FS, fk->fs = s->fs, fk->dsb = k->dsb, fk->samples = k->samples, fk->a2c = k->a2c;
+    fk->hud_alpha = k->hud_alpha;
     memset(ok, 0, sizeof *ok);
     ok->kind = LIB_FO, ok->n_color = k->n_color, ok->samples = k->samples, ok->a2c = k->a2c, ok->logic_op = k->logic_op;
     ok->blend_en = k->blend_en, ok->depth = k->depth, ok->stencil = k->stencil, ok->wmask = k->wmask;
@@ -2052,6 +2155,7 @@ static void rec_fill(KeyRec *r, const VkPipeState *s) {
 
 // A pipeline was built for a draw: queue its record for the file. Caller holds P.lock.
 static void keys_note(const VkPipeState *s) {
+    if (s->hud_alpha) return;
     if (!A.on || !K.path[0]) return;
     static const uint8_t none[32];
     if (s->fs && !memcmp(gfx_shader_input_id(s->fs), none, 32)) return;   // the runtime's own shader (gfx_shader_own)
@@ -2301,7 +2405,9 @@ static Pipe *pipe_miss(const VkPipeState *s, const GKey *k, uint64_t h, int mode
     else if (P.indep) {
         Bindings F = {0};
         if (!add_stage(&B, s->vs, 0) || (s->fs && !add_stage(&F, s->fs, 0))) why = "too many bindings";
-        else if (!(l = layout_pair(&B, &F))) why = "descriptor layout creation failed";
+        // HUD opacity variants can alternate with the regular layouts within one command buffer.
+        // Ordinary descriptor sets avoid the validation layer reusing an incompatible push set during that transition.
+        else if (!(l = layout_pair(&B, &F, !s->hud_alpha))) why = "descriptor layout creation failed";
         span = 1;
     } else if (!add_stage(&B, s->vs, 0) || (s->fs && !add_stage(&B, s->fs, span - 1))) why = "too many bindings";
     else if (!(l = layout_get(&B))) why = "descriptor layout creation failed";
@@ -2997,7 +3103,7 @@ static void lb_library(const GfxShader *sh, int vertex, int keep) {
     lb_lock();
     int have = keep && lib_find(h, key, size) != NULL;
     if (!have && add_stage(vertex ? &B : &F, sh, 0)) {
-        Layout *l = layout_pair(&B, &F);
+        Layout *l = layout_pair(&B, &F, 1);
         if (l) lay = half_layout(l, vertex ? 0 : 1);
     }
     lb_unlock();

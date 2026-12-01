@@ -907,6 +907,7 @@ static void dlssg_hudless(VkCommandBuffer cb, unsigned slot, VkFormat fmt, int w
         bb = vk_dlssg_hudless_target(cb, g_sc_ext.width, g_sc_ext.height, g_sc_fmt);
     if (!bb) {
         vk_dlssg_hudless_tag(cb, id, VK_NULL_HANDLE);
+        vk_dlssg_ui_alpha_tag(cb, id, w, h, rect, to, g_sc_ext.width, g_sc_ext.height, 0);
         return;
     }
     int cw = rect[2], ch = rect[3];
@@ -938,6 +939,7 @@ static void dlssg_hudless(VkCommandBuffer cb, unsigned slot, VkFormat fmt, int w
                      VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0);
     }
     vk_dlssg_hudless_tag(cb, id, bb);
+    vk_dlssg_ui_alpha_tag(cb, id, w, h, rect, to, g_sc_ext.width, g_sc_ext.height, 1);
 }
 
 // pair: 0 a present of its own; 1 frame generation's generated picture, the first of a pair; 2 the game's frame after

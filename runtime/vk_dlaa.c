@@ -371,6 +371,8 @@ static struct {
     float cam_dr[2];             // the viewport depth range of the draw cam_addr was noted at
     int fg_mv_ok;                // the frame's motion is in the motion image (fg_motion)
     int sl_ok;                   // DLSS frame generation tagged this frame's inputs (dlssg_tag): its HUD-less copy may go
+    VkImageView hud_alpha;
+    VkImage hud_alpha_target;
     int fsr;                     // the AMD FSR engine (UPSCALER_FSR3 or UPSCALER_FSR4, picked at start), 0: DLSS
 } D = {.mv_ok = -1, .cfg_seen = ~0u};
 #define DLSS_SIZES (sizeof D.sizes / sizeof D.sizes[0])
@@ -1859,6 +1861,16 @@ static int rgba8(VkFormat f) {
            f == VK_FORMAT_B8G8R8A8_UNORM;
 }
 
+VkImageView vk_dlaa_hud_alpha(const VkExec *ex) {
+    return !ex->chunked && D.sl_ok && !D.fin && ex->pass_ncolor == 1 && !ex->depth.image &&
+           ex->color[0].image == D.hud_alpha_target && !ex->color[0].level && !ex->color[0].base_layer &&
+           ex->pass_layers == 1 && ex->pass_samples <= 1 ? D.hud_alpha : VK_NULL_HANDLE;
+}
+
+void vk_dlaa_hud_alpha_invalidate(void) {
+    D.hud_alpha = VK_NULL_HANDLE;
+}
+
 void vk_dlaa_hud(VkExec *ex) {
     if (!(D.fg_mv_ok || D.sl_ok) || !D.armed || !D.ended || !D.bloom || D.fin || ex->chunked) return;
     const VkExecTarget *c = &ex->color[0];
@@ -1867,7 +1879,10 @@ void vk_dlaa_hud(VkExec *ex) {
     res_sizes(o, sc);
     if (c->width != o[0] || c->height != o[1]) return;
     if (D.hud) {   // after the picture: the copy into the window texture
-        if (rgba8(c->format)) D.win = *c, D.fin = 1;
+        if (rgba8(c->format)) {
+            D.win = *c, D.fin = 1;
+            if (D.hud_alpha) vk_dlssg_ui_alpha_finish(vk_reflex_submit_id());
+        }
         return;
     }
     int scaled = D.color.width < o[0];
@@ -1887,10 +1902,14 @@ void vk_dlaa_hud(VkExec *ex) {
     VkExecTarget p = *pic;
     vk_exec_pass_end(ex);
     vk_exec_barrier(ex);   // what drew the picture is done
-    if (D.sl_ok)   // DLSS frame generation: the copy for the present thread, which makes it like the back buffer
-        vk_dlssg_hudless_capture(ex->cb, vk_reflex_submit_id(), p.image, p.format, p.level, p.base_layer, p.width,
-                                 p.height);
-    else
+    if (D.sl_ok) {
+        uint64_t id = vk_reflex_submit_id();
+        if (vk_dlssg_hudless_capture(ex->cb, id, p.image, p.format, p.level, p.base_layer, p.width, p.height) &&
+            !D.fin && ex->pass_layers == 1 && !c->base_layer) {
+            D.hud_alpha = vk_dlssg_ui_alpha_begin(ex->cb, id, p.width, p.height);
+            D.hud_alpha_target = c->image;
+        }
+    } else
         vk_fg_hudless(ex->cb, p.image, p.format, p.level, p.base_layer, p.width, p.height);
     ex->recorded += 4;
     ex->dirty = VK_EXEC_DIRTY_ALL;
@@ -1997,6 +2016,7 @@ void vk_dlaa_frame(void) {
     if (vk_dlssg_available()) fg = 1;
     vk_dlssg_frame();
     D.bloom = D.hud = D.hud_wait = D.fin = D.gen = D.fg_mv_ok = D.sl_ok = 0;
+    vk_dlaa_hud_alpha_invalidate();
     if (on != D.on || fg != D.fg) {
         if (on != D.on)
             rt_log("dlaa: %s%s%s", on ? "on" : "off", on && fsr ? " with " : "",

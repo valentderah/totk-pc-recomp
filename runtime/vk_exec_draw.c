@@ -3361,6 +3361,30 @@ static int anv_vs_barrier(void) {
     return on;
 }
 
+// Source-over HUD draws accumulate coverage as a + (1-a)*old. Opaque draws replace it with one.
+// Additive HUD effects use their source opacity as coverage without changing their RGB blend.
+static int hud_alpha_mode(const VkPipeState *s, const GfxShader *fs) {
+    GfxShaderIo io[32];
+    uint32_t outputs = fs ? gfx_shader_outputs(fs, io) : 0;
+    if ((outputs & 3) != 1 || io[0].type != GFX_TYPE_FLOAT || io[0].packed ||
+        (s->chmask.mask & 7) != 7 || s->color.logic_op != NVN_LOGIC_OP_COPY) return 0;
+    const blend_st *b = &s->blend[0];
+    if (!(s->color.blend_en & 1) || (b->eq_rgb == NVN_BLEND_EQUATION_ADD && b->dst_rgb == NVN_BLEND_FUNC_ZERO)) return 1;
+    if (io[0].comps == 4 && b->eq_rgb == NVN_BLEND_EQUATION_ADD && b->dst_rgb == NVN_BLEND_FUNC_ONE_MINUS_SRC_ALPHA &&
+        (b->src_rgb == NVN_BLEND_FUNC_ONE || b->src_rgb == NVN_BLEND_FUNC_SRC_ALPHA)) return 2;
+    if (io[0].comps == 4 && b->eq_rgb == NVN_BLEND_EQUATION_ADD && b->dst_rgb == NVN_BLEND_FUNC_ONE &&
+        (b->src_rgb == NVN_BLEND_FUNC_SRC_ALPHA || b->src_rgb == NVN_BLEND_FUNC_DST_COLOR)) return 2;
+    if (io[0].comps == 4 && b->eq_rgb == NVN_BLEND_EQUATION_ADD && b->dst_rgb == NVN_BLEND_FUNC_SRC_ALPHA &&
+        b->src_rgb == NVN_BLEND_FUNC_ONE) return 3;  // the shader's alpha is the background's transmittance
+    return 0;
+}
+
+static void end_hud_alpha(VkExec *ex) {
+    vk_dlaa_hud_alpha_invalidate();
+    vk_exec_pass_end(ex);
+    vk_exec_pass_begin(ex);
+}
+
 // Pass, shaders, pipeline, fixed state and resources for a draw. 0: the draw is skipped.
 static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     VkExecDraw *D = ex->draw;
@@ -3435,6 +3459,16 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     }
     if (!vs || (has_fs && !fs)) return 0;
     if (vk_dlaa_skip_draw(ex, fs)) return 0;   // the game's FXAA off, or its scaling replaced by DLSS (vk_dlaa.c)
+    int hud_alpha = ex->hud_alpha ? hud_alpha_mode(&ex->pipe, fs) : 0;
+    if (ex->hud_alpha && !hud_alpha) {
+        static int said;
+        if (said++ < 4)
+            rt_log("dlssg: HUD blend cannot be captured (channels %#x, blend %d, source %d, destination %d, equation %d, logic %d, outputs %#x)",
+                   ex->pipe.chmask.mask & 15, ex->pipe.color.blend_en & 1, (int)ex->pipe.blend[0].src_rgb,
+                   (int)ex->pipe.blend[0].dst_rgb, (int)ex->pipe.blend[0].eq_rgb, ex->pipe.color.logic_op,
+                   fs ? gfx_shader_outputs(fs, NULL) : 0);
+        end_hud_alpha(ex);
+    }
     if (ex->pass_merged && merge_guard(ex, vs, fs)) {   // barrier_merge: the full barrier the merged Barrier skipped
         vk_exec_pass_end(ex);
         vk_exec_pass_begin(ex);
@@ -3462,6 +3496,13 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
         s.depth_minus_w = dmw;
         s.y_flip = 1;
         s.prim_restart = (uint8_t)(restart != 0);
+        if (hud_alpha) {
+            s.hud_alpha = (uint8_t)hud_alpha;
+            s.color_fmt[1] = NVN_FORMAT_R8;
+            s.color.blend_en |= 2;
+            s.blend[1] = (blend_st){1, NVN_BLEND_FUNC_ONE, NVN_BLEND_FUNC_ONE_MINUS_SRC_COLOR, NVN_BLEND_FUNC_ONE,
+                                    NVN_BLEND_FUNC_ZERO, NVN_BLEND_EQUATION_ADD, NVN_BLEND_EQUATION_ADD};
+        }
         if (pg_hit) {   // check
             D->BC.checked++;
             if (memcmp(&s, &D->PM.s, sizeof s)) bi_mismatch(ex, BIM_PIPE, "pipeline memo: state differs from the memo its generation matched");
@@ -3540,6 +3581,12 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
         rt_log("vk_exec: frame %llu: a draw waited %.1f ms for its pipeline (%s%s): %u vertices, pass %ux%u, %s",
                (unsigned long long)__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) + 1, waited / 1e6, why,
                pending ? ", skipped after all" : "", count, ex->pass_w, ex->pass_h, tg);
+    }
+    if (hud_alpha && (pending || !p || !info)) {
+        static int said;
+        if (!pending && !said++) rt_log("dlssg: HUD opacity pipeline could not be built");
+        end_hud_alpha(ex);
+        return prepare_draw(ex, prim, count, restart);
     }
     if (pending) return 0;   // a background worker is building it: the draw is skipped until it is ready
     if (!p || !info) return warn_once(W_PIPELINE, "a graphics pipeline could not be created: draws with it are skipped"), 0;

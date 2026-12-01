@@ -539,6 +539,7 @@ extern "C" int vk_dlssg_tag(VkCommandBuffer cb, uint64_t id, const VkFgScene *s,
 // ---------------------------------------------------------------- the HUD-less picture
 struct HlImg {
     VkImage img;
+    VkImageView view;
     VmaAllocation mem;
     uint32_t w, h;
     VkFormat fmt;
@@ -551,11 +552,15 @@ static struct {
     int k;
     HlImg srgb, unorm;             // present thread: an 8-bit window texture's picture, sRGB-encoded (and its UNORM twin)
     HlImg bb;                      // present thread: the back buffer's twin
+    HlImg alpha[2], alpha_bb;
+    uint64_t alpha_frame[2];
+    uint64_t alpha_tagged;
     uint64_t captured, tagged, null_tags;
     int any;                       // a HUD-less picture was tagged (from then on a frame without one gets a null tag)
 } HL;
 
 static void hl_free(VkCtx *c, HlImg *m) {
+    if (m->view) vkDestroyImageView(c->device, m->view, nullptr);
     if (m->img) vmaDestroyImage(c->vma, m->img, m->mem);
     *m = HlImg{};
 }
@@ -634,6 +639,103 @@ extern "C" int vk_dlssg_hudless_capture(VkCommandBuffer cb, uint64_t id, VkImage
     if (!HL.captured++)
         rt_log("dlssg: first HUD-less picture: frame %llu, %ux%u format %d", (unsigned long long)id, w, h, (int)fmt);
     return 1;
+}
+
+extern "C" VkImageView vk_dlssg_ui_alpha_begin(VkCommandBuffer cb, uint64_t id, uint32_t w, uint32_t h) {
+    const int k = HL.k;
+    if (__atomic_load_n(&HL.cap_frame[k], __ATOMIC_ACQUIRE) != id) return VK_NULL_HANDLE;
+    VkCtx *c = vk_ctx();
+    constexpr auto fmt = VK_FORMAT_R8_UNORM;
+    static int supported = -1;
+    if (supported < 0) {
+        VkFormatProperties p, out;
+        vkGetPhysicalDeviceFormatProperties(c->phys, fmt, &p);
+        vkGetPhysicalDeviceFormatProperties(c->phys, VK_FORMAT_R16_SFLOAT, &out);
+        const VkFormatFeatureFlags src = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT |
+                                         VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+        const VkFormatFeatureFlags dst = VK_FORMAT_FEATURE_BLIT_DST_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+        supported = (p.optimalTilingFeatures & src) == src && (out.optimalTilingFeatures & dst) == dst;
+    }
+    if (!supported) return VK_NULL_HANDLE;
+    HlImg *a = &HL.alpha[k];
+    __atomic_store_n(&HL.alpha_frame[k], 0, __ATOMIC_RELEASE);
+    if (a->img && (a->w != w || a->h != h)) vk_present_drain();
+    if (!hl_ensure(c, a, w, h, fmt, kHlUsage | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) return VK_NULL_HANDLE;
+    const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    if (!a->view) {
+        VkImageViewCreateInfo vi{};
+        vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        vi.image = a->img;
+        vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vi.format = fmt;
+        vi.subresourceRange = range;
+        if (vkCreateImageView(c->device, &vi, nullptr, &a->view) != VK_SUCCESS) return VK_NULL_HANDLE;
+    }
+    hl_barrier(cb, a->img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, kAll, 0, kXfer, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    VkClearColorValue zero{};
+    vkCmdClearColorImage(cb, a->img, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &range);
+    hl_barrier(cb, a->img, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, kXfer, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+               VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+               VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+    return a->view;
+}
+
+extern "C" void vk_dlssg_ui_alpha_finish(uint64_t id) {
+    if (__atomic_load_n(&HL.cap_frame[HL.k], __ATOMIC_ACQUIRE) == id)
+        __atomic_store_n(&HL.alpha_frame[HL.k], id, __ATOMIC_RELEASE);
+}
+
+extern "C" void vk_dlssg_ui_alpha_tag(VkCommandBuffer cb, uint64_t id, uint32_t w, uint32_t h, const int rect[4],
+                                     const int to[4], uint32_t tw, uint32_t th, int has_hudless) {
+    if (!id) return;
+    HlImg *src = nullptr;
+    for (int k = 0; has_hudless && k < 2; k++) {
+        if (__atomic_load_n(&HL.alpha_frame[k], __ATOMIC_ACQUIRE) == id && HL.alpha[k].w == w && HL.alpha[k].h == h)
+            src = &HL.alpha[k];
+    }
+    if (!src && !HL.alpha_tagged) return;
+    sl::FrameToken *t = token(id);
+    if (!t) return;
+    // Streamline's Vulkan format conversion recognizes R16F as a single channel.
+    if (!src || !hl_ensure(vk_ctx(), &HL.alpha_bb, tw, th, VK_FORMAT_R16_SFLOAT, kHlUsage)) {
+        sl::ResourceTag tag(nullptr, sl::kBufferTypeUIAlpha, sl::ResourceLifecycle::eValidUntilPresent);
+        slSetTagForFrame(*t, kViewport, &tag, 1, (sl::CommandBuffer *)cb);
+        return;
+    }
+    VkImage dst = HL.alpha_bb.img;
+    hl_barrier(cb, dst, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, kAll, 0, kXfer,
+               VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    if (to[0] || to[1] || (uint32_t)to[2] != tw || (uint32_t)to[3] != th) {
+        VkClearColorValue zero{};
+        VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        vkCmdClearColorImage(cb, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1, &range);
+        hl_barrier(cb, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, kXfer,
+                   VK_ACCESS_2_TRANSFER_WRITE_BIT, kXfer, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    }
+    hl_barrier(cb, src->img, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+               VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, kXfer, VK_ACCESS_2_TRANSFER_READ_BIT);
+    VkImageBlit blit{};
+    blit.srcSubresource = blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    blit.srcOffsets[0] = {rect[0], rect[1], 0};
+    blit.srcOffsets[1] = {rect[0] + rect[2], rect[1] + rect[3], 1};
+    blit.dstOffsets[0] = {to[0], to[1], 0};
+    blit.dstOffsets[1] = {to[0] + to[2], to[1] + to[3], 1};
+    vkCmdBlitImage(cb, src->img, VK_IMAGE_LAYOUT_GENERAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
+    hl_barrier(cb, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, kXfer,
+               VK_ACCESS_2_TRANSFER_WRITE_BIT, kAll, VK_ACCESS_2_MEMORY_READ_BIT);
+    sl::Resource res = image_res(dst, VK_NULL_HANDLE, VK_FORMAT_R16_SFLOAT, tw, th, kHlUsage);
+    sl::Extent ext{0, 0, tw, th};
+    sl::ResourceTag tag(&res, sl::kBufferTypeUIAlpha, sl::ResourceLifecycle::eOnlyValidNow, &ext);
+    sl::Result r = slSetTagForFrame(*t, kViewport, &tag, 1, (sl::CommandBuffer *)cb);
+    if (r == sl::Result::eOk) {
+        if (!HL.alpha_tagged++)
+            rt_log("dlssg: first UI alpha tagged: frame %llu, %ux%u", (unsigned long long)id, tw, th);
+        else if (HL.alpha_tagged % 600 == 0 && cfg_bool("TOTK_DLSSG_VERBOSE"))
+            rt_log("dlssg: %llu frames with UI alpha tagged", (unsigned long long)HL.alpha_tagged);
+    } else {
+        static int said;
+        if (!said++) rt_log("dlssg: UI alpha tag failed (%s)", res_name(r));
+    }
 }
 
 static int is_8bit(VkFormat f) {
@@ -737,6 +839,7 @@ extern "C" void vk_dlssg_shutdown(void) {
     if (c) {   // the device is idle (vk_device.c destroy_all)
         for (int i = 0; i < 2; i++) hl_free(c, &HL.cap[i]), HL.cap_frame[i] = 0;
         hl_free(c, &HL.srgb), hl_free(c, &HL.unorm), hl_free(c, &HL.bb);
+        hl_free(c, &HL.alpha[0]), hl_free(c, &HL.alpha[1]), hl_free(c, &HL.alpha_bb);
     }
     slShutdown();
     S.up = S.supported = 0;
@@ -794,6 +897,15 @@ extern "C" VkImage vk_dlssg_hudless_target(VkCommandBuffer cb, uint32_t w, uint3
 }
 extern "C" void vk_dlssg_hudless_tag(VkCommandBuffer cb, uint64_t frame_id, VkImage target) {
     (void)cb, (void)frame_id, (void)target;
+}
+extern "C" VkImageView vk_dlssg_ui_alpha_begin(VkCommandBuffer cb, uint64_t id, uint32_t w, uint32_t h) {
+    (void)cb, (void)id, (void)w, (void)h;
+    return VK_NULL_HANDLE;
+}
+extern "C" void vk_dlssg_ui_alpha_finish(uint64_t id) { (void)id; }
+extern "C" void vk_dlssg_ui_alpha_tag(VkCommandBuffer cb, uint64_t id, uint32_t w, uint32_t h, const int rect[4],
+                                     const int to[4], uint32_t tw, uint32_t th, int has_hudless) {
+    (void)cb, (void)id, (void)w, (void)h, (void)rect, (void)to, (void)tw, (void)th, (void)has_hudless;
 }
 extern "C" void vk_dlssg_frame(void) {}
 extern "C" void vk_dlssg_shutdown(void) {}

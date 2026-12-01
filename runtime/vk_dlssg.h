@@ -84,6 +84,10 @@ VkImage vk_dlssg_hudless_target(VkCommandBuffer cb, uint32_t w, uint32_t h, VkFo
 // 4. The twin tagged for frame_id (Streamline copies it in cb: eOnlyValidNow), or with target VK_NULL_HANDLE no HUD-less
 //    picture for that frame (a null tag, so an older one is not compared with this frame).
 void vk_dlssg_hudless_tag(VkCommandBuffer cb, uint64_t frame_id, VkImage target);
+VkImageView vk_dlssg_ui_alpha_begin(VkCommandBuffer cb, uint64_t frame_id, uint32_t w, uint32_t h);
+void vk_dlssg_ui_alpha_finish(uint64_t frame_id);
+void vk_dlssg_ui_alpha_tag(VkCommandBuffer cb, uint64_t frame_id, uint32_t w, uint32_t h, const int rect[4],
+                          const int to[4], uint32_t target_w, uint32_t target_h, int has_hudless);
 // vk_dlaa.c vk_dlaa_frame, once per present: counts and the summary line.
 void vk_dlssg_frame(void);
 void vk_dlssg_shutdown(void);
