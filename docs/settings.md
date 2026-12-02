@@ -279,7 +279,7 @@ These names are code patch sets built into the generated game code (`recomp/patc
 
 ## HDR scene controls
 
-The Screen tab shows picture controls for the active output. The HDR output toggle stays above the scrolling controls in both modes.
+The Screen tab shows picture controls for the active output. HDR output is the first setting in the Screen tab in both modes.
 
 | Setting | Effect |
 |---|---|

@@ -65,24 +65,16 @@ void opt_disable_next_text(const char *note) {
     g_disable_note = note;
 }
 
-static float row_height(void) { return floorf(ImGui::GetFontSize() * 2.2f); }
-
-void opt_begin(const char *id, float scale, void (*fixed_row)()) {
+void opt_begin(const char *id, float scale) {
     g_scale = scale;
     g_take_first = g_focus_req;
     g_focus_req = false;
     if (g_take_first) ImGui::NavMoveRequestCancel();   // this frame's move goes to the first row instead
     g_hover.text[0] = g_focus.text[0] = g_first.text[0] = 0;
+    ImVec2 avail = ImGui::GetContentRegionAvail();
+    avail.y -= g_bottom;
     ImGui::PushID(id);
-    const float width = ImGui::GetContentRegionAvail().x * 0.58f;
-    if (fixed_row) {
-        ImGui::BeginChild("##fixed", ImVec2(width, row_height()), ImGuiChildFlags_NavFlattened,
-                          ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-        fixed_row();
-        ImGui::EndChild();
-    }
-    const float height = ImGui::GetContentRegionAvail().y - g_bottom;
-    ImGui::BeginChild("##rows", ImVec2(width, height), ImGuiChildFlags_NavFlattened);
+    ImGui::BeginChild("##rows", ImVec2(avail.x * 0.58f, avail.y), ImGuiChildFlags_NavFlattened);
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, 5 * scale));
 }
 
@@ -130,7 +122,7 @@ static int row_text(const char *key, const char *label, const char *desc, const 
     ImVec2 p = ImGui::GetCursorScreenPos();
     // h whole pixels: ImGui truncates cursor positions, which rounds a fractional height the other way above the window's
     // top (negative y), so the page grew a pixel per row scrolled out and a row scrolled to the bottom was cut off
-    float fs = ImGui::GetFontSize(), w = ImGui::GetContentRegionAvail().x, h = row_height();
+    float fs = ImGui::GetFontSize(), w = ImGui::GetContentRegionAvail().x, h = floorf(fs * 2.2f);
     ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));   // the row's own border shows the selection
     bool clicked = ImGui::InvisibleButton("##row", ImVec2(w, h), ImGuiButtonFlags_EnableNav);
     ImGui::PopStyleColor();

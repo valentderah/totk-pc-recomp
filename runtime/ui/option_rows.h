@@ -15,8 +15,7 @@ extern "C" {
 #include "ui_text.h"
 }
 
-// A fixed row, when supplied, stays above the scrolling rows.
-void opt_begin(const char *id, float scale, void (*fixed_row)() = nullptr);
+void opt_begin(const char *id, float scale);
 void opt_end(void);
 // The height the next pages leave free under their panes (the menu's bottom row).
 void opt_reserve_bottom(float h);
