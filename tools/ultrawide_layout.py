@@ -187,6 +187,10 @@ def tall_edits(k):
            # screen's height, 1080 / k, so the map fills it instead of leaving black above and below (tall_anim
            # does the same for the keys of AppMap_00_MiniMap that hold 1080)
            *[('AppMap_00', pane, 'h', 1080 * tall) for pane in MAP_TALL + ('W_Shadow_00',)],
+           # The translucent column behind the map's layer and floor tabs (N_MiniMap_00 > N_Tab_00 > N_BasePos_00) is
+           # 1080 high as well: at 4:3 it ended 135 lines below the top bar and above the bottom one. Its animations key
+           # only the shadow's alpha and N_BasePos_00's x, so the layout's height is the one drawn.
+           *[('AppMap_00', pane, 'h', 1080 * tall) for pane in ('P_TabBaseSh_00', 'P_TabBase_00', 'P_TabBaseOverlay_00')],
            *[(layout, 'P_BG_00', 'scale_y', tall) for layout in ('AppOpenDemoWindow_00', 'GameOver_00', 'LoadingFade_00',
                                                                  'PaLargeDungeonMap_00', 'PaRecipeCardList_00')],
            ('LoadingFade_00', 'N_Base_00', 'scale_y', tall),
