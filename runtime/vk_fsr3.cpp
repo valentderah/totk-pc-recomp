@@ -203,7 +203,11 @@ extern "C" int fsr3_dispatch(VkCommandBuffer cb, const Fsr3Frame *f) {
     VkCtx *c = vk_ctx();
     if (!F.live || f->ow != F.ow || f->oh != F.oh) {
         if (F.live) {
-            vkDeviceWaitIdle(c->device);   // what the old context recorded is queued or submitted
+            // what the old context recorded is queued or submitted; the idle wait needs every queue's lock, since the
+            // present thread and upload batches submit meanwhile
+            vk_queue_lock();
+            vkDeviceWaitIdle(c->device);
+            vk_queue_unlock();
             destroy();
         }
         F.fp16 = fp16_usable(c->phys);
@@ -261,7 +265,9 @@ extern "C" int fsr3_dispatch(VkCommandBuffer cb, const Fsr3Frame *f) {
 extern "C" void fsr3_release(void) {
     VkCtx *c = vk_ctx();
     if (!c || !c->device || (!F.live && !F.scratch)) return;
+    vk_queue_lock();
     vkDeviceWaitIdle(c->device);
+    vk_queue_unlock();
     if (F.waits) rt_log("fsr3: %llu dispatches waited for an earlier one's submission", (unsigned long long)F.waits);
     destroy();
 }

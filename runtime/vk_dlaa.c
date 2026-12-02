@@ -446,20 +446,27 @@ static int image2d(uint32_t w, uint32_t h, VkFormat f, VkImageUsageFlags usage, 
     return vkCreateImageView(c->device, &vi, NULL, view) == VK_SUCCESS;
 }
 
+// A third scene size evicts an entry. Its images and views may be in flight or named by the recording open on this
+// thread (vk_dlaa_swap_view goes into replay descriptors), which a device wait does not cover: they go through the
+// deferred frees, stamped with that recording's value. The DLSS feature has no such path: it goes after an idle wait,
+// which needs every queue's lock since the present thread and upload batches submit meanwhile.
 static void free_size(struct Size *e) {
-    const VkCtx *c = vk_ctx();
-    vkDeviceWaitIdle(c->device);   // a third scene size: the evicted images may still be in flight
-    if (e->out_view) vkDestroyImageView(c->device, e->out_view, NULL);
-    if (e->mv_view) vkDestroyImageView(c->device, e->mv_view, NULL);
-    if (e->out) vmaDestroyImage(c->vma, e->out, e->out_mem);
-    if (e->mv) vmaDestroyImage(c->vma, e->mv, e->mv_mem);
-    if (e->mask_view) vkDestroyImageView(c->device, e->mask_view, NULL);
-    if (e->mask) vmaDestroyImage(c->vma, e->mask, e->mask_mem);
+    vk_defer_view(e->out_view);
+    vk_defer_view(e->mv_view);
+    if (e->out) vk_defer_image(e->out, e->out_mem);
+    if (e->mv) vk_defer_image(e->mv, e->mv_mem);
+    vk_defer_view(e->mask_view);
+    if (e->mask) vk_defer_image(e->mask, e->mask_mem);
     for (int i = 0; i < 2; i++) {
-        if (e->chars_view[i]) vkDestroyImageView(c->device, e->chars_view[i], NULL);
-        if (e->chars[i]) vmaDestroyImage(c->vma, e->chars[i], e->chars_mem[i]);
+        vk_defer_view(e->chars_view[i]);
+        if (e->chars[i]) vk_defer_image(e->chars[i], e->chars_mem[i]);
     }
-    if (e->feat) N.release(e->feat);
+    if (e->feat) {
+        vk_queue_lock();
+        vkDeviceWaitIdle(vk_ctx()->device);
+        vk_queue_unlock();
+        N.release(e->feat);
+    }
     memset(e, 0, sizeof *e);
 }
 
@@ -903,13 +910,13 @@ fail:
     return 0;
 }
 
+// A fourth size: the evicted images may be in flight or named by the open recording, so they go through the deferred
+// frees (as free_size's images).
 static void free_snap(struct Snap *s) {
-    const VkCtx *c = vk_ctx();
-    vkDeviceWaitIdle(c->device);   // a fourth size: the evicted images may still be in flight
-    if (s->before_view) vkDestroyImageView(c->device, s->before_view, NULL);
-    if (s->mask_view) vkDestroyImageView(c->device, s->mask_view, NULL);
-    if (s->before) vmaDestroyImage(c->vma, s->before, s->before_mem);
-    if (s->mask) vmaDestroyImage(c->vma, s->mask, s->mask_mem);
+    vk_defer_view(s->before_view);
+    vk_defer_view(s->mask_view);
+    if (s->before) vk_defer_image(s->before, s->before_mem);
+    if (s->mask) vk_defer_image(s->mask, s->mask_mem);
     memset(s, 0, sizeof *s);
 }
 

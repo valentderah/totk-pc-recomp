@@ -243,7 +243,11 @@ int vk_ffx_dispatch(VkCommandBuffer cb, const VkFfxDispatch *d) {
     uint32_t ow = d->out.width, oh = d->out.height;
     if (!F.ctx || ow != F.ow || oh != F.oh) {
         if (F.ctx) {
-            vkDeviceWaitIdle(vk_ctx()->device);   // what the old context recorded is queued or submitted
+            // what the old context recorded is queued or submitted; the idle wait needs every queue's lock, since the
+            // present thread and upload batches submit meanwhile
+            vk_queue_lock();
+            vkDeviceWaitIdle(vk_ctx()->device);
+            vk_queue_unlock();
             destroy();
         }
         if (!create(ow, oh)) return F.failed = 1, 0;
@@ -289,7 +293,9 @@ int vk_ffx_dispatch(VkCommandBuffer cb, const VkFfxDispatch *d) {
 void vk_ffx_release(void) {
     const VkCtx *c = vk_ctx();
     if (!F.ctx || !c || !c->device) return;
+    vk_queue_lock();
     vkDeviceWaitIdle(c->device);
+    vk_queue_unlock();
     if (F.waits) rt_log("fsr4: %llu dispatches waited for an earlier one's submission", (unsigned long long)F.waits);
     destroy();
 }
