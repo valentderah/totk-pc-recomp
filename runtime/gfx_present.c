@@ -1099,6 +1099,18 @@ int vk_present_reads(VkImage img, uint64_t *frame) {
     return 0;
 }
 
+void vk_present_fault_log(void) {
+    VkCtx *c = vk_ctx();
+    for (int i = 0; i < FRAMES; i++) {
+        if (!__atomic_load_n(&g_src[i].img, __ATOMIC_RELAXED)) continue;
+        VkResult r = c && g_fence[i] ? vkGetFenceStatus(c->device, g_fence[i]) : VK_SUCCESS;
+        rt_log("gfx: present slot %d at the fault: frame %llu, source image %#llx, followed by value %llu, fence %s", i,
+               (unsigned long long)g_src[i].frame, (unsigned long long)g_src[i].img,
+               (unsigned long long)g_src[i].tl_after,
+               r == VK_SUCCESS ? "signalled" : r == VK_NOT_READY ? "not signalled" : "lost");
+    }
+}
+
 void vk_present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4]) {
     present_image(src, layout, fmt, w, h, crop, 0, 0);
 }

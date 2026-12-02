@@ -329,6 +329,25 @@ static uint64_t seen_at(uint64_t value, uint64_t t0) {
     return best;
 }
 
+// Stall watchdog for the device loss report (vk_sync_stall_log), kept by the completion thread: when the timeline last
+// advanced, and since when it has waited for the value it waits for now (set once per value, not per 100 ms slice).
+static uint64_t wd_progress_ns, wd_progress_value, wd_wait_ns, wd_wait_value;
+
+void vk_sync_stall_log(void) {
+    uint64_t now = plat_now_ns(), p = __atomic_load_n(&wd_progress_ns, __ATOMIC_ACQUIRE);
+    uint64_t w = __atomic_load_n(&wd_wait_ns, __ATOMIC_ACQUIRE), wv = __atomic_load_n(&wd_wait_value, __ATOMIC_RELAXED);
+    uint64_t d = __atomic_load_n(&done, __ATOMIC_ACQUIRE), i = __atomic_load_n(&issued, __ATOMIC_ACQUIRE);
+    // About 2 s with work pending: the Windows GPU timeout (TDR); near 0: a fault the GPU raised at once
+    if (i > d && wv == d + 1 && w)
+        rt_log("vk: stall at the fault: GPU made no progress on value %llu for %.0f ms (submitted %llu); the timeline "
+               "last advanced to %llu %.0f ms ago", (unsigned long long)wv, (double)(now - w) / 1e6,
+               (unsigned long long)i, (unsigned long long)__atomic_load_n(&wd_progress_value, __ATOMIC_RELAXED),
+               p ? (double)(now - p) / 1e6 : -1.0);
+    else
+        rt_log("vk: stall at the fault: timeline idle at %llu (submitted %llu); last advanced %.0f ms ago",
+               (unsigned long long)d, (unsigned long long)i, p ? (double)(now - p) / 1e6 : -1.0);
+}
+
 static void completion_main(void *arg) {
     VkCtx *c = arg;
     plat_mutex_lock(&st_lock);
@@ -339,6 +358,10 @@ static void completion_main(void *arg) {
         uint64_t reached = done, t_ret = 0;
         if (issued > done) {
             uint64_t want = done + 1;
+            if (want != wd_wait_value) {
+                __atomic_store_n(&wd_wait_ns, plat_now_ns(), __ATOMIC_RELAXED);
+                __atomic_store_n(&wd_wait_value, want, __ATOMIC_RELEASE);
+            }
             plat_mutex_unlock(&st_lock);
             VkSemaphoreWaitInfo wi = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, .semaphoreCount = 1,
                                       .pSemaphores = &c->timeline, .pValues = &want};
@@ -351,8 +374,11 @@ static void completion_main(void *arg) {
             t_ret = plat_now_ns();
             plat_mutex_lock(&st_lock);
             if (reached > issued) reached = issued;
-            if (reached > done) seen_put(reached, t_ret);
-            else t_ret = 0;
+            if (reached > done) {
+                seen_put(reached, t_ret);
+                __atomic_store_n(&wd_progress_value, reached, __ATOMIC_RELAXED);
+                __atomic_store_n(&wd_progress_ns, t_ret, __ATOMIC_RELEASE);
+            } else t_ret = 0;
         }
         while (qn && queue[qhead].fence <= reached) {
             Pending p = queue[qhead++];
