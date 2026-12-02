@@ -2661,10 +2661,16 @@ void vk_pipeline_prewarm(void) {
         gkey_fill(&s, &k);
         pr_hist[(k.clamp & 1) | (k.poly_mode & 3) << 1 | (k.minus_w & 1) << 3]++;
         fs_hist[k.samples >= 8 ? 3 : k.samples >= 4 ? 2 : k.samples >= 2 ? 1 : 0]++;
-        uint64_t h = key_hash(&k, sizeof k);
-        int q = 0;
-        if (pipe_find(&k, sizeof k, h)) known++;
-        else pipe_miss(&s, &k, h, 2, &q), queued += (uint32_t)q;
+        // The output surface may not exist yet. Warm both versions of the few shaders HDR replaces.
+        const GfxShader *hdr_fs = gfx_shader_hdr_variant(fs);
+        do {
+            uint64_t h = key_hash(&k, sizeof k);
+            int q = 0;
+            if (pipe_find(&k, sizeof k, h)) known++;
+            else pipe_miss(&s, &k, h, 2, &q), queued += (uint32_t)q;
+            s.fs = k.fs = hdr_fs;
+            hdr_fs = NULL;
+        } while (s.fs);
     }
     K.loading = 0;
     plat_mutex_unlock(&P.lock);

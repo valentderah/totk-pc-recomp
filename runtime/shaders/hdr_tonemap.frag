@@ -1,8 +1,8 @@
 #version 450
 // Portions adapted from RenoDX. Copyright (C) 2025-2026 Carlos Lopez Jr. and RenoDX contributors.
 // SPDX-License-Identifier: MIT
-// The game's tonemap pass for HDR output (runtime/vk_hdr.c vk_hdr_shader_swap puts it in place of the translated
-// shader when TOTK_HDR=1). Same inputs as the game's: fp_t_tcb_8 (bloom, clamped to 10000 as the game does) plus
+// The game's tonemap pass for HDR output (runtime/vk_hdr.c vk_hdr_shader_variant prepares it alongside the translated
+// shader for use with an HDR swapchain). Same inputs as the game's: fp_t_tcb_8 (bloom, clamped to 10000 as the game does) plus
 // fp_t_tcb_A (the scene), weights in c1[0] and the saturation grade in c3[0].
 //
 // Preserve TotK's SDR toe, middle and grade. Extend its exponential shoulder only after

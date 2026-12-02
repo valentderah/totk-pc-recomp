@@ -6,10 +6,9 @@
 // The game's picture (docs/architecture.md, "HDR"). The game tonemaps its scene into an r11g11b10f target, upscales it
 // and draws the HUD into a second one (float, nothing in these passes clamps), and one last draw copies that into the
 // 8-bit sRGB window texture it presents. So:
-// 1. vk_hdr_shader_swap: the tonemap's fragment shader becomes shaders/hdr_tonemap.frag, which keeps values above 1
-//    (relative to the HUD's white) and rolls off at the peak. It is recognised by its constants and resources, not by
-//    a hash, so another game version or translator still finds it; its SPIR-V is replaced in memory only. The game's
-//    FSR 1 upscale after it would clamp the picture to 1 again; fsr_unclamp drops that clamp in its SPIR-V.
+// 1. vk_hdr_shader_variant prepares the tonemap and FSR fragment shaders for HDR. The tonemap preserves values above
+//    HUD white and rolls off at the display peak. The FSR variant keeps those values through scaling. The shaders are
+//    identified by their constants and resources. The renderer selects the variants when the swapchain uses HDR.
 // 2. vk_hdr_draw / vk_hdr_present_source: a draw into a presented window texture that samples one float texture of
 //    its size is that copy; the present then reads the float texture instead of the window texture. Any other last
 //    draw into it leaves the window texture, decoded from sRGB: menus and movies stay SDR at the HUD's white.
@@ -105,8 +104,7 @@ static int name_is(const uint32_t *a, uint32_t len, const char *s) {   // OpName
 enum { SPV_OP_EXT_INST_IMPORT = 11, SPV_OP_EXT_INST = 12, SPV_OP_VARIABLE = 59, SPV_OP_STORE = 62,
        SPV_OP_ACCESS_CHAIN = 65, SPV_OP_FMUL = 133, SPV_SC_OUTPUT = 3, GLSL_FMAX = 40, GLSL_FCLAMP = 43 };
 
-static int fsr_unclamp(uint32_t *w, uint64_t *words) {
-    uint64_t n = *words;
+static int fsr_unclamp(const uint32_t *w, uint64_t n, uint32_t **variant, uint64_t *variant_words) {
     uint32_t bound = w[3], glsl = 0, float_type = 0, zero = 0, one = 0, scale = 0;
     int magic = 0, tex = 0;
     for (uint64_t i = 5; i < n;) {
@@ -141,51 +139,61 @@ static int fsr_unclamp(uint32_t *w, uint64_t *words) {
         if (a[2] == scale && a[3] < bound) out[a[3]] = 2;
         if (a[3] == scale && a[2] < bound) out[a[2]] = 2;
     }
+    uint32_t *code = malloc(n * sizeof *code);
+    if (!code) {
+        free(out);
+        return 0;
+    }
+    memcpy(code, w, 5 * sizeof *code);
     int changed = 0;
-    uint64_t k = 5;   // the write position: never past the read position, as instructions only shrink
+    uint64_t k = 5;
     for (uint64_t i = 5; i < n;) {
         uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
         const uint32_t *a = w + i + 1;   // result type, result, set, instruction, x, min, max
         if (op == SPV_OP_EXT_INST && len == 8 && a[2] == glsl && a[3] == GLSL_FCLAMP && a[1] < bound && out[a[1]] == 2 &&
             a[5] == zero && a[6] == one) {
             uint32_t ins[7] = {7u << 16 | SPV_OP_EXT_INST, a[0], a[1], a[2], GLSL_FMAX, a[4], zero};
-            memmove(w + k, ins, sizeof ins);
+            memcpy(code + k, ins, sizeof ins);
             k += 7, changed++;
         } else {
-            memmove(w + k, w + i, len * sizeof *w);
+            memcpy(code + k, w + i, len * sizeof *w);
             k += len;
         }
         i += len;
     }
     free(out);
-    *words = k;
-    return changed ? changed : -1;
+    if (!changed) {
+        free(code);
+        return -1;
+    }
+    *variant = code;
+    *variant_words = k;
+    return changed;
 }
 
-void vk_hdr_shader_swap(uint32_t **spirv, uint64_t *words) {
-    if (!vk_hdr_wanted() || !*spirv || *words < 5) return;
-    int unclamped = fsr_unclamp(*spirv, words);
+uint32_t *vk_hdr_shader_variant(const uint32_t *w, uint64_t n, uint64_t *variant_words) {
+    if (!vk_hdr_wanted() || !w || n < 5) return NULL;
+    uint32_t *variant;
+    int unclamped = fsr_unclamp(w, n, &variant, variant_words);
     if (unclamped > 0) {
         static volatile int32_t fsrs;
-        rt_log("hdr: the game's FSR pass keeps values above 1 (%d output clamps; %d so far)", unclamped,
+        rt_log("hdr: prepared the game's HDR FSR variant (%d output clamps; %d so far)", unclamped,
                plat_inc32(&fsrs));
-        return;
+        return variant;
     }
     if (unclamped < 0) {
         static volatile int32_t missed;
         if (plat_inc32(&missed) == 1)
             rt_log("hdr: the game's FSR pass was found but no clamp of its output; it still clips HDR highlights");
-        return;
+        return NULL;
     }
-    const uint32_t *w = *spirv;
-    uint64_t n = *words;
     // the game's constants: the BT.601 red weight, -1/ln 2 (e^-x as exp2), 2/3 (the grade's red weight), the bloom clamp
     static const float want[4] = {0.298900008f, -1.44269502f, 0.666666687f, 10000.0f};
     uint32_t float_type = 0, found = 0, ids[5] = {0}, bind[5], set[5];
     int has_bind[5] = {0};
     for (uint64_t i = 5; i < n;) {
         uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
-        if (!len || i + len > n) return;
+        if (!len || i + len > n) return NULL;
         const uint32_t *a = w + i + 1;
         if (op == SPV_OP_TYPE_FLOAT && len == 3 && a[1] == 32) float_type = a[0];
         else if (op == SPV_OP_CONSTANT && len == 4 && a[0] == float_type && float_type)
@@ -199,9 +207,9 @@ void vk_hdr_shader_swap(uint32_t **spirv, uint64_t *words) {
                 if (name_is(a, len, tm_names[k])) ids[k] = a[0];
         i += len;
     }
-    if (found != 15) return;
+    if (found != 15) return NULL;
     for (int k = 0; k < 5; k++)
-        if (!ids[k]) return;
+        if (!ids[k]) return NULL;
     for (uint64_t i = 5; i < n;) {   // the bindings and sets of those variables
         uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
         const uint32_t *a = w + i + 1;
@@ -214,16 +222,16 @@ void vk_hdr_shader_swap(uint32_t **spirv, uint64_t *words) {
         i += len;
     }
     for (int k = 0; k < 5; k++)
-        if (has_bind[k] != 3) return;
+        if (has_bind[k] != 3) return NULL;
     uint64_t m = sizeof hdr_tonemap_spv / 4;
     uint32_t *out = malloc(sizeof hdr_tonemap_spv);
-    if (!out) return;
+    if (!out) return NULL;
     memcpy(out, hdr_tonemap_spv, sizeof hdr_tonemap_spv);
     // ours declares binding k for tm_names[k] in set 0: each gets the game's binding and set
     uint32_t bound = out[3], *ours = calloc(bound ? bound : 1, sizeof *ours);   // id -> our binding + 1
     if (!ours) {
         free(out);
-        return;
+        return NULL;
     }
     for (uint64_t i = 5; i < m;) {
         uint32_t op = out[i] & 0xffff, len = out[i] >> 16;
@@ -241,16 +249,15 @@ void vk_hdr_shader_swap(uint32_t **spirv, uint64_t *words) {
         i += len;
     }
     free(ours);
-    free(*spirv);
-    *spirv = out;
-    *words = m;
+    *variant_words = m;
     static volatile int32_t swaps;
-    rt_log("hdr: the game's tonemap shader runs as shaders/hdr_tonemap.frag (%d so far)", plat_inc32(&swaps));
+    rt_log("hdr: prepared the game's HDR tonemap shader (%d so far)", plat_inc32(&swaps));
+    return out;
 }
 
 // ---- 2. the picture the window texture is copied from
 
-int vk_hdr_track;                 // vk_exec_draw.c calls vk_hdr_draw: set at the first present with TOTK_HDR=1
+int vk_hdr_track;                 // vk_exec_draw.c calls vk_hdr_draw: set at the first present with active HDR
 static volatile int32_t g_active;   // the swapchain's encoding (gfx_present.c build_swapchain)
 static PlatMutex rec_lock = PLAT_MUTEX_INIT;
 // Per presented window image: what the last draw in replay order copied, and where that draw is. Chunks of a replay
@@ -296,7 +303,7 @@ void vk_hdr_draw(VkExec *ex, const VkPipeInfo *info) {
 }
 
 void vk_hdr_present_source(const VkTexImage *win, VkImage *image, VkFormat *format) {
-    if (!vk_hdr_wanted()) return;
+    if (!vk_hdr_active()) return;
     vk_hdr_track = 1;
     plat_mutex_lock(&rec_lock);
     int r = -1;
@@ -304,7 +311,7 @@ void vk_hdr_present_source(const VkTexImage *win, VkImage *image, VkFormat *form
         if (recs[i].win == win->image) r = i;
     if (r < 0 && nrecs < 4) r = nrecs++, recs[r].win = win->image, recs[r].src = VK_NULL_HANDLE;
     // kept until the next draw into the window texture: a present again without a new copy shows the same picture
-    if (r >= 0 && recs[r].src && vk_hdr_active()) *image = recs[r].src, *format = recs[r].fmt;
+    if (r >= 0 && recs[r].src) *image = recs[r].src, *format = recs[r].fmt;
     plat_mutex_unlock(&rec_lock);
     static int logged;
     if (!logged && *image != win->image) logged = 1, rt_log("hdr: the present reads the game's float picture");

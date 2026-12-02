@@ -597,7 +597,19 @@ static int build_swapchain(void) {
     if (!nf) return 0;
     // UNORM: the blit writes the bytes the game wrote (no sRGB encode). TOTK_HDR: HDR10 when the surface offers it.
     VkSurfaceFormatKHR sf = fmts[0];
-    int hdr = vk_hdr_surface_format(fmts, nf, &sf), found = hdr;
+    int hdr = VK_HDR_SDR;
+    if (vk_hdr_wanted()) {
+        // Windows drivers can advertise HDR surface formats even while the monitor is in SDR mode.
+        static int logged_monitor_sdr;
+        if (wsys_monitor_hdr() != 0) {
+            logged_monitor_sdr = 0;
+            hdr = vk_hdr_surface_format(fmts, nf, &sf);
+        } else if (!logged_monitor_sdr) {
+            rt_log("hdr: the window's monitor is in SDR mode, so the swapchain stays SDR");
+            logged_monitor_sdr = 1;
+        }
+    }
+    int found = hdr;
     for (uint32_t i = 0; i < nf && !found; i++)
         if (fmts[i].format == VK_FORMAT_B8G8R8A8_UNORM && fmts[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) { sf = fmts[i]; found = 1; }
     for (uint32_t i = 0; i < nf && !found; i++)
@@ -1151,6 +1163,8 @@ void gfx_window_release_vk(void) {
         if (g_sc) vkDestroySwapchainKHR(c->device, g_sc, NULL);
         if (g_surface) vkDestroySurfaceKHR(c->instance, g_surface, NULL);
         g_sc = VK_NULL_HANDLE; g_surface = VK_NULL_HANDLE; g_pool = VK_NULL_HANDLE; g_sc_n = 0;
+        g_sc_hdr = VK_HDR_SDR;
+        vk_hdr_set_active(VK_HDR_SDR);
         g_started = 0;     // the window and its thread stay; the next gfx_window_start makes a new surface
     }
     plat_rmutex_unlock(&g_pl);
