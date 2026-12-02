@@ -1279,3 +1279,21 @@ site lightning main 62b3d8 bd4ccd09 bd4ccd09 f001a52a f943e54a f940654a bd403942
 site lightning main 62b51c bd4ccd01 bd4ccd01 f001a52a f943e54a f940654a bd403942 1e2e1003 1e237842 1e220821   # ldr s1, [x8, #0xccc] (0.01)
 #   each: the game's load; adrp x10, main+0x3ad2000; ldr x10, [x10, #0x7c8]; ldr x10, [x10, #0xc8];
 #   ldr s3 (s2), [x10, #0x38] (ratio); fmov s4 (s3), #1.0; fminnm (ratio, 1.0); fmul (chance * ratio)
+
+# New items without the get window. Picking up a pouch content the player never had before runs the event DmF_SY_Get
+# (the item's get window, which pauses the game until it is closed); a content the player had takes the game's quiet
+# path and goes into the pouch while play goes on. Two sites decide it:
+#   - the pouch content pickup (main+0x1bd80b8) asks main+0x1bd9dac whether IsGetAnyway (game data 0x34bf6c2d) is set
+#     for the actor and, when it is not, starts DmF_SY_Get (main+0x1bd7ffc); when it is, it goes on at main+0x1bd8388,
+#     the path of a known content, which still starts the event for the contents that always show it.
+#   - main+0x1b22ea0 (from main+0x475cd4) asks main+0x3d01a0 for IsGet (0xade0ef78) and, when it is not set, starts
+#     DmF_SY_Get and marks the pending event at +0x5b5, which main+0x476ab8 starts again; set, it returns.
+# Both branches become the known content's way. The question itself (main+0x3d01a0, read also by the name the item
+# shows on the ground) is not touched, so an item never had still shows as unknown before it is picked up. The window
+# carries the content's first-time effects that the event flow GetPouchContent<PostGetWindow> runs (a category's
+# quick-menu shortcut, its action guide, the heart, stamina and energy raises): with the set on, a content whose only
+# way to those effects is that window does not get them. Whether the quiet path covers them is not checked yet.
+# Off by default; new_item_no_pause (TOTK_NEW_ITEM_NO_PAUSE), the Game tab's row, switches it while the game runs.
+set newitem  TOTK_NEW_ITEM_NO_PAUSE 0
+site newitem main 1bd8204 37000c20 14000061   # tbnz w0, #0, 0x1bd8388 -> b 0x1bd8388 (taken as already had)
+site newitem main 1b22fd8 37000d80 1400006c   # tbnz w0, #0, 0x1b23188 -> b 0x1b23188 (taken as already had)

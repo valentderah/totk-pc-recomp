@@ -241,6 +241,11 @@ static const char *const text_en[UI_TEXT_COUNT] = {
                                   "window loses focus, as on the Switch when Home is pressed; a load interrupted that "
                                   "way can stop for good.",
 
+    [UI_MENU_NEW_ITEM_NO_PAUSE] = "No pause for new items",
+    [UI_MENU_NEW_ITEM_NO_PAUSE_DESC] = "Picking up an item you never had before puts it into the pouch as one you already "
+                                       "had: no window opens and the game does not pause. The item still shows as "
+                                       "unknown before you pick it up. Takes effect at once. Game version 1.4.3.",
+    [UI_MENU_NEW_ITEM_NO_PAUSE_V143] = "Game version 1.4.3 only.",
     [UI_MENU_PLAY_TIME] = "Play time",
     [UI_MENU_PLAY_TIME_DESC] = "Time in the game over all runs, counted while the game window has the focus and the game "
                                "draws frames. Kept in playtime.txt in the profile folder, next to the saves.",
@@ -923,6 +928,11 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
                                   "когда окно теряет фокус, как на Switch при нажатии Home; прерванная так загрузка "
                                   "может остановиться насовсем.",
 
+    [UI_MENU_NEW_ITEM_NO_PAUSE] = "Без паузы для новых предметов",
+    [UI_MENU_NEW_ITEM_NO_PAUSE_DESC] = "Новый предмет, которого у вас ещё не было, попадает в сумку как уже знакомый: окно не открывается и "
+                                       "игра не встаёт на паузу. До подбора предмет по-прежнему показан как неизвестный. Действует сразу. "
+                                       "Версия игры 1.4.3.",
+    [UI_MENU_NEW_ITEM_NO_PAUSE_V143] = "Только для версии игры 1.4.3.",
     [UI_MENU_PLAY_TIME] = "Время в игре",
     [UI_MENU_PLAY_TIME_DESC] = "Время в игре за все запуски. Считается, пока окно игры в фокусе и игра рисует кадры. "
                                "Хранится в playtime.txt в папке профиля, рядом с сохранениями.",
@@ -1517,6 +1527,11 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
                                   "teclado fica sem efeito até a janela voltar para a frente. Desligado, ele pausa quando "
                                   "a janela perde o foco, como no Switch ao apertar Home; um carregamento interrompido "
                                   "assim pode parar de vez.",
+    [UI_MENU_NEW_ITEM_NO_PAUSE] = "Sem pausa em itens novos",
+    [UI_MENU_NEW_ITEM_NO_PAUSE_DESC] = "Pegar um item que você nunca teve o coloca na bolsa como um que você já teve: "
+                                       "nenhuma janela abre e o jogo não pausa. O item continua aparecendo como "
+                                       "desconhecido antes de você pegá-lo. Vale na hora. Versão 1.4.3 do jogo.",
+    [UI_MENU_NEW_ITEM_NO_PAUSE_V143] = "Só na versão 1.4.3 do jogo.",
     [UI_MENU_FPS_DISPLAY] = "Taxa do monitor", [UI_MENU_FPS_DISPLAY_HZ] = "Taxa do monitor (%.0f Hz)",
     [UI_MENU_FRAME_QUEUE] = "Fila de quadros",
     [UI_MENU_FRAME_QUEUE_DESC] = "O jogo começa um quadro enquanto o anterior espera a vez de aparecer: muito menos quadros "
@@ -2300,6 +2315,9 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
                                   "但键盘要等窗口回到前台才会响应。关闭时，"
                                   "窗口失去焦点即暂停，如同在 Switch 上按 Home 键；"
                                   "这样被打断的读取可能会永久卡住。",
+    [UI_MENU_NEW_ITEM_NO_PAUSE] = "新物品不暂停",
+    [UI_MENU_NEW_ITEM_NO_PAUSE_DESC] = "拾取从未获得过的物品时，会像已获得过的物品一样直接放入背包：不弹出窗口，游戏也不暂停。拾取前该物品仍显示为未知。立即生效。仅限游戏版本 1.4.3。",
+    [UI_MENU_NEW_ITEM_NO_PAUSE_V143] = "仅限游戏版本 1.4.3。",
     [UI_MENU_VOLUME] = "音量",
     [UI_MENU_VOLUME_DESC] = "游戏的主音量。",
     [UI_MENU_VOLUME_MUSIC] = "音乐音量",
@@ -3161,6 +3179,11 @@ static const char *const text_de[UI_TEXT_COUNT] = {
                                   "und die Tastatur bleibt still, bis das Fenster wieder vorne ist. Aus: Es pausiert, "
                                   "wenn sein Fenster den Fokus verliert, wie auf der Switch beim Drücken von Home; "
                                   "ein so unterbrochener Ladevorgang kann dauerhaft hängen bleiben.",
+    [UI_MENU_NEW_ITEM_NO_PAUSE] = "Keine Pause bei neuen Gegenständen",
+    [UI_MENU_NEW_ITEM_NO_PAUSE_DESC] = "Ein Gegenstand, den du noch nie hattest, kommt beim Aufheben in den Beutel wie ein bekannter: Kein "
+                                       "Fenster öffnet sich und das Spiel pausiert nicht. Vor dem Aufheben wird er weiter als unbekannt "
+                                       "angezeigt. Wirkt sofort. Spielversion 1.4.3.",
+    [UI_MENU_NEW_ITEM_NO_PAUSE_V143] = "Nur Spielversion 1.4.3.",
     [UI_MENU_PLAY_TIME] = "Spielzeit",
     [UI_MENU_PLAY_TIME_DESC] = "Zeit im Spiel über alle Sitzungen, gezählt, solange das Spielfenster den Fokus hat "
                                "und das Spiel Bilder zeichnet. Gespeichert in playtime.txt im Profilordner, neben den "
@@ -4100,6 +4123,11 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
                                   "et le clavier reste muet jusqu'au retour de la fenêtre au premier plan. Désactivé, "
                                   "il se met en pause quand sa fenêtre perd le focus, comme sur la Switch quand on "
                                   "appuie sur Home ; un chargement interrompu ainsi peut se bloquer définitivement.",
+    [UI_MENU_NEW_ITEM_NO_PAUSE] = "Pas de pause pour les nouveaux objets",
+    [UI_MENU_NEW_ITEM_NO_PAUSE_DESC] = "Ramasser un objet que vous n'avez jamais eu le range dans l'inventaire comme un objet déjà connu : "
+                                       "aucune fenêtre ne s'ouvre et le jeu ne se met pas en pause. Avant d'être ramassé, l'objet reste "
+                                       "affiché comme inconnu. Prend effet immédiatement. Version 1.4.3 du jeu.",
+    [UI_MENU_NEW_ITEM_NO_PAUSE_V143] = "Version 1.4.3 du jeu uniquement.",
     [UI_MENU_PLAY_TIME] = "Temps de jeu",
     [UI_MENU_PLAY_TIME_DESC] = "Le temps passé dans le jeu sur toutes les sessions, compté tant que la fenêtre du jeu "
                                "a le focus et que le jeu dessine des images. Conservé dans playtime.txt dans le "
@@ -5056,6 +5084,11 @@ static const char *const text_es[UI_TEXT_COUNT] = {
                                   "no responde hasta que la ventana vuelve al frente. No: se pausa cuando su ventana "
                                   "pierde el foco, como en Switch al pulsar Home; una carga interrumpida así puede "
                                   "quedarse bloqueada.",
+    [UI_MENU_NEW_ITEM_NO_PAUSE] = "Sin pausa con objetos nuevos",
+    [UI_MENU_NEW_ITEM_NO_PAUSE_DESC] = "Al recoger un objeto que nunca tuviste, entra en el inventario como uno ya conocido: no se abre "
+                                       "ninguna ventana y el juego no se pausa. Antes de recogerlo, el objeto sigue apareciendo como "
+                                       "desconocido. Se aplica al instante. Versión 1.4.3 del juego.",
+    [UI_MENU_NEW_ITEM_NO_PAUSE_V143] = "Solo en la versión 1.4.3 del juego.",
     [UI_MENU_PLAY_TIME] = "Tiempo de juego",
     [UI_MENU_PLAY_TIME_DESC] = "Tiempo en el juego en todas las sesiones, contado mientras la ventana del juego tiene "
                                "el foco y el juego dibuja fotogramas. Se guarda en playtime.txt en la carpeta del "
@@ -5995,6 +6028,11 @@ static const char *const text_it[UI_TEXT_COUNT] = {
                                   "resta inattiva finché la finestra non torna in primo piano. No: si mette in pausa "
                                   "quando la finestra perde il focus, come su Switch premendo Home; un caricamento "
                                   "interrotto così può bloccarsi per sempre.",
+    [UI_MENU_NEW_ITEM_NO_PAUSE] = "Nessuna pausa per gli oggetti nuovi",
+    [UI_MENU_NEW_ITEM_NO_PAUSE_DESC] = "Raccogliere un oggetto mai avuto prima lo mette nella borsa come uno già conosciuto: non si apre "
+                                       "nessuna finestra e il gioco non va in pausa. Prima di raccoglierlo, l'oggetto resta indicato come "
+                                       "sconosciuto. Effetto immediato. Versione 1.4.3 del gioco.",
+    [UI_MENU_NEW_ITEM_NO_PAUSE_V143] = "Solo versione 1.4.3 del gioco.",
     [UI_MENU_PLAY_TIME] = "Tempo di gioco",
     [UI_MENU_PLAY_TIME_DESC] = "Tempo passato nel gioco in tutte le sessioni, contato mentre la finestra del gioco ha "
                                "il focus e il gioco disegna fotogrammi. Salvato in playtime.txt nella cartella del "
@@ -6940,6 +6978,11 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
                                   "toetsenbord blijft stil tot het venster weer voorop staat. Uit: het pauzeert als "
                                   "zijn venster de focus verliest, zoals op de Switch bij het indrukken van Home; een "
                                   "zo onderbroken laadactie kan voorgoed vastlopen.",
+    [UI_MENU_NEW_ITEM_NO_PAUSE] = "Geen pauze bij nieuwe voorwerpen",
+    [UI_MENU_NEW_ITEM_NO_PAUSE_DESC] = "Een voorwerp dat je nog nooit had, gaat bij het oppakken in de tas als een bekend voorwerp: er "
+                                       "opent geen venster en het spel pauzeert niet. Voor het oppakken blijft het als onbekend zichtbaar. "
+                                       "Werkt meteen. Spelversie 1.4.3.",
+    [UI_MENU_NEW_ITEM_NO_PAUSE_V143] = "Alleen spelversie 1.4.3.",
     [UI_MENU_PLAY_TIME] = "Speeltijd",
     [UI_MENU_PLAY_TIME_DESC] = "Tijd in het spel over alle sessies, geteld zolang het spelvenster de focus heeft en "
                                "het spel beelden tekent. Bewaard in playtime.txt in de profielmap, naast de "
@@ -7818,6 +7861,10 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_ASSUME_FOCUS] = "フォーカスがなくても動かす",
     [UI_MENU_ASSUME_FOCUS_DESC] = "オン (既定) では、別のウィンドウにいる間もゲームは動き続け、ウィンドウが前面に戻るまでキーボードは反応しません。オフでは、Switch で HOME "
                                   "ボタンを押したときのように、ウィンドウがフォーカスを失うと一時停止します。この方法で中断された読み込みは止まったままになることがあります。",
+    [UI_MENU_NEW_ITEM_NO_PAUSE] = "新しいアイテムで一時停止しない",
+    [UI_MENU_NEW_ITEM_NO_PAUSE_DESC] = "初めて手に入れるアイテムを、すでに持ったことのあるアイテムと同じようにポーチに入れます。ウィンドウは開かず、ゲームも止まりません。拾う前は今までどおり未知のアイテムとして表示されます。すぐに反映されます。ゲームバージョン "
+                                       "1.4.3 のみ。",
+    [UI_MENU_NEW_ITEM_NO_PAUSE_V143] = "ゲームバージョン 1.4.3 のみ。",
     [UI_MENU_PLAY_TIME] = "プレイ時間",
     [UI_MENU_PLAY_TIME_DESC] = "すべての起動を合計したゲーム内の時間です。ゲームウィンドウにフォーカスがあり、ゲームがフレームを描いている間だけ数えます。プロファイルフォルダーの "
                                "playtime.txt (セーブデータと同じ場所) に保存されます。",
@@ -8602,6 +8649,10 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_ASSUME_FOCUS] = "포커스 없이도 실행",
     [UI_MENU_ASSUME_FOCUS_DESC] = "켜면(기본값) 다른 창에 있는 동안에도 게임이 계속 실행되며, 창이 다시 앞으로 올 때까지 키보드는 반응하지 않습니다. 끄면 Switch에서 "
                                   "HOME 버튼을 누른 것처럼 창이 포커스를 잃을 때 일시 정지합니다. 이렇게 중단된 로딩은 멈춘 채로 남을 수 있습니다.",
+    [UI_MENU_NEW_ITEM_NO_PAUSE] = "새 아이템 일시 정지 없음",
+    [UI_MENU_NEW_ITEM_NO_PAUSE_DESC] = "처음 얻는 아이템을 이미 가져 본 아이템처럼 파우치에 넣습니다. 창이 열리지 않고 게임도 멈추지 않습니다. 줍기 전에는 여전히 알 수 없는 아이템으로 표시됩니다. 즉시 "
+                                       "적용됩니다. 게임 버전 1.4.3 전용.",
+    [UI_MENU_NEW_ITEM_NO_PAUSE_V143] = "게임 버전 1.4.3 전용.",
     [UI_MENU_PLAY_TIME] = "플레이 시간",
     [UI_MENU_PLAY_TIME_DESC] = "모든 실행에 걸친 게임 시간으로, 게임 창에 포커스가 있고 게임이 프레임을 그리는 동안 셉니다. 프로필 폴더의 저장 데이터 옆 playtime.txt에 "
                                "보관됩니다.",
@@ -9366,6 +9417,11 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
                                   "sổ game lên trước lại. Tắt: game tạm dừng khi cửa sổ mất focus, như trên Switch khi nhấn "
                                   "Home; lần tải bị ngắt theo cách đó có thể dừng hẳn.",
 
+    [UI_MENU_NEW_ITEM_NO_PAUSE] = "Không tạm dừng khi nhặt vật phẩm mới",
+    [UI_MENU_NEW_ITEM_NO_PAUSE_DESC] = "Nhặt một vật phẩm bạn chưa từng có sẽ cho nó vào túi như vật phẩm đã có: không mở cửa sổ và game "
+                                       "không tạm dừng. Trước khi nhặt, vật phẩm vẫn hiện là chưa biết. Có hiệu lực ngay. Chỉ phiên bản "
+                                       "game 1.4.3.",
+    [UI_MENU_NEW_ITEM_NO_PAUSE_V143] = "Chỉ phiên bản game 1.4.3.",
     [UI_MENU_PLAY_TIME] = "Thời gian chơi",
     [UI_MENU_PLAY_TIME_DESC] = "Thời gian trong game qua mọi lần chạy, chỉ tính khi cửa sổ game có focus và game đang vẽ "
                                "khung hình. Lưu trong playtime.txt ở thư mục hồ sơ, cạnh các tệp save.",

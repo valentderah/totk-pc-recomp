@@ -472,3 +472,21 @@ void gameplay_tweaks_apply(uint64_t frame, int active, uint64_t *buttons,
     }
     plat_mutex_unlock(&lock);
 }
+
+// New items without the get window (set newitem, patches-v143.txt): the first pickup of a pouch content takes the game's
+// path of a content already had, so no window opens and play does not pause. Runs on a settings change
+// (gfx_present.c window_settings_live), so the Game tab's row takes effect at once; patches.c rt_patches_init gave the
+// set its value from totk.ini at start. Game versions without the set log once and do nothing.
+void new_item_live(void) {
+    static int set = -2, shown = -1;
+    if (set == -2) set = rt_patch_set("newitem");
+    int on = cfg_bool("TOTK_NEW_ITEM_NO_PAUSE");
+    if (on == shown) return;
+    shown = on;
+    if (set < 0) {
+        if (on) rt_log("new items: this game version has no patch for the get window; new items still open it");
+        return;
+    }
+    rt_patch_switch(set, on);
+    rt_log("new items: %s", on ? "picked up as if already had, without the get window" : "the game's get window");
+}

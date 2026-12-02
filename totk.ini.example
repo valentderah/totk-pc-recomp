@@ -651,6 +651,11 @@
 # gameplay_rotation_sensitivity = 1
 # gameplay_distance_sensitivity = 1
 # gameplay_item_sensitivity = 1
+# No pause for new items: 1 puts an item never had before into the pouch the way the game takes one already had, so
+# its get window does not open and the game does not pause (set newitem). Before the pickup the item still shows as
+# unknown. The window's first-time effects (a pouch category's quick-menu shortcut, its action guide) come with it, so
+# with this on an item that only gets them there does not. Game version 1.4.3. Switches while the game runs. Default: 0.
+# new_item_no_pause = 0
 
 [cheats]
 # One line per cheat of the mods' cheat files, mods\<mod>\cheats\<build id>.txt (docs/cheats.md); the Cheats tab of
