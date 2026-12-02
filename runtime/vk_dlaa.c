@@ -1985,7 +1985,10 @@ static int hud_rule(const VkExec *ex, int prepared, const VkExecTarget *lit, VkE
         if (rgba8(c->format)) D.win = *c, D.fin = 1;
         return 0;
     }
-    int scaled = lit->width < o[0];
+    // a scene of another width than the output reaches it through the game's scaling draw: a smaller one (an upscaler's
+    // or the game's own resolution), or a larger one (render_scale above 100), which that draw scales down; with
+    // "smaller" alone a larger scene never had its picture taken and frame generation made no frame (#1657)
+    int scaled = lit->width != o[0];
     const VkExecTarget *p = scaled ? &D.hud_t : lit;
     if (scene_color(c->format)) {
         if (scaled && !D.hud_wait) {   // the scaling draw
@@ -1993,7 +1996,7 @@ static int hud_rule(const VkExec *ex, int prepared, const VkExecTarget *lit, VkE
             return 0;
         }
         if (c->image != p->image) return 0;
-    } else if (!rgba8(c->format) || (scaled && !D.hud_wait) || lit->width > o[0]) {
+    } else if (!rgba8(c->format) || (scaled && !D.hud_wait)) {
         return 0;
     }
     D.hud = 1;
