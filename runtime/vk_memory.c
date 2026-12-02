@@ -579,7 +579,9 @@ static _Thread_local int64_t (*count_to)[VK_MUSE_N];
 // Every caller is the replay (vk_exec*, under vk_sync_submit's lock), about ten adds per draw: one writer at a time, so
 // a plain add, not a locked one. An add racing the census's reset may be lost. Threads recording chunks in parallel
 // count into their own arrays (vk_mem_count_local), added with atomics once per chunk.
-void vk_mem_count(int cls, int use, uint64_t bytes) {
+int vk_mem_counting = 1;
+
+void vk_mem_count_add(int cls, int use, uint64_t bytes) {
     if ((unsigned)cls >= VK_MCLS_N || (unsigned)use >= VK_MUSE_N) return;
     if (count_to) count_to[cls][use] += (int64_t)bytes;
     else __atomic_store_n(&traffic[cls][use], __atomic_load_n(&traffic[cls][use], __ATOMIC_RELAXED) + (int64_t)bytes,
@@ -689,6 +691,13 @@ void vk_mem_census(uint64_t frame) {
                g[j].bytes / 1048576.0);
     }
     uint64_t frames = window_start && frame > window_start ? frame - window_start : frame;
+    if (!vk_mem_counting) {   // TOTK_DRAWCUT on: the table holds nothing worth a line
+        for (int c = 0; c < VK_MCLS_N; c++)
+            for (int u = 0; u < VK_MUSE_N; u++) plat_xchg64(&traffic[c][u], 0);
+        rt_log("mem: traffic not counted (TOTK_DRAWCUT on; =0 counts it)");
+        window_start = frame;
+        return;
+    }
     static const char *const cls[] = {"", "host CPU_NO_ACCESS", "host CPU_UNCACHED", "host CPU_CACHED", "device", "scratch"};
     rt_log("mem: traffic per frame over %llu frames, MiB (bound ranges, not bytes read): class: vertex index uniform "
            "storage indirect copy-src gpu-write cpu-read", (unsigned long long)frames);

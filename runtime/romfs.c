@@ -1363,6 +1363,11 @@ int romfs_shaped_prompts_ready(const char *folder, unsigned w, unsigned h) { ret
 // folder with a manifest is there by then: a folder this game or another start loaded is never written into, and two
 // generators for one folder (the menu and the start, or a restart while the last one runs) do not mix their files.
 // The next start loads the finished folder.
+// The Linux AppImage install names the AppImage file instead (line 1 the AppImage, line 2 --rebuild): its Python and
+// tools sit in the AppImage's mount, which exists only while the AppImage runs. The generator then starts as the
+// AppImage with APPIMAGE_TOOL first (tools/make_release_linux.py APPRUN runs the bundled make_romfs_patches.py for it),
+// and script holds that argument in place of the script's path.
+#define APPIMAGE_TOOL "--make-romfs-patches"
 static int prepare_tools(char *python, size_t pcap, char *script, size_t scap, char *dir, size_t dcap) {
     char path[2400];
     index_folder(dir, dcap);
@@ -1380,15 +1385,18 @@ static int prepare_tools(char *python, size_t pcap, char *script, size_t scap, c
         lines[k++] = p;
         p = e + 1;
     }
-    int ok = k >= 4 && !strcmp(lines[1], "-c");
+    int ok = k >= 4 && !strcmp(lines[1], "-c"), appimage = 0;
     if (ok) {   // the build kit's lines are relative to the install folder
         const char *at0 = plat_path_absolute(lines[0]) ? "" : dir, *at3 = plat_path_absolute(lines[3]) ? "" : dir;
         ok = snprintf(python, pcap, "%s%s%s", at0, *at0 ? "/" : "", lines[0]) < (int)pcap &&
              snprintf(script, scap, "%s%s%s/tools/make_romfs_patches.py", at3, *at3 ? "/" : "", lines[3]) < (int)scap;
+    } else if (k >= 2 && !strcmp(lines[1], "--rebuild") && plat_path_absolute(lines[0])) {
+        appimage = ok = snprintf(python, pcap, "%s", lines[0]) < (int)pcap &&
+                        snprintf(script, scap, "%s", APPIMAGE_TOOL) < (int)scap;
     }
     free(text);
     snprintf(path, sizeof path, "%s/romfs/romfs.bin", dir);
-    return ok && plat_file_exists(python) && plat_file_exists(script) && plat_file_exists(path);
+    return ok && plat_file_exists(python) && (appimage || plat_file_exists(script)) && plat_file_exists(path);
 }
 
 // 1 when folder (a name next to romfs-index.bin) has a manifest.

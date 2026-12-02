@@ -979,9 +979,28 @@ NVN_API(nvnCommandBufferSetRenderEnableConditional) {
     r->mode = m;
     r->addr = arg_x(c, 2);
 }
+void nvn_bind_program(p_bind_program *b, const prog_t *p, int stages) {
+    memset(b, 0, sizeof *b);
+    b->prog = p, b->stages = stages;
+    if (!p) return;
+    b->serial = p->serial;
+    for (uint32_t i = 0; i < p->nstage && i < 6; i++) {   // the first entry of each stage, as the replay took it
+        const uint8_t *ctl = p->sd[i].control;
+        if (!ctl || !p->sd[i].data) continue;
+        uint32_t st;
+        memcpy(&st, ctl + 0x714, 4);
+        int k = st == 0 ? 0 : st == 1 ? 1 : st == 5 ? 2 : -1;
+        if (k < 0 || b->st[k].ctl) continue;
+        b->st[k].ctl = ctl, b->st[k].code = (const uint8_t *)(uintptr_t)p->sd[i].data;
+        memcpy(&b->st[k].len, ctl + 0x704, 4);
+        memcpy(&b->st[k].c1, ctl + 0x700, 4);
+    }
+}
 // void nvnCommandBufferBindProgram(NVNcommandBuffer *cmd, const NVNprogram *program, int stages)
 NVN_API(nvnCommandBufferBindProgram) {
-    *REC(cmd_of(c), OP_BIND_PROGRAM, p_bind_program) = (p_bind_program){arg_p(c, 1), (int)arg_x(c, 2)};
+    cmd_t *o = cmd_of(c);
+    nvn_bind_program(REC(o, OP_BIND_PROGRAM, p_bind_program), arg_p(c, 1), (int)arg_x(c, 2));
+    hw_fix(o, 24);   // the record's size before it carried the stages: what the game was measured with
 }
 // void nvnCommandBufferBind{Blend,Color,ChannelMask,Multisample,Polygon,DepthStencil}State(NVNcommandBuffer *cmd,
 // const NVN*State *state): the state object's bytes are copied (p_bind_state.kind order)
