@@ -664,6 +664,15 @@ static void destroy_tex(Tex *e) {
     // here, that thread read a stale VkImage from freed memory, made views of it and cached them by that handle. The
     // record goes with the image, once the submission being recorded is done; gone keeps views of it out of the caches.
     e->pub.gone = 1;
+    // The image of a present whose blit may still run: deferred frees cover it (vk_memory.c defer stamps at least the
+    // value after the blit), logged so a device loss report shows whether the game does this
+    uint64_t pf;
+    if (vk_present_reads(e->pub.image, &pf)) {
+        static uint64_t n;   // (under the texture lock) logged the 1st, 2nd, 4th, 8th... time
+        if (!(++n & (n - 1)))
+            rt_log("vk: texture %#llx freed while the present of frame %llu may still read its image (%llu times)",
+                   (unsigned long long)e->key.addr, (unsigned long long)pf, (unsigned long long)n);
+    }
     vk_exec_image_gone(e->pub.image);
     vk_defer_image(e->pub.image, e->alloc);
     free(e->snap);
