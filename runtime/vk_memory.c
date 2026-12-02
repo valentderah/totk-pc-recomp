@@ -4227,8 +4227,14 @@ uint64_t vk_upload_flush(int wait) {
         open_active = 0;
     }
     if (c && wait) {
+        // retire stops at a fence that is not VK_SUCCESS, so a lost device must end here: else the loop spins
+        // forever with no report (the completion thread only notices a loss while a submission is pending).
         while (ninflight && done_seq < seq) {
-            vkWaitForFences(c->device, 1, &inflight[0].fence, VK_TRUE, UINT64_MAX);
+            VkResult r = vkWaitForFences(c->device, 1, &inflight[0].fence, VK_TRUE, UINT64_MAX);
+            if (r != VK_SUCCESS) {
+                vk_device_fault_report(r);
+                rt_fatal("vk: upload fence wait failed (%d; device lost?)", (int)r);
+            }
             retire(c, 0);
         }
     }

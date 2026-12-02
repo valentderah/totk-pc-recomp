@@ -899,9 +899,14 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
     if (wsys_minimized() || !g_sc) goto out;
 
     unsigned slot = g_frame % FRAMES;
-    if (vkWaitForFences(c->device, 1, &g_fence[slot], VK_TRUE, 5000000000ull) != VK_SUCCESS) {
+    VkResult fr = vkWaitForFences(c->device, 1, &g_fence[slot], VK_TRUE, 5000000000ull);
+    if (fr == VK_TIMEOUT) {
         rt_log("gfx: present fence wait timed out");
         goto out;
+    }
+    if (fr != VK_SUCCESS) {
+        vk_device_fault_report(fr);
+        rt_fatal("gfx: present fence wait failed (%d; device lost?)", (int)fr);
     }
     __atomic_store_n(&g_src[slot].busy, 0, __ATOMIC_RELEASE);
     uint32_t idx = 0;
