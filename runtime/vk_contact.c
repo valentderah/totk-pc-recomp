@@ -126,7 +126,7 @@ static int is_gbuffer(const VkExec *ex, const VkExecTarget **scene, const VkExec
     for (uint32_t i = 0; i < ex->pass_ncolor && i < 8; i++) {
         const VkExecTarget *t = &ex->color[i];
         if (!t->image || t->level || t->width != ex->pass_w || t->height != ex->pass_h) continue;
-        if ((t->format == VK_FORMAT_B10G11R11_UFLOAT_PACK32 || (t->img && t->img->hdr_fp16)) && !*scene) *scene = t;
+        if ((t->format == VK_FORMAT_B10G11R11_UFLOAT_PACK32 || (t->img && t->img->hdr_fp16 == VK_HDR_BACKING_SCENE)) && !*scene) *scene = t;
         if (t->format == VK_FORMAT_R32_SFLOAT && !*depth) *depth = t;
     }
     return *scene && *depth && (*scene)->img && ((*scene)->img->usage & VK_IMAGE_USAGE_STORAGE_BIT);

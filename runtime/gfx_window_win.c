@@ -9,7 +9,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#define COBJMACROS
 #include <windows.h>
+#include <dxgi1_6.h>
 #include <imm.h>
 
 #include "cfg.h"
@@ -174,7 +176,7 @@ static int target_hdr(const DISPLAYCONFIG_PATH_TARGET_INFO *t) {
     return legacy.advancedColorEnabled && !legacy.wideColorEnforced;
 }
 
-static void monitor_config(HMONITOR mon, double *hz, int *hdr) {
+static void monitor_config(HMONITOR mon, double *hz, int *hdr, float *white) {
     MONITORINFOEXW mi = {.cbSize = sizeof mi};
     if (!GetMonitorInfoW(mon, (MONITORINFO *)&mi)) return;
     UINT32 np = 0, nm = 0;
@@ -195,7 +197,14 @@ static void monitor_config(HMONITOR mon, double *hz, int *hdr) {
                     int active = target_hdr(&paths[i].targetInfo);
                     if (active >= 0) *hdr = active;
                 }
-                if ((!hz || *hz) && (!hdr || *hdr == 1)) break;
+                if (white && !*white) {
+                    DISPLAYCONFIG_SDR_WHITE_LEVEL level = {
+                        .header = {.type = DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL, .size = sizeof level,
+                                   .adapterId = paths[i].targetInfo.adapterId, .id = paths[i].targetInfo.id}};
+                    if (target_hdr(&paths[i].targetInfo) == 1 && DisplayConfigGetDeviceInfo(&level.header) == ERROR_SUCCESS)
+                        *white = (float)level.SDRWhiteLevel * 0.08f;
+                }
+                if ((!hz || *hz) && (!hdr || *hdr == 1) && (!white || *white)) break;
             }
         free(paths);
         free(modes);
@@ -207,8 +216,50 @@ static void monitor_config(HMONITOR mon, double *hz, int *hdr) {
 
 int wsys_monitor_hdr(void) {
     int hdr = -1;
-    if (g_hwnd) monitor_config(MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTOPRIMARY), NULL, &hdr);
+    if (g_hwnd) monitor_config(MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTOPRIMARY), NULL, &hdr, NULL);
     return hdr;
+}
+
+static float monitor_peak(HMONITOR monitor) {
+    // Resolve DXGI only on builds using the Win32 window system.
+    HMODULE dll = LoadLibraryExW(L"dxgi.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!dll) return 0;
+    typedef HRESULT (WINAPI *CreateFactory)(REFIID, void **);
+    CreateFactory create = (CreateFactory)GetProcAddress(dll, "CreateDXGIFactory1");
+    static const GUID factory_id = {0x770aae78, 0xf26f, 0x4dba, {0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87}};
+    static const GUID output_id = {0x068346e8, 0xaaec, 0x4b84, {0xad, 0xd7, 0x13, 0x7f, 0x51, 0x3f, 0x77, 0xa1}};
+    IDXGIFactory1 *factory = NULL;
+    float peak = 0;
+    if (create && SUCCEEDED(create(&factory_id, (void **)&factory))) {
+        IDXGIAdapter1 *adapter;
+        for (UINT i = 0; peak <= 0 && SUCCEEDED(IDXGIFactory1_EnumAdapters1(factory, i, &adapter)); i++) {
+            IDXGIOutput *output;
+            for (UINT j = 0; peak <= 0 && SUCCEEDED(IDXGIAdapter1_EnumOutputs(adapter, j, &output)); j++) {
+                DXGI_OUTPUT_DESC desc;
+                if (SUCCEEDED(IDXGIOutput_GetDesc(output, &desc)) && desc.Monitor == monitor) {
+                    IDXGIOutput6 *hdr;
+                    if (SUCCEEDED(IDXGIOutput_QueryInterface(output, &output_id, (void **)&hdr))) {
+                        DXGI_OUTPUT_DESC1 caps;
+                        if (SUCCEEDED(IDXGIOutput6_GetDesc1(hdr, &caps))) peak = caps.MaxLuminance;
+                        IDXGIOutput6_Release(hdr);
+                    }
+                }
+                IDXGIOutput_Release(output);
+            }
+            IDXGIAdapter1_Release(adapter);
+        }
+        IDXGIFactory1_Release(factory);
+    }
+    FreeLibrary(dll);
+    return peak;
+}
+
+void wsys_hdr_levels(float *peak, float *white) {
+    *peak = *white = 0;
+    if (!g_hwnd) return;
+    HMONITOR monitor = MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTOPRIMARY);
+    *peak = monitor_peak(monitor);
+    monitor_config(monitor, NULL, NULL, white);
 }
 
 // Window thread. force: the display mode changed, measure even on the same monitor.
@@ -217,7 +268,7 @@ static void refresh_rate_update(HWND h, int force) {
     if (!force && mon == g_rate_mon) return;
     g_rate_mon = mon;
     double hz = 0;
-    monitor_config(mon, &hz, NULL);
+    monitor_config(mon, &hz, NULL, NULL);
     gfx_window_set_refresh(hz);
     if (vk_hdr_wanted()) gfx_window_mark_dirty();
 }
@@ -265,6 +316,9 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         break;
     case WM_DISPLAYCHANGE:
         refresh_rate_update(h, 1);
+        break;
+    case WM_SETTINGCHANGE:
+        if (vk_hdr_wanted()) gfx_window_mark_dirty();
         break;
     case WM_GETDPISCALEDSIZE:   // a framed window keeps its client size in pixels on a monitor at another scale
         if (!is_fullscreen(h) && !IsZoomed(h)) {

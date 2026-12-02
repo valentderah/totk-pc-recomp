@@ -208,7 +208,22 @@ Many rows below are developer tools that only act together with another setting 
 | `hdr_highlight_boost` (default `100`) | Scales the HDR extension above game white, from 0 to 200 percent. Applies immediately. |
 | `hdr_color_expansion` (default `0`) | Moves highly saturated HDR colours toward Display P3, from 0 to 100 percent. Applies immediately. |
 
-F1 → Screen shows the picture controls for the active output. The HDR switch is available in both modes. Drag a visible slider with the mouse or step it with left and right.
+F1 → Screen shows the picture controls for the active output. A peak of 0 uses the active monitor's reported peak
+on Windows, with a 1000-nit fallback. Game or HUD brightness at 0 uses Windows SDR white, with a 203-nit fallback.
+Manual values apply live. The Game and HUD controls can each override the automatic white independently.
+
+Use Calibration pattern in F1 → Screen, or set `hdr_pattern` to `near-black` or `peak`. Choose Off to return to the game.
+The near-black patches from left to right are 0, 0.02, 0.05, 0.1, 0.2, 0.5, 1 and 2 nits. The peak patches
+are 25%, 50%, 75%, 90%, 100%, 110%, 125% and 150% of the selected peak, capped at 10,000 nits. They bypass
+the game's tone curve so the display's own clipping and black level are visible.
+
+`TOTK_HDR_CAPTURE=<path prefix>` exports one HDR swapchain frame during gameplay. Set
+`TOTK_HDR_CAPTURE_AT=<world seconds>` to choose the first eligible frame at or after that time.
+The PFM contains linear Rec.709 RGB in absolute nits. The false-colour PNG shows luminance up to Game brightness
+in grey, up to four times Game brightness from yellow to red, and above that in magenta. The log includes
+mean luminance, peak luminance, and the fraction above Game brightness. The parent directory must exist.
+
+`TOTK_HDR_LINEAR=0` selects the previous HDR present path and skips float window promotion for comparisons.
 
 ## Motion vectors and DLSS
 

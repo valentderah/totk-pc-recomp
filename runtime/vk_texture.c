@@ -479,26 +479,31 @@ static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init) {
     // Keep the scene and post-processing passes in half float before the HDR tone map. R11G11B10F has only five
     // mantissa bits in blue, which can leave visible steps in the sky even before the HDR10 output is quantized.
     // Game storage shaders can declare the packed format in their SPIR-V. The contact-shadow pass has both variants.
-    int fp16 = 0;
-    if (f.vk == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && type == VK_IMAGE_TYPE_2D && samples == 1 &&
+    // Keep the final window in float too. The game or a code mod can blend another draw after the float scene copy.
+    const int hdr_window = (d->flags & NVN_TEXTURE_FLAGS_DISPLAY) && d->target == NVN_TEXTURE_TARGET_2D &&
+        layers == 1 && levels == 1 && (f.vk == VK_FORMAT_R8G8B8A8_UNORM || f.vk == VK_FORMAT_R8G8B8A8_SRGB) &&
+        vk_hdr_linear_enabled();
+    int fp16 = VK_HDR_BACKING_NONE;
+    if ((f.vk == VK_FORMAT_B10G11R11_UFLOAT_PACK32 || hdr_window) && type == VK_IMAGE_TYPE_2D && samples == 1 &&
         (d->flags & (NVN_TEXTURE_FLAGS_COMPRESSIBLE | NVN_TEXTURE_FLAGS_DISPLAY)) &&
         !(d->flags & (NVN_TEXTURE_FLAGS_IMAGE | NVN_TEXTURE_FLAGS_SPARSE)) &&
-        !t->has_layout && nvn_gpu_only(k->addr) &&
-        vk_hdr_active() && cfg_bool("TOTK_HDR_SCENE_FP16")) {
+        !t->has_layout && (hdr_window || nvn_gpu_only(k->addr)) &&
+        vk_hdr_active() && (hdr_window || cfg_bool("TOTK_HDR_SCENE_FP16"))) {
         VkFormatFeatureFlags required = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
             VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
             VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT |
             VK_FORMAT_FEATURE_BLIT_DST_BIT;
         VkImageCreateInfo candidate = ci;
         candidate.format = VK_FORMAT_R16G16B16A16_SFLOAT;
-        if (d->target == NVN_TEXTURE_TARGET_2D && w >= 640 && vk_contact_strength()) {
+        if (!hdr_window && d->target == NVN_TEXTURE_TARGET_2D && w >= 640 && vk_contact_strength()) {
             candidate.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
             required |= VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT;
         }
         VkFormatFeatureFlags packed_blit = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
-        if ((ff & packed_blit) == packed_blit && (features_of(candidate.format) & required) == required &&
-            image_supported(&candidate)) {
-            fp16 = 1;
+        const VkFormat guest_format = hdr_window ? VK_FORMAT_R8G8B8A8_SRGB : f.vk;
+        if ((features_of(guest_format) & packed_blit) == packed_blit &&
+            (features_of(candidate.format) & required) == required && image_supported(&candidate)) {
+            fp16 = hdr_window ? VK_HDR_BACKING_DISPLAY : VK_HDR_BACKING_SCENE;
             ci = candidate;
         }
     }
@@ -557,7 +562,7 @@ static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init) {
                  : d->target == NVN_TEXTURE_TARGET_CUBEMAP_ARRAY && (flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT) ? VK_IMAGE_VIEW_TYPE_CUBE_ARRAY
                  : layers > 1 || d->target == NVN_TEXTURE_TARGET_2D_ARRAY || d->target == NVN_TEXTURE_TARGET_2D_MULTISAMPLE_ARRAY
                      ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
-    p->alpha_one = fp16 || f.alpha_one;
+    p->alpha_one = fp16 == VK_HDR_BACKING_SCENE || f.alpha_one;
     memcpy(p->chan, f.chan, sizeof p->chan);
     p->swz[0] = (uint8_t)d->swizzle_r, p->swz[1] = (uint8_t)d->swizzle_g;
     p->swz[2] = (uint8_t)d->swizzle_b, p->swz[3] = (uint8_t)d->swizzle_a;
@@ -569,7 +574,10 @@ static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init) {
     p->block_views = (uint8_t)block_views;
     p->fb_usage = (uint8_t)fb_usage;
     p->scale = (uint8_t)scale;
-    if (fp16) {
+    if (fp16 == VK_HDR_BACKING_DISPLAY) {
+        static volatile int32_t n_hdr_window;
+        log_limited(&n_hdr_window, "HDR window: %ux%u display target backed by RGBA16F", w, h);
+    } else if (fp16 == VK_HDR_BACKING_SCENE) {
         static volatile int32_t n_hdr;
         log_limited(&n_hdr, "HDR scene: %ux%u R11G11B10F render target backed by RGBA16F (%u levels, %u layers)",
                     w, h, levels, layers);
@@ -2016,7 +2024,7 @@ static int texels_read_plan(Tex *e, const Region *g, const NVNcopyRegion *r, Tex
     if (g->level >= e->pub.levels) return 0;
     uint32_t w = (uint32_t)r->width, h = (uint32_t)r->height;
     t->w = w;
-    t->ib = e->f.expand_rgb ? (size_t)g->bpb / 3 * 4 : 0;
+    t->ib = e->pub.hdr_fp16 == VK_HDR_BACKING_DISPLAY ? 8 : e->f.expand_rgb ? (size_t)g->bpb / 3 * 4 : 0;
     t->slice = t->ib ? (size_t)w * h * t->ib : g->wb * g->hb;
     t->bytes = t->slice * (size_t)g->nz;
     return 1;
@@ -2050,6 +2058,23 @@ static int texels_read_record(Tex *e, const Region *g, const NVNcopyRegion *r, T
     return 1;
 }
 
+// Display textures store linear RGBA in the host image and sRGB bytes in the guest texture.
+static void display_read_row(const _Float16 *src, uint8_t *dst, size_t pixels) {
+    for (size_t i = 0; i < pixels * 4; i++) {
+        float v = fminf(fmaxf((float)src[i], 0.0f), 1.0f);
+        if (i % 4 != 3) v = v <= 0.0031308f ? 12.92f * v : 1.055f * powf(v, 1.0f / 2.4f) - 0.055f;
+        dst[i] = (uint8_t)(v * 255.0f + 0.5f);
+    }
+}
+
+static void display_write_row(const uint8_t *src, _Float16 *dst, size_t pixels) {
+    for (size_t i = 0; i < pixels * 4; i++) {
+        float v = (float)src[i] / 255.0f;
+        if (i % 4 != 3) v = v <= 0.04045f ? v / 12.92f : powf((v + 0.055f) / 1.055f, 2.4f);
+        dst[i] = (_Float16)v;
+    }
+}
+
 // The rows of a finished read into caller memory; the staging buffer stays.
 static void texels_read_rows(const Tex *e, const Region *g, const TexRead *t, uint8_t *mem) {
     VkCtx *c = vk_ctx();
@@ -2058,7 +2083,9 @@ static void texels_read_rows(const Tex *e, const Region *g, const TexRead *t, ui
         const uint8_t *s = t->stg + t->slice * (size_t)z;
         uint8_t *m = mem + (size_t)z * g->img;
         for (size_t y = 0; y < g->hb; y++) {
-            if (t->ib) shrink_rgb(e->t.d.format, s + y * t->w * t->ib, m + y * g->row, t->w);
+            if (e->pub.hdr_fp16 == VK_HDR_BACKING_DISPLAY)
+                display_read_row((const _Float16 *)(s + y * t->w * t->ib), m + y * g->row, t->w);
+            else if (t->ib) shrink_rgb(e->t.d.format, s + y * t->w * t->ib, m + y * g->row, t->w);
             else memcpy(m + y * g->row, s + y * g->wb, g->wb);
         }
     }
@@ -2080,6 +2107,7 @@ struct VkTexWrite {
     VkImageAspectFlags aspect;
     uint32_t w, h;
     size_t slice;                 // bytes per depth slice in the staging buffer
+    int display;
     int agpu, bc_cut;             // agpu: raw ASTC blocks decoded by vk_astc_record; bc_cut: a BC3 region it cannot take
     VkBuffer sb;
     VmaAllocation sa;
@@ -2095,8 +2123,9 @@ static int texels_write_plan(Tex *e, const Region *g, const NVNcopyRegion *r, Vk
     w->g = *g, w->r = *r, w->f = e->f;
     w->w = (uint32_t)r->width, w->h = (uint32_t)r->height;
     int rgb = e->f.expand_rgb, astc = e->f.astc_bw != 0;
+    w->display = e->pub.hdr_fp16 == VK_HDR_BACKING_DISPLAY;
     w->agpu = astc && vk_astc_gpu();
-    size_t ib = w->agpu ? 0 : astc ? 4 : rgb ? (size_t)g->bpb / 3 * 4 : 0;
+    size_t ib = w->display ? 8 : w->agpu ? 0 : astc ? 4 : rgb ? (size_t)g->bpb / 3 * 4 : 0;
     w->slice = ib ? (size_t)w->w * w->h * ib : g->wb * g->hb;   // agpu: the raw blocks, decoded by vk_astc_record
     // A BC3 image takes whole 4x4 blocks, or a part that ends on the mip's edge; a region of a 5x5 or 6x6 footprint
     // may end inside a block (vk_astc_record checks the start corner).
@@ -2114,7 +2143,10 @@ static void texels_write_fill(VkTexWrite *w, const uint8_t *mem) {
     for (int z = 0; z < g->nz; z++) {
         uint8_t *s = stg + w->slice * (size_t)z;
         const uint8_t *m = mem + (size_t)z * g->img;
-        if (w->agpu) {
+        if (w->display) {
+            for (size_t y = 0; y < g->hb; y++)
+                display_write_row(m + y * g->row, (_Float16 *)(s + y * w->w * 8), w->w);
+        } else if (w->agpu) {
             for (size_t y = 0; y < g->hb; y++) memcpy(s + y * g->wb, m + y * g->row, g->wb);
         } else if (astc) {
             uint8_t *tight = malloc(g->wb * g->hb);

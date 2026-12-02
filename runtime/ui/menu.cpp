@@ -54,6 +54,7 @@ void vk_queue_unlock(void);
 int vk_exec_replay_workers(void);
 int vk_hdr_active(void);
 int vk_hdr_is_pq(void);
+void vk_hdr_get_levels(float out[3]);
 void res_sizes(unsigned out[2], unsigned scene[2]);
 double frame_step_limit_hz(void);
 uint64_t gfx_presents_shown(void);   // gfx_present.c
@@ -865,9 +866,13 @@ static void tab_screen(float scale) {
         const char *const formats[] = {"auto", "hdr10", "scrgb"};
         const char *const names[] = {menu_text(UI_MENU_AUTO), "HDR10", "scRGB"};
         opt_choice_list("TOTK_HDR_FORMAT", UI_MENU_HDR_FORMAT, formats, names, 3, UI_MENU_HDR_FORMAT_DESC);
-        opt_slider_track("TOTK_HDR_PEAK_NITS", UI_MENU_HDR_PEAK, 400, 10000, UI_MENU_HDR_PEAK_DESC, 50, "%.0f");
-        opt_slider_track("TOTK_HDR_GAME_NITS", UI_MENU_HDR_GAME, 80, 500, UI_MENU_HDR_GAME_DESC, 5, "%.0f");
-        opt_slider_track("TOTK_HDR_UI_NITS", UI_MENU_HDR_UI, 80, 500, UI_MENU_HDR_UI_DESC, 5, "%.0f");
+        float levels[3];
+        vk_hdr_get_levels(levels);
+        opt_auto_nits("TOTK_HDR_PEAK_NITS", UI_MENU_HDR_PEAK, 100, 10000, UI_MENU_HDR_PEAK_DESC, 50, levels[0]);
+        opt_auto_nits("TOTK_HDR_GAME_NITS", UI_MENU_HDR_GAME, 80, 500, UI_MENU_HDR_GAME_DESC, 5, levels[1]);
+        opt_auto_nits("TOTK_HDR_UI_NITS", UI_MENU_HDR_UI, 80, 500, UI_MENU_HDR_UI_DESC, 5, levels[2]);
+        static const UiTextId patterns[] = {UI_MENU_OFF, UI_MENU_HDR_PATTERN_BLACK, UI_MENU_HDR_PEAK};
+        opt_choice("TOTK_HDR_PATTERN", UI_MENU_HDR_PATTERN, patterns, 3, UI_MENU_HDR_PATTERN_DESC);
         opt_slider_track("TOTK_HDR_HUE", UI_MENU_HDR_HUE, 0, 100, UI_MENU_HDR_HUE_DESC, 5, "%.0f %%");
         opt_slider_track("TOTK_HDR_HIGHLIGHT_BOOST", UI_MENU_HDR_BOOST, 0, 200, UI_MENU_HDR_BOOST_DESC, 5, "%.0f %%");
         opt_slider_track("TOTK_HDR_COLOR_EXPANSION", UI_MENU_HDR_EXPANSION, 0, 100, UI_MENU_HDR_EXPANSION_DESC, 5, "%.0f %%");

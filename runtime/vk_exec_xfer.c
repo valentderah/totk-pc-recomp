@@ -514,11 +514,12 @@ static int buffer_side(const VkExec *ex, const Sub *s, uint64_t addr, uint64_t *
     return 1;
 }
 
-// The guest buffer still contains packed R11G11B10F texels. Convert at the transfer boundary so the
-// buffer's row stride and bytes stay in the guest format, including partial regions and mip levels.
+// Convert FP16-backed textures at the transfer boundary to keep the guest's packed texels and row stride.
 static int copy_fp16_buffer(VkExec *ex, const Sub *s, VkBuffer buffer, VkBufferImageCopy copy, int to_image) {
+    VkFormat guest_format = s->img->hdr_fp16 == VK_HDR_BACKING_DISPLAY
+        ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_B10G11R11_UFLOAT_PACK32;
     VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
-                            .format = VK_FORMAT_B10G11R11_UFLOAT_PACK32, .extent = {s->w, s->h, 1},
+                            .format = guest_format, .extent = {s->w, s->h, 1},
                             .mipLevels = 1, .arrayLayers = s->nz, .samples = VK_SAMPLE_COUNT_1_BIT,
                             .tiling = VK_IMAGE_TILING_OPTIMAL,
                             .usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT};

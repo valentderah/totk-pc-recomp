@@ -371,7 +371,7 @@ bool opt_choice(const char *key, UiTextId label, const UiTextId *names, int n, U
 }
 
 static bool slider_row(const char *key, UiTextId label, float lo, float hi, UiTextId desc, float step, const char *fmt,
-                       const char *note, const char *fallback, bool track) {
+                       const char *note, const char *fallback, bool track, float manual_min = 0, float automatic = 0) {
     const char *set = cfg_get(key);
     const char *src = fallback && !(set && *set) ? fallback : key;   // unset: show the value in effect, the fallback's
     const CfgMeta *m = cfg_meta(src);
@@ -380,7 +380,8 @@ static bool slider_row(const char *key, UiTextId label, float lo, float hi, UiTe
     if (fallback && m && !m->def[0]) m = cfg_meta(fallback);
     double v = cfg_double(src), def = m && m->def[0] ? strtod(m->def, NULL) : lo;
     char shown[48];
-    snprintf(shown, sizeof shown, fmt, v);
+    if (manual_min > 0 && v <= 0) snprintf(shown, sizeof shown, "%s %.0f", menu_text(UI_MENU_AUTO), automatic);
+    else snprintf(shown, sizeof shown, fmt, v > 0 ? fmax(v, manual_min) : v);
     float fraction = track ? (float)((fmin(hi, fmax(lo, v)) - lo) / (hi - lo)) : 0;
     RowView rv = {shown, fabs(v - def) < step * 0.01, !track, note, track ? &fraction : NULL};
     int s = row(key, label, desc, rv);
@@ -388,6 +389,7 @@ static bool slider_row(const char *key, UiTextId label, float lo, float hi, UiTe
     int steps = g_held && (hi - lo) > 40 * step ? 10 : 1;   // held: ten steps at a time over a long range
     double n = s == ROW_SLIDER_DRAG ? lo + round(fraction * (hi - lo) / step) * step
                       : round(v / step) * step + (s == 2 ? step : s * step * steps);
+    if (manual_min > 0 && n > 0 && n < manual_min) n = s < 0 ? 0 : manual_min;
     if (s == 2 && n > hi + step * 0.01) n = lo;   // A / click past the top goes round; left / right stop at the ends
     n = n < lo ? lo : n > hi ? hi : n;
     if (fabs(n - v) < step * 0.01) return false;
@@ -406,6 +408,11 @@ bool opt_slider(const char *key, UiTextId label, float lo, float hi, UiTextId de
 
 bool opt_slider_track(const char *key, UiTextId label, float lo, float hi, UiTextId desc, float step, const char *fmt) {
     return slider_row(key, label, lo, hi, desc, step, fmt, NULL, NULL, true);
+}
+
+bool opt_auto_nits(const char *key, UiTextId label, float manual_min, float hi, UiTextId desc, float step,
+                   float automatic) {
+    return slider_row(key, label, 0, hi, desc, step, "%.0f", NULL, NULL, true, manual_min, automatic);
 }
 
 // ---- binding rows (the remapping rows of the Controls tab): a label and three cells, each its own nav item
