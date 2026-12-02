@@ -1721,17 +1721,30 @@ def pc_binds(dest):
     return ['--binds', dest / 'totk.ini'] if bind_lines(dest) else []
 
 
+def live_wanted(ctx):
+    """totk.ini picks the live prompts (prompts = live) on game 1.4.3, the only update whose font cache
+    runtime/ov_font.c hooks (patches-v143.txt set pfont)."""
+    if game_version(ctx) != '1.4.3':
+        return False
+    try:
+        text = (ctx.dest / 'totk.ini').read_text(encoding='utf-8-sig', errors='replace')
+    except OSError:
+        return False
+    return screens.prompts_style(text) == 'live'
+
+
 def pc_prompt_styles(ctx):
-    """The prompts folders PcPrompts draws: the keyboard's, and the live one on game 1.4.3, the only update whose font
-    cache runtime/ov_font.c hooks (patches-v143.txt set pfont)."""
-    return ('pc', 'live') if game_version(ctx) == '1.4.3' else ('pc',)
+    """The prompts folders PcPrompts draws: the keyboard's, and the live one only when totk.ini picks it. Picked later
+    in the menu, or at a start without it, the game makes the live folder in the background (runtime/romfs.c
+    romfs_folders_prepare), as it does any missing prompts folder: the setup stays as it was for everyone else."""
+    return ('pc', 'live') if live_wanted(ctx) else ('pc',)
 
 
 class PcPrompts(Step):
     """romfs-patches-pc (16:9), for prompts = pc: the prompts drawn as the keys and mouse buttons of totk.ini's bind_
-    lines (make_romfs_patches.py --prompts pc --binds), the keyboard defaults without them; and on game 1.4.3
-    romfs-patches-live, for prompts = live (every device's icons in one font, runtime/ov_font.c), whose keyboard block
-    is drawn the same way.
+    lines (make_romfs_patches.py --prompts pc --binds), the keyboard defaults without them; and, when totk.ini picks
+    prompts = live on game 1.4.3, romfs-patches-live (every device's icons in one font, runtime/ov_font.c), whose
+    keyboard block is drawn the same way.
     Its own step, keyed by those lines, so running the setup again after a change of the bindings draws the prompts
     again and leaves the shaders alone. The shaped romfs-patches-pc-<w>x<h> and -live-<w>x<h> are the Shapes step's,
     which follows this key. Optional like the Xbox prompts: a failure warns, and the game keeps the Switch prompts."""
@@ -1740,7 +1753,9 @@ class PcPrompts(Step):
     def key(self, ctx):
         layout = ctx.layout
         tools = [layout.tools / n for n in ('make_romfs_patches.py', 'ultrawide_layout.py', 'button_icons.py')]
-        return fingerprint('pc-prompts-2', ctx.keys['extract'], *tools, bind_lines(ctx.dest))
+        # (the key of a setup without the live folder is the one it was before live prompts)
+        live = ('live',) if 'live' in pc_prompt_styles(ctx) else ()
+        return fingerprint('pc-prompts-1', ctx.keys['extract'], *tools, bind_lines(ctx.dest), *live)
 
     def current(self, ctx, record):
         return record.get('failed') or all((ctx.dest / f'romfs-patches-{style}' / 'manifest.tsv').is_file()
