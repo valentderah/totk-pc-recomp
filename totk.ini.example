@@ -406,6 +406,16 @@
 # Highlight hue correction in percent (0 to 100): bright colours such as fire turn towards white as in the game's SDR
 # picture, matching the light they cast; 0 keeps them fully saturated. Changes take effect at once.
 # hdr_hue = 70
+# Scene grading runs live before the HDR tone map. Exposure is in stops.
+# hdr_grade_exposure = 0
+# hdr_grade_contrast = 1
+# hdr_grade_shadows = 1
+# hdr_grade_highlights = 1
+# hdr_grade_saturation = 1
+# HDR post effects act on the scene before the HUD. Bloom at 1 uses the game strength.
+# hdr_bloom = 1
+# hdr_sharpen = 0
+# hdr_vignette = 0
 
 [language]
 # Language: a Windows locale such as de-DE, or a Switch code (en-US, ja, zh-Hant, ...). Default: the Windows locale.
