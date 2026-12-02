@@ -1385,11 +1385,30 @@ class ShapesTest(unittest.TestCase):
         self.assertTrue(step.current(self.ctx, record))
         self.assertIn('romfs-patches-pc-3840x1080-hud16x9', record['folders'])
 
-    def test_pc_prompts_writes_only_the_16_9_folders(self):
+    def test_pc_prompts_writes_only_the_keyboard_folder_by_default(self):
+        # the live folder (about 100 MB) is not made for players who never pick Live: the game makes it in the
+        # background once they do; the key is the one a setup before live prompts wrote
         (self.dest / 'totk.ini').write_text('[input]\nbind_attack = key:f\n')
+        self.ctx.keys['extract'] = 'extract-key'
+        step = steps.PcPrompts()
+        tools = [self.ctx.layout.tools / n for n in ('make_romfs_patches.py', 'ultrawide_layout.py', 'button_icons.py')]
+        self.assertEqual(step.key(self.ctx), steps.fingerprint('pc-prompts-1', self.ctx.keys['extract'], *tools,
+                                                               steps.bind_lines(self.dest)))
+        self.assertEqual(step.run(self.ctx), {})
+        self.assertEqual([p.name for p in self.dest.iterdir() if p.is_dir()], ['romfs-patches-pc'])
+        self.assertEqual([c[c.index('--prompts') + 1] for c in self.calls], ['pc'])
+        self.assertTrue(step.current(self.ctx, {}))
+
+    def test_pc_prompts_writes_the_live_folder_when_live_is_picked(self):
+        (self.dest / 'totk.ini').write_text('[input]\nbind_attack = key:f\nprompts = live\n')
+        self.ctx.keys['extract'] = 'extract-key'
+        key = steps.PcPrompts().key(self.ctx)
         self.assertEqual(steps.PcPrompts().run(self.ctx), {})
         self.assertEqual(sorted(p.name for p in self.dest.iterdir() if p.is_dir()),
                          ['romfs-patches-live', 'romfs-patches-pc'])
+        self.assertTrue(steps.PcPrompts().current(self.ctx, {}))
+        (self.dest / 'totk.ini').write_text('[input]\nbind_attack = key:f\n')   # Live picked off again: the old key
+        self.assertNotEqual(steps.PcPrompts().key(self.ctx), key)
         self.assertEqual(len(self.calls), 2)
         for call, style in zip(self.calls, ('pc', 'live')):   # both draw the keyboard from the bind_ lines
             self.assertEqual(call[call.index('--prompts') + 1], style)
