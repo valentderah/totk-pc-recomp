@@ -338,10 +338,9 @@ static int fonts_up(float scale) {
     // A whole pixel size. stb_truetype lays a glyph out at the size it is handed, and 26 * (1440 / 1080) = 34.67 puts
     // every horizontal stem on a 0.67 pixel edge, which draws as a thin, washed-out line: on a 1440-line window with a
     // 125% display (the usual 2K desktop) the whole menu reads light and fuzzy. Rounded, the stems keep their weight
-    // and every row gets the same line height. TOTK_MENU_FONT_SHARP=0 keeps the fractional size, so a reviewer compares
-    // the two on one screen. Oversampling stays on automatic (2 across under 36 px, 1 above), as it was.
-    const int sharp = cfg_bool("TOTK_MENU_FONT_SHARP");
-    const float px = sharp ? floorf(26.0f * scale + 0.5f) : 26.0f * scale;
+    // and every row gets the same line height. Oversampling stays on automatic (2 across under 36 px, 1 above), as it
+    // was.
+    const float px = floorf(26.0f * scale + 0.5f);
     ImFontConfig fc;
     fc.FontDataOwnedByAtlas = false;
     fa->AddFontFromMemoryTTF((void *)roboto_ttf, (int)sizeof roboto_ttf, px, &fc, kRanges);
@@ -396,8 +395,8 @@ static int fonts_up(float scale) {
     fa->ClearInputData();   // the glyphs are in the texture: the font files and the pixels are not needed again
     fa->ClearTexData();
     for (uint8_t *d : data) free(d);
-    rt_log("menu: font atlas at %.1f px (26 x %.3f, sharp %d), texture %dx%d, language names from %d of %d system "
-           "fonts", px, scale, sharp, tex_w, tex_h, merged, (int)N);
+    rt_log("menu: font atlas at %.1f px (26 x %.3f), texture %dx%d, language names from %d of %d system fonts", px,
+           scale, tex_w, tex_h, merged, (int)N);
     g_font_scale = ok ? scale : 0;
     return ok;
 }
