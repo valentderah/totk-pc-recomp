@@ -100,6 +100,9 @@ static struct {
     FfxOpticalflowContext of;
     FfxFrameInterpolationContext fi;
     FfxResourceInternal res[R_COUNT];
+    // The backend destroys the image views of the dispatch FFX_MAX_QUEUED_FRAMES back at the end of each one without
+    // knowing the GPU: the submission value of each generate's dispatches, checked as vk_fsr3.cpp wait_ring does
+    uint64_t ring[FFX_MAX_QUEUED_FRAMES], ring_n, ring_waits;
     unsigned toggle;
     uint64_t frame_id, last_prep_ns, made;
     // settings read at start (vk_fg_init)
@@ -180,6 +183,8 @@ static bool make_backend(VkCtx *c, FfxInterface *i, void **scratch, size_t conte
 
 // The SDK's objects (not this file's images): the device is idle or the contexts were never used.
 static void sdk_destroy(void) {
+    g.ring_n = 0;   // the next contexts' backend starts with no views
+    memset(g.ring, 0, sizeof g.ring);
     if (g.live) {
         for (int i = 0; i < R_COUNT; i++) g.shared.fpDestroyResource(&g.shared, g.res[i], g.shared_id);
         ffxFrameInterpolationContextDestroy(&g.fi);
@@ -691,6 +696,26 @@ static void shot(VkCommandBuffer cb, uint64_t fence, VkImage img, VkFormat f, ui
     vk_completion_add(fence, shot_write, s);
 }
 
+// Before a generate's dispatches: the submission of the generate FFX_MAX_QUEUED_FRAMES - 1 back must be done, since
+// the backend destroys that one's views now. Long done with two or three frames in flight; else waited for (counted).
+// False after a 2 s wait: the GPU is stuck or lost, and the dispatch must not run.
+static bool fg_wait_ring(uint64_t fence) {
+    if (g.ring_n >= FFX_MAX_QUEUED_FRAMES - 1) {
+        uint64_t back = g.ring[(g.ring_n + 1) % FFX_MAX_QUEUED_FRAMES];
+        if (back && vk_sync_fence_done() < back) {
+            if (!g.ring_waits++) rt_log("fg: waiting for the submission of a generated frame %d back (more frames in "
+                                        "flight than the SDK's rings hold)", FFX_MAX_QUEUED_FRAMES - 1);
+            if (!vk_sync_fence_wait(back, 2000000000ull)) {
+                rt_log("fg: the submission %llu of a generated frame %d back is not done after 2 s: frame generation off "
+                       "for this run", (unsigned long long)back, FFX_MAX_QUEUED_FRAMES - 1);
+                return false;
+            }
+        }
+    }
+    g.ring[g.ring_n++ % FFX_MAX_QUEUED_FRAMES] = fence;
+    return true;
+}
+
 extern "C" int vk_fg_generate(VkCommandBuffer cb, uint64_t fence, uint64_t frame, VkImage win, VkFormat fmt, uint32_t w,
                               uint32_t h) {
     if (!g.prepared || !g.hl_ok || g.failed) return 0;
@@ -707,6 +732,10 @@ extern "C" int vk_fg_generate(VkCommandBuffer cb, uint64_t fence, uint64_t frame
             rt_log("fg: window texture %ux%u format %d against contexts for %ux%u format %d, HUD-less picture %ux%u: "
                    "no frame generated this time", w, h, (int)fmt, g.cfg.display_w, g.cfg.display_h,
                    (int)g.cfg.color_format, g.iw, g.ih);
+        return 0;
+    }
+    if (!fg_wait_ring(fence)) {
+        g.failed = true;
         return 0;
     }
     VkImage hl = g.hl[g.k].img, out = g.out[g.k].img;
