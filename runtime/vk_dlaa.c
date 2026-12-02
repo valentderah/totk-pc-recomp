@@ -2205,8 +2205,15 @@ void vk_dlaa_frame(void) {
 // scene: after DLSS ran, passes larger than the light target sample DLSS's output (vk_dlaa_swap_img). That draw then
 // scales an output-sized picture as if it were the scene, and the screen shows the scene's share of it, the top left,
 // stretched over the whole screen.
+// These six are 1.4.3's FXAA (agl_technique_pfx.sharcb, guest shader key ac58fc18...); translator patch 0018 (subgroup
+// ops kept in place) leaves the last two as they are, since the FXAA has no subgroup ops. 1.2.1 ships its own build
+// of that FXAA (key a3a570eb..., the same fast-reciprocal constants and 12 texture reads, without 1.4.3's sharpening
+// term), so none of them match there (#1658): its hashes with patch 0017 or later follow, then with zero_locals. Found
+// offline: the game's shader files fed to the translator as gfx_shader.c build_request does, and checked against the
+// 1.4.3 hashes above and the 1.2.1 scaling draw a player's log names (ba11c29f17450462).
 static const uint64_t FXAA_FS[] = {0xf450003ebeb3dc52ull, 0x0a12f4bc2a9a4fbeull, 0x5c43ae18948d52cbull,
-                                   0xaad42238801d31d8ull, 0xde20aef90fea4ce6ull, 0x755964e8dce7f34dull};
+                                   0xaad42238801d31d8ull, 0xde20aef90fea4ce6ull, 0x755964e8dce7f34dull,
+                                   0xba11c29f17450462ull, 0xc3c02a4760bf4aeaull};
 // The draw on the scene target with fragment shader a0fd34391f2af811 (9d065204aac9766b with patch 0017) samples the
 // scene target and writes it in place, which reads like the FXAA's first pass copying it onto itself, but on 1.4.3 it
 // is the game's tonemap: it adds the bloom (the 320x180 target) to the light target and compresses it with
@@ -2268,8 +2275,9 @@ int vk_dlaa_skip_draw(VkExec *ex, const GfxShader *fs) {
     if (fxaa && !D.up && !fsr_in_place) return 0;   // nothing to skip: no shader lookup per draw at the defaults
     if (!fs) return 0;
     // 1.2.1 scales the light target to the output with an upscaler of its own (12 texelFetch taps around the source
-    // pixel, fragment shader e6f7ae35b8479ef3 with this build's translator), not with the FXAA one, in a pass without
-    // depth. It addresses its source in the scene's pixels (constant bank 3), so DLSS's output-sized picture swapped in
+    // pixel, fragment shader e6f7ae35b8479ef3 with this build's translator) or, at a 1920x1080 scene and 2560x1440
+    // output (#1658), with its FXAA shader (ba11c29f17450462), in a pass without depth. The upscaler addresses its
+    // source in the scene's pixels (constant bank 3), so DLSS's output-sized picture swapped in
     // (tex_info) showed only its top-left part, the scene's share of the output (two thirds at DLSS quality), over
     // the whole screen (#1106). DLSS already wrote its picture into that pass's target
     // (evaluate), so on 1.2.1 a draw there that samples the light target is skipped instead; the HUD drawn later into
