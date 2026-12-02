@@ -184,7 +184,8 @@ def ini_value(text, name):
 # The pad prompts' folder suffixes (make_romfs_patches.py --prompts), each written at 16:9 on every install
 # (steps.Prepare): the Xbox and PlayStation ones, for the Nintendo pad layout and for xbox and auto
 PAD_PROMPTS = ('xbox', 'xbox-label', 'playstation', 'playstation-xbox')
-# Every prompts folder suffix: the pad ones, the keyboard and mouse one and the live one (steps.PcPrompts)
+# Every prompts folder suffix: the pad ones, the keyboard and mouse one and the live one (steps.PcPrompts writes it
+# only when totk.ini picks prompts = live; otherwise the game makes it in the background once Live is picked)
 PROMPTS_STYLES = PAD_PROMPTS + ('pc', 'live')
 
 
