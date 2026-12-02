@@ -973,14 +973,17 @@ static void mask_snapshot(VkExec *ex, const VkExecTarget *t) {
 }
 
 // ---------------------------------------------------------------- motion depth
-// The depth the motion vectors, the upscaler and frame generation read: the scene depth copied at arming, before the
-// first pass into the lit scene. That pass draws, besides the transparents, the foliage the camera is inside or right
+// The depth the motion vectors, the upscaler and frame generation read while frame generation follows the scene: the
+// scene depth copied at arming, before the first pass into the lit scene. That pass draws, besides the transparents, the foliage the camera is inside or right
 // behind, faded out and blended over the scene, and those draws still write depth: with the camera in a canopy
 // (Korok Forest) the scene depth at the end of the scene held a layer of leaves about half a metre away over the whole
 // screen (frame dump: nearest depth 0.975 after the G-buffer, 0.79 after that pass, the sky covered), invisible in the
 // picture. The camera pass reprojected that layer (hundreds of pixels of motion while the camera turned, worse than
 // none), the per-object pass's depth test hid every object behind it, and frame generation showed the world twice.
 // Opaque geometry is drawn into the G-buffer before arming; what that pass draws is blended.
+// With frame generation off DLSS and FSR read the scene depth at the end of the scene, as before the copy: on DLSS in an
+// ordinary forest the copy moved the camera warp error from 0.0209 to 0.0229 (PR #1496 thread, RTX 4080 SUPER), so the
+// upscalers alone keep their inputs until the copy is judged for them.
 static int zc_alloc(VkCommandBuffer cb, uint32_t w, uint32_t h) {
     if (D.zc && D.zc_w == w && D.zc_h == h) return 1;
     const VkCtx *c = vk_ctx();
@@ -1020,14 +1023,15 @@ static int zc_alloc(VkCommandBuffer cb, uint32_t w, uint32_t h) {
     return 1;
 }
 
-// At arming, outside any pass: D.depth (just set by vk_dlaa_plan) into the copy. TOTK_MV_DEPTH_COPY=0 takes no copy,
-// and the motion, the upscaler and frame generation read the scene depth as it is at the end of the scene.
+// At arming, outside any pass, with frame generation on: D.depth (just set by vk_dlaa_plan) into the copy.
+// TOTK_MV_DEPTH_COPY=0 takes no copy, and the motion, the upscaler and frame generation read the scene depth as it is at
+// the end of the scene.
 static void depth_snapshot(VkExec *ex) {
     static int on = -1;
     if (on < 0) on = rt_knob("MV_DEPTH_COPY", "1");
     const VkExecTarget *z = &D.depth;
     D.zc_src = VK_NULL_HANDLE;
-    if (!on || !z->image || z->format != VK_FORMAT_D32_SFLOAT || z->is3d || !zc_alloc(ex->cb, z->width, z->height))
+    if (!on || !D.fg || !z->image || z->format != VK_FORMAT_D32_SFLOAT || z->is3d || !zc_alloc(ex->cb, z->width, z->height))
         return;
     vk_exec_barrier(ex);
     VkImageCopy c = {.srcSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, z->level, z->base_layer, 1},
@@ -1038,11 +1042,11 @@ static void depth_snapshot(VkExec *ex) {
     D.zc_src = z->image;
 }
 
-// The depth for this frame's motion, upscaler and frame generation: the copy when it was taken of D.depth this frame,
-// else D.depth itself (DLAA before the effects arms at another point). *tmp holds the substitute; *zv gets its view.
+// The depth for this frame's motion, upscaler and frame generation: the copy when frame generation is on and it was
+// taken of D.depth this frame, else D.depth itself (DLAA before the effects arms at another point). *tmp holds the substitute; *zv gets its view.
 static const VkExecTarget *motion_depth(VkExecTarget *tmp, VkImageView *zv) {
     const VkExecTarget *z = &D.depth;
-    if (D.zc_src && D.zc_src == z->image && D.zc_w == z->width && D.zc_h == z->height) {
+    if (D.fg && D.zc_src && D.zc_src == z->image && D.zc_w == z->width && D.zc_h == z->height) {
         *tmp = *z;
         tmp->image = D.zc, tmp->level = 0, tmp->base_layer = 0;
         *zv = D.zc_view;
