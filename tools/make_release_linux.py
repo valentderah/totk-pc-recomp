@@ -433,6 +433,13 @@ export PYTHONDONTWRITEBYTECODE=1
 export PYTHONNOUSERSITE=1
 export TCL_LIBRARY="$HERE/python/lib/tcl9.0"
 export TK_LIBRARY="$HERE/python/lib/tk9.0"
+# The game makes missing RomFS patch folders and a mod's UI layout copy with the bundled generator: its
+# build-cache/rebuild.txt names this AppImage, so it starts it with --make-romfs-patches first (runtime/romfs.c
+# prepare_tools).
+if [ "$1" = "--make-romfs-patches" ]; then
+    shift
+    exec "$HERE/python/bin/python3" "$HERE/tools/make_romfs_patches.py" "$@"
+fi
 exec "$HERE/python/bin/python3" -m installer.gui "$@"
 '''
 

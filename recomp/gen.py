@@ -90,13 +90,15 @@ def fname(a):
 
 
 def orig_name(a):
-    """The unpatched copy of the function at a that a plugin's replace hook reaches as its original (patches.py `orig`)."""
+    """The copy of the function at a without the hook on its first word, which a plugin's replace hook reaches as its
+    original (patches.py `orig`, Emitter.unpatched_copy)."""
     return f'fo_{a:x}'
 
 
-def code_name(k, a):
-    """The copy of the function at a with set k's `code` words in it (patches.py `code`, Emitter.code_copy)."""
-    return f'fw{k}_{a:x}'
+def code_name(k, a, orig=False):
+    """The copy of the function at a with set k's `code` words in it (patches.py `code`, Emitter.code_copy); orig: the
+    one without the hook on its first word, which orig_name(a) runs while set k is on."""
+    return f'fw{"o" if orig else ""}{k}_{a:x}'
 
 
 def open_module(name, path, base, table, plugin=False):
@@ -312,6 +314,7 @@ class Emitter:
         self.codes = codes or {}
         self.copies = code_copies(self.codes, starts)
         self.copying = None            # the set whose copy function() lifts now, else None
+        self.orig_copy = False         # function() lifts orig_name(entry), whose code copies are the orig ones
         self._overlays = {}
         self.reg_locals = reg_locals   # recomp/regs.py: registers per function in C locals
         self.kept = regs.CALLEE_SAVED if callee_saved else frozenset()   # not reloaded after a call
@@ -472,25 +475,28 @@ class Emitter:
                                                       if j == k})
         return o
 
-    def code_copy(self, entry, end, k, refs):
+    def code_copy(self, entry, end, k, refs, orig=False):
         """C of the function [entry, end) as set k's plugin init left it, named code_name(k, entry) and static: what
         f_<entry> runs instead of its own body while rt_patch_on[k] is set (recomp/patches.py `code`). The per-site
         patches of other sets stay, also on a word set k wrote, where that word stands for the module's original: an
         ordered set's alternative tests the site's pick byte (patches.Table.picks counts set k there), so the Mods tab
         order decides, and k's word runs when no alternative is on. Over a written br, blr or ret (no per-site original
-        kind) k's word alone runs. Its fall-back fb_ is renamed too."""
+        kind) k's word alone runs. Its fall-back fb_ is renamed too.
+        orig: the copy without the per-site patch on the first word (code_name(k, entry, True)), which the replace
+        hook's original (unpatched_copy) runs while set k is on."""
         kept, mod, overlay = self.patched, self.mod, self.overlay(k)
         written = {a for a, alts in self.codes.items() if entry <= a < end and any(j == k for j, _ in alts)}
         self.patched = {a: alts for a, alts in kept.items()
-                        if a not in written or overlay.lift(a).kind in ('op', 'bl', 'blr', 'b', 'bcond')}
+                        if (a not in written or overlay.lift(a).kind in ('op', 'bl', 'blr', 'b', 'bcond'))
+                        and not (orig and a == entry)}
         self.mod, self.copying = overlay, k
         try:
             lines, r = self.function(entry, end)
         finally:
             self.patched, self.mod, self.copying = kept, mod, None
         refs |= r
-        name = code_name(k, entry)
-        text = '\n'.join(lines).replace(f'fb_{entry:x}(', f'fbw{k}_{entry:x}(')
+        name = code_name(k, entry, orig)
+        text = '\n'.join(lines).replace(f'fb_{entry:x}(', f'fbw{"o" if orig else ""}{k}_{entry:x}(')
         head = f'void {fname(entry)}(Cpu *c) {{'
         if head not in text:
             raise patches.PatchError(f'{entry:#x}: no function head to rename for its code copy')
@@ -513,14 +519,19 @@ class Emitter:
         return insns
 
     def unpatched_copy(self, entry, end, refs):
-        """C of the function [entry, end) without its patched sites, named orig_name(entry): what a plugin's replace
-        hook calls as the original (its trampoline, recomp/patches.py `orig`). Its own fall-back fb_ is renamed too."""
+        """C of the function [entry, end) without the per-site patch on its first word, named orig_name(entry): what a
+        plugin's replace hook calls as the original (its trampoline, recomp/patches.py `orig`). On the console the
+        trampoline runs the relocated first word and branches back to entry + 4, into the function as every plugin
+        left it, so the per-site patches of every set further in stay (another plugin's hook inside a function this one
+        replaces, #1643), and a function with `code` words runs their copies without the first word's patch
+        (code_copy orig). Its own fall-back fb_ is renamed too."""
         kept = self.patched
-        self.patched = {a: alts for a, alts in kept.items() if not entry <= a < end}
+        self.patched = {a: alts for a, alts in kept.items() if a != entry}
+        self.orig_copy = True
         try:
             lines, r = self.function(entry, end)
         finally:
-            self.patched = kept
+            self.patched, self.orig_copy = kept, False
         refs |= r
         text = '\n'.join(lines).replace(f'fb_{entry:x}(', f'fbo_{entry:x}(')
         head = f'void {fname(entry)}(Cpu *c) {{'
@@ -592,7 +603,8 @@ class Emitter:
                  else [])
         if self.copying is None and entry in self.copies:
             # the copies with a plugin's new code (recomp/patches.py `code`): the first set that is on runs its own
-            enter += [f'    if (rt_patch_on[{k}]) {{ {MUSTTAIL} {code_name(k, entry)}(c); }}' for k in self.copies[entry]]
+            enter += [f'    if (rt_patch_on[{k}]) {{ {MUSTTAIL} {code_name(k, entry, self.orig_copy)}(c); }}'
+                      for k in self.copies[entry]]
             self.uses_patches = True
         if all_labels:
             # An unresolved computed br re-enters the function through fb_<entry>, which switches on c->pc to any
@@ -744,6 +756,9 @@ def chunk_text(name, number, emitter, fns):
         refs |= r
         if entry in emitter.origs:
             body.append(emitter.unpatched_copy(entry, end, refs))
+            for k in emitter.copies.get(entry, ()):
+                body.append(emitter.code_copy(entry, end, k, refs, orig=True))
+                copies.append(code_name(k, entry, True))
         for k in emitter.copies.get(entry, ()):
             body.append(emitter.code_copy(entry, end, k, refs))
             copies.append(code_name(k, entry))
