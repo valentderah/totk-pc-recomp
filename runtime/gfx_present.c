@@ -151,6 +151,10 @@ static VkCommandPool g_pool;
 static VkCommandBuffer g_cb[FRAMES];
 static VkFence g_fence[FRAMES];
 static VkSemaphore g_acquire[FRAMES];
+// Per fence slot, what its last submission read, for vk_present_reads and vk_present_fault_log without g_pl: the
+// source image, the frame, the timeline value after it (the next submission's signal follows the blit in queue order),
+// and 1 until the slot's fence wait has seen it done.
+static struct { uint64_t img, frame, tl_after; int busy; } g_src[FRAMES];
 static unsigned g_frame;
 static int g_capture;
 static VkBuffer g_cap_buf;
@@ -899,6 +903,7 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
         rt_log("gfx: present fence wait timed out");
         goto out;
     }
+    __atomic_store_n(&g_src[slot].busy, 0, __ATOMIC_RELEASE);
     uint32_t idx = 0;
     VkResult r = vkAcquireNextImageKHR(c->device, g_sc, 1000000000ull, g_acquire[slot], VK_NULL_HANDLE, &idx);
     if (r == VK_ERROR_OUT_OF_DATE_KHR) {
@@ -1050,6 +1055,10 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
     r = vkQueueSubmit2(c->gfx_queue, 1, &si, g_fence[slot]);
     vk_queue_unlock();
     if (r == VK_SUCCESS) {
+        __atomic_store_n(&g_src[slot].img, (uint64_t)(uintptr_t)src, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_src[slot].frame, (uint64_t)g_frame, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_src[slot].tl_after, vk_sync_issued() + 1, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_src[slot].busy, 1, __ATOMIC_RELEASE);
         if (g_flip_n == 2) flip_one();   // (not reached: every blit but a pair's second flushes the waiting ones)
         g_flip_pid[g_flip_n] = g_blit_pid;   // the frame this blit shows (vk_reflex_present_frame)
         g_flip_gen[g_flip_n] = pair == 1;
@@ -1072,6 +1081,17 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
 out:
     plat_rmutex_unlock(&g_pl);
     return done;
+}
+
+int vk_present_reads(VkImage img, uint64_t *frame) {
+    uint64_t done = vk_sync_fence_done();
+    for (int i = 0; i < FRAMES; i++)
+        if (__atomic_load_n(&g_src[i].busy, __ATOMIC_ACQUIRE) && __atomic_load_n(&g_src[i].img, __ATOMIC_RELAXED) ==
+            (uint64_t)(uintptr_t)img && done < __atomic_load_n(&g_src[i].tl_after, __ATOMIC_RELAXED)) {
+            *frame = __atomic_load_n(&g_src[i].frame, __ATOMIC_RELAXED);
+            return 1;
+        }
+    return 0;
 }
 
 void vk_present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4]) {

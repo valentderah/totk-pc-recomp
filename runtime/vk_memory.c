@@ -4251,8 +4251,14 @@ static void defer(int kind, uint64_t handle, VmaAllocation alloc, uint64_t min_t
     // the GPU reached that value, before the submission naming it ran: "write invalid" device faults on NVIDIA. LAS
     // Recomp and Savage Wind Recomp stamp every deferral with the submission being recorded (runtime/nvn/vulkan/
     // textures.c defer: vk_pending_seq).
-    uint64_t tl = tl_noted;
-    if (kind != DEAD_HOST && tl > vk_sync_issued() && tl_noted_here != tl) n_cross_defer++, cross_defer_tl = tl;
+    // Between recordings tl_noted is the last submitted value N, but the present thread submits the blit of N's image
+    // (and the FSR, colour and HDR compute that reads it: gfx_present.c present_image) after N, with a fence and no
+    // timeline signal. Stamped N, an object freed then (a pool finalized or a texture released after the game's fence
+    // wait) went at the next collect while the blit could still read it. The next value's signal comes after the blit
+    // in queue order: stamp at least that, as retire_value does for pool records.
+    uint64_t tl = tl_noted, issued = vk_sync_issued();
+    if (kind != DEAD_HOST && tl > issued && tl_noted_here != tl) n_cross_defer++, cross_defer_tl = tl;
+    if (tl < issued + 1) tl = issued + 1;
     if (min_tl > tl) tl = min_tl;   // vk_defer_buffer_until
     dead[ndead++] = (Dead){kind, handle, alloc, open_active ? open_b.seq : next_seq, tl};
     if (kind != DEAD_HOST)
