@@ -328,6 +328,49 @@ int input_pad_background_pick(const char *setting, int under_steam) {
     return !under_steam;
 }
 
+// "part" is in "s", any case.
+static int has_ci(const char *s, const char *part) {
+    size_t n = strlen(part);
+    if (!n || !s) return 0;
+    for (; *s; s++)
+        if (!strncasecmp(s, part, n)) return 1;
+    return 0;
+}
+
+// The first pad that may be active (not one Steam Input hid) while any may, else the first.
+static int pad_first(const InputPadChoice *pads, int n, int any_visible) {
+    for (int i = 0; i < n; i++)
+        if (!any_visible || !pads[i].hidden) return i;
+    return 0;
+}
+
+int input_pad_choose(const InputPadChoice *pads, int n, int active, uint64_t now_ns, uint64_t last_switch_ns,
+                     const char *pin_name, const char *pin_serial, int follow) {
+    if (!pads || n <= 0) return -1;
+    int any_visible = 0;
+    for (int i = 0; i < n; i++) any_visible |= !pads[i].hidden;
+    // The pin: the serial names one pad exactly, the name is a part of SDL's name in any case. The serial wins. A
+    // controller Steam hid is not pinned while another pad is there: Steam's remapping would be lost with it.
+    if (pin_serial && *pin_serial)
+        for (int i = 0; i < n; i++)
+            if ((!pads[i].hidden || !any_visible) && pads[i].serial && !strcmp(pads[i].serial, pin_serial)) return i;
+    if (pin_name && *pin_name)
+        for (int i = 0; i < n; i++)
+            if ((!pads[i].hidden || !any_visible) && has_ci(pads[i].name, pin_name)) return i;
+    int active_ok = active >= 0 && active < n && !(pads[active].hidden && any_visible);
+    if (!follow) return active_ok ? active : pad_first(pads, n, any_visible);
+    // The pad the player used last, hidden ones only while nothing else is there.
+    int best = -1;
+    for (int i = 0; i < n; i++) {
+        if (pads[i].hidden && any_visible) continue;
+        if (pads[i].last_input_ns && (best < 0 || pads[i].last_input_ns > pads[best].last_input_ns)) best = i;
+    }
+    if (best < 0) return active_ok ? active : pad_first(pads, n, any_visible);
+    if (active_ok && pads[active].last_input_ns >= pads[best].last_input_ns) return active;
+    if (active_ok && last_switch_ns && now_ns - last_switch_ns < INPUT_PAD_SWITCH_NS) return active;
+    return best;
+}
+
 int input_prompts_pick(const char *prompts, const char *pad_layout) {
     if (prompts && *prompts)
         return !strcasecmp(prompts, "xbox") ? PROMPTS_XBOX

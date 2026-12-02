@@ -321,6 +321,13 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_PAD_LAYOUT_AUTO] = "Automatic", [UI_MENU_PAD_LAYOUT_NINTENDO] = "Nintendo (A right)",
     [UI_MENU_PAD_LAYOUT_XBOX] = "Xbox (A bottom)",
     [UI_MENU_PAD_LAYOUT_IN_USE] = "in use: %s",
+    [UI_MENU_PAD_FOLLOW] = "Follow the pad in use",
+    [UI_MENU_PAD_FOLLOW_DESC] = "The pad you press a button on, or hold a stick past a third of its travel, becomes the "
+                                "one the game plays with: no restart, at most once a second. Off: the pad the game has "
+                                "stays, and only a pad that is unplugged gives way. With one pad this changes nothing.",
+    [UI_MENU_PAD_NOW] = "Gamepad: %s",
+    [UI_MENU_PAD_NONE] = "Gamepad: none",
+    [UI_MENU_PAD_ACTIVE] = "%s (in use)",
     [UI_MENU_PROMPTS] = "Button prompts",
     [UI_MENU_PROMPTS_DESC] = "Which controller's buttons the game's prompts show. Nintendo: the game's own. Xbox: LB, "
                              "RB, LT, RT, Menu, View and a d-pad cross, and A, B, X and Y as labelled on the button "
@@ -1002,6 +1009,13 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_PAD_LAYOUT_AUTO] = "Автоматически", [UI_MENU_PAD_LAYOUT_NINTENDO] = "Nintendo (A справа)",
     [UI_MENU_PAD_LAYOUT_XBOX] = "Xbox (A снизу)",
     [UI_MENU_PAD_LAYOUT_IN_USE] = "сейчас: %s",
+    [UI_MENU_PAD_FOLLOW] = "Следовать за используемым геймпадом",
+    [UI_MENU_PAD_FOLLOW_DESC] = "Геймпад, на котором нажата кнопка или стик удерживается дальше трети хода, становится "
+                                "геймпадом игры: без перезапуска, не чаще раза в секунду. Выключено: геймпад игры "
+                                "остаётся, место уступает только отключённый геймпад. С одним геймпадом ничего не меняется.",
+    [UI_MENU_PAD_NOW] = "Геймпад: %s",
+    [UI_MENU_PAD_NONE] = "Геймпад: нет",
+    [UI_MENU_PAD_ACTIVE] = "%s (используется)",
     [UI_MENU_PROMPTS] = "Подсказки кнопок",
     [UI_MENU_PROMPTS_DESC] = "Кнопки какого контроллера показывают подсказки игры. Nintendo: как в самой игре. Xbox: "
                              "LB, RB, LT, RT, Menu, View и крестовина, а A, B, X и Y подписаны так же, как кнопка, "
@@ -1585,6 +1599,13 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_PAD_LAYOUT_AUTO] = "Automático", [UI_MENU_PAD_LAYOUT_NINTENDO] = "Nintendo (A à direita)",
     [UI_MENU_PAD_LAYOUT_XBOX] = "Xbox (A embaixo)",
     [UI_MENU_PAD_LAYOUT_IN_USE] = "em uso: %s",
+    [UI_MENU_PAD_FOLLOW] = "Seguir o controle em uso",
+    [UI_MENU_PAD_FOLLOW_DESC] = "O controle em que você aperta um botão, ou cujo analógico você mantém além de um terço do "
+                                "curso, passa a ser o do jogo: sem reiniciar, no máximo uma vez por segundo. Desligado: o "
+                                "controle do jogo fica, e só um controle desconectado dá lugar. Com um só controle nada muda.",
+    [UI_MENU_PAD_NOW] = "Controle: %s",
+    [UI_MENU_PAD_NONE] = "Controle: nenhum",
+    [UI_MENU_PAD_ACTIVE] = "%s (em uso)",
     [UI_MENU_GROUP_STICKS] = "Analógicos",
     [UI_MENU_LSTICK_DEADZONE] = "Zona morta do analógico esquerdo",
     [UI_MENU_RSTICK_DEADZONE] = "Zona morta do analógico direito",
@@ -2346,6 +2367,12 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_PAD_LAYOUT_NINTENDO] = "Nintendo（A 在右）",
     [UI_MENU_PAD_LAYOUT_XBOX] = "Xbox（A 在下）",
     [UI_MENU_PAD_LAYOUT_IN_USE] = "使用中：%s",
+    [UI_MENU_PAD_FOLLOW] = "跟随正在使用的手柄",
+    [UI_MENU_PAD_FOLLOW_DESC] = "按下按键或把摇杆推过三分之一行程的手柄会成为游戏使用的手柄：无需重启，每秒最多切换一次。"
+                               "关闭：保持游戏当前的手柄，只有拔掉的手柄才会让位。只有一个手柄时没有变化。",
+    [UI_MENU_PAD_NOW] = "手柄：%s",
+    [UI_MENU_PAD_NONE] = "手柄：无",
+    [UI_MENU_PAD_ACTIVE] = "%s（使用中）",
     [UI_MENU_GROUP_STICKS] = "摇杆",
     [UI_MENU_LSTICK_DEADZONE] = "左摇杆死区", [UI_MENU_RSTICK_DEADZONE] = "右摇杆死区",
     [UI_MENU_STICK_DEADZONE_DESC] = "手柄摇杆要推动多远游戏才会响应。如果角色或视角会自己移动，"
@@ -3254,6 +3281,14 @@ static const char *const text_de[UI_TEXT_COUNT] = {
     [UI_MENU_PAD_LAYOUT_NINTENDO] = "Nintendo (A rechts)",
     [UI_MENU_PAD_LAYOUT_XBOX] = "Xbox (A unten)",
     [UI_MENU_PAD_LAYOUT_IN_USE] = "aktiv: %s",
+    [UI_MENU_PAD_FOLLOW] = "Dem benutzten Pad folgen",
+    [UI_MENU_PAD_FOLLOW_DESC] = "Das Pad, auf dem eine Taste gedrückt oder ein Stick über ein Drittel seines Wegs gehalten "
+                                "wird, wird das Pad des Spiels: ohne Neustart, höchstens einmal pro Sekunde. Aus: Das "
+                                "Pad des Spiels bleibt, nur ein abgestecktes Pad gibt den Platz frei. Mit einem Pad "
+                                "ändert sich nichts.",
+    [UI_MENU_PAD_NOW] = "Gamepad: %s",
+    [UI_MENU_PAD_NONE] = "Gamepad: keins",
+    [UI_MENU_PAD_ACTIVE] = "%s (aktiv)",
     [UI_MENU_PROMPTS] = "Tastensymbole",
     [UI_MENU_PROMPTS_DESC] = "Welche Controller-Tasten die Tastensymbole des Spiels zeigen. Nintendo: die eigenen des "
                              "Spiels. Xbox: LB, RB, LT, RT, Menü, Ansicht und ein Steuerkreuz, dazu A, B, X und Y so, "
@@ -4195,6 +4230,14 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
     [UI_MENU_PAD_LAYOUT_NINTENDO] = "Nintendo (A à droite)",
     [UI_MENU_PAD_LAYOUT_XBOX] = "Xbox (A en bas)",
     [UI_MENU_PAD_LAYOUT_IN_USE] = "utilisé : %s",
+    [UI_MENU_PAD_FOLLOW] = "Suivre la manette utilisée",
+    [UI_MENU_PAD_FOLLOW_DESC] = "La manette sur laquelle vous appuyez sur un bouton, ou dont vous poussez un stick au-delà du "
+                                "tiers de sa course, devient celle du jeu : sans redémarrage, au plus une fois par "
+                                "seconde. Désactivé : la manette du jeu reste, seule une manette débranchée cède la place. "
+                                "Avec une seule manette, rien ne change.",
+    [UI_MENU_PAD_NOW] = "Manette : %s",
+    [UI_MENU_PAD_NONE] = "Manette : aucune",
+    [UI_MENU_PAD_ACTIVE] = "%s (utilisée)",
     [UI_MENU_PROMPTS] = "Icônes des boutons",
     [UI_MENU_PROMPTS_DESC] = "La manette dont les indications du jeu montrent les boutons. Nintendo : celles du jeu. "
                              "Xbox : LB, RB, LT, RT, Menu, Affichage et une croix directionnelle, et A, B, X et Y "
@@ -5147,6 +5190,14 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_MENU_PAD_LAYOUT_NINTENDO] = "Nintendo (A a la derecha)",
     [UI_MENU_PAD_LAYOUT_XBOX] = "Xbox (A abajo)",
     [UI_MENU_PAD_LAYOUT_IN_USE] = "en uso: %s",
+    [UI_MENU_PAD_FOLLOW] = "Seguir el mando en uso",
+    [UI_MENU_PAD_FOLLOW_DESC] = "El mando en el que pulsas un botón, o cuyo stick mantienes más allá de un tercio de su "
+                                "recorrido, pasa a ser el del juego: sin reiniciar, como mucho una vez por segundo. "
+                                "Desactivado: el mando del juego se queda, y solo un mando desconectado cede el sitio. "
+                                "Con un solo mando no cambia nada.",
+    [UI_MENU_PAD_NOW] = "Mando: %s",
+    [UI_MENU_PAD_NONE] = "Mando: ninguno",
+    [UI_MENU_PAD_ACTIVE] = "%s (en uso)",
     [UI_MENU_PROMPTS] = "Iconos de botones",
     [UI_MENU_PROMPTS_DESC] = "De qué mando son los botones que muestran los avisos del juego. Nintendo: los del "
                              "propio juego. Xbox: LB, RB, LT, RT, Menu, View y una cruceta, y A, B, X e Y según el "
@@ -6089,6 +6140,14 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_PAD_LAYOUT_NINTENDO] = "Nintendo (A a destra)",
     [UI_MENU_PAD_LAYOUT_XBOX] = "Xbox (A in basso)",
     [UI_MENU_PAD_LAYOUT_IN_USE] = "in uso: %s",
+    [UI_MENU_PAD_FOLLOW] = "Segui il controller in uso",
+    [UI_MENU_PAD_FOLLOW_DESC] = "Il controller su cui premi un pulsante, o di cui tieni uno stick oltre un terzo della sua "
+                                "corsa, diventa quello del gioco: senza riavvio, al massimo una volta al secondo. Spento: "
+                                "il controller del gioco resta, e solo un controller scollegato lascia il posto. Con un "
+                                "solo controller non cambia nulla.",
+    [UI_MENU_PAD_NOW] = "Controller: %s",
+    [UI_MENU_PAD_NONE] = "Controller: nessuno",
+    [UI_MENU_PAD_ACTIVE] = "%s (in uso)",
     [UI_MENU_PROMPTS] = "Icone dei pulsanti",
     [UI_MENU_PROMPTS_DESC] = "Di quale controller sono i pulsanti mostrati nei suggerimenti del gioco. Nintendo: "
                              "quelli del gioco. Xbox: LB, RB, LT, RT, Menu, View e una croce, e A, B, X e Y come "
@@ -7028,6 +7087,14 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
     [UI_MENU_PAD_LAYOUT_NINTENDO] = "Nintendo (A rechts)",
     [UI_MENU_PAD_LAYOUT_XBOX] = "Xbox (A onder)",
     [UI_MENU_PAD_LAYOUT_IN_USE] = "in gebruik: %s",
+    [UI_MENU_PAD_FOLLOW] = "Volg de controller in gebruik",
+    [UI_MENU_PAD_FOLLOW_DESC] = "De controller waarop je een knop indrukt, of waarvan je een stick voorbij een derde van zijn "
+                                "slag houdt, wordt die van het spel: zonder herstart, hoogstens één keer per seconde. "
+                                "Uit: de controller van het spel blijft, alleen een losgekoppelde controller maakt "
+                                "plaats. Met één controller verandert er niets.",
+    [UI_MENU_PAD_NOW] = "Controller: %s",
+    [UI_MENU_PAD_NONE] = "Controller: geen",
+    [UI_MENU_PAD_ACTIVE] = "%s (in gebruik)",
     [UI_MENU_PROMPTS] = "Knopsymbolen",
     [UI_MENU_PROMPTS_DESC] = "Van welke controller de aanwijzingen van het spel de knoppen tonen. Nintendo: die van "
                              "het spel zelf. Xbox: LB, RB, LT, RT, Menu, View en een richtingskruis, en A, B, X en Y "
@@ -7892,6 +7959,14 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_PAD_LAYOUT_NINTENDO] = "Nintendo (A が右)",
     [UI_MENU_PAD_LAYOUT_XBOX] = "Xbox (A が下)",
     [UI_MENU_PAD_LAYOUT_IN_USE] = "使用中: %s",
+    [UI_MENU_PAD_FOLLOW] = "使用中のコントローラーに合わせる",
+    [UI_MENU_PAD_FOLLOW_DESC] = "ボタンを押した、またはスティックを可動域の三分の一以上倒したコントローラーがゲームで使う"
+                                "コントローラーになります。再起動は不要で、切り替えは 1 秒に 1 回までです。オフ: ゲームの"
+                                "コントローラーはそのままで、接続を外したコントローラーだけが場所を譲ります。"
+                                "コントローラーが 1 つのときは変わりません。",
+    [UI_MENU_PAD_NOW] = "コントローラー: %s",
+    [UI_MENU_PAD_NONE] = "コントローラー: なし",
+    [UI_MENU_PAD_ACTIVE] = "%s（使用中）",
     [UI_MENU_PROMPTS] = "ボタン表示",
     [UI_MENU_PROMPTS_DESC] = "ゲームのボタン表示にどのコントローラーのボタンを使うかです。Nintendo: ゲーム本来の表示。Xbox: LB、RB、LT、RT、Menu、View、十字キー、そして"
                              "上のボタン配置で押されるボタンの表記どおりの A、B、X、Y (Nintendo (A が右) では右のボタンの表記は B なので、A の表示は B "
@@ -8675,6 +8750,13 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_PAD_LAYOUT_NINTENDO] = "Nintendo (A가 오른쪽)",
     [UI_MENU_PAD_LAYOUT_XBOX] = "Xbox (A가 아래)",
     [UI_MENU_PAD_LAYOUT_IN_USE] = "사용 중: %s",
+    [UI_MENU_PAD_FOLLOW] = "사용 중인 컨트롤러 따라가기",
+    [UI_MENU_PAD_FOLLOW_DESC] = "버튼을 누르거나 스틱을 이동 범위의 3분의 1 이상 기울인 컨트롤러가 게임에서 사용하는 "
+                                "컨트롤러가 됩니다. 재시작 없이 1초에 최대 한 번 전환됩니다. 끔: 게임의 컨트롤러가 그대로 "
+                                "유지되고, 연결이 끊긴 컨트롤러만 자리를 내줍니다. 컨트롤러가 하나면 달라지지 않습니다.",
+    [UI_MENU_PAD_NOW] = "컨트롤러: %s",
+    [UI_MENU_PAD_NONE] = "컨트롤러: 없음",
+    [UI_MENU_PAD_ACTIVE] = "%s(사용 중)",
     [UI_MENU_PROMPTS] = "버튼 표시",
     [UI_MENU_PROMPTS_DESC] = "게임의 버튼 표시가 어느 컨트롤러의 버튼을 보여 줄지입니다. Nintendo: 게임 원래 표시. Xbox: LB, RB, LT, RT, Menu, View, "
                              "방향 패드 십자, 그리고 A, B, X, Y는 위의 버튼 배치가 누르는 버튼의 표기대로 표시합니다(Nintendo (A가 오른쪽)에서는 오른쪽 버튼이 B로 "
@@ -9442,6 +9524,13 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
     [UI_MENU_PAD_LAYOUT_AUTO] = "Tự động", [UI_MENU_PAD_LAYOUT_NINTENDO] = "Nintendo (A bên phải)",
     [UI_MENU_PAD_LAYOUT_XBOX] = "Xbox (A phía dưới)",
     [UI_MENU_PAD_LAYOUT_IN_USE] = "đang dùng: %s",
+    [UI_MENU_PAD_FOLLOW] = "Theo tay cầm đang dùng",
+    [UI_MENU_PAD_FOLLOW_DESC] = "Tay cầm mà bạn nhấn nút hoặc giữ cần analog vượt một phần ba hành trình sẽ thành tay cầm "
+                                "của game: không cần khởi động lại, tối đa một lần mỗi giây. Tắt: tay cầm của game được "
+                                "giữ nguyên, chỉ tay cầm bị rút ra mới nhường chỗ. Với một tay cầm thì không có gì thay đổi.",
+    [UI_MENU_PAD_NOW] = "Tay cầm: %s",
+    [UI_MENU_PAD_NONE] = "Tay cầm: không có",
+    [UI_MENU_PAD_ACTIVE] = "%s (đang dùng)",
     [UI_MENU_PROMPTS] = "Biểu tượng nút",
     [UI_MENU_PROMPTS_DESC] = "Biểu tượng nút của tay cầm nào hiện trong game. Nintendo: của chính game. Xbox: LB, RB, LT, RT, "
                              "Menu, View và chữ thập, cùng A, B, X, Y như ghi trên nút mà bố cục ở trên nhấn (với Nintendo "

@@ -92,6 +92,21 @@ void input_map_configure(void);
 // pad's east button is labelled A (a Switch Pro Controller, a GuliKit) and Xbox otherwise.
 int input_pad_layout_pick(const char *setting, int east_labelled_a);
 
+// One gamepad as input_pad_choose sees it: SDL's identity of it and when the player last used it.
+typedef struct {
+    const char *name;          // SDL's name; every XInput pad is "Xbox 360 Controller"
+    const char *serial;        // SDL_GetGamepadSerial, NULL when the pad reports none
+    int hidden;                // Steam Input hides the device: not chosen while another pad is there
+    uint64_t last_input_ns;    // a press or a sustained stick, 0 before the first
+} InputPadChoice;
+// The pad to make active, as an index into pads: the pinned one (pad_serial exactly, else pad_name as a substring, any
+// case), else with follow the one the player used last, else the active one while it is there, else the first pad that
+// is not hidden. -1 without a pad. A switch away from the active pad waits INPUT_PAD_SWITCH_NS after the previous one,
+// so two pads used in turn do not flap.
+enum { INPUT_PAD_SWITCH_NS = 1000000000 };
+int input_pad_choose(const InputPadChoice *pads, int n, int active, uint64_t now_ns, uint64_t last_switch_ns,
+                     const char *pin_name, const char *pin_serial, int follow);
+
 // Whether SDL passes gamepad presses and stick movements to the game while its window has no focus (TOTK_PAD_BACKGROUND,
 // input.c start): "1" on, "0" off. Anything else ("auto", NULL) is on unless Steam started the game: then the focus
 // goes to Steam's overlay and menus (the Quick Access menu in SteamOS's Game Mode), whose gamepad it is while they are

@@ -482,6 +482,19 @@
 # labels, xbox for the others). The bind_ lines below apply on top. Changes while the game runs take effect at once.
 # 0.1.9's xbox_prompts is read as nintendo with prompts = xbox.
 # pad_layout = auto
+# Which connected gamepad the game plays with. 1 (the default): the pad you use last; a press or a held stick on another
+# pad makes it the active one at once, at most once a second. 0: the game keeps the pad it started with, and only a pad
+# that goes away gives way. With several pads the log names each one as it is opened ("input: gamepad 0 ... path=XInput#0")
+# and every switch ("input: gamepad switched XInput#0 -> XInput#1 (button press, pad_follow = 1)"). Changes while the
+# game runs take effect at once (docs/controls.md, "Several controllers").
+# pad_follow = 1
+# Pin one gamepad, for a wheel or arcade stick that stays plugged in. pad_name is a part of SDL's name, any case; at an
+# Xbox pad every device is called "Xbox 360 Controller", so the name cannot tell those apart: use pad_serial, or
+# pad_follow. pad_serial is the pad's serial number, exactly as SDL reports it. The serial wins over the name. When the
+# pinned pad is not connected the pad in use is chosen automatically, and the log says so. Changes while the game runs
+# take effect at once.
+# pad_name =
+# pad_serial =
 # The gamepad while the game window has no focus (Linux; on Windows it always plays): 1 keeps it playing behind other
 # windows, 0 pauses it, auto pauses it only when Steam started the game, so the Steam overlay and Steam's menus
 # (the Quick Access menu in SteamOS's Game Mode) get the gamepad while they are open. Read at start.
