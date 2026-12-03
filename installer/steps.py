@@ -507,7 +507,9 @@ class Check(Step):
             raise InstallError('check.release_incomplete', paths=missing[:5])
         if dest.exists() and not dest.is_dir():
             raise InstallError('check.dest_not_folder', path=str(dest))
-        own = (ctx.temp, *ctx.temp.parents)   # a temp folder inside the install folder (installer/cli.py) is ours
+        # A temp folder inside the install folder (installer/cli.py) is ours. A totk.ini alone is the player's settings
+        # (RecompLauncher writes its settings there before the first setup run): Cleanup's ini.write keeps its lines.
+        own = (ctx.temp, *ctx.temp.parents, dest / 'totk.ini')
         if ctx.mode == 'install' and dest.is_dir() and any(p not in own for p in dest.iterdir()):
             raise InstallError('check.dest_not_empty', path=str(dest))
         lang = requested_lang(ctx)

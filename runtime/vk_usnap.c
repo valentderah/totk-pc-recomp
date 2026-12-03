@@ -27,6 +27,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "cfg.h"
 #include "host.h"
 #include "nvn_api.h"
 #include "vk.h"
@@ -272,8 +273,21 @@ static void summary(void) {
     U.subs = U.off_subs = U.regions = U.bytes = U.hbytes = U.copy_ns = U.hits = U.drops = U.inflight = U.refused = 0;
 }
 
+// TOTK_USNAP_HINT (region_of, below)
+static int hint_mode = -1, hint_on;   // rt_knob: 0 off, 1 on, 2 ab, 3 check; this submission: 0 search, 1 hint, 3 check
+static void hint_log(void);
+
 void vk_usnap_begin(const uint64_t *handles, int n, uint64_t fence) {
     if (!U.mode) U.mode = rt_knob("UBO_SNAPSHOT", "1") + 1;   // stored +1: 0 is "not read yet"
+    if (hint_mode < 0) {
+        const char *h = cfg_get("TOTK_USNAP_HINT");
+        hint_mode = h && !strcmp(h, "check") ? 3 : rt_knob("USNAP_HINT", "0");
+        if (hint_mode)
+            rt_log("vk_usnap: region hint (TOTK_USNAP_HINT) %s",
+                   hint_mode == 3 ? "check" : hint_mode == 2 ? "in the B blocks (TOTK_AB)" : "on");
+    }
+    hint_on = hint_mode == 3 ? 3 : RT_KNOB_ON(hint_mode) ? 1 : 0;
+    hint_log();
     U.on = 0, U.fence = fence, U.gen++;
     summary();
     if (!RT_KNOB_ON(U.mode - 1)) {
@@ -386,16 +400,96 @@ static int first_above(uint64_t a) {
     return lo;
 }
 
+// TOTK_USNAP_HINT: the region of a bound address, remembered per address hash. Draws bind the same blocks thousands of
+// times a frame (14.5-16k lookups a submission on the sky islands), and first_above's binary search over ~1,900
+// regions ran for each. An entry is only a hint: it is used when the region it names in this submission's list holds
+// the address; the regions are disjoint and sorted, so that region is the one first_above finds, and otherwise the
+// search runs and the entry takes its answer. Entries are never cleared. 4-byte entries, read and written whole, so the
+// threads recording chunks of one submission may share them. 0 (default): the search every time; 1: the hint; ab:
+// the hint in the B blocks (TOTK_AB); check: both, a differing answer counted and the first ones logged, and every
+// 64th lookup times each path (cycles). The hits counter of the summary line is a plain add with the hint on: a
+// locked add per lookup only fed a log line. Shape after MacNativeGames' usnap_find hint
+// (games/totk/third_party/d2r_gfx/gfx/nvn/nvn_mtl.m, MIT); the code is ours.
+#define HINT_BITS 10
+static uint32_t hint_tab[1u << HINT_BITS];
+static struct {
+    uint64_t calls, hits, mism, logged, samples, cyc_search, cyc_hint, cyc_hint_hit, samples_hit, tsc0, ns0, subs;
+} HS;
+
+static uint32_t hint_slot(uint64_t addr) { return (uint32_t)((addr >> 8) * 0x9E3779B97F4A7C15ull >> (64 - HINT_BITS)); }
+
+static int hint_probe(uint64_t addr) {   // the hinted region if it holds addr, else -1
+    uint32_t k = __atomic_load_n(&hint_tab[hint_slot(addr)], __ATOMIC_RELAXED);
+    return k < (uint32_t)U.nreg && U.reg[k].lo <= addr && addr < U.reg[k].hi ? (int)k : -1;
+}
+
+static int region_of(uint64_t addr) {
+    if (!hint_on) return first_above(addr);
+    if (hint_on == 1) {
+        int k = hint_probe(addr);
+        if (k >= 0) return k;
+        int j = first_above(addr);
+        if (j < U.nreg) __atomic_store_n(&hint_tab[hint_slot(addr)], (uint32_t)j, __ATOMIC_RELAXED);
+        return j;
+    }
+    // check: both answers; a sampled lookup times each path alone, in alternating order (the second finds the
+    // region's line warm)
+    uint64_t c = __atomic_add_fetch(&HS.calls, 1, __ATOMIC_RELAXED);
+    int k, j;
+    if (!(c & 63)) {
+        uint64_t t0 = __builtin_ia32_rdtsc(), t1, t2;
+        if (c & 64) {
+            k = hint_probe(addr), t1 = __builtin_ia32_rdtsc(), j = first_above(addr), t2 = __builtin_ia32_rdtsc();
+            HS.cyc_hint += t1 - t0, HS.cyc_search += t2 - t1;
+            if (k >= 0) HS.cyc_hint_hit += t1 - t0, HS.samples_hit++;
+        } else {
+            j = first_above(addr), t1 = __builtin_ia32_rdtsc(), k = hint_probe(addr), t2 = __builtin_ia32_rdtsc();
+            HS.cyc_search += t1 - t0, HS.cyc_hint += t2 - t1;
+            if (k >= 0) HS.cyc_hint_hit += t2 - t1, HS.samples_hit++;
+        }
+        HS.samples++;
+    } else {
+        k = hint_probe(addr), j = first_above(addr);
+    }
+    if (k >= 0) {
+        __atomic_add_fetch(&HS.hits, 1, __ATOMIC_RELAXED);
+        if (k != j && __atomic_fetch_add(&HS.mism, 1, __ATOMIC_RELAXED) < 8)
+            rt_log("vk_usnap: TOTK_USNAP_HINT=check: the hint for %#llx names region %d, the search %d",
+                   (unsigned long long)addr, k, j);
+    } else if (j < U.nreg) {
+        __atomic_store_n(&hint_tab[hint_slot(addr)], (uint32_t)j, __ATOMIC_RELAXED);
+    }
+    return j;
+}
+
+// Every 600 submissions with the hint in check mode: lookups, hits, differing answers, sampled cycles per path.
+static void hint_log(void) {
+    if (hint_mode != 3 || ++HS.subs % 600) return;
+    uint64_t ns = kern_now_ns(), tsc = __builtin_ia32_rdtsc();
+    double ghz = HS.ns0 && ns > HS.ns0 ? (double)(tsc - HS.tsc0) / (double)(ns - HS.ns0) : 0;
+    if (ghz > 0 && HS.samples) {
+        double k = 1.0 / 600, s = 1.0 / (double)HS.samples;
+        rt_log("vk_usnap: TOTK_USNAP_HINT=check: %.0f lookups per submission, the hint held %.1f%%, %llu differed "
+               "from the search so far; sampled %llu: search %.1f ns, hint %.1f ns (%.1f ns when it held)",
+               HS.calls * k, HS.calls ? 100.0 * HS.hits / HS.calls : 0, (unsigned long long)HS.mism,
+               (unsigned long long)HS.samples, HS.cyc_search * s / ghz, HS.cyc_hint * s / ghz,
+               HS.samples_hit ? HS.cyc_hint_hit / (double)HS.samples_hit / ghz : 0);
+    }
+    HS.calls = HS.hits = HS.samples = HS.cyc_search = HS.cyc_hint = HS.cyc_hint_hit = HS.samples_hit = 0;
+    HS.tsc0 = tsc, HS.ns0 = ns;
+}
+
 int vk_usnap_find(uint64_t addr, uint64_t n, uint64_t at, uint64_t align, VkDescriptorBufferInfo *out) {
     if (!U.on || !n) return 0;
-    int i = first_above(addr);
+    int i = region_of(addr);
     if (i >= U.nreg) return 0;
     const Reg *r = &U.reg[i];
     if (__atomic_load_n(&r->drop_at, __ATOMIC_RELAXED) <= at || addr < r->lo || addr + n > r->hi) return 0;
     uint64_t off = r->off + (addr - r->lo);
     if (off % align) return 0;
     *out = (VkDescriptorBufferInfo){U.arena->buf, off, n};
-    __atomic_fetch_add(&U.hits, 1, __ATOMIC_RELAXED);
+    if (hint_on) U.hits++;   // log-only: an add the recording chunks may race on
+    else __atomic_fetch_add(&U.hits, 1, __ATOMIC_RELAXED);
     return 1;
 }
 
