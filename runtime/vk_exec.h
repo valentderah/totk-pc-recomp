@@ -87,6 +87,8 @@ typedef struct VkExecJob {
     VkExecTarget sun;                    // contact: the half-resolution lighting target whose alpha is sun visibility
                                          // (no img: none in this frame)
     float pc[16];                        // the march's push constants
+    float znear;                         // contact: the camera's near plane in metres; the game's linear depth target holds
+                                         // (z - znear) / (zfar - znear) with zfar = pc[2] (0: treated as z / zfar)
 } VkExecJob;
 
 // An OP_UPDATE_UB of the submission: [lo, hi) of guest memory takes data (vk_exec_draw.c ubo_ptr reads them).

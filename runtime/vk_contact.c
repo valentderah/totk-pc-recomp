@@ -265,7 +265,7 @@ static int init(VkCtx *c) {
     VkDescriptorSetLayoutCreateInfo dci = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
                                            .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR,
                                            .bindingCount = 3, .pBindings = b};
-    VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 64};
+    VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 80};
     VkPipelineLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1,
                                      .pSetLayouts = &C.dsl, .pushConstantRangeCount = 1, .pPushConstantRanges = &pr};
     VkSamplerCreateInfo si = {.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .magFilter = VK_FILTER_NEAREST,
@@ -398,6 +398,13 @@ int vk_contact_plan(const VkExec *ex, int pass, VkExecJob *j) {
     float lx = -u[44 * 4 + 0], ly = -u[44 * 4 + 1], lz = -u[44 * 4 + 2], ll = sqrtf(lx * lx + ly * ly + lz * lz);
     float px = u[7 * 4 + 0], py = u[8 * 4 + 1], zfar = u[14 * 4 + 1];
     if (!isfinite(px) || !isfinite(py) || !isfinite(zfar) || !(px > 0) || !(py > 0) || !(zfar > 1)) return 0;
+    // The linear depth target holds (z - near) / (far - near), not z / far: with the near plane at about 1 m, reading
+    // it as z / far put every reconstructed position about 1 m too close. Row 14 x is the near plane; it is taken only
+    // when the projection (rows 9 and 10) agrees with it, else 0 keeps z / far.
+    float znear = u[14 * 4 + 0], p22 = u[9 * 4 + 2], p23 = u[9 * 4 + 3], from_proj = p22 != 1.0f ? p23 / (p22 - 1.0f) : 0.0f;
+    if (!(isfinite(znear) && znear > 0.0f && znear < zfar && u[10 * 4 + 2] == -1.0f &&
+          fabsf(from_proj - znear) <= 0.01f * znear))
+        znear = 0.0f;
     int have_sun = isfinite(ll) && ll > 1e-6f;
     float strength = have_sun ? (float)C.strength / 100.0f : 0.0f;
     float ao_strength = ex->ao.mode != AO_SSAO && __atomic_load_n(&stock_ao_patched, __ATOMIC_RELAXED) ? ex->ao.strength : 0.0f;
@@ -408,7 +415,7 @@ int vk_contact_plan(const VkExec *ex, int pass, VkExecJob *j) {
         lx = ly = lz = 0.0f;
     }
     float w = (float)C.scene.width, h = (float)C.scene.height;
-    *j = (VkExecJob){.scene = C.scene, .depth = C.depth, .sun = C.sun,
+    *j = (VkExecJob){.znear = znear, .scene = C.scene, .depth = C.depth, .sun = C.sun,
                      .pc = {px, py, zfar, strength,
                             lx, ly, lz, 0.6f,
                             w, h, 1.0f / w, 1.0f / h,
@@ -435,14 +442,15 @@ void vk_contact_exec(VkExec *ex, const VkExecJob *j) {
     // binds them in GENERAL. A memory barrier alone left them in ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT.
     vk_exec_barrier(ex);
     VkCommandBuffer cb = ex->cb;
-    float pcv[16];
-    memcpy(pcv, j->pc, sizeof pcv);
+    float pcv[20] = {0};
+    memcpy(pcv, j->pc, sizeof j->pc);
+    pcv[16] = j->znear;
     pcv[12] = pcv[3] > 0.0f ? (float)C.debug : 0.0f;
     pcv[13] = sun ? 1.0f : 0.0f;
     if (!C.logged && pcv[3] > 0.0f) {
         C.logged = 1;
-        rt_log("vk: contact shadows on a %ux%u scene, sun toward %.3f %.3f %.3f (view space), far %g; %s", j->scene.width,
-               j->scene.height, pcv[4], pcv[5], pcv[6], pcv[2],
+        rt_log("vk: contact shadows on a %ux%u scene, sun toward %.3f %.3f %.3f (view space), near %g, far %g; %s",
+               j->scene.width, j->scene.height, pcv[4], pcv[5], pcv[6], pcv[16], pcv[2],
                sun ? "sunlit pixels only" : "no sun visibility found: every pixel");
     }
     VkDescriptorImageInfo ii = {C.sampler, in, VK_IMAGE_LAYOUT_GENERAL}, oi = {VK_NULL_HANDLE, out, VK_IMAGE_LAYOUT_GENERAL},

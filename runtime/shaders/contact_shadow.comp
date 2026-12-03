@@ -5,7 +5,7 @@
 // darkened.
 layout(local_size_x = 8, local_size_y = 8) in;
 
-layout(binding = 0) uniform sampler2D lin_depth;                // the game's linear depth: view distance / far
+layout(binding = 0) uniform sampler2D lin_depth;                // the game's linear depth: (z - near) / (far - near)
 layout(binding = 1, r11f_g11f_b10f) uniform image2D scene;       // the lit scene colour, darkened in place
 layout(binding = 2) uniform sampler2D sun_vis;                  // half-resolution lighting: alpha is sun visibility
 
@@ -14,7 +14,12 @@ layout(push_constant) uniform Params {
     vec4 light;   // view-space direction toward the sun (xyz), march length in metres (w)
     vec4 size;    // width, height, 1/width, 1/height
     vec4 opt;     // contact debug mode, sun visibility bound, AO strength (0..3), AO radius in metres
+    vec4 depth;   // near plane in metres (0: the linear depth is read as z / far), unused, unused, unused
 } pc;
+
+float metres(float d) {   // the linear depth target's value as the distance in front of the camera
+    return pc.depth.x + d * (pc.proj.z - pc.depth.x);
+}
 
 vec3 view_pos(vec2 uv, float z) {   // z: distance in front of the camera
     vec2 ndc = uv * 2.0 - 1.0;
@@ -32,7 +37,7 @@ float ign(vec2 px) {   // interleaved gradient noise: a per-pixel start offset t
 
 vec3 pos_at(ivec2 q) {   // the view-space position of a pixel, clamped to the image
     q = clamp(q, ivec2(0), ivec2(pc.size.xy) - 1);
-    return view_pos((vec2(q) + 0.5) * pc.size.zw, texelFetch(lin_depth, q, 0).x * pc.proj.z);
+    return view_pos((vec2(q) + 0.5) * pc.size.zw, metres(texelFetch(lin_depth, q, 0).x));
 }
 
 // The surface normal from the linear depth: on each axis the neighbour nearer in depth, so an edge pixel takes the
@@ -70,7 +75,7 @@ float contact_factor(ivec2 px, vec3 p, vec3 normal, float vis) {
         if (q.z >= -0.05) break;
         vec2 quv = to_uv(q);
         if (any(lessThan(quv, vec2(0.0))) || any(greaterThanEqual(quv, vec2(1.0)))) break;
-        float sz = texelFetch(lin_depth, ivec2(quv * pc.size.xy), 0).x * pc.proj.z;
+        float sz = metres(texelFetch(lin_depth, ivec2(quv * pc.size.xy), 0).x);
         float delta = -q.z - sz;   // how far the scene at that pixel is in front of the ray point
         if (delta > 0.02 + z * 0.002 && delta < thick) {
             occ = 1.0 - float(i) / float(STEPS);   // a hit close to the pixel shadows more than one at the end
@@ -115,8 +120,8 @@ vec4 xegtao_edges(ivec2 px, float center) {
     ivec2 last = ivec2(pc.size.xy) - 1;
     ivec2 l = max(px - ivec2(1, 0), ivec2(0)), r = min(px + ivec2(1, 0), last);
     ivec2 t = max(px - ivec2(0, 1), ivec2(0)), b = min(px + ivec2(0, 1), last);
-    vec4 delta = vec4(texelFetch(lin_depth, l, 0).x, texelFetch(lin_depth, r, 0).x,
-                      texelFetch(lin_depth, t, 0).x, texelFetch(lin_depth, b, 0).x) - center;
+    vec4 delta = vec4(metres(texelFetch(lin_depth, l, 0).x), metres(texelFetch(lin_depth, r, 0).x),
+                      metres(texelFetch(lin_depth, t, 0).x), metres(texelFetch(lin_depth, b, 0).x)) - center;
     vec2 slope = (delta.yw - delta.xz) * 0.5;
     vec4 adjusted = delta + vec4(slope.x, -slope.x, slope.y, -slope.y);
     return clamp(1.25 - min(abs(delta), abs(adjusted)) / max(center * 0.011, 1e-9), 0.0, 1.0);
@@ -126,7 +131,7 @@ float xegtao_horizon(ivec2 q, vec3 p, vec3 view_dir, float radius, float open_ho
     if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, ivec2(pc.size.xy)))) return open_horizon;
     float depth = texelFetch(lin_depth, q, 0).x;
     if (!(depth > 0.0 && depth < 0.999)) return open_horizon;
-    vec3 delta = view_pos((vec2(q) + 0.5) * pc.size.zw, depth * pc.proj.z) - p;
+    vec3 delta = view_pos((vec2(q) + 0.5) * pc.size.zw, metres(depth)) - p;
     float dist = length(delta);
     if (dist <= 0.001 || dist >= radius) return open_horizon;
     float weight = clamp((radius - dist) / (0.615 * radius), 0.0, 1.0);
@@ -182,12 +187,12 @@ float xegtao_tile() {
     for (int i = int(gl_LocalInvocationIndex); i < TILE * TILE; i += 64) {
         ivec2 px = clamp(origin + ivec2(i % TILE, i / TILE), ivec2(0), last);
         float d = texelFetch(lin_depth, px, 0).x;
-        float z = d * pc.proj.z;
+        float z = metres(d);
         xe_edges[i] = vec4(0.0);
         xe_occlusion[i] = 0.0;
         if (d > 0.0 && d < 0.999 && z <= 80.0) {
             vec3 p = view_pos((vec2(px) + 0.5) * pc.size.zw, z);
-            xe_edges[i] = xegtao_edges(px, d);
+            xe_edges[i] = xegtao_edges(px, z);
             xe_occlusion[i] = xegtao_sample(px, p, normal_at(px, p));
         }
     }
@@ -209,7 +214,7 @@ float obscurance(ivec2 q, vec3 p, vec3 normal, float radius_sq) {
     if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, ivec2(pc.size.xy)))) return 0.0;
     float depth = texelFetch(lin_depth, q, 0).x;
     if (!(depth > 0.0 && depth < 0.999)) return 0.0;
-    vec3 delta = view_pos((vec2(q) + 0.5) * pc.size.zw, depth * pc.proj.z) - p;
+    vec3 delta = view_pos((vec2(q) + 0.5) * pc.size.zw, metres(depth)) - p;
     float dist_sq = dot(delta, delta);
     if (dist_sq <= 0.0001 || dist_sq >= radius_sq) return 0.0;
     float elevation = dot(normal, delta) * inversesqrt(dist_sq);
@@ -259,7 +264,7 @@ void main() {
     if (px.x >= int(pc.size.x) || px.y >= int(pc.size.y)) return;
     float d = texelFetch(lin_depth, px, 0).x;
     if (!(d > 0.0 && d < 0.999)) return;   // nothing drawn, or the sky
-    float z = d * pc.proj.z;
+    float z = metres(d);
     if (z > 80.0) return;
     vec2 uv = (vec2(px) + 0.5) * pc.size.zw;
     // The contact shadow only attenuates pixels that receive direct sunlight.
