@@ -709,6 +709,15 @@ static void destroy_tex(Tex *e) {
     // here, that thread read a stale VkImage from freed memory, made views of it and cached them by that handle. The
     // record goes with the image, once the submission being recorded is done; gone keeps views of it out of the caches.
     e->pub.gone = 1;
+    // The image of a present whose blit may still run: deferred frees cover it (vk_memory.c defer stamps at least the
+    // value after the blit), logged so a device loss report shows whether the game does this
+    uint64_t pf;
+    if (vk_present_reads(e->pub.image, &pf)) {
+        static uint64_t n;   // (under the texture lock) logged the 1st, 2nd, 4th, 8th... time
+        if (!(++n & (n - 1)))
+            rt_log("vk: texture %#llx freed while the present of frame %llu may still read its image (%llu times)",
+                   (unsigned long long)e->key.addr, (unsigned long long)pf, (unsigned long long)n);
+    }
     vk_exec_image_gone(e->pub.image);
     vk_defer_image(e->pub.image, e->alloc);
     free(e->snap);
@@ -1588,12 +1597,14 @@ static int small_pending;
 static uint64_t wb_limit = WB_SMALL_DEFAULT;
 static int wb_trace;
 static int wb_cfg_read;
+static uint32_t grass_cut_px;   // res_grass_cut_px, read with the rest (grass_cut_map)
 
 static void wb_cfg_init(void) {
     if (wb_cfg_read) return;
     int v = cfg_int("TOTK_WB_FENCE_LIMIT");
     wb_limit = v < 0 ? 0 : (uint64_t)v;
     wb_trace = (rt_trace & RT_TRACE_GFX) != 0;
+    grass_cut_px = res_grass_cut_px();
     wb_cfg_read = 1;
     if (wb_limit != WB_SMALL_DEFAULT) rt_log("vk: fence write-back limit %llu bytes", (unsigned long long)wb_limit);
 }
@@ -1602,7 +1613,18 @@ static void wb_cfg_init(void) {
 // read: in Hyrule Field three 256x256 RGBA8 targets and a 256x256 RG8 one, which cost 2.7 ms a frame to write back.
 // TotK's 260x260 RG8 grass maps, which its fire spread reads after a fence wait (#132), are drawn once per change, or
 // up to 9 frames in a row while a tile loads.
-static int wb_wanted(const Tex *e) { return e->t.L.size <= wb_limit || e->run < WB_RUN; }
+// The grass cut map (comment above vk_texture_small_dirty) is the exception: drawn every frame and read by the CPU.
+// At the game's 128x128 RGBA8 it is 64 KiB and passes wb_limit. grass_range above 112 grows it (res_grass_cut_px:
+// 192x192, 144 KiB, at 150; 256x256, 256 KiB, at 200); without this rule it would never go back, the CPU would keep
+// reading the map from before the first cut, and cut grass would react to every swing again (#1653). The rule takes
+// linear RGBA8 render targets of exactly that square. At 188 to 212 it also takes the game's other linear 256x256
+// RGBA8 target (one more 256 KiB copy a frame); that one does not change size with grass_range. grass_cut_px is 0 at
+// grass_range 112 and below, where this rule never holds.
+static int grass_cut_map(const Tex *e) {
+    return grass_cut_px && e->t.d.width == grass_cut_px && e->t.d.height == grass_cut_px &&
+           e->t.d.format == NVN_FORMAT_RGBA8 && (e->t.d.flags & NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET);
+}
+static int wb_wanted(const Tex *e) { return e->t.L.size <= wb_limit || e->run < WB_RUN || grass_cut_map(e); }
 
 // TOTK_WB_EAGER (wb_eager; 0, 1 or check, default 1). The fence write-back (write_back_n) read a target's image through
 // a staging copy submitted at that moment, which queued behind the frame already on the GPU and held the game thread
@@ -2741,19 +2763,21 @@ void vk_texture_write_back(uint64_t addr, uint64_t size) {
 int vk_texture_small_dirty(void) { return __atomic_load_n(&small_pending, __ATOMIC_ACQUIRE); }
 
 // TOTK_TRACE=gfx: a dirty target the fence write-back leaves alone because it is over the limit and drawn every frame
-// (what a CPU read after the wait would miss), or sends back although it is over the default limit. One line per
-// target address and outcome; the table is small and a full one stops logging.
-static void wb_note(const Tex *e, int skipped) {
-    static uint64_t seen[2][64];
-    static int n_seen[2];
-    for (int i = 0; i < n_seen[skipped]; i++)
-        if (seen[skipped][i] == e->pub.addr) return;
-    if (n_seen[skipped] == 64) return;
-    seen[skipped][n_seen[skipped]++] = e->pub.addr;
+// (what a CPU read after the wait would miss), or sends back although it is over the default limit (grass-cut-map:
+// only because grass_cut_map holds). One line per target address and outcome; a full table stops logging.
+enum { WBN_OVER, WBN_SKIPPED, WBN_GRASS, WBN_N };
+static void wb_note(const Tex *e, int kind) {
+    static uint64_t seen[WBN_N][64];
+    static int n_seen[WBN_N];
+    static const char *const what[WBN_N] = {"over-default", "skipped-drawn-every-frame", "grass-cut-map"};
+    for (int i = 0; i < n_seen[kind]; i++)
+        if (seen[kind][i] == e->pub.addr) return;
+    if (n_seen[kind] == 64) return;
+    seen[kind][n_seen[kind]++] = e->pub.addr;
     const pool_t *p = e->t.pool;
     unsigned fl = p ? p->flags : 0;
     rt_log("vk: fence write-back %s %#llx %ux%u fmt %#x size %llu pool %s (limit %llu)",
-           skipped ? "skipped-drawn-every-frame" : "over-default", (unsigned long long)e->pub.addr, e->t.d.width, e->t.d.height,
+           what[kind], (unsigned long long)e->pub.addr, e->t.d.width, e->t.d.height,
            e->t.d.format, (unsigned long long)e->t.L.size,
            !p ? "none" : (fl & NVN_MEMORY_POOL_FLAGS_CPU_CACHED) ? "cpu-cached" : (fl & NVN_MEMORY_POOL_FLAGS_CPU_UNCACHED) ? "cpu-uncached" : "other",
            (unsigned long long)wb_limit);
@@ -2774,14 +2798,15 @@ void vk_texture_write_back_small(uint64_t fence) {
         if (!e->gpu_dirty) continue;
         if (!wb_wanted(e)) {
             if (wb_trace && e->gpu_fence <= fence) {
-                wb_note(e, 1);
+                wb_note(e, WBN_SKIPPED);
                 perf_count(PERF_CNT_WB_SKIP);
             }
             continue;
         }
         if (e->gpu_fence > fence) later = 1;
         else {
-            if (wb_trace && e->t.L.size > WB_SMALL_DEFAULT) wb_note(e, 0);
+            if (wb_trace && e->t.L.size > WB_SMALL_DEFAULT)
+                wb_note(e, e->t.L.size > wb_limit && e->run >= WB_RUN ? WBN_GRASS : WBN_OVER);
             hit[n++] = e;
         }
     }

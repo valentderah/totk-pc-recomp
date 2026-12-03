@@ -195,6 +195,7 @@ static int g_failed_flag() { return g_failed.load(std::memory_order_relaxed); }
 static int g_vk_ok;               // back end initialised for g_vk_fmt
 static VkFormat g_vk_fmt;
 static float g_font_scale;        // the scale of the uploaded font atlas; 0 when none is uploaded
+static char g_font_lang[16];      // the menu language whose system font the atlas merged first (menu_text_lang)
 static float g_style_scale;       // the scale the style was last sized for
 static ImGuiStyle g_base_style;   // the menu's style at 1080 lines
 static uint64_t g_last_ns;
@@ -338,13 +339,30 @@ static int fonts_up(float scale) {
     enum { N = sizeof kCjk / sizeof *kCjk };
     ImFontAtlas *fa = ImGui::GetIO().Fonts;
     fa->Clear();
+    // A whole pixel size. stb_truetype lays a glyph out at the size it is handed, and 26 * (1440 / 1080) = 34.67 puts
+    // every horizontal stem on a 0.67 pixel edge, which draws as a thin, washed-out line: on a 1440-line window with a
+    // 125% display (the usual 2K desktop) the whole menu reads light and fuzzy. Rounded, the stems keep their weight
+    // and every row gets the same line height. Oversampling stays on automatic (2 across under 36 px, 1 above), as it
+    // was.
+    const float px = floorf(26.0f * scale + 0.5f);
     ImFontConfig fc;
     fc.FontDataOwnedByAtlas = false;
-    fa->AddFontFromMemoryTTF((void *)roboto_ttf, (int)sizeof roboto_ttf, 26.0f * scale, &fc, kRanges);
+    fa->AddFontFromMemoryTTF((void *)roboto_ttf, (int)sizeof roboto_ttf, px, &fc, kRanges);
     uint8_t *data[N] = {};
     ImVector<ImWchar> ranges[N];
+    // The menu's own language first: Dear ImGui keeps the glyph that reached the atlas first ("Don't overwrite existing
+    // glyphs", imgui_draw.cpp). Japanese merged first drew every code point the Japanese and the Simplified Chinese
+    // fonts share (直, 者, 每, 骨 ...) in its Japanese shape in a Simplified Chinese menu.
+    const char *lang = menu_text_lang();
+    int order[N];
+    int n = 0;
+    for (int i = 0; i < N; i++)
+        if (!strcmp(kCjk[i].lang, lang)) order[n++] = i;
+    for (int i = 0; i < N; i++)
+        if (strcmp(kCjk[i].lang, lang)) order[n++] = i;
     int merged = 0;
-    for (int i = 0; i < N; i++) {
+    for (int pos = 0; pos < N; pos++) {
+        const int i = order[pos];
         char path[512];
         uint64_t size = 0;
         if (!plat_font_path(kCjk[i].lang, path, sizeof path) || !(data[i] = plat_file_read(path, &size))) continue;
@@ -372,16 +390,19 @@ static int fonts_up(float scale) {
         ImFontConfig mc;
         mc.MergeMode = true;
         mc.FontDataOwnedByAtlas = false;
-        fa->AddFontFromMemoryTTF(data[i], (int)size, 26.0f * scale, &mc, ranges[i].Data);
+        fa->AddFontFromMemoryTTF(data[i], (int)size, px, &mc, ranges[i].Data);
     }
     vk_queue_lock();   // the upload submits on the queue and waits for it
     int ok = ImGui_ImplVulkan_CreateFontsTexture();
     vk_queue_unlock();
+    const int tex_w = fa->TexWidth, tex_h = fa->TexHeight;
     fa->ClearInputData();   // the glyphs are in the texture: the font files and the pixels are not needed again
     fa->ClearTexData();
     for (uint8_t *d : data) free(d);
-    rt_log("menu: font atlas at %.1f px, language names from %d of %d system fonts", 26.0f * scale, merged, (int)N);
+    rt_log("menu: font atlas at %.1f px (26 x %.3f), texture %dx%d, menu language %s first, language names from %d of "
+           "%d system fonts", px, scale, tex_w, tex_h, lang, merged, (int)N);
     g_font_scale = ok ? scale : 0;
+    snprintf(g_font_lang, sizeof g_font_lang, "%s", lang);   // a catalog code, "zh-Hans" the longest
     return ok;
 }
 
@@ -2023,7 +2044,10 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
     float scale = menu_scale(t->height);
     // Check if amiibo page requested font rebuild (e.g., after refreshing directory with new files)
     bool amiibo_rebuild = amiibo_check_font_rebuild();
-    if (!vk_up(t) || (g_font_scale != scale && !fonts_up(scale)) || (amiibo_rebuild && !fonts_up(scale))) {
+    // The atlas also follows the menu language: fonts_up merges that language's system font first, so its glyphs win
+    // on the code points two fonts share. A string compare per menu frame; the game's frame path never gets here.
+    bool font_stale = g_font_scale != scale || strcmp(g_font_lang, menu_text_lang()) != 0;
+    if (!vk_up(t) || ((font_stale || amiibo_rebuild) && !fonts_up(scale))) {
         rt_log("menu: Dear ImGui Vulkan back end set-up failed; the menu stays closed");
         g_failed.store(1);
         set_open(0);

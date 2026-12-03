@@ -1044,6 +1044,45 @@ class Generator(unittest.TestCase):
         self.assertIn(f'void fo_{m:x}(Cpu *c);', tab)
         self.assertIn(f'fo_{m:x}', tab[tab.index('_fn_ptrs'):])
 
+    def test_replace_hook_copy_keeps_other_sites(self):
+        # Material Columns replaces a function whose body Armor Sets hooks (#1643): on the console the trampoline
+        # branches back into the function as every plugin left it, so the copy keeps the sites past the first word
+        pb = self.bases['plugin0']
+        m = self.bases['main'] + FN
+        new = b(m, pb + 0x4200)
+        t = self.table(f'site mod_x main {FN:x} aa0003f3 {new:08x}',
+                       [f'orig mod_x plugin0 2000 main {FN:x}', 'seed plugin0 4200', 'set cheat TOTK_CHEAT 0',
+                        f'site cheat main {FN + 4:x} aa1303e0 aa1f03e0'])
+        c = self.emit(t, 'main', m, m + 12, origs=[m])
+        copy = c[c.index(f'void fo_{m:x}(Cpu *c) {{'):]
+        self.assertNotIn('rt_patch_on[0]', copy)    # the hook on the first word: the copy runs the original there
+        self.assertIn('rt_patch_on[1]', copy)       # the other set's site further in stays
+
+    def test_replace_hook_copy_of_a_function_with_code_words(self):
+        # the original of a function that also holds `code` words runs their copy without the first word's hook
+        pb = self.bases['plugin0']
+        m = self.bases['main'] + FN
+        new = b(m, pb + 0x4200)
+        t = self.code_table({FN + 4: xp.NOP}, [f'expect mod_x main {FN:x} aa0003f3 {new:08x}',
+                                               f'site mod_x main {FN:x} aa0003f3 {new:08x}',
+                                               f'orig mod_x plugin0 2000 main {FN:x}'])
+        mod = gen.open_module('main', self.d / 'exefs/main', self.bases['main'], t)
+        patches.check(t, mod, 'main')
+        e = gen.Emitter(mod, {m}, t.for_module('main', self.bases['main']), origs={m},
+                        codes=t.codes_for('main', self.bases['main']), picks=t.picks_for('main', self.bases['main']))
+        c = gen.chunk_text('main', 0, e, [(m, m + 12)])
+
+        def body(head):
+            i = c.index(head + ' {')
+            return c[i:c.index('\n}', i)]
+        own, orig = body(f'void f_{m:x}(Cpu *c)'), body(f'void fo_{m:x}(Cpu *c)')
+        copy, orig_copy = body(f'static void fw0_{m:x}(Cpu *c)'), body(f'static void fwo0_{m:x}(Cpu *c)')
+        self.assertIn(f'return fw0_{m:x}(c);', own)
+        self.assertIn(f'return fwo0_{m:x}(c);', orig)          # not fw0_, whose first word calls the hook again
+        self.assertIn('rt_patch_on[0]', copy)                  # the plugin's own code copy keeps its hook
+        self.assertNotIn('rt_patch_on', orig_copy)
+        self.assertIn(f'static void fwo0_{m:x}(Cpu *c);', c[:c.index(f'void f_{m:x}(Cpu *c) {{')])
+
     def test_branch_hook_on_a_flag_write_leaves_with_the_flags_before_it(self):
         # cmp x0, x1; cmp x2, x3 (b to the plugin's trampoline, which runs the cmp); b.eq +8; ret; ret
         pb = self.bases['plugin0']

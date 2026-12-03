@@ -589,6 +589,8 @@ void vk_device_fault_report(VkResult r) {
     done = 1;
     vk_crumbs_report();
     vk_pass_marks_report();
+    vk_sync_stall_log();
+    vk_present_fault_log();
     vk_mem_fault_log();
     vk_exec_pool_journal_log();
     VkCtx *c = vk_ctx();

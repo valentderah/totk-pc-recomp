@@ -149,9 +149,10 @@ void vk_present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w, in
 // vk_present_image split in two: vk_present_blit submits the blit and leaves the present waiting, vk_present_flip
 // queues it. The next blit or a swapchain rebuild queues a waiting present first.
 void vk_present_blit(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4]);
-// Frame generation's pair: the blit of gen (RGBA8, GENERAL, the size of src), then of src, both left waiting, oldest
-// first; each vk_present_flip presents one. 0: gen was not blitted (src went alone, one flip).
-int vk_present_blit_pair(VkImage gen, VkImage src, VkFormat fmt, int w, int h, const int crop[4]);
+// Frame generation's pair: the blit of gen (gen_fmt: RGBA8, or RGBA16F with HDR output; GENERAL, the size of
+// src), then of src, both left waiting, oldest first; each vk_present_flip presents one. 0: gen was not blitted (src
+// went alone, one flip).
+int vk_present_blit_pair(VkImage gen, VkFormat gen_fmt, VkImage src, VkFormat fmt, int w, int h, const int crop[4]);
 // FSR 1 on the present (vk_fsr.c): records EASU (+ RCAS) of src's crop rectangle {x, y, w, h} into the rectangle out
 // {x, y, w, h} of dst, a swapchain image in TRANSFER_DST; src is in GENERAL and fmt its format. 0 = nothing recorded
 // (the setting says bilinear, no upscale is needed, or FSR is not available): the caller blits.
@@ -200,6 +201,11 @@ void vk_hdr_support(float out[4]);
 int vk_contact_strength(void);   // percent, 0 = off
 void vk_contact_release(void);   // before the device goes away
 void vk_present_flip(void);
+// 1 when a present submission whose blit may still run reads img (its fence not yet waited for and the timeline short
+// of the value after it); *frame gets that present's frame. Lock-free: vk_texture.c destroy_tex asks it.
+int vk_present_reads(VkImage img, uint64_t *frame);
+void vk_present_fault_log(void);   // vk_device_fault_report: the present slots' sources and fences, lock-free
+void vk_sync_stall_log(void);      // vk_device_fault_report: how long the timeline made no progress
 // Every submission to ctx->gfx_queue (and xfer_queue when shared) takes this lock; vk_present_image and the swapchain
 // rebuild do. Recursive.
 void vk_queue_lock(void);
@@ -563,6 +569,9 @@ enum { VK_HDR_BACKING_NONE, VK_HDR_BACKING_SCENE, VK_HDR_BACKING_DISPLAY };
 // The window texture the backend presents (vk_backend.c): *image and *format become the float picture the game copied
 // into it, when the last draw into it was that copy and the swapchain is HDR10.
 void vk_hdr_present_source(const VkTexImage *win, VkImage *image, VkFormat *format);
+// 1 with *src and *fmt when vk_hdr_present_source would now swap win for that float picture (the replay's thread, after
+// the draws so far: frame generation asks at the end of the submission that drew win).
+int vk_hdr_copy_source(VkImage win, VkImage *src, VkFormat *fmt);
 void vk_hdr_image_gone(VkImage image);
 // vk_caps.null_attach: empty colour slots of a pass get a dummy VK_EXEC_NULL_ATTACH_FMT attachment, and the pipelines
 // name that format for them with writes masked off (vk_exec.c null_attach_view, vk_pipeline.c gkey_fill).
