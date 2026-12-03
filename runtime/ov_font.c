@@ -1,5 +1,5 @@
 // Live button prompts: the prompt icons follow the input device without a restart, and prompts already on screen
-// change on the next frame. Notes on the font code this relies on: ~/Claude/totk-live-prompts-re-notes.md.
+// change on the next frame.
 //
 // nn::font rasterizes glyphs on demand through nn::fontll::ScalableFontEngine (exported by sdk, called through main's
 // imports) into a texture cache in guest memory, keyed by character code; laid-out text points at a glyph's cell.
