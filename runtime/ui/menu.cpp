@@ -66,6 +66,9 @@ int audio_output_devices(char (*names)[AUDIO_DEVICE_NAME_MAX], int max);
 int playtime_get(uint64_t *total_s, uint64_t *session_s);   // playtime.c
 bool amiibo_check_font_rebuild(void);  // ui/amiibo_page.cpp; check and clear font rebuild request
 }
+#ifdef _WIN32
+#include "renhdrum_recomp_bridge.h"
+#endif
 
 // Roboto Medium (Apache-2.0, ui/fonts/LICENSE-Roboto.txt) with Latin, Vietnamese and Cyrillic glyphs.
 #pragma clang diagnostic push
@@ -1143,6 +1146,312 @@ static void rows_gameplay_tweaks(void) {
                UI_MENU_GAMEPLAY_MAP_ZOOM_SENSITIVITY_DESC, 0.05f, "%.2fx");
 }
 
+#ifdef _WIN32
+static void hd_rumble_option_row(int idx, int scope_id, uint32_t active_dev, int active_link,
+                                 bool master_off, const char *master_note) {
+    const RenHdcOption *opt = rh_option_at(idx);
+    if (!opt || !opt->key) return;
+    int val = opt->def;
+    rh_option_get(opt->key, &val);
+
+    bool disabled = master_off;
+    const char *dnote = master_off ? master_note : nullptr;
+    if (!disabled && active_dev != 0 && (opt->devices & active_dev) != 0 &&
+        opt->link != 0 && opt->link != active_link) {
+        disabled = true;
+        dnote = menu_text(active_link == INPUT_HD_LINK_USB ? UI_MENU_HD_WRONG_LINK_USB : UI_MENU_HD_WRONG_LINK_BT);
+    }
+    if (!disabled && opt->requires_row >= 0) {
+        const RenHdcOption *req = rh_option_at(opt->requires_row);
+        int rval = 1;
+        if (req && req->key) rh_option_get(req->key, &rval);
+        if (rval == 0) {
+            disabled = true;
+            dnote = menu_text(UI_MENU_HD_REQUIRES_PARENT);
+        }
+    }
+
+    char vbuf[96] = "";
+    const char *choice_ptrs[16] = {};
+    int n_choices = 0;
+    char choice_buf[256] = "";
+    if (opt->kind == 0) {
+        snprintf(vbuf, sizeof vbuf, "%s", menu_text(val ? UI_MENU_ON : UI_MENU_OFF));
+    } else if (opt->kind == 2 && opt->choices && *opt->choices) {
+        snprintf(choice_buf, sizeof choice_buf, "%s", opt->choices);
+        for (char *p = choice_buf; *p && n_choices < 16;) {
+            choice_ptrs[n_choices++] = p;
+            char *bar = strchr(p, '|');
+            if (!bar) break;
+            *bar = 0;
+            p = bar + 1;
+        }
+        int ci = (val >= 0 && val < n_choices) ? val : 0;
+        snprintf(vbuf, sizeof vbuf, "%s", n_choices > 0 ? choice_ptrs[ci] : "");
+    } else {
+        snprintf(vbuf, sizeof vbuf, "%d %%", val);
+    }
+
+    char id[96];
+    snprintf(id, sizeof id, "##rh_%d_%s", scope_id, opt->key);
+    if (disabled) opt_disable_next_text(dnote ? dnote : menu_text(UI_MENU_OFF));
+    bool arrows = (opt->kind != 0);
+    bool is_def = (val == opt->def);
+    bool held = false;
+    const char *label = (opt->label && *opt->label) ? opt->label : opt->key;
+    const char *desc = (opt->help && *opt->help) ? opt->help : label;
+    int step = opt_value_row(id, label, vbuf, nullptr, desc, arrows, is_def, &held);
+    if (step == 0 || disabled) return;
+
+    int nv = val;
+    if (opt->kind == 0) {
+        nv = val ? 0 : 1;
+    } else if (opt->kind == 2 && n_choices > 0) {
+        if (step == 2) nv = (val + 1) % n_choices;
+        else if (step < 0) nv = val > 0 ? val - 1 : 0;
+        else nv = val + 1 < n_choices ? val + 1 : n_choices - 1;
+    } else {
+        int inc = opt->step > 0 ? opt->step : 1;
+        int mult = (held && (opt->max - opt->min) > 40 * inc) ? 10 : 1;
+        if (step == 2) nv = val + inc > opt->max ? opt->min : val + inc;
+        else nv = val + step * inc * mult;
+        if (nv < opt->min) nv = opt->min;
+        if (nv > opt->max) nv = opt->max;
+    }
+    if (nv != val) rh_option_set(opt->key, nv);
+}
+
+static bool hd_rumble_opt_supported(const RenHdcOption *o) {
+    if (!o || !o->key) return false;
+    if (o->flags & (RENHDRUM_OPT_NEEDS_GAME_LAYER | RENHDRUM_OPT_NEEDS_GAME_AUDIO)) return false;
+    return true;
+}
+
+static void hd_rumble_draw_dualsense_basic(int count, int scope_id, uint32_t active_dev, int active_link,
+                                           bool master_off, const char *master_note) {
+    int ds_haptics = 1, ds_hd = 1;
+    rh_option_get("dualsense_haptics", &ds_haptics);
+    rh_option_get("dualsense_hd_haptics", &ds_hd);
+    int ds_type = !ds_haptics ? 0 : (!ds_hd ? 1 : 2);
+    static const UiTextId type_ids[3] = {
+        UI_MENU_HD_TYPE_STANDARD,
+        UI_MENU_HD_TYPE_HD,
+        UI_MENU_HD_TYPE_HD_PLUS,
+    };
+    char id[96];
+    snprintf(id, sizeof id, "##rh_%d_rumble_type", scope_id);
+    if (master_off) opt_disable_next_text(master_note);
+    bool held = false;
+    int step = opt_value_row(id, menu_text(UI_MENU_HD_RUMBLE_TYPE), menu_text(type_ids[ds_type]), nullptr,
+                             menu_text(UI_MENU_HD_RUMBLE_TYPE_DESC), true, ds_type == 2, &held);
+    if (step != 0 && !master_off) {
+        int nt = ds_type;
+        if (step == 2) nt = (ds_type + 1) % 3;
+        else if (step < 0) nt = ds_type > 0 ? ds_type - 1 : 0;
+        else nt = ds_type < 2 ? ds_type + 1 : 2;
+        if (nt != ds_type) {
+            if (nt == 0) {
+                rh_option_set("dualsense_hd_haptics", 0);
+                rh_option_set("dualsense_haptics", 0);
+            } else if (nt == 1) {
+                rh_option_set("dualsense_hd_haptics", 0);
+                rh_option_set("dualsense_haptics", 1);
+            } else {
+                rh_option_set("dualsense_hd_haptics", 1);
+                rh_option_set("dualsense_haptics", 1);
+            }
+            ds_type = nt;
+        }
+    }
+
+    for (int i = 0; i < count; i++) {
+        const RenHdcOption *o = rh_option_at(i);
+        if (!hd_rumble_opt_supported(o)) continue;
+        if (!strcmp(o->key, "enable_hd_rumble") || !strcmp(o->key, "dualsense_haptics") ||
+            !strcmp(o->key, "dualsense_hd_haptics"))
+            continue;
+        if (o->tier != 0 || (o->devices & INPUT_HD_DEV_DUALSENSE) == 0) continue;
+        if (active_dev == INPUT_HD_DEV_DUALSENSE && o->link != 0 && o->link != active_link) continue;
+        if (!strcmp(o->key, "dualsense_volume") && ds_type == 0) continue;
+        hd_rumble_option_row(i, scope_id, active_dev, active_link, master_off, master_note);
+    }
+}
+
+static bool hd_rumble_has_rows(int count, int tier, uint32_t dev_mask, int link_filter, int exact_dev) {
+    for (int i = 0; i < count; i++) {
+        const RenHdcOption *o = rh_option_at(i);
+        if (!hd_rumble_opt_supported(o) || !strcmp(o->key, "enable_hd_rumble")) continue;
+        if (o->tier != tier) continue;
+        if (exact_dev ? (o->devices != dev_mask) : ((o->devices & dev_mask) == 0)) continue;
+        if (link_filter > 0 && o->link != link_filter) continue;
+        return true;
+    }
+    return false;
+}
+
+static void hd_rumble_draw_group(int count, int tier, int scope_id, uint32_t dev_mask, int link_filter,
+                                 bool exact_dev, uint32_t active_dev, int active_link,
+                                 bool master_off, const char *master_note) {
+    for (int i = 0; i < count; i++) {
+        const RenHdcOption *o = rh_option_at(i);
+        if (!hd_rumble_opt_supported(o) || !strcmp(o->key, "enable_hd_rumble")) continue;
+        if (o->tier != tier) continue;
+        if (exact_dev ? (o->devices != dev_mask) : ((o->devices & dev_mask) == 0)) continue;
+        if (link_filter >= 0 && o->link != link_filter && !(link_filter == 0 && o->link == 0)) continue;
+        if (link_filter > 0 && o->link != link_filter) continue;
+        if (link_filter == 0 && active_dev != 0 && o->link != 0 && o->link != active_link) continue;
+        hd_rumble_option_row(i, scope_id, active_dev, active_link, master_off, master_note);
+    }
+}
+
+static bool hd_rumble_is_recommended(int count, bool master_on) {
+    if (!master_on) return false;
+    for (int i = 0; i < count; i++) {
+        const RenHdcOption *o = rh_option_at(i);
+        if (!o || !o->key) continue;
+        int val = o->def;
+        rh_option_get(o->key, &val);
+        if (val != o->def) return false;
+    }
+    return true;
+}
+
+static void rows_hd_rumble(float scale) {
+    int opt_n = rh_option_count();
+    bool dll_ok = (rh_load() != 0 && opt_n > 0);
+    const char *hd_status = input_hd_status();
+
+    if (!dll_ok) opt_disable_next_text(hd_status);
+    if (opt_toggle("TOTK_HD_RUMBLE", UI_MENU_HD_RUMBLE, UI_MENU_HD_RUMBLE_DESC)) {
+        input_hd_set_enabled(cfg_bool("TOTK_HD_RUMBLE"));
+    }
+    bool master_on = dll_ok && cfg_bool("TOTK_HD_RUMBLE") != 0;
+    bool master_off = !master_on;
+    const char *master_note = menu_text(UI_MENU_OFF);
+
+    if (opt_button("##hd_test_rumble", UI_MENU_HD_TEST, UI_MENU_HD_TEST_DESC)) {
+        input_hd_test_rumble();
+    }
+
+    uint32_t active_dev = 0;
+    int active_link = INPUT_HD_LINK_NONE;
+    char pad_name[128] = "";
+    input_hd_pad_info(&active_dev, &active_link, pad_name, sizeof pad_name);
+    char status_buf[192];
+    if (master_on && active_dev != 0 && !input_hd_active() &&
+        !strcmp(hd_status, "No controller HD Rumble supports: normal rumble")) {
+        snprintf(status_buf, sizeof status_buf, "Connected: %s (%s), standard rumble",
+                 pad_name[0] ? pad_name : "Controller",
+                 menu_text(active_link == INPUT_HD_LINK_BT ? UI_MENU_HD_LINK_BT : UI_MENU_HD_LINK_USB));
+        hd_status = status_buf;
+    }
+    opt_text_str(hd_status, false);
+    opt_text(UI_MENU_HD_CREDIT, false);
+    if (!dll_ok) return;
+
+    if (active_dev != 0) {
+        char card_hdr[192];
+        snprintf(card_hdr, sizeof card_hdr, "%s (%s)", pad_name[0] ? pad_name : "Controller",
+                 menu_text(active_link == INPUT_HD_LINK_BT ? UI_MENU_HD_LINK_BT : UI_MENU_HD_LINK_USB));
+        opt_group_text(card_hdr);
+        if (active_dev == INPUT_HD_DEV_STEAM) {
+            if (master_off) opt_disable_next_text(master_note);
+            opt_text_row("##hd_steam_active", menu_text(UI_MENU_HD_STEAM_GRIPS), "", nullptr,
+                         menu_text(UI_MENU_HD_STEAM_GRIPS_DESC), false);
+        } else if (active_dev == INPUT_HD_DEV_DUALSENSE) {
+            hd_rumble_draw_dualsense_basic(opt_n, 1, active_dev, active_link, master_off, master_note);
+        } else {
+            for (int i = 0; i < opt_n; i++) {
+                const RenHdcOption *o = rh_option_at(i);
+                if (!hd_rumble_opt_supported(o) || !strcmp(o->key, "enable_hd_rumble")) continue;
+                if (o->tier != 0 || (o->devices & active_dev) == 0) continue;
+                if (o->link != 0 && o->link != active_link) continue;
+                hd_rumble_option_row(i, 1, active_dev, active_link, master_off, master_note);
+            }
+        }
+    } else {
+        opt_text(UI_MENU_HD_NO_CONTROLLER, false);
+    }
+
+    ImGui::Dummy(ImVec2(0, 4 * scale));
+    const ImGuiStyle &st = ImGui::GetStyle();
+    ImGui::PushStyleColor(ImGuiCol_Header, st.Colors[ImGuiCol_Button]);
+    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, st.Colors[ImGuiCol_ButtonHovered]);
+    ImGui::PushStyleColor(ImGuiCol_HeaderActive, st.Colors[ImGuiCol_ButtonActive]);
+
+    if (ImGui::CollapsingHeader(menu_text(UI_MENU_HD_OTHER))) {
+        static const struct { uint32_t dev; UiTextId title; } families[] = {
+            {INPUT_HD_DEV_SWITCH, UI_MENU_HD_FAM_SWITCH},
+            {INPUT_HD_DEV_DUALSENSE, UI_MENU_HD_FAM_DUALSENSE},
+            {INPUT_HD_DEV_XBOX, UI_MENU_HD_FAM_XBOX},
+            {INPUT_HD_DEV_STEAM, UI_MENU_HD_FAM_STEAM},
+        };
+        for (const auto &f : families) {
+            if (f.dev == active_dev) continue;
+            if (f.dev == INPUT_HD_DEV_STEAM) {
+                opt_group(f.title);
+                if (master_off) opt_disable_next_text(master_note);
+                opt_text_row("##hd_steam_other", menu_text(UI_MENU_HD_STEAM_GRIPS), "", nullptr,
+                             menu_text(UI_MENU_HD_STEAM_GRIPS_DESC), false);
+                continue;
+            }
+            if (!hd_rumble_has_rows(opt_n, 0, f.dev, -1, 0)) continue;
+            opt_group(f.title);
+            if (f.dev == INPUT_HD_DEV_DUALSENSE) {
+                hd_rumble_draw_dualsense_basic(opt_n, 2, 0, INPUT_HD_LINK_NONE, master_off, master_note);
+            } else {
+                for (int i = 0; i < opt_n; i++) {
+                    const RenHdcOption *o = rh_option_at(i);
+                    if (!hd_rumble_opt_supported(o) || !strcmp(o->key, "enable_hd_rumble")) continue;
+                    if (o->tier != 0 || (o->devices & f.dev) == 0) continue;
+                    hd_rumble_option_row(i, 2, 0, INPUT_HD_LINK_NONE, master_off, master_note);
+                }
+            }
+        }
+    }
+
+    if (ImGui::CollapsingHeader(menu_text(UI_MENU_HD_ADVANCED))) {
+        bool rec = hd_rumble_is_recommended(opt_n, master_on);
+        if (master_off) opt_disable_next_text(master_note);
+        if (opt_button("##hd_reset", UI_MENU_HD_RESET, UI_MENU_HD_RESET_DESC,
+                       menu_text(rec ? UI_MENU_HD_RECOMMENDED : UI_MENU_HD_CUSTOM)) &&
+            master_on) {
+            rh_option_reset();
+            cfg_set("TOTK_HD_RUMBLE", "1");
+            opt_save_soon();
+        }
+        if (hd_rumble_has_rows(opt_n, 1, 15, -1, 1)) {
+            opt_group(UI_MENU_HD_FAM_GENERAL);
+            hd_rumble_draw_group(opt_n, 1, 3, 15, -1, true, active_dev, active_link, master_off, master_note);
+        }
+        if (hd_rumble_has_rows(opt_n, 1, INPUT_HD_DEV_SWITCH, INPUT_HD_LINK_USB, 1)) {
+            opt_group(UI_MENU_HD_FAM_SWITCH_USB);
+            hd_rumble_draw_group(opt_n, 1, 3, INPUT_HD_DEV_SWITCH, INPUT_HD_LINK_USB, true, active_dev, active_link,
+                                 master_off, master_note);
+        }
+        if (hd_rumble_has_rows(opt_n, 1, INPUT_HD_DEV_SWITCH, INPUT_HD_LINK_BT, 1)) {
+            opt_group(UI_MENU_HD_FAM_SWITCH_BT);
+            hd_rumble_draw_group(opt_n, 1, 3, INPUT_HD_DEV_SWITCH, INPUT_HD_LINK_BT, true, active_dev, active_link,
+                                 master_off, master_note);
+        }
+        if (hd_rumble_has_rows(opt_n, 1, INPUT_HD_DEV_DUALSENSE, -1, 1)) {
+            opt_group(UI_MENU_HD_FAM_DUALSENSE);
+            hd_rumble_draw_group(opt_n, 1, 3, INPUT_HD_DEV_DUALSENSE, -1, true, active_dev, active_link,
+                                 master_off, master_note);
+        }
+        if (hd_rumble_has_rows(opt_n, 1, INPUT_HD_DEV_XBOX, -1, 1)) {
+            opt_group(UI_MENU_HD_FAM_XBOX);
+            hd_rumble_draw_group(opt_n, 1, 3, INPUT_HD_DEV_XBOX, -1, true, active_dev, active_link,
+                                 master_off, master_note);
+        }
+    }
+
+    ImGui::PopStyleColor(3);
+}
+#else
+static void rows_hd_rumble(float) {}
+#endif
+
 static void tab_controls(float scale) {
     opt_begin("##controls", scale);
     static const UiTextId layout[] = {UI_MENU_PAD_LAYOUT_AUTO, UI_MENU_PAD_LAYOUT_NINTENDO, UI_MENU_PAD_LAYOUT_XBOX};
@@ -1174,9 +1483,6 @@ static void tab_controls(float scale) {
             input_motion_calibrate();
     }
     opt_toggle("TOTK_GYRO_AUTO_BIAS", UI_MENU_GYRO_AUTO_BIAS, UI_MENU_GYRO_AUTO_BIAS_DESC);
-    opt_slider("TOTK_RUMBLE_STRENGTH", UI_MENU_RUMBLE_STRENGTH, 0, 300, UI_MENU_RUMBLE_STRENGTH_DESC, 10, "%.0f %%");
-    opt_slider("TOTK_RUMBLE_CURVE", UI_MENU_RUMBLE_CURVE, 0.2f, 1.5f, UI_MENU_RUMBLE_CURVE_DESC, 0.05f, "%.2f");
-    opt_toggle("TOTK_RUMBLE_TRIGGERS", UI_MENU_RUMBLE_TRIGGERS, UI_MENU_RUMBLE_TRIGGERS_DESC);
     static const UiTextId mouse_modes[] = {UI_MENU_MOUSE_STICK, UI_MENU_MOUSE_DIRECT};
     opt_choice("TOTK_MOUSE_MODE", UI_MENU_MOUSE_MODE, mouse_modes, 2, UI_MENU_MOUSE_MODE_DESC);
     opt_slider("TOTK_MOUSE_SENS", UI_MENU_MOUSE_SENS, 0, 10, UI_MENU_MOUSE_SENS_DESC, 0.1f, "%.1f");
@@ -1189,6 +1495,11 @@ static void tab_controls(float scale) {
     row_walk_key();
     opt_slider("TOTK_WALK_SCALE", UI_MENU_WALK_SCALE, 0.2f, 0.9f, UI_MENU_WALK_SCALE_DESC, 0.01f, "%.2f");
     rows_freecam();
+    opt_group(UI_MENU_GROUP_HD_RUMBLE);
+    opt_slider("TOTK_RUMBLE_STRENGTH", UI_MENU_RUMBLE_STRENGTH, 0, 300, UI_MENU_RUMBLE_STRENGTH_DESC, 10, "%.0f %%");
+    opt_slider("TOTK_RUMBLE_CURVE", UI_MENU_RUMBLE_CURVE, 0.2f, 1.5f, UI_MENU_RUMBLE_CURVE_DESC, 0.05f, "%.2f");
+    opt_toggle("TOTK_RUMBLE_TRIGGERS", UI_MENU_RUMBLE_TRIGGERS, UI_MENU_RUMBLE_TRIGGERS_DESC);
+    rows_hd_rumble(scale);
     rows_gameplay_tweaks();
     // Analog sticks: one dead zone row per stick, falling back to TOTK_STICK_DEADZONE (both sticks) while unset. With
     // a gamepad connected each row shows its stick's deflection now, before the dead zone: a drifting stick's resting
