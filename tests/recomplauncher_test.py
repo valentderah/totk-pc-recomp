@@ -25,8 +25,22 @@ class ManifestTest(unittest.TestCase):
         text = json.dumps(MANIFEST)
         for path in re.findall(r'\{install\}/([^"/]+)', text):
             self.assertEqual(path, rl.GAME_DIR)
-        for program in MANIFEST['start']['program']:
-            self.assertTrue(program.startswith(rl.GAME_DIR + '/'), program)
+        self.assertEqual(MANIFEST['folders']['game'], [{'path': '{install}/' + rl.GAME_DIR}])
+
+    def test_start_and_prepare_run_the_shipped_programs(self):
+        # The launcher's guide: start.program is the program the release ships (TotK-Setup.exe --play, AppRun --play),
+        # never the built game; the AppImage entry stands for its AppRun.
+        launcher = (ROOT / 'installer' / 'launcher' / 'launcher.c').read_text(encoding='utf-8')
+        apprun = (ROOT / 'tools' / 'make_release_linux.py').read_text(encoding='utf-8')
+        release = (ROOT / 'tools' / 'make_release.py').read_text(encoding='utf-8')
+        self.assertEqual(MANIFEST['start'], {'program': ['TotK-Setup.exe', 'TotK-Setup-x86_64.AppImage'],
+                                             'args': ['--play']})
+        self.assertIn('L"--play"', launcher)
+        self.assertIn(f'"$HERE/{rl.GAME_DIR}/totk"', apprun)
+        self.assertIn('if [ "$1" = "--play" ]', apprun)
+        self.assertEqual(MANIFEST['prepare']['program'], ['recomplauncher.cmd', 'TotK-Setup-x86_64.AppImage'])
+        self.assertIn("'recomplauncher.cmd'", release)
+        self.assertIn('if [ "$1" = "--launcher-prepare" ]', apprun)
 
     def test_input_ids_are_the_ones_errors_name(self):
         ids = {i['id'] for i in MANIFEST['inputs']}

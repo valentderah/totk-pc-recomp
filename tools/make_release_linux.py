@@ -449,6 +449,13 @@ fi
 if [ "$1" = "--launcher-prepare" ]; then
     exec "$HERE/python/bin/python3" -m installer.recomplauncher "$@"
 fi
+# RecompLauncher's start (recomplauncher.json "start"): the game the setup built into game/, in its folder; exit code 2
+# without one, as TotK-Setup.exe --play (installer/launcher/launcher.c).
+if [ "$1" = "--play" ]; then
+    shift
+    [ -x "$HERE/game/totk" ] || exit 2
+    cd "$HERE/game" && exec ./totk "$@"
+fi
 exec "$HERE/python/bin/python3" -m installer.gui "$@"
 '''
 

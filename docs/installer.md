@@ -303,8 +303,11 @@ repository's root; the copy in the repository alone does nothing.
 - **Language**: the launcher's Language setting writes `lang` into `game/totk.ini`; each setup run passes that language
   on, so the setup keeps it. Before the first install the system's language is used, as in the window. A first install
   accepts a `game/` that holds only `totk.ini` (the check's empty-folder rule).
-- **Play**: the launcher starts `game/totk.exe` (`game/totk` on Linux) directly. Its settings edit `game/totk.ini`; it backs
-  up `game/profile/` and opens `game/logs/` and `game/mods/`.
+- **Play**: the launcher starts the program the release ships, as its guide asks: `TotK-Setup.exe --play`
+  (`installer/launcher/launcher.c`) or AppRun `--play`, which start `game/totk.exe` (`game/totk`) in its folder with
+  the rest of the command line and exit with its exit code (2 when the game is not built). Its settings edit
+  `game/totk.ini`; it backs up `game/profile/` and opens `game/logs/` and `game/mods/`. `folders.game` names `game/`,
+  so with `keeps_copy` an update rebuilds from what the setup kept there without asking for the game files again.
 - `tests/recomplauncher_test.py` checks the file against the setup (paths, input ids, arguments, ini keys, languages)
   and the event translation. The launcher's schema is at https://recomplauncher.com/schema/recomplauncher.json.
 

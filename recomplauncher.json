@@ -60,7 +60,8 @@
     ]
   },
   "start": {
-    "program": ["game/totk.exe", "game/totk"]
+    "program": ["TotK-Setup.exe", "TotK-Setup-x86_64.AppImage"],
+    "args": ["--play"]
   },
   "config": [
     { "id": "main", "format": "ini", "file": [{ "path": "{install}/game/totk.ini" }] }
@@ -190,6 +191,7 @@
   ],
   "saves": ["{install}/game/profile"],
   "folders": {
+    "game": [{ "path": "{install}/game" }],
     "saves": [{ "path": "{install}/game/profile" }],
     "logs": [{ "path": "{install}/game/logs" }],
     "mods": [{ "path": "{install}/game/mods" }]
