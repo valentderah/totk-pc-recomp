@@ -256,6 +256,8 @@ enum { G_LEFT = 0x0c, G_ASCENT = 0x0e, G_W = 0x1c, G_H = 0x1e, G_BITS = 0x28 };
 // A plotted button glyph's cell, rasterized in every style while the font thread plots (no engine use elsewhere):
 // a style change then only copies bytes into the cell, from any thread, as the game's plot (main+0xcd8810) writes
 // them: rows cleared across the glyph's width + 2, the bitmap one column in, bottom-up rows. Kept inside the old cell.
+// A cell is written only while the texture still holds what it held when captured or last written (seen): a cell the
+// game evicted can keep its node unchanged while another glyph is plotted in its place, and still_there cannot tell.
 enum { MAX_CELLS = 512, MAX_ROW_H = 512, MAX_CELL_W = 512 };   // every plotted button glyph must be held: it starts as a sizer
 typedef struct {
     uint64_t node, cache;
@@ -266,6 +268,7 @@ typedef struct {
     uint8_t *texture;   // the cache texture's CPU address
     uint32_t tw, th;
     uint8_t *px[STYLES];   // each style's rows (rows x (w + 2) bytes), allocated for the cell's size
+    uint8_t *seen;         // the cell's rows in the texture when captured or last written (same size, same block)
 } Cell;
 static Cell cells[MAX_CELLS];
 static volatile int cell_count;
@@ -474,19 +477,48 @@ static void raster_style(Cpu *c, Cell *e, int style) {
     release(c, engine, g);
 }
 
-static void show(Cell *e, int style) {
+// Row r of e's cell in the texture, NULL for a row outside it (bottom-up rows, as the plot writes them)
+static uint8_t *cell_row(const Cell *e, int r) {
+    uint32_t ty = e->y + (uint32_t)r;
+    if (ty >= e->th || (uint32_t)(e->x + e->w + 2) > e->tw) return NULL;
+    return e->texture + (uint64_t)(e->th - 1 - ty) * e->tw + e->x;
+}
+
+static void cell_read(const Cell *e, uint8_t *out) {
     int stride = e->w + 2;
     for (int r = 0; r < e->rows; r++) {
-        uint32_t ty = e->y + (uint32_t)r;
-        if (ty >= e->th || (uint32_t)(e->x + stride) > e->tw) continue;
-        memcpy(e->texture + (uint64_t)(e->th - 1 - ty) * e->tw + e->x, e->px[style] + r * stride, (size_t)stride);
+        const uint8_t *row = cell_row(e, r);
+        if (row) memcpy(out + r * stride, row, (size_t)stride);
     }
 }
 
+// Writes style's rows into e's cell: 1, or 0 when the texture no longer holds what was seen there (another glyph
+// took the cell), which drops the cell unwritten
+static int show(Cell *e, int style) {
+    int stride = e->w + 2;
+    for (int r = 0; r < e->rows; r++) {
+        const uint8_t *row = cell_row(e, r);
+        if (row && memcmp(row, e->seen + r * stride, (size_t)stride)) {
+            e->node = 0;
+            return 0;
+        }
+    }
+    for (int r = 0; r < e->rows; r++) {
+        uint8_t *row = cell_row(e, r);
+        if (row) memcpy(row, e->px[style] + r * stride, (size_t)stride);
+    }
+    memcpy(e->seen, e->px[style], (size_t)e->rows * stride);
+    return 1;
+}
+
 static int show_all(int style) {
-    int n = 0;
+    int n = 0, taken = 0;
     for (int i = 0; i < cell_count; i++)
-        if (cells[i].node && still_there(&cells[i])) show(&cells[i], style), n++;
+        if (cells[i].node && still_there(&cells[i])) {
+            if (show(&cells[i], style)) n++;
+            else taken++;
+        }
+    if (taken) rt_log("font: %d button cell(s) hold another glyph now: dropped, left as the game drew them", taken);
     return n;
 }
 
@@ -531,12 +563,13 @@ static int capture_cache(Cpu *c, uint64_t cache) {
             int row_h = (int)(uint32_t)rt_call(c, U64(cache + C_ROW_HEIGHT_FN), 1, (uint64_t)U8(node + N_ROW_CLASS));
             int w = U16(node + N_W);
             if (row_h <= 0 || row_h > MAX_ROW_H || w <= 0 || w + 2 > MAX_CELL_W) continue;
-            uint8_t *pix = malloc((size_t)STYLES * row_h * (w + 2));
+            uint8_t *pix = malloc((size_t)(STYLES + 1) * row_h * (w + 2));
             if (!pix) continue;
             Cell *e = &cells[slot];
             e->node = 0;
             free(e->px[0]);   // (a slot of a cell the game dropped)
             for (int st = 0; st < STYLES; st++) e->px[st] = pix + (size_t)st * row_h * (w + 2);
+            e->seen = pix + (size_t)STYLES * row_h * (w + 2);
             e->cache = cache, e->code = U32(node + N_CODE), e->face = face, e->size = U16(node + N_SIZE);
             e->outlined = U8(U64(cache + C_OUTLINE) + face) != 0;
             e->x = U16(node + N_X), e->y = U16(node + N_Y), e->w = (uint16_t)w, e->rows = row_h;
@@ -544,6 +577,7 @@ static int capture_cache(Cpu *c, uint64_t cache) {
             uint64_t mem = U64(cache + C_MEM);
             e->texture = (uint8_t *)(uintptr_t)(rt_call(c, main_base() + FN_MEM_BEGIN, 1, mem) + U64(cache + C_MEM_OFF));
             for (int st = 0; st < STYLES; st++) raster_style(c, e, st);
+            cell_read(e, e->seen);   // the glyph the game just plotted there
             e->node = node;
             if (slot == cell_count) cell_count = slot + 1;
             added++;
