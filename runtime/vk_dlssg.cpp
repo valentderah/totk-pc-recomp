@@ -186,6 +186,10 @@ static struct {
     uint32_t sc_w, sc_h;
     VkFormat sc_fmt;
     uint64_t presents, last_state_present;
+    unsigned ov_ver = ~0u;       // cfg_version when ov_on was read
+    int ov_on;                   // the performance overlay is on (TOTK_PERF_OVERLAY): the state is read every present
+    volatile uint64_t extra_shown;   // pictures Streamline presented beyond the game's own (vk_dlssg_extra_presented)
+    volatile int generating;         // the last game present came out as more than one picture (vk_dlssg_generating)
     // replay thread
     volatile uint64_t last_tag_frame;   // the last frame tagged (the present thread turns generation off without tags)
     uint64_t tags, tag_fail, cuts;
@@ -300,6 +304,8 @@ extern "C" int vk_dlssg_available(void) { return S.up && S.supported; }
 extern "C" int vk_dlssg_live(void) { return vk_dlssg_available() && __atomic_load_n(&S.last_tag_frame, __ATOMIC_RELAXED) != 0; }
 extern "C" unsigned vk_dlssg_max_multiplier(void) { return __atomic_load_n(&S.max_multiplier, __ATOMIC_RELAXED); }
 extern "C" uint64_t vk_dlssg_frame_period_ns(void) { return __atomic_load_n(&S.period_ns, __ATOMIC_RELAXED); }
+extern "C" uint64_t vk_dlssg_extra_presented(void) { return __atomic_load_n(&S.extra_shown, __ATOMIC_RELAXED); }
+extern "C" int vk_dlssg_generating(void) { return __atomic_load_n(&S.generating, __ATOMIC_RELAXED); }
 
 static sl::FrameToken *token(uint64_t id) {
     sl::FrameToken *t = nullptr;
@@ -345,11 +351,25 @@ extern "C" void vk_dlssg_before_present(uint32_t sc_w, uint32_t sc_h, VkFormat s
     uint64_t now = vk_reflex_frame();
     int on = last && now - last < 4 && !__atomic_load_n(&S.menu, __ATOMIC_RELAXED);
     unsigned max_multiplier = vk_dlssg_max_multiplier();
-    if (S.presents == 1 || S.presents - S.last_state_present >= (max_multiplier ? 600u : 60u)) {
-        S.last_state_present = S.presents;
+    if (cfg_version() != S.ov_ver) {
+        S.ov_ver = cfg_version();
+        S.ov_on = strcmp(cfg_value("TOTK_PERF_OVERLAY"), "off") != 0;
+        if (!S.ov_on) __atomic_store_n(&S.generating, 0, __ATOMIC_RELAXED);
+    }
+    int periodic = S.presents == 1 || S.presents - S.last_state_present >= (max_multiplier ? 600u : 60u);
+    if (periodic || S.ov_on) {
+        if (periodic) S.last_state_present = S.presents;
         sl::DLSSGState st{};
+        // the state is read here, on the present thread, as Streamline asks: numFramesActuallyPresented is the number of
+        // pictures the last game present came out as. With the overlay on it is read every present and the pictures
+        // beyond the game's own are counted, so the overlay's rate over a window is the pictures actually shown.
         if (slDLSSGGetState(kViewport, st, nullptr) == sl::Result::eOk) {
-            if (st.numFramesToGenerateMax) {
+            if (S.ov_on) {
+                unsigned n = st.numFramesActuallyPresented;
+                if (n > 1) __atomic_add_fetch(&S.extra_shown, n - 1, __ATOMIC_RELAXED);
+                __atomic_store_n(&S.generating, n > 1, __ATOMIC_RELAXED);
+            }
+            if (periodic && st.numFramesToGenerateMax) {
                 unsigned reported = st.numFramesToGenerateMax + 1;
                 if (reported != max_multiplier) {
                     unsigned requested = S.requested_frames + 1;
@@ -360,7 +380,7 @@ extern "C" void vk_dlssg_before_present(uint32_t sc_w, uint32_t sc_h, VkFormat s
                 }
             }
             static unsigned said_status = ~0u;
-            if ((unsigned)st.status != said_status || cfg_bool("TOTK_DLSSG_VERBOSE")) {
+            if (periodic && ((unsigned)st.status != said_status || cfg_bool("TOTK_DLSSG_VERBOSE"))) {
                 said_status = (unsigned)st.status;
                 rt_log("dlssg: state: status %#x%s%s%s%s, up to %u generated frames, %.0f MB, %u output frames in "
                        "the last game present", (unsigned)st.status,
@@ -868,6 +888,8 @@ extern "C" int vk_dlssg_available(void) { return 0; }
 extern "C" int vk_dlssg_live(void) { return 0; }
 extern "C" unsigned vk_dlssg_max_multiplier(void) { return 0; }
 extern "C" uint64_t vk_dlssg_frame_period_ns(void) { return 0; }
+extern "C" uint64_t vk_dlssg_extra_presented(void) { return 0; }
+extern "C" int vk_dlssg_generating(void) { return 0; }
 extern "C" void vk_dlssg_marker(int marker, uint64_t frame_id) { (void)marker, (void)frame_id; }
 extern "C" void vk_dlssg_sleep(uint64_t frame_id) { (void)frame_id; }
 extern "C" void vk_dlssg_before_present(uint32_t sc_w, uint32_t sc_h, VkFormat sc_fmt) {

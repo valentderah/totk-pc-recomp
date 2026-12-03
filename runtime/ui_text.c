@@ -70,7 +70,7 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_PERF_OFF] = "Off", [UI_MENU_PERF_FPS] = "FPS", [UI_MENU_PERF_FULL] = "Full",
     // printf format of the overlay line in FPS mode: the frame rate
     [UI_PERF_LINE_FPS] = "%.0f fps",
-    [UI_PERF_LINE_FPS_GEN] = "%.0f fps drawn, %.0f shown",
+    [UI_PERF_LINE_FPS_GEN] = "FG: %.0f FPS: %.0f",
     [UI_MENU_GRAPHICS] = "Picture",
     [UI_MENU_OUTPUT_RES] = "Game resolution",
     [UI_MENU_OUTPUT_RES_DESC] = "The size the game draws its picture and interface in. Above 1920 x 1080 the game needs "
@@ -752,7 +752,7 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
                                   "режимы.",
     [UI_MENU_PERF_OFF] = "Выкл.", [UI_MENU_PERF_FPS] = "FPS", [UI_MENU_PERF_FULL] = "Полный",
     [UI_PERF_LINE_FPS] = "%.0f к/с",
-    [UI_PERF_LINE_FPS_GEN] = "%.0f к/с отрисовано, %.0f показано",
+    [UI_PERF_LINE_FPS_GEN] = "FG: %.0f FPS: %.0f",
     [UI_MENU_GRAPHICS] = "Изображение",
     [UI_MENU_OUTPUT_RES] = "Разрешение игры",
     [UI_MENU_OUTPUT_RES_DESC] = "Размер, в котором игра рисует картинку и интерфейс. Выше 1920 × 1080 игре нужно больше "
@@ -1477,7 +1477,7 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
                                   "renderização. F10 alterna os modos.",
     [UI_MENU_PERF_OFF] = "Desligado", [UI_MENU_PERF_FPS] = "FPS", [UI_MENU_PERF_FULL] = "Completo",
     [UI_PERF_LINE_FPS] = "%.0f fps",
-    [UI_PERF_LINE_FPS_GEN] = "%.0f fps desenhados, %.0f exibidos",
+    [UI_PERF_LINE_FPS_GEN] = "FG: %.0f FPS: %.0f",
     [UI_MENU_GRAPHICS] = "Imagem",
     [UI_MENU_OUTPUT_RES] = "Resolução do jogo",
     [UI_MENU_OUTPUT_RES_DESC] = "O tamanho em que o jogo desenha a imagem e a interface. Acima de 1920 x 1080 o jogo "
@@ -2211,7 +2211,7 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_PERF_FULL] = "完整",
 
     [UI_PERF_LINE_FPS] = "%.0f fps",
-    [UI_PERF_LINE_FPS_GEN] = "绘制 %.0f fps，显示 %.0f",
+    [UI_PERF_LINE_FPS_GEN] = "FG: %.0f FPS: %.0f",
 
     [UI_MENU_GRAPHICS] = "画面",
     [UI_MENU_OUTPUT_RES] = "游戏分辨率",
@@ -2953,7 +2953,7 @@ static const char *const text_de[UI_TEXT_COUNT] = {
     [UI_MENU_PERF_FPS] = "FPS",
     [UI_MENU_PERF_FULL] = "Voll",
     [UI_PERF_LINE_FPS] = "%.0f FPS",
-    [UI_PERF_LINE_FPS_GEN] = "%.0f FPS gezeichnet, %.0f angezeigt",
+    [UI_PERF_LINE_FPS_GEN] = "FG: %.0f FPS: %.0f",
     [UI_MENU_GRAPHICS] = "Bild",
     [UI_MENU_OUTPUT_RES] = "Spielauflösung",
     [UI_MENU_OUTPUT_RES_DESC] = "Die Größe, in der das Spiel Bild und Oberfläche zeichnet. Über 1920 x 1080 braucht "
@@ -3891,7 +3891,7 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
     [UI_MENU_PERF_FPS] = "IPS",
     [UI_MENU_PERF_FULL] = "Complet",
     [UI_PERF_LINE_FPS] = "%.0f IPS",
-    [UI_PERF_LINE_FPS_GEN] = "%.0f IPS dessinées, %.0f affichées",
+    [UI_PERF_LINE_FPS_GEN] = "FG: %.0f FPS: %.0f",
     [UI_MENU_GRAPHICS] = "Image",
     [UI_MENU_OUTPUT_RES] = "Résolution du jeu",
     [UI_MENU_OUTPUT_RES_DESC] = "La taille dans laquelle le jeu dessine son image et son interface. Au-delà de 1920 x "
@@ -4852,7 +4852,7 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_MENU_PERF_FPS] = "FPS",
     [UI_MENU_PERF_FULL] = "Completo",
     [UI_PERF_LINE_FPS] = "%.0f fps",
-    [UI_PERF_LINE_FPS_GEN] = "%.0f fps dibujados, %.0f mostrados",
+    [UI_PERF_LINE_FPS_GEN] = "FG: %.0f FPS: %.0f",
     [UI_MENU_GRAPHICS] = "Imagen",
     [UI_MENU_OUTPUT_RES] = "Resolución del juego",
     [UI_MENU_OUTPUT_RES_DESC] = "El tamaño en el que el juego dibuja su imagen e interfaz. Por encima de 1920 x 1080 "
@@ -5796,7 +5796,7 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_PERF_FPS] = "FPS",
     [UI_MENU_PERF_FULL] = "Completo",
     [UI_PERF_LINE_FPS] = "%.0f fps",
-    [UI_PERF_LINE_FPS_GEN] = "%.0f fps disegnati, %.0f mostrati",
+    [UI_PERF_LINE_FPS_GEN] = "FG: %.0f FPS: %.0f",
     [UI_MENU_GRAPHICS] = "Immagine",
     [UI_MENU_OUTPUT_RES] = "Risoluzione del gioco",
     [UI_MENU_OUTPUT_RES_DESC] = "La dimensione in cui il gioco disegna immagine e interfaccia. Sopra 1920 x 1080 il "
@@ -6742,7 +6742,7 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
     [UI_MENU_PERF_FPS] = "FPS",
     [UI_MENU_PERF_FULL] = "Volledig",
     [UI_PERF_LINE_FPS] = "%.0f fps",
-    [UI_PERF_LINE_FPS_GEN] = "%.0f fps getekend, %.0f getoond",
+    [UI_PERF_LINE_FPS_GEN] = "FG: %.0f FPS: %.0f",
     [UI_MENU_GRAPHICS] = "Beeld",
     [UI_MENU_OUTPUT_RES] = "Spelresolutie",
     [UI_MENU_OUTPUT_RES_DESC] = "De grootte waarin het spel zijn beeld en interface tekent. Boven 1920 x 1080 heeft "
@@ -7669,7 +7669,7 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_PERF_FPS] = "FPS",
     [UI_MENU_PERF_FULL] = "詳細",
     [UI_PERF_LINE_FPS] = "%.0f fps",
-    [UI_PERF_LINE_FPS_GEN] = "描画 %.0f fps、表示 %.0f",
+    [UI_PERF_LINE_FPS_GEN] = "FG: %.0f FPS: %.0f",
     [UI_MENU_GRAPHICS] = "画質",
     [UI_MENU_OUTPUT_RES] = "ゲーム解像度",
     [UI_MENU_OUTPUT_RES_DESC] = "ゲームが画面とインターフェースを描く大きさです。1920 x 1080 を超えると、ビデオメモリと GPU 時間がより多く必要になります。横長の比率 (21:9) "
@@ -8452,7 +8452,7 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_PERF_FPS] = "FPS",
     [UI_MENU_PERF_FULL] = "상세",
     [UI_PERF_LINE_FPS] = "%.0f fps",
-    [UI_PERF_LINE_FPS_GEN] = "%.0f fps 렌더링, %.0f 표시",
+    [UI_PERF_LINE_FPS_GEN] = "FG: %.0f FPS: %.0f",
     [UI_MENU_GRAPHICS] = "그래픽",
     [UI_MENU_OUTPUT_RES] = "게임 해상도",
     [UI_MENU_OUTPUT_RES_DESC] = "게임이 화면과 인터페이스를 그리는 크기입니다. 1920 x 1080을 넘으면 비디오 메모리와 GPU 시간이 더 필요합니다. 더 넓은 비율(21:9)은 "
@@ -9220,7 +9220,7 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
                                   "chế độ.",
     [UI_MENU_PERF_OFF] = "Tắt", [UI_MENU_PERF_FPS] = "FPS", [UI_MENU_PERF_FULL] = "Đầy đủ",
     [UI_PERF_LINE_FPS] = "%.0f fps",
-    [UI_PERF_LINE_FPS_GEN] = "%.0f fps drawn, %.0f shown",
+    [UI_PERF_LINE_FPS_GEN] = "FG: %.0f FPS: %.0f",
     [UI_MENU_GRAPHICS] = "Hình ảnh",
     [UI_MENU_OUTPUT_RES] = "Độ phân giải game",
     [UI_MENU_OUTPUT_RES_DESC] = "Kích thước game dùng để vẽ hình ảnh và giao diện. Trên 1920 x 1080 game cần nhiều bộ nhớ "

@@ -51,6 +51,10 @@ int vk_dlssg_live(void);
 unsigned vk_dlssg_max_multiplier(void);
 // Rendered-frame interval for dlssg_fps while generating, or 0 when the game runs at its normal limit.
 uint64_t vk_dlssg_frame_period_ns(void);
+// For the performance overlay (read from any thread; counted only while it is on): the pictures Streamline presented
+// beyond the game's own since the start, and 1 while the last game present came out as more than one picture.
+uint64_t vk_dlssg_extra_presented(void);
+int vk_dlssg_generating(void);
 
 // PC latency markers (sl::PCLMarker: 0 simulation start .. 5 present end) and the Reflex sleep, for frame id. The
 // markers use the swapchain, which Vulkan wants externally synchronised with the acquire and the present: the caller
