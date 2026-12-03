@@ -324,13 +324,13 @@ int rec_end_cb(VkCommandBuffer cb, int crumb, uint64_t n) {
     return 1;
 }
 
-// At most two command buffers and one signal: the shape vk_sync.c submits. The only pNext it chains is Reflex's
+// At most two command buffers and two signals (the timeline and the part semaphore): the shapes vk_sync.c submits. The only pNext it chains is Reflex's
 // VkLatencySubmissionPresentIdNV (vk_sync_submit), carried as its present ID.
 typedef struct {
     uint32_t ncb, nsig, has_pid;
     uint64_t present_id;
     VkCommandBufferSubmitInfo cbi[2];
-    VkSemaphoreSubmitInfo sig;
+    VkSemaphoreSubmitInfo sig[2];
 } A_Submit;
 VkResult rec_submit(const VkSubmitInfo2 *si) {
     if (!sub_pending) {
@@ -342,7 +342,7 @@ VkResult rec_submit(const VkSubmitInfo2 *si) {
     sub_pending = 0;
     const VkBaseInStructure *nx = si->pNext;
     int pid = nx && nx->sType == VK_STRUCTURE_TYPE_LATENCY_SUBMISSION_PRESENT_ID_NV && !nx->pNext;
-    if (si->commandBufferInfoCount > 2 || si->signalSemaphoreInfoCount > 1 || si->waitSemaphoreInfoCount ||
+    if (si->commandBufferInfoCount > 2 || si->signalSemaphoreInfoCount > 2 || si->waitSemaphoreInfoCount ||
         (nx && !pid))
         rt_fatal("vk_rec: a submission of %u command buffers, %u waits and %u signals the recorder cannot carry",
                  si->commandBufferInfoCount, si->waitSemaphoreInfoCount, si->signalSemaphoreInfoCount);
@@ -351,7 +351,7 @@ VkResult rec_submit(const VkSubmitInfo2 *si) {
     a->ncb = si->commandBufferInfoCount, a->nsig = si->signalSemaphoreInfoCount;
     if (pid) a->has_pid = 1, a->present_id = ((const VkLatencySubmissionPresentIdNV *)nx)->presentID;
     for (uint32_t i = 0; i < a->ncb; i++) a->cbi[i] = si->pCommandBufferInfos[i];
-    if (a->nsig) a->sig = si->pSignalSemaphoreInfos[0];
+    for (uint32_t i = 0; i < a->nsig; i++) a->sig[i] = si->pSignalSemaphoreInfos[i];
     __atomic_store_n(&q_subs, q_subs + 1, __ATOMIC_RELEASE);
     RS_.submits++;
     // TOTK_REC_ASYNC=1 (default): the submitting thread goes on while the recorder catches up with the part and submits
@@ -375,7 +375,7 @@ static void submit_run(const A_Submit *a) {
     VkSubmitInfo2 si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .pNext = a->has_pid ? &lsid : NULL,
                         .commandBufferInfoCount = a->ncb,
                         .pCommandBufferInfos = a->cbi, .signalSemaphoreInfoCount = a->nsig,
-                        .pSignalSemaphoreInfos = a->nsig ? &a->sig : NULL};
+                        .pSignalSemaphoreInfos = a->nsig ? a->sig : NULL};
     vk_queue_lock();
     VkResult r = vkQueueSubmit2(vk_ctx()->gfx_queue, 1, &si, VK_NULL_HANDLE);
     vk_queue_unlock();

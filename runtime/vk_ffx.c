@@ -226,16 +226,21 @@ static struct FfxApiResource resource(const VkFfxImage *im, uint32_t usage, uint
 
 // With the game's two or three frames in flight the dispatch FFX_QUEUED - 1 back is long done; should it not be, its
 // submission is waited for here (counted), as vk_fsr3.cpp wait_ring does for FSR 3.1.
-static void wait_ring(uint64_t fence) {
+static int wait_ring(uint64_t fence) {
     if (F.n >= FFX_QUEUED - 1) {
         uint64_t back = F.ring[(F.n + 1) % FFX_QUEUED];
         if (back && vk_sync_fence_done() < back) {
             if (!F.waits++) rt_log("fsr4: waiting for the submission of a dispatch %d back (more frames in flight than "
                                    "the SDK's rings hold)", FFX_QUEUED - 1);
-            vk_sync_fence_wait(back, 2000000000ull);
+            if (!vk_sync_fence_wait(back, 2000000000ull)) {   // stuck or lost: the SDK would destroy views it reads
+                rt_log("fsr4: the submission %llu of a dispatch %d back is not done after 2 s: FSR 4 off for this run",
+                       (unsigned long long)back, FFX_QUEUED - 1);
+                return 0;
+            }
         }
     }
     F.ring[F.n % FFX_QUEUED] = fence;
+    return 1;
 }
 
 int vk_ffx_dispatch(VkCommandBuffer cb, const VkFfxDispatch *d) {
@@ -243,7 +248,11 @@ int vk_ffx_dispatch(VkCommandBuffer cb, const VkFfxDispatch *d) {
     uint32_t ow = d->out.width, oh = d->out.height;
     if (!F.ctx || ow != F.ow || oh != F.oh) {
         if (F.ctx) {
-            vkDeviceWaitIdle(vk_ctx()->device);   // what the old context recorded is queued or submitted
+            // what the old context recorded is queued or submitted; the idle wait needs every queue's lock, since the
+            // present thread and upload batches submit meanwhile
+            vk_queue_lock();
+            vkDeviceWaitIdle(vk_ctx()->device);
+            vk_queue_unlock();
             destroy();
         }
         if (!create(ow, oh)) return F.failed = 1, 0;
@@ -253,7 +262,7 @@ int vk_ffx_dispatch(VkCommandBuffer cb, const VkFfxDispatch *d) {
                d->color.height, F.ow, F.oh);
         return F.failed = 1, 0;
     }
-    wait_ring(d->fence);
+    if (!wait_ring(d->fence)) return F.failed = 1, 0;
     struct ffxDispatchDescUpscale u;
     memset(&u, 0, sizeof u);
     u.header.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE;
@@ -289,7 +298,9 @@ int vk_ffx_dispatch(VkCommandBuffer cb, const VkFfxDispatch *d) {
 void vk_ffx_release(void) {
     const VkCtx *c = vk_ctx();
     if (!F.ctx || !c || !c->device) return;
+    vk_queue_lock();
     vkDeviceWaitIdle(c->device);
+    vk_queue_unlock();
     if (F.waits) rt_log("fsr4: %llu dispatches waited for an earlier one's submission", (unsigned long long)F.waits);
     destroy();
 }

@@ -578,6 +578,10 @@ static void res_shadow_range(void) {
 // The grass map's values on page +128..+144 (the grass patch set): extent, step, the two texture sizes, and the
 // half extent main+0x206340c picks instead of the extent. On 1.1.0, +148 holds the reciprocal distance scale for
 // blade and cross-grass selection. Texture sizes stay multiples of 32.
+// grass_cut_px: the side of the smaller texture, the cut map the game's CPU code reads, once the set made it larger
+// than the game's 128; 0 otherwise (res_grass_cut_px).
+static uint32_t grass_cut_px;
+uint32_t res_grass_cut_px(void) { return grass_cut_px; }
 static void res_grass_range(void) {
     int pct = grass_pct(), set = rt_patch_set("grass");
     if (pct == 100) return;
@@ -596,6 +600,7 @@ static void res_grass_range(void) {
         memcpy(page + 148, &inverse, sizeof inverse);
     }
     rt_patch_switch(set, 1);
+    if (t[1] > 128) grass_cut_px = t[1];
     rt_log("resolution: grass map %g m, textures %ux%u and %ux%u (TOTK_GRASS_RANGE=%d)", f[0], t[0], t[0], t[1], t[1],
            pct);
 }
@@ -654,6 +659,21 @@ void res_init(void) {
         }
     } else {
         rt_patch_switch(aspect, 0);   // the page holds no ratio
+    }
+    // The full map draws its names and icon groups only within +-960 x +-540 of its centre, the 1920x1080 layout's half
+    // size (recomp/patches-v143.txt, set mapview). The screen's layout (tools/ultrawide_layout.py) makes the map as wide
+    // or as tall as the screen, which is 960 / k by 540 in those units on a wider screen and 960 by 540 / k on a narrower
+    // one (k: the layout's root scale), so the bounds take that size and the names fill the map (#1560).
+    int mapview = rt_patch_set("mapview");
+    if (mapview >= 0) {
+        int other = !res_is_16x9(R.ow, R.oh);
+        if (other) {
+            float w = (float)(960.0 * fmax(1.0, ratio / game)), h = (float)(540.0 * fmax(1.0, game / ratio));
+            float b[4] = {-w, w, -h, h};
+            memcpy(page + 152, b, sizeof b);   // before the switch: a site that sees it on reads the bounds
+            rt_log("resolution: the map's names and icons within %.0f x %.0f of its centre", w, h);
+        }
+        rt_patch_switch(mapview, other);
     }
     shadow_init(page);
     rt_log("resolution: output %ux%u, scene %ux%u%s; texture heap +%llu KiB", R.ow, R.oh, R.sw, R.sh,

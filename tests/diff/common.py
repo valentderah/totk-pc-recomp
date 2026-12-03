@@ -191,8 +191,9 @@ def compiler():
     return shutil.which('clang') or 'clang'
 
 
-def build_harness(work, bodies, jobs, cflags):
-    """Compile one C function per test body plus harness.c into work/harness[.exe]."""
+def build_harness(work, bodies, jobs, cflags, prelude=''):
+    """Compile one C function per test body plus harness.c into work/harness[.exe]. prelude goes before the tests'
+    #include (the RT_VLOCALS define of a --v-locals run)."""
     cc = compiler()
     env = dict(os.environ)
     if os.name == 'nt' and MSYS_BIN.exists():
@@ -204,7 +205,7 @@ def build_harness(work, bodies, jobs, cflags):
     for j in range(n):
         path = work / f'tests_{j}.c'
         with open(path, 'w') as f:
-            f.write('#include "cpu.h"\n')
+            f.write(prelude + '#include "cpu.h"\n')
             for k in range(j * per, min(len(bodies), (j + 1) * per)):
                 f.write(f'void t{k}(Cpu *c) {{ {bodies[k]} }}\n')
         srcs.append(path)

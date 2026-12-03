@@ -102,6 +102,7 @@ void vk_exec_frame_log(const tex_t *p, uint64_t frame) {
 }
 
 WEAK void vk_exec_ub_flush(VkExec *ex) { (void)ex; }
+WEAK int vk_exec_ub_pending(const VkExec *ex) { return (void)ex, 0; }
 WEAK void vk_exec_ub_foreign(VkExec *ex, uint64_t addr, uint64_t n) { (void)ex, (void)addr, (void)n; }
 WEAK void vk_exec_ub_perf(void) {}
 
@@ -457,6 +458,7 @@ static void resolve_rt_as(VkExec *ex, int peek) {
     ex->pipe.samples = (uint8_t)ex->pass_samples;
     if (memcmp(fmt0, ex->pipe.color_fmt, sizeof fmt0) || ds0[0] != ex->pipe.depth_fmt || ds0[1] != ex->pipe.samples)
         ex->pipe_gen++;   // the pipeline's target formats changed
+    if (memcmp(fmt0, ex->pipe.color_fmt, sizeof fmt0)) ex->ans_ok &= (uint8_t)~2u;   // VkExec.ans_ok
 }
 
 static void resolve_rt(VkExec *ex) { resolve_rt_as(ex, 0); }
@@ -1059,6 +1061,11 @@ static void maybe_split(VkExec *ex) {
     if (split_ns && kern_now_ns() - ex->part_t0 < split_ns) return;   // split_draws stays: the next draw asks again
     ex->split_draws = 0;
     if (ex->recorded == ex->part_start) return;
+    // A part's GPU writes count as landing at its end (vk_mem_mirror_part_end): overlaid uniform updates still waiting
+    // for their copies get them now, behind the barrier, or the copies would land in the next part, after the merge
+    // that closed their ranges and after the part signal a reader of them waits for.
+    if (vk_mem_parts_on() && vk_exec_ub_pending(ex)) vk_exec_barrier(ex);
+    ex->recorded += vk_mem_mirror_part_end(ex->cb, ex->fence);   // the part's mirror writes reach guest memory with it
     ex->cb = vk_sync_split();
     ex->part_start = ex->recorded;
     ex->part_t0 = kern_now_ns();
@@ -1134,11 +1141,13 @@ static int state_op(VkExec *ex, uint32_t op, const void *a) {
     return 1;
 }
 
-// A record the scan planned for this point (vk_contact_plan, vk_dlaa_plan): recorded before the op that triggers it, the
-// draw's pass begun after it as in prepare_draw. The records share their module's pipelines and state, so they go in
-// the scan's order; chunks are taken in order, so the chunk of an earlier record is being recorded or done. DLSS's
+// A record the scan planned for this point (vk_contact_plan, vk_dlaa_plan, vk_dlaa_hud_plan): recorded before the op
+// that triggers it, the draw's pass begun after it as in prepare_draw. The records share their module's pipelines and
+// state, so they go in the scan's order; chunks are taken in order, so the chunk of an earlier record is being recorded or done. DLSS's
 // evaluation reads what the scene's draws noted on the chunks before it (the camera block, the jitter used, the
 // per-object motion list), so it waits until they are recorded; the chunks after it wait for it (a hold, scan_job).
+// Frame generation's copy of the picture before the HUD needs only its turn: the SDK's prepare, recorded with the
+// record at DLSS's point, is an earlier record.
 static uint32_t job_turn;
 static void chunks_wait(int k);
 
@@ -1236,8 +1245,8 @@ static int walk(VkExec *ex, const op_hdr *h, int depth, const op_hdr *stop) {
 // (vk_dlaa_plan); it looks up no
 // shader, pipeline or descriptor and makes no Vulkan call. Where a chunk starts it keeps a copy of that state
 // (VK_EXEC_STATE_BEGIN..END) and how far the scan's lists got: the submission's inline uniform updates (ubo_ptr),
-// RENDER_COND results, planned records (contact shadows, DLSS) and the ops that drop uniform copies (vk_usnap_drop_at,
-// scan_writes), which a chunk takes
+// RENDER_COND results, planned records (contact shadows, DLSS, frame generation's picture before the HUD)
+// and the ops that drop uniform copies (vk_usnap_drop_at, scan_writes), which a chunk takes
 // from the lists instead of from earlier chunks. A chunk starts with every image in GENERAL and ends with a full
 // barrier, as a part of vk_sync_split does, so its recording depends only on the copy and the lists.
 // A chunk can be taken as soon as the scan has placed the next one and the threads finished what the chunks share, which
@@ -1689,6 +1698,8 @@ static void scan_draw(VkExec *s, uint32_t op, const void *a, const op_hdr *h) {
     if (s->pass_noatt) s->rt_resolved = 0;   // sized by this draw's viewport
     resolve_rt_as(s, 1);
     scan_pass(s, h);
+    VkExecJob j;
+    if (vk_dlaa_fg_on && vk_dlaa_hud_plan(s, &j)) scan_job(&j, h);
     vk_dlaa_scan_draw(s);
 }
 
@@ -1779,6 +1790,8 @@ static int state_differs(const VkExec *a, const VkExec *b) {
         e[i]->pass_depth = e[i]->pass_stencil = VK_FORMAT_UNDEFINED, e[i]->pass_ncolor = e[i]->pass_samples = 0;
         memset(e[i]->pipe.color_fmt, 0, sizeof e[i]->pipe.color_fmt);
         e[i]->pipe.depth_fmt = 0, e[i]->pipe.samples = 0;
+        e[i]->ans_ok = 0;   // a cache of pipe, filled when a context looks a shader up
+        memset(e[i]->ans_attr, 0, sizeof e[i]->ans_attr), memset(e[i]->ans_frag, 0, sizeof e[i]->ans_frag);
     }
     const uint8_t *p = (const uint8_t *)&x, *q = (const uint8_t *)&y;
     for (size_t o = VK_EXEC_STATE_BEGIN; o < VK_EXEC_STATE_END; o++)
@@ -1789,6 +1802,7 @@ static int state_differs(const VkExec *a, const VkExec *b) {
 static void record_chunks(VkExec *ex, const uint64_t *handles, int n, const OpCounts *cnt) {
     uint64_t t0 = SC.t0 = kern_now_ns();
     SC.prep_ns += t0 - SC.rec_t0;
+    vk_sync_parts_untracked();   // the chunks' writes are noted on other threads, in parts not known there
     recs_start();
     if (!SC.ch && !(SC.ch = calloc((size_t)SC.chunks + 1, sizeof *SC.ch))) rt_fatal("vk: out of memory");
     while (SC.cupd < cnt->upd) SC.upd = grow_n(SC.upd, &SC.cupd, sizeof *SC.upd);
@@ -1826,6 +1840,9 @@ static void record_chunks(VkExec *ex, const uint64_t *handles, int n, const OpCo
         rt_log("vk_exec: chunked replay: the state after the last chunk differs from the scan's at byte %d of VkExec", o);
     copy_state(ex, s);
     ex->rt_resolved = 0;
+    // The bound slots are the scan's now, not what the last draw of this context bound: bind_sig compares them again
+    // (vk_exec_bind bumps bind_gen only on a bind op that changes them).
+    vk_exec_draw_new_cb(ex);
 }
 
 int vk_exec_replay_workers(void) { return SC.workers; }
@@ -1856,6 +1873,7 @@ static int chunked_on(void) {
 int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t fence) {
     VkExec *ex = &X;
     SC.rec_t0 = kern_now_ns();
+    vk_exec_drawcut_begin();
     if (!x_ready) state_reset(ex), vk_dump_init(), x_ready = 1;
     const tex_t *keep[9];   // the render targets carry over to this submission (set_rt compares them by pointer)
     memcpy(keep, ex->rt.color, sizeof ex->rt.color);
@@ -1892,7 +1910,9 @@ int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t 
         for (int i = 0; i < n; i++) walk(ex, nvn_op_first(handles[i]), 0, NULL);
     }
     vk_exec_pass_end(ex);
-    if (vk_dlaa_fg_on) vk_dlaa_sub_end(ex);   // frame generation after the frame's window texture (vk_dlaa.c)
+    // frame generation after the frame's window texture (vk_dlaa.c); after a chunked replay every chunk is recorded
+    // and submitted, and this goes into the submission's last part
+    if (vk_dlaa_fg_on) vk_dlaa_sub_end(ex);
     x_cur = NULL;
     if (ex->recorded) vk_exec_barrier(ex);   // later submissions see this one's writes
     if (n) ex->recorded += vk_mem_mirror_end(ex->cb, fence), vk_usnap_end(fence);   // VRAM mirror bytes the GPU wrote go back to guest memory

@@ -186,16 +186,23 @@ static FfxResource res(VkImage img, VkFormat f, uint32_t w, uint32_t h, bool wri
 // The backend writes a dispatch's descriptor sets and constants into rings FFX_MAX_QUEUED_FRAMES deep and destroys the
 // image views of the dispatch that many back at the end of each one, without knowing the GPU. With the game's two or
 // three frames in flight that dispatch is long done; should it not be, its submission is waited for here (counted).
-static void wait_ring(uint64_t fence) {
+// A wait that times out (2 s: the GPU is stuck or lost) returns false: the dispatch must not run, since the SDK would
+// destroy views that submission still reads.
+static bool wait_ring(uint64_t fence) {
     if (F.n >= FFX_MAX_QUEUED_FRAMES - 1) {
         uint64_t back = F.ring[(F.n + 1) % FFX_MAX_QUEUED_FRAMES];   // the dispatch FFX_MAX_QUEUED_FRAMES - 1 back
         if (back && vk_sync_fence_done() < back) {
             if (!F.waits++) rt_log("fsr3: waiting for the submission of a dispatch %d back (more frames in flight than "
                                    "the SDK's rings hold)", FFX_MAX_QUEUED_FRAMES - 1);
-            vk_sync_fence_wait(back, 2000000000ull);
+            if (!vk_sync_fence_wait(back, 2000000000ull)) {
+                rt_log("fsr3: the submission %llu of a dispatch %d back is not done after 2 s: FSR 3.1 off for this run",
+                       (unsigned long long)back, FFX_MAX_QUEUED_FRAMES - 1);
+                return false;
+            }
         }
     }
     F.ring[F.n % FFX_MAX_QUEUED_FRAMES] = fence;
+    return true;
 }
 
 extern "C" int fsr3_dispatch(VkCommandBuffer cb, const Fsr3Frame *f) {
@@ -203,7 +210,11 @@ extern "C" int fsr3_dispatch(VkCommandBuffer cb, const Fsr3Frame *f) {
     VkCtx *c = vk_ctx();
     if (!F.live || f->ow != F.ow || f->oh != F.oh) {
         if (F.live) {
-            vkDeviceWaitIdle(c->device);   // what the old context recorded is queued or submitted
+            // what the old context recorded is queued or submitted; the idle wait needs every queue's lock, since the
+            // present thread and upload batches submit meanwhile
+            vk_queue_lock();
+            vkDeviceWaitIdle(c->device);
+            vk_queue_unlock();
             destroy();
         }
         F.fp16 = fp16_usable(c->phys);
@@ -218,7 +229,10 @@ extern "C" int fsr3_dispatch(VkCommandBuffer cb, const Fsr3Frame *f) {
         F.failed = true;
         return 0;
     }
-    wait_ring(f->fence);
+    if (!wait_ring(f->fence)) {
+        F.failed = true;
+        return 0;
+    }
     FfxFsr3UpscalerDispatchDescription dd = {};
     dd.commandList = ffxGetCommandListVK(cb);
     dd.color = res(f->color, f->color_format, f->w, f->h, false, L"FSR3_Color");
@@ -261,7 +275,9 @@ extern "C" int fsr3_dispatch(VkCommandBuffer cb, const Fsr3Frame *f) {
 extern "C" void fsr3_release(void) {
     VkCtx *c = vk_ctx();
     if (!c || !c->device || (!F.live && !F.scratch)) return;
+    vk_queue_lock();
     vkDeviceWaitIdle(c->device);
+    vk_queue_unlock();
     if (F.waits) rt_log("fsr3: %llu dispatches waited for an earlier one's submission", (unsigned long long)F.waits);
     destroy();
 }

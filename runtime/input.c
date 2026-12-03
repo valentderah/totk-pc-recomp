@@ -104,6 +104,8 @@ static void script_load(void) {
     int cap = 0, ln = 0;
     while (fgets(line, sizeof line, f)) {
         ln++;
+        // Editors may save the script as UTF-8 with a BOM; it is not part of the first event's time.
+        if (ln == 1 && !strncmp(line, "\xef\xbb\xbf", 3)) memmove(line, line + 3, strlen(line + 3) + 1);
         char *h = strchr(line, '#');
         if (h) *h = 0;
         char name[32];
@@ -222,13 +224,22 @@ static void rec_flush_all(void) {
     fflush(rec);
 }
 
+// Normal shutdown uses plat_exit, which bypasses atexit. Close under the poll lock so late input cannot add tails.
+void input_record_save(void) {
+    plat_mutex_lock(&lock);
+    rec_flush_all();
+    if (rec) fclose(rec), rec = NULL;
+    rec_state = -1;
+    plat_mutex_unlock(&lock);
+}
+
 static void rec_apply(uint64_t b, const int32_t sl[2], const int32_t sr[2]) {
     if (!rec_state) {
         const char *path = cfg_get("TOTK_INPUT_RECORD");   // no default: not recording when unset
         rec = path && *path ? fopen(path, "w") : NULL;
         rec_state = rec ? 1 : -1;
         if (path && *path && !rec) rt_log("input: cannot open TOTK_INPUT_RECORD %s", path);
-        if (rec) { fprintf(rec, "# Recorded input (TOTK_INPUT_RECORD); frame = 60 Hz ticks of game time, @ms = world clock.\n"); atexit(rec_flush_all);
+        if (rec) { fprintf(rec, "# Recorded input (TOTK_INPUT_RECORD); frame = 60 Hz ticks of game time, @ms = world clock.\n"); atexit(input_record_save);
                    rt_log("input: recording to %s", path); }
     }
     if (rec_state != 1) return;
@@ -594,26 +605,36 @@ static int pad_layout_get(void) {
     return pad_layout;
 }
 
-// The TOTK_BIND_* values last applied, one per line; the tables are built again when one changes (the menu's remapping rows write
-// them while the game runs). Under lock.
+// The parser's bounded prefix of each TOTK_BIND_* value last applied; the tables are built again when one changes
+// (the menu's remapping rows write them while the game runs). Under lock.
 static unsigned binds_seen = ~0u;
-static char binds_applied[4096];
+static int binds_ready;
+static char binds_applied[ACTION_COUNT][INPUT_BINDING_TEXT_MAX];
 
-static void binds_refresh(void) {
-    unsigned v = cfg_version();
-    if (v == binds_seen) return;
-    binds_seen = v;
-    char now[sizeof binds_applied];
-    size_t len = 0;
+// Keep the text buffer off the unchanged configuration's polling stack.
+static __attribute__((noinline)) void binds_refresh_changed(void) {
+    char now[INPUT_BINDING_TEXT_MAX];
+    int changed = !binds_ready;
     for (int a = 0; a < ACTION_COUNT; a++) {
         char var[32];
         snprintf(var, sizeof var, "TOTK_BIND_%s", input_action_name(a));
         const char *s = cfg_get(var);
-        len += (size_t)snprintf(now + len, len < sizeof now ? sizeof now - len : 0, "%s\n", s ? s : "");
+        snprintf(now, sizeof now, "%s", s ? s : "");
+        if (strcmp(now, binds_applied[a])) {
+            memcpy(binds_applied[a], now, strlen(now) + 1);
+            changed = 1;
+        }
     }
-    if (!strcmp(now, binds_applied)) return;
-    memcpy(binds_applied, now, sizeof now);
+    if (!changed) return;
+    binds_ready = 1;
     input_map_configure();
+}
+
+static void binds_refresh(void) {
+    unsigned v = cfg_version();
+    if (binds_ready && v == binds_seen) return;
+    binds_seen = v;
+    binds_refresh_changed();
 }
 
 // TOTK_TEST_PAD=<lx>,<ly>,<rx>,<ry> (test runs): an SDL virtual gamepad whose sticks rest at these raw SDL axis values
