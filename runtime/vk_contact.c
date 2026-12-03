@@ -18,7 +18,11 @@
 // c4[8].y, the far plane c4[14].y, and the first sun cascade's depth row c4[44].xyz, whose negated direction points from
 // a view-space position toward
 // the sun (the G-buffer shaders compare dot(c4[44].xyz, pos) + c4[44].w with the cascade map). The scene colour images
-// get STORAGE usage when the setting is on (vk_texture.c create_tex).
+// get STORAGE usage when contact shadows are on or a Vulkan AO mode is chosen at start (vk_texture.c create_tex): storage
+// usage can turn colour compression off for those targets on some GPUs, so players who keep game SSAO do not pay it.
+//
+// The compute pipelines are built on a background thread the first time a frame needs one, through the shared pipeline
+// cache (vk_pipeline_compute_cached), not at device creation. Until it is ready the frame keeps game SSAO.
 //
 // Only sunlit pixels are darkened. The composite reads a half-resolution lighting pass (eight targets at half the scene
 // size, the first RGBA8) whose first target's alpha is the sun's visibility: 1 in the sun, 0 in the shadow maps'
@@ -45,14 +49,20 @@ static const char *const ao_qualities[] = {"low", "medium", "high", "ultra"};
 static struct {
     int read, tried, ok, strength, debug, logged;
     int replacement_supported;
+    int storage;                       // fixed at the first read: the scene colour images get storage usage
     int settings_valid;
     unsigned settings_version;
     VkAoSettings settings;
     PFN_vkCmdPushDescriptorSetKHR push;
     VkDescriptorSetLayout dsl;
     VkPipelineLayout layout;
-    VkPipeline pipe[AO_PIPE_VARIANTS];      // contact or HBAO+, then four XeGTAO presets
-    unsigned pipeline_failed;
+    VkPipeline pipe[AO_PIPE_VARIANTS];      // contact or HBAO+, then four XeGTAO presets; read once its ready bit is set
+    unsigned pipeline_ready, pipeline_failed, ready_gen;   // atomic: the builder sets them
+    unsigned settings_gen;                                  // ready_gen when settings was taken
+    PlatMutex build_lock;              // requested, taken, running, worker
+    unsigned requested, taken;         // variants asked for, and those the builder has started
+    int running;
+    PlatThread *worker;
     VkSampler sampler;
     VkExecTarget scene, depth;         // the last G-buffer's scene colour and linear depth
     VkExecTarget sun;                  // this frame's half-resolution lighting target (is_lighting); no img: none seen
@@ -207,15 +217,26 @@ int vk_contact_enabled(void) {
         int s = cfg_int("TOTK_CONTACT_SHADOWS");
         C.strength = s < 0 ? 0 : s > 100 ? 100 : s;
         C.replacement_supported = ao_replacement_supported();
+        // Only when a pass will write the scene colour: switching from game SSAO to a Vulkan mode in play needs a restart
+        // to give the images storage usage (vk_ao_needs_restart); between Vulkan modes and back to SSAO stays live.
+        C.storage = C.strength || (C.replacement_supported && ao_mode() != AO_SSAO);
         C.read = vk_ctx() != NULL;
     }
-    // Eligible scene images need storage usage before the user can switch to a Vulkan AO mode.
-    return C.strength || C.replacement_supported;
+    return C.storage;
 }
+
+int vk_ao_needs_restart(void) {
+    vk_contact_enabled();
+    return C.read && C.replacement_supported && !C.storage && ao_mode() != AO_SSAO;
+}
+
+static void request_pipeline(unsigned variant);
 
 VkAoSettings vk_ao_snapshot(void) {
     unsigned version = cfg_version();
-    if (C.settings_valid && C.settings_version == version) return C.settings;
+    if (C.settings_valid && C.settings_version == version &&
+        C.settings_gen == __atomic_load_n(&C.ready_gen, __ATOMIC_ACQUIRE))
+        return C.settings;
     vk_contact_enabled();
     VkAoSettings ao = {.mode = ao_mode(), .quality = 2, .strength = ao_strength(), .radius = ao_radius()};
     if (ao.mode == AO_XEGTAO) {
@@ -227,16 +248,31 @@ VkAoSettings vk_ao_snapshot(void) {
             }
         }
     }
-    unsigned variant = ao.mode == AO_XEGTAO ? 1 + ao.quality : 0;
-    unsigned failed = 1u << variant;
-    if (ao.mode != AO_SSAO && (!C.replacement_supported || (C.tried && (!C.ok || (C.pipeline_failed & failed))))) {
-        static int warned;
-        if (!warned) rt_log("vk: %s is unavailable on this device; using game SSAO", ao_names[ao.mode]);
-        warned = 1;
-        ao.mode = AO_SSAO;
-        ao.radius = 1.0f;
-        if (ao.strength > 0.0f) ao.strength = 1.0f;
+    unsigned variant = ao.mode == AO_XEGTAO ? 1 + ao.quality : 0, bit = 1u << variant;
+    unsigned gen = __atomic_load_n(&C.ready_gen, __ATOMIC_ACQUIRE);
+    if (C.strength) request_pipeline(0);   // contact shadows
+    if (ao.mode != AO_SSAO) {
+        static int warned, restart_logged;
+        int fallback = 1;
+        if (!C.replacement_supported || (C.tried && !C.ok) ||
+            (__atomic_load_n(&C.pipeline_failed, __ATOMIC_ACQUIRE) & bit)) {
+            if (!warned) rt_log("vk: %s is unavailable on this device; using game SSAO", ao_names[ao.mode]);
+            warned = 1;
+        } else if (!C.storage) {
+            if (!restart_logged) rt_log("vk: %s takes effect after a restart; using game SSAO", ao_names[ao.mode]);
+            restart_logged = 1;
+        } else if (!(__atomic_load_n(&C.pipeline_ready, __ATOMIC_ACQUIRE) & bit)) {
+            request_pipeline(variant);   // game SSAO until the builder publishes it (ready_gen ends this snapshot)
+        } else {
+            fallback = 0;
+        }
+        if (fallback) {
+            ao.mode = AO_SSAO;
+            ao.radius = 1.0f;
+            if (ao.strength > 0.0f) ao.strength = 1.0f;
+        }
     }
+    C.settings_gen = gen;
     if (!C.settings_valid || ao.mode != C.settings.mode || ao.quality != C.settings.quality ||
         ao.strength != C.settings.strength || ao.radius != C.settings.radius) {
         rt_log("vk: AO %s, strength %.0f%%, radius %.0f%%%s%s", ao_names[ao.mode], ao.strength * 100.0f,
@@ -281,12 +317,13 @@ static int init(VkCtx *c) {
     return C.ok = 1;
 }
 
-static VkPipeline contact_pipeline(VkCtx *c, unsigned variant) {
+// On the builder thread: one variant, published through pipeline_ready (and ready_gen, which ends vk_ao_snapshot's
+// cached settings so the next frame switches over).
+static void build_pipeline(VkCtx *c, unsigned variant) {
     int xegtao = variant != 0;
     uint32_t preset = xegtao ? variant - 1 : 0;
     unsigned bit = 1u << variant;
-    VkPipeline *pipe = &C.pipe[variant];
-    if (*pipe || (C.pipeline_failed & bit)) return *pipe;
+    uint64_t start = plat_now_ns();
     VkShaderModuleCreateInfo mi = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
         .codeSize = xegtao ? sizeof contact_shadow_xegtao_spv : sizeof contact_shadow_spv,
         .pCode = xegtao ? contact_shadow_xegtao_spv : contact_shadow_spv};
@@ -294,41 +331,89 @@ static VkPipeline contact_pipeline(VkCtx *c, unsigned variant) {
     VkSpecializationInfo spec = {.mapEntryCount = 1, .pMapEntries = &quality,
                                  .dataSize = sizeof preset, .pData = &preset};
     VkShaderModule m = VK_NULL_HANDLE;
+    VkPipeline pipe = VK_NULL_HANDLE;
     VkComputePipelineCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
                                       .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
                                                 .stage = VK_SHADER_STAGE_COMPUTE_BIT, .pName = "main",
                                                 .pSpecializationInfo = xegtao ? &spec : NULL},
                                       .layout = C.layout};
-    VkResult r = vkCreateShaderModule(c->device, &mi, NULL, &m);
-    if (r == VK_SUCCESS) {
+    if (vkCreateShaderModule(c->device, &mi, NULL, &m) == VK_SUCCESS) {
         ci.stage.module = m;
-        r = vkCreateComputePipelines(c->device, VK_NULL_HANDLE, 1, &ci, NULL, pipe);
+        pipe = vk_pipeline_compute_cached(c->device, &ci);
         vkDestroyShaderModule(c->device, m, NULL);
     }
-    if (r != VK_SUCCESS) {
-        C.pipeline_failed |= bit;
-        *pipe = VK_NULL_HANDLE;
-        rt_log("vk: contact shadows and AO: the %s pipeline could not be created", "R11G11B10F");
+    const char *format = "R11G11B10F";
+    if (!pipe) {
+        __atomic_or_fetch(&C.pipeline_failed, bit, __ATOMIC_RELEASE);
+        rt_log("vk: contact shadows and AO: the %s pipeline could not be created", format);
     } else {
-        const char *format = "R11G11B10F";
-        if (C.strength)
-            rt_log("vk: contact shadows %s, strength %d%%%s", format, C.strength,
-                   C.debug == 2 ? " (debug view: sun visibility)" : C.debug ? " (debug view)" : "");
-        if (C.replacement_supported)
-            rt_log("vk: %s %s pipeline ready%s%s", ao_names[xegtao ? AO_XEGTAO : AO_HBAO_PLUS], format,
+        C.pipe[variant] = pipe;
+        __atomic_or_fetch(&C.pipeline_ready, bit, __ATOMIC_RELEASE);
+        double ms = (plat_now_ns() - start) / 1e6;
+        if (!xegtao && C.strength)
+            rt_log("vk: contact shadows %s, strength %d%%%s (pipeline %.1f ms)", format, C.strength,
+                   C.debug == 2 ? " (debug view: sun visibility)" : C.debug ? " (debug view)" : "", ms);
+        if (C.replacement_supported && C.storage)
+            rt_log("vk: %s %s pipeline ready in %.1f ms%s%s", ao_names[xegtao ? AO_XEGTAO : AO_HBAO_PLUS], format, ms,
                    xegtao ? ", quality " : "", xegtao ? ao_qualities[preset] : "");
     }
-    return *pipe;
+    __atomic_add_fetch(&C.ready_gen, 1, __ATOMIC_RELEASE);
 }
 
+static void builder(void *arg) {
+    (void)arg;
+    plat_thread_priority(PLAT_PRIO_BELOW_NORMAL);   // the game's threads win; a build takes tens of milliseconds
+    VkCtx *c = vk_ctx();
+    for (;;) {
+        plat_mutex_lock(&C.build_lock);
+        unsigned left = C.requested & ~C.taken;
+        if (!left || !c) {
+            C.running = 0;
+            plat_mutex_unlock(&C.build_lock);
+            return;
+        }
+        unsigned variant = (unsigned)__builtin_ctz(left);
+        C.taken |= 1u << variant;
+        plat_mutex_unlock(&C.build_lock);
+        build_pipeline(c, variant);
+    }
+}
+
+// Queues a build of variant on the builder thread, once. From the recording thread (vk_ao_snapshot, vk_contact_exec).
+static void request_pipeline(unsigned variant) {
+    unsigned bit = 1u << variant;
+    if (!C.ok || ((__atomic_load_n(&C.pipeline_ready, __ATOMIC_ACQUIRE) |
+                   __atomic_load_n(&C.pipeline_failed, __ATOMIC_ACQUIRE)) & bit))
+        return;
+    plat_mutex_lock(&C.build_lock);
+    if (!(C.requested & bit)) {
+        C.requested |= bit;
+        if (!C.running) {
+            if (C.worker) plat_thread_join(C.worker);   // it emptied the queue and returned
+            C.worker = plat_thread_new(builder, NULL, "ao-build");
+            C.running = C.worker != NULL;
+            if (!C.worker) {
+                __atomic_or_fetch(&C.pipeline_failed, bit, __ATOMIC_RELEASE);
+                __atomic_add_fetch(&C.ready_gen, 1, __ATOMIC_RELEASE);
+                rt_log("vk: contact shadows and AO: the pipeline builder thread could not start");
+            }
+        }
+    }
+    plat_mutex_unlock(&C.build_lock);
+}
+
+// The pipeline of variant, or VK_NULL_HANDLE while it builds (it is queued) or after it failed.
+static VkPipeline contact_pipeline(unsigned variant) {
+    if (__atomic_load_n(&C.pipeline_ready, __ATOMIC_ACQUIRE) & (1u << variant)) return C.pipe[variant];
+    request_pipeline(variant);
+    return VK_NULL_HANDLE;
+}
+
+// At device creation: only the layouts and the sampler (no pipelines), and only when a pass can run at all.
 void vk_contact_prepare(void) {
     VkCtx *c = vk_ctx();
     if (!c || C.tried || !vk_contact_enabled()) return;
-    uint64_t start = plat_now_ns();
-    if (!init(c)) return;
-    unsigned variants = C.replacement_supported ? AO_PIPE_VARIANTS : 1;
-    for (unsigned i = 0; i < variants; i++) contact_pipeline(c, i);
-    rt_log("vk: contact and AO pipelines prepared at startup in %.1f ms", (plat_now_ns() - start) / 1e6);
+    init(c);
 }
 
 // A G-buffer pass: a B10G11R11 scene colour, an R32F linear depth and a D32F depth, all one size, at least 640 wide.
@@ -427,7 +512,7 @@ void vk_contact_exec(VkExec *ex, const VkExecJob *j) {
     if (!C.tried) init(vk_ctx());
     if (!C.ok) return;
     unsigned variant = j->pc[14] > 0.0f && ex->ao.mode == AO_XEGTAO ? 1 + ex->ao.quality : 0;
-    VkPipeline pipeline = contact_pipeline(vk_ctx(), variant);
+    VkPipeline pipeline = contact_pipeline(variant);
     if (!pipeline) return;
     VkImageView in = vk_exec_target_view(j->depth.img, VK_FORMAT_R32_SFLOAT, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT,
                                          0, 0, 1, 0);
@@ -485,6 +570,12 @@ void vk_contact_flush(VkExec *ex) {
 
 void vk_contact_release(void) {
     VkCtx *c = vk_ctx();
+    plat_mutex_lock(&C.build_lock);
+    PlatThread *worker = C.worker;
+    C.worker = NULL;
+    C.requested = C.taken;   // nothing more starts
+    plat_mutex_unlock(&C.build_lock);
+    if (worker) plat_thread_join(worker);   // a build in flight finishes before its layout goes
     if (c && C.tried) {
         for (int k = 0; k < AO_PIPE_VARIANTS; k++)
             if (C.pipe[k]) vkDestroyPipeline(c->device, C.pipe[k], NULL);

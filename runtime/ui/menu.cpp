@@ -56,6 +56,7 @@ void res_sizes(unsigned out[2], unsigned scene[2]);
 double frame_step_limit_hz(void);
 uint64_t gfx_presents_shown(void);   // gfx_present.c
 int gfx_frame_gen_live(void);        // vk_backend.c
+int vk_ao_needs_restart(void);       // vk_contact.c: a Vulkan AO mode chosen after a start with game SSAO
 extern const int rt_game_version;
 extern const char rt_port_version[];
 void cheats_frame(uint64_t frame);   // cheats.c
@@ -857,7 +858,8 @@ static void tab_screen(float scale) {
     opt_slider("TOTK_PCSS", UI_MENU_PCSS, 0, 200, UI_MENU_PCSS_DESC, 10, "%.0f %%");
     opt_slider("TOTK_CONTACT_SHADOWS", UI_MENU_CONTACT_SHADOWS, 0, 100, UI_MENU_CONTACT_SHADOWS_DESC, 10, "%.0f %%");
     static const UiTextId ao[] = {UI_MENU_AO_SSAO, UI_MENU_AO_HBAO_PLUS, UI_MENU_AO_XEGTAO};
-    opt_choice("TOTK_AO_MODE", UI_MENU_AO, ao, 3, UI_MENU_AO_DESC);
+    opt_choice("TOTK_AO_MODE", UI_MENU_AO, ao, 3, UI_MENU_AO_DESC,
+               vk_ao_needs_restart() ? menu_text(UI_MENU_AFTER_RESTART) : nullptr);
     if (!strcmp(cfg_value("TOTK_AO_MODE"), "xegtao")) {
         static const UiTextId quality[] = {UI_MENU_AO_LOW, UI_MENU_AO_MEDIUM, UI_MENU_AO_HIGH, UI_MENU_AO_ULTRA};
         opt_choice("TOTK_AO_QUALITY", UI_MENU_AO_QUALITY, quality, 4, UI_MENU_AO_QUALITY_DESC);

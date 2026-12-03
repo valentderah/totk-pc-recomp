@@ -333,7 +333,8 @@
 # Ambient occlusion modes: ssao (the game's effect), hbao_plus, and xegtao (with depth-aware filtering).
 # XeGTAO quality: low, medium, high or ultra.
 # Strength (0..300%) and radius (25..300%) scale the selected effect. Strength 0 disables it.
-# Requires a recognized game AO shader. Changes in the F1 menu apply live.
+# Requires a recognized game AO shader. Changes in the F1 menu apply live, except switching from ssao to a Vulkan
+# mode, which takes effect after a restart.
 # ao_mode = ssao
 # ao_quality = high
 # ao_strength = 100
