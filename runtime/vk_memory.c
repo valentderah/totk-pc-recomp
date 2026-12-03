@@ -3870,6 +3870,14 @@ static Dead *dead;
 static int ndead, cap_dead;
 static uint64_t tl_noted;             // value of the submission being recorded, else of the last one (vk_mem_note_fence)
 static _Thread_local uint64_t tl_noted_here;   // the value this thread noted: it records that submission
+// For the device loss report (vk_mem_fault_log), written under cmd_lock into fixed storage: the newest upload batch
+// submissions and the newest deferred frees.
+#define UPLOAD_RING 8
+#define DEFER_RING 16
+static struct { uint64_t seq; VkFence fence; } upload_ring[UPLOAD_RING];
+static uint64_t upload_ring_n;
+static struct { int kind; uint64_t handle, seq, tl, issued; } defer_ring[DEFER_RING];
+static uint64_t defer_ring_n;
 
 static void cmd_init(void *p) {
     (void)p;
@@ -4224,11 +4232,20 @@ uint64_t vk_upload_flush(int wait) {
         }
         if (ninflight == cap_inflight) grow((void **)&inflight, &cap_inflight, sizeof *inflight);
         inflight[ninflight++] = open_b;
+        upload_ring[upload_ring_n % UPLOAD_RING].seq = open_b.seq;
+        upload_ring[upload_ring_n % UPLOAD_RING].fence = open_b.fence;
+        __atomic_store_n(&upload_ring_n, upload_ring_n + 1, __ATOMIC_RELEASE);
         open_active = 0;
     }
     if (c && wait) {
+        // retire stops at a fence that is not VK_SUCCESS, so a lost device must end here: else the loop spins
+        // forever with no report (the completion thread only notices a loss while a submission is pending).
         while (ninflight && done_seq < seq) {
-            vkWaitForFences(c->device, 1, &inflight[0].fence, VK_TRUE, UINT64_MAX);
+            VkResult r = vkWaitForFences(c->device, 1, &inflight[0].fence, VK_TRUE, UINT64_MAX);
+            if (r != VK_SUCCESS) {
+                vk_device_fault_report(r);
+                rt_fatal("vk: upload fence wait failed (%d; device lost?)", (int)r);
+            }
             retire(c, 0);
         }
     }
@@ -4251,10 +4268,23 @@ static void defer(int kind, uint64_t handle, VmaAllocation alloc, uint64_t min_t
     // the GPU reached that value, before the submission naming it ran: "write invalid" device faults on NVIDIA. LAS
     // Recomp and Savage Wind Recomp stamp every deferral with the submission being recorded (runtime/nvn/vulkan/
     // textures.c defer: vk_pending_seq).
-    uint64_t tl = tl_noted;
-    if (kind != DEAD_HOST && tl > vk_sync_issued() && tl_noted_here != tl) n_cross_defer++, cross_defer_tl = tl;
+    // Between recordings tl_noted is the last submitted value N, but the present thread submits the blit of N's image
+    // (and the FSR, colour and HDR compute that reads it: gfx_present.c present_image) after N, with a fence and no
+    // timeline signal. Stamped N, an object freed then (a pool finalized or a texture released after the game's fence
+    // wait) went at the next collect while the blit could still read it. The next value's signal comes after the blit
+    // in queue order: stamp at least that, as retire_value does for pool records.
+    uint64_t tl = tl_noted, issued = vk_sync_issued();
+    if (kind != DEAD_HOST && tl > issued && tl_noted_here != tl) n_cross_defer++, cross_defer_tl = tl;
+    if (tl < issued + 1) tl = issued + 1;
     if (min_tl > tl) tl = min_tl;   // vk_defer_buffer_until
-    dead[ndead++] = (Dead){kind, handle, alloc, open_active ? open_b.seq : next_seq, tl};
+    uint64_t seq = open_active ? open_b.seq : next_seq;
+    dead[ndead++] = (Dead){kind, handle, alloc, seq, tl};
+    if (kind != DEAD_HOST) {
+        int i = (int)(defer_ring_n % DEFER_RING);
+        defer_ring[i].kind = kind, defer_ring[i].handle = handle, defer_ring[i].seq = seq, defer_ring[i].tl = tl;
+        defer_ring[i].issued = issued;
+        __atomic_store_n(&defer_ring_n, defer_ring_n + 1, __ATOMIC_RELEASE);
+    }
     if (kind != DEAD_HOST)
         rec_check_handle(kind == DEAD_VIEW ? REC_VIEW : kind == DEAD_BUFFER_VMA ? REC_BUFFER : REC_IMAGE, handle, 0, tl,
                          vk_sync_fence_done());
@@ -4292,6 +4322,28 @@ void vk_mem_fault_log(void) {
            (unsigned long long)vk_sync_issued(), (unsigned long long)vk_sync_fence_done(),
            (unsigned long long)__atomic_load_n(&n_cross_defer, __ATOMIC_RELAXED),
            (unsigned long long)__atomic_load_n(&cross_defer_tl, __ATOMIC_RELAXED));
+    VkCtx *c = vk_ctx();
+    uint64_t n = __atomic_load_n(&upload_ring_n, __ATOMIC_ACQUIRE);
+    rt_log("vk: upload batches at the fault: %d in flight, batch %llu open %d, %llu handed out, all up to %llu done",
+           __atomic_load_n(&ninflight, __ATOMIC_RELAXED), (unsigned long long)open_b.seq,
+           __atomic_load_n(&open_active, __ATOMIC_RELAXED), (unsigned long long)__atomic_load_n(&next_seq, __ATOMIC_RELAXED),
+           (unsigned long long)__atomic_load_n(&done_seq, __ATOMIC_RELAXED));
+    for (uint64_t k = n > UPLOAD_RING ? n - UPLOAD_RING : 0; k < n; k++) {
+        uint64_t seq = upload_ring[k % UPLOAD_RING].seq;
+        if (seq <= __atomic_load_n(&done_seq, __ATOMIC_RELAXED)) continue;
+        VkResult r = c ? vkGetFenceStatus(c->device, upload_ring[k % UPLOAD_RING].fence) : VK_SUCCESS;
+        rt_log("vk:   upload batch %llu submitted, fence %s", (unsigned long long)seq,
+               r == VK_SUCCESS ? "signalled" : r == VK_NOT_READY ? "not signalled" : "lost");
+    }
+    static const char *const kinds[] = {"?", "image", "image", "view", "buffer", "host"};
+    n = __atomic_load_n(&defer_ring_n, __ATOMIC_ACQUIRE);
+    for (uint64_t k = n > DEFER_RING ? n - DEFER_RING : 0; k < n; k++) {
+        int i = (int)(k % DEFER_RING), kind = defer_ring[i].kind;
+        rt_log("vk:   deferred free %llu: %s %#llx, stamp %llu (submitted then %llu), upload batch %llu",
+               (unsigned long long)k, kinds[kind >= 0 && kind <= DEAD_HOST ? kind : 0],
+               (unsigned long long)defer_ring[i].handle, (unsigned long long)defer_ring[i].tl,
+               (unsigned long long)defer_ring[i].issued, (unsigned long long)defer_ring[i].seq);
+    }
 }
 
 void vk_mem_note_fence(uint64_t timeline_value) {
