@@ -417,9 +417,9 @@ bool opt_slider(const char *key, UiTextId label, float lo, float hi, UiTextId de
 }
 
 bool opt_slider_track_choice(const char *key, UiTextId label, int lo, int hi, UiTextId desc, int value,
-                             const char *first_value, const char *first_label) {
+                             const char *first_value, const char *first_label, const char *fmt) {
     const SliderChoice choice = {value, first_value, first_label};
-    return slider_row(key, label, lo, hi, desc, 1, "%.0f", NULL, NULL, &choice);
+    return slider_row(key, label, lo, hi, desc, 1, fmt, NULL, NULL, &choice);
 }
 
 // ---- binding rows (the remapping rows of the Controls tab): a label and three cells, each its own nav item

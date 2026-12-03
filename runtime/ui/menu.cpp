@@ -766,7 +766,7 @@ static void row_fps_limit() {
     constexpr int monitor_slot = LIMIT_MIN_HZ - 1;
     int fps = frame_limit_setting();
     opt_slider_track_choice("TOTK_FPS_LIMIT", UI_MENU_FPS_LIMIT, monitor_slot, LIMIT_MAX_HZ,
-                            UI_MENU_FPS_LIMIT_DESC, fps ? fps : monitor_slot, "display", monitor);
+                            UI_MENU_FPS_LIMIT_DESC, fps ? fps : monitor_slot, "display", monitor, "%.0f FPS");
 }
 
 // The menu's name of a TOTK_VK_PRESENT mode (gfx_window_present_mode); NULL for another.
