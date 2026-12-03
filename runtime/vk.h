@@ -186,7 +186,8 @@ void vk_hdr_release(void);   // before the device goes away
 // The support buffer's HDR parameters (vk_exec_draw.c support_fill, read by shaders/hdr_tonemap.frag).
 void vk_hdr_support(float out[4]);
 // vk_contact.c: screen-space contact shadows on the game's composed scene colour (TOTK_CONTACT_SHADOWS)
-int vk_contact_strength(void);   // percent, 0 = off
+int vk_contact_enabled(void);
+void vk_contact_prepare(void);
 void vk_contact_release(void);   // before the device goes away
 void vk_present_flip(void);
 // 1 when a present submission whose blit may still run reads img (its fence not yet waited for and the timeline short

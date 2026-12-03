@@ -592,7 +592,10 @@ static GfxShader *disk_load_from(const uint8_t key[32], const uint8_t *iid, int 
     s->reflection = (char *)res;
     s->reflection_size = res_size;
     reflect(s);
-    if (s->stage == GFX_STAGE_FS) vk_hdr_shader_swap(&s->spirv, &s->words);   // the in-memory copy; the cache keeps its own
+    if (s->stage == GFX_STAGE_FS) {
+        vk_ao_patch_shader(&s->spirv, &s->words);
+        vk_hdr_shader_swap(&s->spirv, &s->words);
+    }   // the in-memory copy; the cache keeps its own
     return s;
 }
 

@@ -14,6 +14,12 @@ Many rows below are developer tools that only act together with another setting 
 
 `tests/settings_doc_check.py` fails when a name in `known[]` (`runtime/cfg.c`) is described neither here nor in `totk.ini.example`, or when a default here differs from the code.
 
+## Ambient occlusion
+
+In F1 → Screen → Graphics, **SSAO (Game)** uses the original game effect at 100% strength and radius. **HBAO+ (Vulkan)** uses a native approximation with 32 radial depth samples and four detail samples. **XeGTAO** evaluates visibility from the game's full-resolution linear depth and uses a depth-aware spatial filter. The Vulkan modes replace SSAO when the game's shadow pre-pass is recognized and the device supports packed scene storage images.
+
+`ao_quality` sets the XeGTAO preset (`low`, `medium`, `high`, or `ultra`) with 4, 8, 18, or 54 depth samples per pixel before filtering. High is the default. `ao_strength` scales the effect from 0% to 300%. Set it to 0% to disable ambient occlusion. `ao_radius` scales the search distance from 25% to 300%. The 100% radius is the game's own in SSAO and a one-metre base radius in the Vulkan modes. Menu changes apply on the next game frame. The Vulkan AO pipelines are prepared at startup so swapping modes and presets avoids compiling a pipeline during play.
+
 ## HUD placement
 
 | Setting | What it does | Effect of changing it | Safety |
