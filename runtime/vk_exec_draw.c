@@ -277,6 +277,7 @@ typedef struct { uint32_t n[2], pn[2]; uint8_t sig[2][DS_SIG_BYTES], psig[2][DS_
 // TOTK_BIND_STATS counters (bind_stats).
 typedef struct {
     uint64_t draws, bind[2], desc[2], push, push_skip, set_new, set_reuse, ac_miss, same_prog, same_all, bind_skip;
+    uint64_t dirty_pass2;                // TOTK_BIND_DIRTY: draws whose own builds moved a generation kept bindings read
 } BindStats;
 
 // TOTK_DYN_DELTA (prepare_draw): the mode and, for the perf line, the set_dynamic calls, the commands they recorded
@@ -378,7 +379,20 @@ typedef struct { uint8_t f, st, dep; uint32_t ubo, ssbo, img; uint64_t tex[2]; }
 // alike; fn ranges after the n of r, from the fragment stage's slots only; fnd descriptors; fsup, fc0, fc1: it binds
 // the support buffer, c0, the compiler constants (slot 1, read from the program).
 typedef struct { uint64_t fkey; uint32_t fn, fnd; uint8_t fok, fsup, fc0, fc1; } RsFrag;
-typedef struct { uint32_t n, bytes; uint8_t sup, c0, ok, np; RsPtr p[RS_PTRS]; BiMask m; BiTest *t; RsFrag f; RsRange r[]; } RsList;
+// TOTK_BIND_DIRTY: per graphics pipeline info, which bindings a draw must build again, found from the marks instead of
+// a visit of every binding (bi_sparse_want). Bit i of a mask is binding i. doff: binding i's first descriptor in the
+// packed array; nd: all descriptors. Per stage (0 vertex, 1 fragment) and slot: the one binding that reads it (0xff
+// none). ok 0: a slot is read by two bindings, or the info has more than 128 bindings: every binding is visited.
+typedef struct {
+    uint8_t ok;
+    uint32_t nd;
+    uint64_t always[2], tex[2], buf[2], c1[2], c0[2], c0ss[2][2];   // by BiTest flag; c0ss: c0 of stage s
+    uint32_t um[2], sm[2], im[2];                                    // slots of the stage some binding reads
+    uint64_t tm[2][2];
+    uint8_t ubo[2][18], ssbo[2][16], img[2][32], tx[2][128];
+    uint16_t doff[MAX_BINDINGS];
+} BiSparse;
+typedef struct { uint32_t n, bytes; uint8_t sup, c0, ok, np; RsPtr p[RS_PTRS]; BiMask m; BiTest *t; BiSparse *sp; RsFrag f; RsRange r[]; } RsList;
 // (program, stage, answers) -> shader, 4-way set-associative, most recently used first. A miss costs a SHA-256 of the
 // whole shader code (gfx_shader.c req_init), slow on CPUs without SHA instructions: a field frame looks up ~3000 and
 // the 2048-slot direct-mapped table this replaced missed 3% of them on conflicts.
@@ -471,12 +485,19 @@ typedef struct {
     uint64_t sh_keep, sh_memo, fb_n, fb_keep, fb_memo, vb_skip, pg_hit;
     uint64_t mism, mism_total, checked;
     uint64_t ckart;                      // check: kept bindings not compared, an earlier check-only build moved their generations
+    // TOTK_BIND_DIRTY=check: prepared graphics draws (all), those bind_inc keeps from (inc), those the dirty map was
+    // compared on (draws) and their bindings, bindings bi_again builds that the map left out (mism, also counted in
+    // BiCensus.mism), draws on would give a second pass (a generation moved during the draw). Kept across the
+    // 300-frame lines, like mism_total.
+    uint64_t dchk[6];
     uint32_t mism_frame, frame_lines;
 } BiCensus;
 enum { BIM_PIPE, BIM_DYN, BIM_SHADER, BIM_FB, BIM_VB, BIM_DESC, BIM_N };   // check mode's kinds of difference
+enum { DK_ALL, DK_INC, DK_DRAWS, DK_BIND, DK_MISM, DK_PASS2 };            // BiCensus.dchk
 static int bind_inc_mode(void);
 static int bind_inc_base(void);
 static int bim_base = -1, bim_cur;   // bind_inc_base, bind_inc_mode
+static int bid_sparse;               // TOTK_BIND_DIRTY: sparse binding visits, sets allocated one at a time
 static void bi_mismatch(struct VkExec *ex, int kind, const char *fmt, ...);
 
 // TOTK_BIND_INC: what building one descriptor counted (count_use; n 0: nothing, more than 1: never kept) and whether it
@@ -492,6 +513,7 @@ typedef struct {
     VkDescSlot old[MAX_DESC];            // check mode: the descriptors before the build
     BiMeta mold[MAX_DESC];
     uint8_t vol[MAX_BINDINGS];           // per binding: a descriptor of its last build has BiMeta.vol
+    uint64_t volm[2];                    // the same as a mask (TOTK_BIND_DIRTY)
 } BiDesc;
 
 // TOTK_BIND_WHY=1 with TOTK_BIND_INC on (bind_why_on): per descriptor bind_resources handles, kept or the first reason
@@ -2372,9 +2394,10 @@ static void bind_stats(VkExecDraw *D, const VkPipeInfo *info) {
         rt_log("vk_exec: per draw over %llu draws: vertex %.2f bindings %.2f descriptors, fragment %.2f bindings %.2f descriptors",
                (unsigned long long)D->BS.draws, D->BS.bind[0] / d, D->BS.desc[0] / d, D->BS.bind[1] / d, D->BS.desc[1] / d);
         rt_log("vk_exec: per draw: pushes %.3f skipped %.3f, sets written %.3f reused %.3f, texture types %.3f; "
-               "same program and state as the draw before %.3f, also same buffers %.3f; descriptor builds skipped %.3f",
+               "same program and state as the draw before %.3f, also same buffers %.3f; descriptor builds skipped %.3f, "
+               "dirty second passes %.4f",
                D->BS.push / d, D->BS.push_skip / d, D->BS.set_new / d, D->BS.set_reuse / d, D->BS.ac_miss / d, D->BS.same_prog / d,
-               D->BS.same_all / d, D->BS.bind_skip / d);
+               D->BS.same_all / d, D->BS.bind_skip / d, D->BS.dirty_pass2 / d);
     }
 }
 
@@ -2546,6 +2569,96 @@ static BiTest *bi_tests(const VkPipeInfo *info) {
     return t;
 }
 
+// TOTK_BIND_DIRTY: the masks and slot maps of bi_sparse_want, from bi_tests' rules (the same flags, so a binding is in
+// the want mask whenever bi_again would build it).
+static BiSparse *bi_sparse(const VkPipeInfo *info, const BiTest *t) {
+    BiSparse *x = calloc(1, sizeof *x);
+    if (!x) rt_fatal("vk: out of memory");
+    memset(x->ubo, 0xff, sizeof x->ubo), memset(x->ssbo, 0xff, sizeof x->ssbo), memset(x->img, 0xff, sizeof x->img);
+    memset(x->tx, 0xff, sizeof x->tx);
+    x->ok = info->n_bindings <= 128;
+    uint32_t nd = 0;
+    for (uint32_t i = 0; i < info->n_bindings && x->ok; i++) {
+        const VkPipeBinding *b = &info->bindings[i];
+        uint32_t cnt = b->count ? b->count : 1;
+        x->doff[i] = (uint16_t)nd, nd += cnt;
+        const BiTest *e = &t[i];
+        uint64_t bit = 1ull << (i & 63);
+        int w = (int)(i >> 6), s = e->st == NVN_STAGE_VS ? 0 : e->st == NVN_STAGE_FS ? 1 : -1;
+        if (e->f & BT_ALWAYS) x->always[w] |= bit;
+        if (e->f & BT_TEX) x->tex[w] |= bit;
+        if (e->f & BT_BUF) x->buf[w] |= bit;
+        if (e->f & BT_C1) x->c1[w] |= bit;
+        if (e->f & BT_C0) {
+            x->c0[w] |= bit;
+            if (s >= 0) x->c0ss[s][w] |= bit;
+            else x->always[w] |= bit;
+        }
+        if (!(e->ubo | e->ssbo | e->img | e->tex[0] | e->tex[1])) continue;
+        if (s < 0) { x->ok = 0; break; }   // bi_plan keeps nothing for other stages anyway (BiMask.gfx)
+        for (int k = 0; k < 18; k++)
+            if (e->ubo >> k & 1) x->ok &= x->ubo[s][k] == 0xff, x->ubo[s][k] = (uint8_t)i, x->um[s] |= 1u << k;
+        for (int k = 0; k < 16; k++)
+            if (e->ssbo >> k & 1) x->ok &= x->ssbo[s][k] == 0xff, x->ssbo[s][k] = (uint8_t)i, x->sm[s] |= 1u << k;
+        for (int k = 0; k < 32; k++)
+            if (e->img >> k & 1) x->ok &= x->img[s][k] == 0xff, x->img[s][k] = (uint8_t)i, x->im[s] |= 1u << k;
+        for (int k = 0; k < 128; k++)
+            if (e->tex[k >> 6] >> (k & 63) & 1) x->ok &= x->tx[s][k] == 0xff, x->tx[s][k] = (uint8_t)i, x->tm[s][k >> 6] |= 1ull << (k & 63);
+    }
+    x->nd = nd;
+    return x;
+}
+
+// TOTK_BIND_DIRTY: the bindings bind_resources builds in a draw bi_plan allows to keep from (fl its whole-draw flags):
+// every binding whose bi_again would be true. 0 when the map cannot say (BiSparse.ok).
+static int bi_sparse_want(const BiSparse *x, const VkExecDirty *dt, int fl, const uint64_t volm[2], uint64_t want[2]) {
+    if (!x->ok) return 0;
+    for (int w = 0; w < 2; w++) {
+        uint64_t m = x->always[w] | volm[w];
+        if (fl & BT_TEX) m |= x->tex[w];
+        if (fl & BT_BUF) m |= x->buf[w];
+        if (fl & BT_C1) m |= x->c1[w];
+        if (fl & BT_C0) m |= x->c0[w];
+        want[w] = m;
+    }
+    static const int nst[2] = {NVN_STAGE_VS, NVN_STAGE_FS};
+    for (int s = 0; s < 2; s++) {
+        int st = nst[s];
+        if (dt->ssbo[st]) want[0] |= x->c0ss[s][0], want[1] |= x->c0ss[s][1];
+        for (uint32_t m = dt->ubo[st] & x->um[s]; m; m &= m - 1) {
+            uint32_t i = x->ubo[s][__builtin_ctz(m)];
+            want[i >> 6] |= 1ull << (i & 63);
+        }
+        for (uint32_t m = dt->ssbo[st] & x->sm[s]; m; m &= m - 1) {
+            uint32_t i = x->ssbo[s][__builtin_ctz(m)];
+            want[i >> 6] |= 1ull << (i & 63);
+        }
+        for (uint32_t m = dt->img[st] & x->im[s]; m; m &= m - 1) {
+            uint32_t i = x->img[s][__builtin_ctz(m)];
+            want[i >> 6] |= 1ull << (i & 63);
+        }
+        for (int h = 0; h < 2; h++)
+            for (uint64_t m = dt->tex[st][h] & x->tm[s][h]; m; m &= m - 1) {
+                uint32_t i = x->tx[s][h * 64 + __builtin_ctzll(m)];
+                want[i >> 6] |= 1ull << (i & 63);
+            }
+    }
+    return 1;
+}
+
+// The next binding index >= i set in want; n when none.
+static inline uint32_t bi_next(const uint64_t want[2], uint32_t i, uint32_t n) {
+    while (i < n && i < 128) {
+        uint64_t m = want[i >> 6] & (~0ull << (i & 63));
+        if (m) {
+            uint32_t j = (i & ~63u) + (uint32_t)__builtin_ctzll(m);
+            return j < n ? j : n;
+        }
+        i = (i & ~63u) + 64;
+    }
+    return n;
+}
+
 static const RsList *rs_list(const VkExec *ex, const VkPipeInfo *info) {
     VkExecDraw *D = ex->draw;
     if (info == D->rs_last) return D->rs_last_l;
@@ -2622,6 +2735,7 @@ static const RsList *rs_list(const VkExec *ex, const VkPipeInfo *info) {
         l->np = (uint8_t)np;
         l->m = m;
         l->t = bi_tests(info);
+        l->sp = bi_sparse(info, l->t);
         l->f = f;
         memcpy(l->p, ptr, sizeof *ptr * np);
         memcpy(l->r, tmp, sizeof *tmp * n);
@@ -2885,7 +2999,7 @@ static void bi_gb(const VkExec *ex, uint64_t g[4]);
 // command buffer, another pipeline, a chunk, a binding of another stage. A descriptor whose last build copied guest bytes or counted more than once (BiMeta, BiDesc.vol) is always
 // built again.
 static const BiTest *bi_plan(VkExec *ex, const VkPipeInfo *info, const uint64_t gt[4], const uint64_t gb[4], int *fl,
-                             int *why) {
+                             const BiSparse **sp, int *why) {
     VkExecDraw *D = ex->draw;
     const BiLast *L = &D->BL;
     if (!D->B.bi_valid || ex->chunked || L->info != info || D->BI.info != info) {
@@ -2900,6 +3014,7 @@ static const BiTest *bi_plan(VkExec *ex, const VkPipeInfo *info, const uint64_t 
     if (ex->dirt.prog || ex->prog != L->prog || prog_serial(ex) != L->serial) f |= BT_C1;
     if (D->c0_binst != L->binst) f |= BT_C0;
     *fl = f;
+    *sp = l->sp;
     return l->t;
 }
 
@@ -3036,7 +3151,8 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
     // only the bindings bi_plan names, check builds everything and compares what on would have kept.
     int bim = gfx && bgt ? bind_inc_mode() : 0;
     int fl = 0, wwhole = BW_GFX;   // TOTK_BIND_WHY: why the whole draw is not incremental
-    const BiTest *bt = bim ? bi_plan(ex, info, bgt, bgb, &fl, &wwhole) : NULL;
+    const BiSparse *bsp = NULL;
+    const BiTest *bt = bim ? bi_plan(ex, info, bgt, bgb, &fl, &bsp, &wwhole) : NULL;
     int inc = bt != NULL;
     int why = bind_inc_mode() == 1 && bind_why_on() && gfx;
     uint32_t wc[BWK_N][BW_N];
@@ -3083,6 +3199,23 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
         if (i1 > lo[s] && !info->tpl[s]) need_w = 1;
     }
     if (inc && need_w) inc = 0, wwhole = BW_NEEDW;   // a set without a template reads the write structs, which only a full build fills
+    // TOTK_BIND_DIRTY: on visits only the bindings in want (sparse); check visits all and verifies want covers each
+    // binding bi_again builds (wchk).
+    uint64_t want[2] = {0, 0};
+    int sparse = 0, wchk = 0;
+    if (inc && bid_sparse && bim) {
+        int ok = bi_sparse_want(bsp, &ex->dirt, fl, D->BI.volm, want);
+        sparse = ok && bim == 1, wchk = ok && bim == 2;
+    }
+    if (bim == 2 && bid_sparse) D->BC.dchk[DK_ALL]++, D->BC.dchk[DK_INC] += inc;
+    if (sparse && n_sets == 2) d0[1] = lo[1] < info->n_bindings ? bsp->doff[lo[1]] : bsp->nd;
+    if (sparse && vk_mem_counting)   // the kept bindings count again what their build counted
+        for (uint32_t i = 0; i < info->n_bindings; i++) {
+            if (want[i >> 6] >> (i & 63) & 1) continue;
+            uint32_t c = info->bindings[i].count ? info->bindings[i].count : 1;
+            for (uint32_t k = 0; k < c; k++)
+                if (meta[bsp->doff[i] + k].n) vk_mem_count(meta[bsp->doff[i] + k].cls, meta[bsp->doff[i] + k].use, meta[bsp->doff[i] + k].bytes);
+        }
     int changed[2] = {!inc, !inc};   // inc: a descriptor of the set differs from the last build's
     if (bim == 2 && inc) {   // check: the descriptors before the build, to compare those on would have kept
         uint32_t n = 0;
@@ -3098,10 +3231,13 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
     // the group would be compared with a state on does not reach: counted apart, not as a mismatch)
     int ckmv = 0;
     const VkExecDirty *dt = &ex->dirt;
-    for (uint32_t i = 0; i < info->n_bindings; i++) {
+    const uint32_t nb = info->n_bindings;
+    for (int pass = 0; pass < 2; pass++) {
+    for (uint32_t i = sparse ? bi_next(want, 0, nb) : 0; i < nb; i = sparse ? bi_next(want, i + 1, nb) : i + 1) {
         const VkPipeBinding *b = &info->bindings[i];
         const GfxShaderRes *r = b->res;
         uint32_t cnt = b->count ? b->count : 1;
+        if (sparse) nd = bsp->doff[i];
         if (nd + cnt > MAX_DESC) rt_fatal("vk: %u descriptors exceed the replay's %d", nd + cnt, MAX_DESC);
         if (n_sets == 2 && i == lo[1]) {
             d0[1] = nd;
@@ -3123,7 +3259,11 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
         int st = nvn_stage_of(b->stage), kind = 0;   // kind: 0 buffer, 1 image, 2 texel buffer view
         uint32_t set_of = n_sets == 2 && i >= lo[1] ? 1 : 0;
         int keepb = 0;
-        if (inc && !bi_again(&bt[i], dt, fl, D->BI.vol[i])) {
+        if (wchk) D->BC.dchk[DK_BIND]++;
+        if (wchk && bi_again(&bt[i], dt, fl, D->BI.vol[i]) && !(want[i >> 6] >> (i & 63) & 1))
+            D->BC.dchk[DK_MISM]++, bi_mismatch(ex, BIM_DESC, "binding %u (stage %d, kind %d): built by bi_again, not in the dirty map's set",
+                        (unsigned)b->binding, st, (int)b->kind);
+        if (inc && !sparse && !bi_again(&bt[i], dt, fl, D->BI.vol[i])) {
             int dep = bt[i].dep, rd = dep & built & ~midmv;
             if (rd) {
                 uint64_t g[4];
@@ -3210,6 +3350,10 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
             uint8_t v = 0;
             for (uint32_t k = 0; k < cnt; k++) v |= meta[nd + k].vol;
             D->BI.vol[i] = v;
+            if (i < 128) {
+                if (v) D->BI.volm[i >> 6] |= 1ull << (i & 63);
+                else D->BI.volm[i >> 6] &= ~(1ull << (i & 63));
+            }
         }
         if (cmp && memcmp(prev, o, cnt * sizeof *o)) changed[set_of] = 1;
         int ckself = 0;
@@ -3250,6 +3394,28 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
             else w[i].pTexelBufferView = &bv[nd];
         }
         nd += cnt;
+    }
+    if (wchk) {   // check: whether on would build again in a second pass (a generation moved in this draw)
+        uint64_t g2[4];
+        int mv2 = 0;
+        bi_gt(ex, g2), mv2 |= memcmp(g2, bgt, sizeof g2) != 0;
+        bi_gb(ex, g2), mv2 |= memcmp(g2, bgb, sizeof g2) != 0;
+        D->BC.dchk[DK_DRAWS]++, D->BC.dchk[DK_PASS2] += mv2;
+    }
+    if (!sparse) break;
+    nd = bsp->nd;
+    if (pass) break;
+    // A build in this draw moved a generation that kept bindings' builds read (an entry made, a mirror created): those
+    // bindings are built too, in a second pass (bind_inc's midmv rebuilds only the ones after the move; any is safe).
+    uint64_t g[4], w2[2] = {0, 0};
+    int mv = 0;
+    bi_gt(ex, g), mv |= memcmp(g, bgt, sizeof g) ? BI_TEX : 0;
+    bi_gb(ex, g), mv |= memcmp(g, bgb, sizeof g) ? BI_BUF : 0;
+    for (uint32_t j = 0; mv && j < nb && j < 128; j++)
+        if (!(want[j >> 6] >> (j & 63) & 1) && (bt[j].dep & mv)) w2[j >> 6] |= 1ull << (j & 63);
+    if (!(w2[0] | w2[1])) break;
+    want[0] = w2[0], want[1] = w2[1];
+    D->BS.dirty_pass2++;
     }
     if (why) bw_sets(ex, info, d, d0, nd, n_sets, lo, hi);
     if (fbuilt) {
@@ -3310,7 +3476,7 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
             int kept = (inc && bim == 1 && !changed[s] && set && D->B.ds_last_layout[s] == sl && D->DS.n[s] == dbytes) ||
                        (s == 1 && fkeep);   // fcand checked ds_last[1]
             if (!kept && (!set || D->B.ds_last_layout[s] != sl || D->DS.n[s] != dbytes || MX_NE(D->DS.sig[s], ds, dbytes))) {
-                set = bim == 1 && !ex->chunked ? alloc_set_batched(ex, sl) : alloc_set(ex, sl);
+                set = bim == 1 && !ex->chunked && !bid_sparse ? alloc_set_batched(ex, sl) : alloc_set(ex, sl);
                 write_set(info, s, set, ds, w, i0, i1);
                 D->B.ds_last[s] = set, D->B.ds_last_layout[s] = sl, D->DS.n[s] = dbytes;
                 MX_CPY(D->DS.sig[s], ds, dbytes);
@@ -3663,8 +3829,22 @@ static uint32_t merge_unwritten_reads(const VkExec *ex, const VkPipeState *s, ui
 // 0 off, 1 on, 2 check. "ab" (measurement only): on in the B blocks, latched per submission by
 // vk_exec_drawcut_begin, so a submission never mixes the two; cb_res clears CbState (bi_valid) at each new submission,
 // so the first draw after a switch builds everything.
+// TOTK_BIND_DIRTY (0 off, 1 on, ab, check; default 0): per-binding dirty tracking. It runs TOTK_BIND_INC's machinery
+// (the bind ops' marks, bi_plan's whole-draw tests, the shader, pipeline, feedback and vertex keeps) with two changes:
+// bind_resources visits only the bindings the marks name (BiSparse, bi_sparse_want) instead of testing every binding
+// of the draw, and graphics sets are allocated one at a time as without bind_inc (alloc_set_batched was in use when
+// bind_inc lost the device on NVIDIA, cause not found). check runs bind_inc's check (every binding built, kept ones
+// compared) and counts a binding bi_again rebuilds that the dirty map would have skipped as a mismatch.
 static int bind_inc_base(void) {
     if (bim_base < 0) {
+        const char *dv = cfg_value("TOTK_BIND_DIRTY");
+        int dm = !strcmp(dv, "check") ? 2 : !strcmp(dv, "ab") ? 3 : *dv && strcmp(dv, "0") && strcmp(dv, "off") ? 1 : 0;
+        if (dm) {
+            bid_sparse = 1, bim_base = dm;
+            rt_log("vk_exec: per-binding dirty tracking (TOTK_BIND_DIRTY) %s",
+                   dm == 3 ? "in the B blocks (TOTK_AB)" : dm == 2 ? "check" : "on");
+            return bim_base;
+        }
         const char *e = cfg_value("TOTK_BIND_INC");
         int m = !strcmp(e, "off") || !strcmp(e, "0") ? 0 : !strcmp(e, "check") ? 2 : !strcmp(e, "ab") ? 3 : 1;
         rt_log("vk_exec: incremental draw preparation (TOTK_BIND_INC) %s",
@@ -3749,10 +3929,21 @@ static void bi_log(BiCensus *c) {
            bi_pct(c->sh_keep, c->draws), bi_pct(c->sh_memo, c->draws), bi_pct(c->pg_hit, c->draws),
            bi_pct(c->vb_skip, c->draws), bi_pct(c->fb_keep, c->draws), bi_pct(c->fb_n, c->draws),
            bi_pct(c->fb_memo, c->draws), c->mism / fr, (unsigned long long)c->mism_total, c->checked / fr, c->ckart / fr);
-    uint64_t total = c->mism_total;
+    const uint64_t *k = c->dchk;
+    if (bid_sparse)
+        rt_log("bind_dirty check: %llu graphics draws, %llu keep from the last (%.1f%%), %llu compared with the dirty map "
+               "(%.1f%% of those), %llu bindings; %llu mismatches (bindings bi_again builds that the map leaves out); "
+               "%llu draws would take a second pass (%.2f%% of compared, %.2f%% of all)",
+               (unsigned long long)k[DK_ALL], (unsigned long long)k[DK_INC], bi_pct(k[DK_INC], k[DK_ALL]),
+               (unsigned long long)k[DK_DRAWS], bi_pct(k[DK_DRAWS], k[DK_INC]), (unsigned long long)k[DK_BIND],
+               (unsigned long long)k[DK_MISM], (unsigned long long)k[DK_PASS2], bi_pct(k[DK_PASS2], k[DK_DRAWS]),
+               bi_pct(k[DK_PASS2], k[DK_ALL]));
+    uint64_t total = c->mism_total, dk[6];
+    memcpy(dk, c->dchk, sizeof dk);
     uint32_t lines = c->frame_lines;
     memset(c, 0, sizeof *c);
     c->mism_total = total, c->frame_lines = lines;
+    memcpy(c->dchk, dk, sizeof dk);
 }
 
 static int popc64(uint64_t v) { return __builtin_popcountll(v); }
