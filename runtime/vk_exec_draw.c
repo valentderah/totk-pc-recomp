@@ -475,6 +475,8 @@ typedef struct {
 } BiCensus;
 enum { BIM_PIPE, BIM_DYN, BIM_SHADER, BIM_FB, BIM_VB, BIM_DESC, BIM_N };   // check mode's kinds of difference
 static int bind_inc_mode(void);
+static int bind_inc_base(void);
+static int bim_base = -1, bim_cur;   // bind_inc_base, bind_inc_mode
 static void bi_mismatch(struct VkExec *ex, int kind, const char *fmt, ...);
 
 // TOTK_BIND_INC: what building one descriptor counted (count_use; n 0: nothing, more than 1: never kept) and whether it
@@ -1077,6 +1079,7 @@ void vk_exec_drawcut_begin(void) {
         rt_log("vk_exec: per-draw cuts (TOTK_DRAWCUT) %s", mode == 2 ? "in the B blocks" : mode ? "on" : "off");
     }
     int on = RT_KNOB_ON(mode);
+    if (bind_inc_base() == 3) bim_cur = rt_ab();
     __atomic_store_n(&vk_drawcut, on, __ATOMIC_RELAXED);
     __atomic_store_n(&vk_mem_counting, !on, __ATOMIC_RELAXED);
 }
@@ -3657,15 +3660,23 @@ static uint32_t merge_unwritten_reads(const VkExec *ex, const VkPipeState *s, ui
 // off: as before. on: the kept results. check: prepares every draw as before, takes every decision of on beside it,
 // compares what on would have kept with what the full path gave, logs each kind of difference once with its marks and
 // counts them; it also counts the decisions (bi_census) and logs them every 300 frames.
-static int bind_inc_mode(void) {   // 0 off, 1 on, 2 check
-    static int mode = -1;
-    if (mode < 0) {
+// 0 off, 1 on, 2 check. "ab" (measurement only): on in the B blocks, latched per submission by
+// vk_exec_drawcut_begin, so a submission never mixes the two; cb_res clears CbState (bi_valid) at each new submission,
+// so the first draw after a switch builds everything.
+static int bind_inc_base(void) {
+    if (bim_base < 0) {
         const char *e = cfg_value("TOTK_BIND_INC");
-        int m = !strcmp(e, "off") || !strcmp(e, "0") ? 0 : !strcmp(e, "check") ? 2 : 1;
-        rt_log("vk_exec: incremental draw preparation (TOTK_BIND_INC) %s", m == 2 ? "check" : m ? "on" : "off");
-        mode = m;
+        int m = !strcmp(e, "off") || !strcmp(e, "0") ? 0 : !strcmp(e, "check") ? 2 : !strcmp(e, "ab") ? 3 : 1;
+        rt_log("vk_exec: incremental draw preparation (TOTK_BIND_INC) %s",
+               m == 3 ? "in the B blocks (TOTK_AB)" : m == 2 ? "check" : m ? "on" : "off");
+        bim_base = m;
     }
-    return mode;
+    return bim_base;
+}
+
+static int bind_inc_mode(void) {
+    int m = bim_base < 0 ? bind_inc_base() : bim_base;
+    return m == 3 ? bim_cur : m;
 }
 
 static void bi_gt(const VkExec *ex, uint64_t g[4]) {

@@ -822,7 +822,7 @@ static const CfgMeta metas[] = {
     {"SHADER_MEMO", "1", "0|1", RESTART},
     {"PIPE_MEMO", "1", "0|1", RESTART},
     {"MEMX", "1", "0|1|check", RESTART},
-    {"BIND_INC", "0", "0|1|check", RESTART},
+    {"BIND_INC", "0", "0|1|check|ab", RESTART},
     {"TEX_MEMO", "1", "0|1", RESTART},
     {"VB_USED", "1", "0|1", RESTART},
     {"DESC_TEMPLATE", "1", "0|1", RESTART},
