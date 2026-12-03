@@ -20,7 +20,7 @@
       "id": "keys",
       "label": "Your console's prod.keys",
       "role": "key",
-      "formats": [{ "type": "file", "extensions": ["keys"] }]
+      "shared": "switch.prod-keys"
     },
     {
       "id": "firmware",
