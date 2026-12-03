@@ -440,6 +440,11 @@ if [ "$1" = "--make-romfs-patches" ]; then
     shift
     exec "$HERE/python/bin/python3" "$HERE/tools/make_romfs_patches.py" "$@"
 fi
+# RecompLauncher's setup step (recomplauncher.json "prepare"): the setup without its window, on game/ beside AppRun in
+# the folder the launcher unpacked the AppImage to (installer/recomplauncher.py).
+if [ "$1" = "--launcher-prepare" ]; then
+    exec "$HERE/python/bin/python3" -m installer.recomplauncher "$@"
+fi
 exec "$HERE/python/bin/python3" -m installer.gui "$@"
 '''
 
@@ -457,6 +462,8 @@ Terminal=false
 def build_entry(out):
     (out / 'AppRun').write_text(APPRUN, encoding='utf-8')
     (out / 'AppRun').chmod(0o755)
+    # RecompLauncher reads it at the AppDir's top (docs/installer.md, "RecompLauncher")
+    shutil.copy2(ROOT / 'recomplauncher.json', out / 'recomplauncher.json')
     (out / 'totk-setup.desktop').write_text(DESKTOP, encoding='utf-8')
     shutil.copy2(out / 'runtime' / 'totk.png', out / 'totk-setup.png')
     (out / '.DirIcon').symlink_to('totk-setup.png')
