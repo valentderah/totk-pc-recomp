@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <link.h>
 #include <linux/fs.h>
 #include <linux/futex.h>
 #include <linux/userfaultfd.h>
@@ -113,6 +114,31 @@ PlatThread *plat_thread_new(PlatThreadFn fn, void *arg, const char *name) {
     return plat_thread_new_ex(fn, arg, name, 0);
 }
 
+// glibc places each thread's static TLS (that of the program and of the libraries loaded at start) at the top of the
+// stack it is given, and pthread_create fails with EINVAL when the stack cannot hold it. The game's own TLS is over
+// 64 KiB, so a stack size is the room a thread needs to run plus this: the TLS blocks of every loaded object, each with
+// its alignment, rounded up to whole pages. Measured once; dl_iterate_phdr is safe from any thread.
+static int tls_add(struct dl_phdr_info *info, size_t size, void *arg) {
+    (void)size;
+    for (int i = 0; i < info->dlpi_phnum; i++)
+        if (info->dlpi_phdr[i].p_type == PT_TLS)
+            *(size_t *)arg += info->dlpi_phdr[i].p_memsz + info->dlpi_phdr[i].p_align;
+    return 0;
+}
+
+static size_t thread_stack(size_t room) {
+    static size_t tls;   // 0 until measured; every thread that measures it finds the same size
+    size_t n = __atomic_load_n(&tls, __ATOMIC_RELAXED);
+    if (!n) {
+        long page = sysconf(_SC_PAGESIZE);
+        size_t p = page > 0 ? (size_t)page : 4096;
+        dl_iterate_phdr(tls_add, &n);
+        n = (n + p - 1) / p * p + p;   // (one page more: the TLS descriptor and the thread's own bookkeeping)
+        __atomic_store_n(&tls, n, __ATOMIC_RELAXED);
+    }
+    return room + n;
+}
+
 PlatThread *plat_thread_new_ex(PlatThreadFn fn, void *arg, const char *name, size_t stack) {
     PlatThread *t = calloc(1, sizeof *t);
     if (!t) return NULL;
@@ -122,7 +148,7 @@ PlatThread *plat_thread_new_ex(PlatThreadFn fn, void *arg, const char *name, siz
     pthread_attr_t a;
     pthread_attr_init(&a);
     // The stack is mapped lazily, as Windows reserves it: only the pages a thread touches cost memory.
-    pthread_attr_setstacksize(&a, stack ? stack : PLAT_STACK_DEFAULT);
+    pthread_attr_setstacksize(&a, thread_stack(stack ? stack : PLAT_STACK_DEFAULT));
     int e = pthread_create(&t->t, &a, thread_main, t);
     pthread_attr_destroy(&a);
     if (e) { free(t); return NULL; }
@@ -2143,7 +2169,7 @@ int plat_spawn(const char *const *argv, const char *cwd) {
     pthread_attr_t attributes;
     int error = pthread_attr_init(&attributes);
     if (error) { free(request); return 0; }
-    error = pthread_attr_setstacksize(&attributes, 64 << 10);
+    error = pthread_attr_setstacksize(&attributes, thread_stack(64 << 10));   // (the room it needs, plus the TLS)
     if (!error) error = pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
     plat_mutex_lock(&request->lock);
     pthread_t worker;

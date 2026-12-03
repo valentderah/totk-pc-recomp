@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <link.h>
 #include <pthread.h>
 static int fail_reaper_thread;
 static int fixture_pthread_create(pthread_t *thread, const pthread_attr_t *attributes,
@@ -18,6 +19,20 @@ static int fixture_pthread_create(pthread_t *thread, const pthread_attr_t *attri
 #undef pthread_create
 
 static int checks, failures;
+
+// The game's static TLS is over 64 KiB (71.7 KiB in a 1.4.3 build). The harness carries more than that, so a thread
+// stack sized without the TLS fails here as it does in the game: pthread_create returns EINVAL (issue #1668).
+static _Thread_local volatile char big_tls[96 << 10];
+
+static int harness_tls(struct dl_phdr_info *info, size_t size, void *arg) {
+    (void)size;
+    for (int i = 0; i < info->dlpi_phnum; i++)
+        if (info->dlpi_phdr[i].p_type == PT_TLS) *(size_t *)arg += info->dlpi_phdr[i].p_memsz;
+    return 0;
+}
+
+static void *small_thread_ran;
+static void small_thread(void *arg) { __atomic_store_n(&small_thread_ran, arg, __ATOMIC_RELEASE); }
 #define CHECK(condition, name) do { \
     checks++; \
     if (!(condition)) { failures++; printf("FAIL Linux generator reaping: %s\n", name); } \
@@ -90,6 +105,16 @@ int main(int argc, char **argv) {
     if (argc != 2) return 2;
     setvbuf(stdout, NULL, _IONBF, 0);
     CHECK(!children().count, "fixture starts without children");
+    big_tls[0] = 1;
+    size_t tls = 0;
+    dl_iterate_phdr(harness_tls, &tls);
+    printf("harness TLS: %zu bytes\n", tls);
+    CHECK(big_tls[0] == 1 && tls > (64u << 10), "the harness's TLS is larger than 64 KiB, like the game's");
+    // plat_open_folder's reaper: a thread asking for 64 KiB of room starts
+    CHECK(plat_thread_spawn(small_thread, (void *)1, "reap", 64 << 10), "a thread with 64 KiB of room starts");
+    uint64_t ran_by = plat_now_ms() + 1000;
+    while (!__atomic_load_n(&small_thread_ran, __ATOMIC_ACQUIRE) && plat_now_ms() < ran_by) plat_sleep_ms(1);
+    CHECK(__atomic_load_n(&small_thread_ran, __ATOMIC_ACQUIRE), "the 64 KiB thread runs");
     int launched = 0;
     for (int i = 0; i < 12; i++) {
         char script[128];
