@@ -341,6 +341,12 @@ void mem_init(void) {
     if (!reserve_at(RT_KERNEL_BASE, RT_KERNEL_SIZE, 0)) reexec_or_fail("the kernel region");
     if (!reserve_at(RT_HOSTFN_BASE, RT_HOSTFN_SIZE, 0)) reexec_or_fail("the host-function window");
 
+    // totk.ini is read here, once the fixed windows are claimed and before the first setting: the stack and heap block
+    // below and the pool size depend on the texture heap extra, which reads tex_heap_extra_mb, mods_dir and
+    // mods_disabled from it (resolution.c mod_tex_heap_kib decides once, on this first call: read earlier, a switched-off
+    // HD pack still grew the texture heap, #1670), on TOTK_APP_POOL and on the resolution settings.
+    cfg_init();
+
     // Stack and heap block, then the alias region above it, both searched below the module window.
     uint64_t low = 0, alias = 0;
     low_size = LOW_BASE + align_up(res_tex_heap_extra_bytes(), GiB);
@@ -358,9 +364,6 @@ void mem_init(void) {
     plat_mem_fault_hook(mem_fault);   // before the crash handler
     alias_pages = calloc(ALIAS_PAGES, 1);
     if (!alias_pages) rt_fatal("memory: cannot allocate the alias page map");
-    // totk.ini is read here, once the address space is claimed and before the first setting: the pool size below
-    // depends on TOTK_APP_POOL and on the resolution settings (resolution.c decides them once, on this first call).
-    cfg_init();
 #ifdef _WIN32
     const char *lazy = cfg_get("TOTK_HEAP_LAZY");
     heap_lazy = lazy && atoi(lazy) != 0;   // opt-in: an untouched heap page then faults on its first read too

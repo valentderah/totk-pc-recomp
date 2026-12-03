@@ -463,6 +463,22 @@ def build_sources(out, pgo):
     shutil.copy2(ROOT / 'totk.ini.example', out / 'totk.ini.example')
     shutil.copy2(ROOT / 'THIRD_PARTY_NOTICES.md', out / 'THIRD_PARTY_NOTICES.md')
     (out / 'VERSION').write_text(version() + '\n', encoding='utf-8')
+    write_recomplauncher(out)
+
+
+# RecompLauncher runs this for recomplauncher.json's "prepare": the setup without its window (installer/recomplauncher.py)
+RECOMPLAUNCHER_CMD = '''@echo off
+rem RecompLauncher's setup step (recomplauncher.json, "prepare"): the setup without its window, on game\\ in this folder.
+"%~dp0python\\python.exe" -m installer.recomplauncher %*
+exit /b %errorlevel%
+'''
+
+
+def write_recomplauncher(out):
+    """recomplauncher.json and the command its setup step runs, at the top of the release folder, where RecompLauncher
+    reads them (docs/installer.md, "RecompLauncher"). Neither goes into the build kit (KIT_ITEMS)."""
+    shutil.copy2(ROOT / 'recomplauncher.json', out / 'recomplauncher.json')
+    (out / 'recomplauncher.cmd').write_text(RECOMPLAUNCHER_CMD, encoding='ascii', newline='\r\n')
 
 
 def version():
