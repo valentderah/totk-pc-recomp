@@ -162,6 +162,32 @@ def profile_copy(dest, save):
         shutil.copytree(SAVES / save, users[0])
 
 
+WORLD_CLOCK = b'world clock starts'   # runtime/frame_rate.c logs it at the first world frame after a save loads
+STUCK_RC = 124
+
+
+def watch_load(proc, log, timeout, stuck):
+    """Stop the game when the log shows no world clock `timeout` seconds after launch: the run sits on the title or the
+    "Load this save file?" dialog and would hold the machine and the run lock for nothing."""
+    deadline, pos, tail = time.time() + timeout, 0, b''
+    while proc.poll() is None:
+        try:
+            with open(log, 'rb') as r:
+                r.seek(pos)
+                chunk = r.read()
+        except OSError:
+            chunk = b''
+        pos += len(chunk)
+        if WORLD_CLOCK in tail + chunk:
+            return
+        tail = chunk[-len(WORLD_CLOCK):] if chunk else tail
+        if time.time() > deadline:
+            stuck.append(True)
+            stop_process(proc)
+            return
+        time.sleep(2)
+
+
 def stop_process(proc):
     """Stop this run's child before its disposable profile is removed, including an interrupted wait."""
     if proc.poll() is not None:
@@ -188,6 +214,9 @@ def main():
     ap.add_argument('--env', action='append', default=[], metavar='KEY=VALUE', help='extra environment, repeatable')
     ap.add_argument('--quiet', action='store_true', help='wait until no other totk.exe or ninja.exe runs (benchmarks)')
     ap.add_argument('--show', action='store_true', help='open the window on top; by default it opens behind other windows')
+    ap.add_argument('--load-timeout', type=float, default=150,
+                    help='stop the run with rc 124 when the world clock has not started this many seconds after launch '
+                         '(stuck on the title or the save dialog; a normal load takes ~30 s); 0 turns the guard off')
     a = ap.parse_args()
 
     exe_dir = a.exe_dir.resolve()
@@ -221,12 +250,21 @@ def main():
                 f.flush()
                 start = time.time()
                 proc = subprocess.Popen(args, cwd=exe_dir, env=env, stdout=f, stderr=subprocess.STDOUT)
+                stuck = []
                 try:
                     if not a.show:
                         threading.Thread(target=keep_in_background, args=(proc,), daemon=True).start()
+                    if a.load_timeout > 0:
+                        threading.Thread(target=watch_load, args=(proc, log, a.load_timeout, stuck), daemon=True).start()
                     rc = proc.wait()
                 finally:
                     stop_process(proc)
+                if stuck:
+                    rc = STUCK_RC
+                    f.write(f'run_game: no world clock {a.load_timeout:.0f} s after launch, stopped (stuck on the title '
+                            f'or the save dialog)\n')
+                    print(f'run_game: {log.name}: stuck before the world clock, stopped after {a.load_timeout:.0f} s',
+                          flush=True)
                 f.write(f'run_game: rc={rc} wall={time.time() - start:.0f}s; others running after: '
                         f'totk.exe {count("totk.exe")}, ninja.exe {count("ninja.exe")}\n')
         finally:
