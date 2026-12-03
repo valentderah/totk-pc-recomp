@@ -155,6 +155,12 @@ def set_pgo(pgo, out):
         # since the training, which then compile without a profile
         flags = [f'-fprofile-use={cmd_path(PGO_INPUT)}', '-Wno-profile-instr-unprofiled',
                  '-Wno-profile-instr-out-of-date', '-Wno-backend-plugin']
+        if not WIN:
+            # ELF: lld places the .text.hot and .text.unlikely sections of profiled functions apart from plain .text,
+            # so lifted code ends up on both sides of the runtime and runtime/kernel.c ap_init turns asynchronous
+            # preemption off. One .text keeps the runtime after the lifted code, as without a profile.
+            flags += ['-mllvm', '-profile-guided-section-prefix=false']
+            LINK_FLAGS.append('-Wl,--call-graph-profile-sort=none')
     GEN_FLAGS.extend(flags + PGO_NAMES)
     RT_FLAGS.extend(flags + PGO_NAMES)
 if WIN:
