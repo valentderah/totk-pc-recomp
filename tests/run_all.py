@@ -81,6 +81,7 @@ TESTS = {
     'ipc_probe_check':          ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the IPC probe helpers with forced kernel failures'),
     'sync_ahead_check':         ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the production sync-ahead wait selection'),
     'controls_tip_check':       ('.venv', 'cc', ['--cc', '<cc>'], 'compiles runtime/ov_controls.c into a harness with clang'),
+    'font_cells_check':         ('.venv', 'cc', ['--cc', '<cc>'], 'compiles runtime/ov_font.c\'s cell rewrite into a harness with clang'),
     'action_guide_test':        ('.venv', None, [], ''),
     'loadwin_pace':             ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the loading window into a harness'),
     'pgo_test':                 ('.venv', None, [], ''),
