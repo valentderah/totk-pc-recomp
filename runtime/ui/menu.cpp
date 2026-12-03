@@ -857,12 +857,14 @@ static void tab_screen(float scale) {
     opt_toggle("TOTK_LOD_STEADY", UI_MENU_LOD_STEADY, UI_MENU_LOD_STEADY_DESC);
     opt_slider("TOTK_PCSS", UI_MENU_PCSS, 0, 200, UI_MENU_PCSS_DESC, 10, "%.0f %%");
     opt_slider("TOTK_CONTACT_SHADOWS", UI_MENU_CONTACT_SHADOWS, 0, 100, UI_MENU_CONTACT_SHADOWS_DESC, 10, "%.0f %%");
-    static const UiTextId ao[] = {UI_MENU_AO_SSAO, UI_MENU_AO_HBAO_PLUS, UI_MENU_AO_XEGTAO};
-    opt_choice("TOTK_AO_MODE", UI_MENU_AO, ao, 3, UI_MENU_AO_DESC,
+    static const UiTextId ao[] = {UI_MENU_AO_SSAO, UI_MENU_AO_HBAO_PLUS, UI_MENU_AO_XEGTAO, UI_MENU_AO_RTAO};
+    opt_choice("TOTK_AO_MODE", UI_MENU_AO, ao, cfg_bool("TOTK_RTAO_EXPERIMENTAL") ? 4 : 3, UI_MENU_AO_DESC,
                vk_ao_needs_restart() ? menu_text(UI_MENU_AFTER_RESTART) : nullptr);
-    if (!strcmp(cfg_value("TOTK_AO_MODE"), "xegtao")) {
+    if (!strcmp(cfg_value("TOTK_AO_MODE"), "xegtao") || !strcmp(cfg_value("TOTK_AO_MODE"), "rtao")) {
         static const UiTextId quality[] = {UI_MENU_AO_LOW, UI_MENU_AO_MEDIUM, UI_MENU_AO_HIGH, UI_MENU_AO_ULTRA};
-        opt_choice("TOTK_AO_QUALITY", UI_MENU_AO_QUALITY, quality, 4, UI_MENU_AO_QUALITY_DESC);
+        bool rt = !strcmp(cfg_value("TOTK_AO_MODE"), "rtao");   // one setting: XeGTAO's samples or RTAO's rays
+        opt_choice("TOTK_AO_QUALITY", rt ? UI_MENU_RTAO_QUALITY : UI_MENU_AO_QUALITY, quality, 4,
+                   rt ? UI_MENU_RTAO_QUALITY_DESC : UI_MENU_AO_QUALITY_DESC);
     }
     opt_slider("TOTK_AO_STRENGTH", UI_MENU_AO_STRENGTH, 0, 300, UI_MENU_AO_STRENGTH_DESC, 5, "%.0f %%");
     opt_slider("TOTK_AO_RADIUS", UI_MENU_AO_RADIUS, 25, 300, UI_MENU_AO_RADIUS_DESC, 5, "%.0f %%");

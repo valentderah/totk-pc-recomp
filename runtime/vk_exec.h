@@ -70,7 +70,7 @@ typedef struct {
 // (vk_dlaa.c: vk_dlaa_plan, vk_dlaa_exec), or frame generation's copy of the picture before the HUD (vk_dlaa.c:
 // vk_dlaa_hud_plan, vk_dlaa_exec). The chunk that holds the op records it.
 enum { VK_JOB_CONTACT, VK_JOB_DLSS_MASK, VK_JOB_DLSS, VK_JOB_FG_HUD };
-enum { AO_SSAO, AO_HBAO_PLUS, AO_XEGTAO };
+enum { AO_SSAO, AO_HBAO_PLUS, AO_XEGTAO, AO_RTAO };
 typedef struct {
     int mode;
     uint32_t quality;
@@ -95,6 +95,7 @@ typedef struct VkExecJob {
 typedef struct { uint64_t lo, hi; const uint8_t *data; } VkExecUpd;
 
 struct VkExecDraw;   // vk_exec_draw.c: the memos and command buffer state of one recording context
+struct VkRtaoCapture;
 
 // The replay state and one recording context. NVN state is queue state and carries over from one submission to the
 // next, as in MacNativeGames' and LAS Recomp's replays. The "per command buffer" fields are reset by vk_exec_record.
@@ -106,6 +107,8 @@ typedef struct VkExec {
     uint64_t fence;                      // timeline value the submission signals (vk_completion_add)
     int recorded;                        // Vulkan commands recorded so far; every handler adds the ones it records
     int in_pass;                         // inside vkCmdBeginRendering
+    struct VkRtaoCapture *rtao_capture;   // the diagnostic readback for this render pass
+    int rtao_geometry;                   // the pass contributes to the current RTAO geometry buffer
     uint32_t dirty;                      // VK_EXEC_DIRTY_*
     // Pass marks (vk.h vk_pass_mark_begin): the open pass's record (NULL: none or marks off), vk_exec_frame.draws when
     // it began, and the passes and dispatches this submission marked so far.
@@ -221,6 +224,14 @@ typedef struct VkExec {
 } VkExec;
 
 VkAoSettings vk_ao_snapshot(void);
+int vk_contact_is_gbuffer(const VkExec *ex, const VkExecTarget **scene, const VkExecTarget **depth);
+void vk_rtao_new_frame(void);
+int vk_dlaa_scene_view(float view[12]);   // vk_dlaa.c: this frame's scene view matrix (3 rows of 4), 0: none
+void vk_rtao_begin_pass(VkExec *ex);
+int vk_rtao_capture_begin(VkExec *ex, VkViewport viewport, uint32_t vertices, uint32_t instances, int cutout);
+void vk_rtao_capture_end(VkExec *ex);
+void vk_rtao_capture_pass_end(VkExec *ex);
+int vk_rtao_render(VkExec *ex, const VkExecJob *job, VkImageView depth, VkImageView scene);
 
 #define VK_EXEC_STATE_BEGIN offsetof(VkExec, rt)
 #define VK_EXEC_STATE_END offsetof(VkExec, fr)
@@ -250,6 +261,7 @@ void vk_exec_inline_end(int reopen);
 // vk_exec_draw.c: forget what the command buffer being recorded has bound (pipeline, sets, dynamic state, vertex
 // buffers): the replay continues in a new one (vk_sync_split).
 void vk_exec_draw_new_cb(VkExec *ex);
+void vk_exec_draw_compute_dirty(VkExec *ex);   // an internal dispatch replaced the game's compute pipeline
 // TOTK_DRAWCUT (0, 1 default, ab): per-draw work the replay can do without; vk_exec_drawcut_begin reads the switch at
 // the start of each submission (vk_exec_record) into vk_drawcut, which the other threads only read.
 extern int vk_drawcut;

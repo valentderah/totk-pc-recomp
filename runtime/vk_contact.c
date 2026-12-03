@@ -42,7 +42,7 @@
 #include "platform/platform.h"
 #include "vk_exec.h"
 
-static const char *const ao_names[] = {"SSAO", "HBAO+", "XeGTAO"};
+static const char *const ao_names[] = {"SSAO", "HBAO+", "XeGTAO", "RTAO"};
 static const char *const ao_qualities[] = {"low", "medium", "high", "ultra"};
 #define AO_PIPE_VARIANTS 5
 
@@ -74,6 +74,7 @@ static int stock_ao_patched;
 
 static int ao_mode(void) {
     const char *mode = cfg_value("TOTK_AO_MODE");
+    if (!strcmp(mode, "rtao")) return AO_RTAO;
     if (!strcmp(mode, "xegtao")) return AO_XEGTAO;
     if (!strcmp(mode, "hbao_plus")) return AO_HBAO_PLUS;
     return AO_SSAO;
@@ -217,8 +218,9 @@ int vk_contact_enabled(void) {
         int s = cfg_int("TOTK_CONTACT_SHADOWS");
         C.strength = s < 0 ? 0 : s > 100 ? 100 : s;
         C.replacement_supported = ao_replacement_supported();
-        // Only when a pass will write the scene colour: switching from game SSAO to a Vulkan mode in play needs a restart
-        // to give the images storage usage (vk_ao_needs_restart); between Vulkan modes and back to SSAO stays live.
+        // Only when a pass will write the scene colour: switching from game SSAO to a Vulkan mode (RTAO included) in
+        // play needs a restart to give the images storage usage (vk_ao_needs_restart); between Vulkan modes and back to
+        // SSAO stays live.
         C.storage = C.strength || (C.replacement_supported && ao_mode() != AO_SSAO);
         C.read = vk_ctx() != NULL;
     }
@@ -239,7 +241,13 @@ VkAoSettings vk_ao_snapshot(void) {
         return C.settings;
     vk_contact_enabled();
     VkAoSettings ao = {.mode = ao_mode(), .quality = 2, .strength = ao_strength(), .radius = ao_radius()};
-    if (ao.mode == AO_XEGTAO) {
+    if (ao.mode == AO_RTAO && !vk_ctx()->rtao_scene) {
+        static int warned;
+        if (!warned) rt_log("vk: RTAO is unavailable or disabled; using XeGTAO");
+        warned = 1;
+        ao.mode = AO_XEGTAO;
+    }
+    if (ao.mode == AO_XEGTAO || ao.mode == AO_RTAO) {
         const char *quality = cfg_value("TOTK_AO_QUALITY");
         for (uint32_t i = 0; i < sizeof ao_qualities / sizeof ao_qualities[0]; i++) {
             if (!strcmp(quality, ao_qualities[i])) {
@@ -248,7 +256,7 @@ VkAoSettings vk_ao_snapshot(void) {
             }
         }
     }
-    unsigned variant = ao.mode == AO_XEGTAO ? 1 + ao.quality : 0, bit = 1u << variant;
+    unsigned variant = ao.mode == AO_XEGTAO || ao.mode == AO_RTAO ? 1 + ao.quality : 0, bit = 1u << variant;
     unsigned gen = __atomic_load_n(&C.ready_gen, __ATOMIC_ACQUIRE);
     if (C.strength) request_pipeline(0);   // contact shadows
     if (ao.mode != AO_SSAO) {
@@ -417,7 +425,7 @@ void vk_contact_prepare(void) {
 }
 
 // A G-buffer pass: a B10G11R11 scene colour, an R32F linear depth and a D32F depth, all one size, at least 640 wide.
-static int is_gbuffer(const VkExec *ex, const VkExecTarget **scene, const VkExecTarget **depth) {
+int vk_contact_is_gbuffer(const VkExec *ex, const VkExecTarget **scene, const VkExecTarget **depth) {
     *scene = *depth = NULL;
     if (ex->pass_noatt || ex->pass_w < 640 || ex->depth.format != VK_FORMAT_D32_SFLOAT || ex->depth.level) return 0;
     for (uint32_t i = 0; i < ex->pass_ncolor && i < 8; i++) {
@@ -463,7 +471,7 @@ int vk_contact_plan(const VkExec *ex, int pass, VkExecJob *j) {
         // the newest one seen at any pass start serves.
         const p_bind_buf *b = &ex->ubo[1][1];
         if (b->addr && b->size == 0x940) C.c4 = b->addr;
-        if (is_gbuffer(ex, &scene, &depth)) {
+        if (vk_contact_is_gbuffer(ex, &scene, &depth)) {
             C.pending = 0;
             C.scene = *scene, C.depth = *depth, C.sun = (VkExecTarget){0};
             return 0;
@@ -504,16 +512,14 @@ int vk_contact_plan(const VkExec *ex, int pass, VkExecJob *j) {
                      .pc = {px, py, zfar, strength,
                             lx, ly, lz, 0.6f,
                             w, h, 1.0f / w, 1.0f / h,
-                            0, 0, ao_strength, ex->ao.radius}};
+                            isfinite(u[7 * 4 + 2]) ? u[7 * 4 + 2] : 0.0f,
+                            isfinite(u[8 * 4 + 2]) ? u[8 * 4 + 2] : 0.0f, ao_strength, ex->ao.radius}};
     return 1;
 }
 
 void vk_contact_exec(VkExec *ex, const VkExecJob *j) {
     if (!C.tried) init(vk_ctx());
     if (!C.ok) return;
-    unsigned variant = j->pc[14] > 0.0f && ex->ao.mode == AO_XEGTAO ? 1 + ex->ao.quality : 0;
-    VkPipeline pipeline = contact_pipeline(variant);
-    if (!pipeline) return;
     VkImageView in = vk_exec_target_view(j->depth.img, VK_FORMAT_R32_SFLOAT, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT,
                                          0, 0, 1, 0);
     VkImageView out = vk_exec_target_view(j->scene.img, j->scene.format, VK_IMAGE_VIEW_TYPE_2D,
@@ -530,6 +536,13 @@ void vk_contact_exec(VkExec *ex, const VkExecJob *j) {
     float pcv[20] = {0};
     memcpy(pcv, j->pc, sizeof j->pc);
     pcv[16] = j->znear;
+    if (vk_rtao_render(ex, j, in, out)) {   // RTAO wrote the occlusion: the pass below adds only contact shadows
+        if (pcv[3] <= 0.0f) return;
+        pcv[14] = 0.0f;
+    }
+    unsigned variant = pcv[14] > 0.0f && (ex->ao.mode == AO_XEGTAO || ex->ao.mode == AO_RTAO) ? 1 + ex->ao.quality : 0;
+    VkPipeline pipeline = contact_pipeline(variant);
+    if (!pipeline) return;
     pcv[12] = pcv[3] > 0.0f ? (float)C.debug : 0.0f;
     pcv[13] = sun ? 1.0f : 0.0f;
     if (!C.logged && pcv[3] > 0.0f) {

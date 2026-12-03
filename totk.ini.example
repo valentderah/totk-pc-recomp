@@ -331,7 +331,7 @@
 # shadows at feet, under stones and in grass that the shadow maps miss. Read at start.
 # contact_shadows = 0
 # Ambient occlusion modes: ssao (the game's effect), hbao_plus, and xegtao (with depth-aware filtering).
-# XeGTAO quality: low, medium, high or ultra.
+# AO quality: low, medium, high or ultra. XeGTAO samples more directions; RTAO traces 4, 6, 8 or 12 rays per pixel.
 # Strength (0..300%) and radius (25..300%) scale the selected effect. Strength 0 disables it.
 # Requires a recognized game AO shader. Changes in the F1 menu apply live, except switching from ssao to a Vulkan
 # mode, which takes effect after a restart.
@@ -339,6 +339,14 @@
 # ao_quality = high
 # ao_strength = 100
 # ao_radius = 100
+
+# Enable the experimental RTAO mode at startup on Vulkan devices with ray queries and transform feedback.
+# Use ao_mode = rtao to select it. Frames without usable geometry use XeGTAO.
+# rtao_experimental = 0
+# With RTAO: percent of hits on cutout geometry (foliage, fences) that occlude; 0 leaves it out. Read at start.
+# rtao_cutout = 50
+# With RTAO: temporal history options as bits (1 nearby history, 2 neighbourhood start, 4 twenty frames). Read at start.
+# rtao_denoise = 2
 # Soft sun shadows (PCSS), percent of the default penumbra width (0 to 200; 0 = the game's own four-tap filter): sharp
 # where an object meets the ground and softer the further its shadow falls. The blur keeps its width on the ground
 # from one shadow cascade to the next, so it does not step up where a farther cascade begins. Done in the translated

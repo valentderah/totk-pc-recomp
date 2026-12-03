@@ -20,14 +20,17 @@ ROOT = Path(__file__).resolve().parent.parent
 BIN = Path(r'C:\msys64\ucrt64\bin')   # Windows; elsewhere glslc and spirv-val come from PATH
 WIN = os.name == 'nt'
 TARGET = 'vulkan1.1'
+TARGETS = {'rtao_probe': 'vulkan1.2', 'rtao_scene_probe': 'vulkan1.2', 'rtao_visibility': 'vulkan1.2'}
 STAGES = {'.comp': 'compute', '.vert': 'vertex', '.frag': 'fragment'}
 VARIANTS = {'contact_shadow': {
     'contact_shadow_xegtao': ('XE_GTAO=1',),
-}}
+}, 'rtao_composite': {'rtao_composite_fp16': ('SCENE_FORMAT=rgba16f',)}}
 
 
 def source_hash(src):
     data = src.read_bytes().replace(b'\r\n', b'\n')
+    if src.stem in TARGETS:
+        data += f'\ntarget {TARGETS[src.stem]}'.encode()
     for name, defines in VARIANTS.get(src.stem, {}).items():
         data += f'\n{name} {" ".join(defines)}'.encode()
     return hashlib.sha256(data).hexdigest()   # the same on a CRLF checkout
@@ -66,7 +69,7 @@ def stale(runtime):
 
 def compile_one(src):
     variants = {}
-    target = TARGET
+    target = TARGETS.get(src.stem, TARGET)
     for name, defines in {src.stem: (), **VARIANTS.get(src.stem, {})}.items():
         with tempfile.TemporaryDirectory() as tmp:
             spv = Path(tmp) / 'out.spv'
