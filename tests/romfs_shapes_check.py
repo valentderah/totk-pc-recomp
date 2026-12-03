@@ -158,6 +158,9 @@ def production_functions():
              'shape_spawn', 'romfs_folders_prepare')
     state = re.findall(r'(?m)^static [^;\n]*\bshape_(?:started|lock)[^;\n]*;', source)
     assert len(state) == 3, 'update harness extraction for changed generation cache declarations'
+    # prepare_tools names the AppImage's tool argument through this macro
+    defines = re.findall(r'(?m)^#define APPIMAGE_TOOL .*$', source)
+    assert len(defines) == 1, 'update harness extraction for a changed APPIMAGE_TOOL definition'
     functions = []
     for name in names:
         match = re.search(r'(?m)^[^\n;{}]*\b' + name + r'\([^;{}]*?\)\s*\{', source)
@@ -170,7 +173,7 @@ def production_functions():
             elif source[end] == '}': depth -= 1
             end += 1
         functions.append(source[match.start():end])
-    return '\n'.join(state + functions)
+    return '\n'.join(defines + state + functions)
 
 
 def main():
