@@ -499,6 +499,7 @@ static int bind_inc_mode(void);
 static int bind_inc_base(void);
 static int bim_base = -1, bim_cur;   // bind_inc_base, bind_inc_mode
 static int bid_sparse;               // TOTK_BIND_DIRTY: sparse binding visits, sets allocated one at a time
+static int bid_ab_inc;               // TOTK_BIND_DIRTY=ab with TOTK_BIND_INC=1: bind_inc on in both blocks, sparse in B
 static void bi_mismatch(struct VkExec *ex, int kind, const char *fmt, ...);
 
 // TOTK_BIND_INC: what building one descriptor counted (count_use; n 0: nothing, more than 1: never kept) and whether it
@@ -1125,7 +1126,10 @@ void vk_exec_drawcut_begin(void) {
     }
     __atomic_store_n(&vk_drawrest, RT_KNOB_ON(rest), __ATOMIC_RELAXED);
     int on = RT_KNOB_ON(mode);
-    if (bind_inc_base() == 3) bim_cur = rt_ab();
+    if (bind_inc_base() == 3) {
+        if (bid_ab_inc) bim_cur = 1, bid_sparse = rt_ab();
+        else bim_cur = rt_ab();
+    }
     __atomic_store_n(&vk_drawcut, on, __ATOMIC_RELAXED);
     __atomic_store_n(&vk_mem_counting, !on, __ATOMIC_RELAXED);
 }
@@ -4048,9 +4052,16 @@ static int bind_inc_base(void) {
         const char *dv = cfg_value("TOTK_BIND_DIRTY");
         int dm = !strcmp(dv, "check") ? 2 : !strcmp(dv, "ab") ? 3 : *dv && strcmp(dv, "0") && strcmp(dv, "off") ? 1 : 0;
         if (dm) {
-            bid_sparse = 1, bim_base = dm;
-            rt_log("vk_exec: per-binding dirty tracking (TOTK_BIND_DIRTY) %s",
-                   dm == 3 ? "in the B blocks (TOTK_AB)" : dm == 2 ? "check" : "on");
+            // ab with TOTK_BIND_INC=1: the A blocks run bind_inc as TOTK_BIND_INC=1 alone does (every binding tested,
+            // graphics sets allocated in batches), the B blocks add the dirty map; without it the A blocks run neither.
+            // Both sides keep the same per-draw state (the marks, BI's descriptors and volatile mask, the pipeline's
+            // BiSparse), so a submission may take either.
+            const char *iv = cfg_value("TOTK_BIND_INC");
+            bid_ab_inc = dm == 3 && (!strcmp(iv, "1") || !strcmp(iv, "on"));
+            bid_sparse = !bid_ab_inc, bim_base = dm;
+            rt_log("vk_exec: per-binding dirty tracking (TOTK_BIND_DIRTY) %s%s",
+                   dm == 3 ? "in the B blocks (TOTK_AB)" : dm == 2 ? "check" : "on",
+                   bid_ab_inc ? ", incremental draw preparation (TOTK_BIND_INC) on in both blocks" : "");
             return bim_base;
         }
         const char *e = cfg_value("TOTK_BIND_INC");
