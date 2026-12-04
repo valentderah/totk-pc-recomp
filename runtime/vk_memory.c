@@ -918,16 +918,24 @@ static uint64_t n_frz_refused;                // gen_lock: candidates mem_freeze
 // freeze_idle. A refused region (FS_REFUSED) is tried again after freeze_idle submissions, as before: a refusal
 // walks the region's pages. TOTK_FREEZE_FAST=check runs the same policy and peeks the write-watch bits of every frozen
 // region a query skips: a bit set there is a write no query would have collected (mirror_log reports them).
+// TOTK_FREEZE_FAST=ab: freeze_fast 8 in the B blocks (TOTK_AB), 0 in the A blocks, where file reads and pool imports
+// also hold their regions thawed for 5 s after they return (memory.c mem_access_begin), as before task/frzhold.
 enum { FS_CHURN = 1, FS_REFUSED = 2 };
 static int freeze_fast;                       // 0: every region waits freeze_idle
-static int freeze_check;
+static int freeze_check, freeze_ab;
+static int freeze_now;                        // gen_lock: the freeze_fast this submission uses (freeze_sub)
 static uint32_t reg_frz_at[RT_ADDRESS_LIMIT >> REG_SHIFT];  // gen_lock: ww_ep of its freeze, 0 when stamped since
 static uint8_t reg_fs[RT_ADDRESS_LIMIT >> REG_SHIFT];       // gen_lock: FS_*
 static uint64_t n_churn, n_chk_regions, n_chk_missed, n_chk_raced;   // gen_lock: since the last write-watch line
 
 // gen_lock: the idle submissions region j waits before it is frozen.
 static uint32_t reg_idle(uint64_t j) {
-    return freeze_fast && !(reg_fs[j] & FS_CHURN) ? (uint32_t)freeze_fast : (uint32_t)freeze_idle;
+    return freeze_now && !(reg_fs[j] & FS_CHURN) ? (uint32_t)freeze_now : (uint32_t)freeze_idle;
+}
+
+// gen_lock, with ww_ep++ at a submission's start: TOTK_FREEZE_FAST=ab picks this submission's side.
+static void freeze_sub(void) {
+    freeze_now = freeze_ab && !rt_ab() ? 0 : freeze_fast;
 }
 // Regions the GPU writes. Storage-buffer stores, buffer copies and fills land in imported guest memory, directly (import
 // mode) or through a pool's mirror that vk_mem_mirror_end copies or merges into the imported buffer. They are not CPU
@@ -2348,9 +2356,15 @@ static void mirror_mode(int discrete, int host_import) {
     if (freeze_idle < 0) freeze_idle = 0;
     const char *ff = cfg_get("TOTK_FREEZE_FAST");
     freeze_check = ff && !strcmp(ff, "check");
-    freeze_fast = ff && *ff && !freeze_check ? atoi(ff) : 8;
+    freeze_ab = ff && !strcmp(ff, "ab");
+    freeze_fast = ff && *ff && !freeze_check && !freeze_ab ? atoi(ff) : 8;
     if (freeze_fast < 0 || freeze_fast >= freeze_idle) freeze_fast = 0;
-    if (freeze_fast != 8 || freeze_check)
+    freeze_now = freeze_fast;
+    if (freeze_ab && freeze_fast)
+        rt_log("mem: fast freeze on in the B blocks (TOTK_AB) (TOTK_FREEZE_FAST): regions that have not churned wait %d "
+               "submissions idle before a freeze and file reads and pool imports hold a region only while they run; in "
+               "the A blocks every region waits %d and reads and imports hold it 5 s", freeze_fast, freeze_idle);
+    else if (freeze_fast != 8 || freeze_check)
         rt_log("mem: fast freeze: %s %d submissions idle before a freeze%s (TOTK_FREEZE_FAST, freeze_idle %d)",
                freeze_fast ? "regions that have not churned wait" : "off: every region waits",
                freeze_fast ? freeze_fast : freeze_idle,
@@ -3397,6 +3411,7 @@ void vk_mem_mirror_begin(void) {
         if (!freeze_idle) return;
         plat_mutex_lock(&gen_lock);
         ww_ep++;
+        freeze_sub();
         freeze_pass();
         plat_mutex_unlock(&gen_lock);
         return;
@@ -3418,6 +3433,7 @@ void vk_mem_mirror_begin(void) {
     plat_mutex_lock_shared(&pool_lock);
     plat_mutex_lock(&gen_lock);
     ww_ep++;
+    freeze_sub();
     ww_src = WS_PRESNAP;
     uint64_t b0 = ww_bytes;
     for (int i = 0; i < nm; i++) {
