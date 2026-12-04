@@ -210,7 +210,7 @@ static RtThread *cur(uint32_t svc) {
 }
 
 // ---- wait primitives (holding G)
-// TOTK_KWORK (default 1, read once by rt_kwork): the threads on g_wait whose wkind is W_LOCK are also on g_lockw, so
+// TOTK_KWORK (default 0, read once by rt_kwork): the threads on g_wait whose wkind is W_LOCK are also on g_lockw, so
 // eff_prio and the lock hand-off walk only the lock waiters (under one in the 1.4.3 islands and fort scenes) instead of
 // every waiting thread (about 40). Invariant while the mode is not 0: in_lockw == (on g_wait and wkind == W_LOCK).
 // wkind becomes W_LOCK in block_inner and lock_acquire_for, which link; a thread leaves g_wait only by wait_unlink,
@@ -1342,13 +1342,20 @@ static void crit_frame(RtThread *self, uint64_t frame) {
 // render thread and the replay thread: prof_render_tid, set by perf_present, and prof_replay_tid), since the last call.
 // The render thread calls it from perf_present, so the static table needs no lock. The tids are copied under G and the
 // OS is asked outside it. Cycles (plat_thread_cycles) become ns with one calibration at the first call: the calling
-// thread spins 50 ms and its cycles are set against plat_now_ns. A thread's first sight only starts its baseline; a
-// thread that exited between two calls leaves its last slice out. 0 in both when unknown.
+// thread spins 50 ms and its cycles are set against plat_now_ns, once: a clock that shows no progress (cyc_per_ns
+// stays 0) is not tried again, so the spin never repeats. A thread's first sight only starts its baseline; a thread
+// that exited between two calls leaves its last slice out. 0 in both when unknown.
 #define CHAIN_N 128
 void kern_chain_cpu(uint64_t *main_ns, uint64_t *workers_ns) {
     static struct { uint32_t tid; uint64_t last; } tab[CHAIN_N];
     static double cyc_per_ns;
+    static int calibrated;   // the 50 ms spin runs at most once, whatever it found
+    if (!cyc_per_ns && calibrated) {
+        *main_ns = *workers_ns = 0;
+        return;
+    }
     if (!cyc_per_ns) {
+        calibrated = 1;
         uint32_t self = plat_thread_id();
         uint64_t c0 = plat_thread_cycles(self), t0 = plat_now_ns(), t1;
         while ((t1 = plat_now_ns()) - t0 < 50000000ull) {}

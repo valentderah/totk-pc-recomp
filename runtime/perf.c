@@ -247,7 +247,7 @@ int rt_knob(const char *name, const char *def) {
     return !strcmp(e, "ab") ? 2 : strcmp(e, "0") != 0;
 }
 
-// TOTK_KWORK (default 1): three shortcuts on guest threads that give the same results with less work: kernel.c eff_prio
+// TOTK_KWORK (default 0): three shortcuts on guest threads that give the same results with less work: kernel.c eff_prio
 // and the lock hand-off walk the lock waiters only, dispatch.c finds host functions of the host-function window by
 // index instead of by hash, nvn_api_cmd.c copy_touch leaves an unchanged used_at unwritten. Read once; "ab" switches
 // them with the A/B blocks.
@@ -255,7 +255,7 @@ int rt_kwork(void) {
     static int mode = -1;
     int m = __atomic_load_n(&mode, __ATOMIC_ACQUIRE);
     if (m >= 0) return m;
-    int want = rt_knob("KWORK", "1"), exp = -1;
+    int want = rt_knob("KWORK", "0"), exp = -1;
     if (__atomic_compare_exchange_n(&mode, &exp, want, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
         rt_log("kwork: lock waiter list, host-function index, unchanged used_at left unwritten %s (TOTK_KWORK)",
                want == 2 ? "in the B blocks (TOTK_AB)" : want ? "on" : "off");
