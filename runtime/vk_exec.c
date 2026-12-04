@@ -1039,6 +1039,10 @@ static void set_rt(VkExec *ex, const p_set_rt *r) {
 static int split_n = -1;
 static uint64_t split_ns;
 static uint64_t n_parts, n_subs;
+// TOTK_SPLIT_ALT: the draws and microseconds of TOTK_SPLIT_ALT_DRAWS / TOTK_SPLIT_ALT_US replace the normal ones in the
+// switched blocks (TOTK_SPLIT_ALT=ab). split_gate is the smallest draw count the replay loop asks maybe_split at.
+static int split_alt_mode, split_alt_n, split_gate = -1;
+static uint64_t split_alt_ns;
 
 static void maybe_split(VkExec *ex) {
     if (split_n < 0) {
@@ -1046,11 +1050,27 @@ static void maybe_split(VkExec *ex) {
         if (split_n < 0) split_n = 0;
         int us = cfg_int("TOTK_SPLIT_US");
         split_ns = us > 0 ? (uint64_t)us * 1000 : 0;
+        split_gate = split_n;
+        split_alt_mode = rt_knob("SPLIT_ALT", "0");
+        if (split_alt_mode) {
+            const char *ad = cfg_get("TOTK_SPLIT_ALT_DRAWS");
+            split_alt_n = ad ? atoi(ad) : 0;
+            if (split_alt_n < 0) split_alt_n = 0;
+            const char *au = cfg_get("TOTK_SPLIT_ALT_US");
+            int aus = au ? atoi(au) : 0;
+            split_alt_ns = aus > 0 ? (uint64_t)aus * 1000 : 0;
+            if (split_alt_n && (!split_gate || split_alt_n < split_gate)) split_gate = split_alt_n;
+            rt_log("vk: replay split alt (mode %d): every %d draws, parts of at least %d us", split_alt_mode,
+                   split_alt_n, aus > 0 ? aus : 0);
+        }
         rt_log("vk: replay command buffer split every %d draws between passes, parts of at least %d us%s", split_n,
                us > 0 ? us : 0, split_n ? "" : " (off)");
     }
-    if (!split_n || ex->in_pass || ex->split_draws < split_n) return;
-    if (split_ns && kern_now_ns() - ex->part_t0 < split_ns) return;   // split_draws stays: the next draw asks again
+    int use_alt = split_alt_mode && RT_KNOB_ON(split_alt_mode);
+    int need = use_alt ? split_alt_n : split_n;
+    uint64_t need_ns = use_alt ? split_alt_ns : split_ns;
+    if (!need || ex->in_pass || ex->split_draws < need) return;
+    if (need_ns && kern_now_ns() - ex->part_t0 < need_ns) return;   // split_draws stays: the next draw asks again
     ex->split_draws = 0;
     if (ex->recorded == ex->part_start) return;
     // A part's GPU writes count as landing at its end (vk_mem_mirror_part_end): overlaid uniform updates still waiting
@@ -1069,7 +1089,8 @@ static void maybe_split(VkExec *ex) {
 // --probe-vkexec: a split every `draws` draws between passes, parts of at least `us` (0: no minimum); the parts made
 // so far.
 uint64_t vk_exec_split_set(int draws, int us) {
-    split_n = draws, split_ns = us > 0 ? (uint64_t)us * 1000 : 0;
+    split_n = split_gate = draws, split_ns = us > 0 ? (uint64_t)us * 1000 : 0;
+    split_alt_mode = 0;
     return n_parts;
 }
 
@@ -1222,7 +1243,7 @@ static int walk(VkExec *ex, const op_hdr *h, int depth, const op_hdr *stop) {
         default:
             if (!state_op(ex, h->op, a)) rt_fatal("vk: op %s has no replay handler", nvn_op_name(h->op));
         }
-        if (ex->split_draws >= split_n && !ex->chunked) maybe_split(ex);
+        if (ex->split_draws >= split_gate && !ex->chunked) maybe_split(ex);
         h = nvn_op_next(h);
     }
 }
