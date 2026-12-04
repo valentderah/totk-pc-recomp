@@ -156,7 +156,7 @@ static int import_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
     r->import_lo = addr & ~(al - 1);
     r->import_hi = (addr + size + al - 1) & ~(al - 1);
     uint64_t n = r->import_hi - r->import_lo;
-    // TOTK_HEAP_LAZY: the caller's mem_access_begin committed the pool's own chunks; an alignment above 4 KiB can widen the
+    // TOTK_HEAP_LAZY: the caller's mem_thaw committed the pool's own chunks; an alignment above 4 KiB can widen the
     // import into a neighbouring chunk the game never touched, and the driver refuses reserved pages.
     mem_heap_commit(r->import_lo, n);
     VkMemoryHostPointerPropertiesEXT hp = {.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
@@ -312,12 +312,8 @@ int vk_pool_init(pool_t *p) {
         ok = alloc_physical(c, r);
     } else {
         r->kind = POOL_IMPORT;
-        // The import may need write access to the pages while it runs; after it the region may freeze again, as it
-        // could 5 s after the import before. A load's imports (about 190 MiB on the island save in the last 3 s before
-        // the world clock started) kept that many MiB out of the freeze through the first seconds of play.
-        mem_access_begin((uintptr_t)p->mem, p->size);
+        mem_thaw((uintptr_t)p->mem, p->size);   // the import may need write access to the pages
         ok = import_pool(c, r, (uintptr_t)p->mem, p->size);
-        mem_access_end((uintptr_t)p->mem, p->size);
         if (!ok) {
             // Not fatal for the game: the pool works for the CPU, and vk_mem_resolve reports its addresses as unbacked.
             long n = plat_inc32(&n_import_failures);
@@ -1165,7 +1161,7 @@ static int we_cmp(const void *a, const void *b) {
 // gen_lock held exclusively (mirror_log): the census line, f frames since the last one; resets the counts.
 static void wwe_log(uint64_t frame, double f) {
     static const char *const src[WS_N] = {"other", "presnap", "tex", "sync", "shadow", "freeze", "changed", "ahead", "census"};
-    static const char *const why[8] = {"-", "unwatched", "hold", "prot", "runs", "empty", "fail", "access"};
+    static const char *const why[8] = {"-", "unwatched", "hold", "prot", "runs", "empty", "fail", "-"};
     double M = 1048576.0, eq = 0, er = 0;
     char cls[640] = "", by[400] = "", rf[200] = "", top[900] = "";
     int o = 0;
@@ -1181,7 +1177,7 @@ static void wwe_log(uint64_t frame, double f) {
         if (we_src[i][0] || we_src[i][1])
             o += snprintf(by + o, sizeof by - o, " %s=%.1f/%.1f", src[i], we_src[i][0] / f / M, we_src[i][1] / f / M);
     o = 0;
-    for (int i = 1; i < 8 && o < (int)sizeof rf - 32; i++)
+    for (int i = 1; i < 7 && o < (int)sizeof rf - 32; i++)
         if (we_why[i]) o += snprintf(rf + o, sizeof rf - o, " %s=%.1f", why[i], we_why[i] / f / M);
     int distinct = 0, hot = 0;
     for (int i = 0; i < nwe_list; i++)
@@ -3461,9 +3457,7 @@ static void freeze_pass(void) {
         reg_ref_why[j] = (uint8_t)(ok ? 0 : mem_freeze_refusal());
         if (!ok) {
             n_frz_refused++;
-            // A file read or pool import in flight ends within milliseconds and the refusal walked no page: the region
-            // is tried again after its idle wait, not after freeze_idle.
-            if (reg_ref_why[j] != MEM_FRZ_ACCESS) reg_fs[j] |= FS_REFUSED;
+            reg_fs[j] |= FS_REFUSED;
             continue;
         }
         reg_fs[j] &= (uint8_t)~FS_REFUSED;
@@ -4096,17 +4090,15 @@ static void mirror_log(uint64_t frame) {
     if (ww_census) wwe_log(frame, wf);
     plat_mutex_unlock(&gen_lock);
     ww_last = frame;
-    uint64_t fz, ff, ft, fo, rd, rr;
+    uint64_t fz, ff, ft, fo;
     mem_freeze_stats(&fz, &ff, &ft, &fo);
-    mem_access_stats(&rd, &rr);
     if (rt_trace & RT_TRACE_PERF)
         rt_log("mem: write-watch frame %llu: per frame, every consumer: %.1f queries over %.1f MiB, %.3f ms (%.1f found "
                "%.0f written pages, %.3f ms); frozen %.0f MiB; since the last line: freezes %llu, thaws by a write %llu, by a file read "
-               "or mapping change %llu, refused %llu (%llu for a file read or pool import in flight, of %llu), regions that churned "
-               "under the fast freeze %llu",
+               "or mapping change %llu, refused %llu, regions that churned under the fast freeze %llu",
                (unsigned long long)frame, wc / wf, wb / wf / 1048576.0, qpc_ms(wt) / wf, dc / wf, wp / wf, qpc_ms(dt) / wf,
                fz * 2.0, (unsigned long long)ff, (unsigned long long)ft, (unsigned long long)fo, (unsigned long long)nr,
-               (unsigned long long)rr, (unsigned long long)rd, (unsigned long long)nch);
+               (unsigned long long)nch);
     if (freeze_check)
         rt_log("mem: TOTK_FREEZE_FAST=check frame %llu: frozen regions peeked %llu, written pages no query collected %llu "
                "(missed), written in regions thawed during the peek %llu", (unsigned long long)frame,
