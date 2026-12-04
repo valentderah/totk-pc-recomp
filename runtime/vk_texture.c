@@ -1623,7 +1623,6 @@ static uint64_t eager_logged;      // fallbacks logged one by one, up to EAGER_L
 // stall wb_eager removes; counted with wb_eager = 0 too while frame-ahead is in effect, so both settings compare (tex_lock).
 static uint64_t wb_block_n, wb_block_ns, wb_block_max_ns;
 static int wb_count_blocks;   // frame-ahead in effect: the exit line is written whatever wb_eager is
-static uint64_t wb_reads;     // GPU reads write_back_n recorded, all callers (tex_lock): vk_texture_write_back_small_ready
 enum { EAGER_LOG_MAX = 20 };
 
 static void eager_release(Tex *e);
@@ -2550,7 +2549,6 @@ static void write_back_n(Tex **v, int n) {
                 if (wb_region(e, lv, ly, &q->ep.g, &q->ep.r) && texels_read_record(e, &q->ep.g, &q->ep.r, &q->ep.t)) np++, nrec++;
             }
     }
-    wb_reads += (uint64_t)nrec;
     if (nrec) {
         uint64_t t0 = wb_count_blocks ? plat_now_ns() : 0;
         vk_upload_flush(1);
@@ -2754,23 +2752,8 @@ static void wb_note(const Tex *e, int kind) {
            (unsigned long long)wb_limit);
 }
 
-// TOTK_WB_NODRAIN check mode: one target the ready path wrote back, the render it took and the storage bytes it left.
-typedef struct {
-    Tex *e;
-    TexKey key;
-    uint64_t seq, wr;   // gpu_seq and wr_fence at the write-back: the same render and no image write since
-    uint64_t addr, size;
-    uint8_t *bytes;     // the size bytes of storage at addr right after the write-back
-} WbCheckTarget;
-struct VkWbCheck {
-    uint64_t fence;
-    int n;
-    WbCheckTarget *t;
-};
-
-// tex_lock held: the fence write-back (vk_texture_write_back_small). chk non-NULL: the targets written back go into it,
-// each with its storage bytes as the write-back left them. Returns the number written back.
-static int write_back_small_locked(uint64_t fence, VkWbCheck *chk) {
+void vk_texture_write_back_small(uint64_t fence) {
+    lock();
     wb_cfg_init();
     __atomic_store_n(&small_pending, 0, __ATOMIC_RELAXED);
     plat_mutex_lock_shared(&owned_lock);
@@ -2819,151 +2802,8 @@ static int write_back_small_locked(uint64_t fence, VkWbCheck *chk) {
     if (vk_ahead_on)
         for (int i = 0; i < k; i++) vk_ahead_small(hit[i]->pub.addr, hit[i]->gpu_fence);
     for (int i = k; i < n; i++) perf_count(PERF_CNT_WB_SKIP);
-    if (chk && k) {
-        if (!(chk->t = calloc((size_t)k, sizeof *chk->t))) rt_fatal("vk: out of memory for the write-back check");
-        for (int i = 0; i < k; i++) {
-            Tex *e = hit[i];
-            WbCheckTarget *c = &chk->t[chk->n];
-            c->e = e, c->key = e->key, c->seq = e->gpu_seq, c->wr = e->wr_fence;
-            c->addr = (uint64_t)(uintptr_t)e->t.mem, c->size = e->t.L.size;
-            if (!(c->bytes = malloc(c->size))) rt_fatal("vk: out of memory for the write-back check");
-            memcpy(c->bytes, e->t.mem, c->size);
-            chk->n++;
-        }
-    }
     free(hit);
-    return k;
-}
-
-void vk_texture_write_back_small(uint64_t fence) {
-    lock();
-    write_back_small_locked(fence, NULL);
     unlock();
-}
-
-// The decision and the write-back happen under one hold of tex_lock: no render can be marked, no snapshot replaced
-// and no wr_fence raised between them, so every target the write-back takes is one the scan found ready. A target is
-// a hit exactly as in write_back_small_locked (dirty, wb_wanted, gpu_fence <= fence); a hit that storage_rewritten
-// would drop is still required to be ready, which only sends more calls down the drained path. With every hit ready,
-// write_back_n takes the snapshot for each and records no read (nrec 0): no upload batch is flushed, nothing reaches
-// gfx_queue, so the present drain that orders such a flush behind a queued blit has nothing to order.
-int vk_texture_write_back_small_ready(uint64_t fence, int *flushed, VkWbCheck **chk) {
-    lock();
-    wb_cfg_init();
-    int ok = 1;
-    plat_mutex_lock_shared(&owned_lock);
-    for (int i = 0; i < nowned && ok; i++) {
-        Tex *e = owned[i];
-        if (e->gpu_dirty && wb_wanted(e) && e->gpu_fence <= fence)
-            ok = wb_eager == EAGER_ON && eager_state(e) == EB_READY;
-    }
-    plat_mutex_unlock_shared(&owned_lock);
-    if (!ok) {
-        unlock();
-        return -1;
-    }
-    VkWbCheck *c = NULL;
-    if (chk && !(c = calloc(1, sizeof *c))) rt_fatal("vk: out of memory for the write-back check");
-    if (c) c->fence = fence;
-    uint64_t r0 = wb_reads;
-    int k = write_back_small_locked(fence, c);
-    *flushed = wb_reads != r0;
-    unlock();
-    if (chk) *chk = c;
-    return k;
-}
-
-void vk_texture_write_back_small_verify(VkWbCheck *chk, uint64_t out[VK_WBV_N]) {
-    static volatile int32_t n_logged;
-    if (!chk) return;
-    lock();
-    // A dirty target up to the fence that the write-back left: the drained path, run now, would write it back. Renders
-    // marked since carry the value being recorded, which is past fence.
-    plat_mutex_lock_shared(&owned_lock);
-    for (int i = 0; i < nowned; i++) {
-        const Tex *e = owned[i];
-        if (e->gpu_dirty && wb_wanted(e) && e->gpu_fence <= chk->fence) out[VK_WBV_MISSED]++;
-    }
-    plat_mutex_unlock_shared(&owned_lock);
-    // The reference: each part read from the image now, after the drain, as write_back_n's blocking path reads it. With
-    // tex_lock held and gpu_seq and wr_fence unchanged, no GPU write of the image was recorded after the render the
-    // write-back took, and that render's value is done. The rows are put into a copy of the bytes the write-back left
-    // (storage_texels on a scratch tex_t), so bytes outside the parts compare equal by construction. A target whose
-    // storage overlaps another one written back in the same call is not compared: the later one's bytes win there
-    // (write_back_n's order), which a reference built from one target alone would call a difference.
-    int np = 0, cap = 0;
-    struct { int i; Region g; NVNcopyRegion r; TexRead t; } *p = NULL;
-    uint8_t *ok = calloc((size_t)chk->n + 1, 1);
-    if (!ok) rt_fatal("vk: out of memory for the write-back check");
-    for (int i = 0; i < chk->n; i++) {
-        WbCheckTarget *c = &chk->t[i];
-        Tex *e = nvn_hm_get(&by_key, &c->key);
-        if (e != c->e || e->released || e->gpu_seq != c->seq || e->wr_fence != c->wr || e->t.L.size != c->size ||
-            (uint64_t)(uintptr_t)e->t.mem != c->addr) {
-            out[VK_WBV_MOVED]++;
-            continue;
-        }
-        int shared = 0;
-        for (int j = 0; j < chk->n && !shared; j++)
-            shared = j != i && chk->t[j].addr < c->addr + c->size && c->addr < chk->t[j].addr + chk->t[j].size;
-        if (shared) {
-            out[VK_WBV_SHARED]++;
-            continue;
-        }
-        ok[i] = 1;
-        uint32_t levels, layers;
-        wb_dims(e, &levels, &layers);
-        if (np + (int)(levels * layers) > cap) {
-            cap = np + (int)(levels * layers) + 16;
-            if (!(p = realloc(p, sizeof *p * (size_t)cap))) rt_fatal("vk: out of memory for the write-back check");
-        }
-        for (uint32_t lv = 0; lv < levels; lv++)
-            for (uint32_t ly = 0; ly < layers; ly++) {
-                memset(&p[np], 0, sizeof p[np]);
-                p[np].i = i;
-                if (wb_region(e, lv, ly, &p[np].g, &p[np].r) && texels_read_record(e, &p[np].g, &p[np].r, &p[np].t)) np++;
-            }
-    }
-    if (np) vk_upload_flush(1);
-    uint8_t **scratch = calloc((size_t)chk->n + 1, sizeof *scratch);
-    if (!scratch) rt_fatal("vk: out of memory for the write-back check");
-    for (int i = 0; i < chk->n; i++)
-        if (ok[i]) {
-            if (!(scratch[i] = malloc(chk->t[i].size))) rt_fatal("vk: out of memory for the write-back check");
-            memcpy(scratch[i], chk->t[i].bytes, chk->t[i].size);
-        }
-    for (int j = 0; j < np; j++) {
-        const WbCheckTarget *c = &chk->t[p[j].i];
-        size_t bytes = p[j].g.img * (size_t)p[j].g.nz;
-        uint8_t *buf = malloc(bytes);
-        if (!buf) rt_fatal("vk: out of memory for the write-back check");
-        texels_read_take(c->e, &p[j].g, &p[j].t, buf);
-        tex_t t = c->e->t;
-        t.mem = scratch[p[j].i];
-        storage_texels(&t, &p[j].g, &p[j].r, buf, 1);
-        free(buf);
-    }
-    for (int i = 0; i < chk->n; i++) {
-        if (!ok[i]) continue;
-        const Tex *e = chk->t[i].e;
-        out[VK_WBV_COMPARED]++;
-        if (memcmp(scratch[i], chk->t[i].bytes, chk->t[i].size)) {
-            out[VK_WBV_DIFFER]++;
-            if (plat_inc32(&n_logged) <= 20)
-                rt_log("vk: wb_nodrain check: %#llx fmt %#x %ux%u size %llu differs from a blocking read after the drain "
-                       "(gpu_fence %llu, fence waited %llu)", (unsigned long long)e->pub.addr, e->t.d.format,
-                       e->t.d.width, e->t.d.height, (unsigned long long)e->t.L.size, (unsigned long long)e->gpu_fence,
-                       (unsigned long long)chk->fence);
-        }
-        free(scratch[i]);
-    }
-    unlock();
-    free(scratch);
-    free(ok);
-    free(p);
-    for (int i = 0; i < chk->n; i++) free(chk->t[i].bytes);
-    free(chk->t);
-    free(chk);
 }
 
 // ---------------------------------------------------------------- samplers (LAS textures.c)

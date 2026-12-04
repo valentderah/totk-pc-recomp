@@ -235,13 +235,6 @@ void vk_present_drain(void) {
     perf_end(PERF_DRAIN, p0);
 }
 
-int vk_present_queued(void) {
-    plat_mutex_lock(&pl);
-    int q = pending || busy;
-    plat_mutex_unlock(&pl);
-    return q;
-}
-
 // The present after the frame count: resolves the image and hands the blit to the present thread. queued: when the game
 // presented; value: the timeline value queued for this present (asynchronous replay), 0 for the next one (synchronous).
 static void present_image(const tex_t *t, const int crop[4], uint64_t at_ns, uint64_t queued, uint64_t frame,
@@ -832,68 +825,6 @@ static void vk_be_guest_read(uint64_t addr, uint64_t size) {
     vk_present_drain();
     vk_texture_write_back(addr, size);
 }
-// TOTK_WB_NODRAIN (default 0; 1, ab, check): the fence write-back after a wait (vk_be_cpu_synced) skips the present
-// drain when every target it writes back takes its texels from a finished eager snapshot
-// (vk_texture_write_back_small_ready). The drain makes a queued blit go to gfx_queue before the upload batch a blocking
-// write-back read flushes (the batch may hold another thread's upload into an image the blit reads); a write-back from
-// snapshots flushes nothing and records nothing, so there is nothing to order. The game's thread held its virtual core
-// in that drain, about 0.11 ms a frame on main at the frame wait (islands, 12-03 profile). What reaches guest memory is
-// the same: the same targets, the same bytes from the same snapshots, the same order, before nvnSyncWait returns. A
-// call with a target that needs a GPU read drains and writes back as before. check: the same, then the drain, then
-// each target written back is read from its image with a blocking read and compared with the storage bytes the
-// write-back left (vk_texture_write_back_small_verify). Counted while the switch is set (0 included), one line every
-// 60 frames with TOTK_TRACE=perf and one at exit.
-enum { ND_CALLS, ND_READY, ND_READY_HITS, ND_READY_QUEUED, ND_FALLBACK, ND_OLD, ND_DRAIN_WAITED, ND_DRAIN_NS,
-       ND_FLUSHED, ND_N };
-static int nd_mode = -1, nd_count;   // nd_mode: 0 off, 1 on, 2 ab, 3 check; nd_count: the switch was set
-static uint64_t nd_c[ND_N], nd_v[VK_WBV_N], nd_win;
-
-static int wb_nodrain_mode(void) {
-    int m = __atomic_load_n(&nd_mode, __ATOMIC_ACQUIRE);
-    if (m >= 0) return m;
-    const char *e = cfg_get("TOTK_WB_NODRAIN");
-    int want = e && !strcmp(e, "check") ? 3 : rt_knob("WB_NODRAIN", "0"), exp = -1;
-    nd_count = e && *e;
-    if (__atomic_compare_exchange_n(&nd_mode, &exp, want, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-        if (want)
-            rt_log("vk: TOTK_WB_NODRAIN: the fence write-back skips the present drain when it reads snapshots only (%s)",
-                   want == 3 ? "check: drains after it and compares with a blocking read"
-                   : want == 2 ? "in the B blocks (TOTK_AB)" : "on");
-        return want;
-    }
-    return exp;
-}
-
-static void nd_log(const char *when) {
-    uint64_t c[ND_N], v[VK_WBV_N];
-    for (int i = 0; i < ND_N; i++) c[i] = __atomic_load_n(&nd_c[i], __ATOMIC_RELAXED);
-    for (int i = 0; i < VK_WBV_N; i++) v[i] = __atomic_load_n(&nd_v[i], __ATOMIC_RELAXED);
-    rt_log("vk: wb_nodrain %s: %llu write-backs; without a drain %llu (%llu wrote targets, %llu with a present queued); "
-           "drained %llu (a target needed a GPU read %llu, switch off or A block %llu), %llu of them waited %.3f ms in all; "
-           "flushed without a drain %llu; check: compared %llu, differ %llu, moved %llu, shared %llu, missed %llu",
-           when, (unsigned long long)c[ND_CALLS], (unsigned long long)c[ND_READY], (unsigned long long)c[ND_READY_HITS],
-           (unsigned long long)c[ND_READY_QUEUED], (unsigned long long)(c[ND_FALLBACK] + c[ND_OLD]),
-           (unsigned long long)c[ND_FALLBACK], (unsigned long long)c[ND_OLD], (unsigned long long)c[ND_DRAIN_WAITED],
-           c[ND_DRAIN_NS] / 1e6, (unsigned long long)c[ND_FLUSHED], (unsigned long long)v[VK_WBV_COMPARED],
-           (unsigned long long)v[VK_WBV_DIFFER], (unsigned long long)v[VK_WBV_MOVED], (unsigned long long)v[VK_WBV_SHARED],
-           (unsigned long long)v[VK_WBV_MISSED]);
-}
-
-// The counted drain of the old path: whether it found a present queued, and how long it waited.
-static void nd_drain(void) {
-    if (!nd_count) {
-        vk_present_drain();
-        return;
-    }
-    int q = vk_present_queued();
-    uint64_t t0 = q ? kern_now_ns() : 0;
-    vk_present_drain();
-    if (q) {
-        __atomic_add_fetch(&nd_c[ND_DRAIN_WAITED], 1, __ATOMIC_RELAXED);
-        __atomic_add_fetch(&nd_c[ND_DRAIN_NS], kern_now_ns() - t0, __ATOMIC_RELAXED);
-    }
-}
-
 // After a fence wait: the value is done, so its replay is too; a later submission the replay records meanwhile marks
 // its targets with a later fence, which write_back_small leaves alone. No drain.
 static void vk_be_cpu_synced(uint64_t fence) {
@@ -901,37 +832,7 @@ static void vk_be_cpu_synced(uint64_t fence) {
     vk_sync_start();
     if (pending_stale(PD_FINI)) replay_drain(DR_FINI_WB);   // as in vk_be_guest_read, for every target written back
     if (pending_stale(PD_WRITE)) replay_drain(DR_WT_WB);
-    int m = wb_nodrain_mode();
-    if (nd_count) {
-        __atomic_add_fetch(&nd_c[ND_CALLS], 1, __ATOMIC_RELAXED);
-        uint64_t w = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) / 60;
-        uint64_t l = __atomic_load_n(&nd_win, __ATOMIC_RELAXED);
-        if ((rt_trace & RT_TRACE_PERF) && w != l &&
-            __atomic_compare_exchange_n(&nd_win, &l, w, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
-            nd_log("so far");
-    }
-    if (RT_KNOB_ON(m)) {   // check (3) included
-        int queued = nd_count && vk_present_queued(), flushed = 0;
-        VkWbCheck *chk = NULL;
-        int n = vk_texture_write_back_small_ready(fence, &flushed, m == 3 ? &chk : NULL);
-        if (n >= 0) {
-            __atomic_add_fetch(&nd_c[ND_READY], 1, __ATOMIC_RELAXED);
-            if (n) __atomic_add_fetch(&nd_c[ND_READY_HITS], 1, __ATOMIC_RELAXED);
-            if (queued) __atomic_add_fetch(&nd_c[ND_READY_QUEUED], 1, __ATOMIC_RELAXED);
-            if (flushed) __atomic_add_fetch(&nd_c[ND_FLUSHED], 1, __ATOMIC_RELAXED);
-            if (chk) {
-                uint64_t v[VK_WBV_N] = {0};
-                vk_present_drain();   // as the old path, before its GPU reads
-                vk_texture_write_back_small_verify(chk, v);
-                for (int i = 0; i < VK_WBV_N; i++) __atomic_add_fetch(&nd_v[i], v[i], __ATOMIC_RELAXED);
-            }
-            return;
-        }
-        __atomic_add_fetch(&nd_c[ND_FALLBACK], 1, __ATOMIC_RELAXED);
-    } else if (nd_count) {
-        __atomic_add_fetch(&nd_c[ND_OLD], 1, __ATOMIC_RELAXED);
-    }
-    nd_drain();
+    vk_present_drain();
     vk_texture_write_back_small(fence);
 }
 
@@ -959,7 +860,6 @@ const GfxBackend gfx_vulkan_backend = {
 void vk_backend_shutdown(void) {
     replay_drain(DR_FINISH);
     gfx_exit_log();
-    if (nd_count) nd_log("at exit");
     vk_present_drain();
     vk_sync_shutdown();
     vk_mem_shutdown();
