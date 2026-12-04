@@ -165,6 +165,7 @@ static void tex_gen_bump(uint64_t addr) {
     uint32_t *g = &agen[agen_idx(addr)];
     __atomic_store_n(g, *g + 1, __ATOMIC_RELEASE);
     slots_gen_publish();   // after agen: see slots_gen_publish
+    vk_bind_epoch_bump();   // after the generation it covers (TOTK_BIND_FAST, bi_gens)
 }
 
 static volatile int32_t tex_ready;
@@ -1792,6 +1793,7 @@ void vk_texture_register(int id, const tex_t *t, const view_t *v) {
     if (v) s->v = *v;
     else memset(&s->v, 0, sizeof s->v);
     slots_gen_publish();   // after the slot's token (sinfo): see slots_gen_publish
+    vk_bind_epoch_bump();   // after the generation it covers (TOTK_BIND_FAST, bi_gens)
     if (reg_ring_on) {
         __typeof__(reg_ring[0]) *m = &reg_ring[reg_ring_n++ % REG_RING];
         m->gen = slots_gen, m->tid = plat_thread_id(), m->id = id;
@@ -1965,6 +1967,7 @@ int vk_texture_slot_checked(int id) {
 void vk_texture_new_submit(void) {
     lock();
     if (!++submit_epoch) submit_epoch = 1;
+    vk_bind_epoch_bump();
     coarse_ms = plat_now_ms();
     sweep_pressure();
     if (__atomic_load_n(&rt_oom_req, __ATOMIC_RELAXED) && __atomic_exchange_n(&rt_oom_req, 0, __ATOMIC_ACQUIRE))
@@ -3273,6 +3276,7 @@ void vk_sampler_register(int id, const samp_par *s) {
     sslots[id].s = sslots[id].sp = VK_NULL_HANDLE;
     sslots[id].used = 1;
     samp_gen++;
+    vk_bind_epoch_bump();
     unlock();
 }
 
@@ -3292,6 +3296,7 @@ void vk_sampler_dlss_bias(float b) {
         dlss_bias = b;
         for (int i = 0; i < nsslots; i++) sslots[i].s = sslots[i].sp = VK_NULL_HANDLE;   // looked up again (the key moves)
         samp_gen++;
+        vk_bind_epoch_bump();
     }
     unlock();
 }

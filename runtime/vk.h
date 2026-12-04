@@ -360,6 +360,15 @@ const uint8_t *vk_usnap_bytes_ub(uint64_t addr, uint64_t n, int *host);
 // pass at with the ops they record (VkExec.drop_n) and find the copies only before it.
 void vk_usnap_drop_at(uint64_t addr, uint64_t n, uint32_t at);
 uint64_t vk_usnap_gen(void);                      // changes whenever a binding may resolve differently
+// TOTK_BIND_FAST (vk_exec_draw.c bi_gens): bumped after every change of a generation the replay's bi_gt and bi_gb read
+// from another module: texture slots, samplers and the submit epoch (vk_texture.c), pools and mirrors (vk_memory.c),
+// uniform snapshots (vk_usnap.c) and DLSS's swap (vk_dlaa.c). The bump comes after the generation's own store (release),
+// so a reader that loads the epoch (acquire) before those generations and finds the same epoch later knows that every
+// change it could miss was still in flight. Always bumped (a few hundred times a frame), whatever the switch says. A
+// cache line of its own: game threads write it, and the replay's hot statics must not share the line.
+typedef struct { uint64_t v __attribute__((aligned(64))); uint8_t pad[56]; } VkBindEpoch;
+extern VkBindEpoch vk_bind_epoch;
+static inline void vk_bind_epoch_bump(void) { __atomic_add_fetch(&vk_bind_epoch.v, 1, __ATOMIC_RELEASE); }
 void vk_usnap_shutdown(void);
 // At exit: vk_usnap_begin's time per snapshot and the fast path's counts (TOTK_USNAP_FAST), and its check's mismatches.
 void vk_usnap_exit_log(void);                     // vk_exec_draw_shutdown: frees the arenas
