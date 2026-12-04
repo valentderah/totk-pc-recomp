@@ -1637,50 +1637,22 @@ static uint64_t wb_reads;     // GPU reads write_back_n recorded, all callers (t
 // only when the write-back covers every byte of the target's storage (prep_full, tested once per target by
 // prep_coverage): then the bytes it leaves do not depend on what storage held, and one memcpy equals the parts.
 // Targets whose snapshot is not prepared go back as before. The completion thread only tries the texture lock
-// (prep_miss counts the misses), so it never waits for a thread that may wait for it. It does not start after a publish
-// that woke a fence wait (prep_skip), and stops at the next target when a fence write-back waits for the lock
-// (prep_yield, prep_stopped): the woken game thread would otherwise wait on tex_lock for the deswizzle it used to do
-// itself. Taken or not, the game thread's waits for tex_lock at the fence write-back are counted (lock_synced) while
-// the switch is set, 0 included, so a pair of runs shows them. One buffer per target with a
+// (prep_miss counts the misses), so it never waits for a thread that may wait for it. One buffer per target with a
 // snapshot, freed with it (eager_drop): bounded by the live targets. check: the fence write-back also builds the bytes
 // the old way into a copy of storage and compares them with the buffer.
 static int prep_mode = -1;
-static int prep_count;     // TOTK_WB_PREP is set (0 included): the lines are written
 static int prep_pending;   // a snapshot was recorded that may not be prepared yet (atomic)
-static uint64_t prep_n, prep_bytes, prep_partial, prep_used, prep_left, prep_cmp, prep_diff, prep_stopped;   // tex_lock
+static uint64_t prep_n, prep_bytes, prep_partial, prep_used, prep_left, prep_cmp, prep_diff;   // tex_lock
 static uint64_t prep_miss;   // atomic: the completion thread found the texture lock taken
-static uint64_t prep_skip;   // atomic: publishes that woke a fence wait, so nothing was prepared
-static int prep_yield;       // atomic: fence write-backs waiting for tex_lock
-static int prep_holding;     // atomic: vk_texture_eager_prepare holds tex_lock
-static uint64_t sync_waits, sync_waits_prep, sync_wait_ns;   // atomic: lock_synced's waits, those behind the prepare
 static uint8_t *prep_rows;   // tex_lock: rows of one snapshot part
 static size_t prep_rows_cap;
 static void prep_log(const char *when);   // the counters above in one line (under tex_lock)
-
-// The fence write-backs after a wait (vk_backend.c vk_be_cpu_synced), on the game thread: a lock another thread holds
-// is waited for with prep_yield raised, so TOTK_WB_PREP's prepare stops at its next target, and counted for its line
-// (sync_waits; sync_waits_prep while the prepare held it). An uncontended take costs what lock() does.
-static void lock_synced(void) {
-    if (!__atomic_load_n(&tex_ready, __ATOMIC_ACQUIRE)) plat_once(&tex_once, tex_init, NULL);
-    if (!plat_rmutex_trylock(&tex_lock)) {
-        int behind = __atomic_load_n(&prep_holding, __ATOMIC_RELAXED);
-        __atomic_add_fetch(&prep_yield, 1, __ATOMIC_RELAXED);
-        uint64_t t0 = plat_now_ns();
-        plat_rmutex_lock(&tex_lock);
-        uint64_t ns = plat_now_ns() - t0;
-        __atomic_sub_fetch(&prep_yield, 1, __ATOMIC_RELAXED);
-        __atomic_add_fetch(&sync_waits, 1, __ATOMIC_RELAXED), __atomic_add_fetch(&sync_wait_ns, ns, __ATOMIC_RELAXED);
-        if (behind) __atomic_add_fetch(&sync_waits_prep, 1, __ATOMIC_RELAXED);
-    }
-    tex_depth++;
-}
 
 static int wb_prep_mode(void) {
     int m = __atomic_load_n(&prep_mode, __ATOMIC_ACQUIRE);
     if (m >= 0) return m;
     const char *e = cfg_get("TOTK_WB_PREP");
     int want = e && !strcmp(e, "check") ? 3 : rt_knob("WB_PREP", "0"), exp = -1;
-    prep_count = e && *e;
     if (__atomic_compare_exchange_n(&prep_mode, &exp, want, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
         if (want)
             rt_log("vk: TOTK_WB_PREP: the completion thread prepares the fence write-back of snapshot targets (%s)",
@@ -2575,7 +2547,7 @@ void vk_texture_eager_record(VkCommandBuffer cb, uint64_t fence) {
 void vk_texture_eager_log(void) {
     static int32_t done;
     if (!wb_count_blocks || plat_xchg32(&done, 1)) return;
-    if (prep_count) {
+    if (prep_mode > 0) {
         lock();
         prep_log("at exit");
         unlock();
@@ -2640,20 +2612,15 @@ static int prep_coverage(const Tex *e, const struct EagerSnap *z) {
 
 // Completion thread, after it published a new done value: prepares the dirty targets whose snapshot is done and not
 // prepared yet. Writes host memory only (Tex.prep); guest memory is written by the fence write-back.
-void vk_texture_eager_prepare(int woken) {
+void vk_texture_eager_prepare(void) {
     if (!__atomic_load_n(&prep_pending, __ATOMIC_ACQUIRE)) return;
     int m = wb_prep_mode();
     if (!RT_KNOB_ON(m) || !__atomic_load_n(&tex_ready, __ATOMIC_ACQUIRE)) return;
-    if (woken) {   // the woken thread's write-back takes the lock next and does the work itself
-        __atomic_add_fetch(&prep_skip, 1, __ATOMIC_RELAXED);
-        return;
-    }
     if (!plat_rmutex_trylock(&tex_lock)) {
         __atomic_add_fetch(&prep_miss, 1, __ATOMIC_RELAXED);
         return;
     }
     tex_depth++;
-    __atomic_store_n(&prep_holding, 1, __ATOMIC_RELAXED);
     __atomic_store_n(&prep_pending, 0, __ATOMIC_RELAXED);
     wb_cfg_init();
     int left = 0;
@@ -2661,10 +2628,6 @@ void vk_texture_eager_prepare(int woken) {
         Tex *e = owned[i];
         const struct EagerSnap *z = e->eager;
         if (!z || !e->gpu_dirty || !wb_wanted(e) || e->prep_value == z->value) continue;
-        if (__atomic_load_n(&prep_yield, __ATOMIC_RELAXED)) {   // a fence write-back waits: the rest goes back as before
-            prep_stopped++, left = 1;
-            break;
-        }
         int st = eager_state(e);
         if (st == EB_NOT_DONE) left = 1;
         if (st != EB_READY) continue;
@@ -2679,7 +2642,6 @@ void vk_texture_eager_prepare(int woken) {
         prep_n++, prep_bytes += e->t.L.size;
     }
     if (left) __atomic_store_n(&prep_pending, 1, __ATOMIC_RELEASE);
-    __atomic_store_n(&prep_holding, 0, __ATOMIC_RELAXED);
     unlock();
 }
 
@@ -2704,23 +2666,17 @@ static void prep_commit(Tex *e) {
 }
 
 static void prep_log(const char *when) {
-    rt_log("vk: wb_prep %s: prepared %llu (%.1f MiB), texture lock busy %llu, partial layouts %llu, not started for a "
-           "woken wait %llu, stopped for a write-back %llu; at the wait from prepared %llu, left to the wait %llu; the "
-           "fence write-back waited for the texture lock %llu times (%llu behind the prepare), %.3f ms in all; check: "
-           "compared %llu, differ %llu", when, (unsigned long long)prep_n, prep_bytes / 1048576.0,
-           (unsigned long long)__atomic_load_n(&prep_miss, __ATOMIC_RELAXED), (unsigned long long)prep_partial,
-           (unsigned long long)__atomic_load_n(&prep_skip, __ATOMIC_RELAXED), (unsigned long long)prep_stopped,
-           (unsigned long long)prep_used, (unsigned long long)prep_left,
-           (unsigned long long)__atomic_load_n(&sync_waits, __ATOMIC_RELAXED),
-           (unsigned long long)__atomic_load_n(&sync_waits_prep, __ATOMIC_RELAXED),
-           __atomic_load_n(&sync_wait_ns, __ATOMIC_RELAXED) / 1e6, (unsigned long long)prep_cmp,
-           (unsigned long long)prep_diff);
+    rt_log("vk: wb_prep %s: prepared %llu (%.1f MiB), texture lock busy %llu, partial layouts %llu; at the wait from "
+           "prepared %llu, left to the wait %llu; check: compared %llu, differ %llu", when, (unsigned long long)prep_n,
+           prep_bytes / 1048576.0, (unsigned long long)__atomic_load_n(&prep_miss, __ATOMIC_RELAXED),
+           (unsigned long long)prep_partial, (unsigned long long)prep_used, (unsigned long long)prep_left,
+           (unsigned long long)prep_cmp, (unsigned long long)prep_diff);
 }
 
-// tex_lock held, from the fence write-back: one line every 60 frames with TOTK_TRACE=perf while TOTK_WB_PREP is set, 0 included.
-static void prep_log_window(void) {
+// tex_lock held, from the fence write-back: one line every 60 frames with TOTK_TRACE=perf while the switch is set.
+static void prep_log_window(int m) {
     static uint64_t last;
-    if (!prep_count || !(rt_trace & RT_TRACE_PERF)) return;
+    if (!m || !(rt_trace & RT_TRACE_PERF)) return;
     uint64_t w = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) / 60;
     if (w == last) return;
     last = w;
@@ -3037,7 +2993,7 @@ static int write_back_small_locked(uint64_t fence, VkWbCheck *chk) {
         }
     int pm = wb_prep_mode();
     write_back_n(hit, k, pm && RT_KNOB_ON(pm));
-    prep_log_window();
+    prep_log_window(pm);
     for (int i = 0; i < k; i++) perf_count(PERF_CNT_WB);
     if (vk_ahead_g.oneshot) {
         uint64_t fr = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
@@ -3063,7 +3019,7 @@ static int write_back_small_locked(uint64_t fence, VkWbCheck *chk) {
 }
 
 void vk_texture_write_back_small(uint64_t fence) {
-    lock_synced();
+    lock();
     write_back_small_locked(fence, NULL);
     unlock();
 }
@@ -3075,7 +3031,7 @@ void vk_texture_write_back_small(uint64_t fence) {
 // write_back_n takes the snapshot for each and records no read (nrec 0): no upload batch is flushed, nothing reaches
 // gfx_queue, so the present drain that orders such a flush behind a queued blit has nothing to order.
 int vk_texture_write_back_small_ready(uint64_t fence, int *flushed, VkWbCheck **chk) {
-    lock_synced();
+    lock();
     wb_cfg_init();
     int ok = 1;
     plat_mutex_lock_shared(&owned_lock);

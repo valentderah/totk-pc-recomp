@@ -61,32 +61,6 @@ static uint64_t reserved;         // asynchronous replay: newest value handed ou
 static int stop;
 static Pending *queue;            // side effects in the order they were added
 static int qhead, qn, qcap;
-// The values threads sleep on in fence_wait_impl (TOTK_WB_PREP, completion_main: a publish that wakes one of them is
-// not followed by the prepare, which would hold the texture lock the woken thread's fence write-back takes next).
-// wait_over: sleepers that found no free slot, counted as waiting on any value.
-#define WAIT_SLOTS 8
-static uint64_t wait_val[WAIT_SLOTS];   // 0: free
-static int wait_over;
-
-static int wait_add(uint64_t value) {
-    for (int i = 0; i < WAIT_SLOTS; i++)
-        if (!wait_val[i]) return wait_val[i] = value, i;
-    wait_over++;
-    return -1;
-}
-
-static void wait_remove(int slot) {
-    if (slot >= 0) wait_val[slot] = 0;
-    else wait_over--;
-}
-
-// st_lock held: a thread sleeps on a value at or below v
-static int wait_woken(uint64_t v) {
-    if (wait_over) return 1;
-    for (int i = 0; i < WAIT_SLOTS; i++)
-        if (wait_val[i] && wait_val[i] <= v) return 1;
-    return 0;
-}
 
 // ---- GPU time (TOTK_TRACE=perf): each submission part (vk_sync_split) writes a timestamp when it starts and when it
 // ends, into a ring of query pairs. The completion thread reads a pair once the part's value is reached and adds the
@@ -420,13 +394,9 @@ static void completion_main(void *arg) {
             __atomic_store_n(&done, reached, __ATOMIC_RELEASE);
             plat_cond_broadcast(&cv_done);
             if (t_ret) vk_wait_note(VKW_PUBLISH, plat_now_ns() - t_ret);
-            // TOTK_WB_PREP, host memory only. After the publish: the snapshots must read as done (eager_state), and
-            // before it a thread starting to wait would sleep through the whole prepare. A thread this publish woke goes
-            // into its fence write-back now and would wait on the texture lock for the same deswizzle it does itself:
-            // then nothing is prepared. A write-back that starts during the prepare makes it stop at the next target.
-            int woken = wait_woken(reached);
+            // After the publish, so no waiter waits for it; host memory only (TOTK_WB_PREP)
             plat_mutex_unlock(&st_lock);
-            vk_texture_eager_prepare(woken);
+            vk_texture_eager_prepare();
             plat_mutex_lock(&st_lock);
         }
     }
@@ -788,7 +758,6 @@ static int fence_wait_impl(uint64_t value, uint64_t timeout_ns) {
         ok = 0;   // never submitted nor queued: never reached (as in the null back end)
     } else {
         uint64_t t0 = kern_now_ns();
-        int slot = done < value ? wait_add(value) : -2;
         while (done < value) {
             if (timeout_ns < (1ull << 62)) {
                 uint64_t el = kern_now_ns() - t0;
@@ -798,7 +767,6 @@ static int fence_wait_impl(uint64_t value, uint64_t timeout_ns) {
                 plat_cond_wait(&cv_done, &st_lock);
             }
         }
-        if (slot != -2) wait_remove(slot);
         ok = done >= value;
     }
     plat_mutex_unlock(&st_lock);
