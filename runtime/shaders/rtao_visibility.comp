@@ -60,9 +60,14 @@ int on_screen(vec3 h, out ivec2 ip) {
 // count changes, so that pattern reshuffled from frame to frame and flickered through the grass. A layer's share depends
 // on nothing but the ray. A cutout hit within 4 cm of the origin's plane (n: the normal at the origin o) is the fringe
 // TotK blends rocks and paving into the terrain with, or its hidden layer just above, seen from a pixel on that fringe:
-// rejected. Result: 2 solid, 1 a partial layer, 0 none.
+// rejected. Opaque hits get the same test with a bound that grows with distance like on_screen's slack: TotK draws some
+// ground twice (terrain and a coarser or blended copy, both opaque), the copies cross along wavy lines, and near a
+// crossing the other copy lies within the depth slack of the visible ground, so it passed as seen and every ray from
+// there hit it at once. That drew thin black lines over fields seen from above, wider the farther the ground.
+// Result: 2 solid, 1 a partial layer, 0 none.
 int classify(vec3 o, vec3 n, vec3 dir, float t, int instance) {
-    if (instance != 0 && dot(dir, n) * t < 0.04) return 0;
+    float plane = 0.01 + 0.002 * -o.z;
+    if (dot(dir, n) * t < (instance != 0 ? max(plane, 0.04) : plane)) return 0;
     ivec2 ip;
     int seen = on_screen(o + dir * t, ip);
     if (seen != 0 || instance == 0) return seen >= 0 ? 2 : 0;
