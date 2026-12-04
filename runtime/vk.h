@@ -545,6 +545,10 @@ void vk_mem_fault_log(void);   // vk_device_fault_report: the deferred-free stat
 // vk_device_fault_report: the last descriptor pool events (vk_exec_draw.c journal: CbRes made, pools handed out and
 // reset), lock-free.
 void vk_exec_pool_journal_log(void);
+// TOTK_DESCWRITE=check, any thread, lock-free: 1 when CbRes serial holds descriptor pool `pool` in the journal and the
+// pool's reset has not begun; 0 when not (*owner: the CbRes the journal names, 0 for none or a destroyed pool); -1 when
+// the journal does not know the pool (its owner table filled up).
+int vk_exec_pool_held(uint64_t pool, uint64_t serial, uint64_t *owner);
 void vk_mem_collect(void);                         // frees what has completed
 // After a failed allocation, on a thread that may hold the texture lock and the upload lock (cmd_lock) but no VMA
 // lock: frees the headroom blocks and the completed upload batches and deferred objects, and requests the release
@@ -616,9 +620,15 @@ VkSampler vk_sampler_by_id_locked(int id);
 // for an empty slot.
 VkSampler vk_sampler_point_by_id_locked(int id);
 uint32_t vk_texture_slots_gen(void);
+// TOTK_BIND_INC=check: keep the last 64 slot registrations (vk_texture_registers); off unless set.
+void vk_texture_note_registers(int on);
+// The kept registrations that moved the slot generation past since, as text (slot id, the generation it published, the
+// registering thread); the length written. Takes the texture lock.
+size_t vk_texture_registers(char *buf, size_t n, uint32_t since);
 // What vk_texture_by_id(id) returns can change only when this does: the slot is registered again, or a texture entry at
 // its storage address is created, dropped, released or taken back into use. Unlocked; read it before the lookup it
-// guards (a lookup may create an entry). 0 when the slot was never registered: nothing is kept under 0.
+// guards (a lookup may create an entry). 0 when the slot was never registered: nothing is kept under 0. A change moves
+// the token before vk_texture_slots_gen, so a token read after the generation is at least as new as it.
 uint64_t vk_texture_slot_token(int id);
 void vk_sampler_dlss_bias(float bias);           // texture LOD bias added for DLSS upscaling (material samplers)
 uint32_t vk_sampler_gen(void);                      // changes whenever a sampler slot is registered
