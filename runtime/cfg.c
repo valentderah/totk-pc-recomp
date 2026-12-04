@@ -213,6 +213,7 @@ static const char *const known[] = {
     "INJ_GUEST",
     "INJ_REPLAY",
     "KSPIN_US",
+    "KWORK",
     "LANG",
     "LIB_PREBUILD",
     "LIB_PREBUILD_KEEP",
