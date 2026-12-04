@@ -97,9 +97,11 @@ uint64_t nvn_tex_view_offset(const tex_t *t, const view_t *v);
 // ---- nvn_api_cmd.c, nvn_ext.c: command buffers and their replay contract
 // A command handle (what QueueSubmitCommands receives) points at a host copy of one recording: a flat sequence of
 // 8-byte-aligned records {op_hdr, payload}, OP_BEGIN first and OP_END last. Called recordings are inlined, so a copy
-// holds no OP_CALL or OP_JUMP. Texture pointers in payloads (p_set_rt, p_copy_b2t, p_copy_t2t, p_clear_tex) are
-// immutable host copies ("pins"), one per tex_t.serial, that live while a recording copy names them and a while after
-// (nvn_pins_sweep). Deferred binds (p_bind_handles.src != 0) hold the
+// holds no OP_JUMP and, unless TOTK_MAINCOPY is on, no OP_CALL; with it a call may stay an OP_CALL whose target is the
+// called copy's handle, a copy without deferred binds or fence syncs that lives while the record does (nvn_api_cmd.c
+// inline_recording), nested at most 4 deep. Texture pointers in payloads (p_set_rt, p_copy_b2t, p_copy_t2t,
+// p_clear_tex) are immutable host copies ("pins"), one per tex_t.serial, that live while a recording copy names them
+// and a while after (nvn_pins_sweep). Deferred binds (p_bind_handles.src != 0) hold the
 // handles read at submit (nvn_submit_prepare). Payloads of the ops nvn_obj.h does not define:
 typedef struct { volatile uint32_t *val; uint32_t mode, value; } p_signal_event;   // OP_SIGNAL_EVENT; mode: NVNeventSignalMode
 typedef struct { uint64_t type, addr; } p_report_counter;  // OP_REPORT_COUNTER: NVNcounterType, NVNcounterData address
@@ -126,6 +128,24 @@ int nvn_handle_live(uint64_t handle);                      // 1 while the handle
                                                            // not added again)
 uint64_t nvn_handle_bytes(uint64_t handle);                // bytes of the copy, OP_BEGIN to OP_END; 0 if not live
 uint64_t nvn_submit_count(void);                           // QueueSubmitCommands calls so far
+// probes: TOTK_MAINCOPY's mode from now on (0 off, 1 on); check: also the check mode's hashing and verification
+void nvn_maincopy_force(int mode, int check);
+// TOTK_MAINCOPY's counters since the start: calls made by reference, recording copies freed, OP_CALL records of
+// submissions that named a copy an earlier record of the same submission named too, and the check mode's verifications
+// and mismatches
+typedef struct { uint64_t ref_calls, freed, repeats, checks, mismatches; } nvn_maincopy_counts;
+void nvn_maincopy_stats(nvn_maincopy_counts *out);
+// TOTK_MAINCOPY=check: 1 while the check mode runs. The replay calls nvn_maincopy_replay_check at every OP_CALL then:
+// the called copy must still hold refs, its canary and the body hash taken at the call.
+extern int nvn_maincopy_checking;
+void nvn_maincopy_replay_check(uint64_t target);
+// probes: while on, recording copies count as still read by a queued replay (gfx_replayed_submits stays at its value
+// from the call), as with TOTK_REPLAY_ASYNC behind; off sweeps nothing by itself
+void nvn_probe_hold_replay(int on);
+// Planned records of the chunked replay (vk_exec.c run_job), counted since the start: reached at their position while
+// the op there was not the one planned (0 when scan and replay agree), the planned op reached at another position first
+// (a record replayed twice in the submission), and left unrun at the end of their chunk. Weak zeros without vk_exec.c.
+void gfx_replay_job_stats(uint64_t out[3]);
 // Submits a texture pin outlives its last tex_pin and the release of the last recording copy naming it: about 20 s at
 // one submit a frame (MacNativeGames frees after two 600-submit windows).
 #define NVN_PIN_AGE 1200
