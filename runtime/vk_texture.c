@@ -3088,7 +3088,10 @@ void vk_texture_shutdown(void) {
     for (int i = 0; i < n; i++) destroy_tex(list[i]);
     free(list);
     for (uint32_t i = 0; i < samplers.cap; i++)
-        if (samplers.vals[i] && c) vkDestroySampler(c->device, (VkSampler)samplers.vals[i], NULL);
+        if (samplers.vals[i] && c) {
+            rec_check_handle(REC_SAMPLER, (uint64_t)(uintptr_t)samplers.vals[i], 1, 0, vk_sync_fence_done());
+            vkDestroySampler(c->device, (VkSampler)samplers.vals[i], NULL);
+        }
     free(by_key.keys), free(by_key.vals), free(by_addr.keys), free(by_addr.vals), free(samplers.keys), free(samplers.vals);
     by_key = (nvn_hmap){.klen = sizeof(TexKey)};
     by_addr = (nvn_hmap){.klen = 8};
