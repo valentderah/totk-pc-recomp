@@ -72,6 +72,8 @@ typedef struct {
 enum { VK_JOB_CONTACT, VK_JOB_DLSS_MASK, VK_JOB_DLSS, VK_JOB_FG_HUD };
 typedef struct VkExecJob {
     const void *op;                      // vk_exec.c: the op it precedes in a scanned submission
+    uint32_t pos;                        // vk_exec.c: that op's position (VkExec.pos before it), what run_job matches:
+                                         // a called recording replayed twice has the same op addresses twice
     int kind;                            // VK_JOB_*
     int chunk;                           // vk_exec.c: the chunk that holds the op
     VkExecTarget scene, depth;           // contact: the scene colour and the linear depth; DLSS: the light target to copy
