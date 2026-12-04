@@ -1177,7 +1177,10 @@ static int slot_moves(const VkExec *ex, uint64_t h) { return ex->chunked && h &&
 
 // Whether what handle h resolved to under the global generation *egen and its slot token etok (both read before that
 // lookup) still holds at global generation gen: nothing at all changed since, or not its slot (the token, read only when
-// the global generation moved, about every 16 draws). A token hit moves *egen to gen.
+// the global generation moved, about every 16 draws). A token hit moves *egen to gen. That stamp is sound only because
+// gen is read first and vk_texture.c publishes a slot's token before the generation that announces it
+// (slots_gen_publish): a token read after gen is at least as new as gen, so a registration or entry change racing with
+// the replay is either before gen (the token misses) or after it (ordered after this draw, gen moves again).
 static int slot_still(uint32_t *egen, uint64_t etok, uint64_t h, uint32_t gen) {
     if (*egen == gen) return 1;
     uint64_t t = token_of(h);
@@ -4032,6 +4035,10 @@ static void bi_census(VkExec *ex, const VkPipeInfo *info, const VkPipeState *s, 
 }
 
 // A graphics draw was prepared: it becomes the one the next draw compares with, and the marks start again.
+// slots_gen (shaders, feedback scan) and gt (descriptors) are two reads of the slot generation on purpose, each taken
+// before the lookups whose results it guards: a registration between them makes the next draw redo the later step. One
+// snapshot for both would stamp the shaders with a generation newer than their lookups, or the descriptors with one older
+// than the shaders they must match.
 static void bi_done(VkExec *ex, const VkPipeInfo *info, const VkPipeState *s, const uint64_t gt[4], const uint64_t gb[4],
                     uint32_t slots_gen) {
     VkExecDraw *D = ex->draw;
