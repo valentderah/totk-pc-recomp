@@ -621,6 +621,24 @@ typedef struct { VkDescriptorSetLayout layout; uint64_t fence; int n, next; VkDe
 // last answered "no overlay" for (addr, size) under the overlay list's generation and submission (ovgen, ovfence).
 typedef struct { uint64_t raddr, rserial, addr, size, ovgen, ovfence; int32_t reg; } UbSlot;
 
+// TOTK_SLOT_DESC (sld_*), per recording context: per stage (0 vertex, 1 fragment) and guest slot, the descriptor the
+// slot's last graphics build gave and that build's census (BiMeta), valid while the slot was not rebound since (uv, tv:
+// the bind marks clear them at each prepared draw, sld_begin) and the generation group the build read kept its version
+// (v against gtv for textures, gbv for uniform buffers: bumped when G_tex or G_buf differs from the last draw's). An
+// entry also keeps what it was built for: the bound range (uniform), the handle, resource type and separate flag
+// (texture). Uniform slots 3..20 and sampled texture slots 0..127; 12.5 KiB, nothing grows.
+typedef struct { VkDescSlot d; BiMeta m; uint64_t addr, size; uint32_t v; } SldUbo;
+typedef struct { VkDescSlot d; uint64_t h; uint32_t v; uint16_t type; uint8_t sep; } SldTex;
+typedef struct {
+    uint64_t fence;                      // the submission the entries belong to
+    uint64_t gt[4], gb[4];               // G_tex and G_buf at the last draw
+    uint32_t gtv, gbv;                   // their versions
+    uint32_t uv[2];                      // valid uniform entries, bit slot - 3
+    uint64_t tv[2][2];                   // valid texture entries
+    SldUbo u[2][18];
+    SldTex t[2][128];
+} SlotDesc;
+
 #define FK_MAX 32   // TOTK_FB_KEY: texture handles a feedback scan keeps; a shader that samples more scans in full
 
 // The memos and command buffer state of one recording context (VkExec.draw). Nothing in it is shared: the context's
@@ -676,6 +694,8 @@ typedef struct VkExecDraw {
     // TOTK_BIND_FAST, per prepared draw: its side (0 off, 1 on, 3 check) and vk_bind_epoch read before its generations
     int bf_side;
     uint64_t bf_e0;
+    int sld_side;                        // TOTK_SLOT_DESC: the side of the draw being prepared (0 off, 1 on, 3 check)
+    SlotDesc SD;
 } VkExecDraw;
 
 static VkExecDraw *draw_new(VkExec *ex) {
@@ -1277,6 +1297,33 @@ static int bind_fast_mode(void) {
     return BF.mode;
 }
 
+// TOTK_SLOT_DESC (0 default, 1, ab, check): descriptors per guest slot across pipelines. TOTK_BIND_INC keeps a
+// descriptor only from the last draw of the same pipeline; a draw of another pipeline builds all of its ~11, though the
+// game rebound only a few of the slots it reads since a pipeline last read them. The context keeps per stage and slot
+// the descriptor the slot's last build gave (VkExecDraw.SD): uniform slots 3..20 (ubo_info depends on the stage, the
+// slot's bound range and G_buf alone) and sampled textures (tex_info: the handle, the resource type, the separate flag
+// and G_tex). A binding the draw would build takes them when no bind op touched the slot since, the group's generations
+// are those the entry was built under, the entry was built for the same handle and type, and its build copied nothing
+// to transient memory nor counted twice. A build earlier in the same draw may move a group (an entry made, a mirror
+// created): it is read again before the next take, as TOTK_BIND_INC's midmv does. Only in draws TOTK_BIND_INC does not
+// keep from (another pipeline, the first of a command buffer); not in chunks. on needs TOTK_BIND_INC=1 or
+// TOTK_BIND_DIRTY=1; check also works under TOTK_BIND_INC=check: it builds every binding it would have taken, compares
+// descriptor and census with the entry (a difference whose group moved under the draw counts apart: a slot registered
+// on a game thread meanwhile) and counts every 600 frames (sld_census).
+static struct { int mode, cur; uint64_t frame, frames, asked, found, cmp, differ, moved; } SLD = {-1};
+
+static int slot_desc_mode(void) {
+    if (SLD.mode < 0) {
+        const char *e = cfg_get("TOTK_SLOT_DESC");
+        int m = e && !strcmp(e, "check") ? 3 : rt_knob("SLOT_DESC", "0");
+        if (m)
+            rt_log("vk_exec: descriptors kept per guest slot across pipelines (TOTK_SLOT_DESC) %s%s", knob_side(m),
+                   bind_inc_base() ? "" : "; without TOTK_BIND_INC or TOTK_BIND_DIRTY it does nothing");
+        SLD.mode = m;
+    }
+    return SLD.mode;
+}
+
 void vk_exec_drawcut_begin(void) {
     static int mode = -1, rest = -1;
     if (sk_mode < 0) {
@@ -1309,6 +1356,8 @@ void vk_exec_drawcut_begin(void) {
     }
     int bf = bind_fast_mode();
     BF.cur = bf == 3 ? 3 : RT_KNOB_ON(bf);
+    int sl = slot_desc_mode();
+    SLD.cur = sl == 3 ? 3 : RT_KNOB_ON(sl);
     __atomic_store_n(&vk_drawcut, on, __ATOMIC_RELAXED);
     __atomic_store_n(&vk_mem_counting, !on, __ATOMIC_RELAXED);
 }
@@ -3729,6 +3778,133 @@ void vk_drawplan_check_log(void) {
            (unsigned long long)gb[3], (unsigned long long)gb[4]);
 }
 
+// ---- TOTK_SLOT_DESC (SLD, section before vk_exec_drawcut_begin)
+
+static void sld_census(void) {
+    uint64_t f = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
+    if (f == SLD.frame) return;
+    SLD.frame = f;
+    if (++SLD.frames % 600) return;
+    rt_log("slot desc check: %llu uniform and texture bindings built in draws bind_inc keeps nothing from, %.1f%% found "
+           "every slot's descriptor kept; %llu compared with the build, %llu differed, %llu more differed after their "
+           "generations moved under the draw", (unsigned long long)SLD.asked,
+           SLD.asked ? 100.0 * (double)SLD.found / (double)SLD.asked : 0.0, (unsigned long long)SLD.cmp,
+           (unsigned long long)SLD.differ, (unsigned long long)SLD.moved);
+    SLD.asked = SLD.found = 0;
+}
+
+// prepare_draw, before the descriptors of a prepared graphics draw (G_tex gt, G_buf gb): the bind marks since the last
+// prepared draw void the entries of their slots (bi_done clears the marks after this draw), a new submission all of
+// them, and a group whose generations differ from the last draw's gets a new version.
+static void sld_begin(VkExec *ex, const uint64_t gt[4], const uint64_t gb[4]) {
+    SlotDesc *S = &ex->draw->SD;
+    const VkExecDirty *dt = &ex->dirt;
+    if (S->fence != ex->fence) S->fence = ex->fence, memset(S->uv, 0, sizeof S->uv), memset(S->tv, 0, sizeof S->tv);
+    static const int nst[2] = {NVN_STAGE_VS, NVN_STAGE_FS};
+    for (int s = 0; s < 2; s++)
+        S->uv[s] &= ~dt->ubo[nst[s]], S->tv[s][0] &= ~dt->tex[nst[s]][0], S->tv[s][1] &= ~dt->tex[nst[s]][1];
+    if (memcmp(gt, S->gt, sizeof S->gt)) memcpy(S->gt, gt, sizeof S->gt), S->gtv++;
+    if (memcmp(gb, S->gb, sizeof S->gb)) memcpy(S->gb, gb, sizeof S->gb), S->gbv++;
+}
+
+// The group a binding's kept descriptors depend on (BI_BUF uniform slots 3..20, BI_TEX sampled textures), 0 when the
+// binding is of another kind or stage. *s: 0 vertex, 1 fragment.
+static int sld_kind(const VkPipeBinding *b, int st, int *s) {
+    *s = st == NVN_STAGE_VS ? 0 : st == NVN_STAGE_FS ? 1 : -1;
+    if (*s < 0) return 0;
+    if (b->kind == GFX_RES_UBO) return BI_BUF;
+    if (b->kind == GFX_RES_TEX && b->type != VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER &&
+        b->type != VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER)
+        return BI_TEX;
+    return 0;
+}
+
+// bind_resources, a binding (b, r, stage st, cnt descriptors) a draw TOTK_BIND_INC keeps nothing from would build: 1
+// with every descriptor and its census in o and m when each slot's entry holds (sld_begin's rules), and the group was
+// not moved by a build earlier in this draw (built, midmv: bind_resources' own, read again here as for a kept binding).
+static int sld_find(VkExec *ex, const VkPipeBinding *b, const GfxShaderRes *r, int st, uint32_t cnt, VkDescSlot *o,
+                    BiMeta *m, const uint64_t bgt[4], const uint64_t bgb[4], int *built, int *midmv) {
+    SlotDesc *S = &ex->draw->SD;
+    int s, dep = sld_kind(b, st, &s);
+    if (!dep || cnt > 4) return 0;
+    if (SLD.cur == 3) sld_census(), SLD.asked++;
+    for (uint32_t k = 0; k < cnt; k++) {
+        int slot = r->slot + (int)k;
+        if (dep == BI_BUF) {
+            int i = slot - 3;
+            if (i < 0 || i >= 18 || !(S->uv[s] >> i & 1)) return 0;
+            const SldUbo *e = &S->u[s][i];
+            const p_bind_buf *bb = &ex->ubo[st][i];
+            if (e->v != S->gbv || e->addr != bb->addr || e->size != bb->size) return 0;
+            o[k] = e->d, m[k] = e->m;
+        } else {
+            if (slot < 0 || slot >= 128 || !(S->tv[s][slot >> 6] >> (slot & 63) & 1)) return 0;
+            const SldTex *e = &S->t[s][slot];
+            if (e->v != S->gtv || e->h != ex->tex[st][slot] || e->type != r->type || e->sep != (uint8_t)r->separate)
+                return 0;
+            o[k] = e->d;
+            memset(&m[k], 0, sizeof m[k]);
+        }
+    }
+    int rd = dep & *built & ~*midmv;
+    if (rd) *midmv |= bi_moved(ex, rd, bgt, bgb), *built &= ~rd;
+    if (dep & *midmv) return 0;
+    if (SLD.cur == 3) SLD.found++;
+    return 1;
+}
+
+// bind_resources, after a graphics build of binding b (descriptors o, census m): the entries of its slots. found:
+// check mode's sld_find answer (kd, km), compared with the build.
+static void sld_fill(VkExec *ex, const VkPipeBinding *b, const GfxShaderRes *r, int st, uint32_t cnt, const VkDescSlot *o,
+                     const BiMeta *m, int found, const VkDescSlot *kd, const BiMeta *km, const uint64_t bgt[4],
+                     const uint64_t bgb[4]) {
+    SlotDesc *S = &ex->draw->SD;
+    int s, dep = sld_kind(b, st, &s);
+    if (!dep) return;
+    if (found) {
+        int differ = 0;
+        for (uint32_t k = 0; k < cnt && !differ; k++)
+            differ = memcmp(&kd[k], &o[k], sizeof *o) || memcmp(&km[k], &m[k], sizeof *m);
+        SLD.cmp++;
+        // moved: the group moved since the draw's start, by a game thread (a slot registered under the draw, the race
+        // off mode shares) or by this build itself; logged apart, a few times
+        int moved = differ && bi_moved(ex, dep, bgt, bgb) != 0;
+        uint64_t nlog = !differ ? 8 : moved ? SLD.moved++ + 4 : SLD.differ++;
+        if (nlog < 8)
+            rt_log("slot desc check: program %llu, binding %u (stage %d, %s slot %d): kept %016llx %016llx %016llx, built "
+                   "%016llx %016llx %016llx%s", (unsigned long long)prog_serial(ex), (unsigned)b->binding, st,
+                   dep == BI_BUF ? "uniform" : "texture", r->slot, (unsigned long long)kd[0].w[0],
+                   (unsigned long long)kd[0].w[1], (unsigned long long)kd[0].w[2], (unsigned long long)o[0].w[0],
+                   (unsigned long long)o[0].w[1], (unsigned long long)o[0].w[2],
+                   moved ? "; its generations moved during the draw" : "");
+    }
+    for (uint32_t k = 0; k < cnt; k++) {
+        int slot = r->slot + (int)k;
+        int keep = !m[k].vol && m[k].n <= (dep == BI_BUF ? 1 : 0);   // one count at most, nothing transient
+        if (dep == BI_BUF) {
+            int i = slot - 3;
+            if (i < 0 || i >= 18) continue;
+            if (!keep) {
+                S->uv[s] &= ~(1u << i);
+                continue;
+            }
+            const p_bind_buf *bb = &ex->ubo[st][i];
+            S->u[s][i] = (SldUbo){.d = o[k], .m = m[k], .addr = bb->addr, .size = bb->size, .v = S->gbv};
+            S->uv[s] |= 1u << i;
+        } else {
+            if (slot < 0 || slot >= 128) continue;
+            uint64_t bit = 1ull << (slot & 63);
+            if (!keep) {
+                S->tv[s][slot >> 6] &= ~bit;
+                continue;
+            }
+            S->t[s][slot] = (SldTex){.d = o[k], .h = ex->tex[st][slot], .v = S->gtv, .type = (uint16_t)r->type,
+                                     .sep = (uint8_t)r->separate};
+            S->tv[s][slot >> 6] |= bit;
+        }
+    }
+}
+
 static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *bgt, const uint64_t *bgb) {
     VkExecDraw *D = ex->draw;
     const int dr = vk_drawrest;
@@ -3745,6 +3921,10 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
     const BiTest *bt = bim ? bi_plan(ex, info, bgt, bgb, &fl, &bsp, &wwhole) : NULL;
     int inc = bt != NULL;
     int why = bind_inc_mode() == 1 && bind_why_on() && gfx;
+    // TOTK_SLOT_DESC (sld_find): its side for this prepared graphics draw; sl_d, sl_m: an entry's answer
+    int sld = bim && !ex->chunked ? D->sld_side : 0;
+    VkDescSlot sl_d[4];
+    BiMeta sl_m[4];
     uint32_t wc[BWK_N][BW_N];
     uint64_t wps[4] = {D->BS.push, D->BS.push_skip, D->BS.set_new, D->BS.set_reuse};
     if (why) memset(wc, 0, sizeof wc);
@@ -3885,6 +4065,18 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
             }
             keepb = !(dep & midmv);
         }
+        // TOTK_SLOT_DESC: a binding bind_inc would build in a draw it keeps nothing from takes its slots' descriptors
+        // from their last build (on), or check builds it and compares (sld_fill)
+        int sl_ok = sld && !inc && !why && !need_w ? sld_find(ex, b, r, st, cnt, sl_d, sl_m, bgt, bgb, &built, &midmv) : 0;
+        if (sl_ok && sld == 1) {   // as a kept binding: what its build counted is counted again
+            memcpy(o, sl_d, cnt * sizeof *o), memcpy(&meta[nd], sl_m, cnt * sizeof *meta);
+            for (uint32_t k = 0; k < cnt; k++)
+                if (meta[nd + k].n) vk_mem_count(meta[nd + k].cls, meta[nd + k].use, meta[nd + k].bytes);
+            D->BI.vol[i] = 0;
+            if (i < 128) D->BI.volm[i >> 6] &= ~(1ull << (i & 63));
+            nd += cnt;
+            continue;
+        }
         if (!keepb) built = BI_TEX | BI_BUF;
         if (why) {
             int k = b->kind == VK_PIPE_SUPPORT ? BWK_SUP : b->kind == GFX_RES_UBO ? BWK_UBO : b->kind == GFX_RES_SSBO ? BWK_SSBO
@@ -3966,6 +4158,7 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
                 if (v) D->BI.volm[i >> 6] |= 1ull << (i & 63);
                 else D->BI.volm[i >> 6] &= ~(1ull << (i & 63));
             }
+            if (sld) sld_fill(ex, b, r, st, cnt, o, &meta[nd], sl_ok, sl_d, sl_m, bgt, bgb);
         }
         if (cmp && memcmp(prev, o, cnt * sizeof *o)) changed[set_of] = 1;
         int ckself = 0;
@@ -5511,6 +5704,10 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     int bf = bim == 1 && bid_sparse && !ex->chunked ? BF.cur : 0;
     uint64_t bep = bim ? bi_gens(ex, bf, bgt, bgb) : 0;
     D->bf_side = bf, D->bf_e0 = bep;
+    // TOTK_SLOT_DESC (SLD): on takes entries under TOTK_BIND_INC=1 only; check also runs under its check
+    int sl = bim && !ex->chunked ? SLD.cur : 0;
+    D->sld_side = sl == 1 && bim != 1 ? 0 : sl;
+    if (D->sld_side) sld_begin(ex, bgt, bgb);
     if (bim == 2) bi_census(ex, info, sp, bgt, bgb, bsg, sm_hit);   // on counts nothing: it is what gets timed
     if (bim) bind_draw(ex, info, bf, bgt, bgb);
     else bind_resources(ex, info, NULL, bgb);
