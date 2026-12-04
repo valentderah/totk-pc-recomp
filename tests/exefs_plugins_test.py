@@ -1075,8 +1075,8 @@ class Generator(unittest.TestCase):
         def body(head):
             i = c.index(head + ' {')
             return c[i:c.index('\n}', i)]
-        own, orig = body(f'void f_{m:x}(Cpu *c)'), body(f'void fo_{m:x}(Cpu *c)')
-        copy, orig_copy = body(f'static void fw0_{m:x}(Cpu *c)'), body(f'static void fwo0_{m:x}(Cpu *c)')
+        own, orig = body(f'void f_{m:x}(Cpu *c_)'), body(f'void fo_{m:x}(Cpu *c_)')
+        copy, orig_copy = body(f'static void fw0_{m:x}(Cpu *c_)'), body(f'static void fwo0_{m:x}(Cpu *c_)')
         self.assertIn(f'return fw0_{m:x}(c);', own)
         self.assertIn(f'return fwo0_{m:x}(c);', orig)          # not fw0_, whose first word calls the hook again
         self.assertIn('rt_patch_on[0]', copy)                  # the plugin's own code copy keeps its hook
