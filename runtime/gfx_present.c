@@ -593,7 +593,10 @@ static void flip_one(void) {
     __atomic_add_fetch(&g_shown, 1, __ATOMIC_RELAXED);
 }
 
-uint64_t gfx_presents_shown(void) { return (uint64_t)__atomic_load_n(&g_shown, __ATOMIC_RELAXED); }
+// DLSS-G presents its own pictures inside Streamline's present: they are added to the port's presents
+uint64_t gfx_presents_shown(void) {
+    return (uint64_t)__atomic_load_n(&g_shown, __ATOMIC_RELAXED) + vk_dlssg_extra_presented();
+}
 
 // Every blit left waiting goes out, in order (g_pl held): before a swapchain rebuild and before the next blit (but the
 // pair's second); the device release drops them.

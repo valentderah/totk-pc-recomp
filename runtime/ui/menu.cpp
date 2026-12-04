@@ -1672,15 +1672,16 @@ static uint64_t g_perf_last_ns, g_perf_win_ns, g_perf_max_ns;
 static int g_perf_frames;
 static char g_perf_text[96];
 
-// Frame generation shows more pictures than the game draws (vk_backend.c present_pair): the presents a second over the
-// last half second while it runs, else 0. The overlay's frame counts stay the frames the game drew. (PR #1089's
+// Frame generation shows more pictures than the game draws (FSR 3: vk_backend.c present_pair; DLSS-G: the pictures
+// Streamline reports, vk_dlssg.cpp vk_dlssg_before_present): the pictures a second over the last half second while it
+// runs, else 0. The overlay's frame counts stay the frames the game drew. (PR #1089's
 // shown_tick, by xellow78-lgtm.)
 static double g_shown_fps;
 
 static void shown_tick(uint64_t now) {
     static uint64_t t0, n0;
     uint64_t n = gfx_presents_shown();
-    int live = gfx_frame_gen_live();
+    int live = gfx_frame_gen_live() || vk_dlssg_generating();   // FSR 3 (the port presents the pictures) or DLSS-G
     if (!live || !t0 || now - t0 > 2000000000ull) {
         t0 = now, n0 = n;
         if (!live) g_shown_fps = 0;
@@ -1747,7 +1748,7 @@ static void perf_tick(uint64_t now, const MenuTarget *t) {
         if (d > g_perf_max_ns) g_perf_max_ns = d;
         if (g_perf_win_ns >= 500000000ull) {
             double drawn = g_perf_frames * 1e9 / g_perf_win_ns;
-            if (g_shown_fps > 0) snprintf(g_perf_text, sizeof g_perf_text, menu_text(UI_PERF_LINE_FPS_GEN), drawn, g_shown_fps);
+            if (g_shown_fps > 0) snprintf(g_perf_text, sizeof g_perf_text, menu_text(UI_PERF_LINE_FPS_GEN), g_shown_fps, drawn);
             else snprintf(g_perf_text, sizeof g_perf_text, menu_text(UI_PERF_LINE_FPS), drawn);
             g_perf_win_ns = g_perf_max_ns = 0;
             g_perf_frames = 0;
