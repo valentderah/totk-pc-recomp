@@ -32,14 +32,28 @@ float depth_at(ivec2 pixel) {
 // through gaps, while its hidden parts stand half a metre and more above the real ground and walls, and some opaque
 // draws (LOD and fade layers) leave the same kind of phantom surface. A ray from the ground under one hits it at
 // once on every sample, which drew solid black wedges along fences and paths and flickered as the layer changed.
-// On the depth surface, the hit is visibly there. Behind it or off screen, nothing contradicts it.
-// 1 on the visible surface, -1 contradicted, 0 hidden or off screen.
-int on_screen(vec3 h, out ivec2 ip) {
+// On the depth surface, the hit is visibly there. Behind it, nothing contradicts it; off screen, see below.
+// 1 on the visible surface, -1 contradicted, 0 hidden or off screen; slack: the depth tolerance used there.
+int on_screen(vec3 h, out ivec2 ip, out float slack) {
     ip = ivec2(0);
+    slack = 0.0;
     if (h.z > -0.05) return 0;
     vec2 ndc = h.xy * pc.proj.xy / -h.z - pc.offset.xy;
     vec2 pixel = (ndc + 1.0) * 0.5 * pc.viewport.zw + pc.viewport.xy;
-    if (any(lessThan(pixel, vec2(0.0))) || any(greaterThanEqual(pixel, pc.size.xy))) return 0;
+    if (any(lessThan(pixel, vec2(0.0))) || any(greaterThanEqual(pixel, pc.size.xy))) {
+        // Just off screen the depth buffer says nothing, so the phantom ground copy that it rejects on screen stood there:
+        // rays from pixels by the screen's sides hit it and drew the black lines only near the sides, gone once a pan
+        // brought the spot inwards. Continue the depth at the nearest edge pixel along its slope towards the edge and
+        // reject a hit well in front of that; the slack widens with the distance guessed over. Never "visible".
+        vec2 edge = clamp(pixel, vec2(0.5), pc.size.xy - 0.5);
+        float d = length(pixel - edge);
+        if (d > 256.0) return 0;
+        ivec2 e = ivec2(edge), step = ivec2(sign(pixel - edge));
+        float ze = depth_at(e), slope = ze - depth_at(e - step);
+        if (abs(slope) > 0.05 + 0.01 * ze) return 0;   // a silhouette at the edge: nothing to continue
+        slack = 0.02 + 0.004 * ze + abs(slope) * (1.0 + 0.5 * d);
+        return -h.z < ze + slope * d - slack ? -1 : 0;
+    }
     ip = ivec2(pixel);
     float z = depth_at(ip);
     // The slack is what the depth can change within a pixel there: a few millimetres on ground seen from above, more at
@@ -48,7 +62,7 @@ int on_screen(vec3 h, out ivec2 ip) {
     // Each axis takes its smaller step so that a silhouette beside the pixel does not widen it.
     float gx = min(abs(depth_at(ip + ivec2(1, 0)) - z), abs(depth_at(ip - ivec2(1, 0)) - z));
     float gy = min(abs(depth_at(ip + ivec2(0, 1)) - z), abs(depth_at(ip - ivec2(0, 1)) - z));
-    float slack = 0.01 + 0.002 * z + max(gx, gy);
+    slack = 0.01 + 0.002 * z + max(gx, gy);
     return -h.z < z - slack ? -1 : -h.z < z + slack ? 1 : 0;
 }
 
@@ -63,13 +77,19 @@ int on_screen(vec3 h, out ivec2 ip) {
 // rejected. Opaque hits get the same test with a bound that grows with distance like on_screen's slack: TotK draws some
 // ground twice (terrain and a coarser or blended copy, both opaque), the copies cross along wavy lines, and near a
 // crossing the other copy lies within the depth slack of the visible ground, so it passed as seen and every ray from
-// there hit it at once. That drew thin black lines over fields seen from above, wider the farther the ground.
+// there hit it at once. That drew thin black lines over fields seen from above, wider the farther the ground. The flat
+// bound alone still let them through far off and at shallow angles, where the slack is mostly the depth's change across
+// a pixel: a hit the depth buffer takes as visible but that lies closer to the origin's plane (o is 2 cm above it) than
+// that slack measured along the normal could be either surface, so it is not counted either.
 // Result: 2 solid, 1 a partial layer, 0 none.
 int classify(vec3 o, vec3 n, vec3 dir, float t, int instance) {
-    float plane = 0.01 + 0.002 * -o.z;
-    if (dot(dir, n) * t < (instance != 0 ? max(plane, 0.04) : plane)) return 0;
+    float plane = 0.01 + 0.002 * -o.z, height = dot(dir, n) * t;
+    if (height < (instance != 0 ? max(plane, 0.04) : plane)) return 0;
     ivec2 ip;
-    int seen = on_screen(o + dir * t, ip);
+    float slack;
+    vec3 h = o + dir * t;
+    int seen = on_screen(h, ip, slack);
+    if (seen == 1 && 0.02 + height < slack * abs(dot(normalize(h), n))) return 0;
     if (seen != 0 || instance == 0) return seen >= 0 ? 2 : 0;
     return 1;
 }
@@ -97,7 +117,8 @@ vec2 occlusion_along(vec3 p, vec3 n, vec3 dir, inout vec4 light) {
     }
     if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionTriangleEXT) {
         ivec2 ip;
-        if (pc.gi.x > 0.0 && on_screen(p + dir * rayQueryGetIntersectionTEXT(rq, true), ip) == 1) {
+        float slack;
+        if (pc.gi.x > 0.0 && on_screen(p + dir * rayQueryGetIntersectionTEXT(rq, true), ip, slack) == 1) {
             vec3 c = texelFetch(scene_color, ip, 0).rgb;
             if (!any(isnan(c)) && !any(isinf(c))) {
                 c = max(c, vec3(0));
