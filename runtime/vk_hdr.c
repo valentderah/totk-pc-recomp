@@ -83,6 +83,26 @@ static Nits nits(void) {
 
 float vk_hdr_peak_nits(void) { return nits().peak; }
 
+// The present-time options, read again only when a setting changes (each lookup walks the environment and the table).
+typedef struct {
+    int fsr;          // TOTK_UPSCALER = fsr
+    int pattern;      // TOTK_HDR_PATTERN: 1 near-black, 2 peak
+    float dither;     // TOTK_HDR_DITHER_STRENGTH / 100 while TOTK_HDR_DITHER is on, else 0 (not clamped)
+} PresentOpts;
+
+static PresentOpts present_opts(void) {
+    static _Thread_local unsigned seen = ~0u;
+    static _Thread_local PresentOpts o;
+    unsigned version = cfg_version();
+    if (seen == version) return o;
+    seen = version;
+    o.fsr = !strcmp(cfg_value("TOTK_UPSCALER"), "fsr");
+    const char *pattern = cfg_value("TOTK_HDR_PATTERN");
+    o.pattern = pattern && !strcmp(pattern, "near-black") ? 1 : pattern && !strcmp(pattern, "peak") ? 2 : 0;
+    o.dither = cfg_bool("TOTK_HDR_DITHER") ? (float)cfg_double("TOTK_HDR_DITHER_STRENGTH") / 100.0f : 0;
+    return o;
+}
+
 void vk_hdr_get_levels(float out[3]) {
     Nits n = nits();
     out[0] = n.peak, out[1] = n.game, out[2] = n.ui;
@@ -697,8 +717,8 @@ VkImage vk_hdr_present_linear(VkCommandBuffer cb, unsigned slot, VkImage src, Vk
     }
     VkImageView view = H.src_view[slot];
     int decode = fmt == VK_FORMAT_R8G8B8A8_UNORM || fmt == VK_FORMAT_B8G8R8A8_UNORM;
-    int fsr = !strcmp(cfg_value("TOTK_UPSCALER"), "fsr") &&
-              (picture[2] > crop[2] || picture[3] > crop[3]);
+    PresentOpts opt = present_opts();
+    int fsr = opt.fsr && (picture[2] > crop[2] || picture[3] > crop[3]);
     Nits n = nits();
     const int source_rect[4] = {0, 0, crop[2], crop[3]};
     if (fsr && decode && img_ensure(c, &H.decoded, (uint32_t)crop[2], (uint32_t)crop[3], VK_FORMAT_R16G16B16A16_SFLOAT,
@@ -727,9 +747,8 @@ VkImage vk_hdr_present_linear(VkCommandBuffer cb, unsigned slot, VkImage src, Vk
             *scaled = 1;
         }
     }
-    const char *pattern = cfg_value("TOTK_HDR_PATTERN");
-    int test = pattern && !strcmp(pattern, "near-black") ? 1 : pattern && !strcmp(pattern, "peak") ? 2 : 0;
-    float strength = cfg_bool("TOTK_HDR_DITHER") ? (float)cfg_double("TOTK_HDR_DITHER_STRENGTH") / 100.0f : 0;
+    int test = opt.pattern;
+    float strength = opt.dither;
     if (encoding == VK_HDR_SDR && (output_format == VK_FORMAT_R8G8B8A8_SRGB || output_format == VK_FORMAT_B8G8R8A8_SRGB))
         encoding = HDR_COMPOSITE_SRGB_VIEW;   // the final Vulkan blit applies the transfer curve
     CompositeParams cp = {.output = {width, height, encoding, menu},
@@ -741,8 +760,8 @@ VkImage vk_hdr_present_linear(VkCommandBuffer cb, unsigned slot, VkImage src, Vk
 }
 
 VkImage vk_hdr_dither(VkCommandBuffer cb, VkImage src, VkImageView view, const int rect[4]) {
-    if (!H.ok || !cfg_bool("TOTK_HDR_DITHER")) return VK_NULL_HANDLE;
-    float strength = fminf(1.0f, (float)cfg_double("TOTK_HDR_DITHER_STRENGTH") / 100.0f);
+    if (!H.ok) return VK_NULL_HANDLE;
+    float strength = fminf(1.0f, present_opts().dither);
     if (!(strength > 0.0f)) return VK_NULL_HANDLE;
     if (!view && src == H.out.img) view = H.out.view;
     if (!view) return VK_NULL_HANDLE;

@@ -311,11 +311,15 @@ static uint64_t g_last_pid;                     // the last present ID presented
 static int g_reflex_mode = -1;   // 0=off, 1=on, 2=boost
 static uint32_t g_reflex_min_us = 1;
 
-static int reflex_mode_from_cfg(void) {
+static int reflex_mode_from_cfg(void) {   // called every present: the setting is read again only when one changes
+    static unsigned seen = ~0u;
+    static int mode;
+    unsigned version = cfg_version();
+    if (version == seen) return mode;
     const char *v = cfg_value("TOTK_REFLEX");
-    if (!v || !strcmp(v, "off") || !strcmp(v, "0")) return 0;
-    if (!strcmp(v, "boost") || !strcmp(v, "2")) return 2;
-    return 1;
+    mode = !v || !strcmp(v, "off") || !strcmp(v, "0") ? 0 : !strcmp(v, "boost") || !strcmp(v, "2") ? 2 : 1;
+    seen = version;
+    return mode;
 }
 
 static void reflex_apply_locked(void) {
