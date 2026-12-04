@@ -1190,6 +1190,36 @@ site grass  main a38ef4 52801002 @page:x2 b9408c42   # mov w2, #0x80      -> ldr
 site grass  main 2063454 52a84f48 @page:x8 b9408108  # mov w8, #62.5      -> ldr w8, [page+128]
 site grass  main 2063460 52a83f48 @page:x8 b9409108  # mov w8, #31.25     -> ldr w8, [page+144]
 
+# Grass distance. Blade patch selection (main+0xe6a184 and its cell builders) and the far grass fade rings
+# (main+0x1f08c58 and main+0xe797xx; the vertex shader fades by clamp(x - y/d)) all divide their distances by the
+# view's LOD factor f = [view+0x4c], clamped to at least 0.2454. Each site halves f where the grass code loads
+# it (push q16; the original ldr; fmov s16, #0.5; fmul; pop), so every grass distance doubles: the first far
+# layer fades out at about 58-97 m instead of 31-51 m. With f near 0.6 at 21:9 the halved value stays above the
+# clamp. Far grass draws roughly triple; the frame rate held at the 78 fps cap in testing.
+site grass  main e6a388 bd404d00 3c9f0ff0 bd404d00 1e2c1010 1e300800 3cc107f0
+site grass  main e6c43c bd404d00 3c9f0ff0 bd404d00 1e2c1010 1e300800 3cc107f0
+site grass  main e6ea8c bd404d00 3c9f0ff0 bd404d00 1e2c1010 1e300800 3cc107f0
+site grass  main e7109c bd404d00 3c9f0ff0 bd404d00 1e2c1010 1e300800 3cc107f0
+site grass  main e73748 bd404d41 3c9f0ff0 bd404d41 1e2c1010 1e300821 3cc107f0
+site grass  main e73fe0 bd404d41 3c9f0ff0 bd404d41 1e2c1010 1e300821 3cc107f0
+site grass  main e7577c bd404d40 3c9f0ff0 bd404d40 1e2c1010 1e300800 3cc107f0
+site grass  main e75aa8 bd404d08 3c9f0ff0 bd404d08 1e2c1010 1e300908 3cc107f0
+site grass  main e75d24 bd404d44 3c9f0ff0 bd404d44 1e2c1010 1e300884 3cc107f0
+site grass  main e77284 bd404d23 3c9f0ff0 bd404d23 1e2c1010 1e300863 3cc107f0
+site grass  main e77988 bd404d40 3c9f0ff0 bd404d40 1e2c1010 1e300800 3cc107f0
+site grass  main e797a0 bd404d00 3c9f0ff0 bd404d00 1e2c1010 1e300800 3cc107f0
+site grass  main 1f06158 bd404d01 3c9f0ff0 bd404d01 1e2c1010 1e300821 3cc107f0
+site grass  main 1f062ec bd404d40 3c9f0ff0 bd404d40 1e2c1010 1e300800 3cc107f0
+site grass  main 1f06dec bd404d01 3c9f0ff0 bd404d01 1e2c1010 1e300821 3cc107f0
+site grass  main 1f06f84 bd404d40 3c9f0ff0 bd404d40 1e2c1010 1e300800 3cc107f0
+site grass  main 1f0788c bd404d00 3c9f0ff0 bd404d00 1e2c1010 1e300800 3cc107f0
+site grass  main 1f07d54 bd404d40 3c9f0ff0 bd404d40 1e2c1010 1e300800 3cc107f0
+site grass  main 1f085fc bd404d01 3c9f0ff0 bd404d01 1e2c1010 1e300821 3cc107f0
+site grass  main 1f086b8 bd404d01 3c9f0ff0 bd404d01 1e2c1010 1e300821 3cc107f0
+site grass  main 1f08784 bd404d01 3c9f0ff0 bd404d01 1e2c1010 1e300821 3cc107f0
+site grass  main 1f08850 bd404d01 3c9f0ff0 bd404d01 1e2c1010 1e300821 3cc107f0
+site grass  main 1f08cb0 bd404d05 3c9f0ff0 bd404d05 1e2c1010 1e3008a5 3cc107f0
+
 
 # Optional reference with an invalid value (#1005). main+0x1bd0138 reads an optional reference at object +0x6b0 (null or
 # a holder whose first word is the target, bit 0 a tag) and checks it only for null: ldr x8, [x19, #0x6b0]; cbz x8;
