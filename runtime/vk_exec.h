@@ -186,8 +186,11 @@ typedef struct VkExec {
     // pipe (the state object and vertex input binds, OP_DEPTH_CLAMP, OP_RASTER_DISCARD, the target formats of
     // resolve_rt, copy_state); an equal value says pipe holds what it held then. fbl_serial: bumped whenever the images
     // in the feedback layout (fbl_img, nfbl) may have changed. Outside the copied state: each context counts its own.
+    // pipe_dyn: the part of pipe_gen's bumps that changed only fields the pipeline key leaves out (pipe.ds, and pipe.poly
+    // with its polygon mode unchanged: vk_pipeline.c gkey_fill reads neither), so pipe_gen - pipe_dyn moves with every
+    // write a pipeline may depend on (TOTK_PIPE_KEYGEN, vk_exec_draw.c prepare_draw).
     VkExecDirty dirt;
-    uint64_t pipe_gen;
+    uint64_t pipe_gen, pipe_dyn;
     uint32_t fbl_serial;
 
     // ---- vk_exec_xfer.c: the occlusion query of the open pass and the queries closed since the last report or reset

@@ -284,6 +284,17 @@ typedef struct {
 // (a full call counts 1) and the calls that recorded none.
 static struct { int mode; uint64_t calls, cmds, empty; } DD = {-1};
 
+// TOTK_PIPE_KEYGEN and TOTK_PIPE_VI (prepare_draw, pk_keygen and pk_vi): the modes (0 off, 1 on, 2 ab, 3 check; -1 not
+// read) and, in check mode, a census of the pipeline step logged every 600 frames: draws that reached it, took the memo
+// by pipe_gen, could take it by the key generation alone (dyn), had a key field written (key), had another shader,
+// primitive or draw field than the memo (fields) or no memo (nomemo); the dyn draws compared with the full path and
+// those whose state or pipeline differed, or whose full lookup was still pending.
+static struct {
+    int mode, vi_mode;
+    uint64_t frame, frames;
+    uint64_t steps, take, dyn, key, fields, nomemo, checked, st_differ, info_differ, pending;
+} PK = {-1, -1};
+
 // The inputs of the last graphics bind_resources (bind_sig) and what its build counted for the traffic census, which a
 // skipped build counts again. RS_BYTES bounds the bound-slot bytes a pipeline reads (RsList): per binding at most one
 // c0 storage table, otherwise one bound range or handle per descriptor.
@@ -461,13 +472,16 @@ typedef struct {
 } MemoKey;
 typedef struct { int valid, has_fs; MemoKey k; const GfxShader *vs, *fs; } ShaderMemo;
 
-// The previous draw's pipeline and the state it was found for (prepare_draw). gen: VkExec.pipe_gen when s was built
-// from VkExec.pipe.
-typedef struct { int valid; VkPipeState s; const VkPipeInfo *info; uint64_t gen; } PipeMemo;
 // The pipelines found before, by state: vk_pipeline_graphics_async takes the pipeline cache's lock, which the contexts
-// of a chunked replay would take on every draw whose state differs from the draw before. Direct-mapped.
+// of a chunked replay would take on every draw whose state differs from the draw before. Direct-mapped. vi: the vertex
+// input vk_pipeline_set_dynamic_delta built for s (TOTK_PIPE_VI), NULL until then; freed when the entry takes another
+// state.
 #define PC_N 1024
-typedef struct { const VkPipeInfo *info; VkPipeState s; } PipeCache;
+typedef struct { const VkPipeInfo *info; VkPipeState s; VkVtxIn *vi; } PipeCache;
+// The previous draw's pipeline and the state it was found for (prepare_draw). gen: VkExec.pipe_gen when s was built
+// from VkExec.pipe; kgen: pipe_gen - pipe_dyn then (TOTK_PIPE_KEYGEN). pc: the PC entry whose state equals s in the
+// vertex shader, attribute and stream fields (it was set from s or s from it; NULL: none), whose vi the draw uses.
+typedef struct { int valid; VkPipeState s; const VkPipeInfo *info; uint64_t gen, kgen; PipeCache *pc; } PipeMemo;
 
 // TOTK_BIND_INC (section before prepare_draw): the last prepared graphics draw of the command buffer, as far as the
 // next draw's decisions compare it (valid with CbState.bi_valid), and the census of those decisions.
@@ -902,7 +916,8 @@ static void rs_forget(VkExec *ex) {   // the pipeline infos the lists are keyed 
     if (!ex->draw) return;
     nvn_hm_clear(&ex->draw->rs_lists, free);
     ex->draw->rs_last = NULL, ex->draw->rs_last_l = NULL;
-    memset(ex->draw->PC, 0, sizeof ex->draw->PC), ex->draw->PM.valid = 0;
+    for (int i = 0; i < PC_N; i++) free(ex->draw->PC[i].vi);
+    memset(ex->draw->PC, 0, sizeof ex->draw->PC), ex->draw->PM.valid = 0, ex->draw->PM.pc = NULL;
 }
 
 // Releases the stand-ins and the depth twins. The device must be idle; the game path leaves them to process exit like
@@ -4441,6 +4456,54 @@ static int anv_vs_barrier(void) {
     return on;
 }
 
+// TOTK_PIPE_KEYGEN (0 default, 1, ab, check): the pipeline memo (PM) answers a draw whose bound state changed since
+// the memo only in fields the pipeline key leaves out, the depth and stencil state and the cull mode, front face and
+// polygon offset enables (VkExec.pipe_dyn counts those writes; vk_pipeline.c gkey_fill reads none of them), when its
+// shaders and draw fields equal the memo's: the cache lookup of that state finds the memo's pipeline, since equal keys
+// are one cache entry (vk_pipeline.c pipe_find). The memo's state takes the two fields from pipe, which makes it the
+// state a full build gives (nothing else of pipe changed: the key generation would have moved), so the 360-byte copy,
+// the compare with the memo, the hash and the per-context cache probe are skipped; and the recorded dynamic state,
+// equal to the memo's before, is compared and patched in those two fields alone. check: takes the full path, compares
+// the state and pipeline the memo would have given with it, and counts the census in PK (how many draws the memo
+// would answer this way).
+static int pk_keygen(void) {
+    if (PK.mode < 0) {
+        const char *e = cfg_get("TOTK_PIPE_KEYGEN");
+        PK.mode = e && !strcmp(e, "check") ? 3 : rt_knob("PIPE_KEYGEN", "0");
+        if (PK.mode) rt_log("vk_exec: pipeline memo across dynamic-state-only changes (TOTK_PIPE_KEYGEN) %s", knob_side(PK.mode));
+    }
+    return PK.mode == 3 ? 3 : RT_KNOB_ON(PK.mode);
+}
+
+// TOTK_PIPE_VI (0 default, 1, ab, check): the vertex input description a draw records comes from the pipeline instance
+// it uses (PipeCache.vi, built the first time that entry's state needed one) instead of being built from the vertex
+// shader's inputs and the attribute and stream states, which the entry's state holds (vk_pipeline_set_dynamic_delta).
+// check: built every time and compared with the kept one (vk_pipeline_vi_log).
+static int pk_vi(void) {
+    if (PK.vi_mode < 0) {
+        const char *e = cfg_get("TOTK_PIPE_VI");
+        PK.vi_mode = e && !strcmp(e, "check") ? 3 : rt_knob("PIPE_VI", "0");
+        if (PK.vi_mode) rt_log("vk_exec: vertex input kept with the pipeline instance (TOTK_PIPE_VI) %s", knob_side(PK.vi_mode));
+    }
+    return PK.vi_mode == 3 ? 3 : RT_KNOB_ON(PK.vi_mode);
+}
+
+static void pk_census(void) {
+    uint64_t f = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
+    if (f == PK.frame) return;
+    PK.frame = f;
+    if (++PK.frames % 600) return;
+    double s = PK.steps ? (double)PK.steps : 1.0;
+    rt_log("pipe keygen check: %llu draws at the pipeline step: memo by pipe_gen %.1f%%, dynamic fields only %.1f%%, a key "
+           "field written %.1f%%, other shaders or draw fields %.1f%%, no memo %.1f%%; %llu compared with the full path, "
+           "%llu states and %llu pipelines differed, %llu pending there", (unsigned long long)PK.steps,
+           100.0 * PK.take / s, 100.0 * PK.dyn / s, 100.0 * PK.key / s, 100.0 * PK.fields / s, 100.0 * PK.nomemo / s,
+           (unsigned long long)PK.checked, (unsigned long long)PK.st_differ, (unsigned long long)PK.info_differ,
+           (unsigned long long)PK.pending);
+    if (PK.vi_mode == 3) vk_pipeline_vi_log();
+    PK.steps = PK.take = PK.dyn = PK.key = PK.fields = PK.nomemo = 0;
+}
+
 // Pass, shaders, pipeline, fixed state and resources for a draw. 0: the draw is skipped.
 static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     VkExecDraw *D = ex->draw;
@@ -4561,13 +4624,35 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     // from it and the fields a draw sets are the same (y_flip is always 1): its pipeline is taken without building the
     // state and comparing it with the memo's and the recorded one (3 x 360 bytes). check builds and compares as before.
     int pg = pipe_memo_on() && !ex->chunked ? bim : 0;
-    int pg_hit = pg && D->PM.valid && D->PM.gen == ex->pipe_gen && D->PM.s.vs == vs && D->PM.s.fs == fs &&
-                 D->PM.s.feedback == fb && D->PM.s.prim == (uint8_t)prim && D->PM.s.depth_minus_w == dmw &&
-                 D->PM.s.prim_restart == (uint8_t)(restart != 0);
+    int pm_same = D->PM.valid && D->PM.s.vs == vs && D->PM.s.fs == fs && D->PM.s.feedback == fb &&
+                  D->PM.s.prim == (uint8_t)prim && D->PM.s.depth_minus_w == dmw &&
+                  D->PM.s.prim_restart == (uint8_t)(restart != 0);
+    int pg_hit = pg && pm_same && D->PM.gen == ex->pipe_gen;
     VkPipeState s;   // built from pipe unless the generation hit
     const VkPipeState *sp = &s;
-    uint64_t pgen = ex->pipe_gen;
+    uint64_t pgen = ex->pipe_gen, pkgen = ex->pipe_gen - ex->pipe_dyn;
+    // TOTK_PIPE_KEYGEN (pk_keygen): the memo's pipeline when only dynamic fields were written since it was found
+    int kg = !(pg_hit && pg == 1) && pipe_memo_on() && !ex->chunked ? pk_keygen() : 0;
+    int kg_hit = kg && pm_same && D->PM.kgen == pkgen && D->PM.gen != pgen;
+    int kg_take = kg_hit && kg == 1, kg_st = 0;
+    VkPipeState kck;   // check: the state and pipeline the memo would have given
+    const VkPipeInfo *kck_info = NULL;
+    if (kg == 3) {
+        pk_census();
+        PK.steps++;
+        if (!D->PM.valid) PK.nomemo++;
+        else if (!pm_same) PK.fields++;
+        else if (D->PM.gen == pgen) PK.take++;
+        else if (kg_hit) PK.dyn++;
+        else PK.key++;
+    }
     if (pg_hit && pg == 1) {
+        sp = &D->PM.s;
+    } else if (kg_take) {
+        // The recorded state equals the memo's before the patch (st_pm): after it, they can differ in these fields only.
+        kg_st = D->B.st_pm && D->B.st_valid;
+        memcpy(&D->PM.s.poly, &ex->pipe.poly, sizeof ex->pipe.poly), memcpy(&D->PM.s.ds, &ex->pipe.ds, sizeof ex->pipe.ds);
+        D->PM.gen = pgen, D->B.st_pm = 0;
         sp = &D->PM.s;
     } else {
         MX_CPY(&s, &ex->pipe, sizeof s);
@@ -4580,6 +4665,11 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
         if (pg_hit) {   // check
             D->BC.checked++;
             if (memcmp(&s, &D->PM.s, sizeof s)) bi_mismatch(ex, BIM_PIPE, "pipeline memo: state differs from the memo its generation matched");
+        }
+        if (kg_hit) {   // TOTK_PIPE_KEYGEN=check
+            kck = D->PM.s;
+            memcpy(&kck.poly, &ex->pipe.poly, sizeof kck.poly), memcpy(&kck.ds, &ex->pipe.ds, sizeof kck.ds);
+            kck_info = D->PM.info;
         }
     }
     // barrier_merge: a read of a target this draw does not write, made after a merged Barrier, ends the pass; nothing of
@@ -4617,7 +4707,7 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     const char *why = NULL;
     uint64_t w0 = 0;
     PipeCache *pc = NULL;
-    int pg_take = pg_hit && pg == 1;   // the memo's pipeline without building or comparing the state
+    int pg_take = (pg_hit && pg == 1) || kg_take;   // the memo's pipeline without building or comparing the state
     if (!pg_take && pipe_memo_on() && !(D->PM.valid && MX_EQ(&D->PM.s, &s, sizeof s)))
         pc = &D->PC[nvn_hm_hash(&s, sizeof s) & (PC_N - 1)];
     if (pg_take) {
@@ -4626,8 +4716,8 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     } else if (pipe_memo_on() && (!pc || (pc->info && MX_EQ(&pc->s, &s, sizeof s)))) {
         info = pc ? pc->info : D->PM.info, pending = 0;
         p = __atomic_load_n(&info->pipeline, __ATOMIC_ACQUIRE);
-        if (pc) D->PM.valid = 1, MX_CPY(&D->PM.s, &s, sizeof s), D->PM.info = info, D->B.st_pm = 0;
-        D->PM.gen = pgen;   // s equals PM.s: built from pipe as it is now
+        if (pc) D->PM.valid = 1, MX_CPY(&D->PM.s, &s, sizeof s), D->PM.info = info, D->PM.pc = pc, D->B.st_pm = 0;
+        D->PM.gen = pgen, D->PM.kgen = pkgen;   // s equals PM.s: built from pipe as it is now
     } else {
         w0 = t0 ? t0 : wait_ms ? kern_now_ns() : 0;   // the clock is read only for draws that may wait
         p = vk_pipeline_graphics_async(&s, &info, &pending, wait_ms);
@@ -4643,8 +4733,21 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
             p = vk_pipeline_graphics_async(&s, &info, &pending, ONESHOT_WAIT_MS);
         }
         D->PM.valid = !pending && p && info, D->B.st_pm = 0;
-        if (D->PM.valid) MX_CPY(&D->PM.s, &s, sizeof s), D->PM.info = info, D->PM.gen = pgen;
-        if (D->PM.valid && pc) MX_CPY(&pc->s, &s, sizeof s), pc->info = info;
+        if (D->PM.valid) MX_CPY(&D->PM.s, &s, sizeof s), D->PM.info = info, D->PM.gen = pgen, D->PM.kgen = pkgen, D->PM.pc = pc;
+        if (D->PM.valid && pc) MX_CPY(&pc->s, &s, sizeof s), pc->info = info, free(pc->vi), pc->vi = NULL;
+    }
+    if (kck_info) {   // TOTK_PIPE_KEYGEN=check: the full path's answer against the memo's
+        PK.checked++;
+        if (pending || !info) {
+            PK.pending++;
+        } else {
+            int sd = memcmp(&kck, &s, sizeof s) != 0, id = info != kck_info;
+            if ((sd || id) && PK.st_differ + PK.info_differ < 16)
+                rt_log("pipe keygen check: program %llu: the memo across dynamic fields gives %s%s%s than the full path",
+                       (unsigned long long)prog_serial(ex), sd ? "another state" : "", sd && id ? " and " : "",
+                       id ? "another pipeline" : "");
+            PK.st_differ += (uint64_t)sd, PK.info_differ += (uint64_t)id;
+        }
     }
     uint64_t waited = w0 ? kern_now_ns() - w0 : 0;
     static int wait_logs;
@@ -4660,7 +4763,10 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     if (!p || !info) return warn_once(W_PIPELINE, "a graphics pipeline could not be created: draws with it are skipped"), 0;
     bind_pipeline(ex, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
     // On a generation hit the state recorded last is the memo's when st_pm says so (both were the last draw's).
-    int st_same = D->B.st_valid && (pg_take && D->B.st_pm ? 1 : MX_EQ(&D->B.st, sp, sizeof *sp));
+    // TOTK_PIPE_KEYGEN: st equalled the memo's state before its patch (kg_st), so only the patched fields can differ.
+    int st_same = kg_st ? D->B.st_valid && !memcmp(&D->B.st.poly, &sp->poly, sizeof sp->poly) &&
+                              !memcmp(&D->B.st.ds, &sp->ds, sizeof sp->ds)
+                        : D->B.st_valid && (pg_take && D->B.st_pm ? 1 : MX_EQ(&D->B.st, sp, sizeof *sp));
     if (pg_hit && pg == 2 && D->B.st_valid && D->B.st_pm && !st_same)
         bi_mismatch(ex, BIM_DYN, "the recorded dynamic state differs from the pipeline memo's");
     if (!st_same) {
@@ -4671,7 +4777,11 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
         if (DD.mode < 0) DD.mode = rt_knob("DYN_DELTA", "1");
         uint32_t cmds = 1;
         if (RT_KNOB_ON(DD.mode)) {
-            D->B.vmask = vk_pipeline_set_dynamic_delta(ex->cb, sp, D->B.dyn_valid, &cmds);
+            // TOTK_PIPE_VI: PM holds this draw's state after the lookup whenever it is valid, and PM.pc an entry whose
+            // vertex shader, attribute and stream states equal it
+            int vm = !ex->chunked ? pk_vi() : 0;
+            VkVtxIn **vip = vm && D->PM.valid && D->PM.pc ? &D->PM.pc->vi : NULL;
+            D->B.vmask = vk_pipeline_set_dynamic_delta(ex->cb, sp, D->B.dyn_valid, vip, vm == 3, &cmds);
             D->B.dyn_valid = 1;
         } else {
             D->B.vmask = vk_pipeline_set_dynamic(ex->cb, sp);
@@ -4688,7 +4798,9 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
         // state recorded last keeps it. A new command buffer or a pipeline bind clears st_valid and comes here.
         int vb = vk_pipeline_volume_bias(sp);
         if (vb != ex->volume_bias) ex->dirty |= VK_EXEC_DIRTY_DEPTH_BIAS, ex->volume_bias = (int8_t)vb;
-        MX_CPY(&D->B.st, sp, sizeof *sp), D->B.st_valid = 1;
+        if (kg_st) memcpy(&D->B.st.poly, &sp->poly, sizeof sp->poly), memcpy(&D->B.st.ds, &sp->ds, sizeof sp->ds);   // the rest equals sp
+        else MX_CPY(&D->B.st, sp, sizeof *sp);
+        D->B.st_valid = 1;
         if (ex->mark && ex->fr.draws == ex->mark_draws0) ex->mark->first[0] = vs, ex->mark->first[1] = fs;
     }
     D->B.st_pm = D->PM.valid;   // st is this draw's state, which PM holds while valid
@@ -6185,6 +6297,12 @@ static void pipe_put(VkExec *ex, void *dst, const void *src, size_t n) {
     if (put_changed(dst, src, n)) ex->pipe_gen++;
 }
 
+// pipe_put of a field the pipeline key may leave out: dyn 1 says this write changes nothing gkey_fill reads
+// (VkExec.pipe_dyn).
+static void pipe_put_dyn(VkExec *ex, void *dst, const void *src, size_t n, int dyn) {
+    if (put_changed(dst, src, n)) ex->pipe_gen++, ex->pipe_dyn += (uint64_t)dyn;
+}
+
 // The changed handle slots chg of a bind at first into a 128-bit dirty mask.
 static void dirty_slots(uint64_t m[2], int first, uint32_t chg) {
     if (!chg) return;
@@ -6219,8 +6337,13 @@ int vk_exec_bind(VkExec *ex, uint32_t op, const void *payload) {
         case 1: pipe_put(ex, &ex->pipe.color, b->bytes, sizeof ex->pipe.color); break;
         case 2: pipe_put(ex, &ex->pipe.chmask, b->bytes, sizeof ex->pipe.chmask); break;
         case 3: pipe_put(ex, &ex->pipe.ms, b->bytes, sizeof ex->pipe.ms); break;
-        case 4: pipe_put(ex, &ex->pipe.poly, b->bytes, sizeof ex->pipe.poly); break;
-        case 5: pipe_put(ex, &ex->pipe.ds, b->bytes, sizeof ex->pipe.ds); break;
+        case 4: {
+            poly_st p;
+            memcpy(&p, b->bytes, sizeof p);
+            pipe_put_dyn(ex, &ex->pipe.poly, &p, sizeof p, p.mode == ex->pipe.poly.mode);
+            break;
+        }
+        case 5: pipe_put_dyn(ex, &ex->pipe.ds, b->bytes, sizeof ex->pipe.ds, 1); break;
         case 6: memcpy(&ex->point_size, b->bytes, sizeof ex->point_size); break;   // a support input: compared per draw
         }
         break;
