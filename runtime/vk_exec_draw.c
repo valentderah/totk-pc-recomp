@@ -1287,12 +1287,16 @@ static int wt_way(const typeof(WT[0][0]) *set, uint64_t k) {
     return -1;
 }
 
+// WT is read only by a chunked replay: with TOTK_DRAWCUT on and no replay workers wt_learn stores nothing.
+static int wt_needed(void) {
+    static int need = -1;
+    if (!vk_drawcut) return 1;
+    if (need < 0) need = cfg_int("TOTK_REPLAY_WORKERS") > 0;
+    return need;
+}
+
 static void wt_learn(uint64_t serial, int st, const GfxShader *s) {
-    static int need = -1;   // a chunked replay may read it
-    if (vk_drawcut) {
-        if (need < 0) need = cfg_int("TOTK_REPLAY_WORKERS") > 0;
-        if (!need) return;
-    }
+    if (!wt_needed()) return;
     uint64_t k = wt_key(serial, st);
     typeof(WT[0][0]) *set = wt_set(k);
     if (!serial || wt_way(set, k) >= 0) return;
@@ -1310,10 +1314,11 @@ static void wt_learn(uint64_t serial, int st, const GfxShader *s) {
 }
 
 // TOTK_DRAWPLAN_CHECK=1: a shader_tab hit that skipped wt_learn finds its entry in WT (a give-up on another thread
-// between the two reads would count too; the check runs replay on one thread).
+// between the two reads would count too; the check runs replay on one thread). Skipped while wt_learn stores nothing.
 static int drawplan_check(void);
 static uint64_t wt_checked, wt_bad;
 static void wt_check(uint64_t serial, int st) {
+    if (!wt_needed()) return;
     uint64_t k = wt_key(serial, st);
     __atomic_add_fetch(&wt_checked, 1, __ATOMIC_RELAXED);
     if (serial && wt_way(wt_set(k), k) < 0) __atomic_add_fetch(&wt_bad, 1, __ATOMIC_RELAXED);
