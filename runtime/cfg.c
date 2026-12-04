@@ -132,6 +132,7 @@ static const char *const known[] = {
     "DRAWCUT",
     "DRAWPLAN_CHECK",
     "DRAWREST",
+    "DRAWTRIM",
     "DUMP",
     "DUMP_BUF",
     "DUMP_DIR",

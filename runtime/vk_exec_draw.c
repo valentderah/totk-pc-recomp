@@ -262,6 +262,9 @@ typedef struct {
     VkDescriptorSet ds_last[2];          // last allocated and written set per set number, contents in DS
     VkDescriptorSetLayout ds_last_layout[2];
     int ds_pushed[2];                    // set number holds the push of DS.psig under ds_layout
+    // TOTK_DRAWTRIM: DS.psig does not hold the last push of the set (an incremental push left it); psig_would: check
+    // mode's note that the trim would have left it
+    uint8_t psig_stale[2], psig_would[2];
     int res_valid;                       // the graphics sets bound hold what the inputs in RS give (bind_resources)
     int bi_valid;                        // TOTK_BIND_INC: VkExecDraw.BL holds this command buffer's last prepared draw
     int fs_valid;                        // TOTK_FRAGSKIP: ds_last[1] holds the fragment set the inputs in RS.fh give
@@ -469,6 +472,8 @@ typedef struct {
     // state compare keeps its own key.
     uint32_t mask[2], sk_tex_serial, sk_vattr[16];
     uint8_t attr_type[16], sk;
+    uint8_t part;                        // TOTK_DRAWTRIM: only what memo_match_sk reads was copied (pipe.color_fmt, the
+                                         // read slots' handles); never compared whole
 } MemoKey;
 typedef struct { int valid, has_fs; MemoKey k; const GfxShader *vs, *fs; } ShaderMemo;
 
@@ -1191,6 +1196,42 @@ int vk_drawrest;
 static int sk_mode = -1, sk_cur, fk_mode = -1, fk_cur;
 
 static const char *knob_side(int m) { return m == 3 ? "check" : m == 2 ? "on in the B blocks (TOTK_AB)" : "on"; }
+
+// TOTK_DRAWTRIM (0 default, 1, ab, check): three copies and fetches a draw makes for nothing.
+// - bind_resources with TOTK_DRAWREST and TOTK_BIND_INC on fetches the sampled textures' memo entries ahead only for
+//   the bindings the draw builds again (td_prefetch's skip); the kept ones read no entry.
+// - The shader memo's key made with TOTK_SHADER_KEY on (not check) holds only what memo_match_sk reads: the target
+//   formats of the bound state and the handles of each stage's read slots (all of a stage whose mask is not known),
+//   not the 360-byte state and 1 KiB of handles. Such a key (MemoKey.part) never matches by the whole-state compare,
+//   which would read the rest: a submission or chunk without TOTK_SHADER_KEY looks the shaders up again.
+// - An incremental push (TOTK_BIND_INC, a set some binding of the same pipeline changed) does not copy the pushed
+//   descriptors into DS.psig: the incremental skip reads only the binding changes and DS.pn. psig is marked stale
+//   instead, and a later push equal to the stale bytes is recorded again where the compare would have skipped it:
+//   the same descriptors bound, one more push command.
+// check: does all three as before and counts what the trim would change: prefetches left out, shader memo decisions
+// that differ with the key's other bytes overwritten, and pushes the stale psig would add (DT, logged every 600 frames).
+static struct { int mode; uint64_t frame, frames, pf_all, pf_skip, sk_cmp, sk_differ, push_extra, push_trim; } DT = {-1};
+
+static int drawtrim(void) {
+    if (DT.mode < 0) {
+        const char *e = cfg_get("TOTK_DRAWTRIM");
+        DT.mode = e && !strcmp(e, "check") ? 3 : rt_knob("DRAWTRIM", "0");
+        if (DT.mode) rt_log("vk_exec: draw trims (TOTK_DRAWTRIM) %s", knob_side(DT.mode));
+    }
+    return DT.mode == 3 ? 3 : RT_KNOB_ON(DT.mode);
+}
+
+static void dt_log(void) {
+    uint64_t f = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
+    if (f == DT.frame) return;
+    DT.frame = f;
+    if (++DT.frames % 600) return;
+    rt_log("draw trim check: %llu of %llu texture memo prefetches left out; %llu shader memo decisions compared with a "
+           "trimmed key, %llu differed; %llu incremental pushes would leave psig, %llu pushes it would add",
+           (unsigned long long)DT.pf_skip, (unsigned long long)DT.pf_all, (unsigned long long)DT.sk_cmp,
+           (unsigned long long)DT.sk_differ, (unsigned long long)DT.push_trim, (unsigned long long)DT.push_extra);
+    DT.pf_skip = DT.pf_all = 0;
+}
 
 void vk_exec_drawcut_begin(void) {
     static int mode = -1, rest = -1;
@@ -2263,9 +2304,10 @@ static TexMemo *td_entry(VkExecDraw *D, uint64_t h, uint16_t type, int separate)
 }
 
 // The memo entries of a draw's sampled textures (VkPipeInfo.tex_mask), cold lines, requested side by side before
-// bind_resources' loop: each tex_info_lookup then finds its entry loaded instead of waiting for it in turn.
-static void td_prefetch(VkExec *ex, const VkPipeInfo *info) {
-    for (uint32_t m = info->tex_mask; m; m &= m - 1) {
+// bind_resources' loop: each tex_info_lookup then finds its entry loaded instead of waiting for it in turn. skip: the
+// bindings the draw keeps (TOTK_DRAWTRIM), whose entries it does not read.
+static void td_prefetch(VkExec *ex, const VkPipeInfo *info, uint32_t skip) {
+    for (uint32_t m = info->tex_mask & ~skip; m; m &= m - 1) {
         const VkPipeBinding *b = &info->bindings[__builtin_ctz(m)];
         int st = nvn_stage_of(b->stage);
         uint32_t cnt = b->count ? b->count : 1;
@@ -3668,10 +3710,12 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
     uint32_t lo_c[2], hi_c[2], d0[2] = {0, 0};                 // bindings [lo, hi) and first descriptor per set
     const uint32_t *lo = lo_c, *hi = hi_c;
     int need_w = 0;                                             // a set without a template: fill the write structs
+    // TOTK_DRAWTRIM (drawtrim): with bind_inc on, the prefetch waits for the bindings this draw builds
+    int trim = gfx && bim == 1 ? drawtrim() : 0, pf_late = dr && trim && td_mode();
     if (dr) {
         lo = info->set_lo, hi = info->set_hi;
         if (drawplan_check()) plan_check(info);
-        if (td_mode()) td_prefetch(ex, info);
+        if (td_mode() && trim != 1) td_prefetch(ex, info, 0);
     } else {
         vk_pipe_set_ranges(info, lo_c, hi_c);
     }
@@ -3687,6 +3731,20 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
         sparse = ok && bim == 1, wchk = ok && bim == 2;
     }
     if (bim == 2 && bid_sparse) D->BC.dchk[DK_ALL]++, D->BC.dchk[DK_INC] += inc;
+    if (pf_late) {   // TOTK_DRAWTRIM: the bindings the loop below keeps read no memo entry
+        uint32_t keep = 0;
+        if (inc)
+            for (uint32_t m = info->tex_mask; m; m &= m - 1) {
+                uint32_t i = (uint32_t)__builtin_ctz(m);
+                if (sparse ? !(want[i >> 6] >> (i & 63) & 1) : !bi_again(&bt[i], &ex->dirt, fl, D->BI.vol[i])) keep |= 1u << i;
+            }
+        if (trim == 1) {
+            td_prefetch(ex, info, keep);
+        } else {   // check: prefetched in full above
+            dt_log();
+            DT.pf_all += (uint64_t)__builtin_popcount(info->tex_mask), DT.pf_skip += (uint64_t)__builtin_popcount(keep);
+        }
+    }
     if (sparse && n_sets == 2) d0[1] = lo[1] < info->n_bindings ? bsp->doff[lo[1]] : bsp->nd;
     if (sparse && vk_mem_counting)   // the kept bindings count again what their build counted
         for (uint32_t i = 0; i < info->n_bindings; i++) {
@@ -3933,7 +3991,8 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
                 D->BS.push_skip++;
                 continue;
             }
-            if (n && D->B.ds_pushed[s] && D->DS.pn[s] == n && MX_EQ(D->DS.psig[s], ds, n)) {
+            if (n && D->B.ds_pushed[s] && D->DS.pn[s] == n && !D->B.psig_stale[s] && MX_EQ(D->DS.psig[s], ds, n)) {
+                if (D->B.psig_would[s]) DT.push_extra++;   // TOTK_DRAWTRIM=check: the trimmed psig would not skip it
                 D->BS.push_skip++;
                 continue;
             }
@@ -3943,7 +4002,11 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
             D->RS.cmds++;
             if (gfx) {
                 D->B.ds_bound[s] = VK_NULL_HANDLE, D->B.ds_pushed[s] = n != 0;
-                if (n) D->DS.pn[s] = n, MX_CPY(D->DS.psig[s], ds, n);
+                // TOTK_DRAWTRIM: an incremental push leaves psig (its skip above reads changed[] and pn alone)
+                int lean = inc && trim && n;
+                if (n && lean && trim == 1) D->DS.pn[s] = n, D->B.psig_stale[s] = 1;
+                else if (n) D->DS.pn[s] = n, MX_CPY(D->DS.psig[s], ds, n), D->B.psig_stale[s] = 0;
+                if (trim == 3) D->B.psig_would[s] = (uint8_t)lean, DT.push_trim += (uint64_t)lean;
             }
         } else if (!gfx || s > 1) {
             VkDescriptorSet set = alloc_set(ex, s ? info->set_layout1 : info->set_layout);
@@ -4179,9 +4242,26 @@ static int pipe_skip_mode(void) {
 static void memo_key(VkExec *ex, uint32_t gen, const uint32_t mask[2], MemoKey *k) {
     k->prog = ex->prog, k->serial = prog_serial(ex), k->gen = gen, k->tex_serial = ex->tex_serial;
     k->pipe_gen = ex->pipe_gen;
-    memcpy(k->tex[0], ex->tex[NVN_STAGE_VS], sizeof k->tex[0]), memcpy(k->tex[1], ex->tex[NVN_STAGE_FS], sizeof k->tex[1]);
-    memcpy(k->img[0], ex->img[NVN_STAGE_VS], sizeof k->img[0]), memcpy(k->img[1], ex->img[NVN_STAGE_FS], sizeof k->img[1]);
-    MX_CPY(&k->pipe, &ex->pipe, sizeof k->pipe);
+    // TOTK_DRAWTRIM with TOTK_SHADER_KEY on for this submission: what memo_match_sk reads alone (MemoKey.part)
+    k->part = (uint8_t)(mask && __atomic_load_n(&sk_cur, __ATOMIC_RELAXED) == 1 && drawtrim() == 1);
+    if (k->part) {
+        static const int st[2] = {NVN_STAGE_VS, NVN_STAGE_FS};
+        memcpy(k->pipe.color_fmt, ex->pipe.color_fmt, sizeof k->pipe.color_fmt);
+        for (int i = 0; i < 2; i++) {
+            if (mask[i] == ~0u) {
+                memcpy(k->tex[i], ex->tex[st[i]], sizeof k->tex[i]), memcpy(k->img[i], ex->img[st[i]], sizeof k->img[i]);
+                continue;
+            }
+            for (uint32_t m = mask[i]; m; m &= m - 1) {
+                int slot = __builtin_ctz(m);
+                k->tex[i][slot] = ex->tex[st[i]][slot], k->img[i][slot] = ex->img[st[i]][slot];
+            }
+        }
+    } else {
+        memcpy(k->tex[0], ex->tex[NVN_STAGE_VS], sizeof k->tex[0]), memcpy(k->tex[1], ex->tex[NVN_STAGE_FS], sizeof k->tex[1]);
+        memcpy(k->img[0], ex->img[NVN_STAGE_VS], sizeof k->img[0]), memcpy(k->img[1], ex->img[NVN_STAGE_FS], sizeof k->img[1]);
+        MX_CPY(&k->pipe, &ex->pipe, sizeof k->pipe);
+    }
     k->sk = mask != NULL;
     if (!mask) return;
     GfxShaderAnswers a;
@@ -4252,10 +4332,33 @@ static int memo_match_sk(VkExec *ex, MemoKey *k, int km, int *verify) {
 
 // TOTK_BIND_INC: pipe equals the key's while pipe_gen does (no write changed it since the copy), so the 360-byte
 // compare is skipped; check compares anyway and counts a difference the generation missed.
+// TOTK_DRAWTRIM=check: k's bytes a trimmed key would not hold, overwritten (memo_key).
+static void memo_poison(MemoKey *k) {
+    int32_t cf[8];
+    _Static_assert(sizeof cf == sizeof k->pipe.color_fmt, "color_fmt");
+    memcpy(cf, k->pipe.color_fmt, sizeof cf);
+    memset(&k->pipe, 0x5a, sizeof k->pipe);
+    memcpy(k->pipe.color_fmt, cf, sizeof cf);
+    for (int i = 0; i < 2; i++)
+        if (k->mask[i] != ~0u)
+            for (int slot = 0; slot < 32; slot++)
+                if (!(k->mask[i] >> slot & 1)) k->tex[i][slot] = k->img[i][slot] = 0x5a5a5a5a5a5a5a5aull;
+}
+
 static int memo_match(VkExec *ex, uint32_t gen, MemoKey *k, int *verify) {
     *verify = 0;
     if (k->prog != ex->prog || k->serial != prog_serial(ex) || k->gen != gen) return 0;
     int km = !ex->chunked && k->sk ? __atomic_load_n(&sk_cur, __ATOMIC_RELAXED) : 0;
+    if (k->part && km != 1) return 0;   // TOTK_DRAWTRIM: a trimmed key answers memo_match_sk alone
+    if (km == 1 && !k->part && drawtrim() == 3) {   // check: the decision a trimmed key would give
+        MemoKey c = *k;
+        int v2 = 0;
+        memo_poison(&c);
+        int trimmed = memo_match_sk(ex, &c, 1, &v2), r = memo_match_sk(ex, k, 1, verify);
+        dt_log();
+        DT.sk_cmp++, DT.sk_differ += (uint64_t)(trimmed != r);
+        return r;
+    }
     if (km) return memo_match_sk(ex, k, km, verify);
     int bim = bind_inc_mode(), same_gen = k->pipe_gen == ex->pipe_gen;
     if (!(bim == 1 && same_gen && !ex->chunked) && MX_NE(&k->pipe, &ex->pipe, sizeof k->pipe)) {
