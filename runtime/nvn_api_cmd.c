@@ -797,8 +797,12 @@ static void release_copies(uintptr_t lo, uintptr_t hi) {
 // (flatten_recording). Each record given back gets target 0: were the buffer still another object's (a game that
 // copied the command buffer object, which NVN does not allow), that object's EndRecording ends the game with a clear
 // report (flatten_recording) instead of giving the same ref back a second time and freeing a copy still in use.
+// Until the first call by reference no buffer holds an OP_CALL record, so the walk is skipped: Initialize over an
+// unfinalized object may see a buffer another object already gave back to the pool, and with TOTK_MAINCOPY off it
+// then reads nothing of it, as before calls by reference existed.
+static int calls_by_ref_seen;   // set once by inline_recording's first OP_CALL
 static void drop_calls(cmd_t *o) {
-    if (!o->recording || !o->seg) return;
+    if (!__atomic_load_n(&calls_by_ref_seen, __ATOMIC_RELAXED) || !o->recording || !o->seg) return;
     for (uint8_t *p = o->seg; p + 8 <= o->cur;) {
         op_hdr h;
         memcpy(&h, p, sizeof h);
@@ -1143,6 +1147,8 @@ static void inline_recording(cmd_t *o, uint64_t handle, int call) {
             if (!__atomic_compare_exchange_n(&pf->sum, &prev, sum, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED) && prev != sum)
                 mc_report("records changed between two calls", what, pf, pf->canary, pf->refs, prev, sum);
         }
+        if (!__atomic_load_n(&calls_by_ref_seen, __ATOMIC_RELAXED))
+            __atomic_store_n(&calls_by_ref_seen, 1, __ATOMIC_RELAXED);   // drop_calls walks buffers from now on
         REC(o, OP_CALL, p_jump)->target = handle;
         o->hw_used -= o->last_rec;   // a call takes control memory only (nvnCommandBufferCallCommands)
         o->last_rec = 0;
