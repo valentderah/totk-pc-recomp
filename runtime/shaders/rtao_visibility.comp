@@ -4,9 +4,14 @@ layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0) uniform accelerationStructureEXT world;
 layout(binding = 1) uniform sampler2D linear_depth;
 layout(std430, binding = 2) writeonly buffer AmbientOcclusion { float occlusion[]; } ao;
+// RTGI (gi.x > 0): this frame's lit scene colour before the composite, and per sample the bounce light the rays bring
+// back (rgb) with w 1 where any ray found its hit's radiance on screen.
+layout(binding = 3) uniform sampler2D scene_color;
+layout(std430, binding = 4) writeonly buffer Bounce { vec4 light[]; } bounce;
 // offset: xy projection offset, z the share of a ray each cutout layer blocks (TOTK_RTAO_CUTOUT), w the near plane.
 // rays.x: rays per pixel (vk_rtao.c, by AO quality); rays.y: this frame's turn of every pixel's rays, 0 without history.
-layout(push_constant) uniform Params { vec4 proj; vec4 viewport; vec4 size; vec4 offset; vec4 rays; } pc;
+// gi: x RTGI strength (0 off), y albedo decode, z RTGI debug view (vk_rtao.c RtaoRenderParams).
+layout(push_constant) uniform Params { vec4 proj; vec4 viewport; vec4 size; vec4 offset; vec4 rays; vec4 gi; } pc;
 
 vec3 position_at(ivec2 pixel) {
     pixel = clamp(pixel, ivec2(0), ivec2(pc.size.xy) - 1);
@@ -29,12 +34,13 @@ float depth_at(ivec2 pixel) {
 // once on every sample, which drew solid black wedges along fences and paths and flickered as the layer changed.
 // On the depth surface, the hit is visibly there. Behind it or off screen, nothing contradicts it.
 // 1 on the visible surface, -1 contradicted, 0 hidden or off screen.
-int on_screen(vec3 h) {
+int on_screen(vec3 h, out ivec2 ip) {
+    ip = ivec2(0);
     if (h.z > -0.05) return 0;
     vec2 ndc = h.xy * pc.proj.xy / -h.z - pc.offset.xy;
     vec2 pixel = (ndc + 1.0) * 0.5 * pc.viewport.zw + pc.viewport.xy;
     if (any(lessThan(pixel, vec2(0.0))) || any(greaterThanEqual(pixel, pc.size.xy))) return 0;
-    ivec2 ip = ivec2(pixel);
+    ip = ivec2(pixel);
     float z = depth_at(ip);
     // The slack is what the depth can change within a pixel there: a few millimetres on ground seen from above, more at
     // grazing angles. A flat 3 cm + 1 % let the cut-out fringe TotK blends rocks and paving into the terrain with,
@@ -57,15 +63,20 @@ int on_screen(vec3 h) {
 // rejected. Result: 2 solid, 1 a partial layer, 0 none.
 int classify(vec3 o, vec3 n, vec3 dir, float t, int instance) {
     if (instance != 0 && dot(dir, n) * t < 0.04) return 0;
-    int seen = on_screen(o + dir * t);
+    ivec2 ip;
+    int seen = on_screen(o + dir * t, ip);
     if (seen != 0 || instance == 0) return seen >= 0 ? 2 : 0;
     return 1;
 }
 
 const int LAYERS = 4;   // partial layers a ray keeps; after four a 50 % share leaves 6 % open
 
-// The share of the ray that is blocked: x by solid geometry (0 or 1), y by cutout layers in front of it.
-vec2 occlusion_along(vec3 p, vec3 n, vec3 dir) {
+float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+
+// The share of the ray that is blocked: x by solid geometry (0 or 1), y by cutout layers in front of it. With RTGI, a
+// solid hit that the depth buffer shows on screen adds the lit colour the game drew there to light (rgb, compressed by
+// c / (1 + luma) so one sunlit or emissive texel cannot dominate the mean) and counts it in light.w.
+vec2 occlusion_along(vec3 p, vec3 n, vec3 dir, inout vec4 light) {
     rayQueryEXT rq;
     // NoOpaque makes every hit, opaque BLAS included, a candidate the depth check can turn down. No early termination:
     // the nearest solid hit bounds which partial layers count.
@@ -79,7 +90,17 @@ vec2 occlusion_along(vec3 p, vec3 n, vec3 dir) {
         if (kind == 2) rayQueryConfirmIntersectionEXT(rq);
         else if (kind == 1 && count < LAYERS) layers[count++] = t;
     }
-    if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionTriangleEXT) return vec2(1, 0);
+    if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionTriangleEXT) {
+        ivec2 ip;
+        if (pc.gi.x > 0.0 && on_screen(p + dir * rayQueryGetIntersectionTEXT(rq, true), ip) == 1) {
+            vec3 c = texelFetch(scene_color, ip, 0).rgb;
+            if (!any(isnan(c)) && !any(isinf(c))) {
+                c = max(c, vec3(0));
+                light += vec4(c / (1.0 + luma(c)), 1.0);
+            }
+        }
+        return vec2(1, 0);
+    }
     float open = 1.0;
     for (int i = 0; i < count; i++) open *= 1.0 - pc.offset.z;
     return vec2(0, 1.0 - open);
@@ -92,6 +113,7 @@ void main() {
     ivec2 pixel = min(q * 2 + 1, ivec2(pc.size.xy) - 1);
     vec3 p = position_at(pixel);
     ao.occlusion[index] = 0.0;
+    if (pc.gi.x > 0.0) bounce.light[index] = vec4(0);
     if (!(p.z < -0.05 && p.z > -80.0)) return;
     vec3 l = position_at(pixel - ivec2(1, 0)), r = position_at(pixel + ivec2(1, 0));
     vec3 t = position_at(pixel - ivec2(0, 1)), b = position_at(pixel + ivec2(0, 1));
@@ -115,15 +137,27 @@ void main() {
     float jitter = fract(52.9829189 * fract(dot(vec2(q), vec2(0.06711056, 0.00583715))) + pc.rays.y);
     int rays = int(pc.rays.x);
     vec2 sum = vec2(0);
+    vec4 light = vec4(0);
     for (int i = 0; i < rays; i++) {
         // Cosine-weighted: radial stratified in [0, 1), angle a golden-ratio sequence.
         float radial = (float(i) + 0.5) / float(rays);
         float angle = 6.2831853 * fract(jitter + float(i) * 0.61803399);
         vec3 ray = sqrt(radial) * (cos(angle) * tangent + sin(angle) * bitangent) + sqrt(1.0 - radial) * n;
-        sum += occlusion_along(p + n * 0.02, n, ray);
+        sum += occlusion_along(p + n * 0.02, n, ray, light);
     }
     sum /= float(rays);
     // TOTK_RTAO_DEBUG=2: the composite shows the share blocked by opaque geometry in red and by cutout layers in green.
     if (pc.size.w == 2.0) { ao.occlusion[index] = floor(sum.x * 63.0 + 0.5) + 64.0 * floor(sum.y * 63.0 + 0.5); return; }
-    ao.occlusion[index] = (sum.x + sum.y) * (1.0 - smoothstep(40.0, 80.0, -p.z));
+    float fade = 1.0 - smoothstep(40.0, 80.0, -p.z);
+    ao.occlusion[index] = (sum.x + sum.y) * fade;
+    // Bounce light: the game's ambient already lights every pixel as if no ray were blocked, and the composite takes the
+    // blocked share away (occlusion). What a blocked ray sees instead is the surface it hit, lit: with cosine-weighted
+    // rays the diffuse light it brings is the mean over all rays of that radiance, 0 for the open ones. Hits hidden
+    // from the screen (behind other geometry or outside the view) have no known radiance; they take the mean of the
+    // ones that were seen, and with none seen the sample brings no bounce rather than guessing.
+    if (pc.gi.x > 0.0 && light.w > 0.0) {
+        vec3 seen = light.rgb / light.w;
+        seen /= max(1.0 - luma(seen), 1e-3);   // undo the compression on the mean
+        bounce.light[index] = vec4(seen * (sum.x + sum.y) * fade, 1.0);
+    }
 }

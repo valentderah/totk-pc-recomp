@@ -342,7 +342,8 @@ typedef struct {
 static VkResult scene_compute_create(VkCtx *c, VkDescriptorPool pool, SceneCompute *out,
                                      const VkDescriptorType *types, unsigned bindings,
                                      const uint32_t *code, size_t bytes, uint32_t params) {
-    VkDescriptorSetLayoutBinding slots[5];
+    VkDescriptorSetLayoutBinding slots[9];
+    if (bindings > sizeof slots / sizeof slots[0]) return VK_ERROR_INITIALIZATION_FAILED;
     for (unsigned i = 0; i < bindings; i++)
         slots[i] = (VkDescriptorSetLayoutBinding){i, types[i], 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL};
     VkDescriptorSetLayoutCreateInfo descriptor_layout = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
@@ -449,9 +450,10 @@ static VkResult scene_rays_create(VkCtx *c, SceneRays *rays, VkBuffer capture, u
                         rays->instances);
     if (r != VK_SUCCESS) return r;
 
-    // Game frames: the conversion, the rays, two composites and the temporal pass (four storage buffers).
-    VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, diagnostic ? 4 : 9},
-        {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4},
+    // Game frames: the conversion (2 buffers), the rays (2 buffers, 2 images), two composites (2 buffers, 2 images each)
+    // and the temporal pass (8 buffers, 1 image). The bounce-light bindings are there whether or not RTGI is on.
+    VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, diagnostic ? 4 : 16},
+        {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 8},
         {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2}};
     VkDescriptorPoolCreateInfo pool = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = diagnostic ? 2 : 5,
                                       .poolSizeCount = diagnostic ? 2 : 4, .pPoolSizes = sizes};
@@ -545,6 +547,7 @@ static const uint32_t rtao_rays[4] = {4, 6, 8, 12};
 typedef struct {
     float projection[4], viewport[4], size[4], offset[4];   // offset: xy projection offset, z cutout coverage, w near
     float rays[4];                                         // x: rays per pixel, y: this frame's turn of the rays
+    float gi[4];                                           // RTGI: x strength (0 off), y albedo decode, z debug view
 } RtaoRenderParams;
 
 // rtao_temporal.comp: the render parameters' first four rows, then the view-to-view transform into last frame's view,
@@ -562,6 +565,8 @@ typedef struct {
     // Temporal history (rtao_temporal.comp), one per slot: the next frame reads this one's. history: a vec4 per
     // half-resolution sample; resolved: the blended occlusion the composite filters.
     RtBuffer history, resolved;
+    // RTGI bounce light, a vec4 per half-resolution sample: the rays' (bounce), its history and the temporal blend.
+    RtBuffer bounce, bounce_history, bounce_resolved;
     SceneCompute temporal;
     int history_ok;                      // history holds a frame of this slot's size, camera and projection
     float view[12], projection[4];       // that frame's view matrix (vk_dlaa_scene_view) and projection scale/offset
@@ -570,6 +575,11 @@ typedef struct {
     uint64_t wanted, wanted_cutout;      // triangles the frame's draws asked for, captured or not
     VkViewport viewport;
     VkImage zbuffer, scene;              // the frame's D32 depth buffer and lit scene colour (geometry_pass)
+    // RTGI: the colour targets the frame's geometry passes drew beside the scene colour, at its size (gbuffer_note);
+    // slot: the target's index in its pass, pass: which geometry pass (0 the first) it was first seen in.
+    VkExecTarget gbuf[8];
+    uint8_t gbuf_slot[8], gbuf_pass[8];
+    uint32_t ngbuf, passes;
     VkQueryPool timestamps;
     int timestamps_pending;
 } RtaoFrame;
@@ -594,6 +604,14 @@ static struct {
     int temporal;                        // the temporal pass is set up (push constants fit)
     uint64_t timestamp_mask, gpu_ns[3];
     uint32_t gpu_samples;
+    // RTGI (TOTK_RTGI on/off, TOTK_RTGI_STRENGTH percent): bounce light from the RTAO rays' on-screen hits. Both apply
+    // live (gi_settings); a frame slot allocates its bounce buffers the first time RTGI is on (gi_buffers).
+    float gi;
+    unsigned gi_version;                 // cfg_version when gi was read
+    int gi_debug;                        // TOTK_RTGI_DEBUG: 1 the added light, 2 the albedo, 3 the bounce light
+    int gi_albedo;                       // TOTK_RTGI_ALBEDO: the albedo's G-buffer index (gbuffer_note's list), -1 auto
+    int gi_logged, gi_missing;
+    uint32_t gi_frames;                  // world composites that added bounce light
 } game_rtao;
 
 static void game_rtao_read_timing(VkCtx *c, RtaoFrame *frame) {
@@ -625,6 +643,9 @@ void vk_rtao_release(VkCtx *c) {
         if (frame->occlusion.buffer) vmaDestroyBuffer(c->vma, frame->occlusion.buffer, frame->occlusion.allocation);
         if (frame->history.buffer) vmaDestroyBuffer(c->vma, frame->history.buffer, frame->history.allocation);
         if (frame->resolved.buffer) vmaDestroyBuffer(c->vma, frame->resolved.buffer, frame->resolved.allocation);
+        const RtBuffer *gi[] = {&frame->bounce, &frame->bounce_history, &frame->bounce_resolved};
+        for (unsigned k = 0; k < 3; k++)
+            if (gi[k]->buffer) vmaDestroyBuffer(c->vma, gi[k]->buffer, gi[k]->allocation);
         scene_compute_destroy(c, &frame->temporal);
     }
     if (game_rtao.sampler) vkDestroySampler(c->device, game_rtao.sampler, NULL);
@@ -657,9 +678,11 @@ static VkResult game_rtao_init(VkCtx *c) {
         }
     }
     const VkDescriptorType trace[] = {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                      VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                                       VK_DESCRIPTOR_TYPE_STORAGE_BUFFER};
     const VkDescriptorType composite[] = {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                                          VK_DESCRIPTOR_TYPE_STORAGE_BUFFER};
+                                          VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                                          VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER};
     int percent = cfg_int("TOTK_RTAO_CUTOUT");
     game_rtao.coverage = (percent < 0 ? 0 : percent > 100 ? 100 : percent) / 100.0f;
     const uint32_t cutout = game_rtao.coverage > 0 ? RTAO_CUTOUT_TRIANGLES : 0;
@@ -673,22 +696,24 @@ static VkResult game_rtao_init(VkCtx *c) {
         r = scene_rays_create(c, &frame->rays, frame->capture.buffer, RTAO_FRAME_TRIANGLES, cutout, 0);
         if (r != VK_SUCCESS) return r;
         VkDescriptorPool pool = frame->rays.pool;
-        r = scene_compute_create(c, pool, &frame->rays.trace, trace, 3, rtao_visibility_spv, sizeof rtao_visibility_spv,
+        r = scene_compute_create(c, pool, &frame->rays.trace, trace, 5, rtao_visibility_spv, sizeof rtao_visibility_spv,
                                  sizeof(RtaoRenderParams));
         if (r != VK_SUCCESS) return r;
-        r = scene_compute_create(c, pool, &frame->composite[0], composite, 3, rtao_composite_spv, sizeof rtao_composite_spv,
+        r = scene_compute_create(c, pool, &frame->composite[0], composite, 5, rtao_composite_spv, sizeof rtao_composite_spv,
                                  sizeof(RtaoRenderParams));
         if (r != VK_SUCCESS) return r;
         if (vk_hdr_wanted() && (half.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)) {
-            r = scene_compute_create(c, pool, &frame->composite[1], composite, 3, rtao_composite_fp16_spv,
+            r = scene_compute_create(c, pool, &frame->composite[1], composite, 5, rtao_composite_fp16_spv,
                                      sizeof rtao_composite_fp16_spv, sizeof(RtaoRenderParams));
             if (r != VK_SUCCESS) return r;
         }
         const VkDescriptorType temporal[] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
                                              VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                                             VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                                             VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
                                              VK_DESCRIPTOR_TYPE_STORAGE_BUFFER};
         if (c->props.limits.maxPushConstantsSize >= sizeof(RtaoTemporalParams)) {
-            r = scene_compute_create(c, pool, &frame->temporal, temporal, 5, rtao_temporal_spv, sizeof rtao_temporal_spv,
+            r = scene_compute_create(c, pool, &frame->temporal, temporal, 9, rtao_temporal_spv, sizeof rtao_temporal_spv,
                                      sizeof(RtaoTemporalParams));
             if (r != VK_SUCCESS) return r;
         }
@@ -704,6 +729,9 @@ static VkResult game_rtao_init(VkCtx *c) {
            (double)(rt_buffer_bytes - bytes0) / (1024.0 * 1024.0));
     game_rtao.denoise = cfg_int("TOTK_RTAO_DENOISE");
     game_rtao.debug = cfg_int("TOTK_RTAO_DEBUG");   // 1 obscurance, 2 opaque (red) and cutout (green) hits, 3 history
+    game_rtao.gi_debug = cfg_int("TOTK_RTGI_DEBUG");
+    game_rtao.gi_albedo = cfg_int("TOTK_RTGI_ALBEDO") - 1;   // the setting counts from 1; 0 is auto
+    game_rtao.gi_version = cfg_version() - 1;                 // read at the first frame
     game_rtao.temporal = game_rtao.frames[0].temporal.pipeline != VK_NULL_HANDLE;
     game_rtao.ready = 1;
     return VK_SUCCESS;
@@ -719,9 +747,24 @@ void vk_rtao_prepare(VkCtx *c) {
     }
 }
 
+// TOTK_RTGI and TOTK_RTGI_STRENGTH, read again whenever the settings changed (the menu writes them live).
+static void gi_settings(void) {
+    unsigned version = cfg_version();
+    if (version == game_rtao.gi_version) return;
+    game_rtao.gi_version = version;
+    int strength = cfg_int("TOTK_RTGI_STRENGTH");
+    float gi = cfg_bool("TOTK_RTGI") ? (strength < 0 ? 0 : strength > 300 ? 300 : strength) / 100.0f : 0.0f;
+    if (gi != game_rtao.gi) {
+        if (gi > 0) rt_log("vk: RTGI on at %.0f%%, albedo target %s", gi * 100.0f, game_rtao.gi_albedo < 0 ? "auto" : "set");
+        else rt_log("vk: RTGI off");
+    }
+    game_rtao.gi = gi;
+}
+
 void vk_rtao_new_frame(void) {
     game_rtao.active = NULL;
     game_rtao.rendered = 0;
+    if (game_rtao.ready) gi_settings();
     uint32_t frames = game_rtao.world_composites + game_rtao.world_fallbacks;
     if (frames - game_rtao.reported < 60) return;
     game_rtao.reported = frames;
@@ -730,6 +773,9 @@ void vk_rtao_new_frame(void) {
            game_rtao.world_composites, game_rtao.world_fallbacks, game_rtao.peak_triangles,
            (unsigned long long)game_rtao.peak_wanted, game_rtao.capped, game_rtao.peak_cutout,
            (unsigned long long)game_rtao.peak_wanted_cutout, game_rtao.cutout_capped, game_rtao.history_frames);
+    if (game_rtao.gi > 0)
+        rt_log("vk: RTGI: bounce light on %u composites, %u without (no albedo or buffers)", game_rtao.gi_frames,
+               game_rtao.gi_missing);
     if (game_rtao.gpu_samples) {
         double scale = 1e-6 / game_rtao.gpu_samples;
         rt_log("vk: RTAO GPU mean over %u frames: geometry and BLAS/TLAS %.3f ms, rays %.3f ms, filter/composite %.3f ms",
@@ -758,6 +804,71 @@ static int geometry_pass(const VkExec *ex, const VkExecTarget **scene) {
     return 0;
 }
 
+// RTGI: the colour targets of a geometry pass other than the scene colour and the R32F linear depth, at the scene's
+// size, in the order the frame's passes first draw them. The material pass's albedo is among them (gbuffer_albedo).
+static void gbuffer_note(RtaoFrame *frame, const VkExec *ex, const VkExecTarget *scene) {
+    for (uint32_t i = 0; i < ex->pass_ncolor && i < 8; i++) {
+        const VkExecTarget *t = &ex->color[i];
+        if (!t->image || !t->img || t == scene || t->image == scene->image || t->level || t->is3d || t->blocks ||
+            t->width != frame->width || t->height != frame->height || t->format == VK_FORMAT_R32_SFLOAT)
+            continue;
+        int known = 0;
+        for (uint32_t k = 0; k < frame->ngbuf; k++) known |= frame->gbuf[k].image == t->image;
+        if (known || frame->ngbuf == 8) continue;
+        frame->gbuf_slot[frame->ngbuf] = (uint8_t)i;
+        frame->gbuf_pass[frame->ngbuf] = (uint8_t)(frame->passes < 255 ? frame->passes : 255);
+        frame->gbuf[frame->ngbuf++] = *t;
+    }
+    frame->passes++;
+}
+
+static int unorm8(VkFormat f) {
+    return f == VK_FORMAT_R8G8B8A8_UNORM || f == VK_FORMAT_B8G8R8A8_UNORM || f == VK_FORMAT_A8B8G8R8_UNORM_PACK32 ||
+           f == VK_FORMAT_A2B10G10R10_UNORM_PACK32 || f == VK_FORMAT_A2R10G10B10_UNORM_PACK32;
+}
+
+static int srgb8(VkFormat f) {
+    return f == VK_FORMAT_R8G8B8A8_SRGB || f == VK_FORMAT_B8G8R8A8_SRGB || f == VK_FORMAT_A8B8G8R8_SRGB_PACK32;
+}
+
+// The albedo among the frame's G-buffer targets: TOTK_RTGI_ALBEDO's index into gbuffer_note's list, or else the first
+// 8-bit colour target that is not slot 0 of its pass (slot 0 holds object classes, vk_dlaa.c ids). NULL: none.
+static const VkExecTarget *gbuffer_albedo(const RtaoFrame *frame, int *index) {
+    *index = -1;
+    if (game_rtao.gi_albedo >= 0)
+        return (uint32_t)game_rtao.gi_albedo < frame->ngbuf ? &frame->gbuf[*index = game_rtao.gi_albedo] : NULL;
+    for (uint32_t k = 0; k < frame->ngbuf; k++)
+        if (frame->gbuf_slot[k] != 0 && (unorm8(frame->gbuf[k].format) || srgb8(frame->gbuf[k].format)))
+            return &frame->gbuf[*index = (int)k];
+    return NULL;
+}
+
+static void gi_buffers_free(VkCtx *c, RtaoFrame *frame) {
+    RtBuffer *gi[] = {&frame->bounce, &frame->bounce_history, &frame->bounce_resolved};
+    for (unsigned k = 0; k < 3; k++) {
+        if (gi[k]->buffer) vmaDestroyBuffer(c->vma, gi[k]->buffer, gi[k]->allocation);
+        *gi[k] = (RtBuffer){0};
+    }
+}
+
+// RTGI's bounce light for a frame slot, a vec4 per half-resolution sample: the rays', its history and the blend. Zeroed:
+// a frame that turns RTGI on reads the last slot's history before any frame wrote it, and the temporal clamp then
+// lifts the zeros to this frame's light within a few frames. Without them the slot keeps plain RTAO.
+static void gi_buffers(VkCommandBuffer cb, RtaoFrame *frame) {
+    VkCtx *c = vk_ctx();
+    RtBuffer *gi[] = {&frame->bounce, &frame->bounce_history, &frame->bounce_resolved};
+    unsigned want = game_rtao.temporal ? 3 : 1;
+    for (unsigned k = 0; k < want; k++) {
+        if (rt_buffer(c, gi[k], 4 * frame->occlusion_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0) != VK_SUCCESS) {
+            gi_buffers_free(c, frame);
+            return;
+        }
+        vkCmdFillBuffer(cb, gi[k]->buffer, 0, VK_WHOLE_SIZE, 0);
+    }
+    rt_barrier(cb, VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+               VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+}
+
 void vk_rtao_begin_pass(VkExec *ex) {
     ex->rtao_geometry = 0;
     if (!game_rtao.ready || ex->ao.mode != AO_RTAO || ex->ao.strength == 0.0f || game_rtao.rendered) return;
@@ -765,6 +876,7 @@ void vk_rtao_begin_pass(VkExec *ex) {
     if (!geometry_pass(ex, &scene)) return;
     if (game_rtao.active) {
         ex->rtao_geometry = game_rtao.active->zbuffer == ex->depth.image && game_rtao.active->scene == scene->image;
+        if (ex->rtao_geometry && game_rtao.gi > 0) gbuffer_note(game_rtao.active, ex, scene);
         return;
     }
     RtaoFrame *frame = NULL;
@@ -798,7 +910,9 @@ void vk_rtao_begin_pass(VkExec *ex) {
         frame->history = history;
         frame->resolved = resolved;
         frame->occlusion_bytes = bytes;
+        gi_buffers_free(c, frame);   // sized for the old scene
     }
+    if (game_rtao.gi > 0 && !frame->bounce.buffer) gi_buffers(ex->cb, frame);
     frame->history_ok = 0;   // until this frame's temporal pass writes it
     frame->triangles = frame->cutout = 0;
     frame->wanted = frame->wanted_cutout = 0;
@@ -807,6 +921,8 @@ void vk_rtao_begin_pass(VkExec *ex) {
     frame->scene = scene->image;
     frame->width = scene->width;
     frame->height = scene->height;
+    frame->ngbuf = frame->passes = 0;
+    if (game_rtao.gi > 0) gbuffer_note(frame, ex, scene);
     game_rtao.active = frame;
     vkCmdFillBuffer(ex->cb, frame->capture.buffer, 0, VK_WHOLE_SIZE, 0);
     rt_barrier(ex->cb, VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
@@ -867,7 +983,7 @@ static int view_to_view(const float last[12], const float v[12], float rel[3][4]
 // rtao_temporal.comp over this frame's rays into frame->history and frame->resolved; last: the frame whose history it
 // reads, NULL to start over.
 static void record_temporal(VkCommandBuffer cb, RtaoFrame *frame, const RtaoFrame *last, const RtaoRenderParams *render,
-                            const float view[12], VkDescriptorImageInfo depth) {
+                            const float view[12], VkDescriptorImageInfo depth, int gi) {
     RtaoTemporalParams params = {0};
     memcpy(params.projection, render->projection, sizeof params.projection);
     memcpy(params.viewport, render->viewport, sizeof params.viewport);
@@ -882,6 +998,16 @@ static void record_temporal(VkCommandBuffer cb, RtaoFrame *frame, const RtaoFram
                                        : (VkDescriptorBufferInfo){frame->history.buffer, 0, 4 * frame->occlusion_bytes};
     VkDescriptorBufferInfo next = {frame->history.buffer, 0, 4 * frame->occlusion_bytes};
     VkDescriptorBufferInfo resolved = {frame->resolved.buffer, 0, frame->occlusion_bytes};
+    // RTGI's bounce light; without it the shader reads none of these, and the occlusion history stands in.
+    const VkDeviceSize light_bytes = 4 * frame->occlusion_bytes;
+    VkDescriptorBufferInfo light[4] = {next, next, next, next};
+    if (gi) {
+        light[0] = (VkDescriptorBufferInfo){frame->bounce.buffer, 0, light_bytes};
+        light[1] = (VkDescriptorBufferInfo){(last && last->bounce_history.buffer ? last : frame)->bounce_history.buffer, 0,
+                                            light_bytes};
+        light[2] = (VkDescriptorBufferInfo){frame->bounce_history.buffer, 0, light_bytes};
+        light[3] = (VkDescriptorBufferInfo){frame->bounce_resolved.buffer, 0, light_bytes};
+    }
     // Without history the shader never reads binding 2; it still needs a buffer bound, and this frame's own serves.
     VkWriteDescriptorSet writes[] = {
         {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = frame->temporal.set, .dstBinding = 0,
@@ -894,9 +1020,12 @@ static void record_temporal(VkCommandBuffer cb, RtaoFrame *frame, const RtaoFram
          .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &next},
         {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = frame->temporal.set, .dstBinding = 4,
          .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &resolved},
+        {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = frame->temporal.set, .dstBinding = 5,
+         .descriptorCount = 4, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = light},
     };
     if (!last) params.flags[0] = 0.0f;
     params.flags[1] = (float)game_rtao.denoise;
+    params.flags[2] = gi ? 1.0f : 0.0f;
     vkUpdateDescriptorSets(vk_ctx()->device, sizeof writes / sizeof writes[0], writes, 0, NULL);
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, frame->temporal.pipeline);
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, frame->temporal.layout, 0, 1, &frame->temporal.set, 0, NULL);
@@ -936,6 +1065,31 @@ int vk_rtao_render(VkExec *ex, const VkExecJob *job, VkImageView in, VkImageView
     VkDescriptorBufferInfo occlusion = {frame->occlusion.buffer, 0, frame->occlusion_bytes};
     VkDescriptorBufferInfo filtered = temporal ? (VkDescriptorBufferInfo){frame->resolved.buffer, 0, frame->occlusion_bytes}
                                                : occlusion;
+    // RTGI: the rays read the scene colour (sampled, before the composite writes it) and write the bounce light; the
+    // composite reads the bounce light and the G-buffer's albedo. Without RTGI, or without its buffers or an albedo,
+    // the occlusion buffer and the depth stand in and the shaders read neither.
+    int albedo_index;
+    const VkExecTarget *albedo = game_rtao.gi > 0 && game_rtao.debug != 2 && frame->bounce.buffer
+                                     ? gbuffer_albedo(frame, &albedo_index) : NULL;
+    VkImageView albedo_view = albedo ? vk_exec_target_view(albedo->img, albedo->format, VK_IMAGE_VIEW_TYPE_2D,
+                                                           VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1, 0)
+                                     : VK_NULL_HANDLE;
+    const int gi = albedo_view != VK_NULL_HANDLE && (!temporal || (frame->bounce_history.buffer && frame->bounce_resolved.buffer));
+    if (game_rtao.gi > 0 && world && !game_rtao.gi_logged) {
+        game_rtao.gi_logged = 1;
+        rt_log("vk: RTGI: %u G-buffer targets beside the scene colour (rtgi_albedo counts from 1):", frame->ngbuf);
+        for (uint32_t k = 0; k < frame->ngbuf; k++)
+            rt_log("vk: RTGI:   %u: pass %u slot %u, format %d%s", k + 1, frame->gbuf_pass[k], frame->gbuf_slot[k],
+                   (int)frame->gbuf[k].format, albedo == &frame->gbuf[k] ? " (albedo)" : "");
+        if (!gi) rt_log("vk: RTGI: no albedo target or bounce buffers; RTAO without bounce light");
+    }
+    if (game_rtao.gi > 0 && world && !gi) game_rtao.gi_missing++;
+    VkDescriptorImageInfo scene_in = {game_rtao.sampler, gi ? out : in, VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorImageInfo albedo_in = {game_rtao.sampler, gi ? albedo_view : in, VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorBufferInfo bounce = gi ? (VkDescriptorBufferInfo){frame->bounce.buffer, 0, 4 * frame->occlusion_bytes}
+                                       : occlusion;
+    VkDescriptorBufferInfo bounce_filtered =
+        gi && temporal ? (VkDescriptorBufferInfo){frame->bounce_resolved.buffer, 0, 4 * frame->occlusion_bytes} : bounce;
     VkWriteDescriptorSetAccelerationStructureKHR tlas = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR,
         .accelerationStructureCount = 1, .pAccelerationStructures = &frame->rays.tlas.handle};
     VkWriteDescriptorSet writes[] = {
@@ -951,6 +1105,14 @@ int vk_rtao_render(VkExec *ex, const VkExecJob *job, VkImageView in, VkImageView
          .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &depth},
         {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = composite->set, .dstBinding = 2,
          .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &filtered},
+        {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = trace->set, .dstBinding = 3,
+         .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &scene_in},
+        {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = trace->set, .dstBinding = 4,
+         .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &bounce},
+        {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = composite->set, .dstBinding = 3,
+         .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &bounce_filtered},
+        {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = composite->set, .dstBinding = 4,
+         .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &albedo_in},
     };
     vkUpdateDescriptorSets(vk_ctx()->device, sizeof writes / sizeof writes[0], writes, 0, NULL);
 
@@ -961,7 +1123,9 @@ int vk_rtao_render(VkExec *ex, const VkExecJob *job, VkImageView in, VkImageView
     const float turn = temporal ? (float)fmod(0.61803398875 * (double)(game_rtao.turns++ % 1000003u), 1.0) : 0.0f;
     const RtaoRenderParams params = {{pc[0], pc[1], pc[2], pc[15]}, {v->x, v->y, v->width, v->height},
                                      {pc[8], pc[9], pc[14], game_rtao.debug}, {pc[12], pc[13], game_rtao.coverage, job->znear},
-                                     {(float)rtao_rays[ex->ao.quality < 4 ? ex->ao.quality : 2], turn, 0, 0}};
+                                     {(float)rtao_rays[ex->ao.quality < 4 ? ex->ao.quality : 2], turn, 0, 0},
+                                     {gi ? game_rtao.gi : 0.0f, albedo && unorm8(albedo->format) ? 1.0f : 0.0f,
+                                      (float)game_rtao.gi_debug, 0}};
     VkCommandBuffer cb = ex->cb;
     VkQueryPool timings = world ? frame->timestamps : VK_NULL_HANDLE;
     if (timings) {
@@ -976,7 +1140,7 @@ int vk_rtao_render(VkExec *ex, const VkExecJob *job, VkImageView in, VkImageView
     vkCmdDispatch(cb, (frame->width + 15) / 16, (frame->height + 15) / 16, 1);
     rt_barrier(cb, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
-    if (temporal) record_temporal(cb, frame, resume ? last : NULL, &params, view, depth);
+    if (temporal) record_temporal(cb, frame, resume ? last : NULL, &params, view, depth, gi);
     if (timings) vkCmdWriteTimestamp2(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, timings, 2);
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, composite->pipeline);
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, composite->layout, 0, 1, &composite->set, 0, NULL);
@@ -1006,6 +1170,7 @@ int vk_rtao_render(VkExec *ex, const VkExecJob *job, VkImageView in, VkImageView
     }
     game_rtao.last = frame;
     if (world && resume) game_rtao.history_frames++;
+    if (world && gi) game_rtao.gi_frames++;
     if (world) {
         game_rtao.world_composites++;
         if (frame->triangles > game_rtao.peak_triangles) game_rtao.peak_triangles = frame->triangles;

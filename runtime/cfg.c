@@ -348,6 +348,10 @@ static const char *const known[] = {
     "RTAO_DEBUG",
     "RTAO_DENOISE",
     "RTAO_EXPERIMENTAL",
+    "RTGI",
+    "RTGI_ALBEDO",
+    "RTGI_DEBUG",
+    "RTGI_STRENGTH",
     "RUMBLE",
     "RUMBLE_CURVE",
     "RUMBLE_STRENGTH",
@@ -707,6 +711,10 @@ static const CfgMeta metas[] = {
     {"RTAO_CUTOUT", "50", "0..100", RESTART},
     {"RTAO_DEBUG", "0", "0..3", RESTART},
     {"RTAO_DENOISE", "2", "0..7", RESTART},   // rtao_temporal.comp: 1 nearby history, 2 neighbourhood start, 4 longer history
+    // RTGI: bounce light from RTAO's rays, on/off and its strength (percent), live; the albedo's G-buffer target (0 auto,
+    // else the logged index); debug views 1 added light, 2 albedo, 3 bounce light.
+    {"RTGI", "0", "0|1", LIVE}, {"RTGI_STRENGTH", "100", "0..300", LIVE},
+    {"RTGI_ALBEDO", "0", "0..8", RESTART}, {"RTGI_DEBUG", "0", "0..3", RESTART},
     {"AO_QUALITY", "high", "low|medium|high|ultra", LIVE},
     {"AO_STRENGTH", "100", "0..300", LIVE},
     {"AO_RADIUS", "100", "25..300", LIVE},

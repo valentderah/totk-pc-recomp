@@ -163,6 +163,11 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_AO_QUALITY_DESC] = "Higher presets sample more directions and take more GPU time.",
     [UI_MENU_RTAO_QUALITY] = "RTAO quality",
     [UI_MENU_RTAO_QUALITY_DESC] = "Rays per pixel: 4, 6, 8 or 12 for Low to Ultra. More rays give less grain and take more GPU time.",
+    [UI_MENU_RTGI] = "Ray-traced GI (Experimental)",
+    [UI_MENU_RTGI_DESC] = "One bounce of light from nearby surfaces, traced with RTAO's rays: grass, walls and rocks tint "
+                          "what is next to them. Needs RTAO. Light from surfaces off screen is estimated.",
+    [UI_MENU_RTGI_STRENGTH] = "GI strength",
+    [UI_MENU_RTGI_STRENGTH_DESC] = "How much bounce light ray-traced GI adds.",
     [UI_MENU_AO_LOW] = "Low",
     [UI_MENU_AO_MEDIUM] = "Medium",
     [UI_MENU_AO_HIGH] = "High",

@@ -865,6 +865,11 @@ static void tab_screen(float scale) {
         bool rt = !strcmp(cfg_value("TOTK_AO_MODE"), "rtao");   // one setting: XeGTAO's samples or RTAO's rays
         opt_choice("TOTK_AO_QUALITY", rt ? UI_MENU_RTAO_QUALITY : UI_MENU_AO_QUALITY, quality, 4,
                    rt ? UI_MENU_RTAO_QUALITY_DESC : UI_MENU_AO_QUALITY_DESC);
+        if (rt) {   // ray-traced GI rides on RTAO's rays
+            opt_toggle("TOTK_RTGI", UI_MENU_RTGI, UI_MENU_RTGI_DESC);
+            if (cfg_bool("TOTK_RTGI"))
+                opt_slider("TOTK_RTGI_STRENGTH", UI_MENU_RTGI_STRENGTH, 0, 300, UI_MENU_RTGI_STRENGTH_DESC, 10, "%.0f %%");
+        }
     }
     opt_slider("TOTK_AO_STRENGTH", UI_MENU_AO_STRENGTH, 0, 300, UI_MENU_AO_STRENGTH_DESC, 5, "%.0f %%");
     opt_slider("TOTK_AO_RADIUS", UI_MENU_AO_RADIUS, 25, 300, UI_MENU_AO_RADIUS_DESC, 5, "%.0f %%");

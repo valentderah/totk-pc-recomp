@@ -6,8 +6,14 @@ layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0, SCENE_FORMAT) uniform image2D scene;
 layout(binding = 1) uniform sampler2D linear_depth;
 layout(std430, binding = 2) readonly buffer AmbientOcclusion { float occlusion[]; } ao;
+// RTGI: the half-resolution bounce light (rtao_temporal.comp, or the rays' own without history) and the G-buffer's
+// albedo target at the scene's size (vk_rtao.c gbuffer_albedo).
+layout(std430, binding = 3) readonly buffer Bounce { vec4 light[]; } bounce;
+layout(binding = 4) uniform sampler2D albedo_map;
 // offset.w: the near plane; linear depth is (z - near) / (far - near) with far = proj.z (vk_contact.c).
-layout(push_constant) uniform Params { vec4 proj; vec4 viewport; vec4 size; vec4 offset; vec4 rays; } pc;
+// gi: x RTGI strength (0 off), y 1 when the albedo target holds sRGB-encoded values in a UNORM format, z RTGI debug
+// view: 1 the light RTGI adds, 2 the albedo, 3 the filtered bounce light before albedo.
+layout(push_constant) uniform Params { vec4 proj; vec4 viewport; vec4 size; vec4 offset; vec4 rays; vec4 gi; } pc;
 
 // With temporal history the value comes as frames * 2 + occlusion (rtao_temporal.comp pack); below 2 it is raw rays.
 float occlusion_at(uint i) { float v = ao.occlusion[i]; return v >= 2.0 ? fract(v * 0.5) * 2.0 : v; }
@@ -29,8 +35,10 @@ void main() {
     if (any(greaterThanEqual(px, size))) return;
     float z = metres(texelFetch(linear_depth, px, 0).x);
     bool debug = pc.size.w != 0.0;
+    const bool gi = pc.gi.x > 0.0;
+    const int gi_debug = gi ? int(pc.gi.z) : 0;
     if (!(z > 0.05 && z < 80.0)) {
-        if (debug) imageStore(scene, px, vec4(0, 0, 0, 1));
+        if (debug || gi_debug != 0) imageStore(scene, px, vec4(0, 0, 0, 1));
         return;
     }
     ivec2 half_size = (size + 1) / 2;
@@ -59,6 +67,7 @@ void main() {
     float young = frames > 0.0 ? 1.0 - smoothstep(2.0, 8.0, frames) : 0.0;
     float spread = mix(0.3, 0.1, young);
     float sum = 0.0, weight_sum = 0.0, loose = 0.0, loose_sum = 0.0;
+    vec3 bsum = vec3(0), bloose = vec3(0);
     for (int y = -2; y <= 2; y++) {
         for (int x = -2; x <= 2; x++) {
             ivec2 q = clamp(px / 2 + ivec2(x, y), ivec2(0), half_size - 1);
@@ -73,16 +82,37 @@ void main() {
             float near = gauss * (1.0 - smoothstep(0.02 * z, 0.08 * z, abs(d - z)));
             loose += near * value;
             loose_sum += near;
+            if (gi) {
+                vec3 b = bounce.light[q.y * half_size.x + q.x].rgb;
+                bsum += weight * b;
+                bloose += near * b;
+            }
         }
     }
     float planar = weight_sum > 0.0 ? sum / weight_sum : 0.0;
     float similar = loose_sum > 0.0 ? loose / loose_sum : planar;
-    float obscurance = clamp(pc.size.z * mix(similar, planar, smoothstep(0.5, 2.0, weight_sum)), 0.0, 1.0);
+    float trust = smoothstep(0.5, 2.0, weight_sum);
+    float obscurance = clamp(pc.size.z * mix(similar, planar, trust), 0.0, 1.0);
     if (debug) {
         imageStore(scene, px, vec4(vec3(obscurance), 1));
         return;
     }
-    if (obscurance == 0.0) return;
+    // RTGI: what the occlusion takes away is the sky's and probes' ambient light along the blocked rays; what those rays
+    // see instead is the lit surface they hit. A diffuse surface reflects albedo times that light. It scales with the
+    // AO strength too, so that the blocked share and the light that replaces it stay in step.
+    vec3 add = vec3(0);
+    if (gi) {
+        vec3 light = mix(loose_sum > 0.0 ? bloose / loose_sum : vec3(0), weight_sum > 0.0 ? bsum / weight_sum : vec3(0), trust);
+        vec3 albedo = clamp(texelFetch(albedo_map, px, 0).rgb, 0.0, 1.0);
+        if (pc.gi.y > 0.0) albedo *= albedo;   // close to the sRGB curve and cheaper than pow
+        add = albedo * light * (pc.gi.x * min(pc.size.z, 1.0));
+        if (gi_debug != 0) {
+            vec3 shown = gi_debug == 1 ? add : gi_debug == 2 ? albedo : light;
+            imageStore(scene, px, vec4(shown, 1));
+            return;
+        }
+    }
+    if (obscurance == 0.0 && all(equal(add, vec3(0)))) return;
     vec4 color = imageLoad(scene, px);
-    imageStore(scene, px, vec4(color.rgb * (1.0 - obscurance), color.a));
+    imageStore(scene, px, vec4(color.rgb * (1.0 - obscurance) + add, color.a));
 }
