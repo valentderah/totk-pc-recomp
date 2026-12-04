@@ -736,6 +736,7 @@ void vk_usnap_begin(const uint64_t *handles, int n, uint64_t fence) {
     }
     BR.cur = BR.mode == 3 ? 3 : RT_KNOB_ON(BR.mode) ? 1 : 0, BR.on = 0, BR.list = NULL;
     U.on = 0, U.fence = fence, U.gen++, U.fast_now = 0;
+    vk_bind_epoch_bump();
     IX.ok = 0;
     summary();
     if (!RT_KNOB_ON(U.mode - 1)) {
@@ -812,6 +813,7 @@ void vk_usnap_end(uint64_t fence) {
     U.arena = NULL;
     __atomic_store_n(&scene, 0, __ATOMIC_RELAXED);
     U.on = 0, U.gen++;
+    vk_bind_epoch_bump();
 }
 
 void vk_usnap_scene(void) {
@@ -1019,6 +1021,7 @@ static void drop(uint64_t addr, uint64_t n, uint64_t at, int ub) {
                 if (U.reg[i].drop_at == UINT64_MAX) U.drops++;
                 __atomic_store_n(&U.reg[i].drop_at, at, __ATOMIC_RELAXED);
                 __atomic_add_fetch(&U.gen, 1, __ATOMIC_RELAXED);
+                vk_bind_epoch_bump();
             }
         }
     plat_mutex_unlock(&drop_lock);

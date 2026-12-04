@@ -65,6 +65,7 @@ static const char *const known[] = {
     "BIND_B",
     "BIND_DIRTY",
     "BIND_DOWN",
+    "BIND_FAST",
     "BIND_INC",
     "BIND_L",
     "BIND_LCLICK",

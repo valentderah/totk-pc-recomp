@@ -260,6 +260,7 @@ int vk_fix_zero(void) {
 
 static void index_put(PoolRec *r) {
     __atomic_add_fetch(&pool_gen, 1, __ATOMIC_RELEASE);
+    vk_bind_epoch_bump();
     GEN_BUMP(0);
     pidx_ent e = {.lo = r->lo, .hi = r->lo + r->size, .base = r->lo, .buf = r, .gpu = r->lo, .key = r->key};
     pidx_remove(&pool_index, r->key, NULL);   // an object initialized again without Finalize
@@ -349,6 +350,7 @@ static void pool_fini(const pool_t *p, int queued) {
     plat_mutex_lock(&pool_lock);
     int had = pidx_remove(&pool_index, p, &e);
     __atomic_add_fetch(&pool_gen, 1, __ATOMIC_RELEASE);
+    vk_bind_epoch_bump();
     GEN_BUMP(1);
     PoolRec *r = had ? e.buf : NULL;
     if (r && r->mstate == MS_ON) mirror_forget(r);
@@ -428,6 +430,7 @@ int vk_pool_fini_begin(const pool_t *p, uint64_t *lo, uint64_t *size, int *phys)
     if (r) {
         r->dying = 1;
         __atomic_add_fetch(&pool_gen, 1, __ATOMIC_RELEASE);
+        vk_bind_epoch_bump();
         GEN_BUMP(2);
         *lo = r->lo, *size = r->size, *phys = r->kind == POOL_PHYS;
     }
@@ -451,6 +454,7 @@ int vk_pool_map_virtual(pool_t *v, int n, const void *requests) {
     PoolRec *r = e && e->key == v ? e->buf : NULL;
     int ok = r && r->kind == POOL_VIRT;
     __atomic_add_fetch(&pool_gen, 1, __ATOMIC_RELEASE);
+    vk_bind_epoch_bump();
     GEN_BUMP(3);
     for (int i = 0; ok && i < n; i++) {
         PoolRec *ph = rq[i].physical_pool ? phys_find((const pool_t *)(const void *)rq[i].physical_pool) : NULL;
@@ -2710,6 +2714,7 @@ static void mirror_create(PoolRec *r) {
     VkCtx *c = vk_ctx();
     uint64_t n = r->import_hi - r->import_lo;
     __atomic_add_fetch(&mirror_gen, 1, __ATOMIC_RELEASE);
+    vk_bind_epoch_bump();
     if (r->kind != POOL_IMPORT || !r->buf || !n) {
         __atomic_store_n(&r->mstate, MS_REFUSED, __ATOMIC_RELEASE);
         return;
@@ -2779,6 +2784,7 @@ static void mirror_create(PoolRec *r) {
 
 static void mirror_forget(PoolRec *r) {
     __atomic_add_fetch(&mirror_gen, 1, __ATOMIC_RELEASE);
+    vk_bind_epoch_bump();
     for (int i = 0; i < nm; i++)
         if (mlist[i] == r) {
             memmove(mlist + i, mlist + i + 1, (size_t)(nm - i - 1) * sizeof *mlist);
@@ -3559,7 +3565,7 @@ void vk_mem_mirror_begin(void) {
     if (!vk_mirror_on) {   // import mode: the texture checks' snapshots still skip frozen regions
         // TOTK_SYNC_AHEAD=check notes in-place bindings where the replay resolves them: a new generation per submission
         // makes it resolve them again in each, as mirror mode does.
-        if (vk_ahead_on) __atomic_add_fetch(&mirror_gen, 1, __ATOMIC_RELEASE);
+        if (vk_ahead_on) __atomic_add_fetch(&mirror_gen, 1, __ATOMIC_RELEASE), vk_bind_epoch_bump();
         if (!freeze_idle) return;
         plat_mutex_lock(&gen_lock);
         ww_ep++;
@@ -3579,6 +3585,7 @@ void vk_mem_mirror_begin(void) {
     uint32_t prev = msub;
     msub = msub + 1 ? msub + 1 : 1;
     __atomic_add_fetch(&mirror_gen, 1, __ATOMIC_RELEASE);
+    vk_bind_epoch_bump();
     mepoch = vk_texture_epoch();
     uint64_t q = 0, run0 = 0, run1 = 0;
     int have = 0;
@@ -4834,6 +4841,7 @@ void vk_mem_shutdown(void) {
     for (int i = 0; i < nretiring; i++) destroy_rec(c, retiring[i]);   // finalized ones whose callback never ran
     nretiring = 0;
     __atomic_add_fetch(&pool_gen, 1, __ATOMIC_RELEASE);
+    vk_bind_epoch_bump();
     GEN_BUMP(4);
     nphys = 0;
     plat_mutex_unlock(&pool_lock);
