@@ -452,6 +452,12 @@ typedef struct {
     uint64_t pipe_gen;                   // VkExec.pipe_gen when pipe was copied
     uint64_t tex[2][32], img[2][32];
     VkPipeState pipe;
+    // TOTK_SHADER_KEY, filled while it is on (sk): the read masks of both stages taken before the lookup, the vertex
+    // attribute types answers_for derived from pipe, the attribute words those types were last confirmed for and the
+    // texture serial at which the masked handles were last compared. Kept apart from pipe and tex_serial, so the whole
+    // state compare keeps its own key.
+    uint32_t mask[2], sk_tex_serial, sk_vattr[16];
+    uint8_t attr_type[16], sk;
 } MemoKey;
 typedef struct { int valid, has_fs; MemoKey k; const GfxShader *vs, *fs; } ShaderMemo;
 
@@ -553,6 +559,8 @@ typedef struct {
 #define ASET_BATCH 16
 typedef struct { VkDescriptorSetLayout layout; uint64_t fence; int n, next; VkDescriptorSet set[ASET_BATCH]; } ASetCache;
 
+#define FK_MAX 32   // TOTK_FB_KEY: texture handles a feedback scan keeps; a shader that samples more scans in full
+
 // The memos and command buffer state of one recording context (VkExec.draw). Nothing in it is shared: the context's
 // thread reads and writes it without a lock.
 typedef struct VkExecDraw {
@@ -593,6 +601,9 @@ typedef struct VkExecDraw {
     VkBufferView bv[MAX_DESC];
     RsRange rs_tmp[MAX_DESC], rs_ftmp[MAX_DESC];   // rs_list's
     struct { uint64_t addr; float key[8], out[8]; int valid; } PCSS;   // pcss_cascades' last camera block and answer
+    // TOTK_FB_KEY: the last full feedback scan's handles in the shader's resource order, the attachments each one
+    // samples, and the shader, pass and slot generation the scan ran under (feedback_scan)
+    struct { const GfxShader *fs; uint32_t gen, pass, n; int ok; uint64_t h[FK_MAX]; uint32_t r[FK_MAX]; } FK;
 } VkExecDraw;
 
 static VkExecDraw *draw_new(VkExec *ex) {
@@ -647,6 +658,7 @@ void vk_exec_draw_new_cb(VkExec *ex) {
     if (!ex->draw) return;
     memset(&ex->draw->B, 0, sizeof ex->draw->B);
     ex->draw->bind_gen++, ex->draw->fs_gen++;
+    ex->draw->FK.ok = 0;   // TOTK_FB_KEY: a new command buffer scans in full once
 }
 
 void vk_exec_draw_shaders(const VkExec *ex, const GfxShader **vs, const GfxShader **fs) {
@@ -1112,8 +1124,28 @@ void vk_exec_image_gone(VkImage image) {
 int vk_drawcut;
 int vk_drawrest;
 
+// TOTK_SHADER_KEY (memo_match) and TOTK_FB_KEY (feedback_scan): each mode is read once (0 off, 1 on, 2 ab, 3 check)
+// and its side for the submission being recorded (0 off, 1 on, 3 check) is set by vk_exec_drawcut_begin, as
+// vk_drawcut is. What a side records it keeps in fields of its own (MemoKey.sk, VkExecDraw.FK), so an off side pays
+// nothing for them and a memo made on one side stays valid on the other.
+static int sk_mode = -1, sk_cur, fk_mode = -1, fk_cur;
+
+static const char *knob_side(int m) { return m == 3 ? "check" : m == 2 ? "on in the B blocks (TOTK_AB)" : "on"; }
+
 void vk_exec_drawcut_begin(void) {
     static int mode = -1, rest = -1;
+    if (sk_mode < 0) {
+        const char *e = cfg_get("TOTK_SHADER_KEY");
+        sk_mode = e && !strcmp(e, "check") ? 3 : rt_knob("SHADER_KEY", "0");
+        if (sk_mode) rt_log("vk_exec: shader memo keyed on what the lookup reads (TOTK_SHADER_KEY) %s", knob_side(sk_mode));
+    }
+    if (fk_mode < 0) {
+        const char *e = cfg_get("TOTK_FB_KEY");
+        fk_mode = e && !strcmp(e, "check") ? 3 : rt_knob("FB_KEY", "0");
+        if (fk_mode) rt_log("vk_exec: feedback scan of the changed handles only (TOTK_FB_KEY) %s", knob_side(fk_mode));
+    }
+    __atomic_store_n(&sk_cur, sk_mode == 3 ? 3 : RT_KNOB_ON(sk_mode), __ATOMIC_RELAXED);
+    __atomic_store_n(&fk_cur, fk_mode == 3 ? 3 : RT_KNOB_ON(fk_mode), __ATOMIC_RELAXED);
     if (mode < 0) {
         mode = rt_knob("DRAWCUT", "1");
         rt_log("vk_exec: per-draw cuts (TOTK_DRAWCUT) %s", mode == 2 ? "in the B blocks" : mode ? "on" : "off");
@@ -1866,6 +1898,38 @@ static SubRange sampled_sub(uint64_t h) {   // texture lock held
 // pass stay the same.
 static const RsList *rs_list(const VkExec *ex, const VkPipeInfo *info);
 
+// The attachments of the open pass handle h samples (0 for no handle): its subresource from the FM memo while its slot
+// resolves the same under gen (slot_still), else a lookup, which takes the texture lock into *locked and fills FM.
+static uint32_t fb_handle(VkExec *ex, uint64_t h, uint32_t gen, int memo, int *locked) {
+    VkExecDraw *D = ex->draw;
+    if (!h) return 0;
+    typeof(D->FM[0]) *f = &D->FM[(h * 0x9E3779B97F4A7C15ull) >> 51];
+    if (memo && f->h == h && !slot_moves(ex, h) && slot_still(&f->gen, f->tok, h, gen)) {
+        if (memo == 2) {
+            if (!*locked) vk_texture_lock(), *locked = 1;
+            SubRange c = sampled_sub(h);
+            if (memcmp(&c, &f->r, sizeof c))
+                rt_fatal("vk_exec: feedback memo of handle %#llx differs from a lookup", (unsigned long long)h);
+        }
+        return attached_as(ex, &f->r);
+    }
+    uint64_t tok = token_of(h);   // before the lookup
+    if (!*locked) vk_texture_lock(), *locked = 1;
+    SubRange sr = sampled_sub(h);
+    if (tok) *f = (typeof(*f)){.h = h, .tok = tok, .gen = gen, .r = sr};
+    else f->h = 0;
+    return attached_as(ex, &sr);
+}
+
+// TOTK_FB_KEY: delta scans (handles looked up in them), check mode's scans again and the answers that differed
+static struct { uint64_t delta, looked, checked, differ; } FKS;
+
+// TOTK_FB_KEY (fk_cur): a scan of the same shader in the same pass under the same slot generation as the last full
+// scan (D->FK) looks up only the handles that changed since and takes every other handle's sampled attachments from
+// D->FK. What a handle samples depends on nothing else: its subresource under that generation, and attached_as on the
+// pass's targets, which stay while the pass does. The tex_serial key above, and TOTK_BIND_INC's keep, scan every handle
+// again after a texture bind of a slot the shader reads, though most of its handles stayed. A switch left off records
+// nothing. check: decides as on, then scans in full and logs an answer that differs.
 static uint32_t feedback_scan(VkExec *ex, const GfxShader *fs) {
     VkExecDraw *D = ex->draw;
     if (ex->fb_fs == fs && ex->fb_serial == ex->tex_serial && ex->fb_pass == ex->pass_serial) return ex->fb_sampled;
@@ -1885,8 +1949,32 @@ static uint32_t feedback_scan(VkExec *ex, const GfxShader *fs) {
     uint32_t kept = ex->fb_sampled;
     const GfxShaderRes *res;
     int n = gfx_shader_resources(fs, GFX_RES_TEX, &res);
-    uint32_t m = 0, gen = vk_texture_slots_gen();   // before any lookup
     int memo = td_mode(), locked = 0;
+    // TOTK_FB_KEY. Not where TOTK_BIND_INC=check compares its keep (keep set): that compare needs the full scan.
+    int fk = !ex->chunked ? __atomic_load_n(&fk_cur, __ATOMIC_RELAXED) : 0, fk_hit = 0;
+    uint32_t fk_m = 0;
+    if (fk && !keep && D->FK.ok && D->FK.fs == fs && D->FK.pass == ex->pass_serial && D->FK.gen == vk_texture_slots_gen()) {
+        uint32_t j = 0;
+        for (int r = 0; r < n; r++)
+            for (int k = 0; k < (res[r].count ? res[r].count : 1); k++, j++) {
+                int slot = res[r].slot + k;
+                uint64_t h = slot >= 0 && slot < 128 ? ex->tex[NVN_STAGE_FS][slot] : 0;
+                if (h != D->FK.h[j]) D->FK.h[j] = h, D->FK.r[j] = fb_handle(ex, h, D->FK.gen, memo, &locked), FKS.looked++;
+                fk_m |= D->FK.r[j];
+            }
+        if (locked) vk_texture_unlock(), locked = 0;
+        FKS.delta++;
+        if (fk == 1) {
+            ex->fb_fs = fs, ex->fb_serial = ex->tex_serial, ex->fb_pass = ex->pass_serial, ex->fb_sampled = fk_m;
+            return fk_m;
+        }
+        fk_hit = 1;
+    }
+    uint32_t m = 0, gen = vk_texture_slots_gen();   // before any lookup
+    // The full scan's handles for TOTK_FB_KEY, in the order the delta scan walks them; a shader with more than FK_MAX
+    // handles, or a chunk, leaves the record invalid.
+    if (fk) D->FK.fs = fs, D->FK.gen = gen, D->FK.pass = ex->pass_serial, D->FK.n = 0, D->FK.ok = 1;
+    else D->FK.ok = 0;
     // TOTK_DRAWREST: the handles' memo entries, cold lines, requested side by side before the loop waits for each in turn
     if (memo && vk_drawrest)
         for (int r = 0; r < n; r++)
@@ -1900,29 +1988,26 @@ static uint32_t feedback_scan(VkExec *ex, const GfxShader *fs) {
         for (int k = 0; k < (res[r].count ? res[r].count : 1); k++) {
             int slot = res[r].slot + k;
             uint64_t h = slot >= 0 && slot < 128 ? ex->tex[NVN_STAGE_FS][slot] : 0;
-            if (!h) continue;
-            typeof(D->FM[0]) *f = &D->FM[(h * 0x9E3779B97F4A7C15ull) >> 51];
-            if (memo && f->h == h && !slot_moves(ex, h) && slot_still(&f->gen, f->tok, h, gen)) {
-                if (memo == 2) {
-                    if (!locked) vk_texture_lock(), locked = 1;
-                    SubRange c = sampled_sub(h);
-                    if (memcmp(&c, &f->r, sizeof c))
-                        rt_fatal("vk_exec: feedback memo of handle %#llx differs from a lookup", (unsigned long long)h);
-                }
-                m |= attached_as(ex, &f->r);
-                continue;
-            }
-            uint64_t tok = token_of(h);   // before the lookup
-            if (!locked) vk_texture_lock(), locked = 1;
-            SubRange sr = sampled_sub(h);
-            m |= attached_as(ex, &sr);
-            if (tok) *f = (typeof(*f)){.h = h, .tok = tok, .gen = gen, .r = sr};
-            else f->h = 0;
+            uint32_t a = fb_handle(ex, h, gen, memo, &locked);
+            m |= a;
+            if (!fk) continue;
+            if (D->FK.n < FK_MAX) D->FK.h[D->FK.n] = h, D->FK.r[D->FK.n++] = a;
+            else D->FK.ok = 0;
         }
     if (locked) vk_texture_unlock();
     if (keep) {
         D->BC.checked++;
         if (m != kept) bi_mismatch(ex, BIM_FB, "sampled attachments %#x, kept %#x", m, kept);
+    }
+    if (fk_hit) {   // TOTK_FB_KEY=check
+        FKS.checked++;
+        if (m != fk_m && FKS.differ++ < 16)
+            rt_log("feedback delta check: shader %p in pass %u: the delta scan gives %#x, the full scan %#x",
+                   (const void *)fs, ex->pass_serial, fk_m, m);
+        if (FKS.checked % 200000 == 0)
+            rt_log("feedback delta check: %llu delta scans (%llu handles looked up), %llu scanned again, %llu differed",
+                   (unsigned long long)FKS.delta, (unsigned long long)FKS.looked, (unsigned long long)FKS.checked,
+                   (unsigned long long)FKS.differ);
     }
     ex->fb_fs = fs, ex->fb_serial = ex->tex_serial, ex->fb_pass = ex->pass_serial, ex->fb_sampled = m;
     return m;
@@ -3908,21 +3993,88 @@ static int pipe_skip_mode(void) {
 // tex_serial (bumped by every texture and image bind) equal to the key's means the handles were not rebound since
 // they were compared, so the 1 KiB compare is skipped; a rebind to the same handles still matches by the compare.
 
-static void memo_key(const VkExec *ex, uint32_t gen, MemoKey *k) {
+// mask: slot_mask_of of both stages before the lookup, used when TOTK_SHADER_KEY is on for this submission.
+static void memo_key(VkExec *ex, uint32_t gen, const uint32_t mask[2], MemoKey *k) {
     k->prog = ex->prog, k->serial = prog_serial(ex), k->gen = gen, k->tex_serial = ex->tex_serial;
     k->pipe_gen = ex->pipe_gen;
     memcpy(k->tex[0], ex->tex[NVN_STAGE_VS], sizeof k->tex[0]), memcpy(k->tex[1], ex->tex[NVN_STAGE_FS], sizeof k->tex[1]);
     memcpy(k->img[0], ex->img[NVN_STAGE_VS], sizeof k->img[0]), memcpy(k->img[1], ex->img[NVN_STAGE_FS], sizeof k->img[1]);
     MX_CPY(&k->pipe, &ex->pipe, sizeof k->pipe);
+    k->sk = mask != NULL;
+    if (!mask) return;
+    GfxShaderAnswers a;
+    memset(&a, 0, sizeof a);
+    pipe_answers(ex, NVN_STAGE_VS, &a);   // with TOTK_DRAWCUT the answers the lookup just kept
+    memcpy(k->attr_type, a.attr_type, sizeof k->attr_type);
+    memcpy(k->sk_vattr, ex->pipe.vattr, sizeof k->sk_vattr);
+    k->mask[0] = mask[0], k->mask[1] = mask[1], k->sk_tex_serial = ex->tex_serial;
 }
 
 static int bind_inc_mode(void);
 static void bi_mismatch(VkExec *ex, int kind, const char *fmt, ...);
 
+// TOTK_SHADER_KEY (0 default, 1, ab, check): the shader memo compares only what the lookup reads. answers_for takes
+// from the bound state the vertex attribute types (vk_pipeline_answers from pipe.vattr) and the fragment output types
+// (from pipe.color_fmt), and the types of the texture and image slots in each stage's read mask (slot_mask_of: ~0u,
+// every slot, while the program's translation is not known yet); shader_key adds the program's serial and stages. The
+// rest of the 360-byte state (blend, depth, stencil, raster, vertex streams and strides) and the handles of slots
+// outside the masks leave the shaders alone, yet the whole-state key misses on every change of them, and TOTK_BIND_INC's
+// keep on every write to pipe (pipe_gen). Attribute words that differ are compared by the types derived from them, and
+// a mask learned by the lookup makes the next draw miss once. Off for chunks (per-op slot resolution). check decides
+// as on and looks both shaders up on every hit the whole-state key would have missed, logging a difference and using
+// the lookup's shaders.
+static struct { uint64_t hits, old_miss, checked, differ, frame, frames; } SK;
+
+// The masked texture and image handles of both stages equal the key's (sk_tex_serial: not rebound since compared).
+static int memo_slots_match(const VkExec *ex, MemoKey *k, int note) {
+    if (k->sk_tex_serial == ex->tex_serial) return 1;
+    static const int st[2] = {NVN_STAGE_VS, NVN_STAGE_FS};
+    for (int i = 0; i < 2; i++) {
+        uint32_t m = k->mask[i];
+        if (m == ~0u) {
+            if (MX_NE(k->tex[i], ex->tex[st[i]], sizeof k->tex[i]) || MX_NE(k->img[i], ex->img[st[i]], sizeof k->img[i])) return 0;
+            continue;
+        }
+        for (; m; m &= m - 1) {
+            int slot = __builtin_ctz(m);
+            if (k->tex[i][slot] != ex->tex[st[i]][slot] || k->img[i][slot] != ex->img[st[i]][slot]) return 0;
+        }
+    }
+    if (note) k->sk_tex_serial = ex->tex_serial;   // the masked handles hold at this serial; the others are not read
+    return 1;
+}
+
+// The TOTK_SHADER_KEY match of key k (program, serial and slot generation already equal). *verify: check mode's hit
+// that the whole-state key would have missed, for the caller to look up.
+static int memo_match_sk(VkExec *ex, MemoKey *k, int km, int *verify) {
+    VkExecDraw *D = ex->draw;
+    if (MX_NE(k->sk_vattr, ex->pipe.vattr, sizeof k->sk_vattr)) {
+        GfxShaderAnswers a;
+        memset(&a, 0, sizeof a);
+        pipe_answers(ex, NVN_STAGE_VS, &a);
+        if (memcmp(a.attr_type, k->attr_type, sizeof k->attr_type)) return 0;
+        memcpy(k->sk_vattr, ex->pipe.vattr, sizeof k->sk_vattr);   // the same types: compared raw next time
+    }
+    if (MX_NE(k->pipe.color_fmt, ex->pipe.color_fmt, sizeof k->pipe.color_fmt)) return 0;
+    if (slot_mask_of(D, k->serial, NVN_STAGE_VS) != k->mask[0] || slot_mask_of(D, k->serial, NVN_STAGE_FS) != k->mask[1])
+        return 0;
+    if (km == 1) return memo_slots_match(ex, k, 1);
+    if (!memo_slots_match(ex, k, 0)) return 0;
+    SK.hits++;
+    int old = !MX_NE(&k->pipe, &ex->pipe, sizeof k->pipe) &&
+              !MX_NE(k->tex[0], ex->tex[NVN_STAGE_VS], sizeof k->tex[0]) && !MX_NE(k->tex[1], ex->tex[NVN_STAGE_FS], sizeof k->tex[1]) &&
+              !MX_NE(k->img[0], ex->img[NVN_STAGE_VS], sizeof k->img[0]) && !MX_NE(k->img[1], ex->img[NVN_STAGE_FS], sizeof k->img[1]);
+    if (!old) SK.old_miss++, *verify = 1;
+    return 1;
+}
+
 // TOTK_BIND_INC: pipe equals the key's while pipe_gen does (no write changed it since the copy), so the 360-byte
 // compare is skipped; check compares anyway and counts a difference the generation missed.
-static int memo_match(VkExec *ex, uint32_t gen, MemoKey *k) {
+static int memo_match(VkExec *ex, uint32_t gen, MemoKey *k, int *verify) {
+    *verify = 0;
     if (k->prog != ex->prog || k->serial != prog_serial(ex) || k->gen != gen) return 0;
+    int km = !ex->chunked && k->sk ? __atomic_load_n(&sk_cur, __ATOMIC_RELAXED) : 0;
+    if (km) return memo_match_sk(ex, k, km, verify);
     int bim = bind_inc_mode(), same_gen = k->pipe_gen == ex->pipe_gen;
     if (!(bim == 1 && same_gen && !ex->chunked) && MX_NE(&k->pipe, &ex->pipe, sizeof k->pipe)) {
         if (bim == 2 && same_gen && !ex->chunked) bi_mismatch(ex, BIM_PIPE, "shader memo: bound state changed without its generation");
@@ -4306,7 +4458,7 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     const GfxShader *vs, *fs;
     // Before shader_for, whose lookups may bump it. In a chunk per pass too, as in bind_sig.
     uint32_t gen = memo ? vk_texture_slots_gen() + (ex->chunked ? ex->pass_serial : 0) : 0;
-    int bim = bind_inc_mode(), sm_hit = 0;
+    int bim = bind_inc_mode(), sm_hit = 0, sk_verify = 0;
     uint64_t bgt[4], bgb[4];   // TOTK_BIND_INC: G_tex and G_buf right before the descriptors are built
     uint32_t bsg = bim ? vk_texture_slots_gen() : 0;   // the shaders' slot generation, before shader_for
     // TOTK_BIND_INC: the shader memo holds the last prepared draw's shaders (BL.sm_ok), and since then no op changed the
@@ -4323,7 +4475,7 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     if (sh_keep && bim == 1) {
         vs = D->SM.vs, fs = D->SM.fs, has_vs = 1, has_fs = D->SM.has_fs;
         sm_hit = 1;
-    } else if (memo && D->SM.valid && memo_match(ex, gen, &D->SM.k)) {
+    } else if (memo && D->SM.valid && memo_match(ex, gen, &D->SM.k, &sk_verify)) {
         vs = D->SM.vs, fs = D->SM.fs, has_vs = 1, has_fs = D->SM.has_fs;
         sm_hit = 1;
         if (memo == 2) {
@@ -4331,9 +4483,25 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
             const GfxShader *v2 = shader_for(ex, NVN_STAGE_VS, &hv, &wv, 0), *f2 = shader_for(ex, NVN_STAGE_FS, &hf, &wf, 0);
             if (v2 != vs || f2 != fs || hf != has_fs || wv || wf)
                 rt_fatal("vk_exec: shader memo of program %llu differs from the lookup", (unsigned long long)ex->prog->serial);
+        } else if (sk_verify) {   // TOTK_SHADER_KEY=check: a hit the whole-state key would have missed
+            int hv, hf, wv, wf;
+            const GfxShader *v2 = shader_for(ex, NVN_STAGE_VS, &hv, &wv, 0), *f2 = shader_for(ex, NVN_STAGE_FS, &hf, &wf, 0);
+            if (!wv && !wf) {
+                SK.checked++;
+                if (v2 != vs || f2 != fs || hf != has_fs) {
+                    if (SK.differ++ < 16)
+                        rt_log("shader key check: program %llu: kept vs %p fs %p (fs %d), the lookup gives %p %p (fs %d)",
+                               (unsigned long long)prog_serial(ex), (const void *)vs, (const void *)fs, has_fs,
+                               (const void *)v2, (const void *)f2, hf);
+                    vs = v2, fs = f2, has_fs = hf, D->SM.valid = 0;
+                }
+            }
         }
     } else {
         D->SM.valid = 0;
+        // TOTK_SHADER_KEY: the read masks the lookups below start from (a lookup that translates learns a new one)
+        int skc = !ex->chunked && __atomic_load_n(&sk_cur, __ATOMIC_RELAXED);
+        uint32_t km[2] = {skc ? slot_mask_of(D, prog_serial(ex), NVN_STAGE_VS) : 0, skc ? slot_mask_of(D, prog_serial(ex), NVN_STAGE_FS) : 0};
         if (vk_drawrest) {   // TOTK_DRAWREST
             ShaderKey kv, kf;   // both keys first: the two table sets load side by side (shader_key)
             int vmiss, fmiss;
@@ -4348,7 +4516,15 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
             fs = shader_for(ex, NVN_STAGE_FS, &has_fs, &fs_wait, 0);
         }
         if (memo && vs && !vs_wait && !fs_wait && (!has_fs || fs))
-            memo_key(ex, gen, &D->SM.k), D->SM.vs = vs, D->SM.fs = fs, D->SM.has_fs = has_fs, D->SM.valid = 1;
+            memo_key(ex, gen, skc ? km : NULL, &D->SM.k), D->SM.vs = vs, D->SM.fs = fs, D->SM.has_fs = has_fs, D->SM.valid = 1;
+    }
+    if (__atomic_load_n(&sk_cur, __ATOMIC_RELAXED) == 3) {   // TOTK_SHADER_KEY=check
+        uint64_t f = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
+        if (f != SK.frame && ++SK.frames % 600 == 0)
+            rt_log("shader key check: %llu memo hits, %llu of them the whole-state key would have missed, %llu looked up, "
+                   "%llu differed", (unsigned long long)SK.hits, (unsigned long long)SK.old_miss,
+                   (unsigned long long)SK.checked, (unsigned long long)SK.differ);
+        SK.frame = f;
     }
     if (sh_keep && bim == 2) {
         D->BC.checked++;
