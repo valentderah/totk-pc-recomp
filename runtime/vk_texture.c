@@ -1645,6 +1645,7 @@ static uint64_t prep_n, prep_bytes, prep_partial, prep_used, prep_left, prep_cmp
 static uint64_t prep_miss;   // atomic: the completion thread found the texture lock taken
 static uint8_t *prep_rows;   // tex_lock: rows of one snapshot part
 static size_t prep_rows_cap;
+static void prep_log(const char *when);   // the counters above in one line (under tex_lock)
 
 static int wb_prep_mode(void) {
     int m = __atomic_load_n(&prep_mode, __ATOMIC_ACQUIRE);
