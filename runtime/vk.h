@@ -675,6 +675,7 @@ void vk_texture_eager_log(void);                     // once at exit: TOTK_WB_EA
 // whose value is done into private buffers for the next fence write-back (only tries the texture lock). woken: the
 // publish woke a thread sleeping on a fence wait, whose write-back takes the lock next: nothing is prepared (counted).
 void vk_texture_eager_prepare(int woken);
+int vk_texture_wb_prep_on(void);   // TOTK_WB_PREP is not 0: vk_sync.c notes the values fence waits sleep on
 void vk_texture_debug(const VkTexImage *img, uint32_t *uploads, int *last_change, int *pages_written);   // vk_dump
 int vk_texture_slot_swz(int id, uint8_t swz[4]);    // vk_dump: swizzle of the descriptor in slot id
 int vk_texture_read_image(const tex_t *t, const view_t *v, const NVNcopyRegion *r, uint8_t *dst, uint64_t row,
