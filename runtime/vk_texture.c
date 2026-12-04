@@ -139,11 +139,20 @@ static uint32_t reg_serial;
 
 static uint32_t agen_idx(uint64_t addr) { return (uint32_t)(addr * 0x9E3779B97F4A7C15ull >> 52); }
 
+// slots_gen is read without the lock (vk_texture_slots_gen), and the replay's per-slot memos (vk_exec_draw.c
+// slot_still) take "generation moved, slot token unchanged" as "this slot still resolves the same" and stamp the new
+// generation into the memo. So a writer publishes the slot token parts it changes (sinfo, agen) first and the generation
+// last, with release order: a reader that loads the new generation (acquire) also sees the new token. Bumped the other
+// way round, a reader between the two stores saw the new generation with the old token, stamped its stale answer (a
+// view of the slot's old texture, an old texture type) as current, and kept it until the next bump, across
+// submissions too. Callers hold tex_lock, the only writer.
+static void slots_gen_publish(void) { __atomic_store_n(&slots_gen, slots_gen + 1, __ATOMIC_RELEASE); }
+
 static void tex_gen_bump(uint64_t addr) {
     if (!++tex_gen) tex_gen = 1;
-    slots_gen++;
     uint32_t *g = &agen[agen_idx(addr)];
     __atomic_store_n(g, *g + 1, __ATOMIC_RELEASE);
+    slots_gen_publish();   // after agen: see slots_gen_publish
 }
 
 static volatile int32_t tex_ready;
@@ -1728,12 +1737,12 @@ void vk_texture_register(int id, const tex_t *t, const view_t *v) {
     s->t = *t;
     s->used = 1;
     s->ce = NULL;
-    slots_gen++;
     if (!++reg_serial) reg_serial = 1;
     __atomic_store_n(&sinfo[id], (uint64_t)reg_serial << 16 | agen_idx((uintptr_t)t->mem), __ATOMIC_RELEASE);
     s->has_view = v != NULL;
     if (v) s->v = *v;
     else memset(&s->v, 0, sizeof s->v);
+    slots_gen_publish();   // after the slot's token (sinfo): see slots_gen_publish
     unlock();
 }
 
@@ -1787,7 +1796,7 @@ static Tex *slot_resolve(TexSlot *s, view_t *view, int *has_view, uint32_t pos) 
 
 void vk_texture_lock(void) { lock(); }
 void vk_texture_unlock(void) { unlock(); }
-uint32_t vk_texture_slots_gen(void) { return slots_gen; }
+uint32_t vk_texture_slots_gen(void) { return __atomic_load_n(&slots_gen, __ATOMIC_ACQUIRE); }   // slots_gen_publish
 
 uint64_t vk_texture_slot_token(int id) {
     const uint64_t *si = __atomic_load_n(&sinfo, __ATOMIC_ACQUIRE);
