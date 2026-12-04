@@ -164,6 +164,7 @@ static const char *const known[] = {
     "FREECAM_KEY",
     "FREECAM_PAD",
     "FREECAM_PATCH",
+    "FREEZE_FAST",
     "FREEZE_IDLE",
     "FREE_CORES",
     "FSR3_DEBUG",

@@ -146,7 +146,7 @@ static int import_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
     r->import_lo = addr & ~(al - 1);
     r->import_hi = (addr + size + al - 1) & ~(al - 1);
     uint64_t n = r->import_hi - r->import_lo;
-    // TOTK_HEAP_LAZY: the caller's mem_thaw committed the pool's own chunks; an alignment above 4 KiB can widen the
+    // TOTK_HEAP_LAZY: the caller's mem_access_begin committed the pool's own chunks; an alignment above 4 KiB can widen the
     // import into a neighbouring chunk the game never touched, and the driver refuses reserved pages.
     mem_heap_commit(r->import_lo, n);
     VkMemoryHostPointerPropertiesEXT hp = {.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
@@ -300,8 +300,12 @@ int vk_pool_init(pool_t *p) {
         ok = alloc_physical(c, r);
     } else {
         r->kind = POOL_IMPORT;
-        mem_thaw((uintptr_t)p->mem, p->size);   // the import may need write access to the pages
+        // The import may need write access to the pages while it runs; after it the region may freeze again, as it
+        // could 5 s after the import before. A load's imports (about 190 MiB on the island save in the last 3 s before
+        // the world clock started) kept that many MiB out of the freeze through the first seconds of play.
+        mem_access_begin((uintptr_t)p->mem, p->size);
         ok = import_pool(c, r, (uintptr_t)p->mem, p->size);
+        mem_access_end((uintptr_t)p->mem, p->size);
         if (!ok) {
             // Not fatal for the game: the pool works for the CPU, and vk_mem_resolve reports its addresses as unbacked.
             long n = plat_inc32(&n_import_failures);
@@ -873,6 +877,10 @@ static uint32_t reg_max[RT_ADDRESS_LIMIT >> REG_SHIFT];
 // Every write-watch query of the generation table (gen_lock held exclusively): calls, bytes and time since the last
 // mirror summary, all consumers together; the queries that found written pages (they also flush TLBs) apart.
 static uint64_t ww_calls, ww_bytes, ww_ticks, ww_dirty_calls, ww_dirty_ticks, ww_pages;
+// The consumer of the current query (gen_lock): the empty-scan census (wwe_note) counts its bytes apart.
+enum { WS_OTHER, WS_PRESNAP, WS_TEX, WS_SYNC, WS_SHADOW, WS_FREEZE, WS_CHANGED, WS_AHEAD, WS_CENSUS, WS_N };
+static int ww_src;
+static void wwe_note(uint64_t addr, uint64_t size, uint64_t n);
 
 static uint64_t ww_query(uint64_t addr, uint64_t size) {
     uint64_t t0 = qpc();
@@ -880,6 +888,7 @@ static uint64_t ww_query(uint64_t addr, uint64_t size) {
     uint64_t dt = qpc() - t0;
     ww_ticks += dt, ww_calls++, ww_bytes += size;
     if (n && n != UINT64_MAX) ww_dirty_calls++, ww_dirty_ticks += dt, ww_pages += n;
+    if (rt_trace & RT_TRACE_PERF) wwe_note(addr, size, n);
     return n;
 }
 
@@ -899,6 +908,27 @@ static uint32_t reg_tried[RT_ADDRESS_LIMIT >> REG_SHIFT];   // gen_lock: ww_ep o
 static uint32_t *fcand;                       // gen_lock: regions to try at the next freeze pass
 static int nfcand, cfcand;
 static uint64_t n_frz_refused;                // gen_lock: candidates mem_freeze refused
+// Fast freeze (TOTK_FREEZE_FAST, default 8): a region waits freeze_fast idle submissions instead of freeze_idle until a
+// write thaws it fewer than freeze_fast submissions after its freeze (FS_CHURN); from then on it waits freeze_idle, as
+// every region did before, until one of its freezes lasts freeze_fast submissions. Most regions the CPU writes are
+// written once and then left alone for dozens to hundreds of submissions (streamed data): with freeze_idle alone each
+// was queried empty up to 59 times after its last write, most of the bytes queried empty in a skydive or a fight, at
+// about 9 us a 2 MiB region on an 8th-gen i7. A freeze that lasts freeze_fast submissions saves at least as many
+// queries as the thaw costs (about 60 us); a region written every few submissions pays one such thaw and then waits
+// freeze_idle. A refused region (FS_REFUSED) is tried again after freeze_idle submissions, as before: a refusal
+// walks the region's pages. TOTK_FREEZE_FAST=check runs the same policy and peeks the write-watch bits of every frozen
+// region a query skips: a bit set there is a write no query would have collected (mirror_log reports them).
+enum { FS_CHURN = 1, FS_REFUSED = 2 };
+static int freeze_fast;                       // 0: every region waits freeze_idle
+static int freeze_check;
+static uint32_t reg_frz_at[RT_ADDRESS_LIMIT >> REG_SHIFT];  // gen_lock: ww_ep of its freeze, 0 when stamped since
+static uint8_t reg_fs[RT_ADDRESS_LIMIT >> REG_SHIFT];       // gen_lock: FS_*
+static uint64_t n_churn, n_chk_regions, n_chk_missed, n_chk_raced;   // gen_lock: since the last write-watch line
+
+// gen_lock: the idle submissions region j waits before it is frozen.
+static uint32_t reg_idle(uint64_t j) {
+    return freeze_fast && !(reg_fs[j] & FS_CHURN) ? (uint32_t)freeze_fast : (uint32_t)freeze_idle;
+}
 // Regions the GPU writes. Storage-buffer stores, buffer copies and fills land in imported guest memory, directly (import
 // mode) or through a pool's mirror that vk_mem_mirror_end copies or merges into the imported buffer. They are not CPU
 // writes: no fault thaws the region and no write-watch bit is set, so a region only the GPU writes looked idle, was
@@ -910,6 +940,123 @@ static uint64_t n_frz_refused;                // gen_lock: candidates mem_freeze
 // past that value, and a frozen region is thawed when a write into it is recorded.
 static uint64_t reg_gpu[RT_ADDRESS_LIMIT >> REG_SHIFT];   // replay thread
 static volatile int64_t n_frz_gpu, n_thaw_gpu;   // freeze candidates kept for a GPU write; thaws for one (mirror_log)
+
+// Empty-scan census (TOTK_TRACE=perf): the bytes of write-watch queries in 2 MiB regions where the query found no
+// written page, by why the region was not frozen. Flags, a region can carry several: WE_FROZEN frozen at the query
+// (the query freeze_pass makes after a freeze), WE_CPU stamped within its idle wait (reg_idle), WE_GPU written
+// by a recorded submission within freeze_idle submissions or its write not done yet (reg_gpu), WE_REFUSED mem_freeze
+// refused it at its last candidacy, WE_CHURN frozen within the last WE_CHURN_SUBS submissions and thawed since. A region
+// with none is idle by every measure here and waits for its candidacy or a freeze pass.
+enum { WE_FROZEN = 1, WE_CPU = 2, WE_GPU = 4, WE_REFUSED = 8, WE_CHURN = 16, WE_MASKS = 32 };
+#define WE_CHURN_SUBS 600
+#define WE_TOP 4096
+static uint32_t reg_gpu_ep[RT_ADDRESS_LIMIT >> REG_SHIFT];   // ww_ep of the last recorded GPU write into the region
+static uint32_t reg_frz_ep[RT_ADDRESS_LIMIT >> REG_SHIFT];   // gen_lock: ww_ep it was last seen frozen
+static uint8_t reg_ref_why[RT_ADDRESS_LIMIT >> REG_SHIFT];   // gen_lock: mem_freeze_refusal of its last candidacy
+static uint32_t reg_hit_q[RT_ADDRESS_LIMIT >> REG_SHIFT];    // gen_lock: the last query that found a page in it
+static uint32_t reg_es_n[RT_ADDRESS_LIMIT >> REG_SHIFT];     // gen_lock: empty scans since the last census line
+static uint32_t reg_ws_n[RT_ADDRESS_LIMIT >> REG_SHIFT];     // gen_lock: scans that found a page, the same span
+static uint32_t we_list[WE_TOP];                             // gen_lock: the regions with a count above
+static int nwe_list;
+static uint32_t we_q;                                        // gen_lock: query sequence
+static uint64_t we_empty_q[WE_MASKS], we_empty_r[WE_MASKS];   // bytes: in queries that found nothing; in regions
+                                                             // without a page in queries that found some
+static uint64_t we_src[WS_N][2];                             // the same bytes by consumer: [0] empty queries
+static uint64_t we_why[8];                                   // bytes in empty refused regions by refusal reason
+static uint64_t we_age[12];   // bytes in empty scans of regions with a CPU stamp, by submissions since it (log2 buckets)
+static uint64_t we_gap[12];   // regions a query found written, by submissions since their previous stamp (log2)
+
+static int we_bucket(uint32_t d) {
+    int b = 0;
+    while (d && b < 11) d >>= 1, b++;
+    return b;   // 0: 0, 1: 1, 2: 2-3, 3: 4-7, ... 11: 1024 and over
+}
+
+// gen_lock held exclusively, right after a query of [addr, addr+size) that returned n pages in gen_pages.
+static void wwe_note(uint64_t addr, uint64_t size, uint64_t n) {
+    if (!size || n == UINT64_MAX || n >= sizeof gen_pages / sizeof *gen_pages || addr + size > RT_ADDRESS_LIMIT) return;
+    uint32_t q = ++we_q ? we_q : ++we_q;
+    for (uint64_t k = 0; k < n; k++) reg_hit_q[gen_pages[k] >> REG_SHIFT] = q;
+    uint64_t done = vk_sync_fence_done(), end = addr + size;
+    for (uint64_t j = addr >> REG_SHIFT; j <= (end - 1) >> REG_SHIFT; j++) {
+        uint64_t ra = j << REG_SHIFT, rb = ra + (1ull << REG_SHIFT);
+        uint64_t bytes = (end < rb ? end : rb) - (addr > ra ? addr : ra);
+        if (!reg_es_n[j] && !reg_ws_n[j] && nwe_list < WE_TOP) we_list[nwe_list++] = (uint32_t)j;
+        if (reg_hit_q[j] == q) {
+            reg_ws_n[j]++;
+            if (reg_last[j]) we_gap[we_bucket(ww_ep - reg_last[j])]++;
+            continue;
+        }
+        reg_es_n[j]++;
+        if (reg_last[j] && !mem_frozen(ra)) we_age[we_bucket(ww_ep - reg_last[j])] += bytes;
+        int m = 0;
+        if (mem_frozen(ra)) m |= WE_FROZEN, reg_frz_ep[j] = ww_ep;
+        if (reg_last[j] && ww_ep - reg_last[j] < reg_idle(j)) m |= WE_CPU;
+        uint32_t ge = __atomic_load_n(&reg_gpu_ep[j], __ATOMIC_RELAXED);
+        if (__atomic_load_n(&reg_gpu[j], __ATOMIC_RELAXED) > done || (ge && ww_ep - ge < (uint32_t)freeze_idle)) m |= WE_GPU;
+        if (reg_ref_why[j]) m |= WE_REFUSED, we_why[reg_ref_why[j] & 7] += bytes;
+        if (!(m & WE_FROZEN) && reg_frz_ep[j] && ww_ep - reg_frz_ep[j] < WE_CHURN_SUBS) m |= WE_CHURN;
+        if (n) we_empty_r[m] += bytes;
+        else we_empty_q[m] += bytes;
+        we_src[ww_src][n != 0] += bytes;
+    }
+}
+
+static int we_cmp(const void *a, const void *b) {
+    uint32_t x = reg_es_n[*(const uint32_t *)a], y = reg_es_n[*(const uint32_t *)b];
+    return x < y ? 1 : x > y ? -1 : 0;
+}
+
+// gen_lock held exclusively (mirror_log): the census line, f frames since the last one; resets the counts.
+static void wwe_log(uint64_t frame, double f) {
+    static const char *const src[WS_N] = {"other", "presnap", "tex", "sync", "shadow", "freeze", "changed", "ahead", "census"};
+    static const char *const why[8] = {"-", "unwatched", "hold", "prot", "runs", "empty", "fail", "access"};
+    double M = 1048576.0, eq = 0, er = 0;
+    char cls[640] = "", by[400] = "", rf[200] = "", top[900] = "";
+    int o = 0;
+    for (int m = 0; m < WE_MASKS; m++) eq += (double)we_empty_q[m], er += (double)we_empty_r[m];
+    for (int m = 0; m < WE_MASKS && o < (int)sizeof cls - 64; m++) {
+        if (!we_empty_q[m] && !we_empty_r[m]) continue;
+        o += snprintf(cls + o, sizeof cls - o, " %s%s%s%s%s%s=%.1f/%.1f", m & WE_FROZEN ? "F" : "", m & WE_CPU ? "C" : "",
+                      m & WE_GPU ? "G" : "", m & WE_REFUSED ? "R" : "", m & WE_CHURN ? "K" : "", m ? "" : "idle",
+                      we_empty_q[m] / f / M, we_empty_r[m] / f / M);
+    }
+    o = 0;
+    for (int i = 0; i < WS_N && o < (int)sizeof by - 48; i++)
+        if (we_src[i][0] || we_src[i][1])
+            o += snprintf(by + o, sizeof by - o, " %s=%.1f/%.1f", src[i], we_src[i][0] / f / M, we_src[i][1] / f / M);
+    o = 0;
+    for (int i = 1; i < 8 && o < (int)sizeof rf - 32; i++)
+        if (we_why[i]) o += snprintf(rf + o, sizeof rf - o, " %s=%.1f", why[i], we_why[i] / f / M);
+    int distinct = 0, hot = 0;
+    for (int i = 0; i < nwe_list; i++)
+        if (reg_es_n[we_list[i]]) distinct++, hot += reg_es_n[we_list[i]] >= f;
+    qsort(we_list, (size_t)nwe_list, sizeof *we_list, we_cmp);
+    o = 0;
+    for (int i = 0; i < nwe_list && i < 12 && reg_es_n[we_list[i]] && o < (int)sizeof top - 72; i++) {
+        uint32_t j = we_list[i], ge = reg_gpu_ep[j];
+        o += snprintf(top + o, sizeof top - o, " %#llx:%.1f/%.1f,c%d,g%d,%s", (unsigned long long)j << REG_SHIFT,
+                      reg_es_n[j] / f, reg_ws_n[j] / f, reg_last[j] ? (int)(ww_ep - reg_last[j]) : -1,
+                      ge ? (int)(ww_ep - ge) : -1, why[reg_ref_why[j] & 7]);
+    }
+    char ag[400] = "";
+    o = 0;
+    for (int i = 0; i < 12 && o < (int)sizeof ag - 32; i++)
+        o += snprintf(ag + o, sizeof ag - o, "%s%.1f/%.1f", i ? " " : "", we_age[i] / f / M, we_gap[i] / f);
+    rt_log("mem: write-watch empty frame %llu: by log2 bucket of submissions since the CPU stamp (0, 1, 2-3, ... 1024+), "
+           "MiB scanned empty/regions found written a frame: %s", (unsigned long long)frame, ag);
+    rt_log("mem: write-watch empty frame %llu: per frame, MiB with no written page in empty queries/in finding queries: "
+           "%.1f/%.1f; by class (F frozen, C cpu within its idle wait, G gpu within %d subs, R refused, K churn):%s; by "
+           "consumer:%s; refused "
+           "by reason:%s; regions scanned empty %d (%d at least once a frame); top (empty/found scans a frame, subs since "
+           "cpu stamp, gpu write, refusal):%s",
+           (unsigned long long)frame, eq / f / M, er / f / M, freeze_idle, cls, by, rf, distinct, hot, top);
+    for (int i = 0; i < nwe_list; i++) reg_es_n[we_list[i]] = reg_ws_n[we_list[i]] = 0;
+    nwe_list = 0;
+    memset(we_empty_q, 0, sizeof we_empty_q), memset(we_empty_r, 0, sizeof we_empty_r);
+    memset(we_src, 0, sizeof we_src), memset(we_why, 0, sizeof we_why);
+    memset(we_age, 0, sizeof we_age), memset(we_gap, 0, sizeof we_gap);
+}
 
 static uint32_t *gen_slot(uint64_t page_addr, int create) {
     uint64_t ci = page_addr >> GEN_CHUNK_SHIFT;
@@ -927,8 +1074,16 @@ static void stamp_page(uint64_t a, uint32_t g) {
     uint32_t *s = gen_slot(a, 1);
     if (!s) return;
     *s = g;
-    reg_max[a >> REG_SHIFT] = g;
-    reg_last[a >> REG_SHIFT] = ww_ep;
+    uint64_t j = a >> REG_SHIFT;
+    reg_max[j] = g;
+    if (reg_frz_at[j]) {   // frozen since its last stamp: this write thawed it
+        if (freeze_fast && ww_ep - reg_frz_at[j] < (uint32_t)freeze_fast) {
+            if (!(reg_fs[j] & FS_CHURN)) n_churn++;
+            reg_fs[j] |= FS_CHURN;
+        } else reg_fs[j] &= (uint8_t)~FS_CHURN;
+        reg_frz_at[j] = 0;
+    }
+    reg_last[j] = ww_ep;
 }
 
 static void stamp_range(uint64_t lo, uint64_t hi, uint32_t g) {
@@ -943,6 +1098,26 @@ void vk_guest_written(uint64_t addr, uint64_t size) {
     plat_mutex_unlock(&gen_lock);
 }
 
+// gen_lock held exclusively, TOTK_FREEZE_FAST=check: region j is frozen and a query skips it. Any write-watch bit set
+// in it is a write no query collects while the region stays frozen; a region thawed meanwhile was written after the
+// skip, which the next query collects.
+static void freeze_check_region(uint64_t j) {
+    static uint64_t pg[64];
+    uint64_t n = mem_written_peek(j << REG_SHIFT, 1ull << REG_SHIFT, pg, sizeof pg / sizeof *pg);
+    n_chk_regions++;
+    if (!n || n == UINT64_MAX) return;
+    if (!mem_frozen(j << REG_SHIFT)) {
+        n_chk_raced += n;
+        return;
+    }
+    if (n_chk_missed < 8)
+        rt_log("mem: TOTK_FREEZE_FAST=check: frozen region %#llx has %llu written pages no query collected, first %#llx "
+               "(last stamp %u submissions ago, frozen %u ago, flags %d)", (unsigned long long)(j << REG_SHIFT),
+               (unsigned long long)n, (unsigned long long)pg[0], ww_ep - reg_last[j], reg_frz_at[j] ? ww_ep - reg_frz_at[j] : 0,
+               reg_fs[j]);
+    n_chk_missed += n;
+}
+
 int vk_mem_changed(uint64_t addr, uint64_t size, uint32_t since, uint32_t *now) {
     if (!size) { *now = since; return 0; }
     uint64_t lo = addr & ~0xfffull, hi = (addr + size + 0xfff) & ~0xfffull;
@@ -950,6 +1125,9 @@ int vk_mem_changed(uint64_t addr, uint64_t size, uint32_t since, uint32_t *now) 
     uint32_t g = ++gen_now;
     int tracked = 1, frozen = 1;
     for (uint64_t a = lo & ~((1ull << REG_SHIFT) - 1); a < hi && frozen; a += 1ull << REG_SHIFT) frozen = mem_frozen(a);
+    if (frozen && freeze_check && hi <= RT_ADDRESS_LIMIT)
+        for (uint64_t j = lo >> REG_SHIFT; j <= (hi - 1) >> REG_SHIFT; j++) freeze_check_region(j);
+    ww_src = WS_CHANGED;
     while (!frozen) {
         uint64_t n = ww_query(lo, hi - lo);
         if (n == UINT64_MAX) { tracked = 0; break; }
@@ -985,7 +1163,9 @@ static uint64_t snap_regions(uint64_t r0, uint64_t r1, uint32_t epoch) {
     for (uint64_t r = r0; r <= r1;) {
         if (snap_at[r] == epoch) { r++; continue; }
         if (mem_frozen(r << SNAP_SHIFT)) {   // nothing in it changed since its freeze
+            if (freeze_check) freeze_check_region(r);
             snap_at[r] = epoch, snap_untracked[r] = 0;
+            reg_frz_ep[r] = ww_ep;   // empty-scan census: churn
             r++;
             continue;
         }
@@ -1003,8 +1183,9 @@ static uint64_t snap_regions(uint64_t r0, uint64_t r1, uint32_t epoch) {
         calls++;
         for (uint64_t j = r; j <= k; j++) {
             snap_at[j] = epoch, snap_untracked[j] = (uint8_t)!tracked;
-            if (tracked && freeze_idle && ww_ep - reg_last[j] >= (uint32_t)freeze_idle &&
-                ww_ep - reg_tried[j] >= (uint32_t)freeze_idle) {
+            uint32_t idle = freeze_idle ? reg_idle(j) : 0;
+            if (tracked && idle && ww_ep - reg_last[j] >= idle &&
+                ww_ep - reg_tried[j] >= (reg_fs[j] & FS_REFUSED ? (uint32_t)freeze_idle : idle)) {
                 reg_tried[j] = ww_ep;
                 if (nfcand == cfcand) grow((void **)&fcand, &cfcand, sizeof *fcand);
                 fcand[nfcand++] = (uint32_t)j;
@@ -1027,6 +1208,7 @@ int vk_mem_changed_snap(uint64_t addr, uint64_t size, uint32_t since, uint32_t e
     if (excl) {
         plat_mutex_unlock_shared(&gen_lock);
         plat_mutex_lock(&gen_lock);
+        ww_src = WS_TEX;
         n_snap_calls += snap_regions(r0, r1, epoch);
     }
     int untracked = 0, changed = 0;
@@ -1120,6 +1302,7 @@ int vk_mem_span_inplace(const VkMemSpan *sp) {
 uint32_t vk_mem_ahead_observe(const uint64_t (*iv)[2], int n, uint8_t *untracked) {
     plat_mutex_lock(&gen_lock);
     uint32_t g = ++gen_now;
+    ww_src = WS_AHEAD;
     for (int i = 0; i < n; i++) {
         uint64_t lo = iv[i][0] & ~0xfffull, hi = (iv[i][1] + 0xfff) & ~0xfffull;
         int frozen = hi > lo && hi <= RT_ADDRESS_LIMIT;   // a frozen region changed in no page since its freeze
@@ -1377,6 +1560,7 @@ static void shadow_sync_pool(PoolRec *r) {
     }
     uint32_t epoch = shadow_snap ? vk_texture_epoch() : 0;
     uint64_t r0 = lo >> SNAP_SHIFT, r1 = (hi - 1) >> SNAP_SHIFT;
+    ww_src = WS_SHADOW;
     if (epoch && r1 < SNAP_REGIONS) {
         s_queries += snap_regions(r0, r1, epoch);   // stamps what the snapshot found, if the region was not seen yet
         int untracked = 0;
@@ -1949,6 +2133,7 @@ void vk_mem_dirty_submit(void) {
         for (; j < n && page_lo(dlist[j]) <= hi + DIRTY_GAP; j++)
             if (page_hi(dlist[j]) > hi) hi = page_hi(dlist[j]);
         queries++;
+        ww_src = WS_CENSUS;
         int ok = query_stamp(lo, hi, g);
         for (int k = i; k < j; k++) {
             dlist[k]->untracked = 0;
@@ -2161,6 +2346,15 @@ static void mirror_mode(int discrete, int host_import) {
     const char *fi = cfg_get("TOTK_FREEZE_IDLE");
     freeze_idle = fi && *fi ? atoi(fi) : 60;
     if (freeze_idle < 0) freeze_idle = 0;
+    const char *ff = cfg_get("TOTK_FREEZE_FAST");
+    freeze_check = ff && !strcmp(ff, "check");
+    freeze_fast = ff && *ff && !freeze_check ? atoi(ff) : 8;
+    if (freeze_fast < 0 || freeze_fast >= freeze_idle) freeze_fast = 0;
+    if (freeze_fast != 8 || freeze_check)
+        rt_log("mem: fast freeze: %s %d submissions idle before a freeze%s (TOTK_FREEZE_FAST, freeze_idle %d)",
+               freeze_fast ? "regions that have not churned wait" : "off: every region waits",
+               freeze_fast ? freeze_fast : freeze_idle,
+               freeze_check ? "; check: frozen regions a query skips are peeked" : "", freeze_idle);
     const char *sh = cfg_get("TOTK_SHADOW");
 #ifdef _WIN32
     shadow_on = sh && *sh ? strcmp(sh, "0") != 0 : plat_is_wine();
@@ -2371,6 +2565,7 @@ static void mirror_create(PoolRec *r) {
     char why[160];
     if (!mirror_fits(c, &room, n, 0, why, sizeof why)) return refuse(r, MR_BUDGET, why);
     plat_mutex_lock(&gen_lock);
+    ww_src = WS_SYNC;
     mrep.sync_queries += snap_regions(r0, r1, mepoch);
     int untracked = 0;
     for (uint64_t k = r0; k <= r1; k++) untracked |= snap_untracked[k];
@@ -2460,6 +2655,7 @@ static void mirror_sync(PoolRec *r) {
     if (excl) {
         plat_mutex_unlock_shared(&gen_lock);
         plat_mutex_lock(&gen_lock);
+        ww_src = WS_SYNC;
         mrep.sync_queries += snap_regions(r0, r1, mepoch);
     }
     uint32_t since = r->mgen;
@@ -2948,6 +3144,7 @@ static void gpu_writes(const PoolRec *r, uint64_t off, uint64_t size) {
     int frozen = 0;
     for (uint64_t j = a >> REG_SHIFT; j <= (b - 1) >> REG_SHIFT; j++) {
         if (__atomic_load_n(&reg_gpu[j], __ATOMIC_RELAXED) < f) __atomic_store_n(&reg_gpu[j], f, __ATOMIC_RELAXED);
+        __atomic_store_n(&reg_gpu_ep[j], __atomic_load_n(&ww_ep, __ATOMIC_RELAXED), __ATOMIC_RELAXED);   // census only
         frozen |= mem_frozen(j << REG_SHIFT);
     }
     if (frozen) mem_thaw(a, b - a), plat_inc64(&n_thaw_gpu);
@@ -3100,11 +3297,24 @@ static void freeze_pass(void) {
     uint64_t gpu_done = vk_sync_fence_done();
     for (int done = 0; nfcand && done < FREEZE_PER_SUB;) {
         uint64_t j = fcand[--nfcand], a = j << REG_SHIFT;
-        if (ww_ep - reg_last[j] < (uint32_t)freeze_idle || mem_frozen(a)) continue;
+        if (ww_ep - reg_last[j] < reg_idle(j) || mem_frozen(a)) continue;
         if (__atomic_load_n(&reg_gpu[j], __ATOMIC_RELAXED) > gpu_done) { plat_inc64(&n_frz_gpu); continue; }   // gpu_writes
         done++;
-        if (!mem_freeze(a)) { n_frz_refused++; continue; }
+        int ok = mem_freeze(a);
+        reg_ref_why[j] = (uint8_t)(ok ? 0 : mem_freeze_refusal());
+        if (!ok) {
+            n_frz_refused++;
+            // A file read or pool import in flight ends within milliseconds and the refusal walked no page: the region
+            // is tried again after its idle wait, not after freeze_idle.
+            if (reg_ref_why[j] != MEM_FRZ_ACCESS) reg_fs[j] |= FS_REFUSED;
+            continue;
+        }
+        reg_fs[j] &= (uint8_t)~FS_REFUSED;
+        reg_frz_ep[j] = ww_ep;
+        ww_src = WS_FREEZE;
+        reg_frz_at[j] = 0;   // the pages written before the protection took effect are no thaw
         query_stamp(a, a + (1ull << REG_SHIFT), ++gen_now);
+        reg_frz_at[j] = ww_ep;
     }
 }
 
@@ -3208,6 +3418,7 @@ void vk_mem_mirror_begin(void) {
     plat_mutex_lock_shared(&pool_lock);
     plat_mutex_lock(&gen_lock);
     ww_ep++;
+    ww_src = WS_PRESNAP;
     uint64_t b0 = ww_bytes;
     for (int i = 0; i < nm; i++) {
         const PoolRec *r = mlist[i];
@@ -3720,19 +3931,28 @@ static void mirror_log(uint64_t frame) {
     plat_mutex_lock(&gen_lock);
     uint64_t wc = ww_calls, wb = ww_bytes, wt = ww_ticks, dc = ww_dirty_calls, dt = ww_dirty_ticks, wp = ww_pages;
     ww_pages = 0;
-    uint64_t nr = n_frz_refused;
-    ww_calls = ww_bytes = ww_ticks = ww_dirty_calls = ww_dirty_ticks = n_frz_refused = 0;
-    plat_mutex_unlock(&gen_lock);
+    uint64_t nr = n_frz_refused, nch = n_churn, ckr = n_chk_regions, ckm = n_chk_missed, ckx = n_chk_raced;
+    ww_calls = ww_bytes = ww_ticks = ww_dirty_calls = ww_dirty_ticks = n_frz_refused = n_churn = 0;
+    n_chk_regions = n_chk_missed = n_chk_raced = 0;
     double wf = frame > ww_last ? (double)(frame - ww_last) : 1.0;
+    if (rt_trace & RT_TRACE_PERF) wwe_log(frame, wf);
+    plat_mutex_unlock(&gen_lock);
     ww_last = frame;
-    uint64_t fz, ff, ft, fo;
+    uint64_t fz, ff, ft, fo, rd, rr;
     mem_freeze_stats(&fz, &ff, &ft, &fo);
+    mem_access_stats(&rd, &rr);
     if (rt_trace & RT_TRACE_PERF)
         rt_log("mem: write-watch frame %llu: per frame, every consumer: %.1f queries over %.1f MiB, %.3f ms (%.1f found "
                "%.0f written pages, %.3f ms); frozen %.0f MiB; since the last line: freezes %llu, thaws by a write %llu, by a file read "
-               "or mapping change %llu, refused %llu",
+               "or mapping change %llu, refused %llu (%llu for a file read or pool import in flight, of %llu), regions that churned "
+               "under the fast freeze %llu",
                (unsigned long long)frame, wc / wf, wb / wf / 1048576.0, qpc_ms(wt) / wf, dc / wf, wp / wf, qpc_ms(dt) / wf,
-               fz * 2.0, (unsigned long long)ff, (unsigned long long)ft, (unsigned long long)fo, (unsigned long long)nr);
+               fz * 2.0, (unsigned long long)ff, (unsigned long long)ft, (unsigned long long)fo, (unsigned long long)nr,
+               (unsigned long long)rr, (unsigned long long)rd, (unsigned long long)nch);
+    if (freeze_check)
+        rt_log("mem: TOTK_FREEZE_FAST=check frame %llu: frozen regions peeked %llu, written pages no query collected %llu "
+               "(missed), written in regions thawed during the peek %llu", (unsigned long long)frame,
+               (unsigned long long)ckr, (unsigned long long)ckm, (unsigned long long)ckx);
     int64_t kg = plat_xchg64(&n_frz_gpu, 0), tg = plat_xchg64(&n_thaw_gpu, 0);
     if (kg || tg)   // gpu_writes: before this, every count here was a region frozen under a GPU write
         rt_log("mem: frame %llu: regions the GPU writes, since the last line: %lld kept from freezing, %lld frozen ones "
