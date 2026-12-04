@@ -1345,9 +1345,9 @@ static void dt_log(void) {
 //   allocated sets are bound. A pipeline with a storage binding built on every draw never takes it: a written one has
 //   side effects each draw needs, and one whose address a uniform block holds changes without any bind op.
 // check: takes both decisions beside the full path. Where the epoch says unchanged the generations are read in full
-// and compared (a difference counts as missed, or as raced when the epoch moved by the time it is seen); every draw the
-// fast path would take runs bind_resources and is compared with what the skip leaves (descriptors and their census,
-// set commands, bound sets). Counts every 600 frames (bf_census).
+// and compared (a difference counts as raced when the epoch moves within 50 ms, a writer between its two stores, else as
+// missed); every draw the fast path would take runs bind_resources and is compared with what the skip leaves
+// (descriptors and their census, set commands, bound sets). Counts every 600 frames (bf_census).
 static struct {
     int mode, cur;   // cur: the side of the submission being recorded (0 off, 1 on, 3 check)
     uint64_t frame, frames, draws, eq, would, ep_cmp, ep_missed, ep_raced, f_cmp, f_differ;
@@ -4945,8 +4945,13 @@ static void bf_epoch_check(const VkExec *ex, uint64_t gt[4], uint64_t gb[4], uin
     bi_gt(ex, ft), bi_gb(ex, fb);
     BF.ep_cmp++;
     if (memcmp(ft, gt, sizeof ft) || memcmp(fb, gb, sizeof fb)) {
-        // A writer between its generation store and its epoch bump: the epoch moves right after.
-        if (__atomic_load_n(&vk_bind_epoch.v, __ATOMIC_ACQUIRE) != e) {
+        // A writer between its generation store and its epoch bump: the epoch moves right after. The writer may be
+        // preempted between the two stores, so wait for the bump up to 50 ms (check mode only) before calling the
+        // change missed: missed then means a generation that moved with no bump behind it.
+        uint64_t t0 = plat_now_ns(), now;
+        while ((now = __atomic_load_n(&vk_bind_epoch.v, __ATOMIC_ACQUIRE)) == e && plat_now_ns() - t0 < 50000000u)
+            plat_yield();
+        if (now != e) {
             BF.ep_raced++;
         } else if (BF.ep_missed++ < 8) {
             rt_log("bind fast check: %s: the epoch %llu did not move, yet G_tex %llx %llx %llx %llx / G_buf %llx %llx %llx "
