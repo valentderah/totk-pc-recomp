@@ -424,7 +424,7 @@ static void completion_main(void *arg) {
             // before it a thread starting to wait would sleep through the whole prepare. A thread this publish woke goes
             // into its fence write-back now and would wait on the texture lock for the same deswizzle it does itself:
             // then nothing is prepared. A write-back that starts during the prepare makes it stop at the next target.
-            int woken = vk_texture_wb_prep_on() && wait_woken(reached);
+            int woken = wait_woken(reached);
             plat_mutex_unlock(&st_lock);
             vk_texture_eager_prepare(woken);
             plat_mutex_lock(&st_lock);
@@ -788,7 +788,7 @@ static int fence_wait_impl(uint64_t value, uint64_t timeout_ns) {
         ok = 0;   // never submitted nor queued: never reached (as in the null back end)
     } else {
         uint64_t t0 = kern_now_ns();
-        int slot = done < value && vk_texture_wb_prep_on() ? wait_add(value) : -2;   // only TOTK_WB_PREP reads them
+        int slot = done < value ? wait_add(value) : -2;
         while (done < value) {
             if (timeout_ns < (1ull << 62)) {
                 uint64_t el = kern_now_ns() - t0;

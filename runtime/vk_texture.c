@@ -1657,16 +1657,13 @@ static uint64_t sync_waits, sync_waits_prep, sync_wait_ns;   // atomic: lock_syn
 static uint8_t *prep_rows;   // tex_lock: rows of one snapshot part
 static size_t prep_rows_cap;
 static void prep_log(const char *when);   // the counters above in one line (under tex_lock)
-static int wb_prep_mode(void);
 
 // The fence write-backs after a wait (vk_backend.c vk_be_cpu_synced), on the game thread: a lock another thread holds
 // is waited for with prep_yield raised, so TOTK_WB_PREP's prepare stops at its next target, and counted for its line
 // (sync_waits; sync_waits_prep while the prepare held it). An uncontended take costs what lock() does.
 static void lock_synced(void) {
     if (!__atomic_load_n(&tex_ready, __ATOMIC_ACQUIRE)) plat_once(&tex_once, tex_init, NULL);
-    if (!wb_prep_mode()) {   // off: the plain lock, as before TOTK_WB_PREP
-        plat_rmutex_lock(&tex_lock);
-    } else if (!plat_rmutex_trylock(&tex_lock)) {
+    if (!plat_rmutex_trylock(&tex_lock)) {
         int behind = __atomic_load_n(&prep_holding, __ATOMIC_RELAXED);
         __atomic_add_fetch(&prep_yield, 1, __ATOMIC_RELAXED);
         uint64_t t0 = plat_now_ns();
@@ -1694,8 +1691,6 @@ static int wb_prep_mode(void) {
     }
     return exp;
 }
-int vk_texture_wb_prep_on(void) { return wb_prep_mode() != 0; }
-
 enum { EAGER_LOG_MAX = 20 };
 
 static void eager_release(Tex *e);
