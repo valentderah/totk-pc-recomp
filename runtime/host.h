@@ -172,10 +172,6 @@ uint64_t mem_written_peek(uint64_t addr, uint64_t size, uint64_t *pages, uint64_
 int mem_freeze(uint64_t a);                                // makes the 2 MiB region at a (2 MiB aligned, watched,
                                                            // committed PAGE_READWRITE) read-only until a write or
                                                            // mem_thaw thaws it; 1 frozen (or already), 0 refused
-enum { MEM_FRZ_UNWATCHED = 1, MEM_FRZ_HOLD, MEM_FRZ_PROT, MEM_FRZ_RUNS, MEM_FRZ_EMPTY, MEM_FRZ_FAIL };
-int mem_freeze_refusal(void);                              // why the last mem_freeze refused: unaligned or not watched,
-                                                           // a mem_thaw held it thawed, a page not read-write, over 16
-                                                           // runs, no committed page, the protection failed; 0 froze
 int mem_frozen(uint64_t a);                                // the 2 MiB region of a is frozen: no page in it changed
                                                            // since its freeze
 void mem_thaw(uint64_t a, uint64_t n);                     // makes the frozen regions over [a, a+n) writable again;

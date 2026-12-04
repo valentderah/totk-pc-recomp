@@ -117,8 +117,6 @@ void mem_thaw(uint64_t a, uint64_t n) {
     heap_commit_range(a, n);
 }
 
-static volatile int frz_why;   // why the last mem_freeze refused (MEM_FRZ_*), 0 when it froze
-
 // frz_lock held exclusively. Makes the committed pages of region r read-only when every one of them is read-write;
 // reserved holes (heap pages given back) stay as they are, and thaw_locked finds the read-only runs again.
 static int freeze_locked(uint64_t r) {
@@ -127,31 +125,25 @@ static int freeze_locked(uint64_t r) {
     for (uint64_t x = a, y; x < end; x = y) {
         int st = plat_mem_state(x, end, &y);
         if (st >= PLAT_PROT_NONE) {
-            if (st != PLAT_PROT_RW) return frz_why = MEM_FRZ_PROT, 0;
-            if (n == 16) return frz_why = MEM_FRZ_RUNS, 0;
+            if (st != PLAT_PROT_RW || n == 16) return 0;
             run[n][0] = x, run[n][1] = y, n++;
-        } else if (st != PLAT_MEM_RESERVED) return frz_why = MEM_FRZ_PROT, 0;
+        } else if (st != PLAT_MEM_RESERVED) return 0;
     }
     for (int i = 0; i < n; i++)
         if (!plat_mem_protect(run[i][0], run[i][1] - run[i][0], PLAT_PROT_READ)) {
             while (i--) plat_mem_protect(run[i][0], run[i][1] - run[i][0], PLAT_PROT_RW);
-            return frz_why = MEM_FRZ_FAIL, 0;
+            return 0;
         }
-    if (!n) frz_why = MEM_FRZ_EMPTY;
     return n > 0;
 }
 
-int mem_freeze_refusal(void) { return frz_why; }
-
 int mem_freeze(uint64_t a) {
-    frz_why = MEM_FRZ_UNWATCHED;
     if ((a & (FRZ_SIZE - 1)) || !watched(a, FRZ_SIZE)) return 0;
     uint64_t r = a >> FRZ_SHIFT;
     int ok = 0;
-    frz_why = 0;
     plat_mutex_lock(&frz_lock);
     if (frz[r]) ok = 1;
-    else if (thaw_ms[r] && (int32_t)((uint32_t)plat_now_ms() - thaw_ms[r]) < (int32_t)FRZ_HOLD_MS) ok = 0, frz_why = MEM_FRZ_HOLD;   // |1 may be ahead
+    else if (thaw_ms[r] && (int32_t)((uint32_t)plat_now_ms() - thaw_ms[r]) < (int32_t)FRZ_HOLD_MS) ok = 0;   // |1 may be ahead
     else if (freeze_locked(r)) {
         __atomic_store_n(&frz[r], 1, __ATOMIC_RELEASE);
         plat_inc32(&nfrz);
