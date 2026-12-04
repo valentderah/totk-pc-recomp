@@ -2967,13 +2967,33 @@ static void fs_check(VkExec *ex, const VkDescSlot *d, uint32_t nd) {
            in ? (unsigned long long)d[at].w[1] : 0ull, in ? (unsigned long long)d[at].w[2] : 0ull);
 }
 
-// Writes allocated set s from its packed descriptors d: through the layout's update template, or with the write
-// structs w[i0..i1) when it has none.
-static void write_set(const VkPipeInfo *info, uint32_t s, VkDescriptorSet set, const VkDescSlot *d, VkWriteDescriptorSet *w,
-                      uint32_t i0, uint32_t i1) {
+// TOTK_DESCWRITE (default 0, ab): a template write of an allocated set goes to the recorder thread as a packet ahead of
+// the set's bind (vk_rec.c rec_set_tpl), so the driver's descriptor write (on A ~2.4% of the render thread on the
+// islands, all of it in vkUpdateDescriptorSetWithTemplate under write_set) runs off the replay. The GPU sees the same
+// writes: the set is new from this submission's pools, written once before its bind in the recorder's call order, and
+// its pool is reset only after the submission completed (cb_done), which follows the recorder's submit.
+static int desc_write_mode(void) {
+    static int mode = -1;
+    if (mode < 0) {
+        int m = rt_knob("DESCWRITE", "0");
+        if (m) rt_log("vk_exec: descriptor set template writes are made by the recorder thread%s (TOTK_DESCWRITE)",
+                      m == 2 ? " in the B blocks (TOTK_AB)" : "");
+        mode = m;
+    }
+    return mode;
+}
+
+// Writes allocated set s from its packed descriptors d (bytes of them): through the layout's update template, or with
+// the write structs w[i0..i1) when it has none. With TOTK_DESCWRITE on, the template write is queued on ex->cb's
+// recorder instead (made at once when the recorder does not record ex->cb).
+static void write_set(const VkExec *ex, const VkPipeInfo *info, uint32_t s, VkDescriptorSet set, const VkDescSlot *d,
+                      uint32_t bytes, VkWriteDescriptorSet *w, uint32_t i0, uint32_t i1) {
     if (i1 == i0) return;
     if (info->tpl[s]) {
-        vk_pipeline_update_tpl_fn()(vk_ctx()->device, set, info->tpl[s], d);
+        if (RT_KNOB_ON(desc_write_mode()))
+            rec_set_tpl(vk_pipeline_update_tpl_fn(), ex->cb, vk_ctx()->device, set, info->tpl[s], d, bytes);
+        else
+            vk_pipeline_update_tpl_fn()(vk_ctx()->device, set, info->tpl[s], d);
         return;
     }
     for (uint32_t k = i0; k < i1; k++) w[k].dstSet = set;
@@ -3468,7 +3488,7 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
             }
         } else if (!gfx || s > 1) {
             VkDescriptorSet set = alloc_set(ex, s ? info->set_layout1 : info->set_layout);
-            write_set(info, s, set, ds, w, i0, i1);
+            write_set(ex, info, s, set, ds, dbytes, w, i0, i1);
             vkCmdBindDescriptorSets(ex->cb, info->bind_point, info->layout, s, 1, &set, 0, NULL);
         } else {
             VkDescriptorSetLayout sl = s ? info->set_layout1 : info->set_layout;
@@ -3477,7 +3497,7 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
                        (s == 1 && fkeep);   // fcand checked ds_last[1]
             if (!kept && (!set || D->B.ds_last_layout[s] != sl || D->DS.n[s] != dbytes || MX_NE(D->DS.sig[s], ds, dbytes))) {
                 set = bim == 1 && !ex->chunked && !bid_sparse ? alloc_set_batched(ex, sl) : alloc_set(ex, sl);
-                write_set(info, s, set, ds, w, i0, i1);
+                write_set(ex, info, s, set, ds, dbytes, w, i0, i1);
                 D->B.ds_last[s] = set, D->B.ds_last_layout[s] = sl, D->DS.n[s] = dbytes;
                 MX_CPY(D->DS.sig[s], ds, dbytes);
                 D->BS.set_new++;
