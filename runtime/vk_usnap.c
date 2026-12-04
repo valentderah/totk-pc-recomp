@@ -562,12 +562,11 @@ static struct {
     int32_t *reg;
     uint32_t n, cap;
     int on;                     // the arrays describe this submission
-    uint64_t serial;
+    uint64_t serial;            // numbers the submissions: bumped by every vk_usnap_begin, whichever way it builds
 } BR = {.mode = -1};
 
 static void binds_build(void) {
     BR.on = 0;
-    BR.serial++;
     if (!BR.cur || !BR.list || !IX.ok) return;
     if (BR.cap < BR.nlist) {
         uint32_t c = BR.cap ? BR.cap : 4096;
@@ -734,7 +733,10 @@ void vk_usnap_begin(const uint64_t *handles, int n, uint64_t fence) {
                    BR.mode == 3 ? "check" : BR.mode == 2 ? "in the B blocks (TOTK_AB)" : "on",
                    F.mode ? "" : "; without TOTK_USNAP_FAST no snapshot has the bind list, so it does nothing");
     }
-    BR.cur = BR.mode == 3 ? 3 : RT_KNOB_ON(BR.mode) ? 1 : 0, BR.on = 0, BR.list = NULL;
+    // A new serial before any way out: a slot's region (vk_exec_draw.c ub_cursor, UbSlot.rserial) taken in an earlier
+    // submission indexes that submission's U.reg, so it must not match in one built the old way (build_fast failed,
+    // the A blocks of TOTK_USNAP_FAST=ab) or with no snapshot at all, where binds_build does not run.
+    BR.cur = BR.mode == 3 ? 3 : RT_KNOB_ON(BR.mode) ? 1 : 0, BR.on = 0, BR.list = NULL, BR.serial++;
     U.on = 0, U.fence = fence, U.gen++, U.fast_now = 0;
     vk_bind_epoch_bump();
     IX.ok = 0;

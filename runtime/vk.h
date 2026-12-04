@@ -333,8 +333,8 @@ void vk_usnap_hits_add(uint64_t n);
 // TOTK_USNAP_BINDS (vk_usnap.c, default 0): a snapshot built by TOTK_USNAP_FAST from the submit's uniform bind list also
 // gets the region of each bind, in op order, from its direct index, the one vk_usnap_find would probe for that address
 // during the replay. vk_usnap_binds: that list for the submission being replayed (0, n 0: none); mode, set either way:
-// 0 off, 1 on, 3 check, this submission's side; serial: numbers the snapshots, so a region taken under an older one is
-// never used.
+// 0 off, 1 on, 3 check, this submission's side; serial: numbers the submissions (every vk_usnap_begin, the list built
+// or not), so a region taken in an older one is never used.
 typedef struct { const uint64_t *addr; const int32_t *reg; uint32_t n; int mode; uint64_t serial; } VkUsnapBinds;
 int vk_usnap_binds(VkUsnapBinds *b);
 // vk_usnap_find from a region of the list above instead of the index probe; the same answer for the same address.

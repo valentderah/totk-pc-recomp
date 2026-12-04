@@ -2040,7 +2040,9 @@ static VkDescriptorBufferInfo ubo_info(VkExec *ex, int st, int slot) {
                 }
                 if (u) u->addr = b->addr, u->size = b->size, u->ovgen = OV.gen, u->ovfence = ex->fence;
             }
-            int r = u && u->rserial == D->UC.serial && u->raddr == b->addr, found;
+            // the slot's region only while this submission's list is in step (UC.ok: built, and the walk matched it so
+            // far) and the region was taken from it (rserial: vk_usnap_begin bumps the serial for every submission)
+            int r = u && D->UC.ok && u->rserial == D->UC.serial && u->raddr == b->addr, found;
             if (r && um == 1) {   // the region the snapshot build gave this bind
                 found = vk_usnap_find_reg(u->reg, b->addr, n, UINT32_MAX, align, &bi, &D->usnap_hits);
             } else {
