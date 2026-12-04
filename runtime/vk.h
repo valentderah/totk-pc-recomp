@@ -629,6 +629,21 @@ uint64_t vk_texture_last_write(const tex_t *t);    // timeline value of the newe
 size_t vk_texture_texel_span(const tex_t *t, const view_t *v, const NVNcopyRegion *r, uint64_t row, uint64_t img);   // bytes ReadTexels spans; 0 for a bad region
 int vk_texture_small_dirty(void);                   // a small mirrored target holds GPU texels its storage lacks
 void vk_texture_write_back_small(uint64_t fence);   // writes those rendered by work up to fence back to storage
+// TOTK_WB_NODRAIN (vk_backend.c vk_be_cpu_synced): vk_texture_write_back_small when every target it would write back
+// takes its texels from a finished eager snapshot, so the write-back records and submits no GPU work. -1: some target
+// needs a GPU read (or the eager snapshots are off), nothing was done and the caller drains the present and calls
+// vk_texture_write_back_small. Else the targets written back; *flushed is 1 when the write-back still recorded a GPU
+// read (a broken promise the caller counts). chk non-NULL (check mode): *chk gets what vk_texture_write_back_small_verify
+// compares.
+typedef struct VkWbCheck VkWbCheck;
+int vk_texture_write_back_small_ready(uint64_t fence, int *flushed, VkWbCheck **chk);
+// Check mode, after the caller drained the present, with no lock held: reads each target written back by the ready
+// call from its image with a blocking GPU read and compares the storage bytes that read gives with the bytes the ready
+// call left in storage; also counts dirty targets up to the call's fence still not written back. Adds to out
+// (VK_WBV_*) and frees chk. MOVED: rendered again, written or dropped since, not compared; SHARED: storage overlaps
+// another target of the same call, not compared.
+enum { VK_WBV_COMPARED, VK_WBV_DIFFER, VK_WBV_MOVED, VK_WBV_SHARED, VK_WBV_MISSED, VK_WBV_N };
+void vk_texture_write_back_small_verify(VkWbCheck *chk, uint64_t out[VK_WBV_N]);
 // TOTK_SYNC_AHEAD=1 in place: the newest value in (lo, hi] that rendered a dirty small target not written back in the
 // last 16 frames (a one-off read), else 0
 uint64_t vk_texture_oneshot(uint64_t lo, uint64_t hi);
@@ -637,6 +652,9 @@ uint64_t vk_texture_oneshot(uint64_t lo, uint64_t hi);
 // cb VK_NULL_HANDLE: the value recorded no part, the candidates for it are dropped.
 void vk_texture_eager_record(VkCommandBuffer cb, uint64_t fence);
 void vk_texture_eager_log(void);                     // once at exit: TOTK_WB_EAGER counts
+// TOTK_WB_PREP: the completion thread, after publishing a done value, builds the storage bytes of the snapshot targets
+// whose value is done into private buffers for the next fence write-back (only tries the texture lock)
+void vk_texture_eager_prepare(void);
 void vk_texture_debug(const VkTexImage *img, uint32_t *uploads, int *last_change, int *pages_written);   // vk_dump
 int vk_texture_slot_swz(int id, uint8_t swz[4]);    // vk_dump: swizzle of the descriptor in slot id
 int vk_texture_read_image(const tex_t *t, const view_t *v, const NVNcopyRegion *r, uint8_t *dst, uint64_t row,
@@ -734,6 +752,7 @@ void rdoc_init(void);                     // runtime/rdoc.c: TOTK_RDOC debug cap
 int rdoc_active(void);
 void rdoc_after_present(uint64_t frame);
 void vk_present_drain(void);               // returns once every queued present was submitted to gfx_queue
+int vk_present_queued(void);               // a present is waiting for or in its blit submission (vk_present_drain would wait)
 int vk_replay_async(void);                 // TOTK_REPLAY_ASYNC (default 0): submissions replay on the replay thread
 void vk_program_release(const prog_t *p);  // GfxBackend.program_release: vk_pipeline.c; weak no-op in vk_backend.c
 void vk_backend_shutdown(void);            // presents, vk_sync_shutdown, vk_mem_shutdown, vk_shutdown in that order

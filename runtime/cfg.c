@@ -437,6 +437,8 @@ static const char *const known[] = {
     "WB_EXACT",
     "WB_FENCE_LIMIT",
     "WB_MERGE",
+    "WB_NODRAIN",
+    "WB_PREP",
     "WINDOW_SIZE",
     "XLATE",
     "XLATE_ID",
