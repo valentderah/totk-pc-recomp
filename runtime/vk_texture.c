@@ -148,6 +148,15 @@ static uint32_t agen_idx(uint64_t addr) { return (uint32_t)(addr * 0x9E3779B97F4
 // submissions too. Callers hold tex_lock, the only writer.
 static void slots_gen_publish(void) { __atomic_store_n(&slots_gen, slots_gen + 1, __ATOMIC_RELEASE); }
 
+// TOTK_BIND_INC=check (vk_texture_note_registers): the last registrations, so a check-mode mismatch on a slot that moved
+// during the draw can name the thread that registered it (vk_texture_registers). Off in every other mode: the register
+// path then tests one flag. Texture lock held for both writes and reads.
+#define REG_RING 64
+static struct { uint32_t gen, tid; int32_t id; } reg_ring[REG_RING];
+static uint32_t reg_ring_n;
+static int reg_ring_on;
+void vk_texture_note_registers(int on) { reg_ring_on = on; }
+
 static void tex_gen_bump(uint64_t addr) {
     if (!++tex_gen) tex_gen = 1;
     uint32_t *g = &agen[agen_idx(addr)];
@@ -1743,6 +1752,10 @@ void vk_texture_register(int id, const tex_t *t, const view_t *v) {
     if (v) s->v = *v;
     else memset(&s->v, 0, sizeof s->v);
     slots_gen_publish();   // after the slot's token (sinfo): see slots_gen_publish
+    if (reg_ring_on) {
+        __typeof__(reg_ring[0]) *m = &reg_ring[reg_ring_n++ % REG_RING];
+        m->gen = slots_gen, m->tid = plat_thread_id(), m->id = id;
+    }
     unlock();
 }
 
@@ -1797,6 +1810,21 @@ static Tex *slot_resolve(TexSlot *s, view_t *view, int *has_view, uint32_t pos) 
 void vk_texture_lock(void) { lock(); }
 void vk_texture_unlock(void) { unlock(); }
 uint32_t vk_texture_slots_gen(void) { return __atomic_load_n(&slots_gen, __ATOMIC_ACQUIRE); }   // slots_gen_publish
+
+size_t vk_texture_registers(char *buf, size_t n, uint32_t since) {
+    size_t o = 0;
+    if (n) buf[0] = 0;
+    lock();
+    for (uint32_t i = reg_ring_n > REG_RING ? reg_ring_n - REG_RING : 0; i < reg_ring_n && o + 1 < n; i++) {
+        const __typeof__(reg_ring[0]) *m = &reg_ring[i % REG_RING];
+        if ((int32_t)(m->gen - since) <= 0) continue;
+        int w = snprintf(buf + o, n - o, "%sslot %d to %#x on tid %u", o ? ", " : "", m->id, m->gen, m->tid);
+        if (w < 0) break;
+        o += (size_t)w < n - o ? (size_t)w : n - o - 1;
+    }
+    unlock();
+    return o;
+}
 
 uint64_t vk_texture_slot_token(int id) {
     const uint64_t *si = __atomic_load_n(&sinfo, __ATOMIC_ACQUIRE);

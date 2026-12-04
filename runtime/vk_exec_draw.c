@@ -534,6 +534,10 @@ typedef struct {
     uint64_t sh_keep, sh_memo, fb_n, fb_keep, fb_memo, vb_skip, pg_hit;
     uint64_t mism, mism_total, checked;
     uint64_t ckart;                      // check: kept bindings not compared, an earlier check-only build moved their generations
+    // check: kept texture descriptors that differ from the full path while the slot generation moved after the draw
+    // read it (bgt), mostly a game thread registering the slot under the draw, which off mode races the same way.
+    // Not in mism (bi_slot_moved).
+    uint64_t slot_mv, slot_mv_total;
     // TOTK_BIND_DIRTY=check: prepared graphics draws (all), those bind_inc keeps from (inc), those the dirty map was
     // compared on (draws) and their bindings, bindings bi_again builds that the map left out (mism, also counted in
     // BiCensus.mism), draws on would give a second pass (a generation moved during the draw). Kept across the
@@ -548,6 +552,7 @@ static int bind_inc_base(void);
 static int bim_base = -1, bim_cur;   // bind_inc_base, bind_inc_mode
 static int bid_sparse;               // TOTK_BIND_DIRTY: sparse binding visits, sets allocated one at a time
 static void bi_mismatch(struct VkExec *ex, int kind, const char *fmt, ...);
+static void bi_slot_moved(struct VkExec *ex, const char *fmt, uint32_t since, ...);
 
 // TOTK_BIND_INC: what building one descriptor counted (count_use; n 0: nothing, more than 1: never kept) and whether it
 // copied guest bytes into transient memory (vol: a rebuild may differ, so it is never kept).
@@ -3479,6 +3484,20 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
                 if (!memcmp(&D->BI.old[nd + k], &o[k], sizeof *o) && mo->n == mn->n &&
                     (!mn->n || (mo->cls == mn->cls && mo->use == mn->use && mo->bytes == mn->bytes)))
                     continue;
+                // A kept texture binding implies bgt equals the last build's G_tex, so the slot generation the draw
+                // read before its lookups (bgt[0] high half) is the one the kept descriptor was built under. Moved
+                // since: the slot was registered again (or an entry at its storage changed) during this draw, after
+                // on would have stopped looking; off mode's lookup races the same change. Not moved: a change the
+                // generation missed, a real bind_inc bug.
+                uint32_t g0 = (uint32_t)(bgt[0] >> 32), gnow = kind == 1 ? vk_texture_slots_gen() : g0;
+                if (gnow != g0) {
+                    bi_slot_moved(ex, "binding %u (stage %d, slot %d + %u, set %u): kept %016llx, built %016llx; slot "
+                                  "generation %#x at the draw's read, %#x before its own lookups, %#x now", g0,
+                                  (unsigned)b->binding, st, r ? r->slot : -1, k, set_of,
+                                  (unsigned long long)D->BI.old[nd + k].w[0], (unsigned long long)o[k].w[0], g0,
+                                  ckdep & BI_TEX ? (unsigned)(ckg[0] >> 32) : 0u, gnow);
+                    break;
+                }
                 bi_mismatch(ex, BIM_DESC, "binding %u (stage %d, kind %d, slot %d + %u, set %u): kept %016llx %016llx %016llx, "
                             "built %016llx %016llx %016llx; census %d/%d/%llu x%u, now %d/%d/%llu x%u; its own build "
                             "moved the generations %d, the pipeline writes storage %d", (unsigned)b->binding,
@@ -3947,6 +3966,7 @@ static int bind_inc_base(void) {
         int dm = !strcmp(dv, "check") ? 2 : !strcmp(dv, "ab") ? 3 : *dv && strcmp(dv, "0") && strcmp(dv, "off") ? 1 : 0;
         if (dm) {
             bid_sparse = 1, bim_base = dm;
+            vk_texture_note_registers(dm == 2);
             rt_log("vk_exec: per-binding dirty tracking (TOTK_BIND_DIRTY) %s",
                    dm == 3 ? "in the B blocks (TOTK_AB)" : dm == 2 ? "check" : "on");
             return bim_base;
@@ -3956,6 +3976,7 @@ static int bind_inc_base(void) {
         rt_log("vk_exec: incremental draw preparation (TOTK_BIND_INC) %s",
                m == 3 ? "in the B blocks (TOTK_AB)" : m == 2 ? "check" : m ? "on" : "off");
         bim_base = m;
+        vk_texture_note_registers(m == 2);
     }
     return bim_base;
 }
@@ -4011,6 +4032,23 @@ static void bi_mismatch(VkExec *ex, int kind, const char *fmt, ...) {
            (unsigned long long)D->BC.draws, D->B.bi_valid);
 }
 
+// check mode: a kept texture descriptor differs from the full path, but the slot generation moved after the draw read
+// it (since): counted apart from the mismatches, the first 8 logged with the registrations made since.
+static void bi_slot_moved(VkExec *ex, const char *fmt, uint32_t since, ...) {
+    static volatile int32_t logged;
+    VkExecDraw *D = ex->draw;
+    D->BC.slot_mv++, D->BC.slot_mv_total++;
+    if (__atomic_fetch_add(&logged, 1, __ATOMIC_RELAXED) >= 8) return;
+    char msg[320], regs[512];
+    va_list ap;
+    va_start(ap, since);
+    vsnprintf(msg, sizeof msg, fmt, ap);
+    va_end(ap);
+    vk_texture_registers(regs, sizeof regs, since);
+    rt_log("bind_inc check: frame %llu: kept descriptor differs, slot moved during the draw: %s; registrations since: %s",
+           (unsigned long long)__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), msg, regs[0] ? regs : "none");
+}
+
 static double bi_pct(uint64_t n, uint64_t of) { return of ? 100.0 * (double)n / (double)of : 0; }
 
 static void bi_log(BiCensus *c) {
@@ -4030,11 +4068,13 @@ static void bi_log(BiCensus *c) {
            bi_pct(c->mv[8], c->draws), bi_pct(c->mv[9], c->draws), c->slots[0] / d, c->slots[1] / d, c->slots[2] / d,
            c->slots[3] / d, c->slots[4] / d);
     rt_log("bind_inc: kept (%% of draws): shaders %.1f (memo today %.1f), pipeline state %.1f, vertex buffers %.1f, "
-           "feedback scan %.1f of %.1f (today %.1f); mismatches %.2f a frame, %llu in all, %.0f kept results checked a frame, "
-           "%.2f not compared (a check-only build moved their generations)",
+           "feedback scan %.1f of %.1f (today %.1f); mismatches %.2f a frame, %llu in all; slot moved during the draw %.2f a "
+           "frame, %llu in all; %.0f kept results checked a frame, %.2f not compared (a check-only build moved their "
+           "generations)",
            bi_pct(c->sh_keep, c->draws), bi_pct(c->sh_memo, c->draws), bi_pct(c->pg_hit, c->draws),
            bi_pct(c->vb_skip, c->draws), bi_pct(c->fb_keep, c->draws), bi_pct(c->fb_n, c->draws),
-           bi_pct(c->fb_memo, c->draws), c->mism / fr, (unsigned long long)c->mism_total, c->checked / fr, c->ckart / fr);
+           bi_pct(c->fb_memo, c->draws), c->mism / fr, (unsigned long long)c->mism_total, c->slot_mv / fr,
+           (unsigned long long)c->slot_mv_total, c->checked / fr, c->ckart / fr);
     const uint64_t *k = c->dchk;
     if (bid_sparse)
         rt_log("bind_dirty check: %llu graphics draws, %llu keep from the last (%.1f%%), %llu compared with the dirty map "
@@ -4044,11 +4084,11 @@ static void bi_log(BiCensus *c) {
                (unsigned long long)k[DK_DRAWS], bi_pct(k[DK_DRAWS], k[DK_INC]), (unsigned long long)k[DK_BIND],
                (unsigned long long)k[DK_MISM], (unsigned long long)k[DK_PASS2], bi_pct(k[DK_PASS2], k[DK_DRAWS]),
                bi_pct(k[DK_PASS2], k[DK_ALL]));
-    uint64_t total = c->mism_total, dk[6];
+    uint64_t total = c->mism_total, mvtotal = c->slot_mv_total, dk[6];
     memcpy(dk, c->dchk, sizeof dk);
     uint32_t lines = c->frame_lines;
     memset(c, 0, sizeof *c);
-    c->mism_total = total, c->frame_lines = lines;
+    c->mism_total = total, c->slot_mv_total = mvtotal, c->frame_lines = lines;
     memcpy(c->dchk, dk, sizeof dk);
 }
 

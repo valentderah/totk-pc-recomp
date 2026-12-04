@@ -588,6 +588,11 @@ VkSampler vk_sampler_by_id_locked(int id);
 // for an empty slot.
 VkSampler vk_sampler_point_by_id_locked(int id);
 uint32_t vk_texture_slots_gen(void);
+// TOTK_BIND_INC=check: keep the last 64 slot registrations (vk_texture_registers); off unless set.
+void vk_texture_note_registers(int on);
+// The kept registrations that moved the slot generation past since, as text (slot id, the generation it published, the
+// registering thread); the length written. Takes the texture lock.
+size_t vk_texture_registers(char *buf, size_t n, uint32_t since);
 // What vk_texture_by_id(id) returns can change only when this does: the slot is registered again, or a texture entry at
 // its storage address is created, dropped, released or taken back into use. Unlocked; read it before the lookup it
 // guards (a lookup may create an entry). 0 when the slot was never registered: nothing is kept under 0. A change moves
