@@ -107,6 +107,16 @@ static PlatMutex pool_lock = PLAT_MUTEX_INIT;
 // Bumped under pool_lock (exclusive) by every change to the index or a page table: vk_mem_resolve's per-thread hits
 // stay valid while it is unchanged.
 static uint64_t pool_gen = 1;
+// TOTK_DRAWPLAN_CHECK=1 (vk_exec_draw.c drawplan_check): counts of vk_mem_resolve over the run.
+static int rc_check_on(void) {
+    static int on = -1;
+    int v = __atomic_load_n(&on, __ATOMIC_RELAXED);
+    if (v < 0) __atomic_store_n(&on, v = rt_knob("DRAWPLAN_CHECK", "0") != 0, __ATOMIC_RELAXED);
+    return v;
+}
+static uint64_t rc_lookups, rc_hits, rc_bad;
+static uint64_t gen_bumps[5];   // check mode: pool_gen bumps by cause (index_put, pool_fini, fini_begin, map, shutdown)
+#define GEN_BUMP(cause) (rc_check_on() ? (void)__atomic_add_fetch(&gen_bumps[cause], 1, __ATOMIC_RELAXED) : (void)0)
 // Bumped when a buffer use may get another buffer for the same span (a mirror created, refused or forgotten) and at
 // every submission's start (mirror syncs are per submission). vk_mem_gen: both together.
 static uint64_t mirror_gen;
@@ -250,6 +260,7 @@ int vk_fix_zero(void) {
 
 static void index_put(PoolRec *r) {
     __atomic_add_fetch(&pool_gen, 1, __ATOMIC_RELEASE);
+    GEN_BUMP(0);
     pidx_ent e = {.lo = r->lo, .hi = r->lo + r->size, .base = r->lo, .buf = r, .gpu = r->lo, .key = r->key};
     pidx_remove(&pool_index, r->key, NULL);   // an object initialized again without Finalize
     if (!pidx_insert(&pool_index, &e)) rt_fatal("vk: out of memory for the pool index");
@@ -338,6 +349,7 @@ static void pool_fini(const pool_t *p, int queued) {
     plat_mutex_lock(&pool_lock);
     int had = pidx_remove(&pool_index, p, &e);
     __atomic_add_fetch(&pool_gen, 1, __ATOMIC_RELEASE);
+    GEN_BUMP(1);
     PoolRec *r = had ? e.buf : NULL;
     if (r && r->mstate == MS_ON) mirror_forget(r);
     if (r && r->rlisted) retry_forget(r);
@@ -416,6 +428,7 @@ int vk_pool_fini_begin(const pool_t *p, uint64_t *lo, uint64_t *size, int *phys)
     if (r) {
         r->dying = 1;
         __atomic_add_fetch(&pool_gen, 1, __ATOMIC_RELEASE);
+        GEN_BUMP(2);
         *lo = r->lo, *size = r->size, *phys = r->kind == POOL_PHYS;
     }
     int import = r && r->kind == POOL_IMPORT;
@@ -438,6 +451,7 @@ int vk_pool_map_virtual(pool_t *v, int n, const void *requests) {
     PoolRec *r = e && e->key == v ? e->buf : NULL;
     int ok = r && r->kind == POOL_VIRT;
     __atomic_add_fetch(&pool_gen, 1, __ATOMIC_RELEASE);
+    GEN_BUMP(3);
     for (int i = 0; ok && i < n; i++) {
         PoolRec *ph = rq[i].physical_pool ? phys_find((const pool_t *)(const void *)rq[i].physical_pool) : NULL;
         if (rq[i].physical_pool && !ph) {
@@ -458,15 +472,76 @@ int vk_pool_map_virtual(pool_t *v, int n, const void *requests) {
 
 // Per-thread copies of resolved import and physical pools that overlap no other index entry (so pidx_find picks them for
 // any range inside), valid while pool_gen is unchanged: the replay resolves a few dozen pools thousands of times per
-// frame (16 vertex streams and every buffer binding of each draw). Direct-mapped by the 4 KiB page of the address, so
-// a hit is one compare however many pools a frame touches. TOTK_RESOLVE_CHECK=1 compares every hit with the locked
-// lookup and stops on a difference.
+// frame (16 vertex streams and every buffer binding of each draw). A copy holds a whole pool, so one serves every
+// address of that pool: the cache is set-associative by the 1 MiB region of the address (a pool larger than a region
+// gets a copy per region it is resolved in), with the four ranges of a set in one cache line and the copies in one line
+// each. The 512 slots by 4 KiB page this replaced needed a slot per page and missed about a quarter of a frame's
+// lookups, two thirds of them vertex streams, each miss a binary search over ~2,800 index entries and a cold pool
+// record. TOTK_RESOLVE_CHECK=1 compares every hit with the locked lookup and stops on a difference; TOTK_DRAWPLAN_CHECK=1
+// compares them too and counts lookups, hits and differences for the exit log (vk_mem_resolve_check_counts).
 static int rec_class(const PoolRec *r) {
     if (r->kind != POOL_IMPORT) return VK_MCLS_DEVICE;
     return r->flags & NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS ? VK_MCLS_HOST_NOACC
          : r->flags & NVN_MEMORY_POOL_FLAGS_CPU_CACHED ? VK_MCLS_HOST_CACHED : VK_MCLS_HOST_UNC;
 }
 
+#define RC_SETS 2048
+#define RC_WAYS 4
+#define RC_REGION_SHIFT 20
+#define RC_MAX 32   // caches made at most (a thread never frees its own): later threads resolve without one
+typedef struct { uint64_t lo[RC_WAYS], hi[RC_WAYS]; } RcTags;   // empty way: lo ~0, hi 0 (contains nothing)
+typedef struct {
+    uint64_t gen, base, end;
+    VkBuffer buf;
+    VmaAllocation alloc;
+    void *pool;
+    int cls;
+} __attribute__((aligned(64))) RcEnt;
+typedef struct {
+    RcTags tag[RC_SETS];
+    RcEnt ent[RC_SETS][RC_WAYS];
+    uint8_t next[RC_SETS];   // FIFO victim of a set with no way to reuse
+} RCache;
+static _Thread_local RCache *rc_mine;   // NULL until the thread's first lookup; RC_NONE past RC_MAX
+#define RC_NONE ((RCache *)(uintptr_t)1)
+static int32_t rc_made;
+
+static RCache *rc_get(void) {
+    RCache *c = rc_mine;
+    if (__builtin_expect(c != NULL, 1)) return c == RC_NONE ? NULL : c;
+    c = NULL;
+    if (__atomic_add_fetch(&rc_made, 1, __ATOMIC_RELAXED) <= RC_MAX && (c = plat_aligned_alloc(sizeof *c, 64))) {
+        memset(c->next, 0, sizeof c->next);   // the copies are read only behind a matching range
+        for (int s = 0; s < RC_SETS; s++)
+            for (int w = 0; w < RC_WAYS; w++) c->tag[s].lo[w] = ~0ull;
+    }
+    rc_mine = c ? c : RC_NONE;
+    return c;
+}
+
+_Static_assert(RC_SETS == 1 << 11, "rc_set keeps 11 bits");
+static uint32_t rc_set(uint64_t addr) { return (uint32_t)(((addr >> RC_REGION_SHIFT) * 0x9E3779B97F4A7C15ull) >> (64 - 11)); }
+
+// resolve_locked, pool_lock held: a copy of the alone pool record r (index entry e) for the region of addr. A way whose
+// range holds addr (a stale copy) is reused first, so a set never holds two ranges over one address.
+static void rc_fill(uint64_t addr, const pidx_ent *e, const PoolRec *r) {
+    RCache *c = rc_get();
+    if (!c) return;
+    uint32_t s = rc_set(addr);
+    RcTags *t = &c->tag[s];
+    int w = -1;
+    for (int k = 0; k < RC_WAYS && w < 0; k++)
+        if (addr >= t->lo[k] && addr <= t->hi[k]) w = k;
+    if (w < 0) w = c->next[s]++ & (RC_WAYS - 1);
+    RcEnt *h = &c->ent[s][w];
+    h->gen = __atomic_load_n(&pool_gen, __ATOMIC_RELAXED);   // stable: changed only under the exclusive lock
+    h->buf = r->buf, h->cls = rec_class(r);
+    if (r->kind == POOL_IMPORT) h->base = r->import_lo, h->end = r->import_hi, h->alloc = NULL, h->pool = (void *)r;
+    else h->base = r->lo, h->end = r->lo + r->size, h->alloc = r->alloc, h->pool = NULL;
+    t->lo[w] = e->lo, t->hi[w] = e->hi;
+}
+
+// TOTK_DRAWREST off (vk_drawrest 0): the cache this one replaced, one copy per slot by the 4 KiB page of the address.
 typedef struct { uint64_t gen, lo, hi, base, end; VkBuffer buf; VmaAllocation alloc; int cls; void *pool; } ResolveHit;
 #define RHIT_SLOTS 512
 static _Thread_local ResolveHit rhit[RHIT_SLOTS];
@@ -482,51 +557,124 @@ static int resolve_check_on(void) {
     return on;
 }
 
-static int resolve_locked(uint64_t addr, uint64_t size, VkMemSpan *out);
+
+void vk_mem_resolve_check_counts(uint64_t *lookups, uint64_t *hits, uint64_t *bad, uint64_t bumps[5]) {
+    *lookups = __atomic_load_n(&rc_lookups, __ATOMIC_RELAXED);
+    *hits = __atomic_load_n(&rc_hits, __ATOMIC_RELAXED);
+    *bad = __atomic_load_n(&rc_bad, __ATOMIC_RELAXED);
+    for (int i = 0; i < 5; i++) bumps[i] = __atomic_load_n(&gen_bumps[i], __ATOMIC_RELAXED);
+}
+
+static int resolve_locked(uint64_t addr, uint64_t size, VkMemSpan *out, int fill);
+
+// The answer of a cached pool copy (range [lo, hi), pool span [base, end)) for [addr, addr+size), with the checks every
+// hit gets: TOTK_RESOLVE_CHECK stops on a difference from the locked lookup, TOTK_DRAWPLAN_CHECK counts it.
+static int rc_answer(uint64_t addr, uint64_t size, VkMemSpan *out, uint64_t base, uint64_t end, VkBuffer buf,
+                     VmaAllocation alloc, int cls, void *pool) {
+    out->buffer = buf;
+    out->offset = addr - base;
+    out->avail = end - addr;
+    out->alloc = alloc;
+    out->cls = cls;
+    out->pool = pool;
+    if (alloc) out->alloc_offset = out->offset;
+    if (shadow_on && pool && !((PoolRec *)pool)->stouched) shadow_touch(pool);
+    if (resolve_check_on()) {
+        VkMemSpan sp;
+        if (!resolve_locked(addr, size, &sp, 0) || memcmp(&sp, out, sizeof sp))
+            rt_fatal("vk: resolve cache of 0x%llx differs from the pool index", (unsigned long long)addr);
+    }
+    if (rc_check_on()) {
+        VkMemSpan sp;
+        int bad = !resolve_locked(addr, size, &sp, 0) || memcmp(&sp, out, sizeof sp);
+        __atomic_add_fetch(&rc_lookups, 1, __ATOMIC_RELAXED), __atomic_add_fetch(&rc_hits, 1, __ATOMIC_RELAXED);
+        if (bad) __atomic_add_fetch(&rc_bad, 1, __ATOMIC_RELAXED);
+    }
+    return 1;
+}
+
+// The way of the thread's cache c whose range holds [addr, end) at pool generation g, or -1; *set gets the set.
+static int rc_find(const RCache *c, uint64_t g, uint64_t addr, uint64_t end, uint32_t *set) {
+    uint32_t s = *set = rc_set(addr);
+    const RcTags *t = &c->tag[s];
+    for (int w = 0; w < RC_WAYS; w++)
+        if (addr >= t->lo[w] && end <= t->hi[w] && c->ent[s][w].gen == g) return w;
+    return -1;
+}
 
 int vk_mem_resolve(uint64_t addr, uint64_t size, VkMemSpan *out) {
     memset(out, 0, sizeof *out);
     uint64_t g = __atomic_load_n(&pool_gen, __ATOMIC_ACQUIRE), end = addr + size;
-    const ResolveHit *h = rhit_slot(addr);
-    if (end >= addr && h->gen == g && addr >= h->lo && end <= h->hi) {
-        out->buffer = h->buf;
-        out->offset = addr - h->base;
-        out->avail = h->end - addr;
-        out->alloc = h->alloc;
-        out->cls = h->cls;
-        out->pool = h->pool;
-        if (h->alloc) out->alloc_offset = out->offset;
-        if (shadow_on && h->pool && !((PoolRec *)h->pool)->stouched) shadow_touch(h->pool);
-        if (resolve_check_on()) {
-            VkMemSpan s;
-            if (!resolve_locked(addr, size, &s) || memcmp(&s, out, sizeof s))
-                rt_fatal("vk: resolve cache of 0x%llx differs from the pool index", (unsigned long long)addr);
-        }
-        return 1;
+    if (!__atomic_load_n(&vk_drawrest, __ATOMIC_RELAXED)) {
+        const ResolveHit *h = rhit_slot(addr);
+        if (end >= addr && h->gen == g && addr >= h->lo && end <= h->hi)
+            return rc_answer(addr, size, out, h->base, h->end, h->buf, h->alloc, h->cls, h->pool);
+        if (rc_check_on()) __atomic_add_fetch(&rc_lookups, 1, __ATOMIC_RELAXED);
+        return resolve_locked(addr, size, out, 1);
     }
-    return resolve_locked(addr, size, out);
+    RCache *c = rc_get();
+    uint32_t s;
+    int w = c && end >= addr ? rc_find(c, g, addr, end, &s) : -1;
+    if (w >= 0) {
+        const RcEnt *h = &c->ent[s][w];
+        return rc_answer(addr, size, out, h->base, h->end, h->buf, h->alloc, h->cls, h->pool);
+    }
+    if (rc_check_on()) __atomic_add_fetch(&rc_lookups, 1, __ATOMIC_RELAXED);
+    return resolve_locked(addr, size, out, 1);
+}
+
+// The memo holds one pool copy of the thread's cache, taken from it on a hit or after the locked lookup filled it; it
+// counts only at the pool generation the copy was made at, like the cache's own entries. A thread past RC_MAX has no
+// cache and its memo stays empty (every call resolves as vk_mem_resolve does).
+int vk_mem_resolve_memo(uint64_t addr, uint64_t size, VkMemSpan *out, VkResolveMemo *m) {
+    memset(out, 0, sizeof *out);
+    uint64_t g = __atomic_load_n(&pool_gen, __ATOMIC_ACQUIRE), end = addr + size;
+    if (end >= addr && m->gen == g && addr >= m->lo && end <= m->hi)
+        return rc_answer(addr, size, out, m->base, m->end, m->buf, m->alloc, m->cls, m->pool);
+    RCache *c = rc_get();
+    uint32_t s;
+    int w = c && end >= addr ? rc_find(c, g, addr, end, &s) : -1, ok;
+    if (w >= 0) {
+        const RcEnt *h = &c->ent[s][w];
+        ok = rc_answer(addr, size, out, h->base, h->end, h->buf, h->alloc, h->cls, h->pool);
+    } else {
+        if (rc_check_on()) __atomic_add_fetch(&rc_lookups, 1, __ATOMIC_RELAXED);
+        ok = resolve_locked(addr, size, out, 1);
+        // A way that holds the range at g now was filled by this lookup from the same index entry (before it no way
+        // did, and a set never holds two ranges over one address): its answer is the lookup's.
+        if (!ok || !c || end < addr || (w = rc_find(c, g, addr, end, &s)) < 0) return ok;
+    }
+    const RcEnt *h = &c->ent[s][w];
+    *m = (VkResolveMemo){.gen = h->gen, .lo = c->tag[s].lo[w], .hi = c->tag[s].hi[w], .base = h->base, .end = h->end,
+                         .buf = h->buf, .alloc = h->alloc, .cls = h->cls, .pool = h->pool};
+    return ok;
 }
 
 int vk_mem_span_live(const VkMemSpan *sp) {
     return sp->buffer && sp->pool && !sp->alloc && !shadow_on && ((const PoolRec *)sp->pool)->kind == POOL_IMPORT;
 }
 
-// The pool index lookup under the lock; a non-overlapped import or physical pool goes into the address's cache slot.
-static int resolve_locked(uint64_t addr, uint64_t size, VkMemSpan *out) {
+// The pool index lookup under the lock; with fill, a non-overlapped import or physical pool goes into the thread's cache
+// (TOTK_DRAWREST off: the address's page slot).
+static int resolve_locked(uint64_t addr, uint64_t size, VkMemSpan *out, int fill) {
     memset(out, 0, sizeof *out);
     plat_mutex_lock_shared(&pool_lock);
     const pidx_ent *e = pidx_find(&pool_index, (uintptr_t)addr, size);
     PoolRec *r = e ? e->buf : NULL;
     int ok = 0;
     if (r && r->dying) plat_inc64(&n_dying_resolves);
-    if (r && !r->dying && (r->kind == POOL_IMPORT ? r->buf != VK_NULL_HANDLE : r->kind == POOL_PHYS)) {
+    if (fill && r && !r->dying && (r->kind == POOL_IMPORT ? r->buf != VK_NULL_HANDLE : r->kind == POOL_PHYS)) {
         int i = (int)(e - pool_index.e);
         if ((i == 0 || pool_index.maxhi[i - 1] <= e->lo) && (i + 1 == pool_index.n || pool_index.e[i + 1].lo >= e->hi)) {
-            ResolveHit *h = rhit_slot(addr);
-            h->gen = __atomic_load_n(&pool_gen, __ATOMIC_RELAXED);   // stable: changed only under the exclusive lock
-            h->lo = e->lo, h->hi = e->hi, h->buf = r->buf, h->cls = rec_class(r);
-            if (r->kind == POOL_IMPORT) h->base = r->import_lo, h->end = r->import_hi, h->alloc = NULL, h->pool = r;
-            else h->base = r->lo, h->end = r->lo + r->size, h->alloc = r->alloc, h->pool = NULL;
+            if (__atomic_load_n(&vk_drawrest, __ATOMIC_RELAXED)) {
+                rc_fill(addr, e, r);
+            } else {
+                ResolveHit *h = rhit_slot(addr);
+                h->gen = __atomic_load_n(&pool_gen, __ATOMIC_RELAXED);   // stable: changed only under the exclusive lock
+                h->lo = e->lo, h->hi = e->hi, h->buf = r->buf, h->cls = rec_class(r);
+                if (r->kind == POOL_IMPORT) h->base = r->import_lo, h->end = r->import_hi, h->alloc = NULL, h->pool = r;
+                else h->base = r->lo, h->end = r->lo + r->size, h->alloc = r->alloc, h->pool = NULL;
+            }
         }
     }
     if (r && r->kind == POOL_IMPORT && r->buf) {
@@ -880,6 +1028,9 @@ static uint64_t ww_calls, ww_bytes, ww_ticks, ww_dirty_calls, ww_dirty_ticks, ww
 // The consumer of the current query (gen_lock): the empty-scan census (wwe_note) counts its bytes apart.
 enum { WS_OTHER, WS_PRESNAP, WS_TEX, WS_SYNC, WS_SHADOW, WS_FREEZE, WS_CHANGED, WS_AHEAD, WS_CENSUS, WS_N };
 static int ww_src;
+// The empty-scan census runs with TOTK_TRACE=perf only under TOTK_FREEZE_FAST=check: it walks the regions of every
+// query, which would add to both sides of a timing series.
+static int ww_census;
 static void wwe_note(uint64_t addr, uint64_t size, uint64_t n);
 
 static uint64_t ww_query(uint64_t addr, uint64_t size) {
@@ -888,7 +1039,7 @@ static uint64_t ww_query(uint64_t addr, uint64_t size) {
     uint64_t dt = qpc() - t0;
     ww_ticks += dt, ww_calls++, ww_bytes += size;
     if (n && n != UINT64_MAX) ww_dirty_calls++, ww_dirty_ticks += dt, ww_pages += n;
-    if (rt_trace & RT_TRACE_PERF) wwe_note(addr, size, n);
+    if (ww_census) wwe_note(addr, size, n);
     return n;
 }
 
@@ -908,7 +1059,7 @@ static uint32_t reg_tried[RT_ADDRESS_LIMIT >> REG_SHIFT];   // gen_lock: ww_ep o
 static uint32_t *fcand;                       // gen_lock: regions to try at the next freeze pass
 static int nfcand, cfcand;
 static uint64_t n_frz_refused;                // gen_lock: candidates mem_freeze refused
-// Fast freeze (TOTK_FREEZE_FAST, default 8): a region waits freeze_fast idle submissions instead of freeze_idle until a
+// Fast freeze (TOTK_FREEZE_FAST, default 0, 8 when on): a region waits freeze_fast idle submissions instead of freeze_idle until a
 // write thaws it fewer than freeze_fast submissions after its freeze (FS_CHURN); from then on it waits freeze_idle, as
 // every region did before, until one of its freezes lasts freeze_fast submissions. Most regions the CPU writes are
 // written once and then left alone for dozens to hundreds of submissions (streamed data): with freeze_idle alone each
@@ -2357,14 +2508,15 @@ static void mirror_mode(int discrete, int host_import) {
     const char *ff = cfg_get("TOTK_FREEZE_FAST");
     freeze_check = ff && !strcmp(ff, "check");
     freeze_ab = ff && !strcmp(ff, "ab");
-    freeze_fast = ff && *ff && !freeze_check && !freeze_ab ? atoi(ff) : 8;
+    freeze_fast = freeze_check || freeze_ab ? 8 : ff && *ff ? atoi(ff) : 0;
     if (freeze_fast < 0 || freeze_fast >= freeze_idle) freeze_fast = 0;
     freeze_now = freeze_fast;
+    ww_census = freeze_check && (rt_trace & RT_TRACE_PERF);
     if (freeze_ab && freeze_fast)
         rt_log("mem: fast freeze on in the B blocks (TOTK_AB) (TOTK_FREEZE_FAST): regions that have not churned wait %d "
                "submissions idle before a freeze and file reads and pool imports hold a region only while they run; in "
                "the A blocks every region waits %d and reads and imports hold it 5 s", freeze_fast, freeze_idle);
-    else if (freeze_fast != 8 || freeze_check)
+    else if (freeze_fast || freeze_check)
         rt_log("mem: fast freeze: %s %d submissions idle before a freeze%s (TOTK_FREEZE_FAST, freeze_idle %d)",
                freeze_fast ? "regions that have not churned wait" : "off: every region waits",
                freeze_fast ? freeze_fast : freeze_idle,
@@ -3158,7 +3310,7 @@ static void gpu_writes(const PoolRec *r, uint64_t off, uint64_t size) {
     int frozen = 0;
     for (uint64_t j = a >> REG_SHIFT; j <= (b - 1) >> REG_SHIFT; j++) {
         if (__atomic_load_n(&reg_gpu[j], __ATOMIC_RELAXED) < f) __atomic_store_n(&reg_gpu[j], f, __ATOMIC_RELAXED);
-        __atomic_store_n(&reg_gpu_ep[j], __atomic_load_n(&ww_ep, __ATOMIC_RELAXED), __ATOMIC_RELAXED);   // census only
+        if (ww_census) __atomic_store_n(&reg_gpu_ep[j], __atomic_load_n(&ww_ep, __ATOMIC_RELAXED), __ATOMIC_RELAXED);
         frozen |= mem_frozen(j << REG_SHIFT);
     }
     if (frozen) mem_thaw(a, b - a), plat_inc64(&n_thaw_gpu);
@@ -3951,7 +4103,7 @@ static void mirror_log(uint64_t frame) {
     ww_calls = ww_bytes = ww_ticks = ww_dirty_calls = ww_dirty_ticks = n_frz_refused = n_churn = 0;
     n_chk_regions = n_chk_missed = n_chk_raced = 0;
     double wf = frame > ww_last ? (double)(frame - ww_last) : 1.0;
-    if (rt_trace & RT_TRACE_PERF) wwe_log(frame, wf);
+    if (ww_census) wwe_log(frame, wf);
     plat_mutex_unlock(&gen_lock);
     ww_last = frame;
     uint64_t fz, ff, ft, fo, rd, rr;
@@ -4682,6 +4834,7 @@ void vk_mem_shutdown(void) {
     for (int i = 0; i < nretiring; i++) destroy_rec(c, retiring[i]);   // finalized ones whose callback never ran
     nretiring = 0;
     __atomic_add_fetch(&pool_gen, 1, __ATOMIC_RELEASE);
+    GEN_BUMP(4);
     nphys = 0;
     plat_mutex_unlock(&pool_lock);
     plat_mutex_lock(&gen_lock);

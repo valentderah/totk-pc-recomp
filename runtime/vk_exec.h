@@ -242,6 +242,7 @@ void vk_exec_draw_new_cb(VkExec *ex);
 // the start of each submission (vk_exec_record) into vk_drawcut, which the other threads only read.
 extern int vk_drawcut;
 void vk_exec_drawcut_begin(void);
+void vk_exec_draw_flush(VkExec *ex);   // after a submission's or a chunk's recording: per-context counters into the summaries
 // Everything a context's next draw reads may differ from its last prepared draw's (VkExec.dirt, pipe_gen, fbl_serial):
 // its bound state was replaced or its command buffer state lost.
 static inline void vk_exec_dirty_all(VkExec *ex) {

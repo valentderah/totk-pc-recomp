@@ -133,15 +133,16 @@ static void read_regions(uint64_t a, uint64_t n, uint64_t *r0, uint64_t *r1) {
     *r1 = (a + n - 1 < RT_ADDRESS_LIMIT ? a + n - 1 : RT_ADDRESS_LIMIT - 1) >> FRZ_SHIFT;
 }
 
-// TOTK_FREEZE_FAST=ab in an A block (TOTK_AB): a read or import also holds its regions thawed for FRZ_HOLD_MS after it
-// returns, as every one did before the in-flight count (vk_memory.c freeze_sub picks the freeze wait the same way).
+// TOTK_FREEZE_FAST off (unset or 0), and in an A block (TOTK_AB) with ab: a read or import also holds its regions thawed
+// for FRZ_HOLD_MS after it returns, as every one did before the in-flight count (vk_memory.c freeze_sub picks the
+// freeze wait the same way).
 static int access_hold_old(void) {
-    static int ab = -1;
-    if (ab < 0) {
+    static int mode = -1;   // 0 the in-flight count alone, 1 the hold too, 2 ab
+    if (mode < 0) {
         const char *e = cfg_get("TOTK_FREEZE_FAST");
-        ab = e && !strcmp(e, "ab");
+        mode = !e || !*e || !strcmp(e, "0") ? 1 : !strcmp(e, "ab") ? 2 : 0;
     }
-    return ab && !rt_ab();
+    return mode == 2 ? !rt_ab() : mode;
 }
 
 void mem_access_begin(uint64_t a, uint64_t n) {

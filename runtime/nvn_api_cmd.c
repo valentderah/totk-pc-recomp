@@ -1470,7 +1470,29 @@ NVN_API(nvnCommandBufferFenceSync) {
 // as the submit returns). The result is written into the recording copy.
 static uint64_t def_reads, def_changed, n_clones;
 
-static int resolve_deferred(const uint8_t *p, int depth) {   // returns the number of deferred binds
+// The uniform buffer binds of the last submission this thread prepared without the asynchronous replay, in op order,
+// gathered by resolve_deferred's walk for the uniform snapshot (nvn_submit_ubo_binds): with the replay on the
+// submitting thread, the snapshot would otherwise walk every op of the same command stream again right after.
+static int ubo_log_on;   // nvn_submit_ubo_log: the snapshot reads the list
+static _Thread_local struct {
+    p_bind_buf *v;
+    uint64_t *h;          // the handles the list was gathered from
+    uint32_t n, cap, nh, ch;
+    int valid;            // gathered by the last nvn_submit_prepare on this thread and not taken yet
+} ubo_log;
+
+static int ubo_log_push(const p_bind_buf *b) {
+    if (ubo_log.n == ubo_log.cap) {
+        uint32_t cap = ubo_log.cap ? ubo_log.cap * 2 : 4096;
+        p_bind_buf *v = realloc(ubo_log.v, sizeof *v * cap);
+        if (!v) return 0;
+        ubo_log.v = v, ubo_log.cap = cap;
+    }
+    ubo_log.v[ubo_log.n++] = *b;
+    return 1;
+}
+
+static int resolve_deferred(const uint8_t *p, int depth, int *log) {   // returns the number of deferred binds
     int nd = 0;
     for (;;) {
         op_hdr h;
@@ -1487,7 +1509,9 @@ static int resolve_deferred(const uint8_t *p, int depth) {   // returns the numb
             uint64_t t;
             memcpy(&t, p + 8, 8);
             if (depth >= 16) rt_fatal("nvn: deferred bind resolution: call depth over 16");
-            nd += resolve_deferred((const uint8_t *)(uintptr_t)t, depth + 1);
+            nd += resolve_deferred((const uint8_t *)(uintptr_t)t, depth + 1, log);
+        } else if (h.op == OP_BIND_UBO) {
+            if (log && *log && !ubo_log_push((const p_bind_buf *)(uintptr_t)(p + 8))) *log = 0;
         } else if (h.op == OP_BIND_TEX || h.op == OP_BIND_IMG || h.op == OP_BIND_SAMP) {
             p_bind_handles *b = (p_bind_handles *)(uintptr_t)(p + 8);
             if (b->src && b->n > 0 && b->n <= 32) {
@@ -1507,11 +1531,35 @@ static int resolve_deferred(const uint8_t *p, int depth) {   // returns the numb
     }
 }
 
+static uint64_t prep_ns, prep_n;   // TOTK_TRACE=perf: nvn_submit_prepare's time (nvn_submit_prepare_ns)
+
+void nvn_submit_prepare_ns(uint64_t *ns, uint64_t *calls) { *ns = prep_ns, *calls = prep_n; }
+
 void nvn_submit_prepare(const uint64_t *handles, int n) {
+    uint64_t t0 = rt_trace & RT_TRACE_PERF ? kern_now_ns() : 0;
     uint64_t now = __atomic_add_fetch(&nsubmits, 1, __ATOMIC_RELAXED);
     for (int i = 0; i < n; i++) copy_touch(handles[i], now, "QueueSubmitCommands", NULL);
-    for (int i = 0; i < n; i++) resolve_deferred((const uint8_t *)(uintptr_t)handles[i], 0);
+    int log = __atomic_load_n(&ubo_log_on, __ATOMIC_RELAXED) && n > 0;
+    ubo_log.valid = 0, ubo_log.n = 0;
+    if (log && ubo_log.ch < (uint32_t)n) {
+        uint64_t *h = realloc(ubo_log.h, sizeof *h * (size_t)n);
+        if (h) ubo_log.h = h, ubo_log.ch = (uint32_t)n;
+        else log = 0;
+    }
+    for (int i = 0; i < n; i++) resolve_deferred((const uint8_t *)(uintptr_t)handles[i], 0, log ? &log : NULL);
+    if (log) memcpy(ubo_log.h, handles, sizeof *handles * (size_t)n), ubo_log.nh = (uint32_t)n, ubo_log.valid = 1;
     maincopy_log(now);
+    if (t0) __atomic_add_fetch(&prep_ns, kern_now_ns() - t0, __ATOMIC_RELAXED), __atomic_add_fetch(&prep_n, 1, __ATOMIC_RELAXED);
+}
+
+void nvn_submit_ubo_log(int on) { __atomic_store_n(&ubo_log_on, on, __ATOMIC_RELAXED); }
+
+int nvn_submit_ubo_binds(const uint64_t *handles, int n, const p_bind_buf **binds, uint32_t *count) {
+    if (!ubo_log.valid || n <= 0 || ubo_log.nh != (uint32_t)n || memcmp(ubo_log.h, handles, sizeof *handles * (size_t)n))
+        return 0;
+    ubo_log.valid = 0;
+    *binds = ubo_log.v, *count = ubo_log.n;
+    return 1;
 }
 
 // Asynchronous replay. A copy a queued submission still reads keeps that submission's deferred binds: when it holds
@@ -1558,7 +1606,7 @@ void nvn_submit_prepare_async(const uint64_t *handles, uint64_t *out, int n) {
     plat_mutex_unlock(&copy_lock);
     dead_free();
     for (int i = 0; i < n; i++) {
-        int nd = resolve_deferred((const uint8_t *)(uintptr_t)out[i], 0);
+        int nd = resolve_deferred((const uint8_t *)(uintptr_t)out[i], 0, NULL);
         if (out[i] == handles[i]) ((copy_prefix *)(uintptr_t)out[i] - 1)->deferred = nd ? 2 : 1;
     }
     maincopy_log(now);
