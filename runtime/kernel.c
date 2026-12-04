@@ -1290,6 +1290,45 @@ static void crit_frame(RtThread *self, uint64_t frame) {
            (unsigned long long)g_crit_hi, g_crit_n >= CRIT_N ? " (buffer full: the last frames are incomplete)" : "");
 }
 
+// CPU time the guest threads used since the last call (perf_present, once per perf window; the render thread calls it,
+// so the static table needs no lock): the main thread's, and the sum over every live guest thread. The tids are copied
+// under G and the OS is asked outside it. A thread's first sight only starts its baseline; a thread that exited
+// between two calls leaves its last slice out, and a table slot lives until its tid is gone. 0 in both when unknown.
+#define CHAIN_N 128
+void kern_chain_cpu(uint64_t *main_ns, uint64_t *guest_ns) {
+    static struct { uint32_t tid; uint64_t last; } tab[CHAIN_N];
+    uint32_t tid[CHAIN_N];
+    int is_main[CHAIN_N], n = 0;
+    lock();
+    for (RtThread *t = g_all; t && n < CHAIN_N; t = t->all)
+        if (t->tid) tid[n] = t->tid, is_main[n++] = t->is_main;
+    unlock();
+    uint64_t m = 0, g = 0;
+    for (int i = 0; i < n; i++) {
+        uint64_t c = plat_thread_cpu_ns(tid[i]);
+        int k = -1, free_slot = -1;
+        for (int j = 0; j < CHAIN_N; j++) {
+            if (tab[j].tid == tid[i]) k = j;
+            else if (!tab[j].tid && free_slot < 0) free_slot = j;
+        }
+        if (k < 0) {
+            if (free_slot < 0) continue;
+            tab[free_slot].tid = tid[i], tab[free_slot].last = c;
+            continue;
+        }
+        uint64_t d = c > tab[k].last ? c - tab[k].last : 0;
+        tab[k].last = c;
+        g += d;
+        if (is_main[i]) m += d;
+    }
+    for (int j = 0; j < CHAIN_N; j++) {   // forget the threads that are gone
+        int live = 0;
+        for (int i = 0; i < n && !live; i++) live = tab[j].tid == tid[i];
+        if (!live) tab[j].tid = 0;
+    }
+    *main_ns = m, *guest_ns = g;
+}
+
 void kern_sched_report(uint64_t frame) {
     static uint64_t last;
     typedef struct {
