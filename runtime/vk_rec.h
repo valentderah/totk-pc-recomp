@@ -47,6 +47,11 @@ void rec_push_tpl(PFN_vkCmdPushDescriptorSetWithTemplateKHR fn, VkCommandBuffer 
                   VkPipelineLayout layout, uint32_t set, const void *data, uint32_t bytes);   // data: bytes read by tpl
 void rec_push(PFN_vkCmdPushDescriptorSetKHR fn, VkCommandBuffer cb, VkPipelineBindPoint bp, VkPipelineLayout layout,
               uint32_t set, uint32_t n, const VkWriteDescriptorSet *w);
+// vkUpdateDescriptorSetWithTemplate of an allocated set that cb binds next (TOTK_DESCWRITE): a packet ahead of the
+// bind when the recorder records cb, so the driver's descriptor write runs on the recorder; at once otherwise. The set
+// must be freshly allocated for cb's submission and written only here: nothing else touches it before the bind.
+void rec_set_tpl(PFN_vkUpdateDescriptorSetWithTemplate fn, VkCommandBuffer cb, VkDevice dev, VkDescriptorSet set,
+                 VkDescriptorUpdateTemplate tpl, const void *data, uint32_t bytes);   // data: bytes read by tpl
 void rec_vertex_input(PFN_vkCmdSetVertexInputEXT fn, VkCommandBuffer cb, uint32_t nb,
                       const VkVertexInputBindingDescription2EXT *b, uint32_t na,
                       const VkVertexInputAttributeDescription2EXT *a);

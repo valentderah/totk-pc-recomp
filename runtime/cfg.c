@@ -106,6 +106,7 @@ static const char *const known[] = {
     "CRIT",
     "CRIT_OUT",
     "DEMOTE",
+    "DESCWRITE",
     "DESC_TEMPLATE",
     "DESWIZZLE",
     "DEVICE_PROFILE",
