@@ -513,6 +513,10 @@ void vk_mem_fault_log(void);   // vk_device_fault_report: the deferred-free stat
 // vk_device_fault_report: the last descriptor pool events (vk_exec_draw.c journal: CbRes made, pools handed out and
 // reset), lock-free.
 void vk_exec_pool_journal_log(void);
+// TOTK_DESCWRITE=check, any thread, lock-free: 1 when CbRes serial holds descriptor pool `pool` in the journal and the
+// pool's reset has not begun; 0 when not (*owner: the CbRes the journal names, 0 for none or a destroyed pool); -1 when
+// the journal does not know the pool (its owner table filled up).
+int vk_exec_pool_held(uint64_t pool, uint64_t serial, uint64_t *owner);
 void vk_mem_collect(void);                         // frees what has completed
 // After a failed allocation, on a thread that may hold the texture lock and the upload lock (cmd_lock) but no VMA
 // lock: frees the headroom blocks and the completed upload batches and deferred objects, and requests the release

@@ -114,10 +114,15 @@ enum { PJ_CBRES = 1, PJ_SPARE, PJ_NEW, PJ_RESET, PJ_DESTROY, PJ_KINDS };
 typedef struct { uint64_t pool, serial, fence, issued; uint32_t kind, tid; } PjEvent;
 static PjEvent pj[PJ_N];
 static uint64_t pj_n;                                        // atomic: events so far
-typedef struct { uint64_t pool, serial, fence; } PoolOwner;   // pool 0: empty slot, 1: slot of a destroyed pool
+// pool 0: empty slot, 1: slot of a destroyed pool. live: the holder's serial until its reset begins (cb_done clears it
+// before vkResetDescriptorPool while TOTK_DESCWRITE=check runs, else with serial), read lock-free by vk_exec_pool_held.
+// Every field is written under spare_lock with atomic stores, so the lock-free reader never sees a torn value.
+typedef struct { uint64_t pool, serial, fence, live; } PoolOwner;
 static PoolOwner po[PO_N];                                   // spare_lock
 static int po_used;                                          // spare_lock: slots ever taken
+static volatile int32_t po_full;                             // a pool found no slot: the table does not know it
 static volatile int32_t pool_bad;                            // owner conflicts found
+static volatile int32_t desc_chk;                            // TOTK_DESCWRITE=check (desc_write_mode)
 static uint64_t aset_batches;   // alloc_set_batched: batches of more than one set (replay context threads, atomic)
 
 void vk_exec_draw_counts(uint64_t *batches, int *stale, uint64_t *journal) {   // --probe-vkexec
@@ -186,15 +191,52 @@ static PoolOwner *po_slot(uint64_t h, int add) {
         if (!e->pool) {
             if (!add) return NULL;
             if (!free_slot) {
-                if (po_used >= PO_N / 4 * 3) return NULL;
+                if (po_used >= PO_N / 4 * 3) {
+                    __atomic_store_n(&po_full, 1, __ATOMIC_RELAXED);
+                    return NULL;
+                }
                 po_used++, free_slot = e;
             }
             break;
         }
     }
     if (!add || !free_slot) return NULL;
-    *free_slot = (PoolOwner){h, 0, 0};
+    __atomic_store_n(&free_slot->serial, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&free_slot->fence, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&free_slot->live, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&free_slot->pool, h, __ATOMIC_RELEASE);
     return free_slot;
+}
+
+// Lock-free: the slot of a pool the table holds, NULL when it holds none. A slot only goes from empty to a pool and
+// from a pool to destroyed (1) and back to a pool, never back to empty, so the probe from the hash reaches a pool that
+// was inserted before the call, as under the lock.
+static PoolOwner *po_find(uint64_t h) {
+    for (uint32_t i = po_hash(h), k = 0; k < PO_N; k++, i = (i + 1) & (PO_N - 1)) {
+        uint64_t p = __atomic_load_n(&po[i].pool, __ATOMIC_ACQUIRE);
+        if (p == h) return &po[i];
+        if (!p) return NULL;
+    }
+    return NULL;
+}
+
+int vk_exec_pool_held(uint64_t pool, uint64_t serial, uint64_t *owner) {
+    PoolOwner *e = po_find(pool);
+    if (!e) {
+        *owner = 0;
+        return __atomic_load_n(&po_full, __ATOMIC_RELAXED) ? -1 : 0;   // full: maybe never entered; else destroyed
+    }
+    uint64_t live = __atomic_load_n(&e->live, __ATOMIC_SEQ_CST);
+    *owner = __atomic_load_n(&e->serial, __ATOMIC_RELAXED);
+    if (__atomic_load_n(&e->pool, __ATOMIC_ACQUIRE) != pool) return *owner = 0, 0;   // destroyed meanwhile
+    return live == serial;
+}
+
+// cb_done, TOTK_DESCWRITE=check: the reset of pool p begins, so the recorder's check (vk_exec_pool_held) sees it from
+// here on. Sequentially consistent with the recorder's load after its write: a write that overlapped the reset fails it.
+static void pool_unlive(VkDescriptorPool p) {
+    PoolOwner *e = po_find((uint64_t)(uintptr_t)p);
+    if (e) __atomic_store_n(&e->live, 0, __ATOMIC_SEQ_CST);
 }
 
 static void pool_conflict(const char *what, uint64_t pool, const CbRes *r, uint64_t other, uint64_t other_fence) {
@@ -212,7 +254,12 @@ static void pool_take(VkDescriptorPool p, const CbRes *r, int spare) {
     uint64_t h = (uint64_t)(uintptr_t)p, other = 0, of = 0;
     plat_mutex_lock(&spare_lock);
     PoolOwner *e = po_slot(h, 1);
-    if (e) other = e->serial, of = e->fence, e->serial = r->serial, e->fence = r->fence;
+    if (e) {
+        other = e->serial, of = e->fence;
+        __atomic_store_n(&e->serial, r->serial, __ATOMIC_RELAXED);
+        __atomic_store_n(&e->fence, r->fence, __ATOMIC_RELAXED);
+        __atomic_store_n(&e->live, r->serial, __ATOMIC_RELEASE);
+    }
     plat_mutex_unlock(&spare_lock);
     pj_add(spare ? PJ_SPARE : PJ_NEW, p, r->serial, r->fence);
     if (other) pool_conflict("handed to", h, r, other, of);
@@ -224,8 +271,10 @@ static int pool_release(VkDescriptorPool p, const CbRes *r, int destroyed, uint6
     if (!e) return 0;   // not in the table: unknown, not checked
     int bad = e->serial != r->serial;
     *other = e->serial, *of = e->fence;
-    if (destroyed) e->pool = 1, e->serial = e->fence = 0;
-    else e->serial = e->fence = 0;
+    __atomic_store_n(&e->live, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&e->serial, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&e->fence, 0, __ATOMIC_RELAXED);
+    if (destroyed) __atomic_store_n(&e->pool, 1, __ATOMIC_RELEASE);
     return bad;
 }
 
@@ -549,7 +598,13 @@ typedef struct {
 // Copyright (c) 2026 Peiikai).
 #define ASET_CACHE 16
 #define ASET_BATCH 16
-typedef struct { VkDescriptorSetLayout layout; uint64_t fence; int n, next; VkDescriptorSet set[ASET_BATCH]; } ASetCache;
+typedef struct {
+    VkDescriptorSetLayout layout;
+    uint64_t fence;
+    int n, next;
+    VkDescriptorPool pool;               // the pool set[] came from (TOTK_DESCWRITE=check)
+    VkDescriptorSet set[ASET_BATCH];
+} ASetCache;
 
 // The memos and command buffer state of one recording context (VkExec.draw). Nothing in it is shared: the context's
 // thread reads and writes it without a lock.
@@ -602,7 +657,11 @@ static void cb_done(void *arg) {   // completion thread
     CbRes *r = arg;
     VkCtx *c = vk_ctx();
     for (int i = 0; i < r->nwritten; i++) vk_gpu_written(r->written[i].addr, r->written[i].size);
+    int chk = __atomic_load_n(&desc_chk, __ATOMIC_RELAXED);
     for (int i = 0; i < r->npools; i++) {
+        if (chk) pool_unlive(r->pools[i]);   // before the reset: a recorder write still running sees it
+        // TOTK_REC_CHECK: a packet of the part being recorded that still names the pool (a set write's check words)
+        rec_check_handle(REC_POOL, (uint64_t)(uintptr_t)r->pools[i], 1, r->fence, vk_sync_fence_done());
         vkResetDescriptorPool(c->device, r->pools[i], 0);
         uint64_t other = 0, of = 0;
         plat_mutex_lock(&spare_lock);
@@ -898,6 +957,7 @@ void vk_exec_draw_shutdown(void) {
     for (int i = 0; i < nspare_chunk; i++) vmaDestroyBuffer(c->vma, spare_chunk[i].buf, spare_chunk[i].alloc);
     nspare_pool = nspare_chunk = 0;
     vk_usnap_shutdown();
+    rec_check_handle(REC_BUFFER_VIEW, (uint64_t)(uintptr_t)Z.zview, 1, 0, vk_sync_fence_done());
     vkDestroyBufferView(c->device, Z.zview, NULL);
     vmaDestroyBuffer(c->vma, Z.zbuf, Z.zalloc);
     memset(&Z, 0, sizeof Z);
@@ -2158,7 +2218,9 @@ static void tex_info(VkExec *ex, const GfxShaderRes *r, uint64_t h, int storage,
     if (v) out->imageView = v, out->imageLayout = VK_IMAGE_LAYOUT_GENERAL;
 }
 
-static VkDescriptorSet alloc_set(VkExec *ex, VkDescriptorSetLayout layout) {
+// A set of layout from the submission's newest pool, a new pool when that one is full. *pool (may be NULL): the pool it
+// came from, for TOTK_DESCWRITE=check.
+static VkDescriptorSet alloc_set_from(VkExec *ex, VkDescriptorSetLayout layout, VkDescriptorPool *pool_out) {
     CbRes *r = cb_res(ex);
     VkCtx *c = vk_ctx();
     for (int attempt = 0; attempt < 2; attempt++) {
@@ -2168,7 +2230,10 @@ static VkDescriptorSet alloc_set(VkExec *ex, VkDescriptorSetLayout layout) {
                                               .pSetLayouts = &layout};
             VkDescriptorSet set;
             VkResult res = vkAllocateDescriptorSets(c->device, &ai, &set);
-            if (res == VK_SUCCESS) return set;
+            if (res == VK_SUCCESS) {
+                if (pool_out) *pool_out = ai.descriptorPool;
+                return set;
+            }
             if (res != VK_ERROR_OUT_OF_POOL_MEMORY && res != VK_ERROR_FRAGMENTED_POOL) rt_fatal("vk: descriptor set allocation failed (%d)", (int)res);
         }
         static const VkDescriptorPoolSize sizes[] = {
@@ -2192,14 +2257,19 @@ static VkDescriptorSet alloc_set(VkExec *ex, VkDescriptorSetLayout layout) {
     return VK_NULL_HANDLE;
 }
 
+static VkDescriptorSet alloc_set(VkExec *ex, VkDescriptorSetLayout layout) { return alloc_set_from(ex, layout, NULL); }
+
 // Sets come from the submission's pools in batches of one layout that grow 1, 2, 4, 8, 16 while the layout repeats,
 // and are handed out one by one: a vkAllocateDescriptorSets per set costs the driver a lock and a free-list walk. A
 // batch belongs to its submission's pools (fence) and dies with their reset; sets it leaves unused stay in the pool.
-static VkDescriptorSet alloc_set_batched(VkExec *ex, VkDescriptorSetLayout layout) {
+static VkDescriptorSet alloc_set_batched(VkExec *ex, VkDescriptorSetLayout layout, VkDescriptorPool *pool_out) {
     VkExecDraw *D = ex->draw;
     CbRes *r = cb_res(ex);
     ASetCache *c = &D->aset[(uint32_t)(((uintptr_t)layout >> 4) * 2654435761u) >> 28];
-    if (c->layout == layout && c->fence == ex->fence && c->n > 0) return c->set[--c->n];
+    if (c->layout == layout && c->fence == ex->fence && c->n > 0) {
+        *pool_out = c->pool;
+        return c->set[--c->n];
+    }
     if (c->layout != layout) c->layout = layout, c->next = 1;
     else if (c->next < ASET_BATCH) c->next *= 2;
     c->n = 0;
@@ -2213,12 +2283,13 @@ static VkDescriptorSet alloc_set_batched(VkExec *ex, VkDescriptorSetLayout layou
                                           .pSetLayouts = ls};
         if (vkAllocateDescriptorSets(vk_ctx()->device, &ai, got) == VK_SUCCESS) {
             for (int i = 1; i < want; i++) c->set[i - 1] = got[i];
-            c->n = want - 1, c->fence = ex->fence;
+            c->n = want - 1, c->fence = ex->fence, c->pool = ai.descriptorPool;
             __atomic_add_fetch(&aset_batches, 1, __ATOMIC_RELAXED);
+            *pool_out = ai.descriptorPool;
             return got[0];
         }   // the pool is nearly full: one set, from a new pool when needed
     }
-    return alloc_set(ex, layout);
+    return alloc_set_from(ex, layout, pool_out);
 }
 
 static const float *pcss_params(void);
@@ -2970,13 +3041,43 @@ static void fs_check(VkExec *ex, const VkDescSlot *d, uint32_t nd) {
            in ? (unsigned long long)d[at].w[1] : 0ull, in ? (unsigned long long)d[at].w[2] : 0ull);
 }
 
-// Writes allocated set s from its packed descriptors d: through the layout's update template, or with the write
-// structs w[i0..i1) when it has none.
-static void write_set(const VkPipeInfo *info, uint32_t s, VkDescriptorSet set, const VkDescSlot *d, VkWriteDescriptorSet *w,
-                      uint32_t i0, uint32_t i1) {
+// TOTK_DESCWRITE (default 0, ab, check): a template write of an allocated set goes to the recorder thread as a packet
+// ahead of the set's bind (vk_rec.c rec_set_tpl), so the driver's descriptor write (on A ~2.4% of the render thread on
+// the islands, all of it in vkUpdateDescriptorSetWithTemplate under write_set) runs off the replay. The GPU sees the
+// same writes: the set is new from this submission's pools, written once before its bind in the recorder's call order,
+// and its pool is reset only after the submission completed (cb_done), which follows the recorder's submit.
+// check (3): on, and each packet also carries the set's pool and its CbRes; the recorder confirms in the pool journal
+// before and after the write that the CbRes still holds the pool and its reset has not begun, and that it records the
+// producer's command buffer and value (vk_rec.c set_tpl_check). cb_done then marks a pool's reset before making it.
+static int desc_write_mode(void) {
+    static int mode = -1;
+    if (mode < 0) {
+        const char *e = cfg_get("TOTK_DESCWRITE");
+        int m = e && !strcmp(e, "check") ? 3 : rt_knob("DESCWRITE", "0");
+        if (m) rt_log("vk_exec: descriptor set template writes are made by the recorder thread%s (TOTK_DESCWRITE)",
+                      m == 2 ? " in the B blocks (TOTK_AB)"
+                      : m == 3 ? ", checked against the descriptor pool journal (check)" : "");
+        if (m == 3) __atomic_store_n(&desc_chk, 1, __ATOMIC_RELAXED);
+        mode = m;
+    }
+    return mode;
+}
+
+// Writes allocated set s from its packed descriptors d (bytes of them): through the layout's update template, or with
+// the write structs w[i0..i1) when it has none. With TOTK_DESCWRITE on, the template write is queued on ex->cb's
+// recorder instead (made at once when the recorder does not record ex->cb); pool: the set's, for its check mode.
+static void write_set(const VkExec *ex, const VkPipeInfo *info, uint32_t s, VkDescriptorSet set, VkDescriptorPool pool,
+                      const VkDescSlot *d, uint32_t bytes, VkWriteDescriptorSet *w, uint32_t i0, uint32_t i1) {
     if (i1 == i0) return;
     if (info->tpl[s]) {
-        vk_pipeline_update_tpl_fn()(vk_ctx()->device, set, info->tpl[s], d);
+        int m = desc_write_mode();
+        if (RT_KNOB_ON(m)) {
+            const CbRes *r = ex->draw->cur;   // the CbRes alloc_set took the set from
+            RecSetOwner own = {r->serial, r->fence, pool, m == 3};
+            rec_set_tpl(vk_pipeline_update_tpl_fn(), ex->cb, vk_ctx()->device, set, info->tpl[s], d, bytes, &own);
+        } else {
+            vk_pipeline_update_tpl_fn()(vk_ctx()->device, set, info->tpl[s], d);
+        }
         return;
     }
     for (uint32_t k = i0; k < i1; k++) w[k].dstSet = set;
@@ -3470,8 +3571,9 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
                 if (n) D->DS.pn[s] = n, MX_CPY(D->DS.psig[s], ds, n);
             }
         } else if (!gfx || s > 1) {
-            VkDescriptorSet set = alloc_set(ex, s ? info->set_layout1 : info->set_layout);
-            write_set(info, s, set, ds, w, i0, i1);
+            VkDescriptorPool pool = VK_NULL_HANDLE;
+            VkDescriptorSet set = alloc_set_from(ex, s ? info->set_layout1 : info->set_layout, &pool);
+            write_set(ex, info, s, set, pool, ds, dbytes, w, i0, i1);
             vkCmdBindDescriptorSets(ex->cb, info->bind_point, info->layout, s, 1, &set, 0, NULL);
         } else {
             VkDescriptorSetLayout sl = s ? info->set_layout1 : info->set_layout;
@@ -3479,8 +3581,9 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
             int kept = (inc && bim == 1 && !changed[s] && set && D->B.ds_last_layout[s] == sl && D->DS.n[s] == dbytes) ||
                        (s == 1 && fkeep);   // fcand checked ds_last[1]
             if (!kept && (!set || D->B.ds_last_layout[s] != sl || D->DS.n[s] != dbytes || MX_NE(D->DS.sig[s], ds, dbytes))) {
-                set = bim == 1 && !ex->chunked && !bid_sparse ? alloc_set_batched(ex, sl) : alloc_set(ex, sl);
-                write_set(info, s, set, ds, w, i0, i1);
+                VkDescriptorPool pool = VK_NULL_HANDLE;
+                set = bim == 1 && !ex->chunked && !bid_sparse ? alloc_set_batched(ex, sl, &pool) : alloc_set_from(ex, sl, &pool);
+                write_set(ex, info, s, set, pool, ds, dbytes, w, i0, i1);
                 D->B.ds_last[s] = set, D->B.ds_last_layout[s] = sl, D->DS.n[s] = dbytes;
                 MX_CPY(D->DS.sig[s], ds, dbytes);
                 D->BS.set_new++;
