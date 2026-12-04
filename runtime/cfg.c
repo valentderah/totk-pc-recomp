@@ -314,6 +314,7 @@ static const char *const known[] = {
     "PROFILE_FRAMES",
     "PROFILE_MAIN",
     "PROFILE_RENDER",
+    "PROG_OBJ",
     "PROMPTS",
     "PUSH_SKIP",
     "PUSH_STAGE",
