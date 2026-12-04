@@ -873,6 +873,63 @@ static void probe_null_effects(void) {
     n_objects += 2;
 }
 
+// TOTK_MAINCOPY: a call by reference is one OP_CALL naming the called copy. The copy outlives the reuse of its control
+// memory while a copy or a recording in progress calls it, the null back end replays through the call, and the copy is
+// freed with the last caller.
+static void probe_call_by_ref(void) {
+    enum { OFF = 0x600 };
+    static uint8_t d[320];   // an UpdateUniformBuffer payload over nvn_api_cmd.c CALL_MIN_BYTES
+    for (int i = 0; i < (int)sizeof d; i++) d[i] = (uint8_t)(i * 7 + 1);
+    uint8_t *ctl_a = mem_kernel_alloc(0x1000, 16), *ctl_b = mem_kernel_alloc(0x1000, 16);
+    uint64_t base = U(pmem), calls0, freed0, calls, freed;
+    nvn_maincopy_force(1);
+    nvn_maincopy_stats(&calls0, &freed0);
+
+    begin(&cmd, ctl_a, 0x3c000);
+    CALL(nvnCommandBufferUpdateUniformBuffer, U(&cmd), base + OFF, 0x200, 0, sizeof d, U(d));
+    uint64_t ha = CALL(nvnCommandBufferEndRecording, U(&cmd));
+    begin(&cmd2, ctl_b, 0x3e000);
+    CALL(nvnCommandBufferBarrier, U(&cmd2), 1);
+    uint64_t used0 = CALL(nvnCommandBufferGetCommandMemoryUsed, U(&cmd2));
+    CALL(nvnCommandBufferCallCommands, U(&cmd2), 1, U(&ha));
+    uint64_t used = CALL(nvnCommandBufferGetCommandMemoryUsed, U(&cmd2));
+    uint64_t hb = CALL(nvnCommandBufferEndRecording, U(&cmd2));
+    nvn_maincopy_stats(&calls, &freed);
+    const op_hdr *o = nvn_op_next(nvn_op_first(hb)), *call_op = nvn_op_next(o);
+    CHECK(calls == calls0 + 1 && o->op == OP_BARRIER && call_op->op == OP_CALL &&
+              ((const p_jump *)nvn_op_payload(call_op))->target == ha && nvn_op_next(call_op)->op == OP_END,
+          "a call by reference is one OP_CALL naming the called handle");
+    CHECK(used == used0, "a call by reference takes no command memory: %llu bytes, %llu before it", (unsigned long long)used,
+          (unsigned long long)used0);
+
+    memset(pmem + OFF, 0, sizeof d);
+    CALL(nvnCommandBufferAddControlMemory, U(&cmd), U(ctl_a), 0x1000);   // retires ha
+    nvn_maincopy_stats(&calls, &freed);
+    CHECK(!nvn_handle_live(ha) && nvn_handle_live(hb) && freed == freed0,
+          "a retired handle's copy stays while a copy calls it (freed %llu of %llu)", (unsigned long long)freed,
+          (unsigned long long)freed0);
+    CALL(nvnQueueSubmitCommands, U(&queue), 1, U(&hb));
+    CHECK(!memcmp(pmem + OFF, d, sizeof d), "the replay follows the call into the retired handle's records");
+    CALL(nvnCommandBufferAddControlMemory, U(&cmd2), U(ctl_b), 0x1000);   // retires hb, the last caller of ha
+    nvn_maincopy_stats(&calls, &freed);
+    CHECK(freed == freed0 + 2, "the caller's copy and the copy it called are freed together (%llu of %llu)",
+          (unsigned long long)freed, (unsigned long long)freed0 + 2);
+
+    // a recording dropped before EndRecording gives its refs back
+    CALL(nvnCommandBufferBeginRecording, U(&cmd));
+    CALL(nvnCommandBufferUpdateUniformBuffer, U(&cmd), base + OFF, 0x200, 0, sizeof d, U(d));
+    ha = CALL(nvnCommandBufferEndRecording, U(&cmd));
+    CALL(nvnCommandBufferBeginRecording, U(&cmd2));
+    CALL(nvnCommandBufferCallCommands, U(&cmd2), 1, U(&ha));
+    CALL(nvnCommandBufferFinalize, U(&cmd2));
+    CALL(nvnCommandBufferAddControlMemory, U(&cmd), U(ctl_a), 0x1000);   // retires ha, which nothing calls any more
+    nvn_maincopy_stats(&calls, &freed);
+    CHECK(freed == freed0 + 3, "a call in a finalized recording keeps nothing (%llu of %llu)", (unsigned long long)freed,
+          (unsigned long long)freed0 + 3);
+    CALL(nvnCommandBufferFinalize, U(&cmd));
+    nvn_maincopy_force(0);
+}
+
 static void probe_main(Cpu *unused) {
     (void)unused;
     probe_device_and_pools();
@@ -882,6 +939,7 @@ static void probe_main(Cpu *unused) {
     probe_sync_events();
     probe_commands();
     probe_null_effects();
+    probe_call_by_ref();
     CALL(nvnQueueFinalize, U(&queue));
     CALL(nvnDeviceFinalize, U(&dev));
 }

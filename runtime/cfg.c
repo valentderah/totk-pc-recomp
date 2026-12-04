@@ -221,6 +221,7 @@ static const char *const known[] = {
     "LOD_GUARD",
     "LOD_STEADY",
     "LSTICK_DEADZONE",
+    "MAINCOPY",
     "MAP_CLICK",
     "MAP_VIEW_PATCH",
     "MEMORY",
