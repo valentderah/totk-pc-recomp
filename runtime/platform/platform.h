@@ -33,6 +33,11 @@ void plat_thread_detach(PlatThread *t);   // frees t; the thread runs on
 uint64_t plat_thread_affinity(PlatThread *t, uint64_t mask);
 uint32_t plat_cpu_count(void);            // logical processors of the machine (system info)
 uint32_t plat_cpu_usable(void);           // the ones this process may run on (its affinity mask): size thread pools by it
+// Cycles the thread with id tid has run (exact, no tick sampling; its unit is the OS's, so compare it only inside one run
+// and convert with a calibration). Keeps an OS handle per tid for the next call: one caller thread only. 0 unknown.
+// plat_thread_cycles_forget closes that handle when the thread is gone. Linux: the CPU time in ns.
+uint64_t plat_thread_cycles(uint32_t tid);
+void plat_thread_cycles_forget(uint32_t tid);
 uint64_t plat_thread_cpu_ns(uint32_t tid);  // CPU time of the thread with id tid (plat_thread_id) so far; 0 unknown
 // The logical processors the process may use (bit n = processor n, the first 64), into *all, and the lowest of each
 // physical core among them into *first; returns the number of physical cores, 0 when unknown.

@@ -271,7 +271,7 @@ void kern_host_left(void *thread);                         // back at depth 0 wi
 int kern_core_diag_on(void);                               // TOTK_CORE_DIAG
 void kern_core_diag_frame(uint64_t frame, uint64_t interval_ns);   // perf_present, every present (also logs the
                                                            // asynchronous preemption counters)
-void kern_chain_cpu(uint64_t *main_ns, uint64_t *guest_ns);   // guest threads' CPU time since the last call (perf window)
+void kern_chain_cpu(uint64_t *main_ns, uint64_t *workers_ns);   // CPU time since the last call (perf window): main thread; guest threads but main, render, replay
 void kern_sched_report(uint64_t frame);                    // TOTK_TRACE=sched: per-thread time split, on present
 uint32_t kern_handle_new(int kind, void *obj);             // kind: KERN_SESSION or KERN_TMEM (ipc.c)
 void *kern_handle_get(uint32_t h, int kind);
