@@ -403,6 +403,7 @@ static const char *const known[] = {
     "UB_OVERLAY_OUT",
     "UB_REUSE",
     "UPSCALER",
+    "USNAP_BINDS",
     "USNAP_FAST",
     "USNAP_HINT",
     "VB_USED",

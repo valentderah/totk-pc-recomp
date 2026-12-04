@@ -573,6 +573,11 @@ typedef struct {
 #define ASET_BATCH 16
 typedef struct { VkDescriptorSetLayout layout; uint64_t fence; int n, next; VkDescriptorSet set[ASET_BATCH]; } ASetCache;
 
+// TOTK_USNAP_BINDS, per stage and uniform slot (ubo_info): the snapshot region the slot's last bind got from the
+// submission's list (raddr, rserial: the bound address and vk_usnap_binds' serial it holds for), and the binding ub_bind
+// last answered "no overlay" for (addr, size) under the overlay list's generation and submission (ovgen, ovfence).
+typedef struct { uint64_t raddr, rserial, addr, size, ovgen, ovfence; int32_t reg; } UbSlot;
+
 #define FK_MAX 32   // TOTK_FB_KEY: texture handles a feedback scan keeps; a shader that samples more scans in full
 
 // The memos and command buffer state of one recording context (VkExec.draw). Nothing in it is shared: the context's
@@ -618,12 +623,17 @@ typedef struct VkExecDraw {
     // TOTK_FB_KEY: the last full feedback scan's handles in the shader's resource order, the attachments each one
     // samples, and the shader, pass and slot generation the scan ran under (feedback_scan)
     struct { const GfxShader *fs; uint32_t gen, pass, n; int ok; uint64_t h[FK_MAX]; uint32_t r[FK_MAX]; } FK;
+    // TOTK_USNAP_BINDS (ub_cursor): the submission's bind list and the position of the next OP_BIND_UBO in it (ok 0:
+    // none, or out of step), and per stage and uniform slot what ubo_info may take without a lookup (UbSlot).
+    struct { uint64_t fence, serial; const uint64_t *addr; const int32_t *reg; uint32_t n, i; int mode, ok; } UC;
+    UbSlot US[6][18];
 } VkExecDraw;
 
 static VkExecDraw *draw_new(VkExec *ex) {
     VkExecDraw *D = calloc(1, sizeof *D);
     if (!D) rt_fatal("vk: out of memory (replay context)");
     D->bind_gen = 1, D->fs_gen = 1;
+    D->UC.fence = UINT64_MAX;   // no submission's
     return ex->draw = D;
 }
 
@@ -1678,6 +1688,81 @@ static void limits_init(void) {
 static _Thread_local int mo_ovr_on;
 static _Thread_local VkDescriptorBufferInfo mo_ovr[2][32];   // [vertex, fragment][slot]; buffer 0: not replaced
 
+// ---- TOTK_USNAP_BINDS (0 default, 1, ab, check; read per submission by vk_usnap.c, vk.h vk_usnap_binds)
+// A uniform build (ubo_info, slots 3..20) without the two lookups that depend only on the bound address and on state
+// the submission changes rarely:
+// - the snapshot copy: the region of each uniform bind of the submission comes from the snapshot build, which probes
+//   the regions' direct index for every bind of the submit's list in one loop (vk_usnap.c binds_build). The replay
+//   walks the same list in the same order: at each OP_BIND_UBO the next entry must hold the bind's address, else the
+//   list is left for the rest of the submission (ub_cursor). The slot keeps that region (UbSlot.reg), and ubo_info
+//   passes it to vk_usnap_find_reg, which is vk_usnap_find without its index probe; the index is built once per
+//   submission, so the region is the one the probe would find.
+// - the overlay scan: ub_bind's "no overlay touches this binding" holds while the overlay list keeps its generation
+//   (OV.gen, bumped by every change of the list and with each new submission) and the binding its address and size;
+//   the slot keeps the last such answer (UbSlot.ovgen, ovfence) and ub_bind is not called again.
+// Neither in a chunk of a chunked replay (the scan's state, per-op drops). check: both lookups as before, compared
+// with what the slot keeps; the differences and the counts go to the log (ubx_log).
+static struct { uint64_t frame, frames, builds, reg, none, checked, differ, ov_differ, desync, binds; } UBX;
+
+static void ubx_log(void) {
+    uint64_t f = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
+    if (f == UBX.frame) return;
+    UBX.frame = f;
+    if (++UBX.frames % 600) return;
+    double k = UBX.builds ? 100.0 / (double)UBX.builds : 0;
+    rt_log("usnap binds check: %llu uniform builds, %.1f%% with a kept region, %.1f%% with a kept no-overlay answer; "
+           "%llu regions compared, %llu differed, %llu overlays found where the slot kept none; %llu binds walked, "
+           "%llu lists out of step", (unsigned long long)UBX.builds, UBX.reg * k, UBX.none * k,
+           (unsigned long long)UBX.checked, (unsigned long long)UBX.differ, (unsigned long long)UBX.ov_differ,
+           (unsigned long long)UBX.binds, (unsigned long long)UBX.desync);
+    UBX.builds = UBX.reg = UBX.none = UBX.binds = 0;
+}
+
+static void ubx_differ(int overlay, uint64_t addr, uint64_t n) {
+    uint64_t k = overlay ? UBX.ov_differ++ : UBX.differ++;
+    if (k < 8)
+        rt_log("usnap binds check: uniform binding %#llx+%#llx: %s", (unsigned long long)addr, (unsigned long long)n,
+               overlay ? "an overlay holds it where the slot kept none" : "the kept region gives another copy than the lookup");
+}
+
+// check, after the lookup gave found and *bi: what the slot's region gives.
+static void ubx_check(const UbSlot *u, int r, int none, int found, const VkDescriptorBufferInfo *bi, uint64_t addr,
+                      uint64_t n, uint64_t align) {
+    ubx_log();
+    UBX.builds++, UBX.none += (uint64_t)none;
+    if (!r) return;
+    UBX.reg++, UBX.checked++;
+    VkDescriptorBufferInfo b2;
+    int f2 = vk_usnap_peek_reg(u->reg, addr, n, UINT32_MAX, align, &b2);
+    if (f2 != found || (found && (b2.buffer != bi->buffer || b2.offset != bi->offset || b2.range != bi->range)))
+        ubx_differ(0, addr, n);
+}
+
+// OP_BIND_UBO outside a chunk: the next entry of the submission's bind list, its region kept with the slot.
+static void ub_cursor(VkExec *ex, const p_bind_buf *b) {
+    VkExecDraw *D = ex->draw;
+    if (D->UC.fence != ex->fence) {
+        VkUsnapBinds l;
+        D->UC.ok = vk_usnap_binds(&l);
+        D->UC.fence = ex->fence, D->UC.serial = l.serial, D->UC.addr = l.addr, D->UC.reg = l.reg, D->UC.n = l.n;
+        D->UC.i = 0, D->UC.mode = l.mode;
+    }
+    if (!D->UC.ok) return;
+    if (D->UC.mode == 3) UBX.binds++;
+    uint32_t i = D->UC.i++;
+    if (i >= D->UC.n || D->UC.addr[i] != b->addr) {
+        D->UC.ok = 0;
+        if (UBX.desync++ < 8)
+            rt_log("usnap binds: uniform bind %u of submission %llu (%#llx) is not the list's (%u binds): the list is left "
+                   "for the rest of the submission", i, (unsigned long long)ex->fence, (unsigned long long)b->addr, D->UC.n);
+        return;
+    }
+    if (b->stage >= 0 && b->stage < 6 && b->index >= 0 && b->index < 18) {
+        UbSlot *u = &D->US[b->stage][b->index];
+        u->raddr = b->addr, u->rserial = D->UC.serial, u->reg = D->UC.reg[i];
+    }
+}
+
 static VkDescriptorBufferInfo ubo_info(VkExec *ex, int st, int slot) {
     if (mo_ovr_on && (st == NVN_STAGE_VS || st == NVN_STAGE_FS) && slot >= 0 && slot < 32 && mo_ovr[st][slot].buffer)
         return mo_ovr[st][slot];
@@ -1694,14 +1779,33 @@ static VkDescriptorBufferInfo ubo_info(VkExec *ex, int st, int slot) {
         }
     } else if (slot >= 3 && slot - 3 < 18) {
         const p_bind_buf *b = &ex->ubo[st][slot - 3];
-        if (b->size && ub_bind(ex, b->addr, b->size < max ? b->size : max, align, &bi)) {   // updated in this pass
-            count_use(ex->draw, VK_MCLS_SCRATCH, VK_MUSE_UBO, bi.range);
-            return bi;
-        }
-        if (b->size && vk_usnap_find(b->addr, b->size < max ? b->size : max, ex->chunked ? ex->drop_n : UINT32_MAX, align,
-                                     &bi, &ex->draw->usnap_hits)) {   // as of the submit call
-            count_use(ex->draw, VK_MCLS_SCRATCH, VK_MUSE_UBO, bi.range);
-            return bi;
+        VkExecDraw *D = ex->draw;
+        // TOTK_USNAP_BINDS (ub_cursor): this submission's side; never in a chunk
+        int um = !ex->chunked && D->UC.fence == ex->fence ? D->UC.mode : 0;
+        UbSlot *u = um && st < 6 ? &D->US[st][slot - 3] : NULL;
+        uint64_t n = b->size < max ? b->size : max;
+        if (b->size) {
+            // ub_bind answers "no overlay" again while the overlay list (OV.gen, OV.fence) and the binding stay
+            int none = u && u->ovgen == OV.gen && u->ovfence == ex->fence && u->addr == b->addr && u->size == b->size;
+            if (!(none && um == 1)) {
+                if (ub_bind(ex, b->addr, n, align, &bi)) {   // updated in this pass
+                    if (none) ubx_differ(1, b->addr, n);    // check: the memo said none
+                    count_use(D, VK_MCLS_SCRATCH, VK_MUSE_UBO, bi.range);
+                    return bi;
+                }
+                if (u) u->addr = b->addr, u->size = b->size, u->ovgen = OV.gen, u->ovfence = ex->fence;
+            }
+            int r = u && u->rserial == D->UC.serial && u->raddr == b->addr, found;
+            if (r && um == 1) {   // the region the snapshot build gave this bind
+                found = vk_usnap_find_reg(u->reg, b->addr, n, UINT32_MAX, align, &bi, &D->usnap_hits);
+            } else {
+                found = vk_usnap_find(b->addr, n, ex->chunked ? ex->drop_n : UINT32_MAX, align, &bi, &D->usnap_hits);   // as of the submit call
+                if (um == 3) ubx_check(u, r, none, found, &bi, b->addr, n, align);
+            }
+            if (found) {
+                count_use(D, VK_MCLS_SCRATCH, VK_MUSE_UBO, bi.range);
+                return bi;
+            }
         }
         if (bind_range(ex, b->addr, b->size, align, max, VK_MUSE_UBO, 0, &bi)) return bi;
     }
@@ -6415,6 +6519,7 @@ void vk_exec_op_draw(VkExec *ex, uint32_t op, const void *payload) {
     switch (op) {
     case OP_BIND_PROGRAM: case OP_BIND_STATE: case OP_BIND_VATTR: case OP_BIND_VSTREAM: case OP_BIND_VBUF:
     case OP_BIND_UBO: case OP_BIND_SSBO: case OP_BIND_TEX: case OP_BIND_SAMP: case OP_BIND_IMG:
+        if (op == OP_BIND_UBO && !ex->chunked) ub_cursor(ex, payload);   // TOTK_USNAP_BINDS
         if (vk_exec_bind(ex, op, payload)) {
             D->bind_gen++;
             // The stage is the payload's first field for the slot ops (p_bind_buf, p_bind_handles)

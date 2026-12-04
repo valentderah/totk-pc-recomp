@@ -330,6 +330,18 @@ void vk_usnap_end(uint64_t fence);
 // NULL: counted here with an atomic add, for callers outside the per-draw path.
 int vk_usnap_find(uint64_t addr, uint64_t n, uint64_t at, uint64_t align, VkDescriptorBufferInfo *out, uint64_t *hits);
 void vk_usnap_hits_add(uint64_t n);
+// TOTK_USNAP_BINDS (vk_usnap.c, default 0): a snapshot built by TOTK_USNAP_FAST from the submit's uniform bind list also
+// gets the region of each bind, in op order, from its direct index, the one vk_usnap_find would probe for that address
+// during the replay. vk_usnap_binds: that list for the submission being replayed (0, n 0: none); mode, set either way:
+// 0 off, 1 on, 3 check, this submission's side; serial: numbers the snapshots, so a region taken under an older one is
+// never used.
+typedef struct { const uint64_t *addr; const int32_t *reg; uint32_t n; int mode; uint64_t serial; } VkUsnapBinds;
+int vk_usnap_binds(VkUsnapBinds *b);
+// vk_usnap_find from a region of the list above instead of the index probe; the same answer for the same address.
+int vk_usnap_find_reg(int32_t reg, uint64_t addr, uint64_t n, uint64_t at, uint64_t align, VkDescriptorBufferInfo *out,
+                      uint64_t *hits);
+// The same answer with no counter touched (TOTK_USNAP_BINDS=check compares it with vk_usnap_find).
+int vk_usnap_peek_reg(int32_t reg, uint64_t addr, uint64_t n, uint64_t at, uint64_t align, VkDescriptorBufferInfo *out);
 // TOTK_DRAWPLAN_CHECK: lookups compared with the binary search over the run, and those that differed
 void vk_usnap_check_counts(uint64_t *finds, uint64_t *bad);
 // vk_memory.c, TOTK_DRAWPLAN_CHECK: resolve cache lookups, hits, hits that differ from the index; pool_gen bumps by cause

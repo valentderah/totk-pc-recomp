@@ -548,13 +548,60 @@ static uint64_t merge_keys(void) {
     return total;
 }
 
+// TOTK_USNAP_BINDS (vk.h vk_usnap_binds): the mode (0 off, 1 on, 2 ab, 3 check; -1 not read), this submission's side
+// (0 off, 1 on, 3 check), the submit's bind list build_fast read (NULL: it walked the stream), and per bind its address
+// and the region the direct index gives it (-1 none). The list is in the order the replay walks the stream: both walk
+// the submission's command buffers in order and enter calls where they stand (nvn_api_cmd.c resolve_deferred,
+// vk_exec.c walk). The replay takes a bind's region only when its address equals the one listed at its position, so a
+// list that went out of step costs lookups, not answers.
+static struct {
+    int mode, cur;
+    const p_bind_buf *list;
+    uint32_t nlist;
+    uint64_t *addr;
+    int32_t *reg;
+    uint32_t n, cap;
+    int on;                     // the arrays describe this submission
+    uint64_t serial;
+} BR = {.mode = -1};
+
+static void binds_build(void) {
+    BR.on = 0;
+    BR.serial++;
+    if (!BR.cur || !BR.list || !IX.ok) return;
+    if (BR.cap < BR.nlist) {
+        uint32_t c = BR.cap ? BR.cap : 4096;
+        while (c < BR.nlist) c *= 2;
+        free(BR.addr), free(BR.reg);
+        BR.addr = malloc(sizeof *BR.addr * c), BR.reg = malloc(sizeof *BR.reg * c);
+        if (!BR.addr || !BR.reg) rt_fatal("vk_usnap: out of memory");
+        BR.cap = c;
+    }
+    // Independent probes in one loop over an index this thread just wrote: the replay's probes, one per uniform build,
+    // each wait for their line in turn among the draw's other work.
+    for (uint32_t i = 0; i < BR.nlist; i++) {
+        const p_bind_buf *b = &BR.list[i];
+        BR.addr[i] = b->addr;
+        BR.reg[i] = b->addr && b->size ? (int32_t)ix_find(b->addr) : -1;
+    }
+    BR.n = BR.nlist, BR.on = 1;
+}
+
+int vk_usnap_binds(VkUsnapBinds *b) {
+    int on = BR.on && U.on;
+    *b = (VkUsnapBinds){on ? BR.addr : NULL, on ? BR.reg : NULL, on ? BR.n : 0, BR.mode < 0 ? 0 : BR.cur, BR.serial};
+    return on;
+}
+
 // The fast path's regions in U.reg; 0 when a range did not fit a key (F.bad): the caller takes the old path.
 static int build_fast(const uint64_t *handles, int n, uint64_t done, uint64_t *total) {
     F.nkey = 0, F.bad = 0, F.gmin = UINT64_MAX, F.gmax = 0;
     memset(F.seen, 0, sizeof F.seen);
     const p_bind_buf *v;
     uint32_t nv;
+    BR.list = NULL;
     if (nvn_submit_ubo_binds(handles, n, &v, &nv)) {
+        BR.list = v, BR.nlist = nv;
         F.binds += nv;
         for (uint32_t i = 0; i < nv; i++) {
             Rng r[3];
@@ -679,6 +726,15 @@ void vk_usnap_begin(const uint64_t *handles, int n, uint64_t fence) {
     }
     hint_on = hint_mode == 3 ? 3 : RT_KNOB_ON(hint_mode) ? 1 : 0;
     hint_log();
+    if (BR.mode < 0) {
+        const char *e = cfg_get("TOTK_USNAP_BINDS");
+        BR.mode = e && !strcmp(e, "check") ? 3 : rt_knob("USNAP_BINDS", "0");
+        if (BR.mode)
+            rt_log("vk_usnap: uniform binds take their snapshot region at the snapshot build (TOTK_USNAP_BINDS) %s%s",
+                   BR.mode == 3 ? "check" : BR.mode == 2 ? "in the B blocks (TOTK_AB)" : "on",
+                   F.mode ? "" : "; without TOTK_USNAP_FAST no snapshot has the bind list, so it does nothing");
+    }
+    BR.cur = BR.mode == 3 ? 3 : RT_KNOB_ON(BR.mode) ? 1 : 0, BR.on = 0, BR.list = NULL;
     U.on = 0, U.fence = fence, U.gen++, U.fast_now = 0;
     IX.ok = 0;
     summary();
@@ -731,7 +787,7 @@ void vk_usnap_begin(const uint64_t *handles, int n, uint64_t fence) {
         else memcpy(map + r->off, (const void *)(uintptr_t)r->lo, len);
     }
     vmaFlushAllocation(vk_ctx()->vma, U.arena->alloc, 0, total);   // a no-op on coherent memory
-    if (fast) ix_build();   // TOTK_USNAP_FAST; off, region_of searches (or takes TOTK_USNAP_HINT's hint)
+    if (fast) ix_build(), binds_build();   // TOTK_USNAP_FAST; off, region_of searches (or takes TOTK_USNAP_HINT's hint)
     U.on = 1;
     uint64_t t1 = kern_now_ns();
     U.subs++, U.regions += (uint64_t)U.nreg, U.bytes += total, U.hbytes += hbytes, U.copy_ns += t1 - t0;
@@ -905,15 +961,35 @@ static void find_check(uint64_t addr, uint64_t n, uint64_t at, uint64_t align) {
     }
 }
 
-int vk_usnap_find(uint64_t addr, uint64_t n, uint64_t at, uint64_t align, VkDescriptorBufferInfo *out, uint64_t *hits) {
-    if (!U.on || !n) return 0;
+// vk_usnap_find's work after the region of addr is known (U.on, n > 0).
+static inline __attribute__((always_inline)) int find_at(int reg, uint64_t addr, uint64_t n, uint64_t at, uint64_t align,
+                                                         VkDescriptorBufferInfo *out, uint64_t *hits) {
     uint64_t off = 0;
     if (U.check) find_check(addr, n, at, align);
-    if (!find_in(IX.ok ? ix_find(addr) : region_of(addr), addr, n, at, align, &off)) return 0;
+    if (!find_in(reg, addr, n, at, align, &off)) return 0;
     *out = (VkDescriptorBufferInfo){U.arena->buf, off, n};
     if (hits && U.fast_now) ++*hits;   // TOTK_USNAP_FAST: the caller's own counter, a plain add
     else if (hint_on) U.hits++;        // log-only: an add the recording chunks may race on
     else __atomic_fetch_add(&U.hits, 1, __ATOMIC_RELAXED);
+    return 1;
+}
+
+int vk_usnap_find(uint64_t addr, uint64_t n, uint64_t at, uint64_t align, VkDescriptorBufferInfo *out, uint64_t *hits) {
+    if (!U.on || !n) return 0;
+    return find_at(IX.ok ? ix_find(addr) : region_of(addr), addr, n, at, align, out, hits);
+}
+
+// reg: the region the index gives addr in this submission (BR.reg), the one vk_usnap_find would probe for.
+int vk_usnap_find_reg(int32_t reg, uint64_t addr, uint64_t n, uint64_t at, uint64_t align, VkDescriptorBufferInfo *out,
+                      uint64_t *hits) {
+    if (!U.on || !n) return 0;
+    return find_at(reg, addr, n, at, align, out, hits);
+}
+
+int vk_usnap_peek_reg(int32_t reg, uint64_t addr, uint64_t n, uint64_t at, uint64_t align, VkDescriptorBufferInfo *out) {
+    uint64_t off = 0;
+    if (!U.on || !n || !find_in(reg, addr, n, at, align, &off)) return 0;
+    *out = (VkDescriptorBufferInfo){U.arena->buf, off, n};
     return 1;
 }
 
