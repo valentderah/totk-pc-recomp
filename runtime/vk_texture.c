@@ -66,7 +66,6 @@ typedef struct Tex {
     uint8_t *prep;                // TOTK_WB_PREP: t.L.size bytes, storage as snapshot prep_value's write-back leaves it
     uint64_t prep_value;          // TOTK_WB_PREP: the snapshot value prep holds (0: none)
     uint8_t prep_full;            // TOTK_WB_PREP: the write-back covers every storage byte: 0 not known, 1 yes, 2 no
-    int32_t prep_np;              // TOTK_WB_PREP: the snapshot part count prep_full was tested with
     uint8_t *snap;                // a texture that fills no page: its storage bytes when the GPU write was recorded
     uint32_t wt_n;                // WriteTexels into the storage since the last upload
     struct Tex *rel_prev, *rel_next;   // while released: the list of released entries, oldest first
@@ -1635,8 +1634,8 @@ static uint64_t wb_reads;     // GPU reads write_back_n recorded, all callers (t
 // buffer of the target's storage size (Tex.prep), never into guest memory. The fence write-back then copies that
 // buffer into storage in the place of the snapshot's parts (prep_commit), at the same point and after the same
 // storage_rewritten check as before, so guest memory changes at the same moment with the same bytes. A buffer is used
-// only when the write-back covers every byte of the target's storage (prep_full, tested by prep_coverage once per
-// target and again whenever its snapshot plans another number of parts, prep_np): then the bytes it leaves do not depend on what storage held, and one memcpy equals the parts.
+// only when the write-back covers every byte of the target's storage (prep_full, tested once per target by
+// prep_coverage): then the bytes it leaves do not depend on what storage held, and one memcpy equals the parts.
 // Targets whose snapshot is not prepared go back as before. The completion thread only tries the texture lock
 // (prep_miss counts the misses), so it never waits for a thread that may wait for it. It does not start after a publish
 // that woke a fence wait (prep_skip), and stops at the next target when a fence write-back waits for the lock
@@ -2619,8 +2618,7 @@ static void prep_apply(const Tex *e, const struct EagerSnap *z, uint8_t *mem) {
 }
 
 // tex_lock held: whether the snapshot's parts write every byte of e's storage. Zero rows go into a buffer filled with
-// 0xAA; a byte still 0xAA was not written. Depends on the format, size and layout and on the parts the snapshot
-// planned (their count, Tex.prep_np), so once per target and part count.
+// 0xAA; a byte still 0xAA was not written. Depends on the format, size and layout only, so once per target.
 static int prep_coverage(const Tex *e, const struct EagerSnap *z) {
     size_t size = e->t.L.size;
     uint8_t *s = malloc(size);
@@ -2670,8 +2668,7 @@ void vk_texture_eager_prepare(int woken) {
         int st = eager_state(e);
         if (st == EB_NOT_DONE) left = 1;
         if (st != EB_READY) continue;
-        // each snapshot plans its parts again (eager_snapshot): a part left out uncovers its bytes
-        if (!e->prep_full || e->prep_np != z->np) e->prep_full = prep_coverage(e, z) ? 1 : 2, e->prep_np = z->np;
+        if (!e->prep_full) e->prep_full = prep_coverage(e, z) ? 1 : 2;
         e->prep_value = z->value;   // also for a partial target: tested once per value
         if (e->prep_full != 1) {
             prep_partial++;
