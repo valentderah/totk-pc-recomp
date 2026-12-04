@@ -86,11 +86,25 @@ def file_sha256(path, progress=None):
     return h.hexdigest()
 
 
+class TextFile:
+    """A text file that fingerprint() reads with its line endings turned to LF, so a copy whose CRLF a checkout or an
+    archive tool added gives the same key (#1625). An LF file gives the key a plain Path gives."""
+
+    def __init__(self, path):
+        self.path = Path(path)
+
+
 def fingerprint(*parts):
     """SHA-256 over strings and the contents of files and directory trees (a missing path counts as missing)."""
     h = hashlib.sha256()
     for p in parts:
-        if isinstance(p, Path):
+        if isinstance(p, TextFile):
+            if p.path.is_file():
+                text = p.path.read_bytes().replace(b'\r\n', b'\n')
+                h.update(p.path.name.encode() + b'\0' + hashlib.sha256(text).digest())
+            else:
+                h.update(b'missing\0' + p.path.name.encode())
+        elif isinstance(p, Path):
             if p.is_dir():
                 for f in sorted(p.rglob('*')):
                     if f.is_file() and '__pycache__' not in f.parts:
@@ -356,17 +370,27 @@ RENAMED_VERSIONS = {'1.1.1': '1.1.0'}
 
 
 def migrate_state(ctx):
-    """Read a recorded update by its current name. The extraction it recorded stays: its record gets the key of the
-    renamed expected file, and Extract.current and the full check of output another release kept
-    (runner.Context.verify_kept) still test the files against the expected hashes."""
+    """Bring a state an older setup wrote up to date; the extraction it recorded stays in both cases, and
+    Extract.current and the full check of output another release kept (runner.Context.verify_kept) still test the
+    files against the expected hashes.
+
+    - A recorded update is read by its current name, and the extraction's record gets the key of the renamed
+      expected file.
+    - An extraction recorded with the key over the expected file's raw bytes (before #1625) gets the LF key when the
+      file it was recorded from is this one: an install from a CRLF copy keeps its extraction."""
     old = ctx.state.get('version')
-    if old not in RENAMED_VERSIONS:
-        return
-    ctx.state['version'] = RENAMED_VERSIONS[old]
     record = ctx.state['steps'].get('extract')
-    if record:
-        record['key'] = Extract().key(ctx)
-    ctx.reporter.log(f'state: the update recorded as {old} is {ctx.state["version"]}')
+    if old in RENAMED_VERSIONS:
+        ctx.state['version'] = RENAMED_VERSIONS[old]
+        if record:
+            record['key'] = Extract().key(ctx)
+        ctx.reporter.log(f'state: the update recorded as {old} is {ctx.state["version"]}')
+    if record and ctx.state.get('version'):
+        step = Extract()
+        key = step.key(ctx)
+        if record.get('key') != key and record.get('key') == step.legacy_key(ctx):
+            record['key'] = key
+            ctx.reporter.log('state: the extraction key now reads the expected file as LF text')
 
 
 def shader_list_text(layout):
@@ -1070,7 +1094,12 @@ class Extract(Step):
     id = 'extract'
 
     def key(self, ctx):
-        # The output is whatever matches the expected hashes, whichever files and tools produced it.
+        # The output is whatever matches the expected hashes, whichever files and tools produced it. The expected
+        # file is read as LF text: a release unpacked with CRLF must not discard an extraction made from LF (#1625).
+        return fingerprint('extract-1', TextFile(ctx.layout.expected(game_version(ctx))))
+
+    def legacy_key(self, ctx):
+        """The key before #1625, over the expected file's raw bytes: what an install from a CRLF copy recorded."""
         return fingerprint('extract-1', ctx.layout.expected(game_version(ctx)))
 
     def current(self, ctx, record):
@@ -1085,14 +1114,22 @@ class Extract(Step):
         romfs = ctx.dest / 'romfs'
         if extract.exefs_problems(ctx.dest / 'exefs', expected) or not extract.romfs_verified(romfs, expected):
             return False
-        st = (romfs / 'romfs.bin').stat()
-        return st.st_size == record.get('romfs_size') and st.st_mtime_ns == record.get('romfs_mtime_ns')
+        # Only the size decides here: a copy to another file system or OS keeps the bytes but not always the exact
+        # timestamp (#1625: 3.9 ms apart). A timestamp that differs makes unconfirmed() ask for the full hash instead.
+        return (romfs / 'romfs.bin').stat().st_size == record.get('romfs_size')
+
+    def unconfirmed(self, ctx, record):
+        return (ctx.dest / 'romfs' / 'romfs.bin').stat().st_mtime_ns != record.get('romfs_mtime_ns')
 
     def verify(self, ctx, record):
         image = ctx.dest / 'romfs' / 'romfs.bin'
         rep = ctx.reporter
+        mtime = image.stat().st_mtime_ns
         digest = file_sha256(image, lambda d, t: rep.progress('check', 'verify_romfs', d, t, 'bytes'))
-        return digest == expected_update(ctx)['romfs']['sha256']
+        if digest != expected_update(ctx)['romfs']['sha256']:
+            return False
+        record['romfs_mtime_ns'] = mtime   # confirmed: the next run takes the cheap check again
+        return True
 
     def run(self, ctx):
         o, dest, rep = ctx.options, ctx.dest, ctx.reporter
