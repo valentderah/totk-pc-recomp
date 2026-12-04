@@ -601,12 +601,16 @@ uint64_t nvn_handle_bytes(uint64_t handle) {
     return n;
 }
 
-// Marks a live copy used by submission now; its size from OP_BEGIN to OP_END inclusive.
+// Marks a copy used by submission now (copy_touch, and inline_recording, which finds the copy itself).
+static inline void copy_mark_used(copy_prefix *pf, uint64_t now) { __atomic_store_n(&pf->used_at, now, __ATOMIC_RELAXED); }
+
+// Marks a live copy used by submission now; its size from OP_BEGIN to OP_END inclusive. The map lookup is what
+// rejects a released handle, whose block may be freed.
 static uint64_t copy_touch(uint64_t handle, uint64_t now, const char *what, uint64_t *hw) {
     plat_mutex_lock_shared(&copy_lock);
     copy_prefix *pf = copy_find(handle);
     uint64_t bytes = 0;
-    if (pf) __atomic_store_n(&pf->used_at, now, __ATOMIC_RELAXED), bytes = pf->bytes;
+    if (pf) copy_mark_used(pf, now), bytes = pf->bytes;
     if (hw) *hw = pf ? pf->hw : 0;
     plat_mutex_unlock_shared(&copy_lock);
     if (!pf) rt_fatal("nvn: %s: command handle %#llx is not a live recording (released or never recorded)", what,
@@ -953,7 +957,7 @@ static void inline_recording(cmd_t *o, uint64_t handle, int call) {
         rt_fatal("nvn: %s: command handle %#llx is not a live recording (released or never recorded)", what,
                  (unsigned long long)handle);
     }
-    __atomic_store_n(&pf->used_at, now, __ATOMIC_RELAXED);
+    copy_mark_used(pf, now);
     uint64_t bytes = pf->bytes, hw = pf->hw;
     int why = !by_ref ? -1 : pf->has_def ? 0 : pf->fsync ? 1 : pf->depth >= CALL_LIMIT ? 2
             : bytes < 16 + CALL_MIN_BYTES ? 3 : 4;   // 4: by reference, else maincopy_why's index
