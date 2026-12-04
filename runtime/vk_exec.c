@@ -1163,6 +1163,9 @@ static int state_op(VkExec *ex, uint32_t op, const void *a) {
 // record at DLSS's point, is an earlier record.
 static uint32_t job_turn;
 static void chunks_wait(int k);
+// gfx_replay_job_stats: records whose position held another op, planned ops reached at an earlier position, records a
+// chunk left unrun
+static uint64_t job_wrong_op, job_repeat, job_unrun;
 
 static void run_job(VkExec *ex) {
     uint32_t turn = ex->job_i;
@@ -1197,9 +1200,21 @@ static int walk(VkExec *ex, const op_hdr *h, int depth, const op_hdr *stop) {
         if (h->size < sizeof *h || (h->size & 7) || h->op >= OP_COUNT_)
             rt_fatal("vk: corrupt command record at %p: op %u size %u", (const void *)h, h->op, h->size);
         if (h == stop) return 1;
-        while (ex->job_i < ex->njobs && h == ex->jobs[ex->job_i].op) run_job(ex);
+        if (h->op == OP_END) return 0;   // no record is planned at an OP_END, which shares its position with the next op
+        // Planned records go by position (scan_job): the same op address comes up again where a called recording is
+        // replayed twice in the submission. The address only confirms.
+        while (ex->job_i < ex->njobs) {
+            const VkExecJob *jb = &ex->jobs[ex->job_i];
+            if (jb->pos != ex->pos) {
+                if (jb->op == (const void *)h) __atomic_add_fetch(&job_repeat, 1, __ATOMIC_RELAXED);
+                break;
+            }
+            if (jb->op != (const void *)h && __atomic_fetch_add(&job_wrong_op, 1, __ATOMIC_RELAXED) < 8)
+                rt_log("vk_exec: planned record %u (kind %d) at op position %u found op %s at %p, not the planned %p",
+                       ex->job_i, jb->kind, ex->pos, nvn_op_name(h->op), (const void *)h, jb->op);
+            run_job(ex);
+        }
         const void *a = nvn_op_payload(h);
-        if (h->op == OP_END) return 0;
         if (ex->chunked) {
             ex->drop_n += (uint32_t)drop_op(h->op), ex->pos++;
             if (ex->wpos_i < ex->wpos_end && ex->wpos[ex->wpos_i] == ex->pos) ex->drop_n++, ex->wpos_i++;
@@ -1209,6 +1224,7 @@ static int walk(VkExec *ex, const op_hdr *h, int depth, const op_hdr *stop) {
         case OP_JUMP: h = (const op_hdr *)(uintptr_t)((const p_jump *)a)->target; continue;
         case OP_CALL:
             if (depth >= CALL_DEPTH) rt_fatal("vk: command buffer calls nested deeper than %d", CALL_DEPTH);
+            if (nvn_maincopy_checking) nvn_maincopy_replay_check(((const p_jump *)a)->target);
             walk(ex, nvn_op_first(((const p_jump *)a)->target), depth + 1, NULL);
             break;
         case OP_SET_RT: set_rt(ex, a); break;
@@ -1544,6 +1560,15 @@ static void chunk_record(Rec *r, int k) {
     for (int i = c->hi; i < RP.n; i++)
         if (walk(ex, i == c->hi ? c->op : nvn_op_first(RP.handles[i]), 0, next && next->hi == i ? next->op : NULL)) break;
     vk_exec_draw_flush(ex);
+    // A record the walk did not reach (scan and walk disagree on positions, which job_wrong_op would show too) still
+    // passes its turn, or the chunks after it would wait for it for ever (run_job).
+    if (ex->job_i != ex->njobs && __atomic_fetch_add(&job_unrun, ex->njobs - ex->job_i, __ATOMIC_RELAXED) < 8)
+        rt_log("vk_exec: chunk %d left planned records %u to %u unrun (op position %u at its end)", k, ex->job_i,
+               ex->njobs, ex->pos);
+    for (; ex->job_i < ex->njobs; ex->job_i++) {
+        while (__atomic_load_n(&job_turn, __ATOMIC_ACQUIRE) != ex->job_i) plat_yield();
+        __atomic_store_n(&job_turn, ex->job_i + 1, __ATOMIC_RELEASE);
+    }
     vk_exec_barrier(ex);
     vk_exec_oq_flush(ex);
     ex->chunked = 0, ex->njobs = ex->job_i = 0;
@@ -1676,10 +1701,14 @@ void vk_exec_chunk_settle(void) {
     __atomic_add_fetch(&SC.settle_ns, kern_now_ns() - t0, __ATOMIC_RELAXED);
 }
 
-static void scan_job(VkExecJob *j, const op_hdr *h) {
+// A record planned before op h, which the scan counted already (s->pos is past it): run_job takes it where the chunk's
+// walk reaches the same position.
+static void scan_job(const VkExec *s, VkExecJob *j, const op_hdr *h) {
     static int full;
     j->chunk = SC.nch - 1;
-    if (SC.njobs < MAX_JOBS) SC.jobs[SC.njobs] = *j, SC.jobs[SC.njobs++].op = h;
+    j->op = h;
+    j->pos = s->pos - 1;
+    if (SC.njobs < MAX_JOBS) SC.jobs[SC.njobs++] = *j;
     else if (!full++) rt_log("vk_exec: more than %d planned records in a submission: the others are left out", MAX_JOBS);
     if (j->kind == VK_JOB_DLSS) scan_hold(HOLD_DLSS);   // the chunks after it read DLSS's output (vk_dlaa_swap_img)
 }
@@ -1688,7 +1717,7 @@ static void scan_job(VkExecJob *j, const op_hdr *h) {
 // replay may start at any draw or clear here: the plan only looks at the targets, so asking again changes nothing.
 static void scan_contact(const VkExec *s, int pass, const op_hdr *h) {
     VkExecJob j;
-    if (vk_contact_plan(s, pass, &j)) scan_job(&j, h);
+    if (vk_contact_plan(s, pass, &j)) scan_job(s, &j, h);
 }
 
 // What vk_exec_pass_begin asks of contact shadows and DLSS. DLSS's plan, too, gives the same answer for a pass asked
@@ -1696,7 +1725,7 @@ static void scan_contact(const VkExec *s, int pass, const op_hdr *h) {
 static void scan_pass(const VkExec *s, const op_hdr *h) {
     scan_contact(s, 1, h);
     VkExecJob j;
-    if (vk_dlaa_plan(s, &j)) scan_job(&j, h);
+    if (vk_dlaa_plan(s, &j)) scan_job(s, &j, h);
 }
 
 // A draw as prepare_draw sees it: its pass begins, and with it a contact shadow march or a DLSS record may be due.
@@ -1713,7 +1742,7 @@ static void scan_draw(VkExec *s, uint32_t op, const void *a, const op_hdr *h) {
     resolve_rt_as(s, 1);
     scan_pass(s, h);
     VkExecJob j;
-    if (vk_dlaa_fg_on && vk_dlaa_hud_plan(s, &j)) scan_job(&j, h);
+    if (vk_dlaa_fg_on && vk_dlaa_hud_plan(s, &j)) scan_job(s, &j, h);
     vk_dlaa_scan_draw(s);
 }
 
@@ -1860,6 +1889,12 @@ static void record_chunks(VkExec *ex, const uint64_t *handles, int n, const OpCo
 }
 
 int vk_exec_replay_workers(void) { return SC.workers; }
+
+void gfx_replay_job_stats(uint64_t out[3]) {
+    out[0] = __atomic_load_n(&job_wrong_op, __ATOMIC_RELAXED);
+    out[1] = __atomic_load_n(&job_repeat, __ATOMIC_RELAXED);
+    out[2] = __atomic_load_n(&job_unrun, __ATOMIC_RELAXED);
+}
 
 void vk_exec_contexts(void (*fn)(VkExec *ex)) {
     fn(&X);
