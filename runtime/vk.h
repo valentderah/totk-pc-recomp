@@ -671,9 +671,6 @@ uint64_t vk_texture_oneshot(uint64_t lo, uint64_t hi);
 // cb VK_NULL_HANDLE: the value recorded no part, the candidates for it are dropped.
 void vk_texture_eager_record(VkCommandBuffer cb, uint64_t fence);
 void vk_texture_eager_log(void);                     // once at exit: TOTK_WB_EAGER counts
-// TOTK_WB_PREP: the completion thread, after publishing a done value, builds the storage bytes of the snapshot targets
-// whose value is done into private buffers for the next fence write-back (only tries the texture lock)
-void vk_texture_eager_prepare(void);
 void vk_texture_debug(const VkTexImage *img, uint32_t *uploads, int *last_change, int *pages_written);   // vk_dump
 int vk_texture_slot_swz(int id, uint8_t swz[4]);    // vk_dump: swizzle of the descriptor in slot id
 int vk_texture_read_image(const tex_t *t, const view_t *v, const NVNcopyRegion *r, uint8_t *dst, uint64_t row,
