@@ -1220,6 +1220,13 @@ site grass  main 1f086b8 bd404d01 f81f0fea 3c9f0ff0 bd404d01 @page:x10 bd40a950 
 site grass  main 1f08784 bd404d01 f81f0fea 3c9f0ff0 bd404d01 @page:x10 bd40a950 1e300821 3cc107f0 f84107ea
 site grass  main 1f08850 bd404d01 f81f0fea 3c9f0ff0 bd404d01 @page:x10 bd40a950 1e300821 3cc107f0 f84107ea
 site grass  main 1f08cb0 bd404d05 f81f0fea 3c9f0ff0 bd404d05 @page:x10 bd40a950 1e3008a5 3cc107f0 f84107ea
+# The first far grass ring reaches further still. The far grass uniform builder (main+0xe77284 above) reads each
+# ring's fade values from a table at main+0x3a20b70 (0x40 per ring, x22 the ring): fade-in at +0x2c, fade-out at
+# +0x34 (ring 0: 30.8 and 50.8, ring 1: 96 and 120); the uniform's distances grow as these shrink. The site multiplies
+# the fade-out pair by the float at page +172 + 4 * ring; res_grass_range puts sqrt(100 / grass_range) there for
+# ring 0 and 1 for the rest, so ring 0 moves out linearly with grass_range (4x at 400 %), inside the far grass map,
+# and ring 1 keeps sqrt. The fade-in stays, so no gap opens between the blades and ring 0.
+site grass  main e772a0 2d468101 f81f0fea 3c9f0ff0 2d468101 @page:x10 9102b14a bc767950 1e300821 1e300800 3cc107f0 f84107ea
 
 
 # Optional reference with an invalid value (#1005). main+0x1bd0138 reads an optional reference at object +0x6b0 (null or

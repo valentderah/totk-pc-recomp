@@ -601,13 +601,16 @@ static void res_grass_range(void) {
         memcpy(page + 148, &inverse, sizeof inverse);
     }
     // 1.4.3: blade patch selection and the far grass fade rings divide their distances by the view's LOD factor; the
-    // set multiplies that factor by page +168, so the blades reach sqrt(pct / 100) times as far (2x at 400 %).
-    float lod = sqrtf(100.0f / (float)pct);
-    if (RT_V143) memcpy(page + 168, &lod, sizeof lod);
+    // set multiplies that factor by page +168, so the blades reach sqrt(pct / 100) times as far (2x at 400 %). The
+    // first far ring's fade-out distances are multiplied by page +172 (page +176.. for the other rings, left at 1), so
+    // that ring moves out pct / 100 times (4x at 400 %), as far as the far grass map reaches.
+    float lod = sqrtf(100.0f / (float)pct), lodv[5] = {lod, lod, 1.0f, 1.0f, 1.0f};
+    if (RT_V143) memcpy(page + 168, lodv, sizeof lodv);
     rt_patch_switch(set, 1);
     if (t[1] > 128) grass_cut_px = t[1];
-    rt_log("resolution: grass map %g m, textures %ux%u and %ux%u, blade distance x%.2f (TOTK_GRASS_RANGE=%d)", f[0],
-           t[0], t[0], t[1], t[1], RT_V143 ? 1.0f / lod : 1.0f, pct);
+    rt_log("resolution: grass map %g m, textures %ux%u and %ux%u, blade distance x%.2f, first far ring x%.2f "
+           "(TOTK_GRASS_RANGE=%d)",
+           f[0], t[0], t[0], t[1], t[1], RT_V143 ? 1.0f / lod : 1.0f, RT_V143 ? 1.0f / (lod * lod) : 1.0f, pct);
 }
 
 void res_init(void) {
