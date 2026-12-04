@@ -1885,6 +1885,7 @@ static int chunked_on(void) {
 
 int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t fence) {
     VkExec *ex = &X;
+    nvn_inject_replay();
     SC.rec_t0 = kern_now_ns();
     vk_exec_drawcut_begin();
     if (!x_ready) state_reset(ex), vk_dump_init(), x_ready = 1;

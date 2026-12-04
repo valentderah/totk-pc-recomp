@@ -48,6 +48,8 @@ uint64_t nvn_new_serial(void);                             // next tex_t / prog_
 // wait for it or are queued for the GPU (vk_sync.c prologue), so the GPU never reads CPU writes the game made under
 // that assumption too early.
 void nvn_sync_ahead_present(void);
+void nvn_inject_present(void);   // TOTK_INJ_REPLAY/TOTK_INJ_GUEST (nvn_api_core.c)
+void nvn_inject_replay(void);
 uint64_t nvn_sync_ahead_guard(void);
 int nvn_sync_ahead_on(void);   // 1 when the frame-ahead wait is in effect: TOTK_SYNC_AHEAD=1 and a wait site known for this version
 // vk_exec_xfer.c, TOTK_SYNC_AHEAD: at the game's frame wait the newest timestamp written becomes the bound; the value
