@@ -340,11 +340,15 @@ static struct { int mode; uint64_t calls, cmds, empty; } DD = {-1};
 // read) and, in check mode, a census of the pipeline step logged every 600 frames: draws that reached it, took the memo
 // by pipe_gen, could take it by the key generation alone (dyn), had a key field written (key), had another shader,
 // primitive or draw field than the memo (fields) or no memo (nomemo); the dyn draws compared with the full path and
-// those whose state or pipeline differed, or whose full lookup was still pending.
+// those whose state or pipeline differed, or whose full lookup was still pending; of the dyn draws whose recorded state
+// equalled the memo's (the on side's kg_st), those compared at the dynamic state step (st_checked), where the on side's
+// two-field compare answered otherwise than the full compare (st_short), and where the recorded state with only the
+// two fields patched, as the on side keeps it, differs from the full state (st_patch).
 static struct {
     int mode, vi_mode;
     uint64_t frame, frames;
     uint64_t steps, take, dyn, key, fields, nomemo, checked, st_differ, info_differ, pending;
+    uint64_t st_checked, st_short, st_patch;
 } PK = {-1, -1};
 
 // The inputs of the last graphics bind_resources (bind_sig) and what its build counted for the traffic census, which a
@@ -5511,12 +5515,34 @@ static void pk_census(void) {
     double s = PK.steps ? (double)PK.steps : 1.0;
     rt_log("pipe keygen check: %llu draws at the pipeline step: memo by pipe_gen %.1f%%, dynamic fields only %.1f%%, a key "
            "field written %.1f%%, other shaders or draw fields %.1f%%, no memo %.1f%%; %llu compared with the full path, "
-           "%llu states and %llu pipelines differed, %llu pending there", (unsigned long long)PK.steps,
-           100.0 * PK.take / s, 100.0 * PK.dyn / s, 100.0 * PK.key / s, 100.0 * PK.fields / s, 100.0 * PK.nomemo / s,
-           (unsigned long long)PK.checked, (unsigned long long)PK.st_differ, (unsigned long long)PK.info_differ,
-           (unsigned long long)PK.pending);
+           "%llu states and %llu pipelines differed, %llu pending there; recorded state: %llu compared, %llu where the "
+           "two-field compare differed from the full one, %llu where the two-field patch left another state",
+           (unsigned long long)PK.steps, 100.0 * PK.take / s, 100.0 * PK.dyn / s, 100.0 * PK.key / s,
+           100.0 * PK.fields / s, 100.0 * PK.nomemo / s, (unsigned long long)PK.checked,
+           (unsigned long long)PK.st_differ, (unsigned long long)PK.info_differ, (unsigned long long)PK.pending,
+           (unsigned long long)PK.st_checked, (unsigned long long)PK.st_short, (unsigned long long)PK.st_patch);
     if (PK.vi_mode == 3) vk_pipeline_vi_log();
     PK.steps = PK.take = PK.dyn = PK.key = PK.fields = PK.nomemo = 0;
+}
+
+// TOTK_PIPE_KEYGEN=check, at the dynamic state step of a draw the on side would take with kg_st set: its two-field
+// compare against the memo's patched state m (kck) and, when that says "changed", the recorded state with only those two
+// fields patched (what the on side keeps in B.st), each against the full path's state sp and full compare (full).
+static void pk_st_check(const VkExec *ex, const VkPipeState *m, const VkPipeState *sp, int full) {
+    const VkExecDraw *D = ex->draw;
+    int sh = D->B.st_valid && !memcmp(&D->B.st.poly, &m->poly, sizeof m->poly) && !memcmp(&D->B.st.ds, &m->ds, sizeof m->ds);
+    int pd = 0;
+    if (!sh) {
+        VkPipeState t = D->B.st;
+        memcpy(&t.poly, &m->poly, sizeof m->poly), memcpy(&t.ds, &m->ds, sizeof m->ds);
+        pd = memcmp(&t, sp, sizeof t) != 0;
+    }
+    PK.st_checked++;
+    if ((sh != full || pd) && PK.st_short + PK.st_patch < 16)
+        rt_log("pipe keygen check: program %llu: %s%s%s", (unsigned long long)prog_serial(ex),
+               sh != full ? "the two-field compare of the recorded state differs from the full compare" : "",
+               sh != full && pd ? "; " : "", pd ? "the recorded state patched in two fields is not the full state" : "");
+    PK.st_short += (uint64_t)(sh != full), PK.st_patch += (uint64_t)pd;
 }
 
 // Pass, shaders, pipeline, fixed state and resources for a draw. 0: the draw is skipped.
@@ -5654,8 +5680,8 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     // TOTK_PIPE_KEYGEN (pk_keygen): the memo's pipeline when only dynamic fields were written since it was found
     int kg = !(pg_hit && pg == 1) && pipe_memo_on() && !ex->chunked ? pk_keygen() : 0;
     int kg_hit = kg && pm_same && D->PM.kgen == pkgen && D->PM.gen != pgen;
-    int kg_take = kg_hit && kg == 1, kg_st = 0;
-    VkPipeState kck;   // check: the state and pipeline the memo would have given
+    int kg_take = kg_hit && kg == 1, kg_st = 0, kck_st = 0;
+    VkPipeState kck;   // check: the state and pipeline the memo would have given; kck_st: kg_st as the on side sets it
     const VkPipeInfo *kck_info = NULL;
     if (kg == 3) {
         pk_census();
@@ -5687,6 +5713,7 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
             if (memcmp(&s, &D->PM.s, sizeof s)) bi_mismatch(ex, BIM_PIPE, "pipeline memo: state differs from the memo its generation matched");
         }
         if (kg_hit) {   // TOTK_PIPE_KEYGEN=check
+            kck_st = D->B.st_pm && D->B.st_valid;
             kck = D->PM.s;
             memcpy(&kck.poly, &ex->pipe.poly, sizeof kck.poly), memcpy(&kck.ds, &ex->pipe.ds, sizeof kck.ds);
             kck_info = D->PM.info;
@@ -5789,6 +5816,7 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
                         : D->B.st_valid && (pg_take && D->B.st_pm ? 1 : MX_EQ(&D->B.st, sp, sizeof *sp));
     if (pg_hit && pg == 2 && D->B.st_valid && D->B.st_pm && !st_same)
         bi_mismatch(ex, BIM_DYN, "the recorded dynamic state differs from the pipeline memo's");
+    if (kck_st) pk_st_check(ex, &kck, sp, st_same);   // TOTK_PIPE_KEYGEN=check: the on side's two-field shortcuts
     if (!st_same) {
         // TOTK_DYN_DELTA: only the dynamic states whose values changed since the last call in this command buffer. A
         // pipeline bind clears st_valid but not dyn_valid: every pipeline here declares the same dynamic states, which
