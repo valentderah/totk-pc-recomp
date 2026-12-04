@@ -9,9 +9,10 @@
 // Records are written into a growable host buffer per command buffer, never into the game's command memory: games hand
 // the same command memory to several command buffers recording at once (budgeted for real NVN encodings), and our
 // records are larger. The game's command and control memory is accounted only. EndRecording copies the finished
-// recording into host memory; the handle is that copy (a flat OP_BEGIN ... OP_END sequence) and lives until the game
-// adds the same control memory again. CallCommands and CopyCommands inline the called recording, so copies hold no
-// OP_CALL or OP_JUMP, except the calls TOTK_MAINCOPY makes by reference (inline_recording).
+// recording into host memory, or with TOTK_ENDHAND hands the recording buffer itself over (hand_over); the handle is
+// that copy (a flat OP_BEGIN ... OP_END sequence) and lives until the game adds the same control memory again.
+// CallCommands and CopyCommands inline the called recording, so copies hold no OP_CALL or OP_JUMP, except the calls
+// TOTK_MAINCOPY makes by reference (inline_recording).
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -27,7 +28,7 @@
 
 #define CMD_MAGIC MAGIC('C', 'M', 'D', 'B')
 #define COPY_MAGIC 0x59504f43444d43ull     // "CMDCOPY": prefix of a live recording copy
-#define COPY_CANARY 0x4b4c42594f504f43ull   // "COPYBLK": copy_prefix.canary from flatten_recording until the block is freed
+#define COPY_CANARY 0x4b4c42594f504f43ull   // "COPYBLK": copy_prefix.canary from copy_finish until the block is freed
 #define COPY_FREED 0x44454552465f4b42ull    // copy_prefix.canary of a block copy_unref gave back
 #define OP_RESERVE 24                       // room always kept at the end of the recording buffer
 #define MIN_COMMAND_SIZE 512                // NVN_DEVICE_INFO_COMMAND_BUFFER_MIN_COMMAND_SIZE (nvn_api_core.c devinfo)
@@ -98,6 +99,29 @@ static PlatMutex pool_lock = PLAT_MUTEX_INIT;
 static struct { uint8_t *p; size_t size; } pool[POOL_SLOTS];
 static uint32_t npool;
 
+// TOTK_ENDHAND (hand_over): while the switch is set, every recording buffer keeps its first rec_off bytes free, so the
+// buffer can become a recording copy as it stands, with the copy's prefix in front of the records. While the buffer is
+// a command buffer's, those bytes hold a rec_tag naming the owner: a buffer whose tag names another object (a game
+// that copied the command buffer object, which NVN does not allow, and whose other copy handed the buffer over or
+// finalized it) is never written, grown or pooled through this object (seg_owned). rec_off is 0 with the switch off,
+// and no tag is read or written then.
+static size_t rec_off;
+typedef struct { uint64_t magic; uintptr_t owner; } rec_tag;
+#define REC_TAG 0x4655424345524448ull   // "HDRECBUF"
+
+static void seg_stamp(cmd_t *o) {
+    if (!rec_off) return;
+    rec_tag t = {REC_TAG, (uintptr_t)o};
+    memcpy(o->seg, &t, sizeof t);
+}
+
+static int seg_owned(const cmd_t *o) {
+    if (!rec_off || !o->seg) return 1;
+    rec_tag t;
+    memcpy(&t, o->seg, sizeof t);
+    return t.magic == REC_TAG && t.owner == (uintptr_t)o;
+}
+
 // The largest pooled buffer and its size, or NULL: the largest, so the big per-frame recordings stop growing once the
 // pool holds enough buffers of their size.
 static uint8_t *pool_take(size_t *size) {
@@ -115,9 +139,30 @@ static uint8_t *pool_take(size_t *size) {
     return p;
 }
 
-// Keeps a finalized buffer when the pool has room or holds a smaller one (which is freed instead).
+// The smallest pooled buffer of min to 2 * min bytes and its size, or NULL: the buffer that replaces one EndRecording
+// handed over (hand_over), of the size the command buffer's recordings grew to, without taking a large buffer from a
+// command buffer that records large ones.
+static uint8_t *pool_take_fit(size_t min, size_t *size) {
+    uint8_t *p = NULL;
+    plat_mutex_lock(&pool_lock);
+    uint32_t best = POOL_SLOTS;
+    for (uint32_t i = 0; i < npool; i++)
+        if (pool[i].size >= min && pool[i].size / 2 <= min && (best == POOL_SLOTS || pool[i].size < pool[best].size))
+            best = i;
+    if (best < POOL_SLOTS) {
+        p = pool[best].p;
+        *size = pool[best].size;
+        pool[best] = pool[--npool];
+    }
+    plat_mutex_unlock(&pool_lock);
+    return p;
+}
+
+// Keeps a finalized buffer when the pool has room or holds a smaller one (which is freed instead). A pooled buffer has
+// no owner: its tag is cleared.
 static void pool_put(uint8_t *p, size_t size) {
     if (!p) return;
+    if (rec_off) memset(p, 0, sizeof(rec_tag));
     if (size <= POOL_MAX_BYTES) {
         plat_mutex_lock(&pool_lock);
         if (npool < POOL_SLOTS) {
@@ -179,18 +224,25 @@ static void *realloc_wait(void *old, size_t n, const char *what) {
     return NULL;
 }
 
+static void endhand_init(void);
+
 static void cmd_reserve(cmd_t *o, size_t need) {
     if (o->seg && o->cur + need + OP_RESERVE <= o->end) return;
-    if (!o->seg) {   // the first record since Initialize: a pooled buffer when one waits
+    int fresh = !o->seg;
+    if (fresh) {   // the first record since Initialize: a pooled buffer when one waits
+        endhand_init();   // rec_off is known before any buffer holds records
         size_t size = 0;
         uint8_t *p = pool_take(&size);
         if (p) {
-            o->seg = o->cur = p;
+            o->seg = p;
+            o->cur = p + rec_off;
             o->end = p + size;
-            if (need + OP_RESERVE <= size) return;
+            seg_stamp(o);
+            if (o->cur + need + OP_RESERVE <= o->end) return;
+            fresh = 0;
         }
     }
-    size_t used = o->seg ? (size_t)(o->cur - o->seg) : 0;
+    size_t used = o->seg ? (size_t)(o->cur - o->seg) : rec_off;
     size_t cap = o->seg ? (size_t)(o->end - o->seg) : 0;
     if (!cap) cap = 64 << 10;
     while (used + need + OP_RESERVE > cap) cap *= 2;
@@ -204,6 +256,7 @@ static void cmd_reserve(cmd_t *o, size_t need) {
     o->seg = b;
     o->cur = b + used;
     o->end = b + cap;
+    if (fresh) seg_stamp(o);   // a grown buffer keeps its tag
 }
 
 // Space for one record (header included); the header's op is filled by the caller.
@@ -253,7 +306,7 @@ static void copy_view(view_t *dst, uint8_t *has, const NVNtextureView *v) {
 // frame on 1.4.3, so copies kept for the run grew the heap by about 44 MiB per minute of play, standing still too, until
 // the commit limit ended the game after a few hours. A copy is freed once nothing can read it any more:
 // - refs counts the recording copies whose ops name it: live ones, released ones a queued submission still reads, and
-//   per-submission clones (pin_refs, at flatten_recording and wherever such a copy is freed or cloned);
+//   per-submission clones (pin_refs, at copy_finish and wherever such a copy is freed or cloned);
 // - a recording in progress holds pins no copy counts yet, through its own tex_pin calls and through ops inlined from a
 //   copy that was released since: a pin goes only NVN_PIN_AGE submits after its last tex_pin and after refs fell to 0;
 // - the replay's current render targets carry over to later submissions and are compared by pointer (vk_exec.c set_rt),
@@ -423,7 +476,7 @@ void nvn_pins_stats(uint64_t *live, uint64_t *freed) {
 // record order, or NULL (then pin_refs walks the records); cap: bytes of the block from the large-block cache
 // (copy_block), 0 for a plain heap block; hw: the recording's command memory as the real driver counts it (set at
 // EndRecording), what CopyCommands of it adds to nvnCommandBufferGetCommandMemoryUsed (inline_recording); fsync: 1 when
-// the records hold an OP_FENCE_SYNC (flatten_recording), which nvn_submit_fence_syncs signals at submit.
+// the records hold an OP_FENCE_SYNC (copy_finish), which nvn_submit_fence_syncs signals at submit.
 // Calls by reference (TOTK_MAINCOPY, inline_recording): refs counts who holds the copy: 1 for its owner (the live map,
 // then the zombie or dead list) and 1 per OP_CALL record naming it, in another copy or in a recording in progress; the
 // block is freed when it falls to 0 (copy_unref). calls/call_v: the copies this one's OP_CALL records name, one entry
@@ -431,10 +484,14 @@ void nvn_pins_stats(uint64_t *live, uint64_t *freed) {
 // hold a deferred bind, which nvn_submit_prepare writes into the copy at every submit. canary: COPY_CANARY while the
 // block is a copy, COPY_FREED once copy_unref gave it back (magic drops to 0 already when the copy is retired, while
 // OP_CALL records may still name it); sum: TOTK_MAINCOPY=check's hash of the records, taken at the first call by
-// reference (0 before); seen_at: the submission whose OP_CALL records named it last (maincopy_submit)
+// reference (0 before); seen_at: the submission whose OP_CALL records named it last (maincopy_submit).
+// A copy EndRecording made of the recording buffer itself (TOTK_ENDHAND, hand_over) has HAND_BIT set in cap, with the
+// buffer's size below it: the block goes back to the recording buffer pool, not to the heap or the large-block cache
+// (copy_block_free). hsum: TOTK_ENDHAND=check's hash of such a copy's records at EndRecording (hand_sum), 0 otherwise.
+#define HAND_BIT ((uint64_t)1 << 63)
 typedef struct copy_prefix {
     uint64_t magic, bytes, made_at, used_at, deferred, pins, cap, hw, fsync, refs, calls, depth, has_def;
-    uint64_t canary, sum, seen_at;
+    uint64_t canary, sum, seen_at, hsum;
     const tex_t **pin_v;
     struct copy_prefix **call_v;
 } copy_prefix;
@@ -502,8 +559,15 @@ static copy_prefix *copy_block(size_t n, int wait, const char *what) {
     return pf;
 }
 
+static void hand_verify(const copy_prefix *pf, const char *where);
+
 static void copy_block_free(copy_prefix *pf) {
     size_t cap = pf->cap;
+    if (cap & HAND_BIT) {   // a recording buffer EndRecording handed over: back to the recording buffer pool
+        if (nvn_endhand_checking) hand_verify(pf, "free");
+        pool_put((uint8_t *)pf, (size_t)(cap & ~HAND_BIT));
+        return;
+    }
     if (cap) {
         plat_mutex_lock(&big_lock);
         if (nbig < BIG_SLOTS) {
@@ -540,6 +604,10 @@ static void copy_pins_ref(const copy_prefix *pf, int delta) {
 
 static uint64_t copies_freed;   // blocks copy_unref gave back (nvn_maincopy_stats)
 int nvn_maincopy_checking;      // TOTK_MAINCOPY=check (maincopy_on)
+int nvn_endhand_checking;       // TOTK_ENDHAND=check (endhand_init)
+// TOTK_ENDHAND: copies made of their recording buffer that are not freed yet, and the bytes of their blocks past the
+// prefix and the records (hand_over, copy_unref)
+static uint64_t eh_live, eh_live_slack;
 
 // TOTK_MAINCOPY=check: freed copies that were called by reference wait here, marked COPY_FREED, before their block goes
 // back, so a record that still names one finds the mark instead of a block reused by another copy. At most QUAR_SLOTS
@@ -579,7 +647,15 @@ static void copy_unref(copy_prefix *pf) {
     free(pf->call_v);
     pf->pin_v = NULL, pf->call_v = NULL, pf->calls = 0;
     __atomic_store_n(&pf->canary, COPY_FREED, __ATOMIC_RELEASE);
-    if (nvn_maincopy_checking && __atomic_load_n(&pf->sum, __ATOMIC_RELAXED)) quarantine(pf);
+    int hand = (pf->cap & HAND_BIT) != 0;
+    if (hand) {
+        __atomic_sub_fetch(&eh_live, 1, __ATOMIC_RELAXED);
+        __atomic_sub_fetch(&eh_live_slack, (pf->cap & ~HAND_BIT) - sizeof *pf - pf->bytes, __ATOMIC_RELAXED);
+    }
+    // In the check modes a freed block waits in the quarantine: a late write into it is found when it leaves
+    // (hand_verify in copy_block_free), and a late read of a called copy finds COPY_FREED
+    if ((nvn_maincopy_checking && __atomic_load_n(&pf->sum, __ATOMIC_RELAXED)) || (nvn_endhand_checking && hand))
+        quarantine(pf);
     else copy_block_free(pf);
     __atomic_fetch_add(&copies_freed, 1, __ATOMIC_RELAXED);
 }
@@ -665,15 +741,13 @@ static uint64_t copy_touch(uint64_t handle, uint64_t now, const char *what, uint
     return bytes;
 }
 
-// The recording [p, p + n), OP_BEGIN to OP_END (the recording buffer is one block: recording emits no OP_JUMP), copied
-// into one host block (copy_block: its exact size, or a kept large block). One allocation and one copy: growing the
-// copy record by record cost the game's main thread about 1 ms a frame in reallocations and small copies (1.4.3,
-// field). The pins the records name are counted and listed (copy_prefix.pin_v) on the way, and so are the copies its
-// OP_CALL records name (copy_prefix.call_v): the refs inline_recording took for them pass to the copy.
-static uint8_t *flatten_recording(const uint8_t *p, size_t n) {
-    copy_prefix *block = copy_block(n, 1, "command copy");
-    uint8_t *out = (uint8_t *)block;
-    memcpy(out + sizeof(copy_prefix), p, n);
+// Makes block a copy: its records, OP_BEGIN to OP_END, are the n bytes after it (the recording buffer is one block:
+// recording emits no OP_JUMP); block->cap says where the block goes back (copy_block_free). The records stay checked: a
+// corrupt one stops here, not in the replay. The pins the records name are counted and listed (copy_prefix.pin_v) on the
+// way, and so are the copies its OP_CALL records name (copy_prefix.call_v): the refs inline_recording took for them pass
+// to the copy. Returns the handle.
+static uint8_t *copy_finish(copy_prefix *block, size_t n) {
+    uint8_t *r = (uint8_t *)(block + 1);
     static __thread struct { const tex_t **v; uint64_t cap; } named;   // the pins of this recording, reused
     uint64_t pins_named = 0;
     int listed = 1;   // 0 after a failed growth: the copy goes without a list
@@ -682,18 +756,18 @@ static uint8_t *flatten_recording(const uint8_t *p, size_t n) {
     static __thread struct { copy_prefix **v; uint64_t n, cap; } called;   // OP_CALL targets of this recording, reused
     called.n = 0;
     uint64_t depth = 0, has_def = 0;
-    for (size_t at = 0;;) {   // the records stay checked: a corrupt one stops here, not in the replay
+    for (size_t at = 0;;) {
         op_hdr h;
-        memcpy(&h, p + at, sizeof h);
+        memcpy(&h, r + at, sizeof h);
         if (h.size < 8 || (h.size & 7) || h.op >= OP_COUNT_ || h.op == OP_JUMP || at + h.size > n ||
             (!at && h.op != OP_BEGIN) || (h.op == OP_CALL && h.size < 8 + sizeof(p_jump)))
-            rt_fatal("nvn: corrupt recording at %p (op %u size %u)", (const void *)(p + at), h.op, h.size);
+            rt_fatal("nvn: corrupt recording at %p (op %u size %u)", (const void *)(r + at), h.op, h.size);
         if (h.op == OP_CALL) {   // only inline_recording's calls by reference write one
             p_jump j;
-            memcpy(&j, p + at + 8, sizeof j);
+            memcpy(&j, r + at + 8, sizeof j);
             if (!j.target)   // drop_calls gave its ref back: another object recorded into this buffer meanwhile
                 rt_fatal("nvn: recording at %p holds a call whose ref was given back when its command buffer was "
-                         "initialized, finalized or begun again", (const void *)p);
+                         "initialized, finalized or begun again", (const void *)r);
             copy_prefix *callee = (copy_prefix *)(uintptr_t)j.target - 1;
             if (called.n == called.cap) {
                 uint64_t cap = called.cap ? called.cap * 2 : 64;
@@ -705,10 +779,10 @@ static uint8_t *flatten_recording(const uint8_t *p, size_t n) {
             if (callee->depth + 1 > depth) depth = callee->depth + 1;
         }
         if ((h.op == OP_BIND_TEX || h.op == OP_BIND_IMG || h.op == OP_BIND_SAMP) &&
-            ((const p_bind_handles *)(const void *)(out + sizeof(copy_prefix) + at + 8))->src)
+            ((const p_bind_handles *)(const void *)(r + at + 8))->src)
             has_def = 1;
         const tex_t *pinned[9];
-        int k = op_pins(h.op, out + sizeof(copy_prefix) + at + 8, pinned);
+        int k = op_pins(h.op, r + at + 8, pinned);
         for (int i = 0; i < k; i++) pin_ref(pinned[i], 1, 0);
         if (k && listed && pins_named + (uint64_t)k > named.cap) {
             uint64_t cap = named.cap ? named.cap * 2 : 64;
@@ -722,7 +796,7 @@ static uint8_t *flatten_recording(const uint8_t *p, size_t n) {
         fsync |= find_fsync && h.op == OP_FENCE_SYNC;
         at += h.size;
         if (h.op == OP_END) {
-            if (at != n) rt_fatal("nvn: recording at %p ends at %zu of %zu bytes", (const void *)p, at, n);
+            if (at != n) rt_fatal("nvn: recording at %p ends at %zu of %zu bytes", (const void *)r, at, n);
             break;
         }
     }
@@ -737,7 +811,16 @@ static uint8_t *flatten_recording(const uint8_t *p, size_t n) {
     *block = (copy_prefix){.magic = COPY_MAGIC, .bytes = n, .pins = pins_named, .cap = block->cap, .fsync = (uint64_t)fsync,
                            .refs = 1, .calls = called.n, .depth = depth, .has_def = has_def, .canary = COPY_CANARY,
                            .pin_v = pin_v, .call_v = call_v};
-    return out + sizeof(copy_prefix);
+    return r;
+}
+
+// The recording [p, p + n), OP_BEGIN to OP_END, copied into one host block (copy_block: its exact size, or a kept large
+// block). One allocation and one copy: growing the copy record by record cost the game's main thread about 1 ms a frame
+// in reallocations and small copies (1.4.3, field).
+static uint8_t *flatten_recording(const uint8_t *p, size_t n) {
+    copy_prefix *block = copy_block(n, 1, "command copy");
+    memcpy(block + 1, p, n);
+    return copy_finish(block, n);
 }
 
 static void copy_add(uintptr_t lo, uintptr_t hi, uint8_t *copy) {
@@ -803,16 +886,17 @@ static void release_copies(uintptr_t lo, uintptr_t hi) {
 
 // A recording dropped before its EndRecording (BeginRecording again, Finalize or Initialize while recording) gives back
 // the refs its OP_CALL records took (TOTK_MAINCOPY, inline_recording); EndRecording passes them to the copy instead
-// (flatten_recording). Each record given back gets target 0: were the buffer still another object's (a game that
+// (copy_finish). Each record given back gets target 0: were the buffer still another object's (a game that
 // copied the command buffer object, which NVN does not allow), that object's EndRecording ends the game with a clear
-// report (flatten_recording) instead of giving the same ref back a second time and freeing a copy still in use.
+// report (copy_finish) instead of giving the same ref back a second time and freeing a copy still in use.
 // Until the first call by reference no buffer holds an OP_CALL record, so the walk is skipped: Initialize over an
 // unfinalized object may see a buffer another object already gave back to the pool, and with TOTK_MAINCOPY off it
-// then reads nothing of it, as before calls by reference existed.
+// then reads nothing of it, as before calls by reference existed. With TOTK_ENDHAND a buffer whose tag names another
+// object (seg_owned) is left alone: it may be a copy now.
 static int calls_by_ref_seen;   // set once by inline_recording's first OP_CALL
 static void drop_calls(cmd_t *o) {
-    if (!__atomic_load_n(&calls_by_ref_seen, __ATOMIC_RELAXED) || !o->recording || !o->seg) return;
-    for (uint8_t *p = o->seg; p + 8 <= o->cur;) {
+    if (!__atomic_load_n(&calls_by_ref_seen, __ATOMIC_RELAXED) || !o->recording || !o->seg || !seg_owned(o)) return;
+    for (uint8_t *p = o->seg + rec_off; p + 8 <= o->cur;) {
         op_hdr h;
         memcpy(&h, p, sizeof h);
         if (h.size < 8 || (h.size & 7)) break;
@@ -825,6 +909,198 @@ static void drop_calls(cmd_t *o) {
         }
         p += h.size;
     }
+}
+
+// ---------- recording buffer hand-over (TOTK_ENDHAND)
+// EndRecording copies each finished recording out of the command buffer's recording buffer into a block of its own
+// (flatten_recording): on 1.4.3 the game's main thread spent about 0.3 ms a frame in that memcpy (islands, before calls
+// by reference). With TOTK_ENDHAND (default 0; ab: in the B blocks; check: on, and verified) a recording that fills its
+// buffer goes over as it stands: the buffer becomes the copy, with the prefix in the rec_off bytes kept free in front of
+// the records, and the command buffer takes another buffer for its next recording (pool_take_fit, else a new one of the
+// same size). EndRecording then walks the records once (copy_finish: pins, calls, checks) and copies nothing.
+//
+// Why the handed-over bytes stay as they were at EndRecording:
+// - the command buffer writes only through seg and cur, which name the new buffer from then on (BeginRecording, the
+//   records, CallCommands/CopyCommands, drop_calls, Finalize's pool_put); Initialize forgets the buffer it names;
+// - an object that kept the old seg (a copy of the command buffer object, which NVN does not allow) finds the copy's
+//   prefix where its tag was and leaves the buffer alone (seg_owned: BeginRecording, EndRecording, Finalize, drop_calls);
+// - the block goes back to the pool only through copy_block_free, after copy_unref dropped its last ref: its control
+//   memory was added again, the replay is done with it (zombies with the asynchronous replay) and no OP_CALL names it;
+// - as in any copy, resolve_deferred writes the handles of deferred binds into it at each submit, and nothing else does.
+// Slack: a buffer goes over only when its records fill at least half of it and come to HAND_MIN bytes, and only up to
+// POOL_MAX_BYTES (a larger buffer would not go back to the pool): its block is at most twice what a copy takes, the bound
+// copy_block's large-block cache accepts too. Smaller or sparser recordings are copied as before and the buffer stays.
+// The switch is independent of TOTK_MAINCOPY: without calls by reference a copy has its owner's ref only.
+//
+// TOTK_ENDHAND=check hashes each handed-over copy's records at EndRecording (hand_sum, leaving out the handle arrays of
+// deferred binds) and compares at every call of it (inline_recording), every submit of it (nvn_submit_prepare*, and the
+// copies a submission calls by reference, calls_visit), every replay of it (vk_exec.c vk_exec_record and walk, gfx_null.c
+// null_replay) and when its block goes back (copy_block_free). Freed handed-over blocks wait in the quarantine first, so a
+// late write is found when they leave it. Mismatches are counted and the first 8 logged. A check run, not a timing run.
+//
+// While the switch is set the log gets an endhand line every 60 frames: per frame, recordings handed over and copied
+// (by reason) with their KiB, the slack of the handed-over blocks, where the replacement buffers came from; then the live
+// handed-over copies and their slack, buffers left to another object, and the check's counts.
+#define HAND_MIN ((size_t)32 << 10)
+static int endhand_mode = -1, endhand_count;   // rt_knob("ENDHAND") once read; count: the counters run
+enum { EH_HAND, EH_OFF, EH_SMALL, EH_SPARSE, EH_BIG, EH_FOREIGN, EH_NOMEM, EH_N };
+static const char *const eh_why[EH_N] = {"handed over", "off (A blocks)", "small", "sparse", "too large",
+                                          "another object's", "no memory"};
+static uint64_t eh_n[EH_N], eh_bytes[EH_N];          // recordings and their record bytes, by what EndRecording did
+static uint64_t eh_slack, eh_fit, eh_new, eh_lost;  // slack handed over; replacements pooled and new; buffers lost
+static uint64_t eh_checks, eh_mismatch;             // TOTK_ENDHAND=check
+
+static void endhand_set(int mode, int check) {
+    endhand_count = mode != 0;
+    nvn_endhand_checking = check;
+    rec_off = mode ? sizeof(copy_prefix) : 0;
+    __atomic_store_n(&endhand_mode, mode, __ATOMIC_RELEASE);
+}
+
+static void endhand_init(void) {
+    if (__builtin_expect(__atomic_load_n(&endhand_mode, __ATOMIC_ACQUIRE) >= 0, 1)) return;
+    const char *e = cfg_get("TOTK_ENDHAND");
+    int check = e && !strcmp(e, "check");
+    int m = check ? 1 : rt_knob("ENDHAND", "0");
+    if (m) rt_log("nvn: TOTK_ENDHAND: EndRecording hands a recording buffer its records fill over as the copy%s",
+                  m == 2 ? " in the B blocks (TOTK_AB)" : check ? ", every handed-over copy checked" : "");
+    endhand_set(m, check);
+}
+
+void nvn_endhand_force(int mode, int check) { endhand_set(mode, check); }
+
+void nvn_endhand_stats(nvn_endhand_counts *out) {
+    uint64_t copied = 0;
+    for (int i = 1; i < EH_N; i++) copied += __atomic_load_n(&eh_n[i], __ATOMIC_RELAXED);
+    *out = (nvn_endhand_counts){
+        .handed = __atomic_load_n(&eh_n[EH_HAND], __ATOMIC_RELAXED),
+        .copied = copied,
+        .lost = __atomic_load_n(&eh_lost, __ATOMIC_RELAXED),
+        .live = __atomic_load_n(&eh_live, __ATOMIC_RELAXED),
+        .checks = __atomic_load_n(&eh_checks, __ATOMIC_RELAXED),
+        .mismatches = __atomic_load_n(&eh_mismatch, __ATOMIC_RELAXED),
+    };
+}
+
+// TOTK_ENDHAND=check: a hash of a copy's records, OP_BEGIN to OP_END, without the handle arrays resolve_deferred
+// rewrites at each submit (p_bind_handles.h of a deferred bind); never 0 (copy_prefix.hsum's "not taken").
+static uint64_t hand_sum(const copy_prefix *pf) {
+    const uint8_t *p = (const uint8_t *)(pf + 1), *e = p + pf->bytes;
+    uint64_t h = 0x9e3779b97f4a7c15ull ^ pf->bytes;
+    while (p + 8 <= e) {
+        op_hdr oh;
+        memcpy(&oh, p, sizeof oh);
+        size_t n = oh.size, upto = n;   // the record's bytes, and how many of them the hash takes
+        if (n < 8 || (n & 7) || n > (size_t)(e - p))
+            n = upto = (size_t)(e - p) & ~(size_t)7;   // a damaged header: the rest goes in word by word
+        else if ((oh.op == OP_BIND_TEX || oh.op == OP_BIND_IMG || oh.op == OP_BIND_SAMP) &&
+                 n >= 8 + offsetof(p_bind_handles, h) && ((const p_bind_handles *)(const void *)(p + 8))->src)
+            upto = 8 + offsetof(p_bind_handles, h);
+        for (size_t i = 0; i < upto; i += 8) {
+            uint64_t w;
+            memcpy(&w, p + i, 8);
+            h = (h ^ w) * 0xff51afd7ed558ccdull;
+            h ^= h >> 33;
+        }
+        p += n;
+    }
+    return h | 1;
+}
+
+// TOTK_ENDHAND=check: a handed-over copy still holds the records it had at EndRecording; other copies pass unread.
+static void hand_verify(const copy_prefix *pf, const char *where) {
+    if (!(pf->cap & HAND_BIT)) return;
+    uint64_t want = pf->hsum;
+    if (!want) return;   // handed over before the check ran
+    __atomic_add_fetch(&eh_checks, 1, __ATOMIC_RELAXED);
+    uint64_t got = hand_sum(pf);
+    if (got == want || __atomic_fetch_add(&eh_mismatch, 1, __ATOMIC_RELAXED) >= 8) return;
+    rt_log("nvn: endhand check: the handed-over copy %p (%llu bytes of records, a block of %llu) changed since its "
+           "EndRecording, found at %s: hash %#llx, at EndRecording %#llx, canary %#llx, refs %llu", (const void *)(pf + 1),
+           (unsigned long long)pf->bytes, (unsigned long long)(pf->cap & ~HAND_BIT), where, (unsigned long long)got,
+           (unsigned long long)want, (unsigned long long)pf->canary, (unsigned long long)pf->refs);
+}
+
+void nvn_endhand_replay_check(uint64_t handle) { hand_verify((const copy_prefix *)(uintptr_t)handle - 1, "replay"); }
+
+// The command buffer's recording buffer no longer is its own (seg_owned): it is left to its owner, and the next record
+// takes a buffer from the pool.
+static void seg_lost(cmd_t *o, const char *where) {
+    if (__atomic_fetch_add(&eh_lost, 1, __ATOMIC_RELAXED) < 8)
+        rt_log("nvn: %s on command buffer %p: its recording buffer %p is another object's or a recording copy now (the "
+               "command buffer object was copied); left alone", where, (void *)o, (void *)o->seg);
+    o->seg = o->cur = o->end = NULL;
+}
+
+// EndRecording with TOTK_ENDHAND set, after OP_END: the recording buffer as the copy, or NULL when the recording is to be
+// copied (the switch off in an A block, a buffer of another object, a small or sparse recording, a buffer too large for
+// the pool, no memory for the replacement). The command buffer then records into the replacement.
+static uint8_t *hand_over(cmd_t *o) {
+    int m = __atomic_load_n(&endhand_mode, __ATOMIC_RELAXED);
+    if (m <= 0) return NULL;
+    size_t cap = (size_t)(o->end - o->seg), used = (size_t)(o->cur - o->seg), n = used - rec_off;
+    int why = !RT_KNOB_ON(m) ? EH_OFF : !seg_owned(o) ? EH_FOREIGN : cap > POOL_MAX_BYTES ? EH_BIG
+            : n < HAND_MIN ? EH_SMALL : used * 2 < cap ? EH_SPARSE : EH_HAND;
+    uint8_t *next = NULL;
+    size_t next_size = cap;
+    if (why == EH_HAND) {
+        if ((next = pool_take_fit(cap, &next_size))) __atomic_add_fetch(&eh_fit, 1, __ATOMIC_RELAXED);
+        else if ((next = malloc(cap))) __atomic_add_fetch(&eh_new, 1, __ATOMIC_RELAXED);
+        else why = EH_NOMEM;   // copied instead, and the copy waits for memory (copy_block)
+    }
+    __atomic_add_fetch(&eh_n[why], 1, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&eh_bytes[why], n, __ATOMIC_RELAXED);
+    if (why != EH_HAND) return NULL;
+    copy_prefix *pf = (copy_prefix *)(void *)o->seg;   // over the tag, in the rec_off bytes before the records
+    pf->cap = cap | HAND_BIT;
+    uint8_t *copy = copy_finish(pf, n);
+    if (nvn_endhand_checking) pf->hsum = hand_sum(pf);
+    __atomic_add_fetch(&eh_slack, cap - used, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&eh_live, 1, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&eh_live_slack, cap - used, __ATOMIC_RELAXED);
+    o->seg = next;
+    o->cur = next + rec_off;
+    o->end = next + next_size;
+    seg_stamp(o);
+    return copy;
+}
+
+// One line every 60 frames while TOTK_ENDHAND is set, from the submit path: per frame since the last line, then counts
+// since the start.
+static void endhand_log(void) {
+    if (!endhand_count) return;
+    static uint64_t at;   // frame of the last line
+    uint64_t f = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), a = __atomic_load_n(&at, __ATOMIC_RELAXED);
+    if (f < a + 60 || !__atomic_compare_exchange_n(&at, &a, f, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) return;
+    enum { NV = 2 * EH_N + 3 };
+    static uint64_t last[NV];   // eh_n, eh_bytes, eh_slack, eh_fit, eh_new at the last line
+    uint64_t v[NV], d[NV];
+    for (int i = 0; i < EH_N; i++)
+        v[i] = __atomic_load_n(&eh_n[i], __ATOMIC_RELAXED), v[EH_N + i] = __atomic_load_n(&eh_bytes[i], __ATOMIC_RELAXED);
+    v[2 * EH_N] = __atomic_load_n(&eh_slack, __ATOMIC_RELAXED);
+    v[2 * EH_N + 1] = __atomic_load_n(&eh_fit, __ATOMIC_RELAXED);
+    v[2 * EH_N + 2] = __atomic_load_n(&eh_new, __ATOMIC_RELAXED);
+    for (int i = 0; i < NV; i++) d[i] = v[i] - last[i];
+    memcpy(last, v, sizeof last);
+    double fr = (double)(f - a);
+    char why[384];
+    int k = 0;
+    for (int i = 1; i < EH_N && k < (int)sizeof why; i++)
+        k += snprintf(why + k, sizeof why - (size_t)k, "%s%s %.1f (%.0f KiB)", i > 1 ? ", " : "", eh_why[i],
+                      (double)d[i] / fr, (double)d[EH_N + i] / fr / 1024.0);
+    char chk[96] = "";
+    if (nvn_endhand_checking)
+        snprintf(chk, sizeof chk, "; check: %llu verified, %llu mismatches",
+                 (unsigned long long)__atomic_load_n(&eh_checks, __ATOMIC_RELAXED),
+                 (unsigned long long)__atomic_load_n(&eh_mismatch, __ATOMIC_RELAXED));
+    rt_log("nvn: endhand at frame %llu, per frame over %.0f frames: %.1f %s (%.0f KiB not copied, %.0f KiB slack); "
+           "copied: %s; replacement buffers %.1f from the pool, %.1f new; live handed-over copies %llu (%.1f MiB slack); "
+           "buffers left to another object %llu%s",
+           (unsigned long long)f, fr, (double)d[EH_HAND] / fr, eh_why[EH_HAND], (double)d[EH_N + EH_HAND] / fr / 1024.0,
+           (double)d[2 * EH_N] / fr / 1024.0, why, (double)d[2 * EH_N + 1] / fr, (double)d[2 * EH_N + 2] / fr,
+           (unsigned long long)__atomic_load_n(&eh_live, __ATOMIC_RELAXED),
+           (double)__atomic_load_n(&eh_live_slack, __ATOMIC_RELAXED) / 1048576.0,
+           (unsigned long long)__atomic_load_n(&eh_lost, __ATOMIC_RELAXED), chk);
 }
 
 // ---------- CommandBuffer: object and memory
@@ -855,7 +1131,8 @@ NVN_API(nvnCommandBufferFinalize) {
     cmd_t *o = cmd_of(c);
     drop_calls(o);   // a recording still in progress: its calls by reference
     o->recording = 0;
-    pool_put(o->seg, (size_t)(o->end - o->seg));
+    if (seg_owned(o)) pool_put(o->seg, (size_t)(o->end - o->seg));
+    else seg_lost(o, "Finalize");
     o->seg = o->cur = o->end = NULL;
     o->magic = 0;
     cb_set_disabled(o, CB_NO_COMMAND | CB_NO_CONTROL, 0);
@@ -910,12 +1187,16 @@ NVN_API(nvnCommandBufferGetCommandMemoryFree) { const cmd_t *o = cmd_of(c); ret_
 // void nvnCommandBufferBeginRecording(NVNcommandBuffer *cmd)
 NVN_API(nvnCommandBufferBeginRecording) {
     cmd_t *o = cmd_of(c);
+    endhand_init();
     if (o->recording) {
         rt_log("nvn: BeginRecording on command buffer %p while it records", (void *)o);
         drop_calls(o);   // the dropped recording's calls by reference
     }
+    if (!seg_owned(o)) seg_lost(o, "BeginRecording");
     o->recording = 1;
-    o->cur = o->seg;   // the previous recording was copied at EndRecording
+    // The previous recording was copied at EndRecording, or its buffer handed over and replaced (hand_over); without a
+    // buffer the first record takes one (cmd_reserve)
+    o->cur = o->seg ? o->seg + rec_off : NULL;
     o->rec_start = o->cmd_used;
     put_hdr(cmd_alloc(o, 8), OP_BEGIN, 8);
     o->hw_used -= 8;   // BEGIN and END have no hardware equivalent
@@ -930,7 +1211,8 @@ NVN_API(nvnCommandBufferEndRecording) {
     put_hdr(cmd_alloc(o, 8), OP_END, 8);
     o->hw_used -= 8;
     o->recording = 0;
-    uint8_t *copy = flatten_recording(o->seg, (size_t)(o->cur - o->seg));
+    uint8_t *copy = hand_over(o);
+    if (!copy) copy = flatten_recording(o->seg + rec_off, (size_t)(o->cur - o->seg) - rec_off);
     // Finalizing the recorder does not retire its handle; only reusing the control memory it was recorded in does.
     uintptr_t lo = (uintptr_t)o->ctl + (o->ctl_used < o->ctl_size ? o->ctl_used : 0);
     uintptr_t hi = o->ctl ? lo + 1 : 0;
@@ -944,7 +1226,7 @@ NVN_API(nvnCommandBufferIsRecording) { ret_x(c, cmd_of(c)->recording != 0); }
 
 // The called recording is copied into the caller at the call position: the game recycles command memory in small steps,
 // so a handle may be gone by the time the caller is submitted. Deferred binds stay deferred. A copy is OP_BEGIN, its
-// records and OP_END (flatten_recording checked them), so the records go over as one block; cmd_used grows by the same
+// records and OP_END (copy_finish checked them), so the records go over as one block; cmd_used grows by the same
 // bytes as record by record.
 // nvnCommandBufferGetCommandMemoryUsed grows as on the real driver: a call by nothing (the driver puts a call in
 // control memory, nvnCommandBufferCallCommands) and a copy by the copied recording's hardware size (copy_prefix.hw), not by our record bytes. The
@@ -1070,6 +1352,7 @@ static void calls_visit(const copy_prefix *pf, uint64_t now, int depth, uint64_t
         ++*occ;
         if (__atomic_exchange_n(&c->seen_at, now, __ATOMIC_RELAXED) == now) ++*rep;
         if (nvn_maincopy_checking && !call_verify(c, "submit")) continue;   // a freed copy's list is gone
+        if (nvn_endhand_checking) hand_verify(c, "submit");
         if (depth < 8) calls_visit(c, now, depth + 1, occ, rep);
     }
 }
@@ -1136,6 +1419,7 @@ static void inline_recording(cmd_t *o, uint64_t handle, int call) {
                  (unsigned long long)handle);
     }
     copy_mark_used(pf, now);
+    if (nvn_endhand_checking) hand_verify(pf, what);
     uint64_t bytes = pf->bytes, hw = pf->hw;
     int why = !by_ref ? -1 : pf->has_def ? 0 : pf->fsync ? 1 : pf->depth >= CALL_LIMIT ? 2
             : bytes < 16 + CALL_MIN_BYTES ? 3 : 4;   // 4: by reference, else maincopy_why's index
@@ -1716,6 +2000,8 @@ void nvn_submit_prepare(const uint64_t *handles, int n) {
     uint64_t t0 = rt_trace & RT_TRACE_PERF ? kern_now_ns() : 0;
     uint64_t now = __atomic_add_fetch(&nsubmits, 1, __ATOMIC_RELAXED);
     for (int i = 0; i < n; i++) copy_touch(handles[i], now, "QueueSubmitCommands", NULL);
+    if (nvn_endhand_checking)   // the game holds the handles while it submits them
+        for (int i = 0; i < n; i++) hand_verify((const copy_prefix *)(uintptr_t)handles[i] - 1, "submit");
     int log = __atomic_load_n(&ubo_log_on, __ATOMIC_RELAXED) && n > 0;
     ubo_log.valid = 0, ubo_log.n = 0;
     if (log && ubo_log.ch < (uint32_t)n) {
@@ -1727,6 +2013,7 @@ void nvn_submit_prepare(const uint64_t *handles, int n) {
     if (log) memcpy(ubo_log.h, handles, sizeof *handles * (size_t)n), ubo_log.nh = (uint32_t)n, ubo_log.valid = 1;
     if (maincopy_count) maincopy_submit(handles, n, now);
     maincopy_log(now);
+    endhand_log();
     if (t0) __atomic_add_fetch(&prep_ns, kern_now_ns() - t0, __ATOMIC_RELAXED), __atomic_add_fetch(&prep_n, 1, __ATOMIC_RELAXED);
 }
 
@@ -1755,6 +2042,7 @@ void nvn_submit_prepare_async(const uint64_t *handles, uint64_t *out, int n) {
                      (unsigned long long)handles[i]);
         }
         out[i] = handles[i];
+        if (nvn_endhand_checking) hand_verify(pf, "submit");   // before a clone takes its records
         if (pf->used_at > replayed && pf->used_at != now && pf->deferred != 1) {
             copy_prefix *cl = copy_block(pf->bytes, 0, "recording clone");   // copy_lock held
             size_t cap = cl->cap;
@@ -1789,6 +2077,7 @@ void nvn_submit_prepare_async(const uint64_t *handles, uint64_t *out, int n) {
     }
     if (maincopy_count) maincopy_submit(out, n, now);
     maincopy_log(now);
+    endhand_log();
     if (now % 7200 == 0)
         rt_log("nvn: asynchronous replay at submit %llu: %llu recording clones so far, %u copies waiting for the replay",
                (unsigned long long)now, (unsigned long long)__atomic_load_n(&n_clones, __ATOMIC_RELAXED), nzombies);

@@ -1225,6 +1225,7 @@ static int walk(VkExec *ex, const op_hdr *h, int depth, const op_hdr *stop) {
         case OP_CALL:
             if (depth >= CALL_DEPTH) rt_fatal("vk: command buffer calls nested deeper than %d", CALL_DEPTH);
             if (nvn_maincopy_checking) nvn_maincopy_replay_check(((const p_jump *)a)->target);
+            if (nvn_endhand_checking) nvn_endhand_replay_check(((const p_jump *)a)->target);
             walk(ex, nvn_op_first(((const p_jump *)a)->target), depth + 1, NULL);
             break;
         case OP_SET_RT: set_rt(ex, a); break;
@@ -1947,6 +1948,8 @@ int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t 
     x_cur = ex;
     for (int i = 0; i < n; i++)
         if (!handles[i]) rt_fatal("vk: command handle %d of a submission is null", i);
+    if (nvn_endhand_checking)
+        for (int i = 0; i < n; i++) nvn_endhand_replay_check(handles[i]);
     OpCounts cnt = {0};
     if (n && chunked_on())
         for (int i = 0; i < n; i++) count_ops(nvn_op_first(handles[i]), 0, &cnt);

@@ -138,6 +138,7 @@ static const char *const known[] = {
     "DUMP_LOG",
     "DYNAMIC_RES",
     "DYN_DELTA",
+    "ENDHAND",
     "EXEFS",
     "FB_KEY",
     "FEEDBACK",

@@ -65,6 +65,7 @@ static void null_report(uint64_t addr) {
 }
 
 static void null_replay(uint64_t handle) {
+    if (nvn_endhand_checking) nvn_endhand_replay_check(handle);   // this copy, and through the recursion each called one
     for (const op_hdr *h = nvn_op_first(handle);; h = nvn_op_next(h)) {
         const void *a = nvn_op_payload(h);
         switch (h->op) {

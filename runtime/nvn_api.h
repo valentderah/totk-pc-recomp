@@ -148,6 +148,18 @@ void nvn_maincopy_stats(nvn_maincopy_counts *out);
 // the called copy must still hold refs, its canary and the body hash taken at the call.
 extern int nvn_maincopy_checking;
 void nvn_maincopy_replay_check(uint64_t target);
+// probes: TOTK_ENDHAND's mode from now on (0 off, 1 on); check: also the check mode's hashing and verification. A command
+// buffer that holds a recording buffer from before the switch changed takes a new one at its next BeginRecording.
+void nvn_endhand_force(int mode, int check);
+// TOTK_ENDHAND's counters since the start: recordings whose buffer EndRecording handed over as the copy, recordings it
+// copied while the switch was set, recording buffers a command buffer left to another object, handed-over copies not
+// freed yet, and the check mode's verifications and mismatches
+typedef struct { uint64_t handed, copied, lost, live, checks, mismatches; } nvn_endhand_counts;
+void nvn_endhand_stats(nvn_endhand_counts *out);
+// TOTK_ENDHAND=check: 1 while the check mode runs. The replay calls nvn_endhand_replay_check for each copy it replays,
+// called ones included: a copy made of its recording buffer must hash as at its EndRecording (others pass unread).
+extern int nvn_endhand_checking;
+void nvn_endhand_replay_check(uint64_t handle);
 // probes: while on, recording copies count as still read by a queued replay (gfx_replayed_submits stays at its value
 // from the call), as with TOTK_REPLAY_ASYNC behind; off sweeps nothing by itself
 void nvn_probe_hold_replay(int on);
