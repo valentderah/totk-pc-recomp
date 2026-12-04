@@ -666,6 +666,21 @@ class Emitter:
                 return f'{give(i)}{spill}{fname(r.target)}(c);{reload}{take(i)}'
             raise patches.PatchError(f'{a:#x}: patched instruction is a {r.kind}')
 
+        def fcmp_cond(i, a):
+            """A B.cond right after an FCMP/FCMPE tests the FCMP's operands directly (recomp/flags.py fcmp_cond) when
+            only the FCMP reaches it: it is no label (a branch target, a jump table case, every instruction of an
+            all-label function), neither word is a patch site, and the function keeps its flags local. The FCMP still
+            writes the packed flags for any other reader; None keeps the B.cond on them."""
+            if not (fp and fp.used) or i == 0 or a in labels or a in self.patched or a - 4 in self.patched:
+                return None
+            prev = insns[i - 1]
+            if prev.kind != 'op':
+                return None
+            e = flags.fcmp_cond(prev.code, insns[i].cond)
+            if e:
+                self.stats['fcmp_bcond_direct'] += 1
+            return e
+
         def patch(i, ins, a):
             """if (switch) { replacement } else if ... else { original } for a patched site (recomp/patches.py); an
             ordered set of a contested site tests the site's pick byte instead of its switch."""
@@ -703,7 +718,7 @@ class Emitter:
                 if self.spins.get(a) == ins.target and entry <= ins.target < end:
                     j = f'rt_spin_gate(c, {hx(ins.target)}); {j}'   # a pass of a spin wait
                     self.stats['spin_gates'] += 1
-                emit(i, '    ' + j if k == 'b' else f'    if ({fx(i, ins.cond)}) {{ {j} }}')
+                emit(i, '    ' + j if k == 'b' else f'    if ({fx(i, fcmp_cond(i, a) or ins.cond)}) {{ {j} }}')
             elif k == 'bl':
                 emit(i, '    ' + call(ins.target, a, i))
             elif k == 'blr':
@@ -1298,6 +1313,7 @@ def main():
                 'flag_entry_reads': stats['flag_entry_reads'],
                 'flag_reads_after_call': stats['flag_reads_after_call'],
                 'flag_publishing_exits': stats['flag_publishing_exits'],
+                'fcmp_bcond_direct': stats['fcmp_bcond_direct'],
                 'spin_gates': stats['spin_gates'],
                 'unsupported': stats['unsupported'],
                 'external_branches': stats['external_branches'],
