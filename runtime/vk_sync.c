@@ -394,6 +394,10 @@ static void completion_main(void *arg) {
             __atomic_store_n(&done, reached, __ATOMIC_RELEASE);
             plat_cond_broadcast(&cv_done);
             if (t_ret) vk_wait_note(VKW_PUBLISH, plat_now_ns() - t_ret);
+            // After the publish, so no waiter waits for it; host memory only (TOTK_WB_PREP)
+            plat_mutex_unlock(&st_lock);
+            vk_texture_eager_prepare();
+            plat_mutex_lock(&st_lock);
         }
     }
     plat_mutex_unlock(&st_lock);
