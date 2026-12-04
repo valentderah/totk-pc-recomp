@@ -137,8 +137,36 @@ int nvn_handle_live(uint64_t handle);                      // 1 while the handle
                                                            // not added again)
 uint64_t nvn_handle_bytes(uint64_t handle);                // bytes of the copy, OP_BEGIN to OP_END; 0 if not live
 uint64_t nvn_submit_count(void);                           // QueueSubmitCommands calls so far
-void nvn_maincopy_force(int mode);                         // probes: TOTK_MAINCOPY's mode from now on (0 off, 1 on)
-void nvn_maincopy_stats(uint64_t *ref_calls, uint64_t *freed);   // calls made by reference, recording copies freed
+// probes: TOTK_MAINCOPY's mode from now on (0 off, 1 on); check: also the check mode's hashing and verification
+void nvn_maincopy_force(int mode, int check);
+// TOTK_MAINCOPY's counters since the start: calls made by reference, recording copies freed, OP_CALL records of
+// submissions that named a copy an earlier record of the same submission named too, and the check mode's verifications
+// and mismatches
+typedef struct { uint64_t ref_calls, freed, repeats, checks, mismatches; } nvn_maincopy_counts;
+void nvn_maincopy_stats(nvn_maincopy_counts *out);
+// TOTK_MAINCOPY=check: 1 while the check mode runs. The replay calls nvn_maincopy_replay_check at every OP_CALL then:
+// the called copy must still hold refs, its canary and the body hash taken at the call.
+extern int nvn_maincopy_checking;
+void nvn_maincopy_replay_check(uint64_t target);
+// probes: TOTK_ENDHAND's mode from now on (0 off, 1 on); check: also the check mode's hashing and verification. A command
+// buffer that holds a recording buffer from before the switch changed takes a new one at its next BeginRecording.
+void nvn_endhand_force(int mode, int check);
+// TOTK_ENDHAND's counters since the start: recordings whose buffer EndRecording handed over as the copy, recordings it
+// copied while the switch was set, recording buffers a command buffer left to another object, handed-over copies not
+// freed yet, and the check mode's verifications and mismatches
+typedef struct { uint64_t handed, copied, lost, live, checks, mismatches; } nvn_endhand_counts;
+void nvn_endhand_stats(nvn_endhand_counts *out);
+// TOTK_ENDHAND=check: 1 while the check mode runs. The replay calls nvn_endhand_replay_check for each copy it replays,
+// called ones included: a copy made of its recording buffer must hash as at its EndRecording (others pass unread).
+extern int nvn_endhand_checking;
+void nvn_endhand_replay_check(uint64_t handle);
+// probes: while on, recording copies count as still read by a queued replay (gfx_replayed_submits stays at its value
+// from the call), as with TOTK_REPLAY_ASYNC behind; off sweeps nothing by itself
+void nvn_probe_hold_replay(int on);
+// Planned records of the chunked replay (vk_exec.c run_job), counted since the start: reached at their position while
+// the op there was not the one planned (0 when scan and replay agree), the planned op reached at another position first
+// (a record replayed twice in the submission), and left unrun at the end of their chunk. Weak zeros without vk_exec.c.
+void gfx_replay_job_stats(uint64_t out[3]);
 // Submits a texture pin outlives its last tex_pin and the release of the last recording copy naming it: about 20 s at
 // one submit a frame (MacNativeGames frees after two 600-submit windows).
 #define NVN_PIN_AGE 1200
