@@ -88,6 +88,7 @@ void input_block(int on);
 // The in-game menu (ui/menu.h): input_menu(1) when it opens (input_poll reports nothing, the cursor is released), (0) when
 // it closes (nothing until every button and stick direction is released). Independent of input_block.
 void input_menu(int open);
+int input_host_menu_open(void);
 // The gamepad alone, for the menu: Switch button bits and the left stick (up +y). 0 without a connected gamepad.
 // Minus+Plus combo and the neutral pad while the menu is open (input_map.c, window-system free): *held is the caller's memory
 // of the combo, sticks are lx, ly, rx, ry. Returns 1 in the poll where the combo goes down (toggle the menu once).
@@ -147,6 +148,26 @@ int input_rumble(uint16_t low, uint16_t high, uint32_t ms);
 uint16_t rumble_motor(float a, float curve, float strength);
 // TOTK_RUMBLE_TRIGGERS=1: input_rumble also drives the impulse triggers (Xbox) with the high motor's value.
 int input_rumble_triggers_enabled(void);
+// Shut down input and release controllers cleanly before plat_exit (ExitProcess skips atexit). Idempotent.
+void input_shutdown(void);
+
+// RenHDrum 0.5.0 bridge helpers (no-ops / 0 on non-Windows).
+enum {
+    INPUT_HD_DEV_SWITCH = 1,
+    INPUT_HD_DEV_DUALSENSE = 2,
+    INPUT_HD_DEV_XBOX = 4,
+    INPUT_HD_DEV_STEAM = 8,
+    INPUT_HD_LINK_NONE = 0,
+    INPUT_HD_LINK_USB = 1,
+    INPUT_HD_LINK_BT = 2,
+};
+int input_hd_vibration(int side, float al, float fl, float ah, float fh);
+void input_hd_permit(int on);
+void input_hd_set_enabled(int on);
+int input_hd_active(void);
+const char *input_hd_status(void);
+void input_hd_pad_info(uint32_t *dev_mask, int *link, char *name, size_t name_cap);
+void input_hd_test_rumble(void);
 
 // Motion (TOTK_MOTION=0 turns it off, live). input_motion_start starts the sensor thread once: every 4 ms it reads the
 // gamepad's gyro and accelerometer (when it has them) and feeds motion_global(). Callable from any thread.
