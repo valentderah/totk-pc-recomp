@@ -157,32 +157,58 @@ void gfx_window_request_close(void) {
 // rate (59.94, 143.998); EnumDisplaySettings' whole hertz is the fallback.
 static HMONITOR g_rate_mon;
 
-static double monitor_rate_hz(HMONITOR mon) {
+static int target_hdr(const DISPLAYCONFIG_PATH_TARGET_INFO *t) {
+    // Windows 11 can run wide-gamut SDR. Query the active colour mode if available.
+    // Spell out the Win32 packet so builds with older SDK headers can issue the same query.
+    enum { GET_ADVANCED_COLOR_INFO_2 = 15, ADVANCED_COLOR_MODE_HDR = 2 };
+    struct {
+        DISPLAYCONFIG_DEVICE_INFO_HEADER header;
+        UINT32 flags, encoding, bits, mode;
+    } info = {.header = {.type = GET_ADVANCED_COLOR_INFO_2, .size = sizeof info, .adapterId = t->adapterId, .id = t->id}};
+    if (DisplayConfigGetDeviceInfo(&info.header) == ERROR_SUCCESS) return info.mode == ADVANCED_COLOR_MODE_HDR;
+
+    DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO legacy = {
+        .header = {.type = DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO, .size = sizeof legacy,
+                   .adapterId = t->adapterId, .id = t->id}};
+    if (DisplayConfigGetDeviceInfo(&legacy.header) != ERROR_SUCCESS) return -1;
+    return legacy.advancedColorEnabled && !legacy.wideColorEnforced;
+}
+
+static void monitor_config(HMONITOR mon, double *hz, int *hdr) {
     MONITORINFOEXW mi = {.cbSize = sizeof mi};
-    if (!GetMonitorInfoW(mon, (MONITORINFO *)&mi)) return 0;
-    double hz = 0;
+    if (!GetMonitorInfoW(mon, (MONITORINFO *)&mi)) return;
     UINT32 np = 0, nm = 0;
     if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &np, &nm) == ERROR_SUCCESS && np && nm) {
         DISPLAYCONFIG_PATH_INFO *paths = calloc(np, sizeof *paths);
         DISPLAYCONFIG_MODE_INFO *modes = calloc(nm, sizeof *modes);
         if (paths && modes && QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &np, paths, &nm, modes, NULL) == ERROR_SUCCESS)
-            for (UINT32 i = 0; i < np && !hz; i++) {
+            for (UINT32 i = 0; i < np; i++) {
                 DISPLAYCONFIG_SOURCE_DEVICE_NAME src = {.header = {.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
                                                                    .size = sizeof src,
                                                                    .adapterId = paths[i].sourceInfo.adapterId,
                                                                    .id = paths[i].sourceInfo.id}};
+                if (DisplayConfigGetDeviceInfo(&src.header) != ERROR_SUCCESS || wcscmp(src.viewGdiDeviceName, mi.szDevice))
+                    continue;
                 DISPLAYCONFIG_RATIONAL r = paths[i].targetInfo.refreshRate;
-                if (DisplayConfigGetDeviceInfo(&src.header) == ERROR_SUCCESS && !wcscmp(src.viewGdiDeviceName, mi.szDevice) &&
-                    r.Denominator)
-                    hz = (double)r.Numerator / r.Denominator;
+                if (hz && !*hz && r.Denominator) *hz = (double)r.Numerator / r.Denominator;
+                if (hdr && *hdr < 1) {
+                    int active = target_hdr(&paths[i].targetInfo);
+                    if (active >= 0) *hdr = active;
+                }
+                if ((!hz || *hz) && (!hdr || *hdr == 1)) break;
             }
         free(paths);
         free(modes);
     }
     DEVMODEW dm = {.dmSize = sizeof dm};
-    if (!hz && EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency > 1)
-        hz = dm.dmDisplayFrequency;   // 0 and 1 mean the hardware default
-    return hz;
+    if (hz && !*hz && EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency > 1)
+        *hz = dm.dmDisplayFrequency;   // 0 and 1 mean the hardware default
+}
+
+int wsys_monitor_hdr(void) {
+    int hdr = -1;
+    if (g_hwnd) monitor_config(MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTOPRIMARY), NULL, &hdr);
+    return hdr;
 }
 
 // Window thread. force: the display mode changed, measure even on the same monitor.
@@ -190,7 +216,10 @@ static void refresh_rate_update(HWND h, int force) {
     HMONITOR mon = MonitorFromWindow(h, MONITOR_DEFAULTTOPRIMARY);
     if (!force && mon == g_rate_mon) return;
     g_rate_mon = mon;
-    gfx_window_set_refresh(monitor_rate_hz(mon));
+    double hz = 0;
+    monitor_config(mon, &hz, NULL);
+    gfx_window_set_refresh(hz);
+    if (vk_hdr_wanted()) gfx_window_mark_dirty();
 }
 
 int gfx_window_monitor_size(int *w, int *h) {

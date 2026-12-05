@@ -9,7 +9,7 @@ layout(set = 0, binding = 0) uniform sampler2D src;
 layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D dst;
 
 layout(push_constant) uniform Params {
-    vec4 size;   // width, height, sharpness in stops (0 = most), unused
+    vec4 size;   // width, height, sharpness in stops (0 = most), maximum input channel value
 } pc;
 
 #define A_GPU 1
@@ -17,14 +17,18 @@ layout(push_constant) uniform Params {
 #include "ffx/ffx_a.h"
 #define FSR_RCAS_F 1
 AF4 FsrRcasLoadF(ASU2 p) { return texelFetch(src, p, 0); }
-void FsrRcasInputF(inout AF1 r, inout AF1 g, inout AF1 b) {}
+void FsrRcasInputF(inout AF1 r, inout AF1 g, inout AF1 b) {
+    r /= pc.size.w;
+    g /= pc.size.w;
+    b /= pc.size.w;
+}
 #include "ffx/ffx_fsr1.h"
 
 void put(AU2 p, AU4 con) {
     if (p.x >= uint(pc.size.x) || p.y >= uint(pc.size.y)) return;
     AF3 c;
     FsrRcasF(c.r, c.g, c.b, p, con);
-    imageStore(dst, ivec2(p), vec4(c, 1.0));
+    imageStore(dst, ivec2(p), vec4(c * pc.size.w, 1.0));
 }
 
 void main() {

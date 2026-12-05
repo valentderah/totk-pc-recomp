@@ -514,6 +514,50 @@ static int buffer_side(const VkExec *ex, const Sub *s, uint64_t addr, uint64_t *
     return 1;
 }
 
+// The guest buffer still contains packed R11G11B10F texels. Convert at the transfer boundary so the
+// buffer's row stride and bytes stay in the guest format, including partial regions and mip levels.
+static int copy_fp16_buffer(VkExec *ex, const Sub *s, VkBuffer buffer, VkBufferImageCopy copy, int to_image) {
+    VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
+                            .format = VK_FORMAT_B10G11R11_UFLOAT_PACK32, .extent = {s->w, s->h, 1},
+                            .mipLevels = 1, .arrayLayers = s->nz, .samples = VK_SAMPLE_COUNT_1_BIT,
+                            .tiling = VK_IMAGE_TILING_OPTIMAL,
+                            .usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT};
+    VkImage packed;
+    VmaAllocation allocation;
+    if (vk_texture_image(&ci, &packed, &allocation) != VK_SUCCESS) {
+        warn_once(W_BUFFER, "HDR scene: packed texture transfer image allocation failed");
+        return 0;
+    }
+    const VkImageSubresourceLayers layer = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, s->nz};
+    const VkOffset3D end = {(int32_t)s->w, (int32_t)s->h, 1};
+    const VkOffset3D origin = sub_offset(s);
+    const VkOffset3D edge = {origin.x + end.x, origin.y + end.y, 1};
+    const VkImageLayout general = VK_IMAGE_LAYOUT_GENERAL;
+    VkImageMemoryBarrier2 first = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+        .dstStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT, .dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT,
+        .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = general,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = packed, .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, s->nz}};
+    VkDependencyInfo dep = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1,
+                            .pImageMemoryBarriers = &first};
+    vkCmdPipelineBarrier2(ex->cb, &dep);
+    copy.imageSubresource = layer;
+    copy.imageOffset = (VkOffset3D){0};
+    if (to_image) {
+        VkImageBlit region = {layer, {{0, 0, 0}, end}, sub_layers(s), {origin, edge}};
+        vkCmdCopyBufferToImage(ex->cb, buffer, packed, general, 1, &copy);
+        vk_exec_barrier(ex);
+        vkCmdBlitImage(ex->cb, packed, general, s->img->image, general, 1, &region, VK_FILTER_NEAREST);
+    } else {
+        VkImageBlit region = {sub_layers(s), {origin, edge}, layer, {{0, 0, 0}, end}};
+        vkCmdBlitImage(ex->cb, s->img->image, general, packed, general, 1, &region, VK_FILTER_NEAREST);
+        vk_exec_barrier(ex);
+        vkCmdCopyImageToBuffer(ex->cb, packed, general, buffer, 1, &copy);
+    }
+    vk_defer_image(packed, allocation);
+    return 1;
+}
+
 static void copy_buffer_image(VkExec *ex, const p_copy_b2t *p, int to_image) {
     Sub s;
     if (!sub_resolve(p->tex, &p->view, p->has_view, &p->r, 1, &s)) return;
@@ -529,7 +573,9 @@ static void copy_buffer_image(VkExec *ex, const p_copy_b2t *p, int to_image) {
     vk_mem_count(m.cls, to_image ? VK_MUSE_COPY_SRC : VK_MUSE_GPU_WRITE, size);
     vk_exec_pass_end(ex);
     vk_exec_barrier(ex);
-    if (to_image) vkCmdCopyBufferToImage(ex->cb, m.buffer, s.img->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+    if (s.img->hdr_fp16) {
+        if (!copy_fp16_buffer(ex, &s, m.buffer, c, to_image)) return;
+    } else if (to_image) vkCmdCopyBufferToImage(ex->cb, m.buffer, s.img->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
     else vkCmdCopyImageToBuffer(ex->cb, s.img->image, VK_IMAGE_LAYOUT_GENERAL, m.buffer, 1, &c);
     ex->recorded++;
     if (to_image) vk_texture_gpu_written(p->tex);
