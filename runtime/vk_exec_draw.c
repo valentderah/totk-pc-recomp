@@ -1314,7 +1314,7 @@ static int drawtrim(void) {
     if (DT.mode < 0) {
         const char *e = cfg_get("TOTK_DRAWTRIM");
         DT.mode = e && !strcmp(e, "check") ? 3 : rt_knob("DRAWTRIM", "0");
-        if (DT.mode) rt_log("vk_exec: draw trims (TOTK_DRAWTRIM) %s", knob_side(DT.mode));
+        if (DT.mode) rt_log("vk_exec: draw trims (TOTK_PROG_TRIM: draw trim) %s", knob_side(DT.mode));
     }
     return DT.mode == 3 ? 3 : RT_KNOB_ON(DT.mode);
 }
@@ -1359,8 +1359,8 @@ static int bind_fast_mode(void) {
         int m = e && !strcmp(e, "check") ? 3 : rt_knob("BIND_FAST", "0");
         int b = bind_inc_base();
         if (m)
-            rt_log("vk_exec: draws with nothing changed kept by an epoch (TOTK_BIND_FAST) %s%s", knob_side(m),
-                   b == 1 || b == 3 ? "" : "; without TOTK_BIND_DIRTY it does nothing");
+            rt_log("vk_exec: draws with nothing changed kept by an epoch (TOTK_BIND_FAST: bind fast) %s%s", knob_side(m),
+                   b == 1 || b == 3 ? "" : "; under TOTK_BIND_INC=check it does nothing");
         BF.mode = m;
     }
     return BF.mode;
@@ -1385,9 +1385,9 @@ static int slot_desc_mode(void) {
     if (SLD.mode < 0) {
         const char *e = cfg_get("TOTK_SLOT_DESC");
         int m = e && !strcmp(e, "check") ? 3 : rt_knob("SLOT_DESC", "0");
-        if (m)
-            rt_log("vk_exec: descriptors kept per guest slot across pipelines (TOTK_SLOT_DESC) %s%s", knob_side(m),
-                   bind_inc_base() ? "" : "; without TOTK_BIND_INC or TOTK_BIND_DIRTY it does nothing");
+        if (m)   // on takes entries only where bind_inc is on, not under its check (prepare_draw, sld_side)
+            rt_log("vk_exec: descriptors kept per guest slot across pipelines (TOTK_BIND_FAST: slot desc) %s%s",
+                   knob_side(m), m == 1 && bind_inc_base() == 2 ? "; under TOTK_BIND_INC=check it does nothing" : "");
         SLD.mode = m;
     }
     return SLD.mode;
@@ -1398,12 +1398,12 @@ void vk_exec_drawcut_begin(void) {
     if (sk_mode < 0) {
         const char *e = cfg_get("TOTK_SHADER_KEY");
         sk_mode = e && !strcmp(e, "check") ? 3 : rt_knob("SHADER_KEY", "0");
-        if (sk_mode) rt_log("vk_exec: shader memo keyed on what the lookup reads (TOTK_SHADER_KEY) %s", knob_side(sk_mode));
+        if (sk_mode) rt_log("vk_exec: shader memo keyed on what the lookup reads (TOTK_DRAW_MEMO: shader key) %s", knob_side(sk_mode));
     }
     if (fk_mode < 0) {
         const char *e = cfg_get("TOTK_FB_KEY");
         fk_mode = e && !strcmp(e, "check") ? 3 : rt_knob("FB_KEY", "0");
-        if (fk_mode) rt_log("vk_exec: feedback scan of the changed handles only (TOTK_FB_KEY) %s", knob_side(fk_mode));
+        if (fk_mode) rt_log("vk_exec: feedback scan of the changed handles only (TOTK_DRAW_MEMO: feedback key) %s", knob_side(fk_mode));
     }
     __atomic_store_n(&sk_cur, sk_mode == 3 ? 3 : RT_KNOB_ON(sk_mode), __ATOMIC_RELAXED);
     __atomic_store_n(&fk_cur, fk_mode == 3 ? 3 : RT_KNOB_ON(fk_mode), __ATOMIC_RELAXED);
@@ -1415,7 +1415,7 @@ void vk_exec_drawcut_begin(void) {
         rest = rt_knob("DRAWREST", "0");
         if (rest)
             rt_log("vk_exec: resolve cache by pool range, paired shader lookups and per-draw memo prefetches "
-                   "(TOTK_DRAWREST) on%s", rest == 2 ? " in the B blocks (TOTK_AB)" : "");
+                   "(TOTK_DRAW_MEMO: draw rest) on%s", rest == 2 ? " in the B blocks (TOTK_AB)" : "");
     }
     __atomic_store_n(&vk_drawrest, RT_KNOB_ON(rest), __ATOMIC_RELAXED);
     int on = RT_KNOB_ON(mode);
@@ -3621,7 +3621,7 @@ static int desc_write_mode(void) {
     if (mode < 0) {
         const char *e = cfg_get("TOTK_DESCWRITE");
         int m = e && !strcmp(e, "check") ? 3 : rt_knob("DESCWRITE", "0");
-        if (m) rt_log("vk_exec: descriptor set template writes are made by the recorder thread%s (TOTK_DESCWRITE)",
+        if (m) rt_log("vk_exec: descriptor set template writes are made by the recorder thread%s (TOTK_REC_COPY: descriptor writes)",
                       m == 2 ? " in the B blocks (TOTK_AB)"
                       : m == 3 ? ", checked against the descriptor pool journal (check)" : "");
         if (m == 3) __atomic_store_n(&desc_chk, 1, __ATOMIC_RELAXED);
@@ -4861,21 +4861,26 @@ static uint32_t merge_unwritten_reads(const VkExec *ex, const VkPipeState *s, ui
 // of the draw, and graphics sets are allocated one at a time as without bind_inc (alloc_set_batched was in use when
 // bind_inc lost the device on NVIDIA, cause not found). check runs bind_inc's check (every binding built, kept ones
 // compared) and counts a binding bi_again rebuilds that the dirty map would have skipped as a mismatch.
+// Its value is the group switch TOTK_BIND_FAST's (bind_dirty, bind_fast, slot_desc; cfg.c GROUPS), read here as is
+// with one change: check on the group means bind_dirty's check only under TOTK_BIND_INC=check, which also turns 1 into
+// check; otherwise the group's check runs bind_dirty on, because bind_fast compares its skip only where bind_dirty's
+// sparse path runs on (prepare_draw: bim 1), and bind_inc's check prepares every draw in full.
 static int bind_inc_base(void) {
     if (bim_base < 0) {
-        const char *dv = cfg_value("TOTK_BIND_DIRTY");
-        int dm = !strcmp(dv, "check") ? 2 : !strcmp(dv, "ab") ? 3 : *dv && strcmp(dv, "0") && strcmp(dv, "off") ? 1 : 0;
+        const char *dv = cfg_value("TOTK_BIND_FAST"), *iv = cfg_value("TOTK_BIND_INC");
+        int gm = !strcmp(dv, "check") ? 2 : !strcmp(dv, "ab") ? 3 : *dv && strcmp(dv, "0") && strcmp(dv, "off") ? 1 : 0;
+        int dm = gm == 3 ? 3 : gm ? (!strcmp(iv, "check") ? 2 : 1) : 0;
         if (dm) {
             // ab with TOTK_BIND_INC=1: the A blocks run bind_inc as TOTK_BIND_INC=1 alone does (every binding tested,
             // graphics sets allocated in batches), the B blocks add the dirty map; without it the A blocks run neither.
             // Both sides keep the same per-draw state (the marks, BI's descriptors and volatile mask, the pipeline's
             // BiSparse), so a submission may take either.
-            const char *iv = cfg_value("TOTK_BIND_INC");
             bid_ab_inc = dm == 3 && (!strcmp(iv, "1") || !strcmp(iv, "on"));
             bid_sparse = !bid_ab_inc, bim_base = dm;
-            rt_log("vk_exec: per-binding dirty tracking (TOTK_BIND_DIRTY) %s%s",
-                   dm == 3 ? "in the B blocks (TOTK_AB)" : dm == 2 ? "check" : "on",
-                   bid_ab_inc ? ", incremental draw preparation (TOTK_BIND_INC) on in both blocks" : "");
+            rt_log("vk_exec: per-binding dirty tracking (TOTK_BIND_FAST: bind dirty) %s%s",
+                   dm == 3 ? "in the B blocks (TOTK_AB)" : dm == 2 ? "check (TOTK_BIND_INC=check)" : "on",
+                   bid_ab_inc ? ", incremental draw preparation (TOTK_BIND_INC) on in both blocks"
+                   : gm == 2 && dm == 1 ? "; its own check runs under TOTK_BIND_INC=check" : "");
             vk_texture_note_registers(dm == 2);
             return bim_base;
         }
@@ -5333,7 +5338,7 @@ static int prog_obj_mode(void) {
     if (POS.mode < 0) {
         const char *e = cfg_get("TOTK_PROG_OBJ");
         POS.mode = e && !strcmp(e, "check") ? 3 : rt_knob("PROG_OBJ", "0");
-        if (POS.mode) rt_log("vk_exec: shaders chosen by program objects (TOTK_PROG_OBJ) %s", knob_side(POS.mode));
+        if (POS.mode) rt_log("vk_exec: shaders chosen by program objects (TOTK_PROG_TRIM: program objects) %s", knob_side(POS.mode));
     }
     return POS.mode == 3 ? 3 : RT_KNOB_ON(POS.mode);
 }
@@ -5494,7 +5499,7 @@ static int pk_keygen(void) {
     if (PK.mode < 0) {
         const char *e = cfg_get("TOTK_PIPE_KEYGEN");
         PK.mode = e && !strcmp(e, "check") ? 3 : rt_knob("PIPE_KEYGEN", "0");
-        if (PK.mode) rt_log("vk_exec: pipeline memo across dynamic-state-only changes (TOTK_PIPE_KEYGEN) %s", knob_side(PK.mode));
+        if (PK.mode) rt_log("vk_exec: pipeline memo across dynamic-state-only changes (TOTK_PIPE_KEEP: pipeline keygen) %s", knob_side(PK.mode));
     }
     return PK.mode == 3 ? 3 : RT_KNOB_ON(PK.mode);
 }
@@ -5507,7 +5512,7 @@ static int pk_vi(void) {
     if (PK.vi_mode < 0) {
         const char *e = cfg_get("TOTK_PIPE_VI");
         PK.vi_mode = e && !strcmp(e, "check") ? 3 : rt_knob("PIPE_VI", "0");
-        if (PK.vi_mode) rt_log("vk_exec: vertex input kept with the pipeline instance (TOTK_PIPE_VI) %s", knob_side(PK.vi_mode));
+        if (PK.vi_mode) rt_log("vk_exec: vertex input kept with the pipeline instance (TOTK_PIPE_KEEP: vertex input) %s", knob_side(PK.vi_mode));
     }
     return PK.vi_mode == 3 ? 3 : RT_KNOB_ON(PK.vi_mode);
 }

@@ -962,7 +962,7 @@ static void endhand_init(void) {
     const char *e = cfg_get("TOTK_ENDHAND");
     int check = e && !strcmp(e, "check");
     int m = check ? 1 : rt_knob("ENDHAND", "0");
-    if (m) rt_log("nvn: TOTK_ENDHAND: EndRecording hands a recording buffer its records fill over as the copy%s",
+    if (m) rt_log("nvn: end hand-over (TOTK_REC_COPY): EndRecording hands a recording buffer its records fill over as the copy%s",
                   m == 2 ? " in the B blocks (TOTK_AB)" : check ? ", every handed-over copy checked" : "");
     endhand_set(m, check);
 }
@@ -1272,7 +1272,7 @@ static int maincopy_on(void) {
         m = check ? 1 : rt_knob("MAINCOPY", "0");
         maincopy_count = e != NULL;
         nvn_maincopy_checking = check;
-        if (m) rt_log("nvn: TOTK_MAINCOPY: CallCommands of a recording without deferred binds or fence syncs goes by "
+        if (m) rt_log("nvn: calls by reference (TOTK_REC_COPY): CallCommands of a recording without deferred binds or fence syncs goes by "
                       "reference%s", m == 2 ? " in the B blocks (TOTK_AB)" : check ? ", every called copy checked" : "");
         __atomic_store_n(&maincopy_mode, m, __ATOMIC_RELAXED);
     }

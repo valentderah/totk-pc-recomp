@@ -63,7 +63,6 @@ static const char *const known[] = {
     "BARRIER_MERGE",
     "BIND_A",
     "BIND_B",
-    "BIND_DIRTY",
     "BIND_DOWN",
     "BIND_FAST",
     "BIND_INC",
@@ -107,7 +106,6 @@ static const char *const known[] = {
     "CRIT",
     "CRIT_OUT",
     "DEMOTE",
-    "DESCWRITE",
     "DESC_TEMPLATE",
     "DESWIZZLE",
     "DEVICE_PROFILE",
@@ -132,17 +130,14 @@ static const char *const known[] = {
     "DLSS_REACTIVE",
     "DRAWCUT",
     "DRAWPLAN_CHECK",
-    "DRAWREST",
-    "DRAWTRIM",
+    "DRAW_MEMO",
     "DUMP",
     "DUMP_BUF",
     "DUMP_DIR",
     "DUMP_LOG",
     "DYNAMIC_RES",
     "DYN_DELTA",
-    "ENDHAND",
     "EXEFS",
-    "FB_KEY",
     "FEEDBACK",
     "FG_DEBUG",
     "FG_OBJECTS",
@@ -229,7 +224,6 @@ static const char *const known[] = {
     "LOD_GUARD",
     "LOD_STEADY",
     "LSTICK_DEADZONE",
-    "MAINCOPY",
     "MAP_CLICK",
     "MAP_VIEW_PATCH",
     "MEMORY",
@@ -294,13 +288,12 @@ static const char *const known[] = {
     "PERF_SLOW_MS",
     "PIPELINE_CACHE",
     "PIPE_CACHE_LOCK",
-    "PIPE_KEYGEN",
+    "PIPE_KEEP",
     "PIPE_MEMO",
     "PIPE_PREBUILD",
     "PIPE_SAVE_QUIET",
     "PIPE_SKIP",
     "PIPE_SYNC",
-    "PIPE_VI",
     "PIPE_WAIT",
     "PLUGIN_TICK_OFFSET",
     "PLUGIN_TRACE",
@@ -316,7 +309,7 @@ static const char *const known[] = {
     "PROFILE_FRAMES",
     "PROFILE_MAIN",
     "PROFILE_RENDER",
-    "PROG_OBJ",
+    "PROG_TRIM",
     "PROMPTS",
     "PUSH_SKIP",
     "PUSH_STAGE",
@@ -328,6 +321,7 @@ static const char *const known[] = {
     "RDOC_DLL",
     "REALTIME",
     "REC_ASYNC",
+    "REC_COPY",
     "REC_END",
     "REC_SPIN_US",
     "REEXEC",
@@ -360,7 +354,6 @@ static const char *const known[] = {
     "RUMBLE_TRIGGERS",
     "SCENE_UPSCALER",
     "SHADER_CACHE",
-    "SHADER_KEY",
     "SHADER_MEMO",
     "SHADOW",
     "SHADOW_DEFER",
@@ -375,7 +368,6 @@ static const char *const known[] = {
     "SHOTS_FULL",
     "SHUTTER_FIX",
     "SKIP_CS",
-    "SLOT_DESC",
     "SPEED_PROBE",
     "SPIN",
     "SPIN_HANDOFF_US",
@@ -407,9 +399,7 @@ static const char *const known[] = {
     "UB_OVERLAY_OUT",
     "UB_REUSE",
     "UPSCALER",
-    "USNAP_BINDS",
     "USNAP_FAST",
-    "USNAP_HINT",
     "VB_USED",
     "VERT_PLUS",
     "VK_DYN_A2C",
@@ -615,7 +605,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"PIPE_MEMO", "performance"},
     {"MEMX", "performance"},
     {"BIND_INC", "performance"},
-    {"BIND_DIRTY", "performance"},
+    {"BIND_FAST", "performance"},
     {"TEX_MEMO", "performance"},
     {"VB_USED", "performance"},
     {"DESC_TEMPLATE", "performance"},
@@ -848,7 +838,7 @@ static const CfgMeta metas[] = {
     {"PIPE_MEMO", "1", "0|1", RESTART},
     {"MEMX", "1", "0|1|check", RESTART},
     {"BIND_INC", "0", "0|1|check|ab", RESTART},
-    {"BIND_DIRTY", "0", "0|1|check|ab", RESTART},
+    {"BIND_FAST", "0", "0|1|check|ab", RESTART},
     {"TEX_MEMO", "1", "0|1", RESTART},
     {"VB_USED", "1", "0|1", RESTART},
     {"DESC_TEMPLATE", "1", "0|1", RESTART},
@@ -1009,7 +999,39 @@ static int profile_of(void) {
 
 const char *cfg_device_profile(void) { return profile_of() ? "deck" : "desktop"; }
 
+// Performance switches that only make sense together are set as one group switch (docs/settings.md). The runtime
+// keeps reading each member under its own key (cfg_get("TOTK_SHADER_KEY"), rt_knob("SHADER_KEY")), and the code's
+// comments name the members by those keys; raw_get resolves a member key to its group's, so every member takes the
+// group's value and a member key set in the environment or totk.ini does nothing (the members are not in known[]). A
+// group that keeps a member's name (TOTK_USNAP_FAST, TOTK_BIND_FAST) is not listed for that member. One member reads
+// the group's value differently: bind_dirty (vk_exec_draw.c bind_inc_base) runs its own check, which is bind_inc's
+// check, only under TOTK_BIND_INC=check, where TOTK_BIND_FAST 1 and check both mean check; elsewhere TOTK_BIND_FAST=check
+// runs bind_dirty on (1), so bind_fast's and slot_desc's checks have the sparse path to compare with.
+static const struct { const char *member, *group; } GROUPS[] = {
+    {PREFIX "SHADER_KEY", PREFIX "DRAW_MEMO"},
+    {PREFIX "FB_KEY", PREFIX "DRAW_MEMO"},
+    {PREFIX "DRAWREST", PREFIX "DRAW_MEMO"},
+    {PREFIX "USNAP_HINT", PREFIX "USNAP_FAST"},
+    {PREFIX "USNAP_BINDS", PREFIX "USNAP_FAST"},
+    {PREFIX "PIPE_KEYGEN", PREFIX "PIPE_KEEP"},
+    {PREFIX "PIPE_VI", PREFIX "PIPE_KEEP"},
+    {PREFIX "PROG_OBJ", PREFIX "PROG_TRIM"},
+    {PREFIX "DRAWTRIM", PREFIX "PROG_TRIM"},
+    {PREFIX "BIND_DIRTY", PREFIX "BIND_FAST"},
+    {PREFIX "SLOT_DESC", PREFIX "BIND_FAST"},
+    {PREFIX "DESCWRITE", PREFIX "REC_COPY"},
+    {PREFIX "MAINCOPY", PREFIX "REC_COPY"},
+    {PREFIX "ENDHAND", PREFIX "REC_COPY"},
+};
+
+static const char *group_of(const char *name) {
+    for (size_t i = 0; i < sizeof GROUPS / sizeof *GROUPS; i++)
+        if (!strcasecmp(GROUPS[i].member, name)) return GROUPS[i].group;
+    return name;
+}
+
 static const char *raw_get(const char *name) {
+    if (!strncmp(name, PREFIX, PREFIX_LEN)) name = group_of(name);
     const char *e = getenv(name);
     if (e || strncmp(name, PREFIX, PREFIX_LEN)) return e;
     int n = __atomic_load_n(&n_entries, __ATOMIC_ACQUIRE);

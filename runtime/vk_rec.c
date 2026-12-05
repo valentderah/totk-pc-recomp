@@ -408,7 +408,7 @@ void rec_stats_log(void) {
     rt_log("vk_rec: %llu of %llu parts recorded by the recorder: %llu packets (%.1f MiB), %llu drains (%llu for a call "
            "without a packet) waited %.2f ms in all, ring full %llu times, %llu submissions made by the recorder, "
            "recorder slept %llu times and was woken %llu times, queue users waited for its submissions %llu times (%.2f ms), "
-           "descriptor sets written by the recorder %llu (TOTK_DESCWRITE)%s",
+           "descriptor sets written by the recorder %llu (TOTK_REC_COPY: descriptor writes)%s",
            (unsigned long long)RS_.parts_on, (unsigned long long)RS_.parts, (unsigned long long)RS_.packets,
            RS_.words * 8 / 1048576.0, (unsigned long long)RS_.drains, (unsigned long long)RS_.fallbacks,
            RS_.drain_ns / 1e6, (unsigned long long)RS_.full_waits, (unsigned long long)RS_.submits,
@@ -810,7 +810,7 @@ static void sc_bump(uint64_t *x) { __atomic_store_n(x, __atomic_load_n(x, __ATOM
 static void sc_violation(int kind, const A_SetTplChk *k, VkDescriptorSet set, uint64_t holder) {
     sc_bump(&SC.v[kind]);
     if (++sc_logged > 8) return;
-    rt_log("vk_rec: DESCWRITE check: VIOLATION %d: %s; set %#llx, pool %#llx, CbRes %llu (value %llu), the journal's "
+    rt_log("vk_rec: descwrite check (TOTK_REC_COPY=check): VIOLATION %d: %s; set %#llx, pool %#llx, CbRes %llu (value %llu), the journal's "
            "holder CbRes %llu; recording command buffer %p, the producer's %p (part value %llu); GPU done %llu, "
            "submitted %llu", sc_logged, sc_name[kind], (unsigned long long)(uintptr_t)set,
            (unsigned long long)(uintptr_t)k->own.pool, (unsigned long long)k->own.serial,
@@ -845,7 +845,7 @@ static int set_tpl_check_text(char *buf, size_t size) {
     uint64_t n = __atomic_load_n(&SC.n, __ATOMIC_RELAXED), v[SC_KINDS], all = 0;
     if (!n) return 0;
     for (int i = 0; i < SC_KINDS; i++) all += v[i] = __atomic_load_n(&SC.v[i], __ATOMIC_RELAXED);
-    snprintf(buf, size, "DESCWRITE check: %llu writes checked, %llu violations (command buffer %llu, part value %llu, "
+    snprintf(buf, size, "descwrite check: %llu writes checked, %llu violations (command buffer %llu, part value %llu, "
              "pool not held %llu, GPU done %llu, reset during the write %llu), %llu pools unknown to the journal",
              (unsigned long long)n, (unsigned long long)all, (unsigned long long)v[SC_CB],
              (unsigned long long)v[SC_PART], (unsigned long long)v[SC_POOL], (unsigned long long)v[SC_DONE],

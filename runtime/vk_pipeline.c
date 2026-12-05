@@ -3497,7 +3497,7 @@ static int vi_same(const VkVtxIn *k, const VtxInput *v, uint32_t streams) {
 }
 
 void vk_pipeline_vi_log(void) {
-    rt_log("vk_pipeline: vertex input kept with the pipeline instance (TOTK_PIPE_VI): %llu recorded from a kept one, "
+    rt_log("vk_pipeline: vertex input kept with the pipeline instance (TOTK_PIPE_KEEP: vertex input): %llu recorded from a kept one, "
            "%llu kept, %llu compared with a build, %llu differed", (unsigned long long)vi_used,
            (unsigned long long)vi_made, (unsigned long long)vi_checked, (unsigned long long)vi_differ);
 }
@@ -3553,7 +3553,7 @@ uint32_t vk_pipeline_set_dynamic_delta(VkCommandBuffer cb, const VkPipeState *s,
                 vi_checked++;
                 if (!vi_same(kept, &b, streams)) {
                     if (vi_differ++ < 8)
-                        rt_log("vk_pipeline: TOTK_PIPE_VI=check: the kept vertex input of vertex shader %p differs from "
+                        rt_log("vk_pipeline: TOTK_PIPE_KEEP=check (vertex input): the kept vertex input of vertex shader %p differs from "
                                "a build (%u/%u attributes, %u/%u bindings)", (const void *)s->vs, kept->n_attr, b.n_attr,
                                kept->n_bind, b.n_bind);
                     free(*vi), *vi = vi_keep(s->vs, &b, streams);

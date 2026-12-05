@@ -713,15 +713,16 @@ void vk_usnap_begin(const uint64_t *handles, int n, uint64_t fence) {
         nvn_submit_ubo_log(F.mode != 0 && U.mode - 1 != 0);
         if (F.mode)
             rt_log("vk_usnap: snapshot from the submit's uniform binds, key sort, resolve memo, write prune and direct "
-                   "index (TOTK_USNAP_FAST) %s", F.mode == 3 ? "on in the B blocks (TOTK_AB)" : F.mode == 2 ? "check" : "on");
+                   "index (TOTK_USNAP_FAST: usnap fast) %s", F.mode == 3 ? "on in the B blocks (TOTK_AB)" : F.mode == 2 ? "check" : "on");
     }
     if (hint_mode < 0) {
         const char *h = cfg_get("TOTK_USNAP_HINT");
         hint_mode = h && !strcmp(h, "check") ? 3 : rt_knob("USNAP_HINT", "0");
         if (hint_mode)
-            rt_log("vk_usnap: region hint (TOTK_USNAP_HINT) %s%s",
+            rt_log("vk_usnap: region hint (TOTK_USNAP_FAST: usnap hint) %s%s",
                    hint_mode == 3 ? "check" : hint_mode == 2 ? "in the B blocks (TOTK_AB)" : "on",
-                   F.mode ? "; submissions built by TOTK_USNAP_FAST look regions up in its direct index instead" : "");
+                   F.mode ? "; it serves only submissions built the old way, the others look regions up in the direct "
+                            "index" : "");
     }
     hint_on = hint_mode == 3 ? 3 : RT_KNOB_ON(hint_mode) ? 1 : 0;
     hint_log();
@@ -729,9 +730,9 @@ void vk_usnap_begin(const uint64_t *handles, int n, uint64_t fence) {
         const char *e = cfg_get("TOTK_USNAP_BINDS");
         BR.mode = e && !strcmp(e, "check") ? 3 : rt_knob("USNAP_BINDS", "0");
         if (BR.mode)
-            rt_log("vk_usnap: uniform binds take their snapshot region at the snapshot build (TOTK_USNAP_BINDS) %s%s",
-                   BR.mode == 3 ? "check" : BR.mode == 2 ? "in the B blocks (TOTK_AB)" : "on",
-                   F.mode ? "" : "; without TOTK_USNAP_FAST no snapshot has the bind list, so it does nothing");
+            rt_log("vk_usnap: uniform binds take their snapshot region at the snapshot build (TOTK_USNAP_FAST: usnap "
+                   "binds) %s%s", BR.mode == 3 ? "check" : BR.mode == 2 ? "in the B blocks (TOTK_AB)" : "on",
+                   F.mode ? "" : "; without usnap fast no snapshot has the bind list, so it does nothing");
     }
     // A new serial before any way out: a slot's region (vk_exec_draw.c ub_cursor, UbSlot.rserial) taken in an earlier
     // submission indexes that submission's U.reg, so it must not match in one built the old way (build_fast failed,
@@ -906,7 +907,7 @@ static int region_of(uint64_t addr) {
     if (k >= 0) {
         __atomic_add_fetch(&HS.hits, 1, __ATOMIC_RELAXED);
         if (k != j && __atomic_fetch_add(&HS.mism, 1, __ATOMIC_RELAXED) < 8)
-            rt_log("vk_usnap: TOTK_USNAP_HINT=check: the hint for %#llx names region %d, the search %d",
+            rt_log("vk_usnap: TOTK_USNAP_FAST=check (usnap hint): the hint for %#llx names region %d, the search %d",
                    (unsigned long long)addr, k, j);
     } else if (j < U.nreg) {
         __atomic_store_n(&hint_tab[hint_slot(addr)], (uint32_t)j, __ATOMIC_RELAXED);
@@ -921,7 +922,7 @@ static void hint_log(void) {
     double ghz = HS.ns0 && ns > HS.ns0 ? (double)(tsc - HS.tsc0) / (double)(ns - HS.ns0) : 0;
     if (ghz > 0 && HS.samples) {
         double k = 1.0 / 600, s = 1.0 / (double)HS.samples;
-        rt_log("vk_usnap: TOTK_USNAP_HINT=check: %.0f lookups per submission, the hint held %.1f%%, %llu differed "
+        rt_log("vk_usnap: TOTK_USNAP_FAST=check (usnap hint): %.0f lookups per submission, the hint held %.1f%%, %llu differed "
                "from the search so far; sampled %llu: search %.1f ns, hint %.1f ns (%.1f ns when it held)",
                HS.calls * k, HS.calls ? 100.0 * HS.hits / HS.calls : 0, (unsigned long long)HS.mism,
                (unsigned long long)HS.samples, HS.cyc_search * s / ghz, HS.cyc_hint * s / ghz,
