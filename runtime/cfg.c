@@ -136,6 +136,7 @@ static const char *const known[] = {
     "DYNAMIC_RES",
     "DYN_DELTA",
     "EXEFS",
+    "EXIT_BUTTONS",
     "FEEDBACK",
     "FG_DEBUG",
     "FG_OBJECTS",
@@ -528,6 +529,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"QUICKSAVE", "input"},
     {"QUICKSAVE_KEY", "input"},
     {"QUICKLOAD_KEY", "input"},
+    {"EXIT_BUTTONS", "input"},
     {"MOUSE_MODE", "input"},
     {"MOUSE_SENS", "input"},
     {"MOUSE_AIM_SCALE", "input"},
@@ -743,6 +745,7 @@ static const CfgMeta metas[] = {
     // Half-Life's keys; a key name or none
     {"QUICKSAVE_KEY", "f6", NULL, LIVE},
     {"QUICKLOAD_KEY", "f7", NULL, LIVE},
+    {"EXIT_BUTTONS", "0", "0|1", RESTART},   // exit_buttons.c: Exit to Desktop on the System tab (patch set, 1.4.3)
     {"WALK_KEY", "none", NULL, LIVE},
     {"WALK_SCALE", "0.51", "0.2..0.9", LIVE},
     // freecam.c: the patch set of its hook (off: the game's camera code as shipped), then the combo and key that step it

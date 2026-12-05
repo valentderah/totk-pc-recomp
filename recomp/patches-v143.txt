@@ -1323,3 +1323,47 @@ site lightning main 62b3d8 bd4ccd09 bd4ccd09 f001a52a f943e54a f940654a bd403942
 site lightning main 62b51c bd4ccd01 bd4ccd01 f001a52a f943e54a f940654a bd403942 1e2e1003 1e237842 1e220821   # ldr s1, [x8, #0xccc] (0.01)
 #   each: the game's load; adrp x10, main+0x3ad2000; ldr x10, [x10, #0x7c8]; ldr x10, [x10, #0xc8];
 #   ldr s3 (s2), [x10, #0x38] (ratio); fmov s4 (s3), #1.0; fminnm (ratio, 1.0); fmul (chance * ratio)
+
+# Exit to Desktop on the System tab (runtime/exit_buttons.c): the slide list's hidden Nintendo Switch 2 Edition button
+# (Pa_Button_05, drawn above To Title Screen) shows, reads as Exit to Desktop and asks before closing the game. The
+# list's constructor stores +0xf1 = !upgrade purchased && running on Switch 2; its two calls become those constants here
+# only. The button's "seen" flag (GameData bool 0xa9dc3920, x1 points at the result byte) reads true, so no "New" tag
+# shows. The message lookup's calls go to a host function that gives the button's label and the yes/no window's question
+# (SystemWindow_00 0017) from the port's catalog and calls the lookup for every other text. Yes runs the game's action,
+# whose nn::ec::ShowShopApplicationInformationForUpgrade call the runtime observes. The title menu's slot of the same
+# button shows when the title's sequences ask SeqQueryIsOunce: the query's call goes to a host function that answers yes
+# for the title's modules only (the save-slot sequences ask it too). Off by default (exit_buttons).
+set exitbtn  TOTK_EXIT_BUTTONS  0
+# The layout's pane texts take another path: a pane's label ("<part>-<pane>-<text pane>") goes straight to the MSBT
+# label lookup (main+0x858e44, result through x8) from the layout message provider (main+0x858ca8).
+site exitbtn main b162c4 94000006 94bf26db            # SeqQueryIsOunce: bl 0xb162dc -> page+0xe30 (title modules only)
+site exitbtn main 858d24 94000048 94ca1c3f            # bl 0x858e44 (pane text) -> page+0xe20
+site exitbtn main b4d380 9400533b 52800000            # bl 0xb6206c (upgrade purchased) -> mov w0, #0
+site exitbtn main b4d388 97ff23d5 52800020            # bl 0xb162dc (running on Switch 2) -> mov w0, #1
+site exitbtn main 2118fb0 977cb19b 52800028 39000028  # bl 0x4561c (GameData bool) -> mov w8, #1; strb w8, [x1]
+site exitbtn main 21196bc 977cafd8 52800028 39000028  # bl 0x4561c (GameData bool) -> mov w8, #1; strb w8, [x1]
+site exitbtn main 3ce998 941dbe8a 94dc451e  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main 94c91c 9407c6a9 94c64d3d  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main b3e318 9400002a 94be86be  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main ba0254 97fe785b 94bcfeef  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main ba03a4 97fe7807 94bcfe9b  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main ba04a0 97fe77c8 94bcfe5c  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main ba04f0 97fe77b4 94bcfe48  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main ba0540 97fe77a0 94bcfe34  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main ba0590 97fe778c 94bcfe20  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main ba1b94 97fe720b 94bcf89f  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main ba1bfc 97fe71f1 94bcf885  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main ba20b0 97fe70c4 94bcf758  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main ba2170 97fe7094 94bcf728  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main ba2a44 97fe6e5f 94bcf4f3  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main ba42ec 97fe6835 94bceec9  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main ba43e8 97fe67f6 94bcee8a  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main cdada8 97f98d86 94b8141a  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main cdaed0 97f98d3c 94b813d0  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main d49764 97f7d317 94b659ab  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main eba5bc 97f20f81 94b09615  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main edd2f4 97f18433 94b00ac7  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main edd350 97f1841c 94b00ab0  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main 2192efc 97a6ad31 946533c5  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main 2193044 97a6acdf 94653373  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main 2b79e80 977f1150 943d97e4  # bl 0xb3e3c0 (message lookup) -> page+0xe10
