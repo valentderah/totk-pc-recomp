@@ -1,0 +1,125 @@
+#version 450
+// Present the float scene in HDR10 or scRGB. Do the last resample and menu blend before the output transfer curve.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D src;
+layout(binding = 1, rgba16f) writeonly uniform image2D dst;
+layout(binding = 2) uniform sampler2D menu;
+
+layout(push_constant) uniform Params {
+    ivec4 crop;
+    ivec4 picture;
+    ivec4 target; // width, height, encoding (0 sRGB, 1 HDR10, 2 scRGB, 3 linear copy, 4 sRGB blit destination), menu present
+    vec4 levels;  // HUD white, peak, SDR bytes in UNORM source, Game brightness
+    vec4 grade;   // colour expansion, dither strength, pattern (0 off, 1 near black, 2 peak), source filters
+} pc;
+
+const mat3 to2020 = mat3(0.627404, 0.069097, 0.016391, 0.329282, 0.919540, 0.088013, 0.043314, 0.011363, 0.895596);
+const mat3 to709 = mat3(1.660491, -0.124550, -0.018151, -0.587641, 1.132900, -0.100579, -0.072850, -0.008349, 1.118730);
+const vec3 rec2020_luma = vec3(0.2627, 0.6780, 0.0593);
+
+vec3 srgb_decode(vec3 c) {
+    return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), greaterThan(c, vec3(0.04045)));
+}
+
+vec3 srgb_encode(vec3 c) {
+    c = clamp(c, 0.0, 1.0);
+    return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, greaterThan(c, vec3(0.0031308)));
+}
+
+vec3 sample_scene(ivec2 pixel) {
+    ivec2 lo = pc.crop.xy, hi = lo + pc.crop.zw - ivec2(1);
+    if (all(equal(pc.crop.zw, pc.picture.zw))) {
+        vec3 c = texelFetch(src, lo + pixel, 0).rgb;
+        return pc.levels.z > 0.5 ? srgb_decode(c) : c;
+    }
+    vec2 at = vec2(lo) + (vec2(pixel) + 0.5) * vec2(pc.crop.zw) / vec2(pc.picture.zw) - 0.5;
+    at = clamp(at, vec2(lo), vec2(hi));
+    if (pc.levels.z < 0.5 && pc.grade.w > 0.5)
+        return textureLod(src, (at + 0.5) / vec2(textureSize(src, 0)), 0.0).rgb;
+    ivec2 a = ivec2(at), b = min(a + 1, hi);
+    vec3 aa = texelFetch(src, a, 0).rgb, ab = texelFetch(src, ivec2(b.x, a.y), 0).rgb;
+    vec3 ba = texelFetch(src, ivec2(a.x, b.y), 0).rgb, bb = texelFetch(src, b, 0).rgb;
+    if (pc.levels.z > 0.5) {
+        aa = srgb_decode(aa); ab = srgb_decode(ab);
+        ba = srgb_decode(ba); bb = srgb_decode(bb);
+    }
+    vec2 f = fract(at);
+    return mix(mix(aa, ab, f.x), mix(ba, bb, f.x), f.y);
+}
+
+vec3 expand_colour(vec3 c) {
+    vec3 exact = to2020 * c;
+    if (pc.grade.x <= 0.0) return exact;
+    const mat3 p3_to2020 = mat3(0.753833, 0.045744, -0.001210,
+                                0.198597, 0.941777, 0.017602,
+                                0.047570, 0.012479, 0.983608);
+    vec3 p3 = max(p3_to2020 * c, vec3(0.0));
+    float y = dot(p3, rec2020_luma);
+    if (y <= 0.0) return exact;
+    p3 *= dot(exact, rec2020_luma) / y;
+    float hi = max(c.r, max(c.g, c.b)), lo = min(c.r, min(c.g, c.b));
+    return mix(exact, p3, pc.grade.x * smoothstep(0.15, 0.7, (hi - lo) / max(hi, 0.00001)));
+}
+
+// Move highlights that exceed the channel limit toward neutral at constant luminance. Scale luminance
+// only when it exceeds the peak itself. Moving along this line keeps chroma ratios around the neutral axis.
+vec3 fit_peak(vec3 c, float peak) {
+    c = max(c, vec3(0.0));
+    float hi = max(c.r, max(c.g, c.b));
+    if (hi <= peak) return c;
+    float y = dot(c, rec2020_luma);
+    if (y >= peak) return vec3(peak);
+    return mix(vec3(y), c, (peak - y) / (hi - y));
+}
+
+vec3 pq_encode(vec3 nits) {
+    const float m1 = 0.1593017578125, m2 = 78.84375, c1 = 0.8359375, c2 = 18.8515625, c3 = 18.6875;
+    vec3 x = pow(clamp(nits / 10000.0, 0.0, 1.0), vec3(m1));
+    return pow((c1 + c2 * x) / (1.0 + c3 * x), vec3(m2));
+}
+
+vec3 quantize_pq(vec3 signal, ivec2 at) {
+    uint hash = uint(at.x) * 0x9e3779b9u + uint(at.y) * 0x85ebca6bu;
+    hash = (hash ^ (hash >> 16)) * 0x7feb352du;
+    hash = (hash ^ (hash >> 15)) * 0x846ca68bu;
+    hash ^= hash >> 16;
+    float noise = float(hash >> 8) / 16777216.0;
+    return clamp(floor(signal * 1023.0 + mix(0.5, noise, pc.grade.y)), 0.0, 1023.0) / 1023.0;
+}
+
+vec3 pattern(ivec2 at) {
+    vec2 uv = (vec2(at) + 0.5) / vec2(pc.target.xy);
+    if (uv.y < 0.34 || uv.y > 0.66 || uv.x < 0.1 || uv.x >= 0.9) return vec3(0.0);
+    uint i = uint((uv.x - 0.1) * 10.0);
+    const float black[8] = float[](0.0, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0);
+    const float peak[8] = float[](0.25, 0.5, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5);
+    // Above-target patches bypass the configured output ceiling to show where the display clips.
+    return vec3(pc.grade.z < 1.5 ? black[min(i, 7u)] : min(peak[min(i, 7u)] * pc.levels.y, 10000.0));
+}
+
+void main() {
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(at, pc.target.xy))) return;
+    ivec2 pixel = at - pc.picture.xy;
+    bool inside = all(greaterThanEqual(pixel, ivec2(0))) && all(lessThan(pixel, pc.picture.zw));
+    vec3 c = inside ? sample_scene(pixel) : vec3(0.0);
+    if (pc.target.z == 3 || pc.target.z == 4) {
+        imageStore(dst, at, vec4(c, 1.0));
+        return;
+    }
+    if (pc.target.z == 0) {
+        imageStore(dst, at, vec4(srgb_encode(c), 1.0));
+        return;
+    }
+    vec3 nits = fit_peak(expand_colour(max(c, vec3(0.0))) * pc.levels.x, pc.levels.y);
+    if (pc.grade.z > 0.5) nits = pattern(at);
+    if (pc.target.w != 0) {
+        vec4 u = texelFetch(menu, at, 0);
+        if (u.a > 0.0) {
+            vec3 ui = srgb_decode(clamp(u.rgb / u.a, 0.0, 1.0));
+            nits = mix(nits, (to2020 * ui) * min(pc.levels.x, pc.levels.y), u.a);
+        }
+    }
+    vec3 encoded = pc.target.z == 2 ? (to709 * nits) / 80.0 : quantize_pq(pq_encode(nits), at);
+    imageStore(dst, at, vec4(encoded, 1.0));
+}

@@ -41,7 +41,8 @@ static struct {
     PFN_vkCmdPushDescriptorSetKHR push;
     VkDescriptorSetLayout dsl;
     VkPipelineLayout layout;
-    VkPipeline pipe;
+    VkPipeline pipe[2];
+    unsigned pipeline_failed;
     VkSampler sampler;
     VkExecTarget scene, depth;         // the last G-buffer's scene colour and linear depth
     VkExecTarget sun;                  // this frame's half-resolution lighting target (is_lighting); no img: none seen
@@ -82,29 +83,40 @@ static int init(VkCtx *c) {
                               .minFilter = VK_FILTER_NEAREST, .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
                               .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
                               .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .maxLod = 0};
-    VkShaderModuleCreateInfo mi = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-                                   .codeSize = sizeof contact_shadow_spv, .pCode = contact_shadow_spv};
-    VkShaderModule m = VK_NULL_HANDLE;
     if (!C.push || vkCreateDescriptorSetLayout(c->device, &dci, NULL, &C.dsl) != VK_SUCCESS ||
         vkCreatePipelineLayout(c->device, &li, NULL, &C.layout) != VK_SUCCESS ||
-        vkCreateSampler(c->device, &si, NULL, &C.sampler) != VK_SUCCESS ||
-        vkCreateShaderModule(c->device, &mi, NULL, &m) != VK_SUCCESS) {
+        vkCreateSampler(c->device, &si, NULL, &C.sampler) != VK_SUCCESS) {
         rt_log("vk: contact shadows off: their pipeline could not be created");
         return 0;
     }
+    return C.ok = 1;
+}
+
+static VkPipeline contact_pipeline(VkCtx *c, int fp16) {
+    if (C.pipe[fp16] || (C.pipeline_failed & (1u << fp16))) return C.pipe[fp16];
+    VkShaderModuleCreateInfo mi = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+        .codeSize = fp16 ? sizeof contact_shadow_fp16_spv : sizeof contact_shadow_spv,
+        .pCode = fp16 ? contact_shadow_fp16_spv : contact_shadow_spv};
+    VkShaderModule m = VK_NULL_HANDLE;
     VkComputePipelineCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
                                       .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-                                                .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = m, .pName = "main"},
+                                                .stage = VK_SHADER_STAGE_COMPUTE_BIT, .pName = "main"},
                                       .layout = C.layout};
-    VkResult r = vkCreateComputePipelines(c->device, VK_NULL_HANDLE, 1, &ci, NULL, &C.pipe);
-    vkDestroyShaderModule(c->device, m, NULL);
-    if (r != VK_SUCCESS) {
-        rt_log("vk: contact shadows off: their pipeline could not be created");
-        return 0;
+    VkResult r = vkCreateShaderModule(c->device, &mi, NULL, &m);
+    if (r == VK_SUCCESS) {
+        ci.stage.module = m;
+        r = vkCreateComputePipelines(c->device, VK_NULL_HANDLE, 1, &ci, NULL, &C.pipe[fp16]);
+        vkDestroyShaderModule(c->device, m, NULL);
     }
-    rt_log("vk: contact shadows on, strength %d%%%s", C.strength,
-           C.debug == 2 ? " (debug view: sun visibility)" : C.debug ? " (debug view)" : "");
-    return C.ok = 1;
+    if (r != VK_SUCCESS) {
+        C.pipeline_failed |= 1u << fp16;
+        C.pipe[fp16] = VK_NULL_HANDLE;
+        rt_log("vk: contact shadows: the %s pipeline could not be created", fp16 ? "RGBA16F" : "R11G11B10F");
+    } else {
+        rt_log("vk: contact shadows %s, strength %d%%%s", fp16 ? "RGBA16F" : "R11G11B10F", C.strength,
+               C.debug == 2 ? " (debug view: sun visibility)" : C.debug ? " (debug view)" : "");
+    }
+    return C.pipe[fp16];
 }
 
 // A G-buffer pass: a B10G11R11 scene colour, an R32F linear depth and a D32F depth, all one size, at least 640 wide.
@@ -114,7 +126,7 @@ static int is_gbuffer(const VkExec *ex, const VkExecTarget **scene, const VkExec
     for (uint32_t i = 0; i < ex->pass_ncolor && i < 8; i++) {
         const VkExecTarget *t = &ex->color[i];
         if (!t->image || t->level || t->width != ex->pass_w || t->height != ex->pass_h) continue;
-        if (t->format == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && !*scene) *scene = t;
+        if ((t->format == VK_FORMAT_B10G11R11_UFLOAT_PACK32 || (t->img && t->img->hdr_fp16 == VK_HDR_BACKING_SCENE)) && !*scene) *scene = t;
         if (t->format == VK_FORMAT_R32_SFLOAT && !*depth) *depth = t;
     }
     return *scene && *depth && (*scene)->img && ((*scene)->img->usage & VK_IMAGE_USAGE_STORAGE_BIT);
@@ -183,9 +195,11 @@ int vk_contact_plan(const VkExec *ex, int pass, VkExecJob *j) {
 void vk_contact_exec(VkExec *ex, const VkExecJob *j) {
     if (!C.tried) init(vk_ctx());
     if (!C.ok) return;
+    VkPipeline pipeline = contact_pipeline(vk_ctx(), j->scene.img->hdr_fp16 != 0);
+    if (!pipeline) return;
     VkImageView in = vk_exec_target_view(j->depth.img, VK_FORMAT_R32_SFLOAT, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT,
                                          0, 0, 1, 0);
-    VkImageView out = vk_exec_target_view(j->scene.img, VK_FORMAT_B10G11R11_UFLOAT_PACK32, VK_IMAGE_VIEW_TYPE_2D,
+    VkImageView out = vk_exec_target_view(j->scene.img, j->scene.format, VK_IMAGE_VIEW_TYPE_2D,
                                           VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1, 0);
     if (!in || !out) return;
     VkImageView sun = j->sun.img ? vk_exec_target_view(j->sun.img, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_VIEW_TYPE_2D,
@@ -215,7 +229,7 @@ void vk_contact_exec(VkExec *ex, const VkExecJob *j) {
          .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &oi},
         {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 2, .descriptorCount = 1,
          .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &si}};
-    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, C.pipe);
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
     rec_push(C.push, cb, VK_PIPELINE_BIND_POINT_COMPUTE, C.layout, 0, 3, w);
     vkCmdPushConstants(cb, C.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pcv, pcv);
     vkCmdDispatch(cb, (j->scene.width + 7) / 8, (j->scene.height + 7) / 8, 1);
@@ -239,7 +253,8 @@ void vk_contact_flush(VkExec *ex) {
 void vk_contact_release(void) {
     VkCtx *c = vk_ctx();
     if (!c || !C.tried) return;
-    if (C.pipe) vkDestroyPipeline(c->device, C.pipe, NULL);
+    for (int i = 0; i < 2; i++)
+        if (C.pipe[i]) vkDestroyPipeline(c->device, C.pipe[i], NULL);
     if (C.sampler) vkDestroySampler(c->device, C.sampler, NULL);
     if (C.layout) vkDestroyPipelineLayout(c->device, C.layout, NULL);
     if (C.dsl) vkDestroyDescriptorSetLayout(c->device, C.dsl, NULL);

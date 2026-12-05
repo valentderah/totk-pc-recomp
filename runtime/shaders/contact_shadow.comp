@@ -6,7 +6,10 @@
 layout(local_size_x = 8, local_size_y = 8) in;
 
 layout(binding = 0) uniform sampler2D lin_depth;                // the game's linear depth: view distance / far
-layout(binding = 1, r11f_g11f_b10f) uniform image2D scene;      // the lit scene colour, darkened in place
+#ifndef SCENE_FORMAT
+#define SCENE_FORMAT r11f_g11f_b10f
+#endif
+layout(binding = 1, SCENE_FORMAT) uniform image2D scene;       // the lit scene colour, darkened in place
 layout(binding = 2) uniform sampler2D sun_vis;                  // half-resolution lighting: alpha is sun visibility
 
 layout(push_constant) uniform Params {
