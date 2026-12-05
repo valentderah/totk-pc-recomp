@@ -330,10 +330,21 @@ int input_pad_background_pick(const char *setting, int under_steam) {
 
 int input_prompts_pick(const char *prompts, const char *pad_layout) {
     if (prompts && *prompts)
-        return !strcasecmp(prompts, "xbox") ? PROMPTS_XBOX
+        return !strcasecmp(prompts, "auto") ? PROMPTS_AUTO
+             : !strcasecmp(prompts, "xbox") ? PROMPTS_XBOX
              : !strcasecmp(prompts, "playstation") || !strcasecmp(prompts, "ps") ? PROMPTS_PLAYSTATION
              : !strcasecmp(prompts, "pc") ? PROMPTS_PC : PROMPTS_NINTENDO;
     return pad_layout && !strcasecmp(pad_layout, "xbox_prompts") ? PROMPTS_XBOX : PROMPTS_NINTENDO;
+}
+
+int input_prompts_for_pad(int pad_kind) {
+    switch (pad_kind) {
+    case PAD_KIND_NONE: return PROMPTS_PC;
+    case PAD_KIND_DISABLED:
+    case PAD_KIND_NINTENDO: return PROMPTS_NINTENDO;
+    case PAD_KIND_PLAYSTATION: return PROMPTS_PLAYSTATION;
+    default: return PROMPTS_XBOX;   // PAD_KIND_XBOX, PAD_KIND_OTHER and a value from a newer enum
+    }
 }
 
 const char *input_prompts_folder(int prompts, const char *pad_layout) {

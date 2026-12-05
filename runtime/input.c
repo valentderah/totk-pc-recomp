@@ -25,6 +25,7 @@
 #include "ui/menu.h"
 #include "vk.h"
 #include "platform/platform.h"
+#include "sdl_init.h"
 #include "gameplay_tweaks.h"
 #include "touchpad.h"
 
@@ -525,10 +526,14 @@ static int steam_hidden_id(SDL_JoystickID id) {
 
 // Steam's virtual gamepad: Valve's vendor id with product 0x11ff in the device's own ids (raw_ids; SDL's
 // SDL_IsJoystickSteamVirtualGamepad is not public)
-static int steam_virtual(SDL_Gamepad *g) {
+static int steam_virtual_id(SDL_JoystickID id) {
     uint16_t v, p;
-    raw_ids(SDL_GetGamepadID(g), &v, &p);
+    raw_ids(id, &v, &p);
     return v == 0x28de && p == 0x11ff;
+}
+
+static int steam_virtual(SDL_Gamepad *g) {
+    return steam_virtual_id(SDL_GetGamepadID(g));
 }
 
 static int has_motion(SDL_Gamepad *g) {
@@ -839,10 +844,19 @@ static void test_pad_attach(void) {
     rt_log("input: test gamepad attached, sticks at %d,%d %d,%d", v[0], v[1], v[2], v[3]);
 }
 
-static void start(void) {
-    binds_refresh();
+static int input_off(void) {
     const char *e = cfg_get("TOTK_INPUT");
-    if (e && !strcmp(e, "none")) { state = -1; rt_log("input: disabled (TOTK_INPUT=none)"); return; }
+    return e && !strcmp(e, "none");
+}
+
+// What SDL needs set before its gamepad subsystem starts, for start() and for the look input_pad_kind_now takes before
+// input starts (which quits the subsystem again). Runs once: a second call would read the Steam list into steam_hidden
+// twice. What it sets outlives that quit: SDL_QuitSubSystem leaves the hints, only SDL_Quit clears them (SDL.c). Under
+// lock.
+static void sdl_prepare(void) {
+    static int done;
+    if (done) return;
+    done = 1;
     steam_reveal();
     // SDL drops gamepad button presses and stick movements (and leaves the polled state unchanged) while its own
     // window lacks keyboard focus (SDL_PrivateJoystickShouldIgnoreEvent in SDL_joystick.c; centring and releases
@@ -865,7 +879,13 @@ static void start(void) {
     else
         rt_log("input: the gamepad pauses while the window has no focus (%s)",
                strcmp(bg, "0") ? "Steam started the game; pad_background = 1 keeps it" : "pad_background = 0");
-    if (!SDL_Init(SDL_INIT_GAMEPAD)) { state = -1; rt_log("input: SDL gamepad init failed (%s), keyboard only", SDL_GetError()); }
+}
+
+static void start(void) {
+    binds_refresh();
+    if (input_off()) { state = -1; rt_log("input: disabled (TOTK_INPUT=none)"); return; }
+    sdl_prepare();
+    if (!sdl_init_subsystem(SDL_INIT_GAMEPAD)) { state = -1; rt_log("input: SDL gamepad init failed (%s), keyboard only", SDL_GetError()); }
     else state = 1;
     if (state == 1) load_mapping_file();
     if (state == 1) test_pad_attach();
@@ -1756,6 +1776,128 @@ static void pad_identity(SDL_Gamepad *src, char *dst, size_t cap) {
     else if (steam_hidden_n && steam_hidden_id(SDL_GetGamepadID(src)))
         strncat(id, " (under Steam)", sizeof id - strlen(id) - 1);
     copy_name(dst, cap, id);
+}
+
+// The PAD_KIND_* of an SDL gamepad type. A Steam virtual gamepad has the type of the controller behind it (see
+// input_pad_kind_now); the types listed are the ones whose buttons the game's prompts can show.
+static int pad_kind_of(SDL_GamepadType type) {
+    switch (type) {
+    case SDL_GAMEPAD_TYPE_PS3:
+    case SDL_GAMEPAD_TYPE_PS4:
+    case SDL_GAMEPAD_TYPE_PS5: return PAD_KIND_PLAYSTATION;
+    case SDL_GAMEPAD_TYPE_XBOX360:
+    case SDL_GAMEPAD_TYPE_XBOXONE: return PAD_KIND_XBOX;
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO:
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT:
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT:
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR: return PAD_KIND_NINTENDO;
+    default: return PAD_KIND_OTHER;
+    }
+}
+
+// Bounds of the look pad_kind_probe takes at boot: it looks again every PAD_WAIT_STEP_MS for up to PAD_WAIT_MS before it
+// says no gamepad. A PS5 dongle waits for its pad's first report, Steam's virtual gamepad comes up a moment after the
+// game and a Bluetooth pad may still be connecting at boot.
+#define PAD_WAIT_MS 400
+#define PAD_WAIT_STEP_MS 50
+
+// Under lock: the gamepad start() would open, without opening any: the first one Steam did not hide, else the first it
+// hid (scan_pads' order). 0 without one.
+static SDL_JoystickID pad_listed(void) {
+    int n = 0;
+    SDL_JoystickID *ids = SDL_GetGamepads(&n), found = 0;
+    for (int pass = 0; pass < 2 && !found; pass++)
+        for (int i = 0; ids && i < n && !found; i++)
+            if (steam_hidden_id(ids[i]) == pass) found = ids[i];
+    SDL_free(ids);
+    return found;
+}
+
+// The type SDL gives the gamepad `id`, the same one for the look at boot (a pad not opened) and the open pad's. Steam's
+// virtual gamepad takes SDL_GetRealGamepadTypeForID, which ignores a mapping's type override, so that a mapping that
+// names another type for the virtual pad cannot make the two looks disagree.
+static SDL_GamepadType pad_type_for_id(SDL_JoystickID id) {
+    return steam_virtual_id(id) ? SDL_GetRealGamepadTypeForID(id) : SDL_GetGamepadTypeForID(id);
+}
+
+// Under lock, state 0 (input has not started): the PAD_KIND_* of the gamepad connected now, waiting up to PAD_WAIT_MS
+// for one.
+//  - Windows: starts SDL's gamepad subsystem, looks, and quits it again on this thread. Input itself starts later on the
+//    thread that polls it (start()), as it did before prompts = auto: SDL's HIDAPI creates its device-change window on
+//    the thread that starts the subsystem, and only that thread's SDL_UpdateGamepads pumps it, so a pad connected
+//    after the start would never be seen if the thread that ran this look never polled again (the boot thread, or the
+//    guest thread that opened the first file). Quitting takes the HIDAPI discovery down with it (SDL_hid_exit,
+//    SDL_hidapi.c), and the next start builds it on its own thread. The quit does not take SDL_HelperWindow with it:
+//    it is created on the init thread and only SDL_Quit destroys it, so the thread that probes has to outlive input;
+//    today the boot thread and the guest main thread both do.
+//    `lock` stays held while this waits: start() on another thread inside that window would add its reference to the
+//    subsystem and leave the discovery on this thread after the quit.
+//  - Elsewhere: no quit. Device discovery is udev and inotify there, bound to no thread, and a quit would race the game
+//    window thread's SDL_UpdateJoysticks (gfx_window_sdl.c window_main), which reads whether the joystick subsystem is up
+//    without SDL's lock. So this is start() as every other first poll does it, then the same wait with scan_pads
+//    opening the pad. `lock` stays held for the wait too: no other thread can use input before start() anyway, the
+//    wait is bounded and it runs once, so releasing it around the sleeps would add nothing.
+// This runs once, at boot (romfs.c romfs_prompts_pick), before the game polls input.
+static int pad_kind_probe(char *name, size_t cap) {
+    if (input_off()) return PAD_KIND_DISABLED;
+#ifdef _WIN32
+    sdl_prepare();
+    if (!sdl_init_subsystem(SDL_INIT_GAMEPAD)) {
+        rt_log("input: SDL gamepad init failed (%s), no gamepad to look at", SDL_GetError());
+        return PAD_KIND_NONE;
+    }
+#else
+    start();
+    if (state != 1) return PAD_KIND_NONE;   // start() logged why
+#endif
+    uint64_t t0 = plat_now_ns();
+    SDL_JoystickID id;
+    int waits = 0;
+    for (;; waits++) {
+        SDL_UpdateGamepads();
+#ifndef _WIN32
+        scan_pads();
+#endif
+        id = pad_listed();
+        if (id || (plat_now_ns() - t0) / 1000000u >= PAD_WAIT_MS) break;
+        plat_wait_ns((uint64_t)PAD_WAIT_STEP_MS * 1000000u);
+    }
+    int kind = PAD_KIND_NONE;
+    if (id) {
+        kind = pad_kind_of(pad_type_for_id(id));
+        if (name && cap) copy_name(name, cap, SDL_GetGamepadNameForID(id));
+        if (waits)
+            rt_log("input: the gamepad was there %llu ms after the first look", (unsigned long long)((plat_now_ns() - t0) / 1000000u));
+    } else rt_log("input: prompts = auto: no gamepad within %d ms", PAD_WAIT_MS);
+#ifdef _WIN32
+    sdl_quit_subsystem(SDL_INIT_GAMEPAD);
+#endif
+    return kind;
+}
+
+// The PAD_KIND_* (input_map.h) of the gamepad connected, and its name in name (cap bytes, empty without a gamepad; name
+// may be NULL): what prompts = auto needs before the game reads its prompts (runtime/romfs.c romfs_prompts_pick).
+// TOTK_INPUT=none gives PAD_KIND_DISABLED; SDL failing to start or no gamepad PAD_KIND_NONE.
+//  - Input not started (state 0, boot): pad_kind_probe looks at SDL's gamepads. On Windows it releases SDL again, so
+//    input starts later on the thread that polls it, and the pad is not opened: its type is pad_type_for_id's (the type
+//    in its mapping, else Steam's virtual gamepad info, else its GUID; SDL_gamepad.c). TOTK_TEST_PAD's gamepad is
+//    attached by start(), so that look does not see it there. Elsewhere it starts input and opens the pad.
+//  - Input running: the open pad's type (pad_type_for_id), read once with no scan and no wait (the menu calls this on
+//    the present thread, which must not stall for a pad that is not there).
+// Under Steam Input the pad is Steam's virtual gamepad, and SDL reports the type of the controller behind it (SDL's
+// SDL_gamepad.c takes it from the Steam virtual gamepad info Steam supplies, as it does the name raw_ids' comment
+// mentions; without that info it is the type of the pad's own ids). Any thread.
+int input_pad_kind_now(char *name, size_t cap) {
+    if (name && cap) name[0] = 0;
+    plat_mutex_lock(&lock);
+    int kind = state < 0 ? PAD_KIND_DISABLED : PAD_KIND_NONE;
+    if (!state) kind = pad_kind_probe(name, cap);
+    else if (state == 1 && pad && SDL_GamepadConnected(pad)) {
+        kind = pad_kind_of(pad_type_for_id(SDL_GetGamepadID(pad)));
+        if (name && cap) copy_name(name, cap, SDL_GetGamepadName(pad));
+    }
+    plat_mutex_unlock(&lock);
+    return kind;
 }
 
 // Under lock, for each gamepad the sensor code sees (a first one, or one connected after another went away): the

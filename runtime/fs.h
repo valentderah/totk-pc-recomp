@@ -66,6 +66,11 @@ int romfs_patches_loaded(void);                            // a romfs-patches ma
 enum { ROMFS_PROMPTS_OK, ROMFS_PROMPTS_MISSING, ROMFS_PROMPTS_FAILED, ROMFS_PROMPTS_SHAPE, ROMFS_PROMPTS_MODS,
        ROMFS_PROMPTS_PATCHES };
 const char *romfs_prompts(void);
+// The prompts (PROMPTS_*, input_map.h) the settings in effect select, never PROMPTS_AUTO: for prompts = auto, the style
+// input_prompts_for_pad gives for the controller connected the first time this is called (at start, by overlay_init;
+// the menu may be first when the game started with another value). It stays the same until restart, as the game reads
+// its prompts once. Logs the choice once.
+int romfs_prompts_pick(void);
 int romfs_prompts_ready(const char *folder);
 // The folders a start at game resolution w x h with prompts_folder (input_prompts_folder; NULL for the game's own
 // prompts) and the selected HUD width needs and that have no manifest: ROMFS_NEED_PROMPTS, prompts_folder itself (16:9);

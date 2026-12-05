@@ -1194,6 +1194,9 @@ class ShapesTest(unittest.TestCase):
                                                              'pad_layout = nintendo\nprompts = playstation',
                                                              'pad_layout = xbox\nprompts = playstation')],
                          ['playstation-xbox', 'playstation-xbox', 'playstation', 'playstation-xbox'])
+        # auto picks its style from the controller at start: no shaped folder of one style to write in advance
+        self.assertIsNone(screens.prompts_style('prompts = auto'))
+        self.assertIsNone(screens.prompts_style('pad_layout = nintendo\nprompts = Auto'))
 
     def test_playstation_shapes_replace_every_older_shaped_folder(self):
         screens.displays = lambda: [(2560, 1080)]

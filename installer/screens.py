@@ -191,7 +191,10 @@ PROMPTS_STYLES = PAD_PROMPTS + ('pc',)
 def prompts_style(text):
     """The prompts' folder suffix the settings select, as runtime/input_map.c input_prompts_pick and
     input_prompts_folder pick it at start: 'pc', 'xbox' or 'playstation' (Nintendo pad layout), 'xbox-label' or
-    'playstation-xbox' (any other), or None for the game's own prompts, the default without a totk.ini."""
+    'playstation-xbox' (any other), or None for the game's own prompts, the default without a totk.ini. prompts = auto
+    is None too: its style depends on the controller connected at start, so the setup writes the 16:9 folders of every
+    style (steps.Prepare, PcPrompts) and the game makes the shaped one of the style it picks (romfs.c
+    romfs_folders_prepare)."""
     p, layout = (ini_value(text, 'prompts') or '').lower(), (ini_value(text, 'pad_layout') or '').lower()
     if p == 'pc':
         return 'pc'

@@ -35,6 +35,7 @@
 #include "cfg.h"
 #include "fs.h"
 #include "host.h"
+#include "input.h"
 #include "input_map.h"
 #include "loadwin.h"
 #include "mods.h"
@@ -1083,6 +1084,34 @@ static int prompts_off;
 
 const char *romfs_prompts(void) { return prompts_loaded; }
 
+static int auto_pick;   // what prompts = auto resolved to, set by auto_resolve
+
+// Runs once (plat_once), whichever of overlay_init and the menu asks first; the other waits for its answer. At boot
+// input has not started, so input_pad_kind_now takes its bounded look at SDL's gamepads on this thread and releases SDL
+// again (runtime/input.c pad_kind_probe); an ask after input runs reads the open pad with no wait.
+static void auto_resolve(void *arg) {
+    (void)arg;
+    char name[128];
+    int kind = input_pad_kind_now(name, sizeof name);
+    int got = input_prompts_for_pad(kind);
+    const char *style = got == PROMPTS_PLAYSTATION ? "playstation" : got == PROMPTS_XBOX ? "xbox"
+                        : got == PROMPTS_PC ? "pc" : "nintendo";
+    if (kind == PAD_KIND_NONE) rt_log("input: prompts = auto: no gamepad, PC prompts");
+    else if (kind == PAD_KIND_DISABLED) rt_log("input: prompts = auto: input is off (TOTK_INPUT=none), Nintendo prompts");
+    else rt_log("input: prompts = auto: %s for \"%s\"", style, name);
+    auto_pick = got;
+}
+
+static int prompts_setting(void) { return input_prompts_pick(cfg_get("TOTK_PROMPTS"), cfg_value("TOTK_PAD_LAYOUT")); }
+
+int romfs_prompts_pick(void) {
+    static PlatOnce once = PLAT_ONCE_INIT;
+    int pick = prompts_setting();
+    if (pick != PROMPTS_AUTO) return pick;
+    plat_once(&once, auto_resolve, NULL);
+    return auto_pick;
+}
+
 int romfs_prompts_ready(const char *folder) {
     for (int i = 0; i < PROMPTS_FOLDERS; i++)
         if (folder && prompts_folders[i].name && !strcmp(prompts_folders[i].name, folder)) return prompts_folders[i].ready;
@@ -1175,7 +1204,9 @@ static void overlay_init(void) {
     // (res_wants_wide_overlay).
     // With prompts = xbox or playstation, that controller's prompts' folder for the pad layout in its place
     // (input_prompts_folder): the same patches with Xbox or PlayStation button icons (make_romfs_patches.py
-    // --prompts); prompts = pc takes romfs-patches-pc whatever the pad layout. The game reads the archives once at
+    // --prompts); prompts = pc takes romfs-patches-pc whatever the pad layout. prompts = auto is one of those four
+    // for the controller connected now (romfs_prompts_pick; input.c only looks at SDL's gamepads for it, input starts
+    // later on the thread that polls it). The game reads the archives once at
     // boot, so the prompts stay until restart even though the layout itself changes live. Each folder replaces
     // romfs-patches as a whole. At a game resolution of another shape the prompts come from <folder>-<w>x<h>
     // (make_romfs_patches.py --prompts <style> --aspect): it carries that shape's UI layout too, so it replaces
@@ -1224,7 +1255,7 @@ static void overlay_init(void) {
             snprintf(path, sizeof path, "%s/%s/manifest.tsv", index_dir, dir) < (int)sizeof path && plat_file_exists(path);
     }
     const char *layout = cfg_value("TOTK_PAD_LAYOUT");
-    int pick = input_prompts_pick(cfg_get("TOTK_PROMPTS"), layout);
+    int pick = romfs_prompts_pick();   // prompts = auto: the controller connected now
     const char *style = pick == PROMPTS_PC            ? "keyboard and mouse"
                         : pick == PROMPTS_PLAYSTATION ? "PlayStation"
                                                       : "Xbox";
@@ -1262,8 +1293,11 @@ static void overlay_init(void) {
             snprintf(why, sizeof why, "%s", prompts_off == ROMFS_PROMPTS_PATCHES
                                                 ? "TOTK_ROMFS_PATCHES is set"
                                                 : "their folder has no manifest.tsv (run the setup again)");
-        rt_log("RomFS overlay: prompts = %s, but %s; Switch prompts stay",
-               pick == PROMPTS_PC ? "pc" : pick == PROMPTS_PLAYSTATION ? "playstation" : "xbox", why);
+        const char *picked = pick == PROMPTS_PC ? "pc" : pick == PROMPTS_PLAYSTATION ? "playstation" : "xbox";
+        if (prompts_setting() == PROMPTS_AUTO)
+            rt_log("RomFS overlay: prompts = auto (%s), but %s; Switch prompts stay", picked, why);
+        else
+            rt_log("RomFS overlay: prompts = %s, but %s; Switch prompts stay", picked, why);
     }
     // A folder the settings in effect ask for and the install lacks (an older setup, a failed setup step, a display
     // of another shape): its generator starts in the background for the next start when the setup's tools are next to

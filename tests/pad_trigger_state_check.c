@@ -69,6 +69,11 @@ void SDL_GetJoystickGUIDInfo(SDL_GUID guid, Uint16 *v, Uint16 *p, Uint16 *ver, U
     (void)guid; (void)v; (void)p; (void)ver; (void)crc; abort();
 }
 void SDL_UpdateGamepads(void) { abort(); }
+bool SDL_SetHint(const char *n, const char *v) { (void)n; (void)v; abort(); }
+bool sdl_init_subsystem(SDL_InitFlags f) { (void)f; abort(); }
+void sdl_quit_subsystem(SDL_InitFlags f) { (void)f; abort(); }
+const char *cfg_value(const char *name) { (void)name; abort(); }
+int input_pad_background_pick(const char *s, int under_steam) { (void)s; (void)under_steam; abort(); }
 const char *cfg_get(const char *key) { (void)key; return NULL; }
 double cfg_double(const char *key) { (void)key; return 1; }
 uint64_t frame_step_ticks(void) { return 0; }

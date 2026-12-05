@@ -331,9 +331,10 @@ static const char *const text_en[UI_TEXT_COUNT] = {
                              "prompts for A show B). PlayStation: the shapes on a PlayStation pad (○ × △ □, L1, R1, "
                              "L2, R2, Options and Share), on the button the layout above presses. PC: the keys and "
                              "mouse buttons of the keyboard's default layout (E, Shift, Space, left click...) and the "
-                             "mouse for the camera. The game reads its prompts at start, so they change after a "
-                             "restart. They are part of the game's files, so a button you remap in Controls keeps its "
-                             "old prompt on screen.",
+                             "mouse for the camera. Automatic picks PlayStation, Xbox or Nintendo prompts for the "
+                             "controller connected when the game starts, and PC prompts without one. The game reads "
+                             "its prompts at start, so they change after a restart. They are part of the game's files, "
+                             "so a button you remap in Controls keeps its old prompt on screen.",
     [UI_MENU_PROMPTS_NINTENDO] = "Nintendo", [UI_MENU_PROMPTS_XBOX] = "Xbox",
     [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation", [UI_MENU_PROMPTS_PC] = "PC",
     [UI_MENU_PROMPTS_MISSING] = "prompt files missing: run the setup again",
@@ -1017,7 +1018,8 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
                              "подсказки A показывают B). PlayStation: символы геймпада PlayStation (○ × △ □, L1, R1, "
                              "L2, R2, Options и Share) на кнопке, которую нажимает раскладка выше. PC: клавиши и "
                              "кнопки мыши стандартной раскладки клавиатуры (E, Shift, пробел, левый клик...) и мышь "
-                             "для камеры. Игра читает подсказки при запуске, так что они меняются после перезапуска. "
+                             "для камеры. Автоматически: подсказки PlayStation, Xbox или Nintendo для контроллера, "
+                             "подключённого при запуске игры, и подсказки PC без него. Игра читает подсказки при запуске, так что они меняются после перезапуска. "
                              "Подсказки записаны в файлах игры, поэтому у кнопки, переназначенной на вкладке "
                              "управления, на экране остаётся прежняя подсказка.",
     [UI_MENU_PROMPTS_NINTENDO] = "Nintendo", [UI_MENU_PROMPTS_XBOX] = "Xbox",
@@ -1886,7 +1888,9 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
                              "letra B, então os ícones de A mostram B). PlayStation: os símbolos de um controle "
                              "PlayStation (○ × △ □, L1, R1, L2, R2, Options e Share), no botão que o layout acima "
                              "aperta. PC: as teclas e os botões do mouse do layout padrão do teclado (E, Shift, "
-                             "Espaço, clique esquerdo...) e o mouse para a câmera. O jogo lê os ícones ao iniciar, "
+                             "Espaço, clique esquerdo...) e o mouse para a câmera. Automático: ícones de PlayStation, "
+                             "Xbox ou Nintendo para o controle conectado quando o jogo inicia, e ícones de PC sem "
+                             "nenhum. O jogo lê os ícones ao iniciar, "
                              "então eles mudam depois de reiniciar. Eles fazem parte dos arquivos do jogo, então um "
                              "botão remapeado em Controles continua com o ícone antigo na tela.",
     [UI_MENU_PROMPTS_NINTENDO] = "Nintendo",
@@ -2713,6 +2717,7 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
                              "A、B、X、Y（使用 Nintendo（A 在右）时右侧按键标为 B，因此 A 的提示显示 "
                              "B）。PlayStation：PlayStation 手柄上的符号（○ × △ □、L1、R1、L2、R2、Options 和 Share），"
                              "显示在上方布局所按下的按键上。PC：键盘默认布局的按键和鼠标按键（E、Shift、空格、左键……），镜头用鼠标。"
+                             "自动：游戏启动时已连接手柄的 PlayStation、Xbox 或 Nintendo 提示，没有手柄时为 PC 提示。"
                              "游戏在启动时读取按键提示，因此重启后才会改变。提示属于游戏文件，在“操作”中重新映射的按键在屏幕上仍显示原来的提示。",
     [UI_MENU_PROMPTS_NINTENDO] = "Nintendo",
     [UI_MENU_PROMPTS_XBOX] = "Xbox",
@@ -3284,7 +3289,9 @@ static const char *const text_de[UI_TEXT_COUNT] = {
                              "PlayStation: die Formen auf einem PlayStation-Controller (○ × △ □, L1, R1, L2, R2, "
                              "Options und Share) auf der Taste, die die Tastenbelegung oben drückt. PC: die Tasten "
                              "und Maustasten der Standardbelegung der Tastatur (E, Umschalt, Leertaste, "
-                             "Linksklick...) und die Maus für die Kamera. Das Spiel liest seine Symbole beim Start, "
+                             "Linksklick...) und die Maus für die Kamera. Automatisch: die Symbole von PlayStation, "
+                             "Xbox oder Nintendo für den Controller, der beim Start des Spiels angeschlossen ist, "
+                             "ohne Controller die für PC. Das Spiel liest seine Symbole beim Start, "
                              "daher ändern sie sich nach einem Neustart. Sie sind Teil der Spieldateien, daher behält "
                              "eine Taste, die du unter Steuerung umbelegst, ihr altes Symbol auf dem Bildschirm.",
     [UI_MENU_PROMPTS_NINTENDO] = "Nintendo",
@@ -4233,7 +4240,9 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
                              "montrent B). PlayStation : les symboles d'une manette PlayStation (○ × △ □, L1, R1, L2, "
                              "R2, Options et Share), sur le bouton qu'actionne la disposition ci-dessus. PC : les "
                              "touches et boutons de souris de la disposition du clavier par défaut (E, Maj, Espace, "
-                             "clic gauche...) et la souris pour la caméra. Le jeu lit ses indications au démarrage, "
+                             "clic gauche...) et la souris pour la caméra. Automatique : celles de PlayStation, Xbox "
+                             "ou Nintendo pour la manette branchée au démarrage du jeu, celles du PC sans manette. "
+                             "Le jeu lit ses indications au démarrage, "
                              "elles changent donc après un redémarrage. Elles font partie des fichiers du jeu, donc "
                              "un bouton réattribué dans Commandes garde son ancienne indication à l'écran.",
     [UI_MENU_PROMPTS_NINTENDO] = "Nintendo",
@@ -5193,7 +5202,8 @@ static const char *const text_es[UI_TEXT_COUNT] = {
                              "formas de un mando PlayStation (○ × △ □, L1, R1, L2, R2, Options y Share), en el botón "
                              "que pulsa la distribución de arriba. PC: las teclas y botones del ratón de la "
                              "distribución predeterminada del teclado (E, Mayús, Espacio, clic izquierdo...) y el "
-                             "ratón para la cámara. El juego lee sus avisos al iniciar, así que cambian tras "
+                             "ratón para la cámara. Automático: los avisos de PlayStation, Xbox o Nintendo para el "
+                             "mando conectado cuando se inicia el juego, y los de PC sin ninguno. El juego lee sus avisos al iniciar, así que cambian tras "
                              "reiniciar. Forman parte de los archivos del juego, así que un botón que reasignes en "
                              "Controles mantiene su aviso anterior en pantalla.",
     [UI_MENU_PROMPTS_NINTENDO] = "Nintendo",
@@ -6143,7 +6153,9 @@ static const char *const text_it[UI_TEXT_COUNT] = {
                              "PlayStation: i simboli di un controller PlayStation (○ × △ □, L1, R1, L2, R2, Options e "
                              "Share), sul pulsante che preme la disposizione sopra. PC: i tasti e i pulsanti del "
                              "mouse della disposizione predefinita della tastiera (E, Maiusc, Spazio, clic "
-                             "sinistro...) e il mouse per la telecamera. Il gioco legge i suggerimenti all'avvio, "
+                             "sinistro...) e il mouse per la telecamera. Automatico: i suggerimenti di PlayStation, "
+                             "Xbox o Nintendo per il controller collegato all'avvio del gioco, quelli del PC senza "
+                             "controller. Il gioco legge i suggerimenti all'avvio, "
                              "quindi cambiano dopo il riavvio. Fanno parte dei file del gioco, quindi un pulsante che "
                              "riassegni in Comandi mantiene sullo schermo il suo vecchio suggerimento.",
     [UI_MENU_PROMPTS_NINTENDO] = "Nintendo",
@@ -7090,7 +7102,9 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
                              "symbolen op een PlayStation-controller (○ × △ □, L1, R1, L2, R2, Options en Share), op "
                              "de knop die de knopindeling hierboven indrukt. PC: de toetsen en muisknoppen van de "
                              "standaardindeling van het toetsenbord (E, Shift, Spatie, linkerklik...) en de muis voor "
-                             "de camera. Het spel leest zijn aanwijzingen bij de start, dus ze veranderen na een "
+                             "de camera. Automatisch: de aanwijzingen van PlayStation, Xbox of Nintendo voor de "
+                             "controller die bij de start van het spel is aangesloten, en die van PC zonder "
+                             "controller. Het spel leest zijn aanwijzingen bij de start, dus ze veranderen na een "
                              "herstart. Ze horen bij de spelbestanden, dus een knop die je bij Besturing omzet, houdt "
                              "zijn oude aanwijzing op het scherm.",
     [UI_MENU_PROMPTS_NINTENDO] = "Nintendo",
@@ -7958,7 +7972,8 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
                              "上のボタン配置で押されるボタンの表記どおりの A、B、X、Y (Nintendo (A が右) では右のボタンの表記は B なので、A の表示は B "
                              "になります)。PlayStation: PlayStation コントローラーの記号 (○ × △ □、L1、R1、L2、R2、Options、Share) "
                              "を、上のボタン配置で押されるボタンに合わせて表示します。PC: キーボードの既定の配置のキーとマウスボタン (E、Shift、スペース、左クリック...) "
-                             "と、カメラ用のマウス。ゲームは起動時にボタン表示を読み込むため、変更は再起動後に反映されます。ボタン表示はゲームのファイ"
+                             "と、カメラ用のマウス。自動: ゲーム起動時に接続されているコントローラーに合わせて PlayStation、Xbox、Nintendo の表示にし、"
+                             "コントローラーがなければ PC の表示にします。ゲームは起動時にボタン表示を読み込むため、変更は再起動後に反映されます。ボタン表示はゲームのファイ"
                              "ルの一部なので、「操作」で割り当てを変えたボタンは、画面上では元の表示のままです。",
     [UI_MENU_PROMPTS_NINTENDO] = "Nintendo",
     [UI_MENU_PROMPTS_XBOX] = "Xbox",
@@ -8746,7 +8761,8 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
                              "방향 패드 십자, 그리고 A, B, X, Y는 위의 버튼 배치가 누르는 버튼의 표기대로 표시합니다(Nintendo (A가 오른쪽)에서는 오른쪽 버튼이 B로 "
                              "표기되므로 A의 표시가 B가 됩니다). PlayStation: PlayStation 컨트롤러의 기호(○ × △ □, L1, R1, L2, R2, "
                              "Options, Share)를 위의 버튼 배치가 누르는 버튼에 표시합니다. PC: 키보드 기본 배치의 키와 마우스 버튼(E, Shift, 스페이스, 왼쪽 "
-                             "클릭...)과 카메라용 마우스. 게임은 시작할 때 버튼 표시를 읽으므로 재시작 후 바뀝니다. 버튼 표시는 게임 파일의 일부라서 '조작' 탭에서 다시 지정한 "
+                             "클릭...)과 카메라용 마우스. 자동: 게임을 시작할 때 연결된 컨트롤러에 맞춰 PlayStation, Xbox, Nintendo 표시를 쓰고, "
+                             "컨트롤러가 없으면 PC 표시를 씁니다. 게임은 시작할 때 버튼 표시를 읽으므로 재시작 후 바뀝니다. 버튼 표시는 게임 파일의 일부라서 '조작' 탭에서 다시 지정한 "
                              "버튼에는 화면에 예전 표시가 남습니다.",
     [UI_MENU_PROMPTS_NINTENDO] = "Nintendo",
     [UI_MENU_PROMPTS_XBOX] = "Xbox",
@@ -9519,7 +9535,8 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
                              "(A bên phải), nút bên phải mang nhãn B, nên biểu tượng cho A hiện B). PlayStation: các hình "
                              "trên tay cầm PlayStation (○ × △ □, L1, R1, L2, R2, Options và Share), trên nút mà bố cục ở "
                              "trên nhấn. PC: các phím và nút chuột của bố cục bàn phím mặc định (E, Shift, Space, nhấp "
-                             "trái...) và chuột cho camera. Game đọc biểu tượng khi khởi động, nên chúng đổi sau khi khởi "
+                             "trái...) và chuột cho camera. Tự động: biểu tượng PlayStation, Xbox hoặc Nintendo cho tay cầm "
+                             "đang kết nối khi game khởi động, và biểu tượng PC khi không có tay cầm. Game đọc biểu tượng khi khởi động, nên chúng đổi sau khi khởi "
                              "động lại. Chúng nằm trong tệp của game, nên nút bạn gán lại trong Điều khiển vẫn giữ biểu "
                              "tượng cũ trên màn hình.",
     [UI_MENU_PROMPTS_NINTENDO] = "Nintendo", [UI_MENU_PROMPTS_XBOX] = "Xbox",

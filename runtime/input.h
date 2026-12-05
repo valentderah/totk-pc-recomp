@@ -109,6 +109,11 @@ uint32_t input_pad_combo(const char *env, const char *s);
 int input_pad_read(uint64_t *buttons, int32_t *lx, int32_t *ly);
 // The gamepad layout in effect (PAD_LAYOUT_*, input_map.h; TOTK_PAD_LAYOUT, live); -1 without a gamepad. Any thread.
 int input_pad_layout(void);
+// The kind (PAD_KIND_*, input_map.h) of the connected gamepad, and its name in name (cap bytes; NULL for none), for
+// prompts = auto. Before input has started it starts SDL's gamepad subsystem only for a look (up to 400 ms while no pad
+// is there: a dongle's first report, a Bluetooth pad connecting) and quits it again on the same thread, so input
+// starts on the thread that polls it; once input runs it reads the open pad at once. Any thread.
+int input_pad_kind_now(char *name, size_t cap);
 
 // Free camera (freecam.c). input.c steps it with TOTK_FREECAM_PAD and, while it moves, hands it the gamepad and gives
 // the game none: sticks -1..1 with up +y after the dead zone, triggers 0..1; each L or R press is one speed click.

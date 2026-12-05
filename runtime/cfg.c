@@ -744,7 +744,7 @@ static const CfgMeta metas[] = {
     {"ADAPTIVE_TRIGGERS", "1", "0|1", LIVE},   // input.c triggers_update: a DualSense's right trigger as a bowstring
     {"PAD_LAYOUT", "auto", "auto|nintendo|xbox", LIVE},
     {"PAD_BACKGROUND", "auto", "auto|0|1", RESTART},   // input.c start: SDL's background joystick events (#971, #1462)
-    {"PROMPTS", "nintendo", "nintendo|xbox|playstation|pc", RESTART},
+    {"PROMPTS", "nintendo", "auto|nintendo|xbox|playstation|pc", RESTART},
     {"STICK_DEADZONE", "8", "0..50", LIVE},
     {"STICK_SENS", "1", "0.1..3", RESTART},
     {"LSTICK_DEADZONE", "", "0..50", LIVE},
@@ -1102,14 +1102,23 @@ static const char *const screen_folders[5] = {"romfs-patches-xbox", "romfs-patch
                                               "romfs-patches-pc"};
 static int screen_prompts[5];
 
+// Whether folder (an input_prompts_folder name; NULL: the game's own prompts, which need none) is there at screen_res.
+static int screen_has_prompts(const char *folder) {
+    for (int i = 0; folder && i < 5; i++)
+        if (!strcmp(screen_folders[i], folder)) return screen_prompts[i];
+    return 1;
+}
+
 // Whether the prompts in effect have their folder at screen_res: the folder input_map.c input_prompts_pick and
-// input_prompts_folder pick at start. The game's own prompts need none.
+// input_prompts_folder pick at start. prompts = auto does not know its style yet (the controller is read once the game
+// is up, romfs.c romfs_prompts_pick) and setup writes no shaped folder for it: it keeps the display's shape like an
+// explicit output_res, and the folder of the style it resolves to is made in the background (romfs_folders_prepare)
+// while that start shows the Switch prompts at the shape (ROMFS_PROMPTS_SHAPE). Giving the shape up when no folder
+// is there would leave a player whose controller resolves to Nintendo, which needs none, at 1920x1080 for good.
 static int shape_keeps_prompts(void) {
     const char *layout = raw_get(PREFIX "PAD_LAYOUT");
-    const char *want = input_prompts_folder(input_prompts_pick(raw_get(PREFIX "PROMPTS"), layout), layout);
-    for (int i = 0; want && i < 5; i++)
-        if (!strcmp(screen_folders[i], want)) return screen_prompts[i];
-    return 1;
+    int pick = input_prompts_pick(raw_get(PREFIX "PROMPTS"), layout);
+    return pick == PROMPTS_AUTO || screen_has_prompts(input_prompts_folder(pick, layout));
 }
 
 static void screen_default(void) {

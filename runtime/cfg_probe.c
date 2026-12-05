@@ -352,6 +352,19 @@ int probe_cfg(void) {
               EQ(input_prompts_folder(PROMPTS_PLAYSTATION, "auto"), "romfs-patches-playstation-xbox") &&
               EQ(input_prompts_folder(PROMPTS_PLAYSTATION, NULL), "romfs-patches-playstation-xbox"),
           "prompts: the PlayStation shapes by position for the Nintendo layout, by label for xbox and auto");
+    // prompts = auto: the style comes from the controller kind (input_prompts_for_pad), resolved before the folder
+    CHECK(input_prompts_pick("auto", "nintendo") == PROMPTS_AUTO && input_prompts_pick("AUTO", NULL) == PROMPTS_AUTO &&
+              input_prompts_pick("Auto", "xbox_prompts") == PROMPTS_AUTO,
+          "prompts: auto, any case, whatever the pad layout");
+    CHECK(!input_prompts_folder(PROMPTS_AUTO, "xbox"), "prompts: auto has no folder until its style is picked");
+    CHECK(input_prompts_for_pad(PAD_KIND_PLAYSTATION) == PROMPTS_PLAYSTATION &&
+              input_prompts_for_pad(PAD_KIND_XBOX) == PROMPTS_XBOX &&
+              input_prompts_for_pad(PAD_KIND_NINTENDO) == PROMPTS_NINTENDO &&
+              input_prompts_for_pad(PAD_KIND_OTHER) == PROMPTS_XBOX &&
+              input_prompts_for_pad(PAD_KIND_NONE) == PROMPTS_PC &&
+              input_prompts_for_pad(PAD_KIND_DISABLED) == PROMPTS_NINTENDO && input_prompts_for_pad(99) == PROMPTS_XBOX,
+          "prompts: auto shows PlayStation, Xbox and Nintendo prompts for their pads, Xbox for another gamepad, PC for "
+          "none and the game's own with input off");
     // romfs-patches-xbox shows A as B (tests/romfs_prompts_test.py checks the folders' contents). It is right exactly
     // where the layout puts A on the east button, which an Xbox pad labels B. The PlayStation folder shows A as the
     // circle there, so its name follows the same split.

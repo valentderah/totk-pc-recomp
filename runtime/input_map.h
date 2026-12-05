@@ -102,12 +102,23 @@ int input_pad_background_pick(const char *setting, int under_steam);
 // LB RB LT RT, Menu, View and a d-pad cross for the other buttons, and the face buttons named by the label of the
 // button the pad layout presses (runtime/romfs.c overlay_init, tools/make_romfs_patches.py --prompts). PlayStation: the
 // face buttons as ○ × △ □, L1 R1 L2 R2, Options and Share, likewise on the button the pad layout presses. PC: the key or
-// mouse button the keyboard defaults press each button with, the mouse for the right stick.
-enum { PROMPTS_NINTENDO, PROMPTS_XBOX, PROMPTS_PLAYSTATION, PROMPTS_PC };
-// The prompts for a TOTK_PROMPTS value ("nintendo", "xbox", "playstation" or "pc", any case). Unset or empty: Xbox
-// while the pad layout setting is "xbox_prompts", else Nintendo.
+// mouse button the keyboard defaults press each button with, the mouse for the right stick. Auto is no style of its
+// own: the game picks one of the four from the controller connected at start (input_prompts_for_pad), and
+// input_prompts_folder has no folder for it until then.
+enum { PROMPTS_NINTENDO, PROMPTS_XBOX, PROMPTS_PLAYSTATION, PROMPTS_PC, PROMPTS_AUTO };
+// The prompts for a TOTK_PROMPTS value ("auto", "nintendo", "xbox", "playstation" or "pc", any case). Unset or empty:
+// Xbox while the pad layout setting is "xbox_prompts", else Nintendo.
 int input_prompts_pick(const char *prompts, const char *pad_layout);
-// The folder next to romfs-index.bin that holds those prompts for a TOTK_PAD_LAYOUT value, NULL for the game's own. The
+// The kinds of controller prompts = auto tells apart (input.c input_pad_kind_now picks one from SDL's gamepad type).
+// NONE: no gamepad connected. DISABLED: input is off (TOTK_INPUT=none). OTHER: a gamepad of no kind listed, or one
+// whose type SDL does not know.
+enum { PAD_KIND_NONE, PAD_KIND_DISABLED, PAD_KIND_XBOX, PAD_KIND_PLAYSTATION, PAD_KIND_NINTENDO, PAD_KIND_OTHER };
+// The prompts that prompts = auto shows for a PAD_KIND_*: PlayStation for a PlayStation pad, Nintendo for a Switch
+// pad, Xbox for an Xbox pad and any other gamepad (most are laid out like one), PC without a gamepad, and the game's
+// own (Nintendo) when input is off. Never PROMPTS_AUTO.
+int input_prompts_for_pad(int pad_kind);
+// The folder next to romfs-index.bin that holds those prompts for a TOTK_PAD_LAYOUT value, NULL for the game's own
+// (and for PROMPTS_AUTO: resolve it first, runtime/romfs.c romfs_prompts_pick). The
 // Nintendo layout plays an Xbox pad by position, so its folder names the face buttons the other way round
 // (romfs-patches-xbox: the right button does A and is labelled B); xbox and auto put every Switch button on the button
 // labelled with its letter (auto picks the layout per pad by its labels), so they share romfs-patches-xbox-label. The
