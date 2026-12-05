@@ -336,6 +336,11 @@
 # shaders (translator patches 0010 and 0017), so the shader cache is rebuilt once after an update. Read at start.
 # pcss = 0
 
+# The game blurs its shadows without looking at depth, which leaves a light strip on shadowed ground beside
+# anything in front of it. depth stops the blur at those edges (two small extra passes); game keeps the original look.
+# Changes apply at once.
+# shadow_blur = game
+
 # The temporal upscaler for the 3D scene: off (the game's own scaling and FXAA), dlss (NVIDIA DLSS, on NVIDIA RTX GPUs
 # with the DLSS model from NVIDIA's DLSS SDK next to the executable: Windows nvngx_dlss.dll next to totk.exe; Linux
 # libnvidia-ngx-dlss.so.<version> next to totk, with the NVIDIA driver's libnvidia-ngx.so.1 installed), fsr3 (AMD FSR
