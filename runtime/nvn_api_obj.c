@@ -18,6 +18,7 @@
 #include "nvn_hmap.h"
 #include "nvn_tex.h"
 #include "platform/platform.h"
+#include "vk_dlssg.h"
 
 // ---------- Descriptor pools
 // NVNboolean nvnTexturePoolInitialize(NVNtexturePool *tp, const NVNmemoryPool *p, ptrdiff_t offset, int n)
@@ -642,8 +643,10 @@ NVN_API(nvnWindowSetCrop) {
 // 2nd or 3rd tick would only add latency and 50 ms frames.
 #define VSYNC_HZ 60ull
 static uint64_t present_period(const win_t *o) {
-    if (frame_step_realtime()) return frame_step_cap_ns();
-    return (o->interval > 0 ? (uint64_t)o->interval : 1ull) * 1000000000ull / VSYNC_HZ;
+    uint64_t normal = frame_step_realtime() ? frame_step_cap_ns()
+                                          : (o->interval > 0 ? (uint64_t)o->interval : 1ull) * 1000000000ull / VSYNC_HZ;
+    uint64_t dlssg = vk_dlssg_frame_period_ns();
+    return dlssg > normal ? dlssg : normal;
 }
 
 // MacNativeGames nvn_pace.h: the present slot is the previous slot plus one period. Early: wait for the slot. Late by

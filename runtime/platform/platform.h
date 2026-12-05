@@ -272,6 +272,9 @@ void plat_aligned_free(void *p);
 
 // ---- process
 _Noreturn void plat_exit(int code);       // ends the process at once: other threads stop, no atexit handlers run
+// A function plat_exit calls last, after its flushes (NULL: none): vk_dlssg.cpp ends the process its own way while
+// NVIDIA Streamline is loaded. It may return, and plat_exit then ends the process as always.
+void plat_exit_hook(void (*hook)(int code));
 int plat_setenv(const char *name, const char *value);    // value NULL removes it; 1 on success
 uint32_t plat_process_id(void);
 // CPU time of the process since it started (user and kernel), and wall time since it started, in ns; 0 when unknown.

@@ -25,7 +25,17 @@
 # about half a frame later. For displays of 120 Hz and more; off with DLSS or HDR output (hdr = 1; HDR until it is
 # tested on an HDR display), and in menus and fades. Works with FSR 3.1 and FSR 4 (scene_upscaler) and with
 # replay_workers. Applies at once.
+# dlssg: NVIDIA DLSS Frame Generation through NVIDIA Streamline, on Windows with an RTX 40 or newer. It works with DLSS,
+# FSR and HDR. Streamline's sl.interposer.dll, sl.common.dll, sl.dlss_g.dll, sl.reflex.dll and sl.pcl.dll and NVIDIA's
+# nvngx_dlssg.dll go next to totk.exe (Streamline SDK 2.x); without them it stays off. NVIDIA Reflex runs
+# through Streamline in place of the reflex setting. Read at start.
 # frame_gen = off
+# DLSS-G's multiplier: output frames per game frame (2, 3, 4, 5 or 6). Higher than 2 needs RTX 50 and a supporting
+# driver and Streamline runtime. The game uses the highest supported multiplier up to your selection. Read at start.
+# dlssg_frames = 2
+# DLSS-G's target output frame rate, including generated frames. The game pacer divides it by the active multiplier
+# and applies it along with fps_limit (180 at 6x caps the game at 30). 0 uses fps_limit alone. Read at start.
+# dlssg_fps = 0
 # Real-time frame step: game speed follows the clock instead of the frame count.
 # realtime = 1
 # Cloth simulation on the real-time clock. Needs realtime = 1.

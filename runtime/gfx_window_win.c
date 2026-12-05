@@ -23,6 +23,7 @@
 #include "nvn_api.h"
 #include "ui/menu.h"
 #include "vk.h"
+#include "vk_dlssg.h"
 #include "platform/platform.h"
 #include <vulkan/vulkan_win32.h>
 
@@ -370,7 +371,10 @@ VkSurfaceKHR wsys_surface(VkInstance inst) {
     VkWin32SurfaceCreateInfoKHR si = {.sType = VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR,
                                       .hinstance = GetModuleHandleW(NULL), .hwnd = g_hwnd};
     VkSurfaceKHR surface = VK_NULL_HANDLE;
-    VkResult r = vkCreateWin32SurfaceKHR(inst, &si, NULL, &surface);
+    // Streamline's proxy with frame_gen = dlssg (vk_dlssg.h vk_sl), the loader's otherwise
+    PFN_vkCreateWin32SurfaceKHR create =
+        vk_sl.CreateWin32SurfaceKHR ? (PFN_vkCreateWin32SurfaceKHR)vk_sl.CreateWin32SurfaceKHR : vkCreateWin32SurfaceKHR;
+    VkResult r = create(inst, &si, NULL, &surface);
     if (r != VK_SUCCESS) rt_log("gfx: vkCreateWin32SurfaceKHR failed (%d)", (int)r);
     return r == VK_SUCCESS ? surface : VK_NULL_HANDLE;
 }

@@ -510,7 +510,8 @@ def ninja_file(gen, out, mods, pool_depth, skip=(), prebuilt=(), runtime_lib=Non
     ffx = RUNTIME / 'third_party' / 'FidelityFX'
     ffx_inc = ' '.join(f'-I {cmd_path(d)}' for d in (ffx / 'sdk' / 'include', ffx / 'sdk' / 'src' / 'backends' / 'shared',
                                                      ffx / 'spirv'))   # FidelityFX/host headers, ffx_shader_blobs.h, ffx_shaders_vk.h
-    rt_inc = f'{inc} -I {cmd_path(out)} -I {vma} -I {imgui} {ffx_inc}'   # romfs_config.h, vk_mem_alloc.h (+ deps headers), imgui.h
+    sl_inc = f'-I {cmd_path(RUNTIME / "third_party" / "streamline" / "include")}'   # NVIDIA Streamline (vk_dlssg.cpp)
+    rt_inc = f'{inc} -I {cmd_path(out)} -I {vma} -I {imgui} {ffx_inc} {sl_inc}'   # romfs_config.h, vk_mem_alloc.h (+ deps headers), imgui.h
     libs = [f'-L {cmd_path(DEPS / "lib")}'] + (LLVM_LINK_LIBS if WIN else LINK_LIBS) if DEPS else LINK_LIBS
     # The map feeds tools/prof_report.py. Quote its literal path before Ninja expansion; -Xlinker preserves commas.
     map_arg = cmd_arg('--Map=' + flag_path(out / 'totk.map'))
