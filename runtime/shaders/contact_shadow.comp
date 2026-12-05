@@ -1,20 +1,25 @@
 #version 450
-// Screen-space contact shadows (runtime/vk_contact.c). Each pixel of the game's lit scene colour on a surface facing
+// Screen-space contact shadows and ambient occlusion (runtime/vk_contact.c). Each pixel on a surface facing
 // the sun marches a short way toward the sun through the linear depth target; when the ray passes behind something
 // close in front of it, the pixel is in a contact shadow the shadow maps are too coarse to show, and its colour is
 // darkened.
 layout(local_size_x = 8, local_size_y = 8) in;
 
-layout(binding = 0) uniform sampler2D lin_depth;                // the game's linear depth: view distance / far
-layout(binding = 1, r11f_g11f_b10f) uniform image2D scene;      // the lit scene colour, darkened in place
+layout(binding = 0) uniform sampler2D lin_depth;                // the game's linear depth: (z - near) / (far - near)
+layout(binding = 1, r11f_g11f_b10f) uniform image2D scene;       // the lit scene colour, darkened in place
 layout(binding = 2) uniform sampler2D sun_vis;                  // half-resolution lighting: alpha is sun visibility
 
 layout(push_constant) uniform Params {
     vec4 proj;    // projection x scale, y scale, far plane, strength (0..1)
-    vec4 light;   // view-space direction toward the sun (xyz), march length in metres at 10 m (w)
+    vec4 light;   // view-space direction toward the sun (xyz), march length in metres (w)
     vec4 size;    // width, height, 1/width, 1/height
-    vec4 opt;     // x: debug (1: the shadow factor as grey, 2: the sun visibility), y: 1 with sun_vis bound
+    vec4 opt;     // contact debug mode, sun visibility bound, AO strength (0..3), AO radius in metres
+    vec4 depth;   // near plane in metres (0: the linear depth is read as z / far), unused, unused, unused
 } pc;
+
+float metres(float d) {   // the linear depth target's value as the distance in front of the camera
+    return pc.depth.x + d * (pc.proj.z - pc.depth.x);
+}
 
 vec3 view_pos(vec2 uv, float z) {   // z: distance in front of the camera
     vec2 ndc = uv * 2.0 - 1.0;
@@ -32,7 +37,7 @@ float ign(vec2 px) {   // interleaved gradient noise: a per-pixel start offset t
 
 vec3 pos_at(ivec2 q) {   // the view-space position of a pixel, clamped to the image
     q = clamp(q, ivec2(0), ivec2(pc.size.xy) - 1);
-    return view_pos((vec2(q) + 0.5) * pc.size.zw, texelFetch(lin_depth, q, 0).x * pc.proj.z);
+    return view_pos((vec2(q) + 0.5) * pc.size.zw, metres(texelFetch(lin_depth, q, 0).x));
 }
 
 // The surface normal from the linear depth: on each axis the neighbour nearer in depth, so an edge pixel takes the
@@ -51,30 +56,15 @@ vec3 normal_at(ivec2 px, vec3 p) {
     return dot(n, p) > 0.0 ? -n : n;
 }
 
-void main() {
-    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
-    if (px.x >= int(pc.size.x) || px.y >= int(pc.size.y)) return;
-    float d = texelFetch(lin_depth, px, 0).x;
-    if (d <= 0.0 || d >= 0.999) return;   // nothing drawn, or the sky
-    float z = d * pc.proj.z;
-    if (z > 80.0) return;
-    vec2 uv = (vec2(px) + 0.5) * pc.size.zw;
-    // Direct sunlight on this pixel as the game's lighting found it: 0 in the shadow maps' shadow and underground, where
-    // darkening would take away ambient light and texture detail (flat caves). Without that pass every pixel counts as lit.
-    float vis = pc.opt.y > 0.5 ? textureLod(sun_vis, uv, 0.0).a : 1.0;
-    if (pc.opt.x > 1.5) {
-        imageStore(scene, px, vec4(vis, vis, vis, 1.0));
-        return;
-    }
-    if (vis <= 0.0 && pc.opt.x < 0.5) return;
-    vec3 p = view_pos(uv, z);
+float contact_factor(ivec2 px, vec3 p, vec3 normal, float vis) {
     // A contact shadow can only take away direct sunlight, and a surface turned away from the sun gets none: its march
     // runs into the surface itself at once, and darkening it would darken the ambient light and the fog the composite
     // already put on it (dark silhouettes of rock faces in the Gerudo sandstorm haze). Faces at a grazing angle to the
     // sun get a share that grows with that angle.
-    float lit = smoothstep(0.0, 0.3, dot(normal_at(px, p), pc.light.xyz));
-    if (!(lit > 0.0)) return;   // also a NaN normal: the march is skipped rather than writing NaN into the colour
+    float lit = smoothstep(0.0, 0.3, dot(normal, pc.light.xyz));
+    if (!(lit > 0.0)) return -1.0;   // no directly lit surface to show in the contact debug view
     // the march grows with distance, as one pixel covers more ground; thickness keeps thin blades from hiding the sky
+    float z = -p.z;
     float len = pc.light.w * clamp(z / 10.0, 0.4, 3.0);
     float thick = 0.15 + z * 0.01;
     const int STEPS = 16;
@@ -84,8 +74,8 @@ void main() {
         vec3 q = p + pc.light.xyz * t;
         if (q.z >= -0.05) break;
         vec2 quv = to_uv(q);
-        if (any(lessThan(quv, vec2(0.0))) || any(greaterThan(quv, vec2(1.0)))) break;
-        float sz = texelFetch(lin_depth, ivec2(quv * pc.size.xy), 0).x * pc.proj.z;
+        if (any(lessThan(quv, vec2(0.0))) || any(greaterThanEqual(quv, vec2(1.0)))) break;
+        float sz = metres(texelFetch(lin_depth, ivec2(quv * pc.size.xy), 0).x);
         float delta = -q.z - sz;   // how far the scene at that pixel is in front of the ray point
         if (delta > 0.02 + z * 0.002 && delta < thick) {
             occ = 1.0 - float(i) / float(STEPS);   // a hit close to the pixel shadows more than one at the end
@@ -93,11 +83,210 @@ void main() {
         }
     }
     float fade = 1.0 - smoothstep(40.0, 80.0, z);
-    float k = 1.0 - pc.proj.w * occ * fade * lit * vis;
-    if (pc.opt.x > 0.5) {
-        imageStore(scene, px, vec4(k, k, k, 1.0));
+    return 1.0 - pc.proj.w * occ * fade * lit * vis;
+}
+
+#ifdef XE_GTAO
+// XeGTAO by Filip Strugar and Steve McCalla, ported from XeGTAO.hlsli to the game's linear depth and a tiled filter.
+// Copyright (C) 2016-2021, Intel Corporation
+// SPDX-License-Identifier: MIT
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
+layout(constant_id = 0) const uint xe_quality = 2;
+const int xe_slices = xe_quality == 0 ? 1 : xe_quality == 1 ? 2 : xe_quality == 2 ? 3 : 9;
+const int xe_steps = xe_quality < 2 ? 2 : 3;
+const int TILE = 10;   // 8x8 output pixels and a one-pixel halo for the filter
+shared float xe_occlusion[TILE * TILE];
+shared vec4 xe_edges[TILE * TILE];
+
+vec4 xegtao_edges(ivec2 px, float center) {
+    ivec2 last = ivec2(pc.size.xy) - 1;
+    ivec2 l = max(px - ivec2(1, 0), ivec2(0)), r = min(px + ivec2(1, 0), last);
+    ivec2 t = max(px - ivec2(0, 1), ivec2(0)), b = min(px + ivec2(0, 1), last);
+    vec4 delta = vec4(metres(texelFetch(lin_depth, l, 0).x), metres(texelFetch(lin_depth, r, 0).x),
+                      metres(texelFetch(lin_depth, t, 0).x), metres(texelFetch(lin_depth, b, 0).x)) - center;
+    vec2 slope = (delta.yw - delta.xz) * 0.5;
+    vec4 adjusted = delta + vec4(slope.x, -slope.x, slope.y, -slope.y);
+    return clamp(1.25 - min(abs(delta), abs(adjusted)) / max(center * 0.011, 1e-9), 0.0, 1.0);
+}
+
+float xegtao_horizon(ivec2 q, vec3 p, vec3 view_dir, float radius, float open_horizon) {
+    if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, ivec2(pc.size.xy)))) return open_horizon;
+    float depth = texelFetch(lin_depth, q, 0).x;
+    if (!(depth > 0.0 && depth < 0.999)) return open_horizon;
+    vec3 delta = view_pos((vec2(q) + 0.5) * pc.size.zw, metres(depth)) - p;
+    float dist = length(delta);
+    if (dist <= 0.001 || dist >= radius) return open_horizon;
+    float weight = clamp((radius - dist) / (0.615 * radius), 0.0, 1.0);
+    return mix(open_horizon, dot(delta, view_dir) / dist, weight);
+}
+
+// Integrate one visible arc measured from the view direction. Evaluate cos(2h-n) from cos(h) and sin(h).
+float xegtao_arc(float horizon, float cos_n, float sin_n) {
+    float c = clamp(horizon, -1.0, 1.0);
+    float s = sqrt(max(0.0, 1.0 - c * c));
+    return 0.5 * (cos_n * s * s + sin_n * (acos(c) - c * s));
+}
+
+float xegtao_sample(ivec2 px, vec3 p, vec3 normal) {
+    if (!(dot(normal, normal) > 0.5)) return 0.0;
+    float radius = pc.opt.w * 1.457;
+    vec2 projected = 0.5 * pc.size.xy * pc.proj.xy * radius / -p.z;
+    if (projected.y <= 1.0) return 0.0;
+    vec3 view_dir = normalize(-p);
+    vec2 noise = vec2(ign(vec2(px)), ign(vec2(px.yx) + vec2(19.0, 53.0)));
+    float visibility = 0.0, open_visibility = 0.0;
+    for (int slice = 0; slice < xe_slices; slice++) {
+        float angle = (float(slice) + noise.x) * (3.14159265 / float(xe_slices));
+        vec2 dir = vec2(cos(angle), sin(angle));
+        vec3 tangent = vec3(dir, 0.0) - view_dir * dot(dir, view_dir.xy);
+        float cos_n = max(0.0, dot(normal, view_dir));
+        float sin_n = dot(normal, normalize(tangent));
+        float len = length(vec2(cos_n, sin_n));
+        if (len < 0.001) continue;
+        vec2 open_horizon = vec2(-sin_n, sin_n) / len;
+        vec2 horizon = open_horizon;
+        vec2 screen_dir = dir * vec2(1.0, -1.0) * projected;
+        float pixels = max(1.0, length(screen_dir));
+        vec2 offset = screen_dir * min(1.0, 128.0 / pixels);
+        for (int step = 0; step < xe_steps; step++) {
+            float jitter = fract(noise.y + float(slice + step * xe_steps) * 0.61803399);
+            float t = (float(step) + jitter) / float(xe_steps);
+            ivec2 delta = ivec2(round(offset * (t * t + 1.3 / min(128.0, pixels))));
+            horizon.x = max(horizon.x, xegtao_horizon(px + delta, p, view_dir, radius, open_horizon.x));
+            horizon.y = max(horizon.y, xegtao_horizon(px - delta, p, view_dir, radius, open_horizon.y));
+        }
+        visibility += xegtao_arc(horizon.x, cos_n, sin_n) + xegtao_arc(horizon.y, cos_n, -sin_n);
+        open_visibility += xegtao_arc(open_horizon.x, cos_n, sin_n) + xegtao_arc(open_horizon.y, cos_n, -sin_n);
+    }
+    if (open_visibility < 0.001) return 0.0;
+    float ao = 1.0 - max(0.03, pow(clamp(visibility / open_visibility, 0.0, 1.0), 2.2));
+    return ao * smoothstep(1.0, 4.0, projected.y) * (1.0 - smoothstep(40.0, 80.0, -p.z));
+}
+
+float xegtao_tile() {
+    ivec2 origin = ivec2(gl_WorkGroupID.xy * gl_WorkGroupSize.xy) - 1;
+    ivec2 last = ivec2(pc.size.xy) - 1;
+    for (int i = int(gl_LocalInvocationIndex); i < TILE * TILE; i += 64) {
+        ivec2 px = clamp(origin + ivec2(i % TILE, i / TILE), ivec2(0), last);
+        float d = texelFetch(lin_depth, px, 0).x;
+        float z = metres(d);
+        xe_edges[i] = vec4(0.0);
+        xe_occlusion[i] = 0.0;
+        if (d > 0.0 && d < 0.999 && z <= 80.0) {
+            vec3 p = view_pos((vec2(px) + 0.5) * pc.size.zw, z);
+            xe_edges[i] = xegtao_edges(px, z);
+            xe_occlusion[i] = xegtao_sample(px, p, normal_at(px, p));
+        }
+    }
+    barrier();
+    int i = int(gl_LocalInvocationID.y + 1) * TILE + int(gl_LocalInvocationID.x + 1);
+    vec4 l = xe_edges[i - 1], r = xe_edges[i + 1], t = xe_edges[i - TILE], b = xe_edges[i + TILE];
+    vec4 edge = xe_edges[i] * vec4(l.y, r.x, t.w, b.z);
+    // A diagonal sample can reach the centre through either adjacent edge.
+    vec4 diag = 0.375 * vec4(edge.x * l.z + edge.z * t.x, edge.y * r.z + edge.z * t.y,
+                             edge.x * l.w + edge.w * b.x, edge.y * r.w + edge.w * b.y);
+    vec4 side_ao = vec4(xe_occlusion[i - 1], xe_occlusion[i + 1], xe_occlusion[i - TILE], xe_occlusion[i + TILE]);
+    vec4 diag_ao = vec4(xe_occlusion[i - TILE - 1], xe_occlusion[i - TILE + 1],
+                        xe_occlusion[i + TILE - 1], xe_occlusion[i + TILE + 1]);
+    return (xe_occlusion[i] + dot(edge, side_ao) + dot(diag, diag_ao)) / (1.0 + dot(edge + diag, vec4(1.0)));
+}
+#else
+// HBAO+ style obscurance: distance-weighted normal elevation over 32 radial depth taps and four detail taps.
+float obscurance(ivec2 q, vec3 p, vec3 normal, float radius_sq) {
+    if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, ivec2(pc.size.xy)))) return 0.0;
+    float depth = texelFetch(lin_depth, q, 0).x;
+    if (!(depth > 0.0 && depth < 0.999)) return 0.0;
+    vec3 delta = view_pos((vec2(q) + 0.5) * pc.size.zw, metres(depth)) - p;
+    float dist_sq = dot(delta, delta);
+    if (dist_sq <= 0.0001 || dist_sq >= radius_sq) return 0.0;
+    float elevation = dot(normal, delta) * inversesqrt(dist_sq);
+    return max(elevation - 0.08, 0.0) * (1.0 - dist_sq / radius_sq);
+}
+
+float ambient_factor(ivec2 px, vec3 p, vec3 normal) {
+    if (!(dot(normal, normal) > 0.5)) return 1.0;
+    float radius = pc.opt.w;
+    vec2 projected = 0.5 * pc.size.xy * pc.proj.xy * radius / -p.z;
+    if (projected.y <= 1.0) return 1.0;
+    vec2 extent = min(projected, vec2(96.0));
+    float radius_sq = radius * radius;
+    // Neighbouring pixels use different directions within each 4x4 block.
+    float jitter = ign(vec2(px & 3));
+    float coarse = 0.0;
+    const int DIRECTIONS = 8, STEPS = 4;
+    for (int dir = 0; dir < DIRECTIONS; dir++) {
+        float angle = (float(dir) + jitter) * (6.2831853 / float(DIRECTIONS));
+        vec2 offset = vec2(cos(angle), sin(angle)) * extent;
+        ivec2 prev = ivec2(0);
+        for (int step = 0; step < STEPS; step++) {
+            float t = (float(step) + 0.5 + 0.5 * jitter) / float(STEPS);
+            ivec2 delta = ivec2(round(offset * t));
+            if (all(equal(delta, prev))) continue;
+            coarse += obscurance(px + delta, p, normal, radius_sq);
+            prev = delta;
+        }
+    }
+    float detail = 0.0;
+    detail += obscurance(px + ivec2(-1, 0), p, normal, radius_sq);
+    detail += obscurance(px + ivec2(1, 0), p, normal, radius_sq);
+    detail += obscurance(px + ivec2(0, -1), p, normal, radius_sq);
+    detail += obscurance(px + ivec2(0, 1), p, normal, radius_sq);
+    float occlusion = clamp(2.0 * coarse / float(DIRECTIONS * STEPS) + 0.25 * detail / 4.0, 0.0, 1.0);
+    float fade = smoothstep(1.0, 4.0, projected.y) * (1.0 - smoothstep(40.0, 80.0, -p.z));
+    return 1.0 - min(1.0, pc.opt.z * occlusion) * fade;
+}
+#endif
+
+void main() {
+#ifdef XE_GTAO
+    // All invocations must fill the shared tile, including those beyond the edge of a partial workgroup.
+    float xe = pc.opt.z > 0.0 && pc.opt.x <= 0.5 ? xegtao_tile() : 0.0;
+#endif
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (px.x >= int(pc.size.x) || px.y >= int(pc.size.y)) return;
+    float d = texelFetch(lin_depth, px, 0).x;
+    if (!(d > 0.0 && d < 0.999)) return;   // nothing drawn, or the sky
+    float z = metres(d);
+    if (z > 80.0) return;
+    vec2 uv = (vec2(px) + 0.5) * pc.size.zw;
+    // The contact shadow only attenuates pixels that receive direct sunlight.
+    float vis = pc.proj.w > 0.0 && pc.opt.y > 0.5 ? textureLod(sun_vis, uv, 0.0).a : 1.0;
+    if (pc.opt.x > 1.5) {
+        imageStore(scene, px, vec4(vis, vis, vis, 1.0));
         return;
     }
+    if (pc.opt.z == 0.0 && vis <= 0.0 && pc.opt.x < 0.5) return;
+    vec3 p = view_pos(uv, z);
+    vec3 normal = normal_at(px, p);
+    float k = pc.proj.w > 0.0 ? contact_factor(px, p, normal, vis) : 1.0;
+    if (pc.opt.x > 0.5) {
+        if (k >= 0.0) imageStore(scene, px, vec4(k, k, k, 1.0));
+        return;
+    }
+    if (k < 0.0) k = 1.0;
+#ifdef XE_GTAO
+    k *= 1.0 - min(1.0, pc.opt.z * xe);
+#else
+    if (pc.opt.z > 0.0) k *= ambient_factor(px, p, normal);
+#endif
     if (k >= 0.999) return;
     vec4 c = imageLoad(scene, px);
     imageStore(scene, px, vec4(c.rgb * k, c.a));
