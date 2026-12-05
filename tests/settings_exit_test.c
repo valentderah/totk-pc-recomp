@@ -82,6 +82,7 @@ void vk_pipeline_save(void) { pipelines++; }
 void playtime_save(void) { playtimes++; }
 void prof_write(void) { profiles++; }
 void input_record_save(void) {}
+void input_exit(void) {}
 int plat_setenv(const char *name, const char *value) {
     check(!strcmp(name, "TOTK_REEXEC") && !value, "restart clears reexec setting");
     cleared_reexec++;

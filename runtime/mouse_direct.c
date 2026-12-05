@@ -282,6 +282,20 @@ static uint32_t player_state_logged(void) {
     return f;
 }
 
+// The bow in hand (PLAYER_BOW) for the gamepad's adaptive triggers (input.c), read from any thread. player_state_logged
+// reads only while the mouse moves, so a gamepad player needs a read of its own: the same player_state, at most every
+// 50 ms, with no log line.
+int input_direct_player_bow(void) {
+    static uint64_t at;
+    static uint32_t flags;
+    uint64_t now = plat_now_ns(), seen = __atomic_load_n(&at, __ATOMIC_ACQUIRE);
+    if (!seen || now - seen >= 50000000ull) {
+        __atomic_store_n(&flags, player_state(), __ATOMIC_RELAXED);
+        __atomic_store_n(&at, now, __ATOMIC_RELEASE);
+    }
+    return (__atomic_load_n(&flags, __ATOMIC_RELAXED) & PLAYER_BOW) != 0;
+}
+
 // The orbit output adds (1 - +0x88) * +0x10c to its filtered pitch at +0x108.
 // Hold the final angle in orbit_angles. Do not overwrite the configured target
 // at +0x15c: main+0x191534 also uses it as the reference for camera distance.
@@ -1271,4 +1285,5 @@ int input_camera_context(void) {
 }
 #else
 int input_camera_context(void) { return INPUT_CAM_UNCLASSIFIED; }
+int input_direct_player_bow(void) { return 0; }
 #endif

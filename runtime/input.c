@@ -5,6 +5,8 @@
 // Keys and their map: docs/controls.md.
 // The gamepad also rumbles (input_rumble) and, when it has a gyro and an accelerometer, feeds the six-axis sensor from a
 // thread of its own (input_motion_start). Every SDL call on the gamepad is made under `lock`, except the rumble writes (rumble_main).
+// A DualSense's right trigger is a bowstring while the bow is in hand (triggers_update): that effect is sent under `lock`
+// too, as SDL queues it for its own HID thread and does not wait for the device.
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -19,6 +21,7 @@
 #include "input_wsys.h"
 #include "nvn_api.h"
 #include "pad_generic.h"
+#include "pad_trigger_effect.h"
 #include "ui/menu.h"
 #include "vk.h"
 #include "platform/platform.h"
@@ -40,7 +43,13 @@ static SDL_Gamepad *pad;
 static uint64_t next_scan;
 static volatile int32_t rumble_ready;   // the open gamepad has rumble motors (what input_rumble returns)
 static void rumble_cancel(void);
+static void triggers_release(void);
+static int triggers_snapshot(void);
+static void triggers_update(int snapshot);
 static int pad_rumble;               // the open gamepad has rumble motors
+static int pad_ds;                   // ... and is a DualSense (SDL's PS5 type: also the Edge) that takes the trigger effect
+static int trig_sent = -1;           // the right trigger's effect sent to the open gamepad: -1 unknown, 0 off, 1 bowstring
+static int trig_closed;              // input_exit ran: the trigger gets no effect any more
 static volatile int32_t pad_labels[4];  // ... and the labels of its south, east, west, north buttons (PAD_LABEL_*), any thread
 static int pad_east_a;               // ... and labels its east face button A (Nintendo layout under TOTK_PAD_LAYOUT=auto)
 static int pad_layout = -1;          // PAD_LAYOUT_* in effect for the open gamepad, -1 to pick again; live (cfg_version)
@@ -670,6 +679,7 @@ static void scan_pads(void) {
         } else {
             if (!pad_hidden || !unhidden_pad_present()) return;
             rt_log("input: Steam Input's virtual gamepad is up: buttons move to it from \"%s\"", SDL_GetGamepadName(pad));
+            triggers_release();
             if (!motion_extra && has_motion(pad)) motion_extra = pad;
             else SDL_CloseGamepad(pad);
             pad = NULL;
@@ -682,6 +692,7 @@ static void scan_pads(void) {
         pad_generic = 0;
         plat_xchg32(&rumble_ready, 0);
         rumble_cancel();
+        triggers_release();
         SDL_CloseGamepad(pad); pad = NULL; sensor_pad = 0; sensor_ok = 0;
         // Its bias and an attempt collecting from it go with it; the next pad gets its own in pad_bias_select.
         motion_bias_reset(motion_global());
@@ -711,6 +722,8 @@ static void scan_pads(void) {
     pad_generic = generic_pad_id(SDL_GetGamepadID(pad));
     pad_rumble = SDL_GetBooleanProperty(SDL_GetGamepadProperties(pad), SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, false);
     plat_xchg32(&rumble_ready, pad_rumble);
+    pad_ds = SDL_GetGamepadType(pad) == SDL_GAMEPAD_TYPE_PS5;
+    trig_sent = -1;
     pad_east_a = SDL_GetGamepadButtonLabel(pad, SDL_GAMEPAD_BUTTON_EAST) == SDL_GAMEPAD_BUTTON_LABEL_A;
     for (int i = 0; i < 4; i++) {
         SDL_GamepadButtonLabel lb = SDL_GetGamepadButtonLabel(pad, pad_sdl[PAD_SOUTH + i]);
@@ -1146,7 +1159,8 @@ int input_pad_stick_percent(double pct[2]) {
 
 static uint64_t g_buttons_last;   // the merged buttons of the last poll (input_buttons_last)
 
-static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
+// trig, when given, receives triggers_snapshot() taken in the same critical section.
+static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry, int *trig) {
     uint64_t b = 0;
     int32_t sl[2] = {0, 0}, sr[2] = {0, 0};
     plat_mutex_lock(&lock);
@@ -1259,6 +1273,7 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
     int overlay = input_overlay_gate(&overlay_held, &b);
     sl[0] = st[0], sl[1] = st[1], sr[0] = st[2], sr[1] = st[3];
     freecam_gate(&b, sl, sr);   // TOTK_FREECAM_PAD steps the free camera, which takes the pad while moving (freecam.c)
+    if (trig) *trig = triggers_snapshot();
     plat_mutex_unlock(&lock);
     if (toggle) menu_toggle();
     if (overlay) menu_perf_cycle();
@@ -1322,7 +1337,9 @@ static int blocked(volatile int32_t *flag, volatile uint64_t *closed, const char
 }
 
 void input_poll(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
-    poll_merged(buttons, lx, ly, rx, ry);
+    int trig;
+    poll_merged(buttons, lx, ly, rx, ry, &trig);
+    triggers_update(trig);
     // While quick load drives the game's load menu the pointer leaves it alone and the game gets only its presses
     if (!g_block && !g_menu && !quicksave_busy()) menu_cursor_poll(buttons);
     // A quick load under way goes on while the settings menu or a text entry opens: the held picture ends with it
@@ -1335,7 +1352,7 @@ void input_poll(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_
 }
 
 void input_poll_ui(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
-    poll_merged(buttons, lx, ly, rx, ry);
+    poll_merged(buttons, lx, ly, rx, ry, NULL);
 }
 
 int input_pad_read(uint64_t *buttons, int32_t *lx, int32_t *ly) {
@@ -1420,6 +1437,8 @@ typedef struct { uint16_t low, high; uint32_t ms; int pending; } RumbleReq;
 static PlatMutex rq_lock = PLAT_MUTEX_INIT;   // guards rq, rumble_stop and rumble_thread; taken after `lock`, never before it
 static PlatCond rq_cond = PLAT_COND_INIT;
 static RumbleReq rq;
+static RumbleReq rq_last;       // the request the worker took last (ms as asked), taken at rq_last_at (plat_now_ns); under rq_lock
+static uint64_t rq_last_at;
 static int rumble_stop;
 static PlatThread *rumble_thread;
 
@@ -1443,6 +1462,8 @@ static void rumble_main(void *arg) {
         if (!rq.pending) break;
         RumbleReq r = rq;
         rq.pending = 0;
+        rq_last = r;
+        rq_last_at = plat_now_ns();
         plat_mutex_unlock(&rq_lock);
         rumble_write(r.low, r.high, r.ms);
         plat_mutex_lock(&rq_lock);
@@ -1466,6 +1487,24 @@ static void rumble_exit(void) {
 static void rumble_cancel(void) {
     plat_mutex_lock(&rq_lock);
     rq.pending = 0;
+    rq_last = (RumbleReq){0};
+    plat_mutex_unlock(&rq_lock);
+}
+
+// Has the worker send its last request again, for the time it has left, after a packet of ours that sets no rumble
+// bits (triggers_sync). SDL_RumbleJoystick skips values equal to the ones it holds, so the low motor value flips its
+// lowest bit, which the PS5 driver drops (it sends the top byte), and flips back the next time. Under lock.
+static void rumble_refresh(void) {
+    plat_mutex_lock(&rq_lock);
+    if (rumble_thread && !rumble_stop && !rq.pending && (rq_last.low || rq_last.high)) {
+        uint64_t used = (plat_now_ns() - rq_last_at) / 1000000ull;
+        if (!rq_last.ms || used < rq_last.ms) {
+            rq = (RumbleReq){(uint16_t)(rq_last.low ^ 1), rq_last.high, rq_last.ms ? (uint32_t)(rq_last.ms - used) : 0, 1};
+            plat_cond_signal(&rq_cond);
+        }
+    } else if (rq.pending && (rq.low || rq.high) && rq.low == rq_last.low && rq.high == rq_last.high) {
+        rq.low ^= 1;   // the game's renewal with the same values: SDL would skip it as unchanged
+    }
     plat_mutex_unlock(&rq_lock);
 }
 
@@ -1482,6 +1521,109 @@ int input_rumble(uint16_t low, uint16_t high, uint32_t ms) {
     plat_cond_signal(&rq_cond);
     plat_mutex_unlock(&rq_lock);
     return ok;
+}
+
+// DualSense adaptive triggers (pad_trigger_effect.c, TOTK_ADAPTIVE_TRIGGERS, live): while the bow is in hand
+// (input_direct_player_bow: game 1.4.3) the right trigger, the Switch's ZR, pushes back like a bowstring and gives way
+// near the point where ZR counts as pressed (TRIGGER_ON); otherwise it is the controller's own. The effect is sent
+// when the bow, the setting, the host menu or the gamepad changes, and goes back to off when the setting is turned off,
+// the menu opens, the gamepad is replaced and at exit (input_exit, after which none is sent). A gamepad that is new
+// to us (trig_sent unknown) gets one off packet while the setting is on, which also frees a trigger a crashed run left
+// stiff. Only a pad SDL types as PS5 gets it, and only until SDL refuses a packet (triggers_sync).
+// SDL's PS5 driver queues the packet for its own HID thread (SDL_HIDAPI_SendRumbleAndUnlock), so the send does not wait
+// for the device and runs under `lock` like the other pad calls. The packet enables the right trigger alone (enable
+// bytes 0 and 1 of the state), so the fields SDL writes for the lights are not touched. Two things follow from how SDL
+// queues them (HIDAPI_DriverPS5_InternalSendJoystickEffect): a packet still waiting with the same enable bytes 0 and 1
+// is overwritten by the newer one, so an on followed at once by an off leaves only the off; and the controller
+// emulates rumble only from packets that set the rumble enable bits (SDL's own comment in HIDAPI_DriverPS5_UpdateEffects
+// says that leaving them off restores audio haptics), which ours do not, so a running rumble may stop until SDL's next
+// rumble packet (SDL_RumbleJoystick skips identical values, and SDL_UpdateJoysticks resends every SDL_RUMBLE_RESEND_MS,
+// 2 s). Not measured on a controller; every send is therefore followed by rumble_refresh.
+// The driver takes effects always over USB; over Bluetooth unless SDL_HINT_JOYSTICK_ENHANCED_REPORTS is "0" (nothing
+// here sets it), and a pad that is not the HIDAPI driver's (Steam's virtual pad typed as PS5) refuses them.
+enum { TRIGGER_LOG_LINES = 12 };
+
+// Under lock: the setting, read again when a setting changed (cfg_version), as pad_layout_get does.
+static int triggers_setting(void) {
+    static int on = -1;
+    static unsigned seen;
+    unsigned ver = cfg_version();
+    if (on < 0 || ver != seen) seen = ver, on = cfg_bool("TOTK_ADAPTIVE_TRIGGERS") != 0;
+    return on;
+}
+
+// Under lock: the open gamepad gets the effect (the setting is on, no host menu, a DualSense, not at exit).
+static int triggers_eligible(void) {
+    return state == 1 && pad && pad_ds && !g_menu && !trig_closed && triggers_setting();
+}
+
+// What triggers_update has to do after this poll, from the state at its start.
+enum { TRIG_NONE, TRIG_DROP, TRIG_READ };
+
+// Under lock: TRIG_READ when the bow decides the effect, TRIG_DROP when only a bowstring that is on may need to go off.
+static int triggers_snapshot(void) {
+    if (triggers_eligible()) return TRIG_READ;
+    return trig_sent == 1 ? TRIG_DROP : TRIG_NONE;
+}
+
+// Under lock, the gamepad open and connected: send the effect for bow now; 0 when SDL refuses it.
+static int triggers_send(int bow) {
+    static int lines;
+    uint8_t fx[DS5_EFFECTS_SIZE];
+    ds5_trigger_effects(bow, fx);
+    if (!SDL_SendGamepadEffect(pad, fx, sizeof fx)) {
+        rt_log("input: adaptive triggers: SDL did not send the effect (%s); this gamepad's trigger is left alone",
+               SDL_GetError());
+        return 0;
+    }
+    if (lines < TRIGGER_LOG_LINES) {
+        lines++;
+        rt_log("input: adaptive triggers: bow %s", bow ? "on" : "off");
+    }
+    return 1;
+}
+
+// Under lock: the effect for bow, when it differs from the one the pad has (or the pad has none known and the effect
+// is wanted at all).
+static void triggers_sync(int bow) {
+    int eligible = triggers_eligible(), want = bow && eligible;
+    if (trig_sent == want || (trig_sent < 0 && !eligible) || !pad || !SDL_GamepadConnected(pad)) return;
+    if (!triggers_send(want)) {
+        pad_ds = 0, trig_sent = -1;
+        return;
+    }
+    trig_sent = want;
+    rumble_refresh();
+}
+
+// Under lock: the pad is about to go (replaced, or the game ends): its right trigger back to off if the bowstring is on.
+// A pad that is gone already cannot be told; a new connection starts with trig_sent unknown. No rumble_refresh: the
+// request that is running goes with the pad or is stopped at exit.
+static void triggers_release(void) {
+    if (trig_sent == 1 && pad && SDL_GamepadConnected(pad)) triggers_send(0);
+    trig_sent = -1;
+}
+
+// Once per game poll, with the snapshot poll_merged took. The bow is read outside `lock` (it reads guest memory, 50 ms
+// apart), and only while the effect may be on, so a game without a DualSense, or with the setting off, makes no extra
+// read and takes no extra lock.
+static void triggers_update(int snapshot) {
+    if (snapshot == TRIG_NONE) return;
+    int bow = snapshot == TRIG_READ && input_direct_player_bow();
+    plat_mutex_lock(&lock);
+    triggers_sync(bow);
+    plat_mutex_unlock(&lock);
+}
+
+// Normal shutdown: SDL writes the off packet from its own thread and plat_exit follows at once, so it gets a moment.
+// Later polls (the guest's HID thread, cheats_frame) send nothing, and a second call does nothing.
+void input_exit(void) {
+    plat_mutex_lock(&lock);
+    int sent = trig_sent == 1;
+    trig_closed = 1;
+    triggers_release();
+    plat_mutex_unlock(&lock);
+    if (sent) SDL_Delay(30);
 }
 
 // SDL gamepad sensor axes (SDL_sensor.h, a gamepad held in front of you): x to the right, y up out of the face (lying

@@ -39,6 +39,7 @@ static const char *const known[] = {
     "AB",
     "ABILITY_GUARD",
     "AB_ORDER",
+    "ADAPTIVE_TRIGGERS",
     "ADDR_REPORT",
     "AMIIBO_DIR",
     "ANISO",
@@ -522,6 +523,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"RUMBLE_STRENGTH", "input"},
     {"RUMBLE_CURVE", "input"},
     {"RUMBLE_TRIGGERS", "input"},
+    {"ADAPTIVE_TRIGGERS", "input"},
     {"GYRO_BIAS_X", "input"},
     {"GYRO_BIAS_Y", "input"},
     {"GYRO_BIAS_Z", "input"},
@@ -737,6 +739,7 @@ static const CfgMeta metas[] = {
     {"GYRO_BIAS_Z", "", NULL, RESTART},
     {"GYRO_BIAS_PAD", "", NULL, RESTART},
     {"RUMBLE_TRIGGERS", "0", "0|1", LIVE},
+    {"ADAPTIVE_TRIGGERS", "1", "0|1", LIVE},   // input.c triggers_update: a DualSense's right trigger as a bowstring
     {"PAD_LAYOUT", "auto", "auto|nintendo|xbox", LIVE},
     {"PAD_BACKGROUND", "auto", "auto|0|1", RESTART},   // input.c start: SDL's background joystick events (#971, #1462)
     {"PROMPTS", "nintendo", "nintendo|xbox|playstation|pc", RESTART},

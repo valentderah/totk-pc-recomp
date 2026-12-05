@@ -100,6 +100,7 @@ void gfx_window_closed(void) {
     vk_pipeline_save();
     playtime_save();
     input_record_save();
+    input_exit();
     prof_write();   // plat_exit runs no atexit handlers
     if (restart) {
         plat_setenv("TOTK_REEXEC", NULL);   // the new process counts its own address-space retries (memory.c)

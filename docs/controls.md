@@ -312,6 +312,17 @@ The log shows `input: "<name>" <vendor>:<product> has no SDL mapping; using a ge
 
 - Put a mapping line for the pad in `gamecontrollerdb.txt` next to `totk.exe` (`totk` on Linux). The game reads that file at start (`input: N new gamepad mapping(s) from gamecontrollerdb.txt` in the log; a line that replaces a mapping SDL already has works but is not counted) and a line for the same GUID takes the place of the guess. The format is [SDL_GameControllerDB](https://github.com/mdqinc/SDL_GameControllerDB)'s, one line per controller: `<GUID>,<name>,a:b0,b:b1,...,platform:Windows,` (`platform:Linux,` on Linux). Keep the comma after the platform field: SDL skips a line without it. Copy the pad's line from that project's `gamecontrollerdb.txt`, or build one with SDL's gamepad mapping tool (`testcontroller` from the SDL3 source) and paste the line it prints. The GUID is in the generic line of the log. The game does not ship this file. `SDL_GAMECONTROLLERCONFIG` (mapping lines in the environment) works as in any SDL program, and its lines take priority over the lines of `gamecontrollerdb.txt` for the same GUID.
 - Move single buttons with `bind_` lines (see Remapping): they work on top of any mapping, the guessed one too.
+## DualSense adaptive triggers
+
+While Link has the bow in hand, the right trigger (R2, the Switch's ZR) of a DualSense or DualSense Edge pushes back like a bowstring and gives way about half way down, where ZR counts as pressed, so the draw starts as the string lets go. It goes back to a plain trigger when the bow is put away, while the game's settings menu is open, when the controller is replaced and when the game ends. The left trigger and every other controller are not touched.
+
+- `TOTK_ADAPTIVE_TRIGGERS` (`adaptive_triggers`, the *Adaptive triggers (DualSense)* row on the Controls tab, default 1, live) turns it off with 0.
+- It acts on the controller's right trigger (R2) whatever `bind_zr` is set to: moving ZR to another button leaves the stiff R2 in place while the bow is in hand.
+- Only game 1.4.3: the bow is read from the player state that `mouse_mode = direct` uses (`runtime/mouse_direct.c`), which is not known for 1.2.1 and 1.1.0, so the trigger stays plain there.
+- The controller has to reach the game as a DualSense: over USB, or over Bluetooth unless the `SDL_JOYSTICK_ENHANCED_REPORTS` hint is set to `0`, with SDL's HIDAPI driver (its default). Under Steam Input SDL sees Steam's virtual pad and refuses the effect; behind a bridge such as DS4Windows the effect goes to its virtual pad, which does not pass it on (untested). After the first refusal the game stops trying on that controller.
+- While the setting is on, a DualSense that has just connected gets one plain-trigger packet, which frees a trigger a crashed run left stiff.
+- Rumble: SDL's driver emulates rumble only from packets that set its rumble bits, and the trigger packet sets none, so a rumble that is running when the trigger changes may stop on the controller (not measured). Each time the trigger changes, the game's last rumble request that has time left is therefore sent again, a moment later.
+- The log says `input: adaptive triggers: bow on` or `bow off` after each change that SDL accepted (the first twelve), and `SDL did not send the effect` when SDL refuses a packet.
 
 ## Nintendo Switch 2 controllers
 

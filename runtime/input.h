@@ -11,6 +11,9 @@ void input_poll(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_
 int input_kbm_last(void);
 // Finalize held recording segments and close the file before normal shutdown; safe to call more than once.
 void input_record_save(void);
+// Hands the gamepad back before normal shutdown (plat_exit runs no atexit handlers): a DualSense's right trigger loses
+// the adaptive effect. Safe to call more than once.
+void input_exit(void);
 // Direct mouse input is consumed by the game's camera-input update, after its stick response. While that update
 // accepts camera input, the HID right stick contains only the controller and keyboard. Selectors route mouse input
 // separately: a persistent radial cursor for the ability wheel, discrete steps for horizontal quick lists.
@@ -30,6 +33,9 @@ uint64_t input_buttons_last(void);
 // mouse_direct.c: the right stick's side a mouse shake gives while Ultrahand holds an object (-1 / +1), 0 while the
 // mouse does not shake; input.c puts it on the stick
 int input_direct_mouse_shake(void);
+// mouse_direct.c: the bow is in hand (1.4.3 only; 0 on the other updates, whose player state is not known), read again at
+// most every 50 ms; any thread. input.c turns the DualSense's right trigger into a bowstring while it holds.
+int input_direct_player_bow(void);
 enum {
     INPUT_CAM_UNCLASSIFIED = 0,
     INPUT_CAM_FREE_ROAM,

@@ -313,6 +313,9 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Lower values make weak vibration stronger.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Trigger vibration (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Vibrates the triggers of an Xbox controller too.",
+    [UI_MENU_ADAPTIVE_TRIGGERS] = "Adaptive triggers (DualSense)",
+    [UI_MENU_ADAPTIVE_TRIGGERS_DESC] = "The right trigger of a DualSense pushes back like a bowstring while Link has "
+                                       "the bow in hand.",
     [UI_MENU_PAD_LAYOUT] = "Button layout",
     [UI_MENU_PAD_LAYOUT_DESC] = "Which button is A. Nintendo: the right one, as on a Switch. Xbox: the bottom one, as "
                                 "labelled on an Xbox controller (cross on a PlayStation controller). Automatic picks "
@@ -994,6 +997,9 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Чем ниже значение, тем сильнее слабая вибрация.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Вибрация триггеров (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Вибрация и в триггерах контроллера Xbox.",
+    [UI_MENU_ADAPTIVE_TRIGGERS] = "Адаптивные триггеры (DualSense)",
+    [UI_MENU_ADAPTIVE_TRIGGERS_DESC] = "Правый триггер DualSense сопротивляется, как тетива, пока Линк держит лук в "
+                                       "руках.",
     [UI_MENU_PAD_LAYOUT] = "Раскладка кнопок",
     [UI_MENU_PAD_LAYOUT_DESC] = "Какая кнопка работает как A. Nintendo: правая, как на Switch. Xbox: нижняя, как "
                                 "подписано на контроллере Xbox (крест на контроллере PlayStation). Автоматически: "
@@ -1574,6 +1580,9 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Valores menores deixam a vibração fraca mais forte.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Vibração dos gatilhos (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Também vibra os gatilhos de um controle de Xbox.",
+    [UI_MENU_ADAPTIVE_TRIGGERS] = "Gatilhos adaptativos (DualSense)",
+    [UI_MENU_ADAPTIVE_TRIGGERS_DESC] = "O gatilho direito do DualSense resiste como a corda de um arco enquanto o Link "
+                                       "está com o arco em mãos.",
     [UI_MENU_PAD_LAYOUT] = "Layout dos botões",
     [UI_MENU_PAD_LAYOUT_DESC] = "Qual botão é o A. Nintendo: o da direita, como no Switch. Xbox: o de baixo, como "
                                 "indicado no controle de Xbox (cruz no controle de PlayStation). Automático escolhe "
@@ -2334,6 +2343,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "数值越低，弱振动越强。",
     [UI_MENU_RUMBLE_TRIGGERS] = "扳机振动（Xbox）",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Xbox 手柄的扳机也会振动。",
+    [UI_MENU_ADAPTIVE_TRIGGERS] = "自适应扳机（DualSense）",
+    [UI_MENU_ADAPTIVE_TRIGGERS_DESC] = "林克手持弓时，DualSense 的右扳机会像弓弦一样产生阻力。",
     [UI_MENU_PAD_LAYOUT] = "按键布局",
     [UI_MENU_PAD_LAYOUT_DESC] = "哪个按键是 A。Nintendo：右侧按键，与 Switch 相同。Xbox：下方按键，"
                                 "与 Xbox 手柄上的标注一致（PlayStation 手柄上为叉键）。自动："
@@ -3244,6 +3255,9 @@ static const char *const text_de[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Niedrigere Werte verstärken schwache Vibration.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Trigger-Vibration (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Lässt auch die Trigger eines Xbox-Controllers vibrieren.",
+    [UI_MENU_ADAPTIVE_TRIGGERS] = "Adaptive Trigger (DualSense)",
+    [UI_MENU_ADAPTIVE_TRIGGERS_DESC] = "Der rechte Trigger des DualSense spannt sich wie eine Bogensehne, solange Link "
+                                       "den Bogen in der Hand hält.",
     [UI_MENU_PAD_LAYOUT] = "Tastenbelegung",
     [UI_MENU_PAD_LAYOUT_DESC] = "Welche Taste A ist. Nintendo: die rechte, wie auf der Switch. Xbox: die untere, wie "
                                 "auf einem Xbox-Controller beschriftet (Kreuz auf einem PlayStation-Controller). "
@@ -4185,6 +4199,9 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Des valeurs plus basses renforcent les vibrations faibles.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Vibration des gâchettes (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Fait aussi vibrer les gâchettes d'une manette Xbox.",
+    [UI_MENU_ADAPTIVE_TRIGGERS] = "Gâchettes adaptatives (DualSense)",
+    [UI_MENU_ADAPTIVE_TRIGGERS_DESC] = "La gâchette droite de la DualSense résiste comme une corde d'arc tant que Link "
+                                       "tient l'arc en main.",
     [UI_MENU_PAD_LAYOUT] = "Disposition des boutons",
     [UI_MENU_PAD_LAYOUT_DESC] = "Quel bouton est A. Nintendo : celui de droite, comme sur une Switch. Xbox : celui du "
                                 "bas, comme indiqué sur une manette Xbox (croix sur une manette PlayStation). "
@@ -5138,6 +5155,9 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Los valores bajos refuerzan la vibración débil.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Vibración de gatillos (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Hace vibrar también los gatillos de un mando Xbox.",
+    [UI_MENU_ADAPTIVE_TRIGGERS] = "Gatillos adaptativos (DualSense)",
+    [UI_MENU_ADAPTIVE_TRIGGERS_DESC] = "El gatillo derecho del DualSense ofrece resistencia como la cuerda de un arco "
+                                       "mientras Link lleva el arco en la mano.",
     [UI_MENU_PAD_LAYOUT] = "Distribución de botones",
     [UI_MENU_PAD_LAYOUT_DESC] = "Qué botón es A. Nintendo: el derecho, como en Switch. Xbox: el inferior, como está "
                                 "rotulado en un mando Xbox (cruz en un mando PlayStation). Automático elige Nintendo "
@@ -6079,6 +6099,9 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Valori più bassi rendono più forte la vibrazione debole.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Vibrazione dei grilletti (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Fa vibrare anche i grilletti di un controller Xbox.",
+    [UI_MENU_ADAPTIVE_TRIGGERS] = "Grilletti adattivi (DualSense)",
+    [UI_MENU_ADAPTIVE_TRIGGERS_DESC] = "Il grilletto destro del DualSense oppone resistenza come la corda di un arco "
+                                       "finché Link ha l'arco in mano.",
     [UI_MENU_PAD_LAYOUT] = "Disposizione dei pulsanti",
     [UI_MENU_PAD_LAYOUT_DESC] = "Quale pulsante è A. Nintendo: quello a destra, come su Switch. Xbox: quello in "
                                 "basso, come indicato su un controller Xbox (croce su un controller PlayStation). "
@@ -7019,6 +7042,9 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Lagere waarden maken zwak trillen sterker.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Triggertrilling (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Laat ook de triggers van een Xbox-controller trillen.",
+    [UI_MENU_ADAPTIVE_TRIGGERS] = "Adaptieve triggers (DualSense)",
+    [UI_MENU_ADAPTIVE_TRIGGERS_DESC] = "De rechtertrigger van de DualSense biedt weerstand als een boogpees zolang "
+                                       "Link de boog vasthoudt.",
     [UI_MENU_PAD_LAYOUT] = "Knopindeling",
     [UI_MENU_PAD_LAYOUT_DESC] = "Welke knop A is. Nintendo: de rechter, zoals op een Switch. Xbox: de onderste, zoals "
                                 "gelabeld op een Xbox-controller (kruis op een PlayStation-controller). Automatisch "
@@ -7884,6 +7910,8 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "値を下げると弱い振動が強くなります。",
     [UI_MENU_RUMBLE_TRIGGERS] = "トリガーの振動 (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Xbox コントローラーのトリガーも振動させます。",
+    [UI_MENU_ADAPTIVE_TRIGGERS] = "アダプティブトリガー (DualSense)",
+    [UI_MENU_ADAPTIVE_TRIGGERS_DESC] = "リンクが弓を構えている間、DualSense の右トリガーが弓の弦のように重くなります。",
     [UI_MENU_PAD_LAYOUT] = "ボタン配置",
     [UI_MENU_PAD_LAYOUT_DESC] = "どのボタンを A にするかです。Nintendo: Switch と同じく右のボタン。Xbox: Xbox コントローラーの表記どおり下のボタン "
                                 "(PlayStation コントローラーでは ×)。自動は、Nintendo 表記のコントローラーには Nintendo を、それ以外には Xbox "
@@ -8667,6 +8695,8 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "값을 낮추면 약한 진동이 강해집니다.",
     [UI_MENU_RUMBLE_TRIGGERS] = "트리거 진동 (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Xbox 컨트롤러의 트리거도 진동시킵니다.",
+    [UI_MENU_ADAPTIVE_TRIGGERS] = "어댑티브 트리거 (DualSense)",
+    [UI_MENU_ADAPTIVE_TRIGGERS_DESC] = "링크가 활을 든 동안 DualSense의 오른쪽 트리거가 활시위처럼 저항합니다.",
     [UI_MENU_PAD_LAYOUT] = "버튼 배치",
     [UI_MENU_PAD_LAYOUT_DESC] = "어느 버튼을 A로 할지입니다. Nintendo: Switch처럼 오른쪽 버튼. Xbox: Xbox 컨트롤러 표기대로 아래 버튼(PlayStation "
                                 "컨트롤러에서는 ×). 자동은 Nintendo 표기 컨트롤러에는 Nintendo를, 그 외에는 Xbox를 고릅니다. 게임의 버튼 표시에 어느 컨트롤러를 "
@@ -9434,6 +9464,8 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Giá trị thấp hơn làm rung yếu mạnh lên.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Rung cò (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Rung cả các cò của tay cầm Xbox.",
+    [UI_MENU_ADAPTIVE_TRIGGERS] = "Cò thích ứng (DualSense)",
+    [UI_MENU_ADAPTIVE_TRIGGERS_DESC] = "Cò phải của DualSense nặng tay như dây cung khi Link đang cầm cung.",
     [UI_MENU_PAD_LAYOUT] = "Bố cục nút",
     [UI_MENU_PAD_LAYOUT_DESC] = "Nút nào là A. Nintendo: nút bên phải, như trên Switch. Xbox: nút phía dưới, như ghi trên tay "
                                 "cầm Xbox (dấu X trên tay cầm PlayStation). Tự động chọn Nintendo cho tay cầm có nhãn "

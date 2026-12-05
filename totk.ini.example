@@ -479,6 +479,11 @@
 # rumble_strength = 130
 # rumble_curve = 0.6
 # rumble_triggers = 0
+# DualSense adaptive triggers (1 = on): while Link has the bow in hand (game 1.4.3 only), the right trigger of a
+# DualSense or DualSense Edge pushes back like a bowstring and gives way about half way down, where ZR counts as
+# pressed. It goes back to normal when the bow goes away, while the menu is open and when the game ends. Other
+# controllers are not affected. Changes while the game runs take effect at once.
+# adaptive_triggers = 1
 # Which gamepad button is Switch A: nintendo (by position: east A, south B, west Y, north X), xbox (south A, east B,
 # west X, north Y, as an Xbox pad labels them; cross A on a PlayStation pad) or auto (nintendo for a pad with Nintendo
 # labels, xbox for the others). The bind_ lines below apply on top. Changes while the game runs take effect at once.
