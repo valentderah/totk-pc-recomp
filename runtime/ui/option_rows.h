@@ -66,6 +66,10 @@ void opt_text_str(const char *text, bool warn = false);
 bool opt_slider(const char *key, UiTextId label, float lo, float hi, UiTextId desc, float step = 1,
                 const char *fmt = "%g", const char *note = nullptr, const char *fallback = nullptr);
 
+// Like a tracked slider, with an alternate configuration value and label at its lowest position.
+bool opt_slider_track_choice(const char *key, UiTextId label, int lo, int hi, UiTextId desc, int value,
+                             const char *first_value, const char *first_label, const char *fmt = "%.0f");
+
 // Binding rows (remapping on the Controls tab): a label and three cells, each selectable on its own (left / right move between them).
 // opt_bind_header: the column titles above them. opt_bind_row: key is the setting's name without TOTK_ (BIND_A; the
 // description names it when the environment sets it); a disabled cell shows its text greyed and takes no cursor; note
