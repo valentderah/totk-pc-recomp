@@ -64,6 +64,11 @@ void rec_vertex_input(PFN_vkCmdSetVertexInputEXT fn, VkCommandBuffer cb, uint32_
                       const VkVertexInputBindingDescription2EXT *b, uint32_t na,
                       const VkVertexInputAttributeDescription2EXT *a);
 void rec_bool(PFN_vkCmdSetDepthClampEnableEXT fn, VkCommandBuffer cb, VkBool32 v);   // also alpha to coverage
+void rec_xfb_begin(PFN_vkCmdBindTransformFeedbackBuffersEXT bind, PFN_vkCmdBeginTransformFeedbackEXT begin,
+                   VkCommandBuffer cb, VkBuffer buffer, VkDeviceSize offset, VkDeviceSize size);
+void rec_xfb_end(PFN_vkCmdEndTransformFeedbackEXT end, VkCommandBuffer cb);
+void rec_build_accel(PFN_vkCmdBuildAccelerationStructuresKHR fn, VkCommandBuffer cb,
+                     const VkAccelerationStructureBuildGeometryInfoKHR *info, uint32_t primitives);
 void rec_polygon_mode(PFN_vkCmdSetPolygonModeEXT fn, VkCommandBuffer cb, VkPolygonMode m);
 void rec_blend_enable(PFN_vkCmdSetColorBlendEnableEXT fn, VkCommandBuffer cb, uint32_t first, uint32_t n, const VkBool32 *v);
 void rec_blend_equation(PFN_vkCmdSetColorBlendEquationEXT fn, VkCommandBuffer cb, uint32_t first, uint32_t n,

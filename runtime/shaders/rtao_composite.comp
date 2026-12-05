@@ -1,0 +1,88 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+#ifndef SCENE_FORMAT
+#define SCENE_FORMAT r11f_g11f_b10f
+#endif
+layout(binding = 0, SCENE_FORMAT) uniform image2D scene;
+layout(binding = 1) uniform sampler2D linear_depth;
+layout(std430, binding = 2) readonly buffer AmbientOcclusion { float occlusion[]; } ao;
+// offset.w: the near plane; linear depth is (z - near) / (far - near) with far = proj.z (vk_contact.c).
+layout(push_constant) uniform Params { vec4 proj; vec4 viewport; vec4 size; vec4 offset; vec4 rays; } pc;
+
+// With temporal history the value comes as frames * 2 + occlusion (rtao_temporal.comp pack); below 2 it is raw rays.
+float occlusion_at(uint i) { float v = ao.occlusion[i]; return v >= 2.0 ? fract(v * 0.5) * 2.0 : v; }
+float frames_at(uint i) { float v = ao.occlusion[i]; return v >= 2.0 ? floor(v * 0.5) : 0.0; }
+
+float metres(float linear) { return pc.offset.w + linear * (pc.proj.z - pc.offset.w); }
+
+float depth_at(ivec2 px, ivec2 size) { return metres(texelFetch(linear_depth, clamp(px, ivec2(0), size - 1), 0).x); }
+
+// The depth step per full-resolution pixel along one axis, from the side that continues the surface: a silhouette
+// beside the pixel would otherwise tilt the plane.
+float slope(ivec2 px, ivec2 axis, float z, ivec2 size) {
+    float ahead = depth_at(px + axis, size) - z, behind = z - depth_at(px - axis, size);
+    return abs(ahead) < abs(behind) ? ahead : behind;
+}
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy), size = ivec2(pc.size.xy);
+    if (any(greaterThanEqual(px, size))) return;
+    float z = metres(texelFetch(linear_depth, px, 0).x);
+    bool debug = pc.size.w != 0.0;
+    if (!(z > 0.05 && z < 80.0)) {
+        if (debug) imageStore(scene, px, vec4(0, 0, 0, 1));
+        return;
+    }
+    ivec2 half_size = (size + 1) / 2;
+    if (pc.size.w == 3.0) {   // rtao_temporal.comp's history length, unfiltered
+        imageStore(scene, px, vec4(vec3(ao.occlusion[(px.y / 2) * half_size.x + px.x / 2]), 1));
+        return;
+    }
+    if (pc.size.w == 2.0) {
+        float v = ao.occlusion[(px.y / 2) * half_size.x + px.x / 2];
+        imageStore(scene, px, vec4(mod(v, 64.0) / 63.0, floor(v / 64.0) / 63.0, 0, 1));
+        return;
+    }
+    // 5x5 half-resolution samples (about 10x10 pixels), Gaussian in distance. A sample counts by how far its depth lies
+    // from this pixel's plane, so it averages along slopes and walls yet keeps off other surfaces.
+    vec2 grad = vec2(slope(px, ivec2(1, 0), z, size), slope(px, ivec2(0, 1), z, size));
+    float tolerance = 0.015 + 0.003 * z;
+    // Beside it, a looser average of the samples within a few percent of this pixel's depth. A grass blade or leaf a
+    // pixel or two wide often holds none of the half-resolution samples and its plane matches few: that pixel took a
+    // value from one or two samples, or none and so no occlusion at all, and the grass sparkled. Where the plane
+    // average rests on little weight, the depth average fills in.
+    // Where this pixel's history is short (just uncovered, or a blade that moved) its value holds only a frame or two of
+    // rays: the filter then reaches further, a wider Gaussian over the same 5x5. The plane test still keeps it on the
+    // surface; leaning on the depth average instead pulled in samples from deep in a grass clump and darkened the tips.
+    uint centre = uint(min(px.y / 2, half_size.y - 1) * half_size.x + min(px.x / 2, half_size.x - 1));
+    float frames = frames_at(centre);
+    float young = frames > 0.0 ? 1.0 - smoothstep(2.0, 8.0, frames) : 0.0;
+    float spread = mix(0.3, 0.1, young);
+    float sum = 0.0, weight_sum = 0.0, loose = 0.0, loose_sum = 0.0;
+    for (int y = -2; y <= 2; y++) {
+        for (int x = -2; x <= 2; x++) {
+            ivec2 q = clamp(px / 2 + ivec2(x, y), ivec2(0), half_size - 1);
+            ivec2 sample_px = min(q * 2 + 1, size - 1);
+            float d = depth_at(sample_px, size);
+            float expected = z + dot(grad, vec2(sample_px - px));
+            float gauss = exp(-spread * float(x * x + y * y));
+            float value = occlusion_at(uint(q.y * half_size.x + q.x));
+            float weight = gauss * (1.0 - smoothstep(tolerance, 4.0 * tolerance, abs(d - expected)));
+            sum += weight * value;
+            weight_sum += weight;
+            float near = gauss * (1.0 - smoothstep(0.02 * z, 0.08 * z, abs(d - z)));
+            loose += near * value;
+            loose_sum += near;
+        }
+    }
+    float planar = weight_sum > 0.0 ? sum / weight_sum : 0.0;
+    float similar = loose_sum > 0.0 ? loose / loose_sum : planar;
+    float obscurance = clamp(pc.size.z * mix(similar, planar, smoothstep(0.5, 2.0, weight_sum)), 0.0, 1.0);
+    if (debug) {
+        imageStore(scene, px, vec4(vec3(obscurance), 1));
+        return;
+    }
+    if (obscurance == 0.0) return;
+    vec4 color = imageLoad(scene, px);
+    imageStore(scene, px, vec4(color.rgb * (1.0 - obscurance), color.a));
+}

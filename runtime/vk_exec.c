@@ -43,6 +43,7 @@ typedef struct {
 
 static VkExec X;
 static int x_ready;
+static int ao_frame_pending = 1;
 static _Thread_local VkExec *x_cur;   // the context this thread records with (vk_exec_inline_begin), NULL outside
 
 // ---- TOTK_TRACE=gfx frame counters
@@ -78,6 +79,7 @@ void vk_exec_frame_written(const tex_t *t) {
 }
 
 void vk_exec_frame_log(const tex_t *p, uint64_t frame) {
+    __atomic_store_n(&ao_frame_pending, 1, __ATOMIC_RELEASE);
     if (!(rt_trace & RT_TRACE_GFX)) return;
     VkExecFrame *f = &vk_exec_frame;
     int hit = 0;
@@ -773,6 +775,7 @@ void vk_exec_pass_begin(VkExec *ex) {
         want[nwant] = t->image, wasp[nwant++] = i < 8 ? VK_IMAGE_ASPECT_COLOR_BIT : t->img->aspect;
     }
     barrier_to(ex, want, wasp, nwant);   // passes, clears, copies and dispatches see each other's results
+    if (ex->ao.mode == AO_RTAO) vk_rtao_begin_pass(ex);
     ex->fbl_mask = fbl;
     ex->fb_dirty = 0;
     ex->pass_serial++;
@@ -839,6 +842,7 @@ void vk_exec_pass_end(VkExec *ex) {
     vkCmdEndRendering(ex->cb);
     ex->recorded++;
     ex->in_pass = 0;
+    if (ex->rtao_capture) vk_rtao_capture_pass_end(ex);
     if (ex->mark) {
         // frame_add empties the context's counters at the end of a submission: then only the draws since it count
         uint64_t d = ex->fr.draws, d0 = ex->mark_draws0;
@@ -1903,6 +1907,7 @@ void vk_exec_contexts(void (*fn)(VkExec *ex)) {
 }
 
 static int chunked_on(void) {
+    if (vk_ctx()->rtao_capture || vk_ctx()->rtao_scene) return 0;   // RTAO capture and builds run in replay order
     if (SC.workers < 0) {
         SC.workers = cfg_int("TOTK_REPLAY_WORKERS");
         if (SC.workers < 0) SC.workers = 0;
@@ -1926,6 +1931,11 @@ int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t 
     SC.rec_t0 = kern_now_ns();
     vk_exec_drawcut_begin();
     if (!x_ready) state_reset(ex), vk_dump_init(), x_ready = 1;
+    if (__atomic_load_n(&ao_frame_pending, __ATOMIC_RELAXED) &&
+        __atomic_exchange_n(&ao_frame_pending, 0, __ATOMIC_ACQUIRE)) {
+        ex->ao = vk_ao_snapshot();
+        if (vk_ctx()->rtao_scene) vk_rtao_new_frame();
+    }
     const tex_t *keep[9];   // the render targets carry over to this submission (set_rt compares them by pointer)
     memcpy(keep, ex->rt.color, sizeof ex->rt.color);
     keep[8] = ex->rt.depth;

@@ -1,0 +1,164 @@
+#version 460
+#extension GL_EXT_ray_query : require
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform accelerationStructureEXT world;
+layout(binding = 1) uniform sampler2D linear_depth;
+layout(std430, binding = 2) writeonly buffer AmbientOcclusion { float occlusion[]; } ao;
+// offset: xy projection offset, z the share of a ray each cutout layer blocks (TOTK_RTAO_CUTOUT), w the near plane.
+// rays.x: rays per pixel (vk_rtao.c, by AO quality); rays.y: this frame's turn of every pixel's rays, 0 without history.
+layout(push_constant) uniform Params { vec4 proj; vec4 viewport; vec4 size; vec4 offset; vec4 rays; } pc;
+
+vec3 position_at(ivec2 pixel) {
+    pixel = clamp(pixel, ivec2(0), ivec2(pc.size.xy) - 1);
+    // The game's linear depth is (z - near) / (far - near): proj.z far, offset.w near (vk_contact.c vk_contact_plan).
+    float z = pc.offset.w + texelFetch(linear_depth, pixel, 0).x * (pc.proj.z - pc.offset.w);
+    vec2 ndc = (vec2(pixel) + 0.5 - pc.viewport.xy) / pc.viewport.zw * 2.0 - 1.0;
+    return vec3((ndc + pc.offset.xy) * z / pc.proj.xy, -z);
+}
+
+float depth_at(ivec2 pixel) {
+    pixel = clamp(pixel, ivec2(0), ivec2(pc.size.xy) - 1);
+    return pc.offset.w + texelFetch(linear_depth, pixel, 0).x * (pc.proj.z - pc.offset.w);
+}
+
+// Where a hit lands on screen, the depth buffer says what the game drew there. In front of it by more than the
+// depth's precision, the game never drew that surface there, or it would hide what the depth buffer holds: TotK's
+// coarse distant terrain is drawn as a cutout layer that tests a screen mask and the linear depth and shows only
+// through gaps, while its hidden parts stand half a metre and more above the real ground and walls, and some opaque
+// draws (LOD and fade layers) leave the same kind of phantom surface. A ray from the ground under one hits it at
+// once on every sample, which drew solid black wedges along fences and paths and flickered as the layer changed.
+// On the depth surface, the hit is visibly there. Behind it, nothing contradicts it; off screen, see below.
+// 1 on the visible surface, -1 contradicted, -2 in front of the depth guessed just off screen, 0 hidden or off
+// screen; slack: the depth tolerance used there.
+int on_screen(vec3 h, out ivec2 ip, out float slack) {
+    ip = ivec2(0);
+    slack = 0.0;
+    if (h.z > -0.05) return 0;
+    vec2 ndc = h.xy * pc.proj.xy / -h.z - pc.offset.xy;
+    vec2 pixel = (ndc + 1.0) * 0.5 * pc.viewport.zw + pc.viewport.xy;
+    if (any(lessThan(pixel, vec2(0.0))) || any(greaterThanEqual(pixel, pc.size.xy))) {
+        // Just off screen the depth buffer says nothing, so the phantom ground copy that it rejects on screen stood there:
+        // rays from pixels by the screen's sides hit it and drew the black lines only near the sides, gone once a pan
+        // brought the spot inwards. Continue the depth at the nearest edge pixel along its slope towards the edge and
+        // reject a hit well in front of that; the slack widens with the distance guessed over. Never "visible".
+        vec2 edge = clamp(pixel, vec2(0.5), pc.size.xy - 0.5);
+        float d = length(pixel - edge);
+        if (d > 256.0) return 0;
+        ivec2 e = ivec2(edge), step = ivec2(sign(pixel - edge));
+        float ze = depth_at(e), slope = ze - depth_at(e - step);
+        if (abs(slope) > 0.05 + 0.01 * ze) return 0;   // a silhouette at the edge: nothing to continue
+        slack = 0.02 + 0.004 * ze + abs(slope) * (1.0 + 0.5 * d);
+        return -h.z < ze + slope * d - slack ? -2 : 0;
+    }
+    ip = ivec2(pixel);
+    float z = depth_at(ip);
+    // The slack is what the depth can change within a pixel there: a few millimetres on ground seen from above, more at
+    // grazing angles. A flat 3 cm + 1 % let the cut-out fringe TotK blends rocks and paving into the terrain with,
+    // whose hidden part lies a few centimetres above the visible ground, pass as visible and black out the borders.
+    // Each axis takes its smaller step so that a silhouette beside the pixel does not widen it.
+    float gx = min(abs(depth_at(ip + ivec2(1, 0)) - z), abs(depth_at(ip - ivec2(1, 0)) - z));
+    float gy = min(abs(depth_at(ip + ivec2(0, 1)) - z), abs(depth_at(ip - ivec2(0, 1)) - z));
+    slack = 0.01 + 0.002 * z + max(gx, gy);
+    return -h.z < z - slack ? -1 : -h.z < z + slack ? 1 : 0;
+}
+
+// TLAS instance 0 is the opaque BLAS, 1 the cutout one (vk_rtao.c scene_rays_create). Opaque hits stand unless the
+// depth buffer contradicts them. A cutout triangle (foliage cards, fences, dithered fades) keeps none of the holes its
+// fragment shader cuts. Where the depth buffer shows it, it is there and blocks the ray; where the depth buffer neither
+// shows nor contradicts it, it is a layer that blocks `coverage` of the ray. Earlier the share was a hash of the
+// triangle's slot and a barycentric cell, all or nothing per ray; the slots shift whenever an earlier draw's triangle
+// count changes, so that pattern reshuffled from frame to frame and flickered through the grass. A layer's share depends
+// on nothing but the ray. A cutout hit within 4 cm of the origin's plane (n: the normal at the origin o) is the fringe
+// TotK blends rocks and paving into the terrain with, or its hidden layer just above, seen from a pixel on that fringe:
+// rejected. Opaque hits get the same test with a bound that grows with distance like on_screen's slack: TotK draws some
+// ground twice (terrain and a coarser or blended copy, both opaque), the copies cross along wavy lines, and near a
+// crossing the other copy lies within the depth slack of the visible ground, so it passed as seen and every ray from
+// there hit it at once. That drew thin black lines over fields seen from above, wider the farther the ground. The flat
+// bound alone still let them through far off and at shallow angles, where the slack is mostly the depth's change across
+// a pixel: a hit the depth buffer takes as visible but that lies closer to the origin's plane (o is 2 cm above it) than
+// that slack measured along the normal could be either surface, so it is not counted either. Off screen the depth is
+// only a guess, and real occluders just past the edge (a roof overhang, a ceiling, a step below the view) stand in
+// front of it too: rejecting every such hit took the AO from the top and bottom of the screen and from rooms. The
+// phantom copy lies near the origin's plane, so only hits within 5 cm + 1 % of the depth of that plane are dropped.
+// Result: 2 solid, 1 a partial layer, 0 none.
+int classify(vec3 o, vec3 n, vec3 dir, float t, int instance) {
+    float plane = 0.01 + 0.002 * -o.z, height = dot(dir, n) * t;
+    if (height < (instance != 0 ? max(plane, 0.04) : plane)) return 0;
+    ivec2 ip;
+    float slack;
+    vec3 h = o + dir * t;
+    int seen = on_screen(h, ip, slack);
+    if (seen == 1 && 0.02 + height < slack * abs(dot(normalize(h), n))) return 0;
+    if (seen == -2) {
+        if (height < 0.05 + 0.01 * -o.z) return 0;
+        seen = 0;
+    }
+    if (seen != 0 || instance == 0) return seen >= 0 ? 2 : 0;
+    return 1;
+}
+
+const int LAYERS = 4;   // partial layers a ray keeps; after four a 50 % share leaves 6 % open
+
+// The share of the ray that is blocked: x by solid geometry (0 or 1), y by cutout layers in front of it.
+vec2 occlusion_along(vec3 p, vec3 n, vec3 dir) {
+    rayQueryEXT rq;
+    // NoOpaque makes every hit, opaque BLAS included, a candidate the depth check can turn down. No early termination:
+    // the nearest solid hit bounds which partial layers count.
+    rayQueryInitializeEXT(rq, world, gl_RayFlagsNoOpaqueEXT, 0xff, p, 0.015, dir, pc.proj.w);
+    float layers[LAYERS];
+    int count = 0;
+    while (rayQueryProceedEXT(rq)) {
+        if (rayQueryGetIntersectionTypeEXT(rq, false) != gl_RayQueryCandidateIntersectionTriangleEXT) continue;
+        float t = rayQueryGetIntersectionTEXT(rq, false);
+        int kind = classify(p, n, dir, t, rayQueryGetIntersectionInstanceIdEXT(rq, false));
+        if (kind == 2) rayQueryConfirmIntersectionEXT(rq);
+        else if (kind == 1 && count < LAYERS) layers[count++] = t;
+    }
+    if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionTriangleEXT) return vec2(1, 0);
+    float open = 1.0;
+    for (int i = 0; i < count; i++) open *= 1.0 - pc.offset.z;
+    return vec2(0, 1.0 - open);
+}
+
+void main() {
+    ivec2 q = ivec2(gl_GlobalInvocationID.xy), half_size = (ivec2(pc.size.xy) + 1) / 2;
+    if (any(greaterThanEqual(q, half_size))) return;
+    uint index = uint(q.y * half_size.x + q.x);
+    ivec2 pixel = min(q * 2 + 1, ivec2(pc.size.xy) - 1);
+    vec3 p = position_at(pixel);
+    ao.occlusion[index] = 0.0;
+    if (!(p.z < -0.05 && p.z > -80.0)) return;
+    vec3 l = position_at(pixel - ivec2(1, 0)), r = position_at(pixel + ivec2(1, 0));
+    vec3 t = position_at(pixel - ivec2(0, 1)), b = position_at(pixel + ivec2(0, 1));
+    vec3 dx = dot(r - p, r - p) < dot(p - l, p - l) && any(notEqual(r, p)) ? r - p : p - l;
+    vec3 dy = dot(b - p, b - p) < dot(p - t, p - t) && any(notEqual(b, p)) ? b - p : p - t;
+    if (all(equal(l, p))) dx = r - p;
+    if (all(equal(t, p))) dy = b - p;
+    vec3 n = normalize(cross(dx, dy));
+    if (!(dot(n, n) > 0.5)) return;
+    if (dot(n, p) > 0) n = -n;
+    // A pixel nearer than both neighbours along an axis is a sliver: a grass blade, a stem, a leaf's edge. Its depth
+    // gives no surface direction, and the normal taken from it jumped between neighbouring pixels and between frames.
+    // There the rays leave over the hemisphere facing the camera.
+    float gap = 0.05 + 0.02 * -p.z;
+    if ((l.z - p.z < -gap && r.z - p.z < -gap) || (t.z - p.z < -gap && b.z - p.z < -gap)) n = normalize(-p);
+    vec3 axis = abs(n.z) < 0.95 ? vec3(0, 0, 1) : vec3(0, 1, 0);
+    vec3 tangent = normalize(cross(axis, n)), bitangent = cross(n, tangent);
+    // Interleaved gradient noise spreads neighbouring pixels' rotations evenly, so the composite's 5x5 filter averages
+    // 25 differently rotated sets of rays. With temporal history (rtao_temporal.comp) the whole pattern turns each frame
+    // and the history averages the turns; without, it stays put so that a still camera keeps a still image.
+    float jitter = fract(52.9829189 * fract(dot(vec2(q), vec2(0.06711056, 0.00583715))) + pc.rays.y);
+    int rays = int(pc.rays.x);
+    vec2 sum = vec2(0);
+    for (int i = 0; i < rays; i++) {
+        // Cosine-weighted: radial stratified in [0, 1), angle a golden-ratio sequence.
+        float radial = (float(i) + 0.5) / float(rays);
+        float angle = 6.2831853 * fract(jitter + float(i) * 0.61803399);
+        vec3 ray = sqrt(radial) * (cos(angle) * tangent + sin(angle) * bitangent) + sqrt(1.0 - radial) * n;
+        sum += occlusion_along(p + n * 0.02, n, ray);
+    }
+    sum /= float(rays);
+    // TOTK_RTAO_DEBUG=2: the composite shows the share blocked by opaque geometry in red and by cutout layers in green.
+    if (pc.size.w == 2.0) { ao.occlusion[index] = floor(sum.x * 63.0 + 0.5) + 64.0 * floor(sum.y * 63.0 + 0.5); return; }
+    ao.occlusion[index] = (sum.x + sum.y) * (1.0 - smoothstep(40.0, 80.0, -p.z));
+}
