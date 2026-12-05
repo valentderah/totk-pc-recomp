@@ -524,6 +524,14 @@
 # it is bound to (Y by default). Needs menu_cursor = 1, which finds the map. 0 (the default) leaves the left button on
 # its binding there, one key per controller button. Changes while the game runs.
 # map_click = 0
+# The touchpad of a controller that has one (DualSense, DualShock 4) as a mouse, in the game's menus and on the Purah
+# Pad's map, 1.4.3 only.
+# 1 (the default): the finger moves the menus' pointer (a swipe across the pad is 60% of the window's width) and the
+# map's cursor like a laptop's touchpad, and the touchpad's click is the left mouse button there (A on the item under the
+# pointer; on the map what the left button does, see map_click) unless the touchpad is bound to a button (bind_touchpad):
+# then the click stays on that button and only the motion acts. In gameplay it does nothing new. 0 leaves the touchpad
+# as it is, its click on its binding. Changes while the game runs.
+# touchpad_mouse = 1
 # The mouse buttons in dialogue, 1.4.3 only. 1: while a dialogue box is open left click presses B (it continues the
 # text and skips its scroll) and right click presses A, instead of their bindings (Y by default, which opens the
 # dialogue log, and ZL). Dialogue choices keep the pointer, where left click picks. Works with menu_cursor = 0 too. The

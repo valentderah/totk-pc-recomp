@@ -9,6 +9,9 @@ void input_poll(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_
 // 1 when keyboard and mouse are the device the player used last, 0 when the gamepad is: what is shown for pointing
 // (menu_cursor.c shows the pointer in the game's menus only for the keyboard and mouse)
 int input_kbm_last(void);
+// The touchpad click is the left mouse button now (TOTK_TOUCHPAD_MOUSE): it went down in a menu with the pointer or on
+// the Purah Pad's map and stays so until it is released (menu_cursor.c reads it with the mouse's buttons)
+int input_touchpad_left(void);
 // Finalize held recording segments and close the file before normal shutdown; safe to call more than once.
 void input_record_save(void);
 // Hands the gamepad back before normal shutdown (plat_exit runs no atexit handlers): a DualSense's right trigger loses

@@ -20,6 +20,9 @@
 //
 // Only while keyboard and mouse are the device used last (input_kbm_last): a gamepad player sees the menus unchanged.
 // TOTK_MENU_CURSOR (live, default 1): 0 leaves the menus to the keys and the pad.
+// The touchpad of a DualSense or DualShock 4 is a mouse here (TOTK_TOUCHPAD_MOUSE, input.c touchpad_poll): its finger
+// moves the pointer through ikb_pointer_move, which this file reads as it reads the mouse's, and its click is the left
+// button below (input_touchpad_left). A finger moving counts as mouse use, so the pointer comes to a menu it moves in.
 //
 // With TOTK_MAP_CLICK=1 (live, default 0: one key per controller button) input.c makes the left mouse button A on the
 // map (menu_cursor_map), so a click acts at the map's cursor. The map is found while TOTK_MENU_CURSOR is on, and with
@@ -446,7 +449,7 @@ void menu_cursor_poll(uint64_t *buttons) {
     // is, for up to 300 ms: releasing it there captured it again and centred it when the next tab took the focus
     int gap = !menu && !f.screen && menu_seen && now - menu_seen < 300 && ikb_foreground() && input_kbm_last();
     set_pointer(menu || gap);
-    int l = ikb_down(KEY_MOUSE_L), r = ikb_down(KEY_MOUSE_R);
+    int l = ikb_down(KEY_MOUSE_L) || input_touchpad_left(), r = ikb_down(KEY_MOUSE_R);
     int click_l = l && !held_l, click_r = r && !held_r;
     held_l = l, held_r = r;
     if (now < hold_until) {   // a click's button, held for 60 ms so the game sees one press whatever its read rate

@@ -366,6 +366,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_MENU_CURSOR_DESC] = "In the game's own menus (title, inventory, shops, dialogue choices) the pointer shows: the item under it is selected, left click confirms, right click goes back. Only after the mouse or a key was used last, so a gamepad sees the menus unchanged (game 1.4.3).",
     [UI_MENU_MAP_CLICK] = "Left click on the map",
     [UI_MENU_MAP_CLICK_DESC] = "On the Purah Pad's map, the left mouse button presses A at the map's cursor instead of the button it is bound to (Y by default). Needs Mouse in the game's menus (game 1.4.3).",
+    [UI_MENU_TOUCHPAD_MOUSE] = "Touchpad as a mouse",
+    [UI_MENU_TOUCHPAD_MOUSE_DESC] = "The touchpad of a controller that has one (DualSense, DualShock 4) moves the pointer in the game's own menus and the cursor on the Purah Pad's map, and its click is the left mouse button there, unless the touchpad is bound to a button. Elsewhere it does nothing new (game 1.4.3).",
     [UI_MENU_DIALOGUE_CLICK] = "Clicks in dialogue",
     [UI_MENU_DIALOGUE_CLICK_DESC] = "While a dialogue box is open, left click presses B (it continues the text and skips its scroll) and right click presses A, instead of the buttons they are bound to (Y by default, which opens the dialogue log, and ZL). Dialogue choices keep the pointer: left click picks (game 1.4.3).",
     [UI_MENU_POINTER_IMAGE] = "Game pointer",
@@ -1050,6 +1052,8 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_MENU_CURSOR_DESC] = "В меню самой игры (заставка, инвентарь, магазины, варианты ответа) появляется указатель: пункт под ним выбирается, левый щелчок подтверждает, правый возвращает назад. Только если последними использовались мышь или клавиатура, поэтому с геймпадом меню не меняются (версия игры 1.4.3).",
     [UI_MENU_MAP_CLICK] = "Левый щелчок на карте",
     [UI_MENU_MAP_CLICK_DESC] = "На карте игры левая кнопка мыши нажимает A у курсора карты, а не назначенную ей кнопку (по умолчанию Y). Нужна «Мышь в меню игры» (версия игры 1.4.3).",
+    [UI_MENU_TOUCHPAD_MOUSE] = "Тачпад как мышь",
+    [UI_MENU_TOUCHPAD_MOUSE_DESC] = "Тачпад геймпада, у которого он есть (DualSense, DualShock 4), двигает указатель в меню самой игры и курсор на карте игры, а его нажатие там — левая кнопка мыши, если тачпад не назначен на кнопку. В остальных местах он ничего нового не делает (версия игры 1.4.3).",
     [UI_MENU_DIALOGUE_CLICK] = "Щелчки в диалоге",
     [UI_MENU_DIALOGUE_CLICK_DESC] = "Пока открыто окно диалога, левый щелчок нажимает B (продолжает текст и пропускает его прокрутку), а правый — A, вместо назначенных им кнопок (по умолчанию Y, она открывает журнал диалога, и ZL). В вариантах ответа по-прежнему работает указатель: левый щелчок выбирает (версия игры 1.4.3).",
     [UI_MENU_POINTER_IMAGE] = "Игровой курсор",
@@ -1897,6 +1901,8 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_MENU_CURSOR_DESC] = "Nos menus do próprio jogo (título, inventário, lojas, escolhas de diálogo) o ponteiro aparece: o item sob ele fica selecionado, o clique esquerdo confirma e o direito volta. Só depois de usar o mouse ou uma tecla por último, então com um controle os menus ficam como antes (jogo 1.4.3).",
     [UI_MENU_MAP_CLICK] = "Clique esquerdo no mapa",
     [UI_MENU_MAP_CLICK_DESC] = "No mapa do jogo, o botão esquerdo do mouse aperta A no cursor do mapa, em vez do botão ao qual está atribuído (Y por padrão). Requer Mouse nos menus do jogo (jogo 1.4.3).",
+    [UI_MENU_TOUCHPAD_MOUSE] = "Touchpad como mouse",
+    [UI_MENU_TOUCHPAD_MOUSE_DESC] = "O touchpad de um controle que tenha um (DualSense, DualShock 4) move o ponteiro nos menus do próprio jogo e o cursor no mapa do jogo, e o clique dele é ali o botão esquerdo do mouse, a menos que o touchpad esteja atribuído a um botão. Em outros lugares ele não faz nada de novo (jogo 1.4.3).",
     [UI_MENU_DIALOGUE_CLICK] = "Cliques no diálogo",
     [UI_MENU_DIALOGUE_CLICK_DESC] = "Enquanto uma caixa de diálogo está aberta, o clique esquerdo aperta B (continua o texto e pula a rolagem) e o direito aperta A, em vez dos botões aos quais estão atribuídos (Y por padrão, que abre o registro do diálogo, e ZL). As escolhas de diálogo continuam com o ponteiro: o clique esquerdo escolhe (jogo 1.4.3).",
     [UI_MENU_POINTER_IMAGE] = "Ponteiro do jogo",
@@ -2720,6 +2726,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_MENU_CURSOR_DESC] = "在游戏自身的菜单中（标题、背包、商店、对话选项）显示指针：指针下的项目被选中，左键确认，右键返回。仅在最后使用的是鼠标或键盘时生效，因此使用手柄时菜单保持不变（游戏 1.4.3）。",
     [UI_MENU_MAP_CLICK] = "在地图上左键单击",
     [UI_MENU_MAP_CLICK_DESC] = "在游戏地图上，鼠标左键在地图光标处按下 A 键，而不是按下它所绑定的按键（默认为 Y）。需要开启“在游戏菜单中使用鼠标”（游戏 1.4.3）。",
+    [UI_MENU_TOUCHPAD_MOUSE] = "触控板当作鼠标",
+    [UI_MENU_TOUCHPAD_MOUSE_DESC] = "带触控板的手柄（DualSense、DualShock 4）的触控板可在游戏自身的菜单中移动指针，在游戏地图上移动光标，按下触控板即为此处的鼠标左键；若触控板已绑定到某个按键，则除外。其他场合没有新的作用（游戏 1.4.3）。",
     [UI_MENU_DIALOGUE_CLICK] = "对话中的鼠标点击",
     [UI_MENU_DIALOGUE_CLICK_DESC] = "对话框打开时，鼠标左键按下 B 键（继续对话并跳过文字滚动），右键按下 A 键，而不是它们所绑定的按键（默认为 Y，会打开对话记录；以及 ZL）。对话选项仍使用指针：左键选择（游戏 1.4.3）。",
     [UI_MENU_POINTER_IMAGE] = "游戏指针",
@@ -3325,6 +3333,11 @@ static const char *const text_de[UI_TEXT_COUNT] = {
     [UI_MENU_MAP_CLICK_DESC] = "Auf der Karte des Purah-Pads drückt die linke Maustaste A am Kartencursor statt der "
                                "Taste, auf die sie gelegt ist (standardmäßig Y). Erfordert „Maus in den Spielmenüs“ "
                                "(Spiel 1.4.3).",
+    [UI_MENU_TOUCHPAD_MOUSE] = "Touchpad als Maus",
+    [UI_MENU_TOUCHPAD_MOUSE_DESC] = "Das Touchpad eines Controllers, der eines hat (DualSense, DualShock 4), bewegt in den "
+                                    "eigenen Menüs des Spiels den Zeiger und auf der Karte des Purah-Pads den Cursor; "
+                                    "sein Klick ist dort die linke Maustaste, außer das Touchpad ist auf eine Taste "
+                                    "gelegt. Sonst bewirkt es nichts Neues (Spiel 1.4.3).",
     [UI_MENU_DIALOGUE_CLICK] = "Klicks im Dialog",
     [UI_MENU_DIALOGUE_CLICK_DESC] = "Solange ein Dialogfenster offen ist, drückt Linksklick B (setzt den Text fort "
                                     "und überspringt sein schrittweises Einblenden) und Rechtsklick A, statt der "
@@ -4272,6 +4285,11 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
     [UI_MENU_MAP_CLICK_DESC] = "Sur la carte de la tablette de Purah, le bouton gauche de la souris appuie sur A au "
                                "curseur de la carte au lieu du bouton qui lui est attribué (Y par défaut). Demande "
                                "Souris dans les menus du jeu (jeu 1.4.3).",
+    [UI_MENU_TOUCHPAD_MOUSE] = "Pavé tactile comme souris",
+    [UI_MENU_TOUCHPAD_MOUSE_DESC] = "Le pavé tactile d'une manette qui en a un (DualSense, DualShock 4) déplace le "
+                                    "pointeur dans les menus du jeu lui-même et le curseur sur la carte de la tablette "
+                                    "de Purah, et son clic y est le bouton gauche de la souris, sauf si un bouton est "
+                                    "attribué au pavé tactile. Ailleurs, il ne fait rien de nouveau (jeu 1.4.3).",
     [UI_MENU_DIALOGUE_CLICK] = "Clics dans les dialogues",
     [UI_MENU_DIALOGUE_CLICK_DESC] = "Quand une boîte de dialogue est ouverte, le clic gauche appuie sur B (il fait "
                                     "avancer le texte et saute son défilement) et le clic droit sur A, au lieu des "
@@ -5224,6 +5242,11 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_MENU_MAP_CLICK_DESC] = "En el mapa de la tableta Sheikah, el botón izquierdo del ratón pulsa A en el cursor "
                                "del mapa en lugar del botón al que está asignado (predeterminado: Y). Requiere «Ratón "
                                "en los menús del juego» (versión 1.4.3 del juego).",
+    [UI_MENU_TOUCHPAD_MOUSE] = "Panel táctil como ratón",
+    [UI_MENU_TOUCHPAD_MOUSE_DESC] = "El panel táctil de un mando que lo tenga (DualSense, DualShock 4) mueve el puntero "
+                                    "en los menús propios del juego y el cursor en el mapa de la tableta Sheikah, y su "
+                                    "clic es allí el botón izquierdo del ratón, salvo que el panel táctil tenga un botón "
+                                    "asignado. En otros sitios no hace nada nuevo (versión 1.4.3 del juego).",
     [UI_MENU_DIALOGUE_CLICK] = "Clics en diálogos",
     [UI_MENU_DIALOGUE_CLICK_DESC] = "Mientras hay un cuadro de diálogo abierto, el clic izquierdo pulsa B (continúa "
                                     "el texto y salta su animación) y el clic derecho pulsa A, en lugar de los "
@@ -6170,6 +6193,11 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_MAP_CLICK_DESC] = "Sulla mappa del Purah Pad, il tasto sinistro del mouse preme A sul cursore della "
                                "mappa invece del pulsante a cui è assegnato (Y per impostazione predefinita). "
                                "Richiede «Mouse nei menu del gioco» (gioco 1.4.3).",
+    [UI_MENU_TOUCHPAD_MOUSE] = "Touchpad come mouse",
+    [UI_MENU_TOUCHPAD_MOUSE_DESC] = "Il touchpad di un controller che ne ha uno (DualSense, DualShock 4) muove il "
+                                    "puntatore nei menu del gioco stesso e il cursore sulla mappa del Purah Pad, e il "
+                                    "suo clic è lì il tasto sinistro del mouse, a meno che al touchpad non sia "
+                                    "assegnato un pulsante. Altrove non fa nulla di nuovo (gioco 1.4.3).",
     [UI_MENU_DIALOGUE_CLICK] = "Clic nei dialoghi",
     [UI_MENU_DIALOGUE_CLICK_DESC] = "Mentre è aperto un riquadro di dialogo, il clic sinistro preme B (prosegue il "
                                     "testo e ne salta lo scorrimento) e il clic destro preme A, invece dei pulsanti a "
@@ -7111,6 +7139,11 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
     [UI_MENU_MAP_CLICK_DESC] = "Op de kaart van de Purah Pad drukt de linkermuisknop A in bij de cursor van de kaart, "
                                "in plaats van de knop waaraan hij is gekoppeld (standaard Y). Vereist Muis in de "
                                "spelmenu's (spel 1.4.3).",
+    [UI_MENU_TOUCHPAD_MOUSE] = "Touchpad als muis",
+    [UI_MENU_TOUCHPAD_MOUSE_DESC] = "De touchpad van een controller die er een heeft (DualSense, DualShock 4) beweegt "
+                                    "de aanwijzer in de eigen menu's van het spel en de cursor op de kaart van de Purah "
+                                    "Pad, en de klik ervan is daar de linkermuisknop, tenzij de touchpad aan een knop is "
+                                    "gekoppeld. Elders doet hij niets nieuws (spel 1.4.3).",
     [UI_MENU_DIALOGUE_CLICK] = "Klikken in dialogen",
     [UI_MENU_DIALOGUE_CLICK_DESC] = "Zolang een dialoogvenster open is, drukt linkerklik op B (de tekst gaat verder "
                                     "en het doorrollen wordt overgeslagen) en rechterklik op A, in plaats van de "
@@ -7965,6 +7998,9 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_MAP_CLICK] = "マップで左クリック",
     [UI_MENU_MAP_CLICK_DESC] = "プルアパッドのマップで、マウスの左ボタンが、割り当てられたボタン (既定では Y) の代わりに、マップのカーソル位置で A "
                                "を押します。「ゲームのメニューでマウスを使う」が必要です (ゲーム 1.4.3)。",
+    [UI_MENU_TOUCHPAD_MOUSE] = "タッチパッドをマウスとして使う",
+    [UI_MENU_TOUCHPAD_MOUSE_DESC] = "タッチパッドのあるコントローラー (DualSense、DualShock 4) のタッチパッドで、ゲーム本来のメニューのポインターとプルアパッドのマップのカーソルを動かします。そこではタッチパッドのクリックがマウスの左ボタンになります。"
+                                    "タッチパッドにボタンが割り当てられている場合は、そのボタンのままです。それ以外の場面では何も変わりません (ゲーム 1.4.3)。",
     [UI_MENU_DIALOGUE_CLICK] = "会話中のクリック",
     [UI_MENU_DIALOGUE_CLICK_DESC] = "会話ウィンドウが開いている間、左クリックで B (テキストを進め、文字送りを飛ばします)、右クリックで A を押します。割り当てられたボタン "
                                     "(既定では会話ログを開く Y と、ZL) の代わりです。会話の選択肢ではポインターのままです: 左クリックで選びます (ゲーム 1.4.3)。",
@@ -8750,6 +8786,9 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_MAP_CLICK] = "지도에서 왼쪽 클릭",
     [UI_MENU_MAP_CLICK_DESC] = "푸르아 패드의 지도에서 마우스 왼쪽 버튼이 지정된 버튼(기본값 Y) 대신 지도 커서 위치에서 A를 누릅니다. '게임 메뉴에서 마우스'가 필요합니다(게임 "
                                "1.4.3).",
+    [UI_MENU_TOUCHPAD_MOUSE] = "터치패드를 마우스로",
+    [UI_MENU_TOUCHPAD_MOUSE_DESC] = "터치패드가 있는 컨트롤러(DualSense, DualShock 4)의 터치패드로 게임 자체 메뉴의 포인터와 푸르아 패드 지도의 커서를 움직이며, 그곳에서는 터치패드 클릭이 마우스 왼쪽 버튼이 됩니다. "
+                                    "터치패드에 버튼이 지정되어 있으면 지정된 버튼이 그대로 눌립니다. 그 밖의 곳에서는 달라지는 것이 없습니다(게임 1.4.3).",
     [UI_MENU_DIALOGUE_CLICK] = "대화 중 클릭",
     [UI_MENU_DIALOGUE_CLICK_DESC] = "대화창이 열려 있는 동안 왼쪽 클릭은 B(텍스트를 진행하고 스크롤을 건너뜀)를, 오른쪽 클릭은 A를 누릅니다. 원래 지정된 버튼(기본값: 대화 "
                                     "기록을 여는 Y와 ZL) 대신입니다. 대화 선택지에서는 포인터가 그대로이며 왼쪽 클릭으로 고릅니다(게임 1.4.3).",
@@ -9514,6 +9553,8 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
     [UI_MENU_MENU_CURSOR_DESC] = "Trong menu riêng của game (tiêu đề, túi đồ, cửa hàng, lựa chọn hội thoại) con trỏ hiện ra: mục dưới nó được chọn, nhấp trái để xác nhận, nhấp phải để quay lại. Chỉ khi chuột hoặc phím được dùng gần nhất, nên tay cầm thấy menu không đổi (game 1.4.3).",
     [UI_MENU_MAP_CLICK] = "Nhấp trái trên bản đồ",
     [UI_MENU_MAP_CLICK_DESC] = "Trên bản đồ của Purah Pad, nút chuột trái nhấn A tại con trỏ bản đồ thay cho nút nó được gán (mặc định là Y). Cần bật Chuột trong menu của game (game 1.4.3).",
+    [UI_MENU_TOUCHPAD_MOUSE] = "Bàn cảm ứng như chuột",
+    [UI_MENU_TOUCHPAD_MOUSE_DESC] = "Bàn cảm ứng của tay cầm có trang bị (DualSense, DualShock 4) di chuyển con trỏ trong menu riêng của game và con trỏ bản đồ của Purah Pad, và cú nhấn bàn cảm ứng ở đó là nút chuột trái, trừ khi bàn cảm ứng đã được gán cho một nút. Ở nơi khác nó không làm gì mới (game 1.4.3).",
     [UI_MENU_DIALOGUE_CLICK] = "Nhấp chuột trong hội thoại",
     [UI_MENU_DIALOGUE_CLICK_DESC] = "Khi hộp hội thoại đang mở, nhấp trái nhấn B (tiếp tục văn bản và bỏ qua cuộn chữ) và nhấp phải nhấn A, thay cho các nút chúng được gán (mặc định là Y, mở nhật ký hội thoại, và ZL). Lựa chọn hội thoại giữ con trỏ: nhấp trái để chọn (game 1.4.3).",
     [UI_MENU_POINTER_IMAGE] = "Con trỏ game",

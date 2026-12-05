@@ -37,7 +37,8 @@ static volatile int32_t captured;             // relative mouse mode is on
 static volatile uint64_t ptr_pos;
 static volatile int32_t ptr_have;
 static volatile int32_t warp_pending;         // ikb_pointer_set asked the window thread to move the pointer
-static float warp_nx, warp_ny;                // its target, read by the window thread once warp_pending is seen
+static volatile uint64_t warp_pos;            // its target: nx's float bits in the high word, ny's in the low, one atomic word
+                                              // so the window thread never reads a torn pair (read once warp_pending is seen)
 enum { CUR_REL = 1, CUR_ESC = 2 };            // as input_win.c: released by Esc or a click elsewhere; by Esc
 static volatile int32_t cur_rel, cur_suspend, cur_pending;
 static uint32_t wake_event;                   // SDL_RegisterEvents: wakes the window thread for a cursor change
@@ -167,6 +168,18 @@ static void pointer_store(float x, float y) {
     __atomic_store_n(&ptr_have, 1, __ATOMIC_RELEASE);
 }
 
+static void warp_set(float nx, float ny) {
+    uint32_t a, b;
+    memcpy(&a, &nx, sizeof a), memcpy(&b, &ny, sizeof b);
+    __atomic_store_n(&warp_pos, (uint64_t)a << 32 | b, __ATOMIC_RELAXED);
+}
+
+static void warp_get(float *nx, float *ny) {
+    uint64_t p = __atomic_load_n(&warp_pos, __ATOMIC_RELAXED);
+    uint32_t a = (uint32_t)(p >> 32), b = (uint32_t)p;
+    memcpy(nx, &a, sizeof a), memcpy(ny, &b, sizeof b);
+}
+
 // A warp asked for by ikb_pointer_set, done here as every window call: on the window thread, and after the cursor
 // change of the same menu opening has been applied. SDL's warp makes a motion event where it works (X11); where it
 // does not (some Wayland compositors) the stored place stands, so the item under the pointer is the place asked for
@@ -177,7 +190,9 @@ static void pointer_apply(void) {
     int w = 0, h = 0;
     SDL_GetWindowSize(win, &w, &h);
     if (w < 1 || h < 1) return;
-    float x = warp_nx * w, y = warp_ny * h;
+    float nx, ny;
+    warp_get(&nx, &ny);
+    float x = nx * w, y = ny * h;
     SDL_WarpMouseInWindow(win, x, y);
     pointer_store(x, y);
 }
@@ -347,12 +362,25 @@ int ikb_pointer(float *nx, float *ny) {
 // event, as SDL asks for its video thread; until then the warp target stands as the pointer's place.
 void ikb_pointer_set(float nx, float ny) {
     if (!(nx >= 0 && nx <= 1) || !(ny >= 0 && ny <= 1)) return;
-    warp_nx = nx, warp_ny = ny;
+    warp_set(nx, ny);
     __atomic_store_n(&warp_pending, 1, __ATOMIC_RELEASE);
     if (wake_event) {
         SDL_Event e = {.user = {.type = wake_event}};
         SDL_PushEvent(&e);
     }
+}
+
+// Moves the pointer by dnx, dny of the window's size from where it is (or from the warp still waiting for the window
+// thread, so two moves in one frame add up), clamped to the window. A pointer that is not over the window starts at its
+// middle: SDL gives no place for it. Its callers (input.c touchpad_poll, menu_cursor.c set_pointer) all run on the game
+// thread, so the pending target is only ever written by one thread.
+void ikb_pointer_move(float dnx, float dny) {
+    float nx, ny;
+    if (!focused) return;
+    if (__atomic_load_n(&warp_pending, __ATOMIC_ACQUIRE)) warp_get(&nx, &ny);
+    else if (!ikb_pointer(&nx, &ny)) nx = ny = 0.5f;
+    nx += dnx, ny += dny;
+    ikb_pointer_set(nx < 0 ? 0 : nx > 1 ? 1 : nx, ny < 0 ? 0 : ny > 1 ? 1 : ny);
 }
 
 uint32_t ikb_mouse_travel(void) { return (uint32_t)__atomic_load_n(&mouse_travel, __ATOMIC_RELAXED); }

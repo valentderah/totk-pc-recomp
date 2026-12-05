@@ -393,6 +393,7 @@ static const char *const known[] = {
     "TEX_RELEASED_MIB",
     "TEX_VRAM_PRESSURE",
     "TIMER_1MS",
+    "TOUCHPAD_MOUSE",
     "TRACE",
     "TXD_TRANSPOSE",
     "UBO_SNAPSHOT",
@@ -537,6 +538,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"STICK_SENS", "input"},
     {"MENU_CURSOR", "input"},
     {"MAP_CLICK", "input"},
+    {"TOUCHPAD_MOUSE", "input"},
     {"DIALOGUE_CLICK", "input"},
     {"POINTER_IMAGE", "input"},
     {"QUICKSAVE", "input"},
@@ -752,6 +754,7 @@ static const CfgMeta metas[] = {
     {"MOUSE_AIM_SCALE", "1", "0.1..3", LIVE},
     {"MENU_CURSOR", "1", "0|1", LIVE},
     {"MAP_CLICK", "0", "0|1", LIVE},   // input.c: the left mouse button is A on the Purah Pad's map
+    {"TOUCHPAD_MOUSE", "1", "0|1", LIVE},   // input.c touchpad_poll: a DualSense / DualShock 4 touchpad is a mouse in menus and on the map
     {"DIALOGUE_CLICK", "0", "0|1", LIVE},   // menu_cursor.c: in a dialogue box left click is B, right click A
     {"POINTER_IMAGE", "0", "0|1", LIVE},    // input_win.c / input_sdl.c: the game window's own pointer (cursor_art.c)
     {"QUICKSAVE", "0", "0|1", LIVE},        // quicksave.c: one key saves (an autosave), another loads it

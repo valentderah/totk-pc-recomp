@@ -26,6 +26,7 @@
 #include "vk.h"
 #include "platform/platform.h"
 #include "gameplay_tweaks.h"
+#include "touchpad.h"
 
 enum { STICK_MAX = 32767, STICK_DIR = 16384, TRIGGER_ON = 16384, RESCAN_MS = 1000 };
 
@@ -102,7 +103,7 @@ static const struct { const char *name; int bit; } script_buttons[] = {
 static ScriptEv *script_ev;
 static int script_n, script_state;   // 0 not loaded, 1 loaded
 static int script_mixed;             // the script has timed lines: its untimed ones end where the world clock starts
-static int32_t script_mouse[2];      // one-shot raw counts, consumed by the camera hook; under lock
+static int32_t script_mouse[2];      // one-shot raw counts (a script's MOUSE lines, the touchpad on the map), consumed by the camera hook; under lock
 static int32_t script_wheel;         // one-shot wheel notches, taken with the real ones (wheel_stick); under lock
 
 static void script_load(void) {
@@ -985,6 +986,83 @@ static void wheel_route(uint64_t *bp, int32_t sl[2], int32_t sr[2]) {
     else pick(&sl[0], &sl[1], 0, v);
 }
 
+// ---- touchpad as a mouse (TOTK_TOUCHPAD_MOUSE, docs/controls.md "Mouse in the game's menus")
+// The touchpad of a DualSense or DualShock 4 moves the pointer of the game's menus and the map's cursor as the mouse
+// does, and its click is the left mouse button there. It acts only where the mouse has a use (menu_cursor.c finds the
+// screens): in a menu with the focus box, and on the Purah Pad's map. Elsewhere it does nothing, and the click keeps its
+// binding. All of it under `lock`, inside the gamepad's poll (pad_read).
+static TouchFinger tp_prev;      // the finger at the previous poll
+static float tp_rem[2];          // the parts of a count the map's motion has not given yet
+static int tp_held, tp_left;     // the click is down; it went down where it is the left mouse button, until released
+static int tp_moved;             // the finger has travelled TOUCHPAD_USE since the pad was last used, where it acts: the mouse is in use (input_kbm_last)
+static float tp_sum;             // how far it has travelled (touchpad_moved); zeroed by a lift and by pad use (poll_merged)
+static volatile int32_t g_tp_left;   // tp_left for menu_cursor.c, which reads the mouse's buttons on the game thread
+int input_touchpad_left(void) { return __atomic_load_n(&g_tp_left, __ATOMIC_RELAXED); }
+
+static int touchpad_mouse_on(void) {
+    static int on = -1;
+    static unsigned seen;
+    unsigned v = cfg_version();
+    if (on < 0 || v != seen) {
+        seen = v;
+        on = cfg_bool("TOTK_TOUCHPAD_MOUSE");
+    }
+    return on;
+}
+
+static void touchpad_reset(void) {
+    memset(&tp_prev, 0, sizeof tp_prev);
+    tp_held = tp_left = tp_moved = 0;
+    tp_sum = 0;
+    __atomic_store_n(&g_tp_left, 0, __ATOMIC_RELAXED);
+}
+
+// After SDL_UpdateGamepads, before the buttons are mapped: moves what the finger moves, and takes the touchpad click
+// out of pd while it is the left mouse button (poll_merged and menu_cursor_poll read it as that). A click that went down
+// elsewhere keeps its binding until it is released, and one that went down here keeps being the mouse's. A touchpad that
+// has a binding (bind_touchpad) is never the left button: its click stays on the binding, only the motion acts.
+// Menus: the pointer moves through the window system (ikb_pointer_move), so menu_cursor.c sees it as the mouse's.
+// Map: raw counts like the mouse's go where its counts go (script_mouse, taken by mouse_camera), so the map's cursor
+// moves as with the mouse and mouse_sens scales them.
+static void touchpad_poll(uint8_t pd[PAD_COUNT]) {
+    TouchFinger now = {0};
+    bool down = false;
+    float x = 0, y = 0, pressure = 0;
+    if (SDL_GetNumGamepadTouchpads(pad) > 0 && SDL_GetGamepadTouchpadFinger(pad, 0, 0, &down, &x, &y, &pressure))
+        now = (TouchFinger){down, x, y};
+    float d[2];
+    touchpad_delta(&tp_prev, &now, d);
+    int map = menu_cursor_map(), pointer = menu_cursor_pointer();
+    int on = touchpad_mouse_on() && !g_menu && !g_block && !quicksave_busy() && ikb_foreground() &&
+             (map || menu_cursor_menu());
+    // Motion moves the pointer and the map's cursor however small, but only a finger that has travelled TOUCHPAD_USE
+    // counts as the mouse in use: a resting thumb's jitter would otherwise bring the pointer back and take the focus
+    // from the d-pad. The pad's height is shorter on a DualShock 4.
+    float aspect = SDL_GetGamepadType(pad) == SDL_GAMEPAD_TYPE_PS4 ? TOUCHPAD_ASPECT_DS4 : TOUCHPAD_ASPECT;
+    int moving = on && (d[0] || d[1]);
+    if (!tp_prev.down) tp_sum = 0;
+    tp_moved = moving && touchpad_moved(&tp_sum, d, aspect);
+    if (moving) {
+        if (map) {
+            if (ikb_captured()) {
+                script_mouse[0] += touchpad_counts(&tp_rem[0], d[0], TOUCHPAD_MAP_COUNTS);
+                script_mouse[1] += touchpad_counts(&tp_rem[1], d[1], TOUCHPAD_MAP_COUNTS / aspect);
+            }
+        } else if (pointer) {
+            ikb_pointer_move(d[0] * TOUCHPAD_MENU_SWIPE, d[1] * TOUCHPAD_MENU_SWIPE);
+        }
+    }
+    // The click is the mouse's only where a mouse click acts: with the menu's pointer shown (a pad player's first
+    // touch brings it) or on the map with the cursor captured (poll_merged ignores the left button otherwise); while the
+    // pointer is hidden, or the touchpad has a binding, it is whatever it is bound to, as the mouse's is
+    uint8_t one[PAD_COUNT] = {0};
+    one[PAD_TOUCHPAD] = 1;
+    int bound = pd[PAD_TOUCHPAD] && input_map_pad_buttons(one, pad_layout_get()) != 0;
+    if (touchpad_click(&tp_held, &tp_left, pd[PAD_TOUCHPAD], on && ((map && ikb_captured()) || pointer), bound))
+        pd[PAD_TOUCHPAD] = 0;
+    __atomic_store_n(&g_tp_left, tp_left, __ATOMIC_RELAXED);
+}
+
 // Under lock, state 1: the open gamepad's inputs by position (pd[PAD_*] != 0 held); 0 without a connected gamepad.
 static int pad_physical(uint8_t pd[PAD_COUNT]) {
     if ((!pad || !SDL_GamepadConnected(pad) || pad_hidden || pad_generic) && plat_now_ns() / 1000000u >= next_scan) { next_scan = plat_now_ns() / 1000000u + RESCAN_MS; scan_pads(); }
@@ -1010,8 +1088,10 @@ static int pad_read(uint64_t *b, int32_t sl[2], int32_t sr[2]) {
     if (!pad_physical(pd)) {
         memset(pad_seen, 0, sizeof pad_seen);
         memset(trigger_seen, 0, sizeof trigger_seen);
+        touchpad_reset();
         return 0;
     }
+    touchpad_poll(pd);   // before pad_seen: a click that is the left mouse button does not also count in a free camera combo
     memcpy(pad_seen, pd, sizeof pd);
     pad_seen[PAD_GUIDE] = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_GUIDE);
     trigger_seen[0] = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER);
@@ -1175,14 +1255,16 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
             // Mouse buttons count only while the cursor is captured, and a button already held when the capture began
             // (the click that refocused the window) is ignored until it is released. While a game menu has the pointer
             // (menu_cursor.c) and it is over the window, the left and right buttons are that menu's A and B, and the
-            // middle and side buttons keep their bindings: bound to L and R they turn the menu's tabs.
+            // middle and side buttons keep their bindings: bound to L and R they turn the menu's tabs. The touchpad's
+            // click is the left button where touchpad_poll made it so (TOTK_TOUCHPAD_MOUSE), and its motion is mouse use.
+            kbm_used = tp_moved;
             static int was_captured;
             static uint8_t mouse_ignore[KEY_COUNT];
             int cap = ikb_captured();
             float pointer_x, pointer_y;
             int menu_pointer = !cap && menu_cursor_pointer() && ikb_pointer(&pointer_x, &pointer_y);
             for (int k = 1; k < KEY_COUNT; k++) {
-                down[k] = ikb_down(k);
+                down[k] = ikb_down(k) || (k == KEY_MOUSE_L && tp_left);
                 kbm_used |= down[k];
                 if (k < KEY_MOUSE_L || k > KEY_MOUSE_X2) continue;
                 if (cap && !was_captured) mouse_ignore[k] = down[k];
@@ -1249,7 +1331,7 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
             travel_seen = travel;
         }
         // A press or a full-way stick on the pad wins over keys held in the same poll: the player picked it up
-        if (pad_used) __atomic_store_n(&g_kbm_last, 0, __ATOMIC_RELAXED);
+        if (pad_used) __atomic_store_n(&g_kbm_last, 0, __ATOMIC_RELAXED), tp_sum = 0;
         else if (kbm_used) __atomic_store_n(&g_kbm_last, 1, __ATOMIC_RELAXED);
     }
     // Without the keyboard and mouse poll above (TOTK_INPUT=none in scripted runs, or the window in the background), a
