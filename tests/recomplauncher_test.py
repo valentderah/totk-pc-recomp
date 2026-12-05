@@ -38,8 +38,13 @@ class ManifestTest(unittest.TestCase):
         self.assertIn('L"--play"', launcher)
         self.assertIn(f'"$HERE/{rl.GAME_DIR}/totk"', apprun)
         self.assertIn('if [ "$1" = "--play" ]', apprun)
-        self.assertEqual(MANIFEST['prepare']['program'], ['recomplauncher.cmd', 'TotK-Setup-x86_64.AppImage'])
+        # RecompLauncher runs the first name its install folder holds. The AppImage goes first, and the AppImage ships
+        # no recomplauncher.cmd: one in the unpacked AppImage made the launcher run the setup step under Proton.
+        self.assertEqual(MANIFEST['prepare']['program'], ['TotK-Setup-x86_64.AppImage', 'recomplauncher.cmd'])
         self.assertIn("'recomplauncher.cmd'", release)
+        start = release.index('def build_sources(')
+        self.assertNotIn('write_recomplauncher', release[start:release.index('\ndef ', start)])
+        self.assertNotIn('recomplauncher.cmd', apprun)
         self.assertIn('if [ "$1" = "--launcher-prepare" ]', apprun)
 
     def test_input_ids_are_the_ones_errors_name(self):

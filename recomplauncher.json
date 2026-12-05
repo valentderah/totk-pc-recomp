@@ -32,7 +32,7 @@
     }
   ],
   "prepare": {
-    "program": ["recomplauncher.cmd", "TotK-Setup-x86_64.AppImage"],
+    "program": ["TotK-Setup-x86_64.AppImage", "recomplauncher.cmd"],
     "args": ["--launcher-prepare", "--base={input:game}", "--update={input:update}", "--keys={input:keys}",
              "--firmware={input:firmware}"],
     "label": "Building the game from your copy: 15 to 40 minutes the first time, a few minutes after an update",
