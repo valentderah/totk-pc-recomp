@@ -72,9 +72,11 @@ typedef u128 __attribute__((aligned(1), may_alias)) u128u;
 #define VSF64(n) VLANE(n, vf64, 0)
 #define VHI64(n) VLANE(n, vu64, 1)
 // the generated syncs: copy a local register in from c->v, out to c->v, out only if it may be dirty (the mask folds
-// to a constant on most paths, and a clean register's store then disappears)
-#define VSYNC_IN(r) (*(vu64 *)&vr[r] = *(vu64 *)&c->v[r])
-#define VSYNC_OUT(r) (*(vu64 *)&c->v[r] = *(vu64 *)&vr[r])
+// to a constant on most paths, and a clean register's store then disappears). They reach c->v through vb_, which the
+// function sets to c->v + 128 behind an empty asm (recomp/vlocals.py VBASE), so clang keeps that address in a
+// register and V0-V15 take an 8-bit displacement instead of a 32-bit one from c.
+#define VSYNC_IN(r) (*(vu64 *)&vr[r] = *(vu64 *)&((u128 *)(vb_ - 128))[r])
+#define VSYNC_OUT(r) (*(vu64 *)&((u128 *)(vb_ - 128))[r] = *(vu64 *)&vr[r])
 #define VSYNC_OUT_D(r) do { if (!__builtin_constant_p(*vdp >> (r) & 1) || (*vdp >> (r) & 1)) VSYNC_OUT(r); } while (0)
 #else
 #define VCTX Cpu *c
@@ -731,8 +733,26 @@ SI void sv_fcvtn(VCTX, int sz, int part, int odd, int d, int n) {
     VSET(d, r);
 }
 
-// TBL / TBX with len+1 table registers
+// TBL / TBX with len+1 table registers. With SSSE3 (every x86-64-v2 CPU) one PSHUFB per table register j looks up
+// the index bytes in [16j, 16j+15]: idx - 16j saturating-plus 0x70 is 0x70..0x7f for them (bit 7 clear, low nibble
+// the byte) and 0x80 or more for every other byte, which PSHUFB turns into 0; the registers' results are ORed. TBX
+// keeps the destination byte where the index is 16 * (len + 1) or more; the 8-byte form (Q = 0) clears the upper
+// half as TBL does. tests/tbl_check.py compares it with the byte loop for every index byte in every lane.
 SI void sv_tbl(VCTX, int Q, int len, int tbx, int d, int n, int m) {
+#ifdef __SSSE3__
+    __m128i ix = (__m128i)VREG(vu8, m), r = _mm_setzero_si128();
+    for (int j = 0; j <= len; j++) {
+        __m128i k = _mm_adds_epu8(_mm_sub_epi8(ix, _mm_set1_epi8((char)(16 * j))), _mm_set1_epi8(0x70));
+        r = _mm_or_si128(r, _mm_shuffle_epi8((__m128i)VREG(vu8, (n + j) & 31), k));
+    }
+    if (tbx) {
+        __m128i lim = _mm_set1_epi8((char)(16 * (len + 1) - 1));
+        __m128i in = _mm_cmpeq_epi8(_mm_min_epu8(ix, lim), ix);   // idx <= 16 * (len + 1) - 1, unsigned
+        r = _mm_or_si128(r, _mm_andnot_si128(in, (__m128i)VREG(vu8, d)));
+    }
+    if (!Q) r = _mm_move_epi64(r);
+    VSET(d, (u128)r);
+#else
     uint8_t tab[64];
     for (int i = 0; i <= len; i++) memcpy(tab + 16 * i, VP((n + i) & 31), 16);
     u128 idx = VGET(m), o = VGET(d), r = 0;
@@ -741,6 +761,7 @@ SI void sv_tbl(VCTX, int Q, int len, int tbx, int d, int n, int m) {
         lset(&r, 0, i, k < 16u * (len + 1) ? tab[k] : tbx ? lget(&o, 0, i) : 0);
     }
     VSET(d, r);
+#endif
 }
 
 // ---- CRC32 / CRC32C (bytes = 1, 2, 4, 8)
