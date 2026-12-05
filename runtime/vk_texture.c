@@ -139,11 +139,30 @@ static uint32_t reg_serial;
 
 static uint32_t agen_idx(uint64_t addr) { return (uint32_t)(addr * 0x9E3779B97F4A7C15ull >> 52); }
 
+// slots_gen is read without the lock (vk_texture_slots_gen), and the replay's per-slot memos (vk_exec_draw.c
+// slot_still) take "generation moved, slot token unchanged" as "this slot still resolves the same" and stamp the new
+// generation into the memo. So a writer publishes the slot token parts it changes (sinfo, agen) first and the generation
+// last, with release order: a reader that loads the new generation (acquire) also sees the new token. Bumped the other
+// way round, a reader between the two stores saw the new generation with the old token, stamped its stale answer (a
+// view of the slot's old texture, an old texture type) as current, and kept it until the next bump, across
+// submissions too. Callers hold tex_lock, the only writer.
+static void slots_gen_publish(void) { __atomic_store_n(&slots_gen, slots_gen + 1, __ATOMIC_RELEASE); }
+
+// TOTK_BIND_INC=check (vk_texture_note_registers): the last registrations, so a check-mode mismatch on a slot that moved
+// during the draw can name the thread that registered it (vk_texture_registers). Off in every other mode: the register
+// path then tests one flag. Texture lock held for both writes and reads.
+#define REG_RING 64
+static struct { uint32_t gen, tid; int32_t id; } reg_ring[REG_RING];
+static uint32_t reg_ring_n;
+static int reg_ring_on;
+void vk_texture_note_registers(int on) { reg_ring_on = on; }
+
 static void tex_gen_bump(uint64_t addr) {
     if (!++tex_gen) tex_gen = 1;
-    slots_gen++;
     uint32_t *g = &agen[agen_idx(addr)];
     __atomic_store_n(g, *g + 1, __ATOMIC_RELEASE);
+    slots_gen_publish();   // after agen: see slots_gen_publish
+    vk_bind_epoch_bump();   // after the generation it covers (TOTK_BIND_FAST, bi_gens)
 }
 
 static volatile int32_t tex_ready;
@@ -1728,12 +1747,17 @@ void vk_texture_register(int id, const tex_t *t, const view_t *v) {
     s->t = *t;
     s->used = 1;
     s->ce = NULL;
-    slots_gen++;
     if (!++reg_serial) reg_serial = 1;
     __atomic_store_n(&sinfo[id], (uint64_t)reg_serial << 16 | agen_idx((uintptr_t)t->mem), __ATOMIC_RELEASE);
     s->has_view = v != NULL;
     if (v) s->v = *v;
     else memset(&s->v, 0, sizeof s->v);
+    slots_gen_publish();   // after the slot's token (sinfo): see slots_gen_publish
+    vk_bind_epoch_bump();   // after the generation it covers (TOTK_BIND_FAST, bi_gens)
+    if (reg_ring_on) {
+        __typeof__(reg_ring[0]) *m = &reg_ring[reg_ring_n++ % REG_RING];
+        m->gen = slots_gen, m->tid = plat_thread_id(), m->id = id;
+    }
     unlock();
 }
 
@@ -1787,7 +1811,22 @@ static Tex *slot_resolve(TexSlot *s, view_t *view, int *has_view, uint32_t pos) 
 
 void vk_texture_lock(void) { lock(); }
 void vk_texture_unlock(void) { unlock(); }
-uint32_t vk_texture_slots_gen(void) { return slots_gen; }
+uint32_t vk_texture_slots_gen(void) { return __atomic_load_n(&slots_gen, __ATOMIC_ACQUIRE); }   // slots_gen_publish
+
+size_t vk_texture_registers(char *buf, size_t n, uint32_t since) {
+    size_t o = 0;
+    if (n) buf[0] = 0;
+    lock();
+    for (uint32_t i = reg_ring_n > REG_RING ? reg_ring_n - REG_RING : 0; i < reg_ring_n && o + 1 < n; i++) {
+        const __typeof__(reg_ring[0]) *m = &reg_ring[i % REG_RING];
+        if ((int32_t)(m->gen - since) <= 0) continue;
+        int w = snprintf(buf + o, n - o, "%sslot %d to %#x on tid %u", o ? ", " : "", m->id, m->gen, m->tid);
+        if (w < 0) break;
+        o += (size_t)w < n - o ? (size_t)w : n - o - 1;
+    }
+    unlock();
+    return o;
+}
 
 uint64_t vk_texture_slot_token(int id) {
     const uint64_t *si = __atomic_load_n(&sinfo, __ATOMIC_ACQUIRE);
@@ -1888,6 +1927,7 @@ int vk_texture_slot_checked(int id) {
 void vk_texture_new_submit(void) {
     lock();
     if (!++submit_epoch) submit_epoch = 1;
+    vk_bind_epoch_bump();
     coarse_ms = plat_now_ms();
     sweep_pressure();
     if (__atomic_load_n(&rt_oom_req, __ATOMIC_RELAXED) && __atomic_exchange_n(&rt_oom_req, 0, __ATOMIC_ACQUIRE))
@@ -2893,6 +2933,7 @@ void vk_sampler_register(int id, const samp_par *s) {
     sslots[id].s = sslots[id].sp = VK_NULL_HANDLE;
     sslots[id].used = 1;
     samp_gen++;
+    vk_bind_epoch_bump();
     unlock();
 }
 
@@ -2912,6 +2953,7 @@ void vk_sampler_dlss_bias(float b) {
         dlss_bias = b;
         for (int i = 0; i < nsslots; i++) sslots[i].s = sslots[i].sp = VK_NULL_HANDLE;   // looked up again (the key moves)
         samp_gen++;
+        vk_bind_epoch_bump();
     }
     unlock();
 }
@@ -3088,7 +3130,10 @@ void vk_texture_shutdown(void) {
     for (int i = 0; i < n; i++) destroy_tex(list[i]);
     free(list);
     for (uint32_t i = 0; i < samplers.cap; i++)
-        if (samplers.vals[i] && c) vkDestroySampler(c->device, (VkSampler)samplers.vals[i], NULL);
+        if (samplers.vals[i] && c) {
+            rec_check_handle(REC_SAMPLER, (uint64_t)(uintptr_t)samplers.vals[i], 1, 0, vk_sync_fence_done());
+            vkDestroySampler(c->device, (VkSampler)samplers.vals[i], NULL);
+        }
     free(by_key.keys), free(by_key.vals), free(by_addr.keys), free(by_addr.vals), free(samplers.keys), free(samplers.vals);
     by_key = (nvn_hmap){.klen = sizeof(TexKey)};
     by_addr = (nvn_hmap){.klen = 8};
