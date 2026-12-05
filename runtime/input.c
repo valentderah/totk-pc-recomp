@@ -18,6 +18,7 @@
 #include "input_map.h"
 #include "input_wsys.h"
 #include "nvn_api.h"
+#include "pad_generic.h"
 #include "ui/menu.h"
 #include "vk.h"
 #include "platform/platform.h"
@@ -55,6 +56,7 @@ static uint16_t steam_hidden[STEAM_HIDDEN_MAX][2];   // vendor, product
 static int steam_hidden_n;
 static SDL_Gamepad *motion_extra;    // the hidden controller opened for its sensors only, NULL none
 static int pad_hidden;               // the open gamepad is a controller Steam hid (scan_pads' fallback)
+static int pad_generic;              // the open gamepad has a generic mapping (open_generic_pad); scan_pads looks for a real one
 static uint64_t next_motion_scan;
 static SDL_JoystickID sensor_pad;    // the gamepad whose sensors the motion thread set up, 0 none
 static int sensor_ok;                // ... and it has both sensors, enabled
@@ -498,12 +500,16 @@ static void raw_ids(SDL_JoystickID id, uint16_t *v, uint16_t *p) {
     SDL_GetJoystickGUIDInfo(SDL_GetGamepadGUIDForID(id), v, p, NULL, NULL);
 }
 
-static int steam_hidden_id(SDL_JoystickID id) {
-    uint16_t v, p;
-    raw_ids(id, &v, &p);
+static int steam_hidden_ids(uint16_t v, uint16_t p) {
     for (int i = 0; i < steam_hidden_n; i++)
         if (steam_hidden[i][0] == v && steam_hidden[i][1] == p) return 1;
     return 0;
+}
+
+static int steam_hidden_id(SDL_JoystickID id) {
+    uint16_t v, p;
+    raw_ids(id, &v, &p);
+    return steam_hidden_ids(v, p);
 }
 
 
@@ -519,32 +525,161 @@ static int has_motion(SDL_Gamepad *g) {
     return SDL_GamepadHasSensor(g, SDL_SENSOR_GYRO) && SDL_GamepadHasSensor(g, SDL_SENSOR_ACCEL);
 }
 
-// A gamepad Steam did not hide is connected (Steam's virtual pad, or another controller).
+// SDL lists as gamepads only the joysticks it has a mapping for (its built-in list, SDL_GAMECONTROLLERCONFIG and
+// gamecontrollerdb.txt), so an older DirectInput or HID pad stays unopened. When scan_pads found no mapped gamepad,
+// open_generic_pad takes the first joystick that could be a gamepad (type unknown or gamepad, at least 2 axes and 4
+// buttons; wheels and flight sticks SDL knows as such, guitars, drums and the like stay out), registers a guessed
+// mapping for it (pad_generic_mapping) and opens it. Steam-hidden controllers stay with scan_pads. A joystick that
+// fails once is not tried again (ids are not reused), so the rescan every RESCAN_MS stays quiet; a registered mapping
+// stays, so the joystick is a plain gamepad from then on, also after a reconnect, and pad_generic_named knows it by
+// the name the mapping gives it.
+//
+// A device SDL types as unknown can also be a flight stick or a wheel with pedals; the usual sign is an axis that
+// rests off centre (a throttle at one end, pedals at -32768), which as a stick would hold the camera or Link at full
+// tilt. generic_pad_try therefore refuses a joystick whose axes 0 to 3 do not rest within AXIS_REST_MAX (a quarter of
+// full tilt) of the centre. A device that rests centred passes that check.
+enum { REFUSED_MAX = 64, OPEN_FAILED_MAX = 16, AXIS_REST_MAX = 8192 };
+static SDL_JoystickID refused[REFUSED_MAX];          // joysticks open_generic_pad turned down, newest first
+static SDL_JoystickID open_failed[OPEN_FAILED_MAX];  // gamepads SDL_OpenGamepad failed on, newest first
+
+static int ring_has(const SDL_JoystickID *ring, int len, SDL_JoystickID id) {
+    for (int k = 0; k < len; k++)
+        if (ring[k] == id) return 1;
+    return 0;
+}
+
+static void ring_add(SDL_JoystickID *ring, int len, SDL_JoystickID id) {
+    memmove(ring + 1, ring, (size_t)(len - 1) * sizeof ring[0]);
+    ring[0] = id;
+}
+
+static int id_refused(SDL_JoystickID id) { return ring_has(refused, REFUSED_MAX, id); }
+static int id_open_failed(SDL_JoystickID id) { return ring_has(open_failed, OPEN_FAILED_MAX, id); }
+
+// The gamepad has the generic mapping this file registered (once registered, SDL lists it among the gamepads).
+static int generic_pad_id(SDL_JoystickID id) { return pad_generic_named(SDL_GetGamepadNameForID(id)); }
+
+// The registering and opening for one joystick; NULL when it is not shaped like a gamepad, rests off centre or SDL
+// refuses. The caller remembers the id as refused then.
+static SDL_Gamepad *generic_pad_try(SDL_JoystickID id, SDL_GUID guid, uint16_t v, uint16_t p) {
+    const char *name = SDL_GetJoystickNameForID(id);
+    // SDL_OpenJoystick runs the driver's first update (a DirectInput device reads its full state there), so the
+    // initial state of each axis is its rest position. The handle stays open until SDL_OpenGamepad has its own: SDL
+    // reuses an open joystick, where a second open of a DirectInput device would take the device again.
+    SDL_Joystick *joy = SDL_OpenJoystick(id);
+    if (!joy) return NULL;
+    int axes = SDL_GetNumJoystickAxes(joy), buttons = SDL_GetNumJoystickButtons(joy), hats = SDL_GetNumJoystickHats(joy);
+    int rest[6], off = -1;
+    for (int i = 0; i < 6; i++) {
+        Sint16 s;
+        rest[i] = i < axes && SDL_GetJoystickAxisInitialState(joy, i, &s) ? s : i < 4 ? 0 : PAD_GENERIC_REST_UNKNOWN;
+        if (i < 4 && off < 0 && (rest[i] > AXIS_REST_MAX || rest[i] < -AXIS_REST_MAX)) off = i;
+    }
+    char text[33], mapping[1024];
+    SDL_GUIDToString(guid, text, sizeof text);
+    SDL_Gamepad *g = NULL;
+    if (off >= 0) {
+        rt_log("input: \"%s\" %04x:%04x is not taken as a gamepad: axis %d rests at %d (a flight stick, wheel or similar)",
+               name ? name : "?", v, p, off, rest[off]);
+    } else if (pad_generic_mapping(mapping, sizeof mapping, text, name, axes, buttons, hats, rest[4], rest[5])) {
+        if (SDL_AddGamepadMapping(mapping) < 0 || !(g = SDL_OpenGamepad(id)))
+            rt_log("input: \"%s\" %04x:%04x: the generic mapping was not accepted (%s)", name ? name : "?", v, p, SDL_GetError());
+        else
+            rt_log("input: \"%s\" %04x:%04x has no SDL mapping; using a generic one: %s (if it is wrong, add this "
+                   "controller's line to gamecontrollerdb.txt next to totk.exe, or move buttons with bind_ lines; "
+                   "docs/controls.md, \"Other controllers\")", name ? name : "?", v, p, mapping);
+    }
+    SDL_CloseJoystick(joy);
+    return g;
+}
+
+static SDL_Gamepad *open_generic_pad(void) {
+    SDL_Gamepad *g = NULL;
+    int n = 0;
+    SDL_JoystickID *ids = SDL_GetJoysticks(&n);
+    for (int i = 0; ids && i < n && !g; i++) {
+        SDL_JoystickID id = ids[i];
+        SDL_JoystickType type = SDL_GetJoystickTypeForID(id);
+        if (SDL_IsGamepad(id) || (type != SDL_JOYSTICK_TYPE_UNKNOWN && type != SDL_JOYSTICK_TYPE_GAMEPAD)) continue;
+        SDL_GUID guid = SDL_GetJoystickGUIDForID(id);
+        uint16_t v, p;
+        SDL_GetJoystickGUIDInfo(guid, &v, &p, NULL, NULL);
+        if (id_refused(id) || steam_hidden_ids(v, p)) continue;
+        g = generic_pad_try(id, guid, v, p);
+        if (!g) ring_add(refused, REFUSED_MAX, id);
+    }
+    SDL_free(ids);
+    return g;
+}
+
+// 0 for a gamepad SDL has a mapping for, 1 for one Steam hid (scan_pads' fallback), 2 for a joystick that has the
+// generic mapping open_generic_pad registered: scan_pads takes them in this order.
+static int pad_rank(SDL_JoystickID id) { return generic_pad_id(id) ? 2 : steam_hidden_id(id); }
+
+// A gamepad Steam did not hide is connected (Steam's virtual pad, or another controller), not one with a generic mapping.
 static int unhidden_pad_present(void) {
     int n = 0, found = 0;
     SDL_JoystickID *ids = SDL_GetGamepads(&n);
-    for (int i = 0; ids && i < n && !found; i++) found = !steam_hidden_id(ids[i]);
+    for (int i = 0; ids && i < n && !found; i++) found = pad_rank(ids[i]) == 0 && !id_refused(ids[i]);
     SDL_free(ids);
     return found;
+}
+
+// A gamepad with a real mapping (or Steam's) is connected and opens: the generic pad gives way to it. One that failed
+// to open does not count, or the generic pad would be closed for nothing every second.
+static int mapped_pad_present(void) {
+    int n = 0, found = 0;
+    SDL_JoystickID *ids = SDL_GetGamepads(&n);
+    for (int i = 0; ids && i < n && !found; i++) found = pad_rank(ids[i]) < 2 && !id_refused(ids[i]) && !id_open_failed(ids[i]);
+    SDL_free(ids);
+    return found;
+}
+
+// gamecontrollerdb.txt next to totk.exe: SDL GameControllerDB lines the player added for controllers SDL lacks. Read
+// after SDL_Init, which has taken SDL_GAMECONTROLLERCONFIG already; a line for the same controller replaces SDL's.
+// SDL_AddGamepadMappingsFromFile returns the number of new mappings: a line that replaces a mapping SDL had (its
+// built-in ones included) is applied but not counted, and a line without a comma after its platform field is skipped.
+static void load_mapping_file(void) {
+    static const char file[] = "gamecontrollerdb.txt";
+    char path[PLAT_PATH_MAX];
+    if (!plat_exe_path(path, sizeof path)) return;
+    char *cut = plat_last_sep(path);
+    if (!cut || cut + 1 + sizeof file > path + sizeof path) return;
+    memcpy(cut + 1, file, sizeof file);
+    if (!plat_file_exists(path)) return;
+    int n = SDL_AddGamepadMappingsFromFile(path);
+    if (n < 0) rt_log("input: %s could not be read (%s)", file, SDL_GetError());
+    else rt_log("input: %d new gamepad mapping(s) from %s", n, file);
 }
 
 // Open the first gamepad when none is open or the open one went away; logs once per change. A controller Steam hid
 // (steam_hidden) is taken only when no other gamepad is there, e.g. while Steam's virtual pad is not up yet, and gives
 // way to the virtual pad once it is (pad_physical looks again every RESCAN_MS while pad_hidden): otherwise Steam's
 // remapping would be lost for the session. The hidden controller then stays open for its sensors (motion_extra), so
-// its bias and orientation go on.
+// its bias and orientation go on. A pad that open_generic_pad gave a guessed mapping (pad_generic) likewise gives way to
+// a gamepad with a real mapping that shows up later (a Bluetooth pad, Steam's virtual pad): the generic one is closed
+// like a disconnected pad below, and the loop opens the newcomer, since it takes the generic joysticks last.
 static void scan_pads(void) {
+    int gave_way = 0;
     if (pad && SDL_GamepadConnected(pad)) {
-        if (!pad_hidden || !unhidden_pad_present()) return;
-        rt_log("input: Steam Input's virtual gamepad is up: buttons move to it from \"%s\"", SDL_GetGamepadName(pad));
-        if (!motion_extra && has_motion(pad)) motion_extra = pad;
-        else SDL_CloseGamepad(pad);
-        pad = NULL;
-        pad_hidden = 0;
-        plat_xchg32(&rumble_ready, 0);
-        rumble_cancel();
+        if (pad_generic) {
+            if (!mapped_pad_present()) return;
+            gave_way = 1;
+            rt_log("input: a gamepad with a mapping is connected: buttons move to it from the generic \"%s\"",
+                   SDL_GetGamepadName(pad));
+        } else {
+            if (!pad_hidden || !unhidden_pad_present()) return;
+            rt_log("input: Steam Input's virtual gamepad is up: buttons move to it from \"%s\"", SDL_GetGamepadName(pad));
+            if (!motion_extra && has_motion(pad)) motion_extra = pad;
+            else SDL_CloseGamepad(pad);
+            pad = NULL;
+            pad_hidden = 0;
+            plat_xchg32(&rumble_ready, 0);
+            rumble_cancel();
+        }
     }
     if (pad) {
+        pad_generic = 0;
         plat_xchg32(&rumble_ready, 0);
         rumble_cancel();
         SDL_CloseGamepad(pad); pad = NULL; sensor_pad = 0; sensor_ok = 0;
@@ -553,20 +688,27 @@ static void scan_pads(void) {
         calib_pad_name[0] = 0;
         plat_xchg32(&pad_layout_shown, -1);
         for (int i = 0; i < 4; i++) plat_xchg32(&pad_labels[i], PAD_LABEL_NONE);
-        rt_log("input: gamepad disconnected");
+        if (!gave_way) rt_log("input: gamepad disconnected");
     }
     int n = 0;
     SDL_JoystickID *ids = SDL_GetGamepads(&n);
-    for (int pass = 0; pass < 2 && !pad; pass++)
+    for (int pass = 0; pass < 3 && !pad; pass++)
         for (int i = 0; ids && i < n && !pad; i++)
-            if (steam_hidden_id(ids[i]) == pass) {
+            if (pad_rank(ids[i]) == pass && !id_refused(ids[i])) {
                 // The controller motion_source holds for its sensors serves as the pad too: one open handle
                 if (motion_extra && SDL_GetGamepadID(motion_extra) == ids[i]) { pad = motion_extra; motion_extra = NULL; }
                 else pad = SDL_OpenGamepad(ids[i]);
+                if (!pad && !id_open_failed(ids[i])) {
+                    // Tried again at each rescan while no pad is open, but logged once
+                    rt_log("input: gamepad \"%s\" could not be opened (%s)", SDL_GetGamepadNameForID(ids[i]), SDL_GetError());
+                    ring_add(open_failed, OPEN_FAILED_MAX, ids[i]);
+                }
             }
     SDL_free(ids);
+    if (!pad) pad = open_generic_pad();
     if (!pad) return;
     pad_hidden = steam_hidden_n && steam_hidden_id(SDL_GetGamepadID(pad));
+    pad_generic = generic_pad_id(SDL_GetGamepadID(pad));
     pad_rumble = SDL_GetBooleanProperty(SDL_GetGamepadProperties(pad), SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, false);
     plat_xchg32(&rumble_ready, pad_rumble);
     pad_east_a = SDL_GetGamepadButtonLabel(pad, SDL_GAMEPAD_BUTTON_EAST) == SDL_GAMEPAD_BUTTON_LABEL_A;
@@ -711,6 +853,7 @@ static void start(void) {
                strcmp(bg, "0") ? "Steam started the game; pad_background = 1 keeps it" : "pad_background = 0");
     if (!SDL_Init(SDL_INIT_GAMEPAD)) { state = -1; rt_log("input: SDL gamepad init failed (%s), keyboard only", SDL_GetError()); }
     else state = 1;
+    if (state == 1) load_mapping_file();
     if (state == 1) test_pad_attach();
     if (state == 1) {
         scan_pads();
@@ -831,7 +974,7 @@ static void wheel_route(uint64_t *bp, int32_t sl[2], int32_t sr[2]) {
 
 // Under lock, state 1: the open gamepad's inputs by position (pd[PAD_*] != 0 held); 0 without a connected gamepad.
 static int pad_physical(uint8_t pd[PAD_COUNT]) {
-    if ((!pad || !SDL_GamepadConnected(pad) || pad_hidden) && plat_now_ns() / 1000000u >= next_scan) { next_scan = plat_now_ns() / 1000000u + RESCAN_MS; scan_pads(); }
+    if ((!pad || !SDL_GamepadConnected(pad) || pad_hidden || pad_generic) && plat_now_ns() / 1000000u >= next_scan) { next_scan = plat_now_ns() / 1000000u + RESCAN_MS; scan_pads(); }
     SDL_UpdateGamepads();
     if (!pad || !SDL_GamepadConnected(pad)) return 0;
     for (int p = PAD_SOUTH; p < PAD_ZL; p++) pd[p] = SDL_GetGamepadButton(pad, pad_sdl[p]);
