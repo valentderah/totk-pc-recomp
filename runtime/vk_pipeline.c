@@ -1113,6 +1113,7 @@ static int add_stage(Bindings *B, const GfxShader *s, uint32_t off) {
             uint32_t binding = r[i].binding + off, count = r[i].count ? r[i].count : 1;
             B->b[B->n] = (VkDescriptorSetLayoutBinding){binding, t, count, bit, NULL};
             B->pb[B->n] = (VkPipeBinding){(uint16_t)binding, (uint8_t)stage, (uint8_t)k, t, (uint16_t)count, bit, &r[i]};
+            B->pb[B->n].rc = r[i];
             B->n++;
         }
     }
@@ -1335,6 +1336,27 @@ static uint32_t vs_outs(const GfxShader *vs, const GfxShader *fs, GfxShaderIo io
 
 // ---- pipeline cache table
 
+void vk_pipe_set_ranges(const VkPipeInfo *info, uint32_t lo[2], uint32_t hi[2]) {
+    uint32_t n_sets = info->n_sets ? info->n_sets : 1;
+    lo[0] = lo[1] = hi[0] = hi[1] = 0;
+    for (uint32_t s = 0, i0 = 0; s < n_sets && s < 2; s++) {
+        uint32_t i1 = i0;
+        while (i1 < info->n_bindings && (n_sets == 1 || info->bindings[i1].set == s)) i1++;
+        lo[s] = i0, hi[s] = i1, i0 = i1;
+    }
+}
+
+uint32_t vk_pipe_tex_mask(const VkPipeInfo *info) {
+    uint32_t m = 0;
+    for (uint32_t i = 0; i < info->n_bindings && i < 32; i++) {
+        const VkPipeBinding *b = &info->bindings[i];
+        if (b->kind == GFX_RES_TEX && b->type != VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER &&
+            b->type != VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER)
+            m |= 1u << i;
+    }
+    return m;
+}
+
 static Pipe *pipe_find(const void *key, size_t size, uint64_t h) {
     for (Pipe *p = pipes[h % PIPE_BUCKETS]; p; p = p->next)
         if (p->hash == h && p->key_size == size && MX_EQ(p->key, key, size)) return p;
@@ -1358,6 +1380,8 @@ static Pipe *pipe_add(const void *key, size_t size, uint64_t h, VkPipeline pipel
     p->info.push1 = l ? l->push1 : 0;
     p->info.n_sets = l && l->set1 ? 2 : 1;
     if (l) p->info.tpl[0] = l->tpl[0], p->info.tpl[1] = l->tpl[1];
+    vk_pipe_set_ranges(&p->info, p->info.set_lo, p->info.set_hi);
+    p->info.tex_mask = vk_pipe_tex_mask(&p->info);
     p->lay = l;
     Pipe **head = &pipes[h % PIPE_BUCKETS];
     p->next = *head;
@@ -3445,7 +3469,41 @@ static _Thread_local struct {
     uint32_t streams;
 } DC;
 
-uint32_t vk_pipeline_set_dynamic_delta(VkCommandBuffer cb, const VkPipeState *s, int valid, uint32_t *cmds) {
+// A vertex input kept with a pipeline instance (vk.h vk_pipeline_set_dynamic_delta): the vertex shader it was built for,
+// the bindings it reads and the descriptions, packed (a: n_attr attributes, then n_bind bindings).
+struct VkVtxIn {
+    const GfxShader *vs;
+    uint32_t streams, n_attr, n_bind;
+    VkVertexInputAttributeDescription2EXT a[];
+};
+static uint64_t vi_used, vi_made, vi_checked, vi_differ;   // vi_check's counts (vk_pipeline_vi_log)
+
+static const VkVertexInputBindingDescription2EXT *vi_binds(const VkVtxIn *k) {
+    return (const VkVertexInputBindingDescription2EXT *)(const void *)(k->a + k->n_attr);
+}
+
+static VkVtxIn *vi_keep(const GfxShader *vs, const VtxInput *v, uint32_t streams) {
+    VkVtxIn *k = malloc(sizeof *k + sizeof v->a[0] * v->n_attr + sizeof v->b[0] * v->n_bind);
+    if (!k) rt_fatal("vk_pipeline: out of memory (vertex input)");
+    k->vs = vs, k->streams = streams, k->n_attr = v->n_attr, k->n_bind = v->n_bind;
+    memcpy(k->a, v->a, sizeof v->a[0] * v->n_attr);
+    memcpy((void *)vi_binds(k), v->b, sizeof v->b[0] * v->n_bind);
+    return k;
+}
+
+static int vi_same(const VkVtxIn *k, const VtxInput *v, uint32_t streams) {
+    return k->streams == streams && k->n_attr == v->n_attr && k->n_bind == v->n_bind &&
+           !memcmp(k->a, v->a, sizeof v->a[0] * v->n_attr) && !memcmp(vi_binds(k), v->b, sizeof v->b[0] * v->n_bind);
+}
+
+void vk_pipeline_vi_log(void) {
+    rt_log("vk_pipeline: vertex input kept with the pipeline instance (TOTK_PIPE_KEEP: vertex input): %llu recorded from a kept one, "
+           "%llu kept, %llu compared with a build, %llu differed", (unsigned long long)vi_used,
+           (unsigned long long)vi_made, (unsigned long long)vi_checked, (unsigned long long)vi_differ);
+}
+
+uint32_t vk_pipeline_set_dynamic_delta(VkCommandBuffer cb, const VkPipeState *s, int valid, VkVtxIn **vi, int vi_check,
+                                       uint32_t *cmds) {
     *cmds = 0;
     if (!ensure_init()) return VK_PIPE_ALL_BINDINGS;
     if (!valid) {   // a new command buffer, or one whose dynamic state someone else set: everything, as before
@@ -3479,12 +3537,30 @@ uint32_t vk_pipeline_set_dynamic_delta(VkCommandBuffer cb, const VkPipeState *s,
     // (vertex_input): a draw that keeps all three keeps it, and the bindings it reads.
     if (s->vs != DC.vs || MX_NE(s->vattr, DC.vattr, sizeof DC.vattr) || MX_NE(s->vstream, DC.vstream, sizeof DC.vstream)) {
         uint32_t streams = VK_PIPE_ALL_BINDINGS;
-        if (s->vs) {
-            VtxInput vi;
-            vertex_input(s, &vi);
-            if (P.dyn_vi) rec_vertex_input(P.set_vi, cb, vi.n_bind, vi.b, vi.n_attr, vi.a), k++;
+        // TOTK_PIPE_VI: the instance's kept description, the one vertex_input made from the same three inputs
+        const VkVtxIn *kept = vi && *vi && (*vi)->vs == s->vs ? *vi : NULL;
+        if (s->vs && kept && !vi_check) {
+            if (P.dyn_vi) rec_vertex_input(P.set_vi, cb, kept->n_bind, vi_binds(kept), kept->n_attr, kept->a), k++;
+            streams = kept->streams;
+            vi_used++;
+        } else if (s->vs) {
+            VtxInput b;
+            vertex_input(s, &b);
+            if (P.dyn_vi) rec_vertex_input(P.set_vi, cb, b.n_bind, b.b, b.n_attr, b.a), k++;
             streams = 0;
-            for (uint32_t i = 0; i < vi.n_bind; i++) streams |= 1u << vi.b[i].binding;
+            for (uint32_t i = 0; i < b.n_bind; i++) streams |= 1u << b.b[i].binding;
+            if (kept) {   // check
+                vi_checked++;
+                if (!vi_same(kept, &b, streams)) {
+                    if (vi_differ++ < 8)
+                        rt_log("vk_pipeline: TOTK_PIPE_KEEP=check (vertex input): the kept vertex input of vertex shader %p differs from "
+                               "a build (%u/%u attributes, %u/%u bindings)", (const void *)s->vs, kept->n_attr, b.n_attr,
+                               kept->n_bind, b.n_bind);
+                    free(*vi), *vi = vi_keep(s->vs, &b, streams);
+                }
+            } else if (vi) {
+                free(*vi), *vi = vi_keep(s->vs, &b, streams), vi_made++;
+            }
         }
         DC.vs = s->vs, DC.streams = streams;
         MX_CPY(DC.vattr, s->vattr, sizeof DC.vattr), MX_CPY(DC.vstream, s->vstream, sizeof DC.vstream);
