@@ -14,6 +14,7 @@
 
 #include "amiibo.h"
 #include "cfg.h"
+#include "deck_imu.h"
 #include "fs.h"
 #include "gfx.h"
 #include "host.h"
@@ -696,6 +697,23 @@ static void probe_feedback(uint32_t pid, uint32_t style) {
     CHECK(before == 0 && upright_y && ms[0].dir[8] > 0.99,
           "fusion start and levelling: %d states before a reading, %d after (y up %d), z up %.3f after 1 s still",
           before, first, upright_y, (double)ms[0].dir[8]);
+
+    // The Steam Deck's state report (deck_gyro): flat on a table with a turn of 1000 degrees per second on x reads
+    // gravity (0, 0, -1) and that turn; a report of another type, a short one and one without motion give no sample
+    uint8_t rep[64] = {1, 0, 9, 64, 0x78, 0x56, 0x34, 0x12};
+    rep[28] = 0x00, rep[29] = 0x40;   // accelerometer z = 16384: 1 G
+    rep[30] = 0x00, rep[31] = 0x40;   // gyroscope x = 16384: 1000 degrees per second
+    DeckImuSample ds = {0};
+    uint32_t packet = 0;
+    CHECK(deck_imu_decode(rep, sizeof rep, &ds, &packet) && packet == 0x12345678 && ds.acc[0] == 0 && ds.acc[1] == 0 &&
+          ds.acc[2] == -1 && fabs(ds.gyro[0] - 17.453293) < 1e-5 && ds.gyro[1] == 0 && ds.gyro[2] == 0,
+          "Steam Deck report: packet %#x, acc %.3f %.3f %.3f, gyro %.3f %.3f %.3f", packet, ds.acc[0], ds.acc[1],
+          ds.acc[2], ds.gyro[0], ds.gyro[1], ds.gyro[2]);
+    CHECK(!deck_imu_decode(rep, 35, &ds, &packet), "a short Steam Deck report gives a sample");
+    rep[29] = 0;
+    CHECK(!deck_imu_decode(rep, sizeof rep, &ds, &packet), "a Steam Deck report without motion gives a sample");
+    rep[29] = 0x40, rep[2] = 4;
+    CHECK(!deck_imu_decode(rep, sizeof rep, &ds, &packet), "another Steam report gives a sample");
 
     // Drift at rest (gyro_auto_bias). Table noise is +-0.006 rad/s, a hand's +-0.03; drift is the yaw rate a
     // controller lying still reads, in rad/s, over the 10 s after the tracker had 10 s to learn.

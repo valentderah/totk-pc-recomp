@@ -153,6 +153,9 @@ int input_rumble_triggers_enabled(void);
 void input_motion_start(void);
 // TOTK_MOTION is not "0" (a live setting: read again when cfg_version changes). Off: the sensor reads at rest.
 int input_motion_enabled(void);
+// The Deck's own sensors can be read past Steam Input (deck_gyro): on Linux, while the buttons come from Steam's virtual
+// gamepad with the Steam Deck's controller behind it. The menu shows the setting's row only then.
+int input_deck_gyro_available(void);
 // The Controls tab's Calibrate gyro row: start a bias measurement on the open gamepad (starts the sensor thread when
 // the game has not yet). Callable from any thread.
 void input_motion_calibrate(void);
