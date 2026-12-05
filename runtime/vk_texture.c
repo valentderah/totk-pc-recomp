@@ -24,6 +24,7 @@
 #include "nvn_api.h"
 #include "nvn_hmap.h"
 #include "nvn_tex.h"
+#include "ov_hudtex.h"
 #include "tex.h"
 #include "vk.h"
 #include "vk_dlaa.h"
@@ -1278,6 +1279,8 @@ static void upload(Tex *e) {
     } else {
         n_uploads++, perf_count(PERF_CNT_TEX_UP);
     }
+    // the live prompts' button guide images (ov_hudtex.c) are found by their bytes on their first upload
+    ov_hudtex_upload(e->pub.addr, t->L.size, d->format, d->width, d->height, e->uploaded, e->pub.mirrored);
     e->wt_n = 0;
     e->uploaded = 1;
     e->n_up++;

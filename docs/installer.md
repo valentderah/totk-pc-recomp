@@ -98,8 +98,11 @@ loads the saves 1.4.3 wrote.
    and finishes.
    **PC prompts** (step `pc_prompts`): `romfs-patches-pc`, the keyboard and mouse prompts for `prompts = pc`, drawn
    from the `bind_` lines of `totk.ini` (`--binds`). Its key holds those lines, so a setup run after a change of the
-   bindings draws only these again. Optional like the Xbox prompts. All six 16:9 folders are always written, so a
-   switch of the prompts style at 16:9 needs no setup run.
+   bindings draws only these again. Optional like the Xbox prompts. When `totk.ini` has `prompts = live` on game
+   1.4.3, the step also draws `romfs-patches-live`, the live prompts (about 100 MB); otherwise it is not made by the
+   setup, and the game makes it in the background once Live is picked in the menu or at a start that asks for it,
+   ready from the next start (`runtime/romfs.c` `romfs_folders_prepare`). The other 16:9 folders are always written,
+   so a switch to any other prompts style at 16:9 needs no setup run.
    When the graphics driver crashes while building the shaders, `prepare_shaders.py` runs that part again without the
    variants it was building ([building.md](building.md), step 6), and the setup finishes with a warning that names how
    many were left out.

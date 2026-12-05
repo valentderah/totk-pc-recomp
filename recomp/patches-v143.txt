@@ -1323,3 +1323,16 @@ site lightning main 62b3d8 bd4ccd09 bd4ccd09 f001a52a f943e54a f940654a bd403942
 site lightning main 62b51c bd4ccd01 bd4ccd01 f001a52a f943e54a f940654a bd403942 1e2e1003 1e237842 1e220821   # ldr s1, [x8, #0xccc] (0.01)
 #   each: the game's load; adrp x10, main+0x3ad2000; ldr x10, [x10, #0x7c8]; ldr x10, [x10, #0xc8];
 #   ldr s3 (s2), [x10, #0x38] (ratio); fmov s4 (s3), #1.0; fminnm (ratio, 1.0); fmul (chance * ratio)
+
+# Live button prompts (runtime/ov_font.c pfont_capture, page +0xf40 and +0xf30). nn::font plots glyphs on demand
+# into a texture cache (main+0xcd8810) and keeps them there, keyed by character code; text already laid out points at
+# a glyph's cell. ov_font.c remaps button codes where the engine rasterizes (nn::fontll imports), so new glyphs take
+# the current prompt style; each time the game plots, ov_font.c plots first and rasterizes the button glyphs now in
+# the cache in every style, and a style change copies the right one into each glyph's own cell, so prompts already on
+# screen change on the next frame (as BOTW's prompts do). The plot has two callers, both covered: the cache's update
+# (main+0xcd87e8, in play), whose load of the cache the host function performs, and main+0xc624e8 (the title and
+# load screens), whose call of the plot it replaces. Both functions save x30 in their prologue, so the bl's link
+# write is harmless.
+set pfont    TOTK_PROMPTS_LIVE   1
+site pfont main cd87f8 f9406c00 94b81dd2    # ldr x0, [x0, #0xd8]
+site pfont main c624e8 9401d8ca 94b9f692    # bl main+0xcd8810 (x0: the cache)

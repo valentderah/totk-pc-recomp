@@ -488,12 +488,21 @@
 # windows, 0 pauses it, auto pauses it only when Steam started the game, so the Steam overlay and Steam's menus
 # (the Quick Access menu in SteamOS's Game Mode) get the gamepad while they are open. Read at start.
 # pad_background = auto
-# The buttons the game's prompts show: nintendo (the game's own), xbox (LB RB LT RT, Menu, View and a d-pad cross,
-# and A B X Y as labelled on the button pad_layout presses: with nintendo, A shows as B and X as Y), playstation
-# (○ × △ □, L1 R1 L2 R2, Options and Share, on the button pad_layout presses: with nintendo, A shows as ○), or pc
-# (the key or mouse button the keyboard defaults press each button with: E, Shift, Space, left click, Q, R, right
-# click, F, Tab, M, 1 to 4, W A S D, Ctrl, C, and the mouse for the right stick, whatever pad_layout). Read at start
-# (docs/controls.md, "Xbox and PlayStation button prompts", "PC button prompts").
+# With prompts = live (below; game 1.4.3), whose buttons the prompts show: one font holds every device's icons and the
+# prompts show the device in use, switching on the next frame, each button as bound (docs/controls.md, "Live button
+# prompts"). auto follows the device used last (the keyboard and mouse, the Steam Deck's controls or a Steam
+# Controller, an Xbox, PlayStation or Nintendo controller); the others always show that one. The Controls tab's Button
+# icons row. Changes take effect at once.
+# button_icons = auto
+# The buttons the game's prompts show, read at start (the Controls tab's Button prompts row): live (game 1.4.3; read
+# as nintendo before it) uses button_icons above, and the action button, its diamond, the button guide and the pause
+# menu's Basic Controls and Special Controls pages follow too. The others fix one device's and follow pad_layout but
+# not the bindings: nintendo (the game's own), xbox (LB RB LT RT, Menu, View and a d-pad cross, and A B X Y as
+# labelled on the button pad_layout presses: with nintendo, A shows as B and X as Y), playstation (○ × △ □, L1 R1 L2
+# R2, Options and Share, on the button pad_layout presses: with nintendo, A shows as ○), or pc (the key or mouse
+# button the keyboard defaults press each button with: E, Shift, Space, left click, Q, R, right click, F, Tab, M, 1 to
+# 4, W A S D, Ctrl, C, and the mouse for the right stick, whatever pad_layout) (docs/controls.md, "Xbox and
+# PlayStation button prompts", "PC button prompts").
 # prompts = nintendo
 # Gamepad stick dead zone in percent of full deflection (0 to 50). Raise it for a stick that drifts: inside the circle
 # the stick reads centred, and the rest of its travel is scaled to start there.
