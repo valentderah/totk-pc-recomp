@@ -293,6 +293,8 @@ typedef struct {
     VkPhysicalDeviceShaderFloat8FeaturesEXT f8;          // FSR 4 (vk_ffx.c)
 #endif
     VkPhysicalDeviceAntiLagFeaturesAMD al;
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR accel;
+    VkPhysicalDeviceRayQueryFeaturesKHR ray_query;
 } FeatureChain;
 
 static int create_device(void) {
@@ -399,6 +401,19 @@ static int create_device(void) {
             rt_log("Reflex: VK_NV_low_latency2 not available");
         }
     }
+    int rtao_capture = rt_knob("RTAO_CAPTURE", "0");
+    int rtao_scene = cfg_bool("TOTK_RTAO_EXPERIMENTAL");
+    int ray_query_exts = (vk_rtao_probe_requested || rtao_capture || rtao_scene) &&
+        has_ext(ep, ne, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) &&
+        has_ext(ep, ne, VK_KHR_RAY_QUERY_EXTENSION_NAME) &&
+        has_ext(ep, ne, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+    if (ray_query_exts) {
+        ext[n_ext++] = VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME;
+        ext[n_ext++] = VK_KHR_RAY_QUERY_EXTENSION_NAME;
+        ext[n_ext++] = VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME;
+        CHAIN(accel, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR);
+        CHAIN(ray_query, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR);
+    }
     // Graphics pipeline library: chained last so it can be dropped again when vk_caps_gpl declines it.
     void **gpl_link = NULL;
     if (has_ext(ep, ne, VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME) && has_ext(ep, ne, VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME)) {
@@ -443,6 +458,17 @@ static int create_device(void) {
            : !ab_want ? "off (TOTK_ADDR_REPORT=1 turns it on; it slows recording on some drivers)"
                       : "unavailable (no VK_EXT_device_address_binding_report)");
     g_vk.has_buffer_device_address = c->f12.bufferDeviceAddress;
+    g_vk.has_ray_query = ray_query_exts && c->f12.bufferDeviceAddress && c->accel.accelerationStructure && c->ray_query.rayQuery;
+    g_vk.rtao_capture = rtao_capture && g_vk.has_transform_feedback && c->xfb.transformFeedback;
+    g_vk.rtao_scene = rtao_scene && g_vk.has_transform_feedback && c->xfb.transformFeedback && g_vk.has_ray_query;
+    if (ray_query_exts) {
+        c->accel.accelerationStructure = g_vk.has_ray_query;
+        c->accel.accelerationStructureCaptureReplay = VK_FALSE;
+        c->accel.accelerationStructureIndirectBuild = VK_FALSE;
+        c->accel.accelerationStructureHostCommands = VK_FALSE;
+        c->accel.descriptorBindingAccelerationStructureUpdateAfterBind = VK_FALSE;
+        c->ray_query.rayQuery = g_vk.has_ray_query;
+    }
     // VkPresentIdKHR on a present needs the presentId feature, not just the extension
     if (g_vk.has_nv_reflex && !c->pid.presentId) {
         g_vk.has_nv_reflex = 0;
@@ -520,6 +546,8 @@ static long g_errors_total;     // outlives the device so the probe can print it
 static void destroy_all(void) {
     gfx_window_release_vk();
     if (g_vk.device) vkDeviceWaitIdle(g_vk.device);
+    if (g_vk.rtao_scene) vk_rtao_release(&g_vk);
+    if (g_ready) vk_contact_release();
     if (g_vk.device) vk_fg_release();
     if (g_vk.device) fsr3_release();
     if (g_vk.device) vk_ffx_release();
@@ -548,9 +576,12 @@ int vk_init(void) {
     vk_memx_init();
     if (!g_ready) {
         memset(&g_vk, 0, sizeof g_vk);
-        if (create_instance() && pick_device() && create_device())
-            g_ready = 1, vk_mem_host_probe(), vk_upload_pools_init(), vk_headroom_start(), vk_dlaa_init(), vk_fg_init();
-        else destroy_all();
+        if (create_instance() && pick_device() && create_device()) {
+            g_ready = 1;
+            vk_mem_host_probe(), vk_upload_pools_init(), vk_headroom_start(), vk_dlaa_init(), vk_fg_init();
+            vk_contact_prepare();
+            vk_rtao_prepare(&g_vk);
+        } else destroy_all();
     }
     int ok = g_ready;
     plat_mutex_unlock(&g_lock);

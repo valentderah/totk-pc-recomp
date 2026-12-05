@@ -1,0 +1,152 @@
+#version 450
+// RTAO temporal accumulation at half resolution, between the rays (rtao_visibility.comp) and the spatial filter
+// (rtao_composite.comp). Each sample's view-space position goes through last frame's camera (rel: last frame's view
+// times the inverse of this frame's, vk_rtao.c) to where last frame saw it; history there counts where its depth agrees,
+// is clamped into the spread of this frame's nearby samples on the same surface, and blends with this frame's rays.
+// The rays turn from frame to frame while history holds (vk_rtao.c rays.y), so the blend averages different rays: a
+// still camera converges instead of keeping the same noise, and a moving one keeps about ten frames of rays.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D linear_depth;
+layout(std430, binding = 1) readonly buffer Current { float occlusion[]; } current;
+layout(std430, binding = 2) readonly buffer HistoryIn { vec4 texel[]; } past;     // x occlusion, y frames, z metres, w valid
+layout(std430, binding = 3) writeonly buffer HistoryOut { vec4 texel[]; } next;
+layout(std430, binding = 4) writeonly buffer Resolved { float occlusion[]; } resolved;
+// RTGI (flags.z > 0): this frame's bounce light (rtao_visibility.comp), its history in and out, and the blend the
+// composite filters. The bounce follows the occlusion's reprojection, weights and frame count.
+layout(std430, binding = 5) readonly buffer BounceCurrent { vec4 light[]; } bounce;
+layout(std430, binding = 6) readonly buffer BounceIn { vec4 light[]; } bounce_past;
+layout(std430, binding = 7) writeonly buffer BounceOut { vec4 light[]; } bounce_next;
+layout(std430, binding = 8) writeonly buffer BounceResolved { vec4 light[]; } bounce_resolved;
+// proj, viewport, size, offset as rtao_visibility.comp (size.w the debug view). rel: rows of the view-to-view transform.
+// last: last frame's projection scale xy and offset zw. flags.x: 1 when the history and rel are valid, z: RTGI on.
+layout(push_constant) uniform Params {
+    vec4 proj; vec4 viewport; vec4 size; vec4 offset; vec4 rel[3]; vec4 last; vec4 flags;
+} pc;
+
+// flags.y (TOTK_RTAO_DENOISE) bits: 1 nearby history for a missed reprojection, 2 a start from the neighbourhood's
+// mean, 4 twenty frames of history instead of ten.
+bool denoise(int bit) { return (int(pc.flags.y) & bit) != 0; }
+float FRAMES() { return denoise(4) ? 20.0 : 10.0; }   // the most frames history weighs
+// The resolved value goes to the composite as frames * 2 + min(value, 0.999), so the spatial filter can widen where
+// history is short (rtao_composite.comp decodes it; values below 2 are raw rays without history).
+float pack(float value, float frames) { return 2.0 * floor(frames + 0.5) + clamp(value, 0.0, 0.999); }
+
+float depth_at(ivec2 pixel) {
+    pixel = clamp(pixel, ivec2(0), ivec2(pc.size.xy) - 1);
+    return pc.offset.w + texelFetch(linear_depth, pixel, 0).x * (pc.proj.z - pc.offset.w);
+}
+
+vec3 position_at(ivec2 pixel) {
+    float z = depth_at(pixel);
+    vec2 ndc = (vec2(pixel) + 0.5 - pc.viewport.xy) / pc.viewport.zw * 2.0 - 1.0;
+    return vec3((ndc + pc.offset.xy) * z / pc.proj.xy, -z);
+}
+
+void main() {
+    ivec2 q = ivec2(gl_GlobalInvocationID.xy), half_size = (ivec2(pc.size.xy) + 1) / 2;
+    if (any(greaterThanEqual(q, half_size))) return;
+    uint index = uint(q.y * half_size.x + q.x);
+    float value = current.occlusion[index];
+    const bool gi = pc.flags.z > 0.0;
+    vec3 light = gi ? bounce.light[index].rgb : vec3(0);
+    ivec2 pixel = min(q * 2 + 1, ivec2(pc.size.xy) - 1);
+    vec3 p = position_at(pixel);
+    float z = -p.z;
+    if (pc.size.w == 2.0 || !(z > 0.05 && z < 80.0)) {   // the hit-type view stays raw; sky and far keep no history
+        next.texel[index] = vec4(0);
+        resolved.occlusion[index] = value;
+        if (gi) bounce_next.light[index] = vec4(0), bounce_resolved.light[index] = vec4(light, 0);
+        return;
+    }
+    // This frame's samples on the same surface nearby: their mean and spread bound what history may say.
+    float m1 = 0.0, m2 = 0.0, n = 0.0;
+    vec3 b1 = vec3(0), b2 = vec3(0);
+    for (int y = -1; y <= 1; y++) {
+        for (int x = -1; x <= 1; x++) {
+            ivec2 o = clamp(q + ivec2(x, y), ivec2(0), half_size - 1);
+            if (abs(depth_at(min(o * 2 + 1, ivec2(pc.size.xy) - 1)) - z) > 0.05 + 0.03 * z) continue;
+            float v = current.occlusion[o.y * half_size.x + o.x];
+            m1 += v;
+            m2 += v * v;
+            n += 1.0;
+            if (gi) {
+                vec3 b = bounce.light[o.y * half_size.x + o.x].rgb;
+                b1 += b;
+                b2 += b * b;
+            }
+        }
+    }
+    float mean = m1 / n, spread = sqrt(max(m2 / n - mean * mean, 0.0));
+    float lo = mean - 1.5 * spread - 0.03, hi = mean + 1.5 * spread + 0.03;
+    vec3 bmean = b1 / n, bspread = sqrt(max(b2 / n - bmean * bmean, vec3(0)));
+    // The bounce's bounds are wider than the occlusion's: few of a sample's rays find their hit on screen, so this
+    // frame's neighbourhood is noisier than the light it averages to.
+    vec3 blo = max(bmean - 2.0 * bspread - 0.02 * bmean, vec3(0)), bhi = bmean + 2.0 * bspread + 0.02 * bmean + 1e-4;
+    vec3 bhistory = light;
+
+    float frames = 1.0, history = value;
+    if (pc.flags.x > 0.0) {
+        vec3 seen = vec3(dot(pc.rel[0], vec4(p, 1)), dot(pc.rel[1], vec4(p, 1)), dot(pc.rel[2], vec4(p, 1)));
+        if (seen.z < -0.05) {
+            vec2 ndc = seen.xy * pc.last.xy / -seen.z - pc.last.zw;
+            vec2 at = (ndc + 1.0) * 0.5 * pc.viewport.zw + pc.viewport.xy;   // pixel coordinates, centres at +0.5
+            vec2 h = (at - 1.5) * 0.5;                                      // half-resolution sample q sits at 2q + 1.5
+            ivec2 base = ivec2(floor(h));
+            vec2 f = h - vec2(base);
+            float tolerance = 0.03 + 0.02 * -seen.z;
+            float weight = 0.0, sum = 0.0, count = 0.0;
+            vec3 bsum = vec3(0);
+            for (int j = 0; j < 4; j++) {
+                ivec2 o = base + ivec2(j & 1, j >> 1);
+                if (any(lessThan(o, ivec2(0))) || any(greaterThanEqual(o, half_size))) continue;
+                vec4 old = past.texel[o.y * half_size.x + o.x];
+                if (old.w <= 0.0 || abs(old.z + seen.z) > tolerance) continue;   // another surface, or none, last frame
+                float w = ((j & 1) != 0 ? f.x : 1.0 - f.x) * ((j >> 1) != 0 ? f.y : 1.0 - f.y);
+                weight += w;
+                sum += w * old.x;
+                count += w * old.y;
+                if (gi) bsum += w * bounce_past.light[o.y * half_size.x + o.x].rgb;
+            }
+            // None of the four agrees: a swaying blade or a leaf's edge moved off the sample it covered last frame. The
+            // nearest depth among the 4x4 around it, within twice the tolerance, still describes the same surface well
+            // enough to start from, but only as a few frames' worth, so this frame's rays take over quickly.
+            if (weight <= 0.05 && denoise(1)) {
+                float best = 2.0 * tolerance;
+                for (int j = 0; j < 16; j++) {
+                    ivec2 o = base + ivec2(j & 3, j >> 2) - 1;
+                    if (any(lessThan(o, ivec2(0))) || any(greaterThanEqual(o, half_size))) continue;
+                    vec4 old = past.texel[o.y * half_size.x + o.x];
+                    float miss = abs(old.z + seen.z);
+                    if (old.w <= 0.0 || miss >= best) continue;
+                    best = miss;
+                    weight = 1.0, sum = old.x, count = min(old.y, 4.0);
+                    if (gi) bsum = bounce_past.light[o.y * half_size.x + o.x].rgb;
+                }
+            }
+            if (weight > 0.05) {
+                float kept = sum / weight, clamped = clamp(kept, lo, hi);
+                frames = min(count / weight + 1.0, FRAMES());
+                // History the clamp had to move far no longer describes this place (something moved over it): it
+                // weighs as if only a few frames old, so the new rays take over within a few frames.
+                if (abs(clamped - kept) > 0.1) frames = min(frames, 3.0);
+                history = clamped;
+                if (gi) bhistory = clamp(bsum / weight, blo, bhi);
+            }
+        }
+    }
+    // No history at all (just uncovered, or the first frame): start from this frame's samples on the same surface
+    // nearby instead of one sample's rays, which is what made fresh grass pixels sparkle. It counts as a couple of frames.
+    if (frames == 1.0 && n > 1.0 && denoise(2)) {
+        history = mean, frames = 1.0 + min(n - 1.0, 4.0) * 0.25;
+        bhistory = bmean;
+    }
+    float blended = mix(history, value, 1.0 / frames);
+    if (gi) {
+        vec3 b = mix(bhistory, light, 1.0 / frames);
+        bounce_next.light[index] = vec4(b, 0);
+        bounce_resolved.light[index] = vec4(b, 0);
+    }
+    next.texel[index] = vec4(blended, frames, z, 1.0);
+    // TOTK_RTAO_DEBUG=3: the frames each sample's history holds, 1 (black) to FRAMES (white).
+    resolved.occlusion[index] = pc.size.w == 3.0 ? (frames - 1.0) / (FRAMES() - 1.0) : pack(blended, frames);
+}

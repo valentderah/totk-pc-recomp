@@ -71,7 +71,7 @@ enum {
     R_SetRasterizerDiscardEnable, R_SetScissorWithCount, R_SetStencilCompareMask, R_SetStencilOp, R_SetStencilReference,
     R_SetStencilTestEnable, R_SetStencilWriteMask, R_SetViewportWithCount, R_WriteTimestamp, R_WriteTimestamp2,
     R_PushTpl, R_Push, R_VertexInput, R_Bool, R_PolygonMode, R_BlendEnable, R_BlendEquation, R_WriteMask, R_EndCb,
-    R_PassMark, R_BeginCb, R_Submit, R_SetTpl,
+    R_PassMark, R_BeginCb, R_Submit, R_XfbBegin, R_XfbEnd, R_BuildAccel, R_SetTpl,
 };
 
 static uint64_t now_ns(void) { return plat_now_ns(); }
@@ -932,6 +932,58 @@ TARGET_CMD(rec_blend_enable, R_BlendEnable, PFN_vkCmdSetColorBlendEnableEXT, VkB
 TARGET_CMD(rec_blend_equation, R_BlendEquation, PFN_vkCmdSetColorBlendEquationEXT, VkColorBlendEquationEXT)
 TARGET_CMD(rec_write_mask, R_WriteMask, PFN_vkCmdSetColorWriteMaskEXT, VkColorComponentFlags)
 
+typedef struct {
+    PFN_vkCmdBindTransformFeedbackBuffersEXT bind;
+    PFN_vkCmdBeginTransformFeedbackEXT begin;
+    VkBuffer buffer;
+    VkDeviceSize offset, size;
+} A_XfbBegin;
+
+static void xfb_begin_now(VkCommandBuffer cb, const A_XfbBegin *a) {
+    a->bind(cb, 0, 1, &a->buffer, &a->offset, &a->size);
+    a->begin(cb, 0, 0, NULL, NULL);
+}
+
+void rec_xfb_begin(PFN_vkCmdBindTransformFeedbackBuffersEXT bind, PFN_vkCmdBeginTransformFeedbackEXT begin,
+                   VkCommandBuffer cb, VkBuffer buffer, VkDeviceSize offset, VkDeviceSize size) {
+    const A_XfbBegin args = {bind, begin, buffer, offset, size};
+    if (!OWNED(cb)) { xfb_begin_now(cb, &args); return; }
+    A_XfbBegin *a = put(R_XfbBegin, sizeof *a);
+    *a = args;
+    pub();
+}
+
+void rec_xfb_end(PFN_vkCmdEndTransformFeedbackEXT end, VkCommandBuffer cb) {
+    if (!OWNED(cb)) { end(cb, 0, 0, NULL, NULL); return; }
+    PFN_vkCmdEndTransformFeedbackEXT *a = put(R_XfbEnd, sizeof *a);
+    *a = end;
+    pub();
+}
+
+typedef struct {
+    PFN_vkCmdBuildAccelerationStructuresKHR fn;
+    VkAccelerationStructureBuildGeometryInfoKHR info;
+    VkAccelerationStructureGeometryKHR geometry;
+    VkAccelerationStructureBuildRangeInfoKHR range;
+} A_BuildAccel;
+
+static void build_accel_now(VkCommandBuffer cb, A_BuildAccel *a) {
+    a->info.pGeometries = &a->geometry;
+    const VkAccelerationStructureBuildRangeInfoKHR *range = &a->range;
+    a->fn(cb, 1, &a->info, &range);
+}
+
+// The RTAO builds have one unchained geometry. Copy it into the packet with its range.
+void rec_build_accel(PFN_vkCmdBuildAccelerationStructuresKHR fn, VkCommandBuffer cb,
+                     const VkAccelerationStructureBuildGeometryInfoKHR *info, uint32_t primitives) {
+    A_BuildAccel args = {.fn = fn, .info = *info, .geometry = *info->pGeometries, .range.primitiveCount = primitives};
+    if (!OWNED(cb)) { build_accel_now(cb, &args); return; }
+    A_BuildAccel *a = put(R_BuildAccel, sizeof *a);
+    *a = args;
+    pub();
+}
+
+
 // ---- the recorder's side
 
 static void exec_packet(uint32_t op, void *p) {
@@ -1021,6 +1073,9 @@ static void exec_packet(uint32_t op, void *p) {
     case R_BlendEquation: { A_Targets *a = p; ((PFN_vkCmdSetColorBlendEquationEXT)a->fn)(cb, a->first, a->n, a->v); break; }
     case R_WriteMask: { A_Targets *a = p; ((PFN_vkCmdSetColorWriteMaskEXT)a->fn)(cb, a->first, a->n, a->v); break; }
     case R_PassMark: { A_PassMark *a = p; vk_pass_mark_cmd(cb, a->id, a->end); break; }
+    case R_XfbBegin: xfb_begin_now(cb, p); break;
+    case R_XfbEnd: (*(PFN_vkCmdEndTransformFeedbackEXT *)p)(cb, 0, 0, NULL, NULL); break;
+    case R_BuildAccel: build_accel_now(cb, p); break;
     case R_EndCb: {
         A_EndCb *a = p;
         if (a->kind) vk_crumb(cb, a->kind, a->n);

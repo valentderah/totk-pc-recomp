@@ -1136,6 +1136,17 @@ static void note_camera(const VkExec *ex) {
     }
 }
 
+// For RTAO's temporal history (vk_rtao.c): the scene camera's view matrix noted so far this frame, rows 0-2 of its
+// block (world to view, three rows of four). 0 while neither DLSS nor frame generation follows the scene, or before a
+// scene draw named the camera this frame.
+int vk_dlaa_scene_view(float view[12]) {
+    if (!track() || !D.cam_addr) return 0;
+    const float *v = (const float *)vk_usnap_bytes(D.cam_addr, 48);
+    if (!v) return 0;
+    memcpy(view, v, 48);
+    return 1;
+}
+
 void vk_dlaa_draw(VkExec *ex) {
     if (!track() || ended_at(ex)) return;
     static int survey = -1;   // TOTK_DLAA_SURVEY=1 (test): what is drawn into the armed light target
