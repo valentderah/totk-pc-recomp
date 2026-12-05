@@ -43,6 +43,7 @@
 #include "romfs_path.h"
 #include "audio_cat.h"
 #include "platform/platform.h"
+#include "prompts_live.h"
 #include "restbl.h"
 #include "sha256.h"
 
@@ -1077,12 +1078,16 @@ static void camera_overlay(void) {
 // did not load (ROMFS_PROMPTS_*). The menu compares them with the settings in effect (ui/menu.cpp prompts_note).
 // Each folder keeps its name, but at a game resolution of another shape than 16:9 its files come from dir,
 // <name>-<w>x<h> (overlay_init), and ready is that one's.
-#define PROMPTS_FOLDERS 5   // the two Xbox folders, the two PlayStation ones, the PC one (overlay_init)
+#define PROMPTS_FOLDERS 6   // the two Xbox folders, the two PlayStation ones, the PC one, the live one (overlay_init)
 static struct { const char *name; int ready; char dir[64]; } prompts_folders[PROMPTS_FOLDERS];
+// prompts_wanted: the folder the settings asked for at start (the live one for every style on 1.4.3);
+// prompts_loaded: the one loaded, which is the folder of the start-time style when live was wanted but could not run
 static const char *prompts_wanted, *prompts_loaded;
-static int prompts_off;
+static int prompts_off;       // why prompts_wanted did not load (ROMFS_PROMPTS_*)
+static char live_dir[2100];   // the loaded live folder's path (live prompts), "" when another one or none loaded
 
 const char *romfs_prompts(void) { return prompts_loaded; }
+const char *romfs_prompts_live_dir(void) { return prompts_loaded && live_dir[0] ? live_dir : NULL; }
 
 static int auto_pick;   // what prompts = auto resolved to, set by auto_resolve
 
@@ -1104,12 +1109,62 @@ static void auto_resolve(void *arg) {
 
 static int prompts_setting(void) { return input_prompts_pick(cfg_get("TOTK_PROMPTS"), cfg_value("TOTK_PAD_LAYOUT")); }
 
+static const char *prompts_style_name(int pick) {
+    return pick == PROMPTS_PC            ? "keyboard and mouse"
+           : pick == PROMPTS_PLAYSTATION ? "PlayStation"
+           : pick == PROMPTS_LIVE        ? "live (every style)"
+           : pick == PROMPTS_NINTENDO    ? "Nintendo"
+                                         : "Xbox";
+}
+
+static const char *setting_name(int setting) {
+    return setting == PROMPTS_AUTO          ? "auto"
+           : setting == PROMPTS_PC          ? "pc"
+           : setting == PROMPTS_PLAYSTATION ? "playstation"
+           : setting == PROMPTS_XBOX        ? "xbox"
+                                            : "nintendo";
+}
+
+// An install of an older setup also has the folders of the single styles (input_prompts_folder: Xbox, PlayStation, PC).
+// With the live folder in use they are not loaded, but they are the fallback: a start where prompts-live.bin is missing
+// or damaged loads the one of the style at start.
+static void older_folders_log(void) {
+    char list[256] = "";
+    for (int i = 0; i < PROMPTS_FOLDERS - 1; i++) {
+        size_t n = strlen(list);
+        if (prompts_folders[i].ready && n < sizeof list - 48)
+            snprintf(list + n, sizeof list - n, "%s%s", n ? ", " : "", prompts_folders[i].name);
+    }
+    if (*list)
+        rt_log("prompts: the single-style prompt folders (%s) are not loaded; they stay as the fallback when "
+               "prompts-live.bin is missing or damaged", list);
+}
+
+// 1 unless folder (a name in base) is a live folder, romfs-patches-live or a shaped one, without a valid
+// prompts-live.bin: such a folder is not ready, so the background generator makes it again.
+static int live_side_ok(const char *base, const char *folder) {
+    const char *live = input_prompts_folder(PROMPTS_LIVE, 0);
+    char path[2400];
+    if (rt_game_version != 143 || !live || !folder || strncmp(folder, live, strlen(live))) return 1;
+    return snprintf(path, sizeof path, "%s/%s", base, folder) < (int)sizeof path && prompts_live_folder_ok(path);
+}
+
 int romfs_prompts_pick(void) {
     static PlatOnce once = PLAT_ONCE_INIT;
     int pick = prompts_setting();
     if (pick != PROMPTS_AUTO) return pick;
     plat_once(&once, auto_resolve, NULL);
     return auto_pick;
+}
+
+// On 1.4.3 every value of the setting (auto, nintendo, xbox, playstation, pc) comes from the live folder, so none needs a
+// restart: nintendo is its variant 0, the game's own prompts (prompts_live.c). Without a usable live folder (overlay_init)
+// nintendo loads the plain romfs-patches and the others their own folders.
+static int live_style(void) { return rt_game_version == 143; }
+
+const char *romfs_prompts_want(void) {
+    if (live_style()) return input_prompts_folder(PROMPTS_LIVE, 0);
+    return input_prompts_folder(romfs_prompts_pick(), cfg_value("TOTK_PAD_LAYOUT"));
 }
 
 int romfs_prompts_ready(const char *folder) {
@@ -1206,8 +1261,14 @@ static void overlay_init(void) {
     // (input_prompts_folder): the same patches with Xbox or PlayStation button icons (make_romfs_patches.py
     // --prompts); prompts = pc takes romfs-patches-pc whatever the pad layout. prompts = auto is one of those four
     // for the controller connected now (romfs_prompts_pick; input.c only looks at SDL's gamepads for it, input starts
-    // later on the thread that polls it). The game reads the archives once at
-    // boot, so the prompts stay until restart even though the layout itself changes live. Each folder replaces
+    // later on the thread that polls it). On 1.4.3 all five values (auto, nintendo, xbox, playstation, pc) take
+    // romfs-patches-live instead, one folder with every style, when it and its side file are there (prompts_live.c
+    // prompts_live_prepare): prompts_live.c shows the variant the setting calls for (the style of the input in use
+    // under auto, its own otherwise, the game's own variant 0 for nintendo) and starts with this pick's style. Without
+    // a usable live folder each takes its own folder as on the other game versions (nintendo: the plain romfs-patches
+    // and the game's own prompts). On the other versions the prompts folder stays until restart, as the game
+    // reads the archives once at
+    // boot, even though the layout itself changes live. Each folder replaces
     // romfs-patches as a whole. At a game resolution of another shape the prompts come from <folder>-<w>x<h>
     // (make_romfs_patches.py --prompts <style> --aspect): it carries that shape's UI layout too, so it replaces
     // romfs-patches-<w>x<h> as the folder replaces romfs-patches. Without it the Switch prompts stay with the shape's
@@ -1242,23 +1303,29 @@ static void overlay_init(void) {
     for (int i = 0; i < PROMPTS_FOLDERS; i++) {
         const char *name = i < 2 ? input_prompts_folder(PROMPTS_XBOX, layouts[i])
                           : i < 4 ? input_prompts_folder(PROMPTS_PLAYSTATION, layouts[i - 2])
-                                  : input_prompts_folder(PROMPTS_PC, 0);
+                          : i < 5 ? input_prompts_folder(PROMPTS_PC, 0)
+                                  : input_prompts_folder(PROMPTS_LIVE, 0);
         char *dir = prompts_folders[i].dir;
         prompts_folders[i].name = name;
         if (wide) {
             prompts_folders[i].ready = selected_shape(index_dir, name, out[0], out[1], dir,
                                                       sizeof prompts_folders[i].dir, 1);
-            continue;
+        } else {
+            snprintf(dir, sizeof prompts_folders[i].dir, "%s", name);
+            prompts_folders[i].ready = snprintf(path, sizeof path, "%s/%s/manifest.tsv", index_dir, dir) < (int)sizeof path &&
+                                       plat_file_exists(path);
         }
-        snprintf(dir, sizeof prompts_folders[i].dir, "%s", name);
-        prompts_folders[i].ready =
-            snprintf(path, sizeof path, "%s/%s/manifest.tsv", index_dir, dir) < (int)sizeof path && plat_file_exists(path);
+        if (prompts_folders[i].ready && !live_side_ok(index_dir, dir)) prompts_folders[i].ready = 0;
     }
     const char *layout = cfg_value("TOTK_PAD_LAYOUT");
-    int pick = romfs_prompts_pick();   // prompts = auto: the controller connected now
-    const char *style = pick == PROMPTS_PC            ? "keyboard and mouse"
-                        : pick == PROMPTS_PLAYSTATION ? "PlayStation"
-                                                      : "Xbox";
+    int start = romfs_prompts_pick();   // prompts = auto: the controller connected now
+    // Every style on 1.4.3 wants the live folder, which holds every style (Nintendo's is the game's own, variant 0):
+    // runtime/prompts_live.c switches them while the game runs, `start` being the style shown first (a fixed setting's
+    // own, until the setting changes). When live cannot run, the setting is what it was before: the folder of `start`
+    // (none for Nintendo: the plain romfs-patches), loaded below after the log says why.
+    int setting = prompts_setting(), live_try = live_style();
+    int pick = live_try ? PROMPTS_LIVE : start;
+    const char *style = prompts_style_name(pick);
     prompts_wanted = input_prompts_folder(pick, layout);
     const char *wanted_dir = prompts_wanted;   // the folder its files come from
     for (int i = 0; i < PROMPTS_FOLDERS; i++)
@@ -1271,6 +1338,11 @@ static void overlay_init(void) {
                   : patches && !wide                      ? ROMFS_PROMPTS_PATCHES
                   : !romfs_prompts_ready(prompts_wanted)  ? (wide ? ROMFS_PROMPTS_SHAPE : ROMFS_PROMPTS_MISSING)
                                                           : ROMFS_PROMPTS_OK;
+    char live_why[256] = "";   // why live is off (live_try), for the log
+    if (live_try && prompts_off == ROMFS_PROMPTS_OK) {
+        snprintf(path, sizeof path, "%s/%s", index_dir, wanted_dir);
+        prompts_off = prompts_live_prepare(path, live_why, sizeof live_why);
+    }
     restbl_find();
     size_t first = noverlay;
     if (prompts_wanted && prompts_off == ROMFS_PROMPTS_OK) {
@@ -1278,26 +1350,63 @@ static void overlay_init(void) {
         snprintf(path, sizeof path, "%s/%s", index_dir, wanted_dir);
         if (overlay_load(path, 1, 0)) {
             prompts_loaded = prompts_wanted;
+            if (live_try) snprintf(live_dir, sizeof live_dir, "%s", path);   // the mods check below may still drop it
             rt_log("RomFS overlay: %s button prompts (%s)", style, path);
             if (wide) patches = NULL;   // in place of romfs-patches-<w>x<h>, whose UI layout it carries
         } else {
             prompts_off = ROMFS_PROMPTS_FAILED;
-            rt_log("RomFS overlay: %s failed its check (run the setup again); romfs-patches loads instead", path);
+            snprintf(live_why, sizeof live_why, "its folder failed its check (run the setup again)");
+            rt_log("RomFS overlay: %s failed its check (run the setup again); %s loads instead", path,
+                   live_try ? "the start-time prompts' folder" : "romfs-patches");
         }
     } else if (prompts_wanted) {
         char why[256];
         if (prompts_off == ROMFS_PROMPTS_SHAPE)
             snprintf(why, sizeof why, "the game resolution has no %s (tools/make_romfs_patches.py --prompts %s "
                      "--aspect %ux%u)", wanted_dir, prompts_wanted + strlen("romfs-patches-"), shape[0], shape[1]);
+        else if (prompts_off == ROMFS_PROMPTS_FAILED || prompts_off == ROMFS_PROMPTS_LIVE)
+            snprintf(why, sizeof why, "%s", live_why);
         else
             snprintf(why, sizeof why, "%s", prompts_off == ROMFS_PROMPTS_PATCHES
                                                 ? "TOTK_ROMFS_PATCHES is set"
-                                                : "their folder has no manifest.tsv (run the setup again)");
-        const char *picked = pick == PROMPTS_PC ? "pc" : pick == PROMPTS_PLAYSTATION ? "playstation" : "xbox";
-        if (prompts_setting() == PROMPTS_AUTO)
-            rt_log("RomFS overlay: prompts = auto (%s), but %s; Switch prompts stay", picked, why);
-        else
-            rt_log("RomFS overlay: prompts = %s, but %s; Switch prompts stay", picked, why);
+                                                : live_try ? "romfs-patches-live has no manifest.tsv or no valid prompts-live.bin "
+                                                           "(run the setup again)"
+                                                           : "their folder has no manifest.tsv (run the setup again)");
+        snprintf(live_why, sizeof live_why, "%s", why);
+        if (!live_try) {
+            const char *picked = pick == PROMPTS_PC ? "pc" : pick == PROMPTS_PLAYSTATION ? "playstation" : "xbox";
+            if (prompts_setting() == PROMPTS_AUTO)
+                rt_log("RomFS overlay: prompts = auto (%s), but %s; Switch prompts stay", picked, why);
+            else
+                rt_log("RomFS overlay: prompts = %s, but %s; Switch prompts stay", picked, why);
+        }
+    }
+    if (live_try && !prompts_loaded) {
+        // live is off: the start-time behaviour, the folder of the style the controller at start picked
+        rt_log("prompts: %s: live off: %s, %s", setting_name(setting), live_why,
+               setting == PROMPTS_AUTO ? "start-time prompts"
+               : start == PROMPTS_NINTENDO ? "the game's own prompts" : "the style's own folder");
+        const char *folder = input_prompts_folder(start, layout), *dir = folder;
+        for (int i = 0; i < PROMPTS_FOLDERS; i++)
+            if (folder && !strcmp(prompts_folders[i].name, folder)) dir = prompts_folders[i].dir;
+        if (folder && patches && !wide) {
+            rt_log("RomFS overlay: prompts = %s (%s), but TOTK_ROMFS_PATCHES is set; Switch prompts stay",
+                   setting_name(setting), prompts_style_name(start));
+        } else if (folder && !romfs_prompts_ready(folder)) {
+            rt_log("RomFS overlay: prompts = %s (%s), but %s; Switch prompts stay", setting_name(setting),
+                   prompts_style_name(start),
+                   wide ? "the game resolution has no folder of that style" : "their folder has no manifest.tsv");
+        } else if (folder) {
+            snprintf(path, sizeof path, "%s/%s", index_dir, dir);
+            if (overlay_load(path, 1, 0)) {
+                prompts_loaded = folder;
+                rt_log("RomFS overlay: %s button prompts (%s)", prompts_style_name(start), path);
+                if (wide) patches = NULL;
+            } else {
+                rt_log("RomFS overlay: %s failed its check (run the setup again); romfs-patches loads instead", path);
+            }
+        }
+        style = prompts_style_name(start);
     }
     // A folder the settings in effect ask for and the install lacks (an older setup, a failed setup step, a display
     // of another shape): its generator starts in the background for the next start when the setup's tools are next to
@@ -1324,9 +1433,16 @@ static void overlay_init(void) {
                style);
         overlay_drop(first, prompts_end);
         prompts_loaded = NULL;
+        live_dir[0] = 0;
         prompts_off = ROMFS_PROMPTS_MODS;
         if (wide) overlay_load(def, 0, 0);
         else if (plain_ok) overlay_load(plain, 0, 0);
+    }
+    if (live_try && prompts_loaded && live_dir[0]) {   // the live folder stays
+        input_prompts_initial(start);
+        prompts_live_loaded();
+        rt_log("prompts: live on (prompts = %s), start-time style %s", setting_name(setting), prompts_style_name(start));
+        older_folders_log();
     }
     restbl_collect();
     int port_layout = port_layout_loaded();
@@ -1373,7 +1489,7 @@ static void index_folder(char *dir, size_t cap) {
 static int shaped_folder_ready(const char *prefix, unsigned w, unsigned h, int fallback) {
     char dir[2100], name[128];
     index_folder(dir, sizeof dir);
-    return selected_shape(dir, prefix, w, h, name, sizeof name, fallback);
+    return selected_shape(dir, prefix, w, h, name, sizeof name, fallback) && live_side_ok(dir, name);
 }
 
 // 1 when the game resolution w x h has the UI layout of its shape: romfs-patches-<w>x<h> of that size or of its shape,
@@ -1437,7 +1553,8 @@ static int prepare_tools(char *python, size_t pcap, char *script, size_t scap, c
 static int plain_folder_ready(const char *folder) {
     char dir[2100], path[2400];
     index_folder(dir, sizeof dir);
-    return snprintf(path, sizeof path, "%s/%s/manifest.tsv", dir, folder) < (int)sizeof path && plat_file_exists(path);
+    return snprintf(path, sizeof path, "%s/%s/manifest.tsv", dir, folder) < (int)sizeof path && plat_file_exists(path) &&
+           live_side_ok(dir, folder);
 }
 
 int romfs_folders_missing(unsigned w, unsigned h, const char *prompts_folder) {
@@ -1504,10 +1621,11 @@ int romfs_folders_prepare(unsigned w, unsigned h, const char *prompts_folder) {
     snprintf(romfs, sizeof romfs, "%s/romfs", dir);
     const char *suffix = shaped ? hud_suffix(w, h) : "", *hud = *suffix ? cfg_value("TOTK_HUD_WIDTH") : "full";
     const char *style = prompts_folder ? prompts_folder + strlen("romfs-patches-") : NULL;
-    // The keyboard and mouse prompts are drawn from totk.ini's bind_ lines, as the setup's PcPrompts and Shapes steps
-    // draw them (installer/steps.py pc_binds); a file without such lines gives the keyboard defaults.
+    // The keyboard and mouse prompts, also the live folder's, are drawn from totk.ini's bind_ lines, as the setup's
+    // PcPrompts and Shapes steps draw them (installer/steps.py pc_binds); a file without such lines gives the keyboard
+    // defaults.
     snprintf(binds, sizeof binds, "%s/totk.ini", dir);
-    int pc = style && !strcmp(style, "pc") && plat_file_exists(binds);
+    int pc = style && (!strcmp(style, "pc") || !strcmp(style, "live")) && plat_file_exists(binds);
     static const int order[3] = {ROMFS_NEED_PROMPTS, ROMFS_NEED_LAYOUT, ROMFS_NEED_SHAPED_PROMPTS};
     int started = 0, failed = 0;
     for (int k = 0; k < 3; k++) {

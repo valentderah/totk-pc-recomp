@@ -22,6 +22,9 @@
 #include "nvn_api.h"
 #include "pad_generic.h"
 #include "pad_trigger_effect.h"
+#include "prompts_live.h"
+#include "prompts_live_file.h"
+#include "prompts_switch.h"
 #include "ui/menu.h"
 #include "vk.h"
 #include "platform/platform.h"
@@ -42,6 +45,53 @@ static volatile int32_t g_kbm_last = 1;
 int input_kbm_last(void) { return __atomic_load_n(&g_kbm_last, __ATOMIC_RELAXED); }
 int input_gameplay_active(void) { return !g_menu && !g_block && ikb_foreground() && ikb_captured(); }
 static SDL_Gamepad *pad;
+static int pad_kind_of(SDL_GamepadType type);
+static SDL_GamepadType pad_type_for_id(SDL_JoystickID id);
+
+// The prompt style the input method the player activated last calls for (prompts_switch.h). The poll feeds it, under
+// `lock`: the open pad's presses, trigger and stick crossings and touchpad finger (pad_read), the keyboard and the
+// mouse's buttons and real motion (poll_merged). Any thread reads the result (input_prompts_active); the live prompts
+// follow it (prompts_live.c). While a text entry is open the switch is blocked (prompts_switch_block): the style stays
+// what it was when it opened. The settings menu does not block it: keys, mouse and pad used in the menu count, so the menu's
+// "now:" note follows them (window keys never count, prompts_switch.h).
+static PromptsSwitch psw = {.style = PROMPTS_NINTENDO, .want = -1};
+static volatile int32_t g_prompts_style = PROMPTS_NINTENDO;
+static volatile int32_t psw_on;            // the live prompts run (input_prompts_initial): the poll feeds psw and logs its changes
+static int psw_pad_style = PROMPTS_XBOX;   // the open gamepad's style (input_prompts_for_pad), set where it is opened
+static int psw_travel_valid;               // psw_travel_seen follows the mouse while the window is in front
+static uint32_t psw_travel_seen;
+// The touchpad moves the pointer through ikb_pointer_move, which the SDL back end warps: SDL reports a warp as mouse
+// motion (input_sdl.c, mouse_travel). For this long after the finger moved it the mouse's counts are not fed.
+static uint64_t psw_inject_until;
+enum { PSW_INJECT_NS = 100000000 };
+
+int input_prompts_active(void) { return __atomic_load_n(&g_prompts_style, __ATOMIC_RELAXED); }
+
+// Under lock, after a call into psw: a change goes to the readers and, at most once a second, to the log.
+static void psw_note(int changed) {
+    if (!changed) return;
+    __atomic_store_n(&g_prompts_style, psw.style, __ATOMIC_RELAXED);
+    static uint64_t logged;
+    uint64_t now = plat_now_ns();
+    if (logged && now - logged < 1000000000ull) return;
+    logged = now;
+    static const char *const names[] = {"nintendo", "xbox", "playstation", "pc"};
+    rt_log("input: prompts follow %s (%s)", names[psw.style],
+           psw.style == PROMPTS_PC ? "keyboard and mouse" : pad ? SDL_GetGamepadName(pad) : "gamepad");
+}
+
+// The style shown before any use: the one prompts = auto picked at start (runtime/romfs.c romfs_prompts_pick), else
+// Nintendo's. PROMPTS_AUTO and values outside the four styles are ignored. Any thread. romfs.c overlay_init calls this
+// only when the live folder stays loaded, and from then on the poll feeds the switch: without the live prompts nothing
+// follows the input in use, so nothing is tracked or logged.
+void input_prompts_initial(int style) {
+    if (style < PROMPTS_NINTENDO || style > PROMPTS_PC) return;
+    plat_mutex_lock(&lock);
+    prompts_switch_set(&psw, style);
+    __atomic_store_n(&g_prompts_style, psw.style, __ATOMIC_RELAXED);
+    __atomic_store_n(&psw_on, 1, __ATOMIC_RELAXED);
+    plat_mutex_unlock(&lock);
+}
 static uint64_t next_scan;
 static volatile int32_t rumble_ready;   // the open gamepad has rumble motors (what input_rumble returns)
 static void rumble_cancel(void);
@@ -133,6 +183,12 @@ static void script_load(void) {
         if (!strcmp(name, "QUICKSAVE") || !strcmp(name, "QUICKLOAD")) {
             e.stick = name[5] == 'S' ? 5 : 6, e.hold = 1;   // once, as quicksave's keys
             snprintf(e.text, sizeof e.text, "%s", name);
+        } else if (!strcmp(name, "PROMPTS")) {   // forces a live prompts variant (prompts_live.c) from then on
+            char style[32];
+            int v = sscanf(line + off, "%31s", style) == 1 ? prompts_live_variant_by_name(style) : -1;
+            if (v < 0) { rt_log("input: script line %d: PROMPTS needs nintendo, xbox, xbox-label, playstation, playstation-xbox or pc", ln); continue; }
+            e.stick = 7, e.x = v, e.hold = 1;
+            snprintf(e.text, sizeof e.text, "PROMPTS %s", prompts_live_variant_name(v));
         } else if (!strcmp(name, "WHEEL")) {
             if (sscanf(line + off, "%ld", &a) != 1) { rt_log("input: script line %d: WHEEL needs notches", ln); continue; }
             e.stick = 4, e.x = (int32_t)a, e.hold = 1;   // one turn, never held
@@ -185,7 +241,8 @@ static void script_apply(uint64_t *b, int32_t sl[2], int32_t sr[2]) {
             if (e->timed) rt_log("input: script frame %llu at %.1f ms: %s", (unsigned long long)fr, w / 1000.0, e->text);
             else rt_log("input: script frame %llu tick %llu: %s", (unsigned long long)fr, (unsigned long long)tick, e->text);
         }
-        if (e->stick >= 5) quicksave_request(e->stick == 6);
+        if (e->stick == 7) prompts_live_force(e->x);
+        else if (e->stick >= 5) quicksave_request(e->stick == 6);
         else if (e->stick == 4) script_wheel += e->x;
         else if (e->stick == 3) {
             int64_t x = (int64_t)script_mouse[0] + e->x, y = (int64_t)script_mouse[1] + e->y;
@@ -723,12 +780,17 @@ static void scan_pads(void) {
             }
     SDL_free(ids);
     if (!pad) pad = open_generic_pad();
-    if (!pad) return;
+    if (!pad) {
+        pad_east_a = 0;   // no gamepad: east is not labelled A, so layout_effect_update picks the Xbox layout again
+        return;
+    }
     pad_hidden = steam_hidden_n && steam_hidden_id(SDL_GetGamepadID(pad));
     pad_generic = generic_pad_id(SDL_GetGamepadID(pad));
     pad_rumble = SDL_GetBooleanProperty(SDL_GetGamepadProperties(pad), SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, false);
     plat_xchg32(&rumble_ready, pad_rumble);
     pad_ds = SDL_GetGamepadType(pad) == SDL_GAMEPAD_TYPE_PS5;
+    psw_pad_style = input_prompts_for_pad(pad_kind_of(pad_type_for_id(SDL_GetGamepadID(pad))));
+    prompts_switch_pad_lost(&psw);   // what this pad holds as it opens is no press
     trig_sent = -1;
     pad_east_a = SDL_GetGamepadButtonLabel(pad, SDL_GAMEPAD_BUTTON_EAST) == SDL_GAMEPAD_BUTTON_LABEL_A;
     for (int i = 0; i < 4; i++) {
@@ -764,6 +826,19 @@ static int pad_layout_get(void) {
         rt_log("input: gamepad layout %s (pad_layout = %s)", pad_layout == PAD_LAYOUT_XBOX ? "xbox" : "nintendo", set);
     plat_xchg32(&pad_layout_shown, pad_layout);
     return pad_layout;
+}
+
+// The layout pad_layout_get picks, kept for input_pad_layout_in_effect (the live prompts read it every poll) without
+// pad_layout_get's other effects: no log, and pad_layout_shown stays -1 without a gamepad. Under lock, each poll; the
+// pick is made again when a setting or the open pad's east label changed.
+static volatile int32_t layout_effect = -1;
+static unsigned layout_effect_seen = ~0u;
+static int layout_effect_east = -1;
+static void layout_effect_update(void) {
+    unsigned ver = cfg_version();
+    if (ver == layout_effect_seen && layout_effect_east == pad_east_a) return;
+    layout_effect_seen = ver, layout_effect_east = pad_east_a;
+    plat_xchg32(&layout_effect, input_pad_layout_pick(cfg_value("TOTK_PAD_LAYOUT"), pad_east_a));
 }
 
 // The parser's bounded prefix of each TOTK_BIND_* value last applied; the tables are built again when one changes
@@ -1016,6 +1091,8 @@ static float tp_rem[2];          // the parts of a count the map's motion has no
 static int tp_held, tp_left;     // the click is down; it went down where it is the left mouse button, until released
 static int tp_moved;             // the finger has travelled TOUCHPAD_USE since the pad was last used, where it acts: the mouse is in use (input_kbm_last)
 static float tp_sum;             // how far it has travelled (touchpad_moved); zeroed by a lift and by pad use (poll_merged)
+static float tp_pad_sum;         // the same for the pad in use (psw): zeroed by a lift and each time it counts, wherever the touchpad acts
+static int tp_pad_moved;         // the finger moved TOUCHPAD_USE at this poll: a use of the pad (touchpad_poll, read by pad_read)
 static volatile int32_t g_tp_left;   // tp_left for menu_cursor.c, which reads the mouse's buttons on the game thread
 int input_touchpad_left(void) { return __atomic_load_n(&g_tp_left, __ATOMIC_RELAXED); }
 
@@ -1032,8 +1109,8 @@ static int touchpad_mouse_on(void) {
 
 static void touchpad_reset(void) {
     memset(&tp_prev, 0, sizeof tp_prev);
-    tp_held = tp_left = tp_moved = 0;
-    tp_sum = 0;
+    tp_held = tp_left = tp_moved = tp_pad_moved = 0;
+    tp_sum = tp_pad_sum = 0;
     __atomic_store_n(&g_tp_left, 0, __ATOMIC_RELAXED);
 }
 
@@ -1060,8 +1137,11 @@ static void touchpad_poll(uint8_t pd[PAD_COUNT]) {
     // from the d-pad. The pad's height is shorter on a DualShock 4.
     float aspect = SDL_GetGamepadType(pad) == SDL_GAMEPAD_TYPE_PS4 ? TOUCHPAD_ASPECT_DS4 : TOUCHPAD_ASPECT;
     int moving = on && (d[0] || d[1]);
-    if (!tp_prev.down) tp_sum = 0;
+    if (!tp_prev.down) tp_sum = tp_pad_sum = 0;
     tp_moved = moving && touchpad_moved(&tp_sum, d, aspect);
+    // The finger on the touchpad is the pad in use wherever the touchpad acts, and keeps PlayStation prompts
+    tp_pad_moved = (d[0] || d[1]) && touchpad_moved(&tp_pad_sum, d, aspect);
+    if (tp_pad_moved) tp_pad_sum = 0;
     if (moving) {
         if (map) {
             if (ikb_captured()) {
@@ -1070,6 +1150,7 @@ static void touchpad_poll(uint8_t pd[PAD_COUNT]) {
             }
         } else if (pointer) {
             ikb_pointer_move(d[0] * TOUCHPAD_MENU_SWIPE, d[1] * TOUCHPAD_MENU_SWIPE);
+            psw_inject_until = plat_now_ns() + PSW_INJECT_NS;
         }
     }
     // The click is the mouse's only where a mouse click acts: with the menu's pointer shown (a pad player's first
@@ -1103,14 +1184,29 @@ static int pad_physical(uint8_t pd[PAD_COUNT]) {
 static uint8_t pad_seen[PAD_COUNT + 1];
 static int16_t trigger_seen[2];
 
+// Under lock: one report of the open pad to the prompt switch. raw is the pad's inputs as the pad reports them (the
+// touchpad click too, though it may be the left mouse button), sl and sr its sticks.
+static void psw_pad(const uint8_t raw[PAD_COUNT], const int32_t sl[2], const int32_t sr[2]) {
+    if (!__atomic_load_n(&psw_on, __ATOMIC_RELAXED)) return;
+    PromptsPad r = {.trigger = {trigger_seen[0], trigger_seen[1]}, .touch_moved = tp_pad_moved};
+    for (int p = PAD_SOUTH; p < PAD_COUNT; p++)
+        if (raw[p]) r.buttons |= 1u << p;
+    r.stick[0] = abs(sl[0]) > abs(sl[1]) ? abs(sl[0]) : abs(sl[1]);
+    r.stick[1] = abs(sr[0]) > abs(sr[1]) ? abs(sr[0]) : abs(sr[1]);
+    prompts_switch_block(&psw, g_block);
+    psw_note(prompts_switch_pad(&psw, psw_pad_style, &r, plat_now_ns()));
+}
+
 static int pad_read(uint64_t *b, int32_t sl[2], int32_t sr[2]) {
-    uint8_t pd[PAD_COUNT] = {0};
+    uint8_t pd[PAD_COUNT] = {0}, raw[PAD_COUNT];
     if (!pad_physical(pd)) {
         memset(pad_seen, 0, sizeof pad_seen);
         memset(trigger_seen, 0, sizeof trigger_seen);
         touchpad_reset();
+        prompts_switch_pad_lost(&psw);
         return 0;
     }
+    memcpy(raw, pd, sizeof raw);
     touchpad_poll(pd);   // before pad_seen: a click that is the left mouse button does not also count in a free camera combo
     memcpy(pad_seen, pd, sizeof pd);
     pad_seen[PAD_GUIDE] = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_GUIDE);
@@ -1119,6 +1215,7 @@ static int pad_read(uint64_t *b, int32_t sl[2], int32_t sr[2]) {
     *b |= input_map_pad_buttons(pd, pad_layout_get());
     stick(SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_LEFTY, stick_dead_get(0), sl);
     stick(SDL_GAMEPAD_AXIS_RIGHTX, SDL_GAMEPAD_AXIS_RIGHTY, stick_dead_get(1), sr);
+    psw_pad(raw, sl, sr);
     return 1;
 }
 
@@ -1265,6 +1362,7 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
     int32_t sl[2] = {0, 0}, sr[2] = {0, 0};
     plat_mutex_lock(&lock);
     if (!state) start();
+    layout_effect_update();
     if (state > 0) {
         binds_refresh();
         if (state == 1) pad_read(&b, sl, sr);
@@ -1283,14 +1381,27 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
             int cap = ikb_captured();
             float pointer_x, pointer_y;
             int menu_pointer = !cap && menu_cursor_pointer() && ikb_pointer(&pointer_x, &pointer_y);
+            // psw_keys: what the prompt switch counts as the keyboard and the mouse in use: the keys as held, and a mouse
+            // button as pressed by the mouse itself (not the touchpad click) where its click acts (the cursor captured, or
+            // a game menu's pointer, or the settings menu is open: its clicks are the mouse's use), not the click that
+            // captures the window
+            uint8_t psw_keys[KEY_COUNT] = {0};
             for (int k = 1; k < KEY_COUNT; k++) {
-                down[k] = ikb_down(k) || (k == KEY_MOUSE_L && tp_left);
+                int raw = ikb_down(k);
+                down[k] = raw || (k == KEY_MOUSE_L && tp_left);
                 kbm_used |= down[k];
-                if (k < KEY_MOUSE_L || k > KEY_MOUSE_X2) continue;
+                if (k < KEY_MOUSE_L || k > KEY_MOUSE_X2) { psw_keys[k] = (uint8_t)raw; continue; }
                 if (cap && !was_captured) mouse_ignore[k] = down[k];
                 if (!down[k]) mouse_ignore[k] = 0;
+                psw_keys[k] = (uint8_t)(raw && !mouse_ignore[k] && (cap || menu_pointer || g_menu == 1));
                 int counts = cap || (menu_pointer && k != KEY_MOUSE_L && k != KEY_MOUSE_R);
                 if (!counts || mouse_ignore[k]) down[k] = 0;
+            }
+            uint64_t psw_now = plat_now_ns();
+            const int psw_live = __atomic_load_n(&psw_on, __ATOMIC_RELAXED);
+            if (psw_live) {
+                prompts_switch_block(&psw, g_block);
+                psw_note(prompts_switch_keys(&psw, psw_keys, psw_now));
             }
             was_captured = cap;
             // On the Purah Pad's map (menu_cursor.c finds it, TOTK_MAP_CLICK) the left mouse button presses A at the
@@ -1349,6 +1460,15 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
             uint32_t travel = ikb_mouse_travel();
             if (travel - travel_seen >= MOUSE_USED) kbm_used = 1;
             travel_seen = travel;
+            // The real mouse's counts (ikb_mouse_travel counts the device's own motion: not the touchpad's, nor a
+            // script's MOUSE lines, which go through script_mouse); the first sample after the window came to the front
+            // only takes the count
+            uint32_t counts = psw_travel_valid ? travel - psw_travel_seen : 0;
+            psw_travel_seen = travel, psw_travel_valid = 1;
+            if (psw_live) psw_note(prompts_switch_mouse(&psw, psw_now < psw_inject_until ? 0 : counts, psw_now));
+        } else {
+            prompts_switch_keys_lost(&psw);
+            psw_travel_valid = 0;
         }
         // A press or a full-way stick on the pad wins over keys held in the same poll: the player picked it up
         if (pad_used) __atomic_store_n(&g_kbm_last, 0, __ATOMIC_RELAXED), tp_sum = 0;
@@ -1442,6 +1562,7 @@ void input_poll(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_
     int trig;
     poll_merged(buttons, lx, ly, rx, ry, &trig);
     triggers_update(trig);
+    prompts_live_poll();
     // While quick load drives the game's load menu the pointer leaves it alone and the game gets only its presses
     if (!g_block && !g_menu && !quicksave_busy()) menu_cursor_poll(buttons);
     // A quick load under way goes on while the settings menu or a text entry opens: the held picture ends with it
@@ -1479,6 +1600,15 @@ uint16_t rumble_motor(float a, float curve, float strength) {
 
 int input_pad_layout(void) {
     return (int)plat_cas32(&pad_layout_shown, 0, 0);
+}
+
+int input_pad_layout_in_effect(void) {
+    int layout = (int)plat_cas32(&layout_effect, 0, 0);
+    if (layout >= 0) return layout;
+    plat_mutex_lock(&lock);   // before the first poll
+    layout_effect_update();
+    plat_mutex_unlock(&lock);
+    return (int)plat_cas32(&layout_effect, 0, 0);
 }
 
 int input_pad_label(int pad_id) {

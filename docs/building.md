@@ -132,6 +132,11 @@ of them.
    ([controls.md](controls.md), "Xbox and PlayStation button prompts"), which `build_game.py` copies next to `totk.exe`
    like `romfs-patches`. `--prompts pc` writes `romfs-patches-pc`, the keyboard and mouse prompts
    ([controls.md](controls.md), "PC button prompts").
+   On game 1.4.3 run `make_romfs_patches.py --version v143 --prompts live` instead: it writes `romfs-patches-live`
+   (with `prompts-live.bin`), the one folder every `prompts` value loads there, `nintendo` included (its variant 0 is
+   the game's own prompts), and the per-style folders above are only the fallback. Without it `prompts = nintendo` shows
+   the game's own prompts with the live switching off, and each other value loads its own per-style folder if you made
+   it (the log says `prompts: <value>: live off: ...`).
    `--aspect <w>x<h>` writes the UI laid out for a game resolution of another shape; with `--hud 16:9` or `--hud 21:9`
    (a screen wider than that) the HUD stays within the middle 16:9 or 21:9 instead of the screen's corners. The default
    `--out` then is `build\<ver>\romfs-patches-<w>x<h>-hud16x9` (`-hud21x9`), which the game loads for `hud_width = 16:9`
@@ -256,6 +261,29 @@ which compiles it alone and compares the mapping text for pad shapes and trigger
 `python tests/prompts_auto_check.py --cc <clang>` compiles `prompts = auto`'s controller-kind-to-prompts mapping
 (`runtime/input_map.c`) and the SDL gamepad-type-to-kind function of `runtime/input.c` against SDL's header, without
 game files or a controller.
+A change to the rule that picks the prompts of the input method used last (`runtime/prompts_switch.h`: what counts as
+using a pad, the keyboard or the mouse, and the 500 ms dwell) passes `python tests/prompts_switch_check.py --cc <clang>`,
+which compiles the header with the checks of `runtime/prompts_switch_selftest.h` (`totk.exe --selftest` runs them too),
+without SDL, game files or a controller.
+A change to the live prompts' side-file parser or glyph remap (`runtime/prompts_live_file.c`) passes
+`python tests/prompts_live_check.py --cc <clang>`, which compiles it with `runtime/sha256.c` and feeds it good and
+malformed `prompts-live.bin` files (format versions 1 and 2, the diamond's records among them) and a file
+`tools/prompts_live.py` writes from synthetic data, whose counts, sizes, hashes and diamond records must come back
+the same, and runs the path from the
+start-time style and the inputs used (the rule of `runtime/prompts_switch.h`) to the variant shown, without game files.
+The live prompts themselves (on or off at start, the menu note) run on `totk.exe` with `TOTK_PROMPTS=auto`, `nintendo`, `xbox`,
+`playstation` or `pc` on game 1.4.3 (all but `auto` pin their variant by `TOTK_PAD_LAYOUT`, which `prompts_live_variant_for`
+of `runtime/prompts_live_file.c` maps and `tests/prompts_live_check.py` checks), `TOTK_INPUT=none` and
+`TOTK_PROMPTS_LIVE_FORCE=<0-5>` or the input script's `PROMPTS <style>` line; the log's
+`prompts: live on (prompts = <value>), start-time style ...` or `prompts: <value>: live off: <why>, ...` says which way it
+went. A change to the action prompt's diamond (`runtime/prompts_diamond.c`) passes
+`python tests/prompts_diamond_check.py --cc <clang>`, which compiles it into a harness over a layout made in host memory
+with the game's pane values and checks what each variant writes, that variant 0 puts the game's own values back byte for
+byte, and that nothing is written twice. On `totk.exe` (with the `hook main 26a1c` line of `recomp/patches-v143.txt` lifted)
+a script that drops a weapon (the prompt opens about 9.5 s into the world) with `PROMPTS <style>` lines, shots of the
+prompt (`TOTK_SHOTS=w<lo>-<hi>:<step>`) and `TOTK_PROMPTS_DIAMOND_STATS=1` shows the diamond switch, against the same run
+with the fixed style's own folder (`TOTK_PROMPTS=<xbox|playstation|pc>`, `TOTK_PAD_LAYOUT`, on a build folder whose
+`romfs-patches-live` is left out so that the live prompts stay off and the per-style folders load).
 A change to the loading window (`runtime/loadwin.c`, `runtime/loadwin_win.c`) passes
 `python tests\loadwin_pace.py`, which runs its estimate and its hearts through every pair of emulated starts (warm, cold
 file cache, pipelines compiled anew, a slow guest start, a slow machine) and fails when the hearts go back, stand still

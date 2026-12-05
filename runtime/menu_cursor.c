@@ -192,13 +192,19 @@ enum { SM_COUNT = 0x8, SM_SCREENS = 0x10 };
 #define DIALOGUE_SCREEN "MessageDialog_00"   // the box a character's lines and the game's messages are shown in
 #define DIALOGUE_GAP_MS 500                  // how long after the box closed a click is still the dialogue's
 static uint64_t dialogue_scr;                // game thread only
-static int map_open(int *strip, int *camera) {
+// The screen manager's array of screen pointers and its length; 0 when the manager or the array is not readable
+static int screen_list(uint64_t *arr, int32_t *n) {
     uint64_t sm = screen_mgr();
     if (!sm) return 0;
-    int32_t n = (int32_t)rd32(sm + SM_COUNT);
-    uint64_t arr = rd64(sm + SM_SCREENS);
+    *n = (int32_t)rd32(sm + SM_COUNT);
+    *arr = rd64(sm + SM_SCREENS);
+    return *n > 0 && *n <= 1024 && ok_at(*arr, 8ull * (uint64_t)*n);
+}
+static int map_open(int *strip, int *camera) {
+    uint64_t arr;
+    int32_t n;
     *strip = *camera = 0;
-    if (n <= 0 || n > 1024 || !ok_at(arr, 8ull * (uint64_t)n)) return 0;
+    if (!screen_list(&arr, &n)) return 0;
     const char *e = cfg_get("TOTK_MENU_CURSOR_LOG");
     int verbose = e && !strcmp(e, "1"), pad = 0, map = 0, bg = 0, pointer = 0;
     char list[1024];
@@ -516,6 +522,23 @@ int menu_cursor_shortcut(void) {
 // ---- The game's menus for quicksave.c, on the game thread: the same reads and focus writes as above, by name
 static void main_range(void) {
     if (!main_lo) main_lo = MOD_MAIN_BASE, main_hi = MOD_MAIN_BASE + MAIN_SIZE;
+}
+
+// For prompts_diamond.c, on any thread: 1 when the layout is the layout of one of the screens in the screen manager's list
+// (whether the screen is open or not), 0 when none is, -1 when the list cannot be read (the manager is not made yet, or
+// an entry is neither empty nor an object of the game): nothing is known then
+int menu_cursor_layout_listed(uint64_t layout) {
+    main_range();
+    uint64_t arr;
+    int32_t n;
+    if (!screen_list(&arr, &n)) return -1;
+    for (int32_t i = 0; i < n; i++) {
+        uint64_t scr = rd64(arr + 8ull * (uint64_t)i);
+        if (!scr) continue;   // an empty entry of the array
+        if (!game_object(scr, SCR_REQUEST + 1)) return -1;
+        if (rd64(scr + SCR_LAYOUT) == layout) return 1;
+    }
+    return 0;
 }
 // nn::ui2d::Pane: its name (+0xb0, 24 characters) and its children, an intrusive list whose links (+0x8 in each
 // child) start at +0x20

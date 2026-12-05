@@ -845,6 +845,11 @@ const char *cfg_get(const char *key) {
     if (!strcmp(key,"TOTK_INPUT")) return "none";
     return NULL;
 }
+const char *cfg_value(const char *key) { return cfg_get(key); }
+int input_pad_layout_pick(const char *setting, int east_labelled_a) { (void)setting; (void)east_labelled_a; abort(); }
+void prompts_live_force(int v) { (void)v; abort(); }
+const char *prompts_live_variant_name(int v) { (void)v; abort(); }
+int prompts_live_variant_by_name(const char *name) { (void)name; abort(); }
 unsigned cfg_version(void) { return 0; }
 double cfg_double(const char *key) { (void)key; return 1; }
 uint64_t frame_step_ticks(void) { return test_tick; }

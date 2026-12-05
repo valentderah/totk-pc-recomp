@@ -118,7 +118,7 @@ class Layout:
         need = [self.python, self.tools / 'extract.py', self.tools / 'ncz.py', self.tools / 'build_game.py',
                 self.tools / 'prepare_shaders.py',
                 self.tools / 'pack_shader_cache.py', self.tools / 'make_romfs_patches.py', self.tools / 'ultrawide_layout.py',
-                self.tools / 'button_icons.py',
+                self.tools / 'button_icons.py', self.tools / 'prompts_live.py',
                 self.tools / 'vendor' / 'macnativegames' / 'extract_shared_fonts.py',
                 self.recomp / 'gen.py',
                 self.clang,

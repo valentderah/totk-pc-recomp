@@ -104,8 +104,12 @@ int input_pad_background_pick(const char *setting, int under_steam);
 // face buttons as ○ × △ □, L1 R1 L2 R2, Options and Share, likewise on the button the pad layout presses. PC: the key or
 // mouse button the keyboard defaults press each button with, the mouse for the right stick. Auto is no style of its
 // own: the game picks one of the four from the controller connected at start (input_prompts_for_pad), and
-// input_prompts_folder has no folder for it until then.
-enum { PROMPTS_NINTENDO, PROMPTS_XBOX, PROMPTS_PLAYSTATION, PROMPTS_PC, PROMPTS_AUTO };
+// input_prompts_folder has no folder for it until then. On 1.4.3 auto, nintendo, xbox, playstation and pc load PROMPTS_LIVE's
+// folder (romfs.c overlay_init) and runtime/prompts_live.c shows the style they call for: auto follows the input the
+// player uses, the start-time style being the first; the others pin theirs (Nintendo's is the game's own, variant 0).
+// PROMPTS_LIVE is no setting: input_prompts_pick never returns it. It names the one overlay folder that holds every
+// style (romfs-patches-live) for input_prompts_folder.
+enum { PROMPTS_NINTENDO, PROMPTS_XBOX, PROMPTS_PLAYSTATION, PROMPTS_PC, PROMPTS_AUTO, PROMPTS_LIVE };
 // The prompts for a TOTK_PROMPTS value ("auto", "nintendo", "xbox", "playstation" or "pc", any case). Unset or empty:
 // Xbox while the pad layout setting is "xbox_prompts", else Nintendo.
 int input_prompts_pick(const char *prompts, const char *pad_layout);

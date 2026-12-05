@@ -331,6 +331,11 @@ int res_dlss_mode(const char *mode);                       // TOTK_DLSS changed 
 int res_dlss_dll(void);                                    // the DLSS library is next to the executable
 int res_ffx_dlls(void);                                    // AMD's two FSR 4 libraries are (Windows; 0 elsewhere)
 void res_fn_hit(uint64_t addr, uint64_t x0);               // main.c fnprof_hit: catches the renderer at start
+// g_fnprof (cpu.h FN_ENTER) is a set of reasons to watch the hooked functions' entry (recomp/patches-v143.txt `hook`):
+// each user sets and clears its own bit with __atomic_fetch_or / __atomic_fetch_and, and the hook costs one branch
+// while all are clear.
+enum { FNPROF_RESOLUTION = 1,   // resolution.c: until the game sets its render size
+       FNPROF_DIAMOND = 2 };    // prompts_diamond.c: from the first live variant but the game's own
 void res_present(Cpu *c);                                  // nvnQueuePresentTexture: applies a pending scene size
 void res_sizes(unsigned out[2], unsigned scene[2]);      // the output and scene sizes in effect (the game's own
                                                            // until res_init switched the sets on)

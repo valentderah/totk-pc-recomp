@@ -325,16 +325,7 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_PAD_LAYOUT_XBOX] = "Xbox (A bottom)",
     [UI_MENU_PAD_LAYOUT_IN_USE] = "in use: %s",
     [UI_MENU_PROMPTS] = "Button prompts",
-    [UI_MENU_PROMPTS_DESC] = "Which controller's buttons the game's prompts show. Nintendo: the game's own. Xbox: LB, "
-                             "RB, LT, RT, Menu, View and a d-pad cross, and A, B, X and Y as labelled on the button "
-                             "the layout above presses (with Nintendo (A right) the right button is labelled B, so the "
-                             "prompts for A show B). PlayStation: the shapes on a PlayStation pad (○ × △ □, L1, R1, "
-                             "L2, R2, Options and Share), on the button the layout above presses. PC: the keys and "
-                             "mouse buttons of the keyboard's default layout (E, Shift, Space, left click...) and the "
-                             "mouse for the camera. Automatic picks PlayStation, Xbox or Nintendo prompts for the "
-                             "controller connected when the game starts, and PC prompts without one. The game reads "
-                             "its prompts at start, so they change after a restart. They are part of the game's files, "
-                             "so a button you remap in Controls keeps its old prompt on screen.",
+    [UI_MENU_PROMPTS_DESC] = "Changes the button icons shown in the game.",
     [UI_MENU_PROMPTS_NINTENDO] = "Nintendo", [UI_MENU_PROMPTS_XBOX] = "Xbox",
     [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation", [UI_MENU_PROMPTS_PC] = "PC",
     [UI_MENU_PROMPTS_MISSING] = "prompt files missing: run the setup again",
@@ -349,6 +340,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_SHAPE_PREPARE_FAILED] = "the setup's tools did not start: run the setup again",
     [UI_MENU_PROMPTS_OFF_MODS] = "off: a RomFS mod replaces their files",
     [UI_MENU_PROMPTS_OFF_PATCHES] = "off while TOTK_ROMFS_PATCHES is set",
+    [UI_MENU_PROMPTS_AUTO_LIVE] = "follows the controller you use (now: %s)",
+    [UI_MENU_PROMPTS_LIVE_OFF] = "live switching is off (see the log); prompts stay as at start",
     [UI_MENU_RESTART] = "Restart now",
     [UI_MENU_RESTART_DESC] = "Closes the game and starts it again with the new prompts. Progress since your last save "
                              "is lost.",
@@ -1012,16 +1005,7 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_PAD_LAYOUT_XBOX] = "Xbox (A снизу)",
     [UI_MENU_PAD_LAYOUT_IN_USE] = "сейчас: %s",
     [UI_MENU_PROMPTS] = "Подсказки кнопок",
-    [UI_MENU_PROMPTS_DESC] = "Кнопки какого контроллера показывают подсказки игры. Nintendo: как в самой игре. Xbox: "
-                             "LB, RB, LT, RT, Menu, View и крестовина, а A, B, X и Y подписаны так же, как кнопка, "
-                             "которую нажимает раскладка выше (в Nintendo (A справа) правая кнопка подписана B, и "
-                             "подсказки A показывают B). PlayStation: символы геймпада PlayStation (○ × △ □, L1, R1, "
-                             "L2, R2, Options и Share) на кнопке, которую нажимает раскладка выше. PC: клавиши и "
-                             "кнопки мыши стандартной раскладки клавиатуры (E, Shift, пробел, левый клик...) и мышь "
-                             "для камеры. Автоматически: подсказки PlayStation, Xbox или Nintendo для контроллера, "
-                             "подключённого при запуске игры, и подсказки PC без него. Игра читает подсказки при запуске, так что они меняются после перезапуска. "
-                             "Подсказки записаны в файлах игры, поэтому у кнопки, переназначенной на вкладке "
-                             "управления, на экране остаётся прежняя подсказка.",
+    [UI_MENU_PROMPTS_DESC] = "Меняет значки кнопок в игре.",
     [UI_MENU_PROMPTS_NINTENDO] = "Nintendo", [UI_MENU_PROMPTS_XBOX] = "Xbox",
     [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation", [UI_MENU_PROMPTS_PC] = "PC",
     [UI_MENU_PROMPTS_MISSING] = "нет файлов подсказок: запустите установку снова",
@@ -1036,6 +1020,8 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_SHAPE_PREPARE_FAILED] = "инструменты установщика не запустились: запустите установщик снова",
     [UI_MENU_PROMPTS_OFF_MODS] = "выкл.: мод RomFS заменяет их файлы",
     [UI_MENU_PROMPTS_OFF_PATCHES] = "выкл., пока задан TOTK_ROMFS_PATCHES",
+    [UI_MENU_PROMPTS_AUTO_LIVE] = "следует за используемым контроллером (сейчас: %s)",
+    [UI_MENU_PROMPTS_LIVE_OFF] = "смена на лету выкл. (см. журнал); подсказки как при запуске",
     [UI_MENU_RESTART] = "Перезапустить сейчас",
     [UI_MENU_RESTART_DESC] = "Закрывает игру и запускает её снова с новыми подсказками. Прогресс после последнего "
                              "сохранения будет потерян.",
@@ -1882,17 +1868,7 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_HDR_UI] = "Brilho do HUD e do menu",
     [UI_MENU_HDR_UI_DESC] = "Nits do branco do HUD e deste menu.",
     [UI_MENU_PROMPTS] = "Ícones de botões",
-    [UI_MENU_PROMPTS_DESC] = "Os botões de qual controle os ícones do jogo mostram. Nintendo: os do próprio jogo. "
-                             "Xbox: LB, RB, LT, RT, Menu, Exibir e uma cruz direcional, e A, B, X e Y com a letra do "
-                             "botão que o layout acima aperta (com Nintendo (A à direita) o botão da direita tem a "
-                             "letra B, então os ícones de A mostram B). PlayStation: os símbolos de um controle "
-                             "PlayStation (○ × △ □, L1, R1, L2, R2, Options e Share), no botão que o layout acima "
-                             "aperta. PC: as teclas e os botões do mouse do layout padrão do teclado (E, Shift, "
-                             "Espaço, clique esquerdo...) e o mouse para a câmera. Automático: ícones de PlayStation, "
-                             "Xbox ou Nintendo para o controle conectado quando o jogo inicia, e ícones de PC sem "
-                             "nenhum. O jogo lê os ícones ao iniciar, "
-                             "então eles mudam depois de reiniciar. Eles fazem parte dos arquivos do jogo, então um "
-                             "botão remapeado em Controles continua com o ícone antigo na tela.",
+    [UI_MENU_PROMPTS_DESC] = "Muda os ícones dos botões mostrados no jogo.",
     [UI_MENU_PROMPTS_NINTENDO] = "Nintendo",
     [UI_MENU_PROMPTS_XBOX] = "Xbox",
     [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation",
@@ -1934,6 +1910,8 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_SHAPE_PREPARE_FAILED] = "as ferramentas do instalador não abriram: rode o instalador de novo",
     [UI_MENU_PROMPTS_OFF_MODS] = "desligados: um mod de RomFS substitui os arquivos deles",
     [UI_MENU_PROMPTS_OFF_PATCHES] = "desligados enquanto TOTK_ROMFS_PATCHES está definido",
+    [UI_MENU_PROMPTS_AUTO_LIVE] = "acompanha o controle que você usa (agora: %s)",
+    [UI_MENU_PROMPTS_LIVE_OFF] = "troca ao vivo desligada (veja o log); ícones como na abertura",
     [UI_MENU_RESTART] = "Reiniciar agora",
     [UI_MENU_RESTART_DESC] = "Fecha o jogo e o abre de novo com os novos ícones. O progresso desde o último "
                              "salvamento é perdido.",
@@ -2713,12 +2691,7 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_HDR_UI] = "HUD 和菜单亮度",
     [UI_MENU_HDR_UI_DESC] = "HUD 和本菜单白色的尼特值。",
     [UI_MENU_PROMPTS] = "按键提示",
-    [UI_MENU_PROMPTS_DESC] = "游戏的按键提示显示哪种手柄的按键。Nintendo：游戏原有的提示。Xbox：LB、RB、LT、RT、Menu、View 和十字键，以及上方布局所按下的按键上标注的 "
-                             "A、B、X、Y（使用 Nintendo（A 在右）时右侧按键标为 B，因此 A 的提示显示 "
-                             "B）。PlayStation：PlayStation 手柄上的符号（○ × △ □、L1、R1、L2、R2、Options 和 Share），"
-                             "显示在上方布局所按下的按键上。PC：键盘默认布局的按键和鼠标按键（E、Shift、空格、左键……），镜头用鼠标。"
-                             "自动：游戏启动时已连接手柄的 PlayStation、Xbox 或 Nintendo 提示，没有手柄时为 PC 提示。"
-                             "游戏在启动时读取按键提示，因此重启后才会改变。提示属于游戏文件，在“操作”中重新映射的按键在屏幕上仍显示原来的提示。",
+    [UI_MENU_PROMPTS_DESC] = "更改游戏中显示的按键图标。",
     [UI_MENU_PROMPTS_NINTENDO] = "Nintendo",
     [UI_MENU_PROMPTS_XBOX] = "Xbox",
     [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation",
@@ -2760,6 +2733,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_SHAPE_PREPARE_FAILED] = "安装程序的工具未能启动：请重新运行安装程序",
     [UI_MENU_PROMPTS_OFF_MODS] = "已关闭：RomFS 模组替换了它们的文件",
     [UI_MENU_PROMPTS_OFF_PATCHES] = "设置了 TOTK_ROMFS_PATCHES 时关闭",
+    [UI_MENU_PROMPTS_AUTO_LIVE] = "跟随你使用的手柄（当前：%s）",
+    [UI_MENU_PROMPTS_LIVE_OFF] = "实时切换已关闭（见日志）；提示保持启动时的样子",
     [UI_MENU_RESTART] = "立即重启",
     [UI_MENU_RESTART_DESC] = "关闭游戏并以新的按键提示重新启动。上次存档之后的进度将会丢失。",
     [UI_MENU_RESTART_CONFIRM] = "现在重启游戏？上次存档之后的进度将会丢失。",
@@ -3282,18 +3257,7 @@ static const char *const text_de[UI_TEXT_COUNT] = {
     [UI_MENU_PAD_LAYOUT_XBOX] = "Xbox (A unten)",
     [UI_MENU_PAD_LAYOUT_IN_USE] = "aktiv: %s",
     [UI_MENU_PROMPTS] = "Tastensymbole",
-    [UI_MENU_PROMPTS_DESC] = "Welche Controller-Tasten die Tastensymbole des Spiels zeigen. Nintendo: die eigenen des "
-                             "Spiels. Xbox: LB, RB, LT, RT, Menü, Ansicht und ein Steuerkreuz, dazu A, B, X und Y so, "
-                             "wie die Taste beschriftet ist, die die Tastenbelegung oben drückt (mit Nintendo (A "
-                             "rechts) ist die rechte Taste mit B beschriftet, daher zeigen die Symbole für A ein B). "
-                             "PlayStation: die Formen auf einem PlayStation-Controller (○ × △ □, L1, R1, L2, R2, "
-                             "Options und Share) auf der Taste, die die Tastenbelegung oben drückt. PC: die Tasten "
-                             "und Maustasten der Standardbelegung der Tastatur (E, Umschalt, Leertaste, "
-                             "Linksklick...) und die Maus für die Kamera. Automatisch: die Symbole von PlayStation, "
-                             "Xbox oder Nintendo für den Controller, der beim Start des Spiels angeschlossen ist, "
-                             "ohne Controller die für PC. Das Spiel liest seine Symbole beim Start, "
-                             "daher ändern sie sich nach einem Neustart. Sie sind Teil der Spieldateien, daher behält "
-                             "eine Taste, die du unter Steuerung umbelegst, ihr altes Symbol auf dem Bildschirm.",
+    [UI_MENU_PROMPTS_DESC] = "Ändert die im Spiel angezeigten Tastensymbole.",
     [UI_MENU_PROMPTS_NINTENDO] = "Nintendo",
     [UI_MENU_PROMPTS_XBOX] = "Xbox",
     [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation",
@@ -3312,6 +3276,8 @@ static const char *const text_de[UI_TEXT_COUNT] = {
     [UI_MENU_SHAPE_PREPARE_FAILED] = "die Werkzeuge des Setups starteten nicht: Setup erneut ausführen",
     [UI_MENU_PROMPTS_OFF_MODS] = "aus: ein RomFS-Mod ersetzt ihre Dateien",
     [UI_MENU_PROMPTS_OFF_PATCHES] = "aus, solange TOTK_ROMFS_PATCHES gesetzt ist",
+    [UI_MENU_PROMPTS_AUTO_LIVE] = "folgt dem Controller, den du benutzt (jetzt: %s)",
+    [UI_MENU_PROMPTS_LIVE_OFF] = "Live-Wechsel aus (siehe Log); Symbole bleiben wie beim Start",
     [UI_MENU_RESTART] = "Jetzt neu starten",
     [UI_MENU_RESTART_DESC] = "Schließt das Spiel und startet es mit den neuen Symbolen erneut. Fortschritt seit dem "
                              "letzten Speichern geht verloren.",
@@ -4233,18 +4199,7 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
     [UI_MENU_PAD_LAYOUT_XBOX] = "Xbox (A en bas)",
     [UI_MENU_PAD_LAYOUT_IN_USE] = "utilisé : %s",
     [UI_MENU_PROMPTS] = "Icônes des boutons",
-    [UI_MENU_PROMPTS_DESC] = "La manette dont les indications du jeu montrent les boutons. Nintendo : celles du jeu. "
-                             "Xbox : LB, RB, LT, RT, Menu, Affichage et une croix directionnelle, et A, B, X et Y "
-                             "tels qu'inscrits sur le bouton qu'actionne la disposition ci-dessus (avec Nintendo (A à "
-                             "droite), le bouton de droite porte l'inscription B, donc les indications pour A "
-                             "montrent B). PlayStation : les symboles d'une manette PlayStation (○ × △ □, L1, R1, L2, "
-                             "R2, Options et Share), sur le bouton qu'actionne la disposition ci-dessus. PC : les "
-                             "touches et boutons de souris de la disposition du clavier par défaut (E, Maj, Espace, "
-                             "clic gauche...) et la souris pour la caméra. Automatique : celles de PlayStation, Xbox "
-                             "ou Nintendo pour la manette branchée au démarrage du jeu, celles du PC sans manette. "
-                             "Le jeu lit ses indications au démarrage, "
-                             "elles changent donc après un redémarrage. Elles font partie des fichiers du jeu, donc "
-                             "un bouton réattribué dans Commandes garde son ancienne indication à l'écran.",
+    [UI_MENU_PROMPTS_DESC] = "Change les icônes des boutons affichées dans le jeu.",
     [UI_MENU_PROMPTS_NINTENDO] = "Nintendo",
     [UI_MENU_PROMPTS_XBOX] = "Xbox",
     [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation",
@@ -4265,6 +4220,8 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
     [UI_MENU_SHAPE_PREPARE_FAILED] = "les outils de l'installation n'ont pas démarré : relancez l'installation",
     [UI_MENU_PROMPTS_OFF_MODS] = "désactivé : un mod RomFS remplace leurs fichiers",
     [UI_MENU_PROMPTS_OFF_PATCHES] = "désactivé tant que TOTK_ROMFS_PATCHES est défini",
+    [UI_MENU_PROMPTS_AUTO_LIVE] = "suit la manette que vous utilisez (actuellement : %s)",
+    [UI_MENU_PROMPTS_LIVE_OFF] = "changement en direct désactivé (voir le journal) ; icônes comme au démarrage",
     [UI_MENU_RESTART] = "Redémarrer maintenant",
     [UI_MENU_RESTART_DESC] = "Ferme le jeu et le relance avec les nouvelles icônes. La progression depuis votre "
                              "dernière sauvegarde est perdue.",
@@ -5195,17 +5152,7 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_MENU_PAD_LAYOUT_XBOX] = "Xbox (A abajo)",
     [UI_MENU_PAD_LAYOUT_IN_USE] = "en uso: %s",
     [UI_MENU_PROMPTS] = "Iconos de botones",
-    [UI_MENU_PROMPTS_DESC] = "De qué mando son los botones que muestran los avisos del juego. Nintendo: los del "
-                             "propio juego. Xbox: LB, RB, LT, RT, Menu, View y una cruceta, y A, B, X e Y según el "
-                             "rótulo del botón que pulsa la distribución de arriba (con Nintendo (A a la derecha) el "
-                             "botón derecho está rotulado B, así que los avisos de A muestran B). PlayStation: las "
-                             "formas de un mando PlayStation (○ × △ □, L1, R1, L2, R2, Options y Share), en el botón "
-                             "que pulsa la distribución de arriba. PC: las teclas y botones del ratón de la "
-                             "distribución predeterminada del teclado (E, Mayús, Espacio, clic izquierdo...) y el "
-                             "ratón para la cámara. Automático: los avisos de PlayStation, Xbox o Nintendo para el "
-                             "mando conectado cuando se inicia el juego, y los de PC sin ninguno. El juego lee sus avisos al iniciar, así que cambian tras "
-                             "reiniciar. Forman parte de los archivos del juego, así que un botón que reasignes en "
-                             "Controles mantiene su aviso anterior en pantalla.",
+    [UI_MENU_PROMPTS_DESC] = "Cambia los iconos de los botones que muestra el juego.",
     [UI_MENU_PROMPTS_NINTENDO] = "Nintendo",
     [UI_MENU_PROMPTS_XBOX] = "Xbox",
     [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation",
@@ -5224,6 +5171,8 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_MENU_SHAPE_PREPARE_FAILED] = "las herramientas del instalador no se iniciaron: vuelve a ejecutar el instalador",
     [UI_MENU_PROMPTS_OFF_MODS] = "desactivado: un mod RomFS sustituye sus archivos",
     [UI_MENU_PROMPTS_OFF_PATCHES] = "desactivado mientras TOTK_ROMFS_PATCHES esté definido",
+    [UI_MENU_PROMPTS_AUTO_LIVE] = "sigue el mando que usas (ahora: %s)",
+    [UI_MENU_PROMPTS_LIVE_OFF] = "cambio en vivo desactivado (mira el registro); iconos como al iniciar",
     [UI_MENU_RESTART] = "Reiniciar ahora",
     [UI_MENU_RESTART_DESC] = "Cierra el juego y lo vuelve a iniciar con los nuevos iconos. Se pierde el progreso "
                              "desde tu último guardado.",
@@ -6146,18 +6095,7 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_PAD_LAYOUT_XBOX] = "Xbox (A in basso)",
     [UI_MENU_PAD_LAYOUT_IN_USE] = "in uso: %s",
     [UI_MENU_PROMPTS] = "Icone dei pulsanti",
-    [UI_MENU_PROMPTS_DESC] = "Di quale controller sono i pulsanti mostrati nei suggerimenti del gioco. Nintendo: "
-                             "quelli del gioco. Xbox: LB, RB, LT, RT, Menu, View e una croce, e A, B, X e Y come "
-                             "indicati sul pulsante che preme la disposizione sopra (con Nintendo (A a destra) il "
-                             "pulsante destro è indicato come B, quindi i suggerimenti per A mostrano B). "
-                             "PlayStation: i simboli di un controller PlayStation (○ × △ □, L1, R1, L2, R2, Options e "
-                             "Share), sul pulsante che preme la disposizione sopra. PC: i tasti e i pulsanti del "
-                             "mouse della disposizione predefinita della tastiera (E, Maiusc, Spazio, clic "
-                             "sinistro...) e il mouse per la telecamera. Automatico: i suggerimenti di PlayStation, "
-                             "Xbox o Nintendo per il controller collegato all'avvio del gioco, quelli del PC senza "
-                             "controller. Il gioco legge i suggerimenti all'avvio, "
-                             "quindi cambiano dopo il riavvio. Fanno parte dei file del gioco, quindi un pulsante che "
-                             "riassegni in Comandi mantiene sullo schermo il suo vecchio suggerimento.",
+    [UI_MENU_PROMPTS_DESC] = "Cambia le icone dei pulsanti mostrate nel gioco.",
     [UI_MENU_PROMPTS_NINTENDO] = "Nintendo",
     [UI_MENU_PROMPTS_XBOX] = "Xbox",
     [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation",
@@ -6177,6 +6115,8 @@ static const char *const text_it[UI_TEXT_COUNT] = {
                                      "l'installazione",
     [UI_MENU_PROMPTS_OFF_MODS] = "disattivato: una mod RomFS sostituisce i loro file",
     [UI_MENU_PROMPTS_OFF_PATCHES] = "disattivato finché TOTK_ROMFS_PATCHES è impostato",
+    [UI_MENU_PROMPTS_AUTO_LIVE] = "segue il controller che usi (ora: %s)",
+    [UI_MENU_PROMPTS_LIVE_OFF] = "cambio dal vivo disattivato (vedi il log); icone come all'avvio",
     [UI_MENU_RESTART] = "Riavvia ora",
     [UI_MENU_RESTART_DESC] = "Chiude il gioco e lo riavvia con le nuove icone. I progressi dall'ultimo salvataggio "
                              "vanno persi.",
@@ -7095,18 +7035,7 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
     [UI_MENU_PAD_LAYOUT_XBOX] = "Xbox (A onder)",
     [UI_MENU_PAD_LAYOUT_IN_USE] = "in gebruik: %s",
     [UI_MENU_PROMPTS] = "Knopsymbolen",
-    [UI_MENU_PROMPTS_DESC] = "Van welke controller de aanwijzingen van het spel de knoppen tonen. Nintendo: die van "
-                             "het spel zelf. Xbox: LB, RB, LT, RT, Menu, View en een richtingskruis, en A, B, X en Y "
-                             "zoals gelabeld op de knop die de knopindeling hierboven indrukt (met Nintendo (A "
-                             "rechts) heet de rechterknop B, dus de aanwijzingen voor A tonen B). PlayStation: de "
-                             "symbolen op een PlayStation-controller (○ × △ □, L1, R1, L2, R2, Options en Share), op "
-                             "de knop die de knopindeling hierboven indrukt. PC: de toetsen en muisknoppen van de "
-                             "standaardindeling van het toetsenbord (E, Shift, Spatie, linkerklik...) en de muis voor "
-                             "de camera. Automatisch: de aanwijzingen van PlayStation, Xbox of Nintendo voor de "
-                             "controller die bij de start van het spel is aangesloten, en die van PC zonder "
-                             "controller. Het spel leest zijn aanwijzingen bij de start, dus ze veranderen na een "
-                             "herstart. Ze horen bij de spelbestanden, dus een knop die je bij Besturing omzet, houdt "
-                             "zijn oude aanwijzing op het scherm.",
+    [UI_MENU_PROMPTS_DESC] = "Verandert de knoppictogrammen die het spel toont.",
     [UI_MENU_PROMPTS_NINTENDO] = "Nintendo",
     [UI_MENU_PROMPTS_XBOX] = "Xbox",
     [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation",
@@ -7126,6 +7055,8 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
                                      "opnieuw uit",
     [UI_MENU_PROMPTS_OFF_MODS] = "uit: een RomFS-mod vervangt hun bestanden",
     [UI_MENU_PROMPTS_OFF_PATCHES] = "uit zolang TOTK_ROMFS_PATCHES is ingesteld",
+    [UI_MENU_PROMPTS_AUTO_LIVE] = "volgt de controller die je gebruikt (nu: %s)",
+    [UI_MENU_PROMPTS_LIVE_OFF] = "live wisselen staat uit (zie het logboek); symbolen blijven zoals bij de start",
     [UI_MENU_RESTART] = "Nu herstarten",
     [UI_MENU_RESTART_DESC] = "Sluit het spel en start het opnieuw met de nieuwe symbolen. Voortgang sinds je laatste "
                              "opslag gaat verloren.",
@@ -7968,13 +7899,7 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_PAD_LAYOUT_XBOX] = "Xbox (A が下)",
     [UI_MENU_PAD_LAYOUT_IN_USE] = "使用中: %s",
     [UI_MENU_PROMPTS] = "ボタン表示",
-    [UI_MENU_PROMPTS_DESC] = "ゲームのボタン表示にどのコントローラーのボタンを使うかです。Nintendo: ゲーム本来の表示。Xbox: LB、RB、LT、RT、Menu、View、十字キー、そして"
-                             "上のボタン配置で押されるボタンの表記どおりの A、B、X、Y (Nintendo (A が右) では右のボタンの表記は B なので、A の表示は B "
-                             "になります)。PlayStation: PlayStation コントローラーの記号 (○ × △ □、L1、R1、L2、R2、Options、Share) "
-                             "を、上のボタン配置で押されるボタンに合わせて表示します。PC: キーボードの既定の配置のキーとマウスボタン (E、Shift、スペース、左クリック...) "
-                             "と、カメラ用のマウス。自動: ゲーム起動時に接続されているコントローラーに合わせて PlayStation、Xbox、Nintendo の表示にし、"
-                             "コントローラーがなければ PC の表示にします。ゲームは起動時にボタン表示を読み込むため、変更は再起動後に反映されます。ボタン表示はゲームのファイ"
-                             "ルの一部なので、「操作」で割り当てを変えたボタンは、画面上では元の表示のままです。",
+    [UI_MENU_PROMPTS_DESC] = "ゲーム内に表示されるボタンアイコンを変更します。",
     [UI_MENU_PROMPTS_NINTENDO] = "Nintendo",
     [UI_MENU_PROMPTS_XBOX] = "Xbox",
     [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation",
@@ -7992,6 +7917,8 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_SHAPE_PREPARE_FAILED] = "セットアップのツールが起動しませんでした: セットアップを再実行してください",
     [UI_MENU_PROMPTS_OFF_MODS] = "オフ: RomFS の Mod がファイルを置き換えています",
     [UI_MENU_PROMPTS_OFF_PATCHES] = "TOTK_ROMFS_PATCHES が設定されている間はオフ",
+    [UI_MENU_PROMPTS_AUTO_LIVE] = "使っているコントローラーに合わせます (現在: %s)",
+    [UI_MENU_PROMPTS_LIVE_OFF] = "ライブ切り替えはオフです (ログを参照)。表示は起動時のままです",
     [UI_MENU_RESTART] = "今すぐ再起動",
     [UI_MENU_RESTART_DESC] = "ゲームを閉じ、新しいボタン表示で起動し直します。最後のセーブ以降の進行状況は失われます。",
     [UI_MENU_RESTART_CONFIRM] = "今すぐゲームを再起動しますか？最後のセーブ以降の進行状況は失われます。",
@@ -8757,13 +8684,7 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_PAD_LAYOUT_XBOX] = "Xbox (A가 아래)",
     [UI_MENU_PAD_LAYOUT_IN_USE] = "사용 중: %s",
     [UI_MENU_PROMPTS] = "버튼 표시",
-    [UI_MENU_PROMPTS_DESC] = "게임의 버튼 표시가 어느 컨트롤러의 버튼을 보여 줄지입니다. Nintendo: 게임 원래 표시. Xbox: LB, RB, LT, RT, Menu, View, "
-                             "방향 패드 십자, 그리고 A, B, X, Y는 위의 버튼 배치가 누르는 버튼의 표기대로 표시합니다(Nintendo (A가 오른쪽)에서는 오른쪽 버튼이 B로 "
-                             "표기되므로 A의 표시가 B가 됩니다). PlayStation: PlayStation 컨트롤러의 기호(○ × △ □, L1, R1, L2, R2, "
-                             "Options, Share)를 위의 버튼 배치가 누르는 버튼에 표시합니다. PC: 키보드 기본 배치의 키와 마우스 버튼(E, Shift, 스페이스, 왼쪽 "
-                             "클릭...)과 카메라용 마우스. 자동: 게임을 시작할 때 연결된 컨트롤러에 맞춰 PlayStation, Xbox, Nintendo 표시를 쓰고, "
-                             "컨트롤러가 없으면 PC 표시를 씁니다. 게임은 시작할 때 버튼 표시를 읽으므로 재시작 후 바뀝니다. 버튼 표시는 게임 파일의 일부라서 '조작' 탭에서 다시 지정한 "
-                             "버튼에는 화면에 예전 표시가 남습니다.",
+    [UI_MENU_PROMPTS_DESC] = "게임에 표시되는 버튼 아이콘을 바꿉니다.",
     [UI_MENU_PROMPTS_NINTENDO] = "Nintendo",
     [UI_MENU_PROMPTS_XBOX] = "Xbox",
     [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation",
@@ -8781,6 +8702,8 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_SHAPE_PREPARE_FAILED] = "설치 프로그램의 도구가 시작되지 않았습니다: 설치를 다시 실행하세요",
     [UI_MENU_PROMPTS_OFF_MODS] = "꺼짐: RomFS 모드가 파일을 교체함",
     [UI_MENU_PROMPTS_OFF_PATCHES] = "TOTK_ROMFS_PATCHES가 설정된 동안 꺼짐",
+    [UI_MENU_PROMPTS_AUTO_LIVE] = "사용 중인 컨트롤러를 따라갑니다 (현재: %s)",
+    [UI_MENU_PROMPTS_LIVE_OFF] = "실시간 전환이 꺼져 있습니다 (로그 참조). 표시는 시작할 때 그대로입니다",
     [UI_MENU_RESTART] = "지금 재시작",
     [UI_MENU_RESTART_DESC] = "게임을 닫고 새 버튼 표시로 다시 시작합니다. 마지막 저장 이후의 진행은 사라집니다.",
     [UI_MENU_RESTART_CONFIRM] = "지금 게임을 재시작할까요? 마지막 저장 이후의 진행은 사라집니다.",
@@ -9530,15 +9453,7 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
     [UI_MENU_PAD_LAYOUT_XBOX] = "Xbox (A phía dưới)",
     [UI_MENU_PAD_LAYOUT_IN_USE] = "đang dùng: %s",
     [UI_MENU_PROMPTS] = "Biểu tượng nút",
-    [UI_MENU_PROMPTS_DESC] = "Biểu tượng nút của tay cầm nào hiện trong game. Nintendo: của chính game. Xbox: LB, RB, LT, RT, "
-                             "Menu, View và chữ thập, cùng A, B, X, Y như ghi trên nút mà bố cục ở trên nhấn (với Nintendo "
-                             "(A bên phải), nút bên phải mang nhãn B, nên biểu tượng cho A hiện B). PlayStation: các hình "
-                             "trên tay cầm PlayStation (○ × △ □, L1, R1, L2, R2, Options và Share), trên nút mà bố cục ở "
-                             "trên nhấn. PC: các phím và nút chuột của bố cục bàn phím mặc định (E, Shift, Space, nhấp "
-                             "trái...) và chuột cho camera. Tự động: biểu tượng PlayStation, Xbox hoặc Nintendo cho tay cầm "
-                             "đang kết nối khi game khởi động, và biểu tượng PC khi không có tay cầm. Game đọc biểu tượng khi khởi động, nên chúng đổi sau khi khởi "
-                             "động lại. Chúng nằm trong tệp của game, nên nút bạn gán lại trong Điều khiển vẫn giữ biểu "
-                             "tượng cũ trên màn hình.",
+    [UI_MENU_PROMPTS_DESC] = "Thay đổi biểu tượng nút hiển thị trong game.",
     [UI_MENU_PROMPTS_NINTENDO] = "Nintendo", [UI_MENU_PROMPTS_XBOX] = "Xbox",
     [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation", [UI_MENU_PROMPTS_PC] = "PC",
     [UI_MENU_PROMPTS_MISSING] = "thiếu tệp biểu tượng: hãy chạy lại trình cài đặt",
@@ -9553,6 +9468,8 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
     [UI_MENU_SHAPE_PREPARE_FAILED] = "các công cụ của trình cài đặt không khởi chạy: hãy chạy lại trình cài đặt",
     [UI_MENU_PROMPTS_OFF_MODS] = "tắt: một mod RomFS thay các tệp của chúng",
     [UI_MENU_PROMPTS_OFF_PATCHES] = "tắt khi TOTK_ROMFS_PATCHES được đặt",
+    [UI_MENU_PROMPTS_AUTO_LIVE] = "theo tay cầm bạn đang dùng (hiện tại: %s)",
+    [UI_MENU_PROMPTS_LIVE_OFF] = "đổi trực tiếp đang tắt (xem nhật ký); biểu tượng giữ như lúc khởi động",
     [UI_MENU_RESTART] = "Khởi động lại ngay",
     [UI_MENU_RESTART_DESC] = "Đóng game và chạy lại với biểu tượng mới. Tiến trình từ lần lưu gần nhất sẽ mất.",
     [UI_MENU_RESTART_CONFIRM] = "Khởi động lại game ngay? Tiến trình từ lần lưu gần nhất sẽ mất.",

@@ -51,6 +51,16 @@ does, since the face buttons sit where an Xbox pad's do. Drawn from the game's o
 (tools/button_icons.py).
 --xbox-prompts is the older name of --prompts xbox. With --aspect, romfs-patches-<style>-<w>x<h>: the same prompts with
 that shape's UI layout.
+--prompts live: one overlay (romfs-patches-live) for every style, for the runtime to switch prompts while the game runs.
+The game's own prompts stay in place: each Font/Font*.Nin_NX_NVN.bfarc.zs holds the button font (scft/External.bfotf) with
+its glyphs U+E040..U+E068 unchanged and, for each of the six styles (button_icons.LIVE_STYLES: nintendo, xbox, xbox-label,
+playstation, playstation-xbox, pc), a block of the same glyphs at U+F000 + 0x40 * style + (code point - U+E040), drawn as
+that style's folder draws them (the advances are the game's, so the xbox icons are narrower than in romfs-patches-xbox);
+the resource size table grows with the fonts. The images of the button guide in the Common archive and the action
+prompt's diamond (blyt/DoCommand_00.bflyt, the Mals messages) stay the game's too. The textures' bytes of every style, and
+the diamond's letters and shape of every style (the panes' text and bflyt_xbox_diamond's decision of each fixed folder),
+are in the side file prompts-live.bin beside manifest.tsv (tools/prompts_live.py has its format and reader), which no
+manifest line lists; the runtime writes the diamond into the layout (runtime/prompts_diamond.c). --binds applies as for pc.
 --prompts pc: keyboard and mouse prompts, for prompts = pc (romfs-patches-pc, or romfs-patches-pc-<w>x<h> with
 --aspect): every button of the button font is drawn as the key or mouse button the keyboard defaults put on it
 (button_icons.pc_icons; --binds <totk.ini> takes the first key of its bind_ lines instead), and so are the button
@@ -71,7 +81,8 @@ The files go into <out>.part-<pid> beside <out>, which is renamed to <out> once 
 never seen half written and two runs for one folder do not mix their files. Without --background an older <out> is
 removed first (the setup and a source build replace it). --background is the game's (runtime/romfs.c
 romfs_folders_prepare, for a folder the settings need and the install lacks): it runs at a lower priority, does
-nothing when <out> has a manifest at its start, and drops its own result when another run finished <out> first, so a
+nothing when <out> has a manifest at its start (and, for --prompts live, a prompts-live.bin that reads: a live folder
+with a missing or damaged one is replaced), and drops its own result when another run finished <out> first, so a
 folder a running game loaded (whose files totk.exe checks again on every open) is never written into. A .part folder
 left by a run that was stopped is removed by the next run for that folder once it is an hour old.
 """
@@ -99,12 +110,13 @@ ap.add_argument('--aspect', help='<w>x<h> of a game resolution of another shape 
 ap.add_argument('--hud', choices=('full', '21:9', '16:9'), default='full',
                 help='with --aspect on a wider screen: the HUD stays within the middle 21:9 or 16:9 (default full: the '
                      'screen\'s corners); the default --out gets a -hud21x9 or -hud16x9 suffix')
-ap.add_argument('--prompts', choices=('xbox', 'xbox-label', 'playstation', 'playstation-xbox', 'pc'),
+ap.add_argument('--prompts', choices=('xbox', 'xbox-label', 'playstation', 'playstation-xbox', 'pc', 'live'),
                 help='Xbox or PlayStation button icons in the prompts: xbox for pad_layout = nintendo (A shown as B, '
                      'X as Y), xbox-label for pad_layout = xbox or auto (the face buttons keep their letters), '
                      'playstation for the PlayStation shapes on the Nintendo layout and playstation-xbox for xbox and '
-                     'auto, pc for the keyboard and mouse')
-ap.add_argument('--binds', type=Path, help='--prompts pc: a totk.ini whose bind_ lines the key icons follow')
+                     'auto, pc for the keyboard and mouse, live for all of them in one folder (switched while the '
+                     'game runs)')
+ap.add_argument('--binds', type=Path, help='--prompts pc or live: a totk.ini whose bind_ lines the key icons follow')
 ap.add_argument('--xbox-prompts', dest='prompts', action='store_const', const='xbox', help='the same as --prompts xbox')
 ap.add_argument('--reuse', type=Path,
                 help='an overlay folder made before: its files with the same contents are linked, not compressed again')
@@ -116,6 +128,9 @@ ap.add_argument('--archive', type=Path,
                      'it. The manifest\'s original SHA-256 is the mod file\'s')
 args = ap.parse_args()
 args.romfs = args.romfs or root / 'build/extracted' / args.version / 'romfs'
+if args.prompts == 'live' and args.version != 'v143':
+    ap.error(f'--prompts live is for --version v143 (game 1.4.3) only: the runtime loads it there alone, and the textures '
+             f'it lists are 1.4.3\'s; {args.version} takes the per-style folders')
 if args.archive and args.prompts: ap.error('--archive takes no --prompts: the prompts replace the archive as a whole')
 if args.archive and not args.archive.is_file(): ap.error(f'--archive {args.archive}: no such file')
 width = height = None
@@ -139,8 +154,23 @@ if not args.out:
 PART_STALE_S = 3600   # a .part folder untouched this long belongs to a run that was stopped
 
 
+spec = importlib.util.spec_from_file_location('prompts_live', Path(__file__).with_name('prompts_live.py'))
+live_file = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(live_file)
+
+
 def finished(folder):
-    return (folder / 'manifest.tsv').is_file()
+    """A folder with a manifest; a live folder (--prompts live) also needs a prompts-live.bin that tools/prompts_live.py
+    reads, as the runtime (runtime/romfs.c prompts_live_folder_ok) treats one without as missing."""
+    if not (folder / 'manifest.tsv').is_file():
+        return False
+    if args.prompts != 'live':
+        return True
+    try:
+        live_file.read((folder / live_file.NAME).read_bytes(), args.version)
+    except (OSError, ValueError):
+        return False
+    return True
 
 
 def newest_mtime(folder):
@@ -439,6 +469,7 @@ RESTBL = max((p for p in files if p.startswith('System/Resource/ResourceSizeTabl
              key=lambda p: int((re.search(r'\.(\d+)\.', p) or [0, 0])[1]), default=None)
 by_position = args.prompts == 'xbox'   # the face buttons' prompts swapped to the labels (pad_layout = nintendo)
 pc = args.prompts == 'pc'
+live = args.prompts == 'live'   # every style in one overlay, switched by the runtime (tools/prompts_live.py)
 ps = args.prompts in ('playstation', 'playstation-xbox')
 ps_layout = 'nintendo' if args.prompts == 'playstation' else 'xbox'
 letter_panes = by_position or pc or ps      # the one-letter panes around the action prompt change
@@ -507,6 +538,7 @@ diff = [i for i in range(len(original)) if original[i] != blarc[i]]
 touched = [members[m] for m in (*MEMBERS, *layout) if m in members]
 assert (diff or args.archive) and all(any(lo <= i < hi for lo, hi in touched) for i in diff), diff
 outputs = {ARCHIVE: bytes(blarc)}   # RomFS path -> new contents (before compression)
+side_files = {}   # name -> contents of the files beside manifest.tsv that it does not list (prompts-live.bin)
 prompts = None
 if args.prompts:
     sizes = {ARCHIVE: len(original)}   # RomFS path -> size of the original's contents
@@ -522,8 +554,35 @@ if args.prompts:
     assert not missing, f'no {", ".join(missing)} in {icons.TEXT_ARCHIVE}'
     glyphs = icons.text_glyphs(archives[icons.TEXT_ARCHIVE][slice(*text[name])] for name in icons.TEXT_FONTS)
     advances = icons.font_advances(archives[icons.TEXT_ARCHIVE][slice(*text[icons.FONT])])
-    if pc:
-        ini = args.binds.read_text(encoding='utf-8', errors='replace') if args.binds else None
+    ini = args.binds.read_text(encoding='utf-8', errors='replace') if args.binds and (pc or live) else None
+    if live:
+        # One entry per icons.LIVE_STYLES: the font's icons and glyph swaps, the button guide's textures with the icons
+        # painted into them, and whether the action prompt's face images trade places (the same as each style's folder).
+        xbox = icons.xbox_icons(glyphs, advances)   # fits the game's advances, which the added glyphs keep
+        xbox_guide = icons.xbox_icons(glyphs)       # the button guide's images are the ones of --prompts xbox
+        ps_icons = {layout: icons.playstation_icons(glyphs, advances, layout) for layout in ('nintendo', 'xbox')}
+        for layout in ps_icons:
+            for shape in set(icons.PS_FACE[layout].values()):
+                glyphs.outline(shape)   # the diamond's text needs the shape in the game's text fonts
+        pc_keys = icons.pc_binds(ini)
+        guide = icons.pc_icons(glyphs, advances, pc_keys)
+        # letters: what the style's folder puts in the diamond's panes (pane_letters: the letter a pane holds -> its
+        # text); shape: whether that folder lays the diamond out as an Xbox pad's (bflyt_xbox_diamond)
+        same = {letter: letter for letter in 'ABXY'}
+        variants = [dict(font={}, swaps=(), textures={}, drawn={}, swap=False, letters=same, shape=False),
+                    dict(font=xbox, swaps=KEY_GLYPHS, textures=icons.HUD_TEXTURES, drawn=xbox_guide, swap=True,
+                         letters=KEY_LETTERS, shape=False),
+                    dict(font=xbox, swaps=(), textures=icons.HUD_TEXTURES, drawn=xbox_guide, swap=False, letters=same,
+                         shape=True),
+                    *(dict(font=ps_icons[layout], swaps=(), textures=icons.PS_HUD_TEXTURES, drawn=ps_icons[layout],
+                           swap=False, letters=icons.PS_FACE[layout], shape=layout == 'xbox')
+                      for layout in ('nintendo', 'xbox')),
+                    dict(font=icons.pc_icons(glyphs, advances, icons.pc_binds(ini, text=True)), swaps=(),
+                         textures=icons.PC_HUD_TEXTURES, drawn=guide, swap=False,
+                         letters={letter: icons.pc_letter(pc_keys[letter]) for letter in 'ABXY'}, shape=False)]
+        assert len(variants) == len(icons.LIVE_STYLES)
+        drawn = {cp: icon for v in variants for cp, icon in v['font'].items()}
+    elif pc:
         binds = icons.pc_binds(ini)
         drawn = icons.pc_icons(glyphs, advances, binds)
         # The text prompts show Y as T (button_icons.PC_TEXT_KEYS); the button guide's images keep the left click
@@ -552,15 +611,33 @@ if args.prompts:
                 if changed:
                     letters[member] = changed
         assert 'blyt/DoCommand_00.bflyt' in letters, 'no letter panes in blyt/DoCommand_00.bflyt'
-    hud = icons.bntx_redraw(blarc, bntx, icons.PC_HUD_TEXTURES if pc else icons.PS_HUD_TEXTURES if ps else icons.HUD_TEXTURES,
-                            drawn)
+    if live:   # the Common archive keeps the game's own images (variant 0); the others go to prompts-live.bin
+        lo, hi = members['timg/__Combined.bntx']
+        served = icons.bntx_images(blarc, bntx, icons.LIVE_TEXTURES)
+        images = []   # per variant: texture name -> raw image data
+        for v in variants:
+            image = bytearray(blarc[lo:hi])
+            if v['swap']:
+                bntx_swap(image, 0, KEY_TEXTURES)
+            icons.bntx_redraw(image, 0, v['textures'], v['drawn'])
+            images.append({name: t[3] for name, t in icons.bntx_images(image, 0, icons.LIVE_TEXTURES).items()})
+        assert all(images[0][name] == served[name][3] for name in served), 'variant 0 is not the game\'s own images'
+        side_files[live_file.NAME] = live_file.pack(
+            args.version, [(name, *served[name][:3], served[name][3], [i[name] for i in images])
+                           for name in icons.LIVE_TEXTURES], len(variants),
+            [(v['shape'], [v['letters'][letter] for letter in 'ABXY']) for v in variants])
+        hud = list(icons.LIVE_TEXTURES)
+    else:
+        hud = icons.bntx_redraw(blarc, bntx,
+                                icons.PC_HUD_TEXTURES if pc else icons.PS_HUD_TEXTURES if ps else icons.HUD_TEXTURES, drawn)
     outputs[ARCHIVE] = bytes(blarc)
     fonts = {}   # each distinct font is drawn once (1.4.3's four archives hold the same one)
     for path, bfarc in archives.items():
         lo, hi = sarc_members(bfarc)[icons.FONT]
         otf, key = icons.bfotf_decode(bfarc[lo:hi])
         if otf not in fonts:
-            fonts[otf] = icons.redraw_font(otf, font_drawn, KEY_GLYPHS if by_position else ())
+            fonts[otf] = (icons.add_live_glyphs(otf, [(v['font'], v['swaps']) for v in variants]) if live
+                          else icons.redraw_font(otf, font_drawn, KEY_GLYPHS if by_position else ()))
         outputs[path] = sarc_replace(bfarc, {icons.FONT: icons.bfotf_encode(fonts[otf], key, bfarc[lo:hi])})
     messages = {}
     for path in MALS if letter_panes else []:
@@ -577,7 +654,8 @@ if args.prompts:
     if grown:
         outputs[RESTBL] = icons.grow_restbl(unpack(RESTBL), grown)
     prompts = dict(style=args.prompts, textures=KEY_TEXTURES if by_position else [], letters=letters,
-                   diamond=len(diamond), messages=messages, hud=hud, icons=len(drawn), fonts=FONTS, grown=grown)
+                   diamond=len(diamond), messages=messages, hud=hud, icons=len(drawn), fonts=FONTS, grown=grown,
+                   side_files={name: len(data) for name, data in side_files.items()})
 
 def reusable(path, contents, dictionary):
     """The --reuse folder's copy of path when it holds these contents under the same dictionary, else None. The level 19
@@ -598,9 +676,9 @@ def reusable(path, contents, dictionary):
 def publish(part, out, sizes, keep_existing):
     """Rename the complete folder part to out. Each file the manifest lists must be there with its size first: a
     setup's clean-up that removed part's files under a running generator must not leave a manifest without them.
-    keep_existing (--background): an out that has a manifest by now stays and part is dropped; an out without one is
-    an unfinished folder of an older generator, which nothing loads. Without it out is replaced. Returns whether part
-    became out."""
+    keep_existing (--background): an out that has a manifest by now stays and part is dropped (for --prompts live only
+    with a prompts-live.bin that reads: the runtime takes one without as missing); an out without one is an unfinished
+    folder of an older generator, which nothing loads. Without it out is replaced. Returns whether part became out."""
     for path, size in sizes.items():
         assert (part / path).is_file() and (part / path).stat().st_size == size, f'{part / path} is missing or changed'
     for attempt in range(3):
@@ -653,6 +731,15 @@ try:
             target.write_bytes(data)
         sizes[path] = len(data)
         lines.append('\t'.join([path, str(len(data)), hashlib.sha256(data).hexdigest(), hashlib.sha256(raw).hexdigest()]))
+    for name, contents in side_files.items():   # the shaped folders of --reuse take the same file: a link, not a copy
+        target = part / name
+        if args.reuse and (args.reuse / name).is_file() and (args.reuse / name).read_bytes() == contents:
+            try:
+                os.link(args.reuse / name, target)
+                continue
+            except OSError:
+                pass
+        target.write_bytes(contents)
     (part / 'manifest.tsv').write_text('# path\tsize\tsha256\toriginal_sha256 (tools/make_romfs_patches.py)\n'
                                        + ''.join(line + '\n' for line in lines))
     published = publish(part, args.out, sizes, args.background)

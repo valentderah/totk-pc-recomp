@@ -63,13 +63,24 @@ int romfs_patches_loaded(void);                            // a romfs-patches ma
 // folder had a manifest at start; and why the folder the settings asked for at start was not loaded (ROMFS_PROMPTS_OK
 // for any other folder: it was not asked for). romfs-patches-pc goes by that name also where romfs-patches-pc-<w>x<h>
 // stands in for it (romfs.c overlay_init).
+// ROMFS_PROMPTS_FAILED also covers a live folder whose prompts-live.bin is missing or damaged; ROMFS_PROMPTS_LIVE is any
+// other reason the live prompts cannot run (prompts_live.h prompts_live_prepare).
 enum { ROMFS_PROMPTS_OK, ROMFS_PROMPTS_MISSING, ROMFS_PROMPTS_FAILED, ROMFS_PROMPTS_SHAPE, ROMFS_PROMPTS_MODS,
-       ROMFS_PROMPTS_PATCHES };
+       ROMFS_PROMPTS_PATCHES, ROMFS_PROMPTS_LIVE };
 const char *romfs_prompts(void);
+// The path of the loaded romfs-patches-live[-<w>x<h>] folder, NULL when another folder or none loaded: any prompts value on
+// 1.4.3 with that folder and what goes with it, whose button prompts then switch while the game runs (runtime/prompts_live.c).
+const char *romfs_prompts_live_dir(void);
+// The folder the settings in effect ask for now, which the menu compares with romfs_prompts and has made in the
+// background: romfs-patches-live for every prompts value on 1.4.3, else input_prompts_folder of
+// romfs_prompts_pick; NULL for the game's own prompts.
+const char *romfs_prompts_want(void);
 // The prompts (PROMPTS_*, input_map.h) the settings in effect select, never PROMPTS_AUTO: for prompts = auto, the style
 // input_prompts_for_pad gives for the controller connected the first time this is called (at start, by overlay_init;
 // the menu may be first when the game started with another value). It stays the same until restart, as the game reads
-// its prompts once. Logs the choice once.
+// its prompts once; with the live folder it is the style shown first (input_prompts_initial), before the first use of an
+// input under auto.
+// Logs the choice once.
 int romfs_prompts_pick(void);
 int romfs_prompts_ready(const char *folder);
 // The folders a start at game resolution w x h with prompts_folder (input_prompts_folder; NULL for the game's own

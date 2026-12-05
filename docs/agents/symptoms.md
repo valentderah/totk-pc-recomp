@@ -84,3 +84,9 @@ GPU semantics behind the graphics rows: [maxwell.md](../maxwell.md). The method 
 | multi-GB peaks while travelling | upload staging grows inside one submission | staging bytes per submission |
 | out of memory after minutes | dead textures re-entering tables | live images and allocator bytes over time |
 | stutter as VRAM fills | new memory blocks allocated on the render thread (8-23 ms each) | profile the render thread over the hitch: `vkAllocateMemory` under the allocator's lock |
+
+## Button prompts
+
+| Symptom | Usual causes | First check |
+|---|---|---|
+| wrong or odd button icons (letters of the wrong style, a stale diamond, a glyph that does not change), or a suspected live-prompts problem, on game 1.4.3 | the live prompts (`runtime/prompts_live.c`, `prompts_diamond.c`) write glyph requests, guide images and the action prompt's panes while the game runs | rule them out: rename or remove `romfs-patches-live` next to `totk.exe`. The log then says `prompts: <value>: live off: ...` and the plain `romfs-patches` (`prompts = nintendo`, the game's own prompts) or the per-style folder an earlier setup left loads, with no hooks; the symptom staying means it is not the live prompts. Where the setup's tools sit next to the game, it makes the missing folder again in the background for a later start; `TOTK_ROMFS_PATCHES` set also turns live off |

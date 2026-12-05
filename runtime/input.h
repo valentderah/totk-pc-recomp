@@ -67,6 +67,9 @@ int menu_cursor_dialogue(void);
 int menu_cursor_menu(void);
 // A D-pad strip's screen (ShortCut_00) is open; it has no focus box while held. 0 with the menu cursor off.
 int menu_cursor_strip(void);
+// menu_cursor.c, for prompts_diamond.c (1.4.3, any thread): the layout is one of the screen manager's screens' layouts, open
+// or not: 1 yes, 0 no, -1 the list cannot be read
+int menu_cursor_layout_listed(uint64_t layout);
 // The Purah Pad's camera is open: its frame and pointer without the map the Scope has. 0 with the menu cursor off.
 int menu_cursor_camera(void);
 // menu_cursor.c, the game's menus by name for quicksave.c (game thread, 1.4.3): a screen of that layout is open; the
@@ -109,11 +112,22 @@ uint32_t input_pad_combo(const char *env, const char *s);
 int input_pad_read(uint64_t *buttons, int32_t *lx, int32_t *ly);
 // The gamepad layout in effect (PAD_LAYOUT_*, input_map.h; TOTK_PAD_LAYOUT, live); -1 without a gamepad. Any thread.
 int input_pad_layout(void);
+// The layout the button mapping uses now (input.c pad_layout_get: TOTK_PAD_LAYOUT, the open pad's labels), also with no
+// gamepad (then as for a pad whose east button is not labelled A). Read without a lock (updated at each poll). Any thread.
+int input_pad_layout_in_effect(void);
 // The kind (PAD_KIND_*, input_map.h) of the connected gamepad, and its name in name (cap bytes; NULL for none), for
 // prompts = auto. Before input has started it starts SDL's gamepad subsystem only for a look (up to 400 ms while no pad
 // is there: a dongle's first report, a Bluetooth pad connecting) and quits it again on the same thread, so input
 // starts on the thread that polls it; once input runs it reads the open pad at once. Any thread.
 int input_pad_kind_now(char *name, size_t cap);
+// The prompt style (PROMPTS_NINTENDO, XBOX, PLAYSTATION or PC, input_map.h) the input method used last calls for, and
+// how many times it changed: a pad's button, trigger, stick or touchpad finger, or the keyboard's or the mouse's (the
+// rule and its dwell: prompts_switch.h). The style before any use is input_prompts_initial's, Nintendo's without one.
+// The live prompts (prompts_live.c) and the settings menu's note follow it. It follows the input used in the settings
+// menu too, and does not change while a text entry is open. Any thread.
+int input_prompts_active(void);
+// Sets the style shown before any use (prompts = auto's pick at start); PROMPTS_AUTO is ignored.
+void input_prompts_initial(int style);
 
 // Free camera (freecam.c). input.c steps it with TOTK_FREECAM_PAD and, while it moves, hands it the gamepad and gives
 // the game none: sticks -1..1 with up +y after the dead zone, triggers 0..1; each L or R press is one speed click.

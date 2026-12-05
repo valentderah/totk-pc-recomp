@@ -8,6 +8,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -22,6 +23,11 @@ from installer import ini, runner, screens, state, steps  # noqa: E402
 from installer.events import Reporter  # noqa: E402
 from installer import layout as layouts  # noqa: E402
 from installer.layout import Layout  # noqa: E402
+import prompts_live  # noqa: E402   (tools/ is on the path since installer.steps)
+
+# A small prompts-live.bin the setup accepts (tools/prompts_live.py read): what a live folder the tests write holds
+LIVE_BIN = prompts_live.pack('v143', [('Nt_KeyTexA_00', 4, 4, 0x201, b'a' * 16, [b'a' * 16] + [b'b' * 16] * 5)], 6,
+                             [(False, 'ABXY')] * 6)
 
 
 class Fake(runner.Step):
@@ -1159,7 +1165,8 @@ class ShapesTest(unittest.TestCase):
         self.ctx = SimpleNamespace(dest=self.dest, keys={'prepare': 'p'}, layout=SimpleNamespace(tools=ROOT / 'tools'),
                                    reporter=Reporter(out=io.StringIO()))
         self.saved = steps.run_tool, steps.game_version, screens.displays
-        steps.game_version = lambda ctx: '1.4.3'
+        self.game = '1.2.1'   # one folder per prompts style; the 1.4.3 tests set '1.4.3' (the live folder)
+        steps.game_version = lambda ctx: self.game
         self.calls = []
 
         def run(ctx, step, script, args, parse=None, cwd=None):
@@ -1167,6 +1174,8 @@ class ShapesTest(unittest.TestCase):
             out = Path(args[args.index('--out') + 1])
             out.mkdir(parents=True)
             (out / 'manifest.tsv').write_text('#\n')
+            if '--prompts' in args and args[args.index('--prompts') + 1] == 'live':
+                (out / prompts_live.NAME).write_bytes(LIVE_BIN)
             return 0, None
         steps.run_tool = run
 
@@ -1194,9 +1203,23 @@ class ShapesTest(unittest.TestCase):
                                                              'pad_layout = nintendo\nprompts = playstation',
                                                              'pad_layout = xbox\nprompts = playstation')],
                          ['playstation-xbox', 'playstation-xbox', 'playstation', 'playstation-xbox'])
-        # auto picks its style from the controller at start: no shaped folder of one style to write in advance
+        # before 1.4.3 auto picks its style from the controller at start: no shaped folder of one style to write in
+        # advance (and no live folder, which only 1.4.3 has); 1.4.3 loads the live folder at any pad layout
         self.assertIsNone(screens.prompts_style('prompts = auto'))
         self.assertIsNone(screens.prompts_style('pad_layout = nintendo\nprompts = Auto'))
+        self.assertEqual(screens.prompts_style('prompts = auto', live=True), 'live')
+        self.assertEqual(screens.prompts_style('pad_layout = nintendo\nprompts = Auto', live=True), 'live')
+        self.assertEqual(screens.prompts_style('pad_layout = xbox\nTOTK_PROMPTS = "auto"', live=True), 'live')
+
+    def test_prompts_style_on_1_4_3_is_the_live_folder_for_every_style(self):
+        texts = ('prompts = pc', 'prompts = xbox', 'pad_layout = nintendo\nprompts = xbox', 'pad_layout = xbox_prompts',
+                 'prompts = playstation', 'pad_layout = nintendo\nprompts = PS', 'prompts = auto', '', 'prompts = nintendo',
+                 'pad_layout = nintendo')
+        self.assertEqual([screens.prompts_style(t, live=True) for t in texts], ['live'] * len(texts))
+        self.assertEqual(screens.wanted(self.dest / 'none', [(3440, 1440)], live=True)[1], 'live')
+        (self.dest / 'totk.ini').write_text('prompts = pc\n')
+        self.assertEqual(screens.wanted(self.dest, [(3440, 1440)], live=True)[1], 'live')
+        self.assertEqual(screens.wanted(self.dest, [(3440, 1440)])[1], 'pc')
 
     def test_playstation_shapes_replace_every_older_shaped_folder(self):
         screens.displays = lambda: [(2560, 1080)]
@@ -1386,12 +1409,132 @@ class ShapesTest(unittest.TestCase):
         self.assertTrue(step.current(self.ctx, record))
         self.assertIn('romfs-patches-pc-3840x1080-hud16x9', record['folders'])
 
-    def test_pc_prompts_writes_only_the_16_9_folder(self):
+    def test_pc_prompts_writes_the_live_16_9_folder_on_1_4_3_and_the_pc_one_elsewhere(self):
         (self.dest / 'totk.ini').write_text('[input]\nbind_attack = key:f\n')
-        self.assertEqual(steps.PcPrompts().run(self.ctx), {})
-        self.assertEqual([p.name for p in self.dest.iterdir() if p.is_dir()], ['romfs-patches-pc'])
-        self.assertEqual(len(self.calls), 1)
-        self.assertEqual(self.calls[0][-2:], ['--binds', str(self.dest / 'totk.ini')])
+        for game, folder, style in (('1.4.3', 'romfs-patches-live', 'live'), ('1.2.1', 'romfs-patches-pc', 'pc')):
+            with self.subTest(game=game):
+                self.game = game
+                self.calls.clear()
+                self.assertEqual(steps.PcPrompts().run(self.ctx), {})
+                self.assertTrue((self.dest / folder / 'manifest.tsv').is_file())
+                self.assertEqual(len(self.calls), 1)   # one folder per version: 1.4.3's live one holds the pc prompts
+                self.assertEqual(self.calls[0][self.calls[0].index('--prompts') + 1], style)
+                self.assertEqual(self.calls[0][-2:], ['--binds', str(self.dest / 'totk.ini')])   # the bind_ lines
+        self.assertEqual(sorted(p.name for p in self.dest.iterdir() if p.is_dir()),
+                         ['romfs-patches-live', 'romfs-patches-pc'])
+        self.assertTrue(steps.PcPrompts().current(self.ctx, {}))
+        shutil.rmtree(self.dest / 'romfs-patches-pc')
+        self.assertFalse(steps.PcPrompts().current(self.ctx, {}))   # 1.2.1 needs its pc folder, not the live one
+        self.game = '1.4.3'
+        self.assertTrue(steps.PcPrompts().current(self.ctx, {}))
+
+    def test_a_failed_live_folder_fails_the_prompts_step_once(self):
+        self.game = '1.4.3'
+        successful = steps.run_tool
+
+        def fail_live(ctx, step, script, args, **kwargs):
+            if 'live' in args:
+                return 7, self.dest / 'failed.log'
+            return successful(ctx, step, script, args, **kwargs)
+
+        steps.run_tool = fail_live
+        step = steps.PcPrompts()
+        try:
+            record = step.run(self.ctx)
+        finally:
+            steps.run_tool = successful
+        self.assertEqual(record, {'failed': True})
+        self.assertFalse((self.dest / 'romfs-patches-live').exists())
+        self.assertTrue(step.current(self.ctx, record))   # not retried until its key changes
+
+    def test_a_missing_or_damaged_prompts_live_bin_makes_the_live_steps_run_again(self):
+        self.game = '1.4.3'
+        screens.displays = lambda: [(3440, 1440)]
+        (self.dest / 'totk.ini').write_text('[input]\nprompts = auto\nbind_attack = key:f\n')
+        prompts = steps.PcPrompts()
+        self.assertEqual(prompts.run(self.ctx), {})
+        shapes = steps.Shapes()
+        record = shapes.run(self.ctx)
+        live = self.dest / 'romfs-patches-live' / prompts_live.NAME
+        shaped = self.dest / 'romfs-patches-live-3440x1440' / prompts_live.NAME
+        self.assertTrue(prompts.current(self.ctx, {}) and shapes.current(self.ctx, record))
+        for name, path in (('the live folder', live), ('a shaped one', shaped)):
+            good = path.read_bytes()
+            for what, bad in (('missing', None), ('empty', b''), ('cut short', good[:-3]),
+                              ('flipped', good[:-1] + bytes([good[-1] ^ 1])), ('another file', b'TKPLnot a file')):
+                with self.subTest(folder=name, file=what):
+                    if bad is None:
+                        path.unlink()
+                    else:
+                        path.write_bytes(bad)
+                    self.assertEqual(prompts.current(self.ctx, {}), path is not live)
+                    self.assertEqual(shapes.current(self.ctx, record), path is live)
+                    path.write_bytes(good)
+            self.assertTrue(prompts.current(self.ctx, {}) and shapes.current(self.ctx, record))
+        # a failed live folder is not retried until the key changes, as before
+        live.unlink()
+        self.assertTrue(prompts.current(self.ctx, {'failed': True}))
+        # the pc folder of the other versions has no such file
+        self.game = '1.2.1'
+        (self.dest / 'romfs-patches-pc').mkdir()
+        (self.dest / 'romfs-patches-pc' / 'manifest.tsv').write_text('#\n')
+        self.assertTrue(steps.PcPrompts().current(self.ctx, {}))
+
+    def test_prompts_auto_shapes_the_live_folder_with_the_bindings(self):
+        self.game = '1.4.3'
+        screens.displays = lambda: [(3440, 1440)]
+        (self.dest / 'totk.ini').write_text('[input]\nprompts = auto\nbind_attack = key:f\n')
+        (self.dest / 'romfs-patches-live').mkdir()
+        (self.dest / 'romfs-patches-live' / 'manifest.tsv').write_text('#\n')
+        step = steps.Shapes()
+        self.ctx.keys['pc_prompts'] = 'a'
+        key = step.key(self.ctx)
+        self.ctx.keys['pc_prompts'] = 'b'
+        self.assertNotEqual(step.key(self.ctx), key)   # the live folder follows the bind_ lines as the pc one does
+        record = step.run(self.ctx)
+        self.assertEqual(record['folders'], ['romfs-patches-2560x1080', 'romfs-patches-live-2560x1080',
+                                             'romfs-patches-3440x1440', 'romfs-patches-live-3440x1440'])
+        self.assertEqual(self.calls[1][-4:], ['--reuse', str(self.dest / 'romfs-patches-live'), '--binds',
+                                              str(self.dest / 'totk.ini')])
+        self.assertEqual(self.calls[1][self.calls[1].index('--prompts') + 1], 'live')
+        self.assertNotIn('--binds', self.calls[0])
+
+    def test_every_style_on_1_4_3_shapes_the_live_folder_not_their_own(self):
+        self.game = '1.4.3'
+        screens.displays = lambda: [(3440, 1440)]
+        (self.dest / 'romfs-patches-live').mkdir()
+        (self.dest / 'romfs-patches-live' / 'manifest.tsv').write_text('#\n')
+        for ini in ('prompts = xbox', 'pad_layout = nintendo\nprompts = playstation', 'prompts = pc\nbind_attack = key:f'):
+            with self.subTest(ini=ini):
+                (self.dest / 'totk.ini').write_text(ini + '\n')
+                self.calls.clear()
+                step = steps.Shapes()
+                self.ctx.shapes_wanted = screens.wanted(self.dest, live=True)
+                record = step.run(self.ctx)
+                self.assertEqual(record['style'], 'live')
+                self.assertEqual(record['folders'], ['romfs-patches-2560x1080', 'romfs-patches-live-2560x1080',
+                                                     'romfs-patches-3440x1440', 'romfs-patches-live-3440x1440'])
+                self.assertEqual([c[c.index('--prompts') + 1] for c in self.calls if '--prompts' in c], ['live', 'live'])
+                reuse = self.calls[1].index('--reuse')
+                self.assertEqual(self.calls[1][reuse + 1], str(self.dest / 'romfs-patches-live'))
+                self.assertEqual('--binds' in self.calls[1], 'bind_' in ini)   # only the bindings of a totk.ini that has them
+                self.assertTrue(step.current(self.ctx, record))
+        # the keys follow the bindings of the live folder as the pc one's did, whatever the style
+        self.ctx.keys['pc_prompts'] = 'a'
+        key = steps.Shapes().key(self.ctx)
+        self.ctx.keys['pc_prompts'] = 'b'
+        self.assertNotEqual(steps.Shapes().key(self.ctx), key)
+        # Nintendo's prompts are the live folder's variant 0: its shaped folders are written too (also without a totk.ini)
+        for ini in ('prompts = nintendo\n', None):
+            with self.subTest(ini=ini):
+                if ini is None:
+                    (self.dest / 'totk.ini').unlink()
+                else:
+                    (self.dest / 'totk.ini').write_text(ini)
+                self.ctx.shapes_wanted = screens.wanted(self.dest, live=True)
+                self.assertEqual(steps.Shapes().run(self.ctx)['folders'],
+                                 ['romfs-patches-2560x1080', 'romfs-patches-live-2560x1080', 'romfs-patches-3440x1440',
+                                  'romfs-patches-live-3440x1440'])
 
     def test_pc_prompts_pass_prefixed_and_bom_bindings_and_track_changes(self):
         self.ctx.keys['extract'] = 'e'
@@ -1404,6 +1547,89 @@ class ShapesTest(unittest.TestCase):
         self.assertNotEqual(step.key(self.ctx), before)
         self.assertEqual(step.run(self.ctx), {})
         self.assertEqual(self.calls[-1][-2:], ['--binds', str(path)])
+
+
+class PrepareFoldersTest(unittest.TestCase):
+    """steps.Prepare writes the folders of the single pad styles on game versions before 1.4.3, none on 1.4.3, whose
+    live folder (PcPrompts) holds every style."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.dest = base / 'dest'
+        self.dest.mkdir()
+        xlate = base / 'totk_xlate.exe'
+        xlate.write_bytes(b'x')
+        self.ctx = SimpleNamespace(dest=self.dest, temp=base / 'temp', keys={}, state={},
+                                   layout=SimpleNamespace(tools=ROOT / 'tools', xlate=xlate, shader_list=xlate),
+                                   reporter=Reporter(out=io.StringIO()))
+        self.saved = steps.run_tool
+        self.prompts = []
+
+        def run(ctx, step, script, args, parse=None, cwd=None):
+            args = [str(a) for a in args]
+            if script.name == 'make_romfs_patches.py':
+                Path(args[args.index('--out') + 1]).mkdir(parents=True)
+                (Path(args[args.index('--out') + 1]) / 'manifest.tsv').write_text('#\n')
+                if '--prompts' in args:
+                    self.prompts.append(args[args.index('--prompts') + 1])
+            elif script.name == 'prepare_shaders.py':
+                (self.dest / 'shader-prepared.bin').write_bytes(b'x')
+            return 0, None
+        steps.run_tool = run
+
+    def tearDown(self):
+        steps.run_tool = self.saved
+        self.ctx.reporter.close()
+        self.tmp.cleanup()
+
+    def test_pad_style_folders_by_game_version(self):
+        for version, styles in (('1.4.3', []), ('1.2.1', ['xbox', 'xbox-label', 'playstation', 'playstation-xbox']),
+                                ('1.1.0', ['xbox', 'xbox-label', 'playstation', 'playstation-xbox'])):
+            with self.subTest(version=version):
+                self.ctx.state['version'] = version
+                self.prompts.clear()
+                steps.Prepare().run(self.ctx)
+                self.assertEqual(self.prompts, styles)
+                self.assertEqual(sorted(p.name for p in self.dest.glob('romfs-patches-*')),
+                                 sorted(f'romfs-patches-{s}' for s in styles))
+                for old in self.dest.glob('romfs-patches-*'):   # what an earlier setup wrote stays on disk
+                    shutil.rmtree(old)
+        # a folder an earlier setup wrote for 1.4.3 is left alone, not removed
+        self.ctx.state['version'] = '1.4.3'
+        (self.dest / 'romfs-patches-xbox').mkdir()
+        (self.dest / 'romfs-patches-xbox' / 'manifest.tsv').write_text('#\n')
+        steps.Prepare().run(self.ctx)
+        self.assertTrue((self.dest / 'romfs-patches-xbox' / 'manifest.tsv').is_file())
+
+    def test_folders_made_for_another_game_version_are_removed(self):
+        def manifest(folder, **originals):
+            folder.mkdir(exist_ok=True)
+            (folder / 'manifest.tsv').write_text('# header\n' + ''.join(
+                f'{path}\t1\t{"0" * 64}\t{original}\n' for path, original in originals.items()))
+
+        plain = {'Common.bfarc': 'a' * 64}   # what the run below writes for romfs-patches (the fake tool's own lines)
+
+        def run(ctx, step, script, args, parse=None, cwd=None):
+            args = [str(a) for a in args]
+            if script.name == 'make_romfs_patches.py':
+                manifest(Path(args[args.index('--out') + 1]), **plain)
+            elif script.name == 'prepare_shaders.py':
+                (self.dest / 'shader-prepared.bin').write_bytes(b'x')
+            return 0, None
+        steps.run_tool = run
+        self.ctx.state['version'] = '1.4.3'
+        manifest(self.dest / 'romfs-patches-xbox', **plain, **{'Font.bfarc': 'c' * 64})        # this game's
+        manifest(self.dest / 'romfs-patches-pc', **{'Common.bfarc': 'b' * 64})                  # another game's
+        manifest(self.dest / 'romfs-patches-live', **{'Other.bfarc': 'a' * 64})                 # lacks a file
+        (self.dest / 'romfs-patches-playstation').mkdir()                                       # no manifest at all
+        manifest(self.dest / 'romfs-patches-2560x1080', **{'Common.bfarc': 'b' * 64})           # a shape: not this check's
+        with mock.patch.object(self.ctx.reporter, 'log') as log:
+            steps.Prepare().run(self.ctx)
+        self.assertEqual(sorted(p.name for p in self.dest.glob('romfs-patches-*')),
+                         ['romfs-patches-2560x1080', 'romfs-patches-xbox'])
+        self.assertEqual(sorted(c.args[0].split(' removed')[0] for c in log.call_args_list if ' removed' in c.args[0]),
+                         ['prepare: romfs-patches-live', 'prepare: romfs-patches-pc', 'prepare: romfs-patches-playstation'])
 
 
 class FontsTest(unittest.TestCase):

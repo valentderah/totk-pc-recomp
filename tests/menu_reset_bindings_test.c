@@ -56,6 +56,7 @@ int plat_screen_size(int *w, int *h) { (void)w; (void)h; return 0; }
 int romfs_shaped_prompts_ready(const char *folder, unsigned w, unsigned h) {
     (void)folder; (void)w; (void)h; return 0;
 }
+const int rt_game_version = 143;   // cfg.c shape_keeps_prompts
 void rt_log(const char *fmt, ...) { (void)fmt; }
 __attribute__((noreturn)) void rt_fatal(const char *fmt, ...) {
     va_list ap;

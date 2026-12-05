@@ -14,6 +14,7 @@ import io
 import json
 import os
 import random
+import re
 import shutil
 import struct
 import subprocess
@@ -34,6 +35,9 @@ TOOL = ROOT / 'tools' / 'make_romfs_patches.py'
 spec = importlib.util.spec_from_file_location('button_icons', ROOT / 'tools' / 'button_icons.py')
 icons = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(icons)
+spec = importlib.util.spec_from_file_location('prompts_live', ROOT / 'tools' / 'prompts_live.py')
+live_file = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(live_file)
 
 # The face button each Switch button is in a pad layout (docs/controls.md, runtime/input_map.c), the label an Xbox pad
 # prints on it, and the layout each overlay is made for (runtime/input_map.c input_prompts_folder).
@@ -44,6 +48,7 @@ PS_SHAPE = {'nintendo': {'A': '○', 'B': '×', 'X': '△', 'Y': '□'},   # A e
             'xbox': {'A': '×', 'B': '○', 'X': '□', 'Y': '△'}}       # A south, B east, X west, Y north
 STYLE_LAYOUT = {'xbox': 'nintendo', 'xbox-label': 'xbox', 'playstation': 'nintendo', 'playstation-xbox': 'xbox'}
 FACE = {'A': 0xE040, 'B': 0xE041, 'X': 0xE042, 'Y': 0xE043}
+STYLE_FOLDER = {1: 'xbox', 2: 'xbox-label', 3: 'playstation', 4: 'playstation-xbox', 5: 'pc'}   # live variant -> style
 # The glyphs drawn as Xbox icons, with their advance: LB RB LT RT, Menu and View, the d-pad.
 DRAWN = {0xE044: 820, 0xE045: 820, 0xE046: 760, 0xE047: 760, 0xE04B: 640, 0xE04C: 640, 0xE049: 640,
          **{cp: 640 for cp in range(0xE060, 0xE066)}}
@@ -159,8 +164,12 @@ def bntx_images(data):
 
 
 def bflyt(panes):
-    """A FLYT with one txt1 section per pane (name -> text) after a pan1 section."""
-    sections = b'pan1' + struct.pack('<I', 0x4c) + bytes(0x44)
+    """A FLYT with one txt1 section per pane (name -> text) after the pan1 section of its RootPane (scale 1, which
+    --aspect finds and scales)."""
+    root = bytearray(b'pan1' + struct.pack('<I', 0x4c) + bytes(0x44))
+    root[12:20] = b'RootPane'
+    struct.pack_into('<2f', root, 68, 1, 1)
+    sections = bytes(root)
     for name, text in panes.items():
         s = bytearray(0x80)
         s[0:4] = b'txt1'
@@ -372,8 +381,15 @@ PC_PANES = {'A': 'E', 'B': '↑', 'X': '▬', 'Y': 'L'}   # the diamond's letter
 class Romfs:
     """A RomFS (romfs.bin, index.json) holding the files make_romfs_patches.py reads, the originals kept to compare."""
 
-    def __init__(self, folder, version, text_fonts=True, restbl_skips=(), l_format=R8_UNORM):
+    def __init__(self, folder, version, text_fonts=True, restbl_skips=(), l_format=R8_UNORM, shapes=False):
         v, rnd = VERSIONS[version], random.Random(version)
+        layouts = {}
+        if shapes:   # the layouts and animations --aspect edits, as tests/hud_layout_test.py builds them
+            hud = importlib.util.spec_from_file_location('hud_layout_test', ROOT / 'tests' / 'hud_layout_test.py')
+            module = importlib.util.module_from_spec(hud)
+            hud.loader.exec_module(module)
+            data, members = module.archive()
+            layouts = {name: bytes(data[lo:hi]) for name, (lo, hi) in members.items()}
         words = [b'Layout', b'Pane', b'Font', b'Msg', b'Texture', b'Anim', b'Group', b'Text', b'Base', b'Key']
         samples = [b' '.join(rnd.choice(words) + str(rnd.randrange(999)).encode() for _ in range(rnd.randrange(20, 80)))
                    for _ in range(400)]
@@ -395,7 +411,7 @@ class Romfs:
             default.update(zip(icons.TEXT_FONTS, self.text_fonts))
         mals = sarc({'LayoutMsg/DoCommand_00.msbt': msbt(MESSAGES), 'LayoutMsg/Other_00.msbt': msbt({'T_A_00': 'A'})})
         self.contents = {   # RomFS path -> contents before compression
-            self.common: sarc({'anim/ShortCutBG_00_In.bflan': bflan(('C_CaptureBG_00', 'C_CaptureClearBG_00',
+            self.common: sarc({**layouts, 'anim/ShortCutBG_00_In.bflan': bflan(('C_CaptureBG_00', 'C_CaptureClearBG_00',
                                                                       'P_CaptureClearBG_00', 'N_Other_00')),
                                'anim/AutoBuilder_00_In.bflan': bflan(('C_CaptureBG_00',)),
                                'blyt/DoCommand_00.bflyt': diamond_bflyt(),
@@ -460,7 +476,8 @@ class PromptsTest(unittest.TestCase):
         cls.romfs = {v: Romfs(cls.base / v / 'romfs', v) for v in VERSIONS}
         cls.outs = {}
         for v, romfs in cls.romfs.items():
-            for style in ('plain', 'xbox', 'xbox-label', 'playstation', 'playstation-xbox', 'pc'):
+            for style in ('plain', 'xbox', 'xbox-label', 'playstation', 'playstation-xbox', 'pc',
+                          *(('live',) if v == 'v143' else ())):   # the live folder is 1.4.3's alone
                 out = cls.base / v / style
                 proc = romfs.run(out, *(() if style == 'plain' else ('--prompts', style)))
                 assert proc.returncode == 0, proc.stderr
@@ -666,8 +683,213 @@ class PromptsTest(unittest.TestCase):
                     if member not in ('timg/__Combined.bntx', 'blyt/DoCommand_00.bflyt') and not member.startswith('anim/'):
                         self.assertEqual(after[member], before[member], member)
 
+    def test_live_fonts_hold_every_style_in_blocks_from_f000(self):
+        for romfs, _, out, summary in self.each(('live',)):
+            with self.subTest(version=romfs.version):
+                otf = unbfotf(sarc_files(romfs.contents[DEFAULT_FONT])['scft/External.bfotf'])
+                original = font(sarc_files(romfs.contents[DEFAULT_FONT])['scft/External.bfotf'])
+                advances = icons.font_advances(sarc_files(romfs.contents[DEFAULT_FONT])['scft/External.bfotf'])
+                self.assertTrue(all(cp not in original.getBestCmap() for cp in range(0xF000, 0xF200)))
+                xbox = icons.xbox_icons(icons.text_glyphs(romfs.text_fonts), advances)
+                expect = {1: icons.redraw_font(otf, xbox, ((0xE040, 0xE041), (0xE042, 0xE043))),
+                          2: icons.redraw_font(otf, xbox)}
+                for v in (3, 4, 5):   # the folders of the styles are the reference: same shapes, same advances
+                    folder = self.outs[romfs.version, STYLE_FOLDER[v]][0]
+                    expect[v] = unbfotf(sarc_files(romfs.read(folder, DEFAULT_FONT))['scft/External.bfotf'])
+                for path in (DEFAULT_FONT, REGIONAL_FONT):
+                    drawn = font(sarc_files(romfs.read(out, path))['scft/External.bfotf'])
+                    for cp in range(0xE040, 0xE069):   # the game's own glyphs stay where they are
+                        self.assertEqual(glyph(drawn, cp), glyph(original, cp), f'{path}: U+{cp:04X}')
+                    for v in range(6):
+                        style = original if v == 0 else TTFont(io.BytesIO(expect[v]))
+                        for s in range(0xE040, 0xE069):
+                            target = 0xF000 + 0x40 * v + s - 0xE040
+                            outline, advance = glyph(drawn, target)
+                            self.assertEqual(advance, glyph(original, s)[1], f'{path}: variant {v} U+{s:04X} advance')
+                            self.assertEqual(outline, glyph(style, s)[0], f'{path}: variant {v} U+{s:04X} outline')
+                    # The face buttons of the Xbox variant trade places (B's glyph where A's is); LB is drawn anew
+                    self.assertEqual(glyph(drawn, 0xF040)[0], glyph(original, 0xE041)[0])
+                    self.assertNotEqual(glyph(drawn, 0xF084)[0], glyph(original, 0xE044)[0])
+                # Only the button font changes in the archive
+                before = sarc_files(romfs.contents[DEFAULT_FONT])
+                after = sarc_files(romfs.read(out, DEFAULT_FONT))
+                self.assertEqual({k: v for k, v in after.items() if k != 'scft/External.bfotf'},
+                                 {k: v for k, v in before.items() if k != 'scft/External.bfotf'})
+                self.assertGreater(len(after['scft/External.bfotf']), len(before['scft/External.bfotf']))
+                # OS/2 reaches the highest code point of the cmap (a USHORT holds none above 0xFFFF)
+                for path in (DEFAULT_FONT, REGIONAL_FONT):
+                    drawn = font(sarc_files(romfs.read(out, path))['scft/External.bfotf'])
+                    codes = list(drawn.getBestCmap())
+                    self.assertEqual(drawn['OS/2'].usLastCharIndex, min(max(codes), 0xFFFF), path)
+                    self.assertEqual(drawn['OS/2'].usLastCharIndex, 0xF000 + 0x40 * 5 + 0xE068 - 0xE040)
+                    self.assertEqual(drawn['OS/2'].usFirstCharIndex, min(codes), path)
+                self.assertEqual(summary['prompts']['messages'], {})
+                self.assertEqual(summary['prompts']['side_files'], {'prompts-live.bin': (out / 'prompts-live.bin').stat().st_size})
+
+    def test_live_prompts_are_refused_for_the_other_game_versions(self):
+        for version in ('v110', 'v121'):
+            proc = subprocess.run([sys.executable, '-I', str(TOOL), '--version', version, '--romfs', str(self.base),
+                                   '--out', str(self.base / 'refused' / version), '--prompts', 'live'],
+                                  capture_output=True, text=True, encoding='utf-8')
+            with self.subTest(version=version):
+                self.assertEqual(proc.returncode, 2)
+                self.assertIn('--prompts live is for --version v143', proc.stderr)
+                self.assertFalse((self.base / 'refused' / version).exists())
+
+    def test_live_overlay_keeps_the_games_images_letters_and_diamond(self):
+        for romfs, _, out, _ in self.each(('live',)):
+            with self.subTest(version=romfs.version):
+                plain = self.outs[romfs.version, 'plain'][0]
+                # the Common archive is the plain one (60 fps patches only): images, letter panes and diamond are the game's
+                self.assertEqual(romfs.read(out, romfs.common), romfs.read(plain, romfs.common))
+                self.assertEqual(set(manifest(out)), {romfs.common, DEFAULT_FONT, REGIONAL_FONT, romfs.restbl})
+
+    def test_live_side_file_holds_every_styles_textures(self):
+        for romfs, _, out, _ in self.each(('live',)):
+            with self.subTest(version=romfs.version):
+                game, variants, textures, _ = live_file.read((out / 'prompts-live.bin').read_bytes(), romfs.version)
+                self.assertEqual((game, variants), (romfs.version, 6))
+                self.assertEqual([t['name'] for t in textures], list(icons.LIVE_TEXTURES))
+                size = VERSIONS[romfs.version]['size']
+                served = bntx_images(sarc_files(romfs.read(out, romfs.common))['timg/__Combined.bntx'])
+                original = bntx_images(sarc_files(romfs.contents[romfs.common])['timg/__Combined.bntx'])
+                styles = {v: bntx_images(sarc_files(romfs.read(self.outs[romfs.version, style][0], romfs.common))
+                                         ['timg/__Combined.bntx']) for v, style in STYLE_FOLDER.items()}
+                for t in textures:
+                    name = t['name']
+                    fmt, width, image = original[name]
+                    self.assertEqual((t['format'], t['width'], t['height'], t['size']), (fmt, size, size, len(image)))
+                    self.assertEqual(served[name], original[name], f'{name}: the folder serves the game\'s own image')
+                    self.assertEqual(t['sha256'], hashlib.sha256(served[name][2]).hexdigest(), name)
+                    self.assertEqual(t['data'][0], image)
+                    for v, images in styles.items():   # what bntx_redraw makes for each style's folder
+                        self.assertEqual(t['data'][v], images[name][2], f'{name}: variant {v}')
+                    self.assertGreater(len({bytes(d) for d in t['data']}), 1, name)
+                # the Xbox variant swaps A with B, xbox-label does not; only pc paints the stick's images
+                a, b = (next(t for t in textures if t['name'] == f'Nt_KeyTex{k}_00') for k in 'AB')
+                self.assertEqual((a['data'][1], b['data'][1]), (b['data'][0], a['data'][0]))
+                self.assertEqual(a['data'][2], a['data'][0])
+                lst = next(t for t in textures if t['name'] == 'Nt_KeyTexLSt_00')
+                self.assertEqual([lst['data'][v] == lst['data'][0] for v in range(6)], [True] * 5 + [False])
+
+    def test_live_diamond_data_is_what_each_styles_folder_does_to_the_layout(self):
+        # one source of truth: the letters and shape of a variant are those the style's own folder makes of DoCommand_00
+        for romfs in [self.romfs['v143']]:
+            with self.subTest(version=romfs.version):
+                out = self.outs[romfs.version, 'live'][0]
+                game, variants, _, diamond = live_file.read((out / 'prompts-live.bin').read_bytes(), romfs.version)
+                before = sarc_files(romfs.contents[romfs.common])['blyt/DoCommand_00.bflyt']
+                self.assertEqual(diamond[0], (False, 'ABXY'), 'variant 0 is the game\'s own')
+                self.assertEqual(len(diamond), variants)
+                for v, style in STYLE_FOLDER.items():
+                    folder = self.outs[romfs.version, style][0]
+                    after = sarc_files(romfs.read(folder, romfs.common))['blyt/DoCommand_00.bflyt']
+                    panes = pane_texts(after)
+                    letters = ''.join(panes[f'T_{b}_00'] for b in 'ABXY')
+                    moved = pane_positions(after)['N_BtnA_00'] != pane_positions(before)['N_BtnA_00']
+                    self.assertEqual(diamond[v], (moved, letters), f'{style}: letters and shape')
+                    for path in romfs.mals if style != 'xbox-label' else ():   # the messages show the same letters
+                        texts = message_texts(sarc_files(romfs.read(folder, path))['LayoutMsg/DoCommand_00.msbt'])
+                        self.assertEqual(''.join(texts[f'T_{b}_00'] for b in 'ABXY'), letters, f'{style}: {path}')
+                # the shapes of the styles: Switch for the Nintendo layouts and pc, Xbox for the others
+                self.assertEqual([d[0] for d in diamond], [False, False, True, False, True, False])
+        # the file is in order for the runtime: a version 2 header, and the diamond records after the textures
+        data = (self.outs['v143', 'live'][0] / 'prompts-live.bin').read_bytes()
+        self.assertEqual(struct.unpack_from('<I', data, 4)[0], 2)
+
+    def test_live_side_file_reader_rejects_a_damaged_file(self):
+        data = (self.outs['v143', 'live'][0] / 'prompts-live.bin').read_bytes()
+        game, variants, textures, diamond = live_file.read(data, 'v143')
+        for case, damaged in {'magic': b'XKPL' + data[4:], 'version': data[:4] + struct.pack('<I', 3) + data[8:],
+                              'version 0': data[:4] + struct.pack('<I', 0) + data[8:],
+                              'body': data[:-1] + bytes([data[-1] ^ 1]), 'truncated': data[:-5],
+                              'trailing': data + b'\0', 'empty': b''}.items():
+            with self.subTest(case), self.assertRaises(ValueError):
+                live_file.read(damaged, 'v143')
+        with self.assertRaises(ValueError):   # made for 1.4.3, asked for as another game's: the runtime refuses it too
+            live_file.read(data, 'v121')
+        # a first image that is not what the texture's hash says, under a header hash made to fit it
+        end = 12 + len(game) + 32
+        body = bytearray(data[end:])
+        body[8 + 4 + len(textures[0]['name']) + 16 + 32] ^= 1
+        with self.assertRaises(ValueError):
+            live_file.read(data[:end - 32] + hashlib.sha256(body).digest() + bytes(body), 'v143')
+        # the writer takes no variant 0 that differs from what the folder serves, and no diamond that is not one per variant
+        t = textures[0]
+        with self.assertRaises(AssertionError):
+            live_file.pack(game, [(t['name'], t['width'], t['height'], t['format'], t['data'][1], t['data'])], variants, diamond)
+        served = [(t['name'], t['width'], t['height'], t['format'], t['data'][0], t['data'])]
+        with self.assertRaises(AssertionError):
+            live_file.pack(game, served, variants, diamond[:-1])
+        for letters in ('ABX', 'ABXYZ', 'ABX\U0001F600', '', 'AB\0Y', 'AB\ud800Y', 'AB\udfffY'):   # one code unit, no NUL or surrogate
+            with self.subTest(letters=letters), self.assertRaises(AssertionError):
+                live_file.pack(game, served, variants, [(False, letters)] * variants)
+        # a version 1 file (no diamond) is still read, and says it has none
+        body = data[12 + len(game) + 32:]
+        body = body[:len(body) - 12 * variants]
+        v1 = (b'TKPL' + struct.pack('<II', 1, len(game)) + game.encode() + hashlib.sha256(body).digest() + body)
+        self.assertEqual(live_file.read(v1, 'v143')[3], None)
+        self.assertEqual(live_file.read(v1, 'v143')[2], textures)
+        # the diamond's first record (flags, then the letters of A, B, X and Y) is checked as the runtime's parser does
+        end = 12 + len(game) + 32
+        for case, edit in {'an unknown flag': (0, struct.pack('<I', 2)), 'a letter of 0': (4, b'\0\0')}.items():
+            body = bytearray(data[end:])
+            at = len(body) - 12 * variants + edit[0]
+            body[at:at + len(edit[1])] = edit[1]
+            with self.subTest(case), self.assertRaises(ValueError):
+                live_file.read(data[:end - 32] + hashlib.sha256(body).digest() + bytes(body), 'v143')
+
+    def test_live_shape_reuses_the_fonts_and_gets_the_shapes_layout(self):
+        romfs = Romfs(self.base / 'live-shape' / 'romfs', 'v143', shapes=True)   # --aspect needs the layouts it edits
+        live = self.base / 'live-shape' / 'romfs-patches-live'
+        self.assertEqual(romfs.run(live, '--prompts', 'live').returncode, 0)
+        out = self.base / 'live-shape' / 'romfs-patches-live-3440x1440'
+        proc = romfs.run(out, '--prompts', 'live', '--aspect', '3440x1440', '--reuse', str(live))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        summary = json.loads(proc.stdout.strip().splitlines()[-1])
+        self.assertEqual(sorted(summary['reused']), sorted(set(manifest(live)) - {romfs.common}))
+        # the shape's layout is the plain overlay's: the live folder changes nothing in the Common archive
+        plain = self.base / 'live-shape' / 'plain'
+        self.assertEqual(romfs.run(plain, '--aspect', '3440x1440').returncode, 0)
+        self.assertEqual(romfs.read(out, romfs.common), romfs.read(plain, romfs.common))
+        self.assertNotEqual(romfs.read(out, romfs.common), romfs.read(live, romfs.common))
+        # the side file is the live folder's, linked or copied, and its hashes match the shaped bntx
+        self.assertEqual((out / 'prompts-live.bin').read_bytes(), (live / 'prompts-live.bin').read_bytes())
+        served = bntx_images(sarc_files(romfs.read(out, romfs.common))['timg/__Combined.bntx'])
+        for t in live_file.read((out / 'prompts-live.bin').read_bytes(), 'v143')[2]:
+            self.assertEqual(t['sha256'], hashlib.sha256(served[t['name']][2]).hexdigest(), t['name'])
+        self.assertEqual(set(manifest(out)), set(manifest(live)))
+        # without --reuse the same folder comes out byte for byte
+        again = self.base / 'live-shape' / 'again'
+        self.assertEqual(romfs.run(again, '--prompts', 'live', '--aspect', '3440x1440').returncode, 0)
+        self.assertEqual((again / 'manifest.tsv').read_bytes(), (out / 'manifest.tsv').read_bytes())
+        self.assertEqual((again / 'prompts-live.bin').read_bytes(), (out / 'prompts-live.bin').read_bytes())
+
+    def test_live_pc_glyphs_and_textures_follow_the_bind_lines(self):
+        romfs = self.romfs['v143']
+        ini = self.base / 'live-binds' / 'totk.ini'
+        ini.parent.mkdir(parents=True)
+        ini.write_text('[input]\nbind_A = key:F\nbind_Y = key:h\n', encoding='utf-8')
+        out = self.base / 'live-binds' / 'out'
+        proc = romfs.run(out, '--prompts', 'live', '--binds', str(ini))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        pc = self.base / 'live-binds' / 'pc'
+        self.assertEqual(romfs.run(pc, '--prompts', 'pc', '--binds', str(ini)).returncode, 0)
+        drawn = font(sarc_files(romfs.read(out, DEFAULT_FONT))['scft/External.bfotf'])
+        pc_font = font(sarc_files(romfs.read(pc, DEFAULT_FONT))['scft/External.bfotf'])
+        for s in (0xE040, 0xE043):
+            self.assertEqual(glyph(drawn, 0xF000 + 0x40 * 5 + s - 0xE040)[0], glyph(pc_font, s)[0])
+        pc_images = bntx_images(sarc_files(romfs.read(pc, romfs.common))['timg/__Combined.bntx'])
+        _, _, textures, diamond = live_file.read((out / 'prompts-live.bin').read_bytes(), 'v143')
+        for t in textures:
+            self.assertEqual(t['data'][5], pc_images[t['name']][2], t['name'])
+        # the diamond's pc letters are the ones the pc folder puts in its panes: F for bind_A = F, H for bind_Y = h
+        panes = pane_texts(sarc_files(romfs.read(pc, romfs.common))['blyt/DoCommand_00.bflyt'])
+        self.assertEqual(diamond[5], (False, ''.join(panes[f'T_{b}_00'] for b in 'ABXY')))
+        self.assertEqual((diamond[5][1][0], diamond[5][1][3]), ('F', 'H'))
+
     def test_resource_size_table_grows_with_the_fonts(self):
-        for romfs, style, out, summary in self.each(('xbox', 'xbox-label', 'playstation', 'playstation-xbox', 'pc')):
+        for romfs, style, out, summary in self.each(('xbox', 'xbox-label', 'playstation', 'playstation-xbox', 'pc', 'live')):
             with self.subTest(version=romfs.version, style=style):
                 table = restbl_sizes(romfs.read(out, romfs.restbl))
                 original = restbl_sizes(romfs.contents[romfs.restbl])
@@ -683,7 +905,7 @@ class PromptsTest(unittest.TestCase):
                 self.assertEqual(set(table), set(original))
 
     def test_manifest_lists_what_changed_with_both_hashes(self):
-        for romfs, style, out, _ in self.each(('plain', 'xbox', 'xbox-label', 'playstation', 'playstation-xbox', 'pc')):
+        for romfs, style, out, _ in self.each(('plain', 'xbox', 'xbox-label', 'playstation', 'playstation-xbox', 'pc', 'live')):
             with self.subTest(version=romfs.version, style=style):
                 expect = {romfs.common}
                 if style != 'plain':
@@ -779,6 +1001,34 @@ class PromptsTest(unittest.TestCase):
             panes = pane_texts(sarc_files(romfs.read(out, romfs.common))['blyt/DoCommand_00.bflyt'])
             self.assertEqual(panes['T_A_00'], 'F')
         self.assertEqual((outputs[0] / 'manifest.tsv').read_bytes(), (outputs[1] / 'manifest.tsv').read_bytes())
+    def test_key_names_are_the_ones_input_map_c_knows(self):
+        source = (ROOT / 'runtime' / 'input_map.c').read_text(encoding='utf-8')
+        table = source.split('key_names[KEY_COUNT] = {', 1)[1].split('};', 1)[0]
+        self.assertEqual(set(re.findall(r'"([^"]+)"', table)), set(icons.PC_KEY_NAMES))
+
+    def test_bind_lines_with_an_empty_or_unknown_key_keep_the_default_and_the_folders_are_made(self):
+        text = ('[input]\nbind_a = key:\nbind_b = key:   , pad:south\nbind_x = key:nosuchkey\nbind_y = key:f13, key:H\n'
+                'bind_l = key:default\nbind_r = key:\nbind_zl =\nbind_zr = key:KEY:\nbind_plus = key:, key:F2\n')
+        binds = icons.pc_binds(text)
+        self.assertEqual(binds, {**icons.PC_BINDS, 'Y': 'h', 'PLUS': 'f2'})   # the first known name wins, else the default
+        self.assertEqual(icons.pc_binds(text, text=True)['Y'], 'h')
+        for letter in 'ABXY':
+            self.assertTrue(icons.pc_letter(binds[letter]))
+        ini = self.base / 'bad-binds' / 'totk.ini'
+        ini.parent.mkdir(parents=True)
+        ini.write_text(text, encoding='utf-8')
+        romfs = self.romfs['v143']
+        for style in ('pc', 'live'):
+            with self.subTest(style=style):
+                out = self.base / 'bad-binds' / style
+                proc = romfs.run(out, '--prompts', style, '--binds', str(ini))
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                if style == 'pc':
+                    panes = pane_texts(sarc_files(romfs.read(out, romfs.common))['blyt/DoCommand_00.bflyt'])
+                    self.assertEqual({b: panes[f'T_{b}_00'] for b in 'ABXY'}, {**PC_PANES, 'Y': 'H'})
+                else:
+                    diamond = live_file.read((out / 'prompts-live.bin').read_bytes(), 'v143')[3]
+                    self.assertEqual(diamond[5][1], 'E↑▬H')
 
     def test_same_input_same_output_and_the_older_flag(self):
         romfs = self.romfs['v121']
@@ -866,6 +1116,34 @@ class PromptsTest(unittest.TestCase):
         self.assertEqual((out / 'manifest.tsv').read_bytes(), want)
         self.assertFalse((out / 'extra.zs').exists())
 
+    def test_background_run_replaces_a_live_folder_whose_side_file_is_damaged_and_keeps_a_valid_one(self):
+        # The runtime takes a live folder whose prompts-live.bin is missing or does not read as missing (runtime/romfs.c
+        # prompts_live_folder_ok) and starts this run for it, so the manifest alone must not keep the folder.
+        romfs = self.romfs['v143']
+        good = (self.outs['v143', 'live'][0] / 'prompts-live.bin').read_bytes()
+        base = self.base / 'publish-live'
+        out = base / 'romfs-patches-live'
+        base.mkdir()
+        shutil.copytree(self.outs['v143', 'live'][0], out)
+        stamp = (out / 'manifest.tsv').stat().st_mtime_ns
+        proc = romfs.run(out, '--prompts', 'live', '--background')
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(json.loads(proc.stdout.strip().splitlines()[-1]), {'status': 'pass', 'kept': str(out)})
+        self.assertEqual((out / 'manifest.tsv').stat().st_mtime_ns, stamp)
+        for case, damage in (('a flipped byte', lambda: (out / 'prompts-live.bin').write_bytes(good[:-1] + bytes([good[-1] ^ 1]))),
+                             ('a cut file', lambda: (out / 'prompts-live.bin').write_bytes(good[:100])),
+                             ('a missing file', lambda: (out / 'prompts-live.bin').unlink())):
+            with self.subTest(case):
+                damage()
+                (out / 'stray.zs').write_bytes(b'old')
+                proc = romfs.run(out, '--prompts', 'live', '--background')
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertNotIn('kept', json.loads(proc.stdout.strip().splitlines()[-1]))
+                self.assertEqual((out / 'prompts-live.bin').read_bytes(), good)
+                self.assertFalse((out / 'stray.zs').exists())
+                self.assertEqual(manifest(out), manifest(self.outs['v143', 'live'][0]))
+                self.assertEqual(sorted(p.name for p in base.iterdir()), ['romfs-patches-live'])
+
     def test_unrecognised_romfs_fails_before_writing(self):
         cases = {'no text fonts': (dict(text_fonts=False), icons.TEXT_FONTS[0]),
                  'no size entry': (dict(restbl_skips=(REGIONAL_FONT,)), 'has no entry in the resource size table'),
@@ -879,6 +1157,33 @@ class PromptsTest(unittest.TestCase):
                 self.assertIn(message, proc.stderr)
                 self.assertFalse(out.exists(), 'a failed run writes nothing')
                 self.assertEqual([p.name for p in out.parent.iterdir()], ['romfs'], 'and leaves no .part folder')
+
+
+class CopyOverlayTest(unittest.TestCase):
+    """tools/build_game.py copy_romfs_patches copies a folder again when its side file differs, not only its manifest."""
+
+    def test_a_changed_prompts_live_bin_is_copied_with_the_same_manifest(self):
+        sys.path.insert(0, str(ROOT / 'tools'))
+        try:
+            import build_game
+        finally:
+            sys.path.remove(str(ROOT / 'tools'))
+        with tempfile.TemporaryDirectory(prefix='totk-copy-') as tmp:
+            root, saved = Path(tmp), build_game.ROOT
+            src, out = root / 'build' / 'v143' / 'romfs-patches-live', root / 'out'
+            src.mkdir(parents=True)
+            (src / 'manifest.tsv').write_text('# same\n')
+            (src / 'prompts-live.bin').write_bytes(b'one')
+            build_game.ROOT = root
+            try:
+                copied = lambda: (build_game.copy_romfs_patches('v143', out), (out / src.name / 'prompts-live.bin').read_bytes())[1]
+                self.assertEqual(copied(), b'one')
+                (src / 'prompts-live.bin').write_bytes(b'two')
+                self.assertEqual(copied(), b'two')
+                (src / 'prompts-live.bin').unlink()   # a folder without a side file drops the stale copy's
+                self.assertFalse((build_game.copy_romfs_patches('v143', out), (out / src.name / 'prompts-live.bin').exists())[1])
+            finally:
+                build_game.ROOT = saved
 
 
 if __name__ == '__main__':

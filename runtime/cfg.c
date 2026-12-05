@@ -744,7 +744,7 @@ static const CfgMeta metas[] = {
     {"ADAPTIVE_TRIGGERS", "1", "0|1", LIVE},   // input.c triggers_update: a DualSense's right trigger as a bowstring
     {"PAD_LAYOUT", "auto", "auto|nintendo|xbox", LIVE},
     {"PAD_BACKGROUND", "auto", "auto|0|1", RESTART},   // input.c start: SDL's background joystick events (#971, #1462)
-    {"PROMPTS", "nintendo", "auto|nintendo|xbox|playstation|pc", RESTART},
+    {"PROMPTS", "nintendo", "auto|nintendo|xbox|playstation|pc", LIVE},
     {"STICK_DEADZONE", "8", "0..50", LIVE},
     {"STICK_SENS", "1", "0.1..3", RESTART},
     {"LSTICK_DEADZONE", "", "0..50", LIVE},
@@ -1097,28 +1097,35 @@ int cfg_shape_size(unsigned w, unsigned h, unsigned out[2]) {
 static char screen_res[16];   // set once by cfg_init, "" for none
 // Which pad and keyboard prompts' folders have a manifest at screen_res's shape (<folder>-<screen_res>; set once by
 // cfg_init): the folders input_map.c input_prompts_folder names
-static const char *const screen_folders[5] = {"romfs-patches-xbox", "romfs-patches-xbox-label",
+static const char *const screen_folders[6] = {"romfs-patches-xbox", "romfs-patches-xbox-label",
                                               "romfs-patches-playstation", "romfs-patches-playstation-xbox",
-                                              "romfs-patches-pc"};
-static int screen_prompts[5];
+                                              "romfs-patches-pc", "romfs-patches-live"};
+static int screen_prompts[6];
 
 // Whether folder (an input_prompts_folder name; NULL: the game's own prompts, which need none) is there at screen_res.
 static int screen_has_prompts(const char *folder) {
-    for (int i = 0; folder && i < 5; i++)
+    for (int i = 0; folder && i < 6; i++)
         if (!strcmp(screen_folders[i], folder)) return screen_prompts[i];
     return 1;
 }
 
 // Whether the prompts in effect have their folder at screen_res: the folder input_map.c input_prompts_pick and
-// input_prompts_folder pick at start. prompts = auto does not know its style yet (the controller is read once the game
-// is up, romfs.c romfs_prompts_pick) and setup writes no shaped folder for it: it keeps the display's shape like an
-// explicit output_res, and the folder of the style it resolves to is made in the background (romfs_folders_prepare)
-// while that start shows the Switch prompts at the shape (ROMFS_PROMPTS_SHAPE). Giving the shape up when no folder
-// is there would leave a player whose controller resolves to Nintendo, which needs none, at 1920x1080 for good.
+// input_prompts_folder pick at start; on 1.4.3 the live one counts for nintendo, xbox, playstation and pc too (romfs.c
+// overlay_init; an install of an older setup has only the folders of the single styles, which serve as before).
+// prompts = auto does not know its folder yet (on 1.4.3 the live one, whose shaped folders the setup writes only for the
+// displays it saw, else the one of the style the controller connected at start picks, romfs.c romfs_prompts_pick) and
+// setup writes no shaped folder for the other displays: it keeps the display's shape like an explicit output_res, and
+// the folder it needs is made in the background (romfs_folders_prepare) while that start shows the Switch prompts at
+// the shape (ROMFS_PROMPTS_SHAPE). Giving the shape up when no folder is there would leave a player whose controller
+// resolves to Nintendo, which needs none, at 1920x1080 for good. prompts = nintendo has no folder of its own
+// (input_prompts_folder), so it keeps the shape the same way on every version: on 1.4.3 its live folder at that shape
+// is made in the background too (romfs_prompts_want), and that start shows the shape's layout with the game's own prompts.
 static int shape_keeps_prompts(void) {
     const char *layout = raw_get(PREFIX "PAD_LAYOUT");
     int pick = input_prompts_pick(raw_get(PREFIX "PROMPTS"), layout);
-    return pick == PROMPTS_AUTO || screen_has_prompts(input_prompts_folder(pick, layout));
+    const char *folder = input_prompts_folder(pick, layout);
+    return pick == PROMPTS_AUTO || (folder && rt_game_version == 143 && screen_has_prompts("romfs-patches-live")) ||
+           screen_has_prompts(folder);
 }
 
 static void screen_default(void) {
@@ -1136,7 +1143,7 @@ static void screen_default(void) {
     if (best < 0) best = fit;
     if (best < 0) return;
     snprintf(screen_res, sizeof screen_res, "%ux%u", SHAPED[best][0], SHAPED[best][1]);
-    for (int i = 0; i < 5; i++)
+    for (int i = 0; i < 6; i++)
         screen_prompts[i] = romfs_shaped_prompts_ready(screen_folders[i], SHAPED[best][0], SHAPED[best][1]);
     if (!raw_get(PREFIX "OUTPUT_RES") && shape_keeps_prompts())
         rt_log("cfg: the display is %dx%d: output_res defaults to %s, its shape (totk.ini output_res sets another)", sw,

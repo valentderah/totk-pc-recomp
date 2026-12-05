@@ -36,6 +36,13 @@ static volatile int32_t captured;             // relative mouse mode is on
 // ptr_have is 0 whenever the pointer is not over the window, as the Win32 back end's client-rect test.
 static volatile uint64_t ptr_pos;
 static volatile int32_t ptr_have;
+// The places pointer_apply warped to lately, and until when (SDL_GetTicksNS) a motion event that ends on one of them is
+// the warp's own: SDL reports a warp as mouse motion, which must not count as the player moving the mouse (mouse_travel
+// is what makes the mouse the input in use, input.c prompts_switch_mouse). Window thread only, as the motion events.
+enum { WARP_SEEN = 4, WARP_EVENT_NS = 100000000 };
+static float warp_seen_x[WARP_SEEN], warp_seen_y[WARP_SEEN];
+static uint64_t warp_seen_until[WARP_SEEN];
+static int warp_seen_next;
 static volatile int32_t warp_pending;         // ikb_pointer_set asked the window thread to move the pointer
 static volatile uint64_t warp_pos;            // its target: nx's float bits in the high word, ny's in the low, one atomic word
                                               // so the window thread never reads a torn pair (read once warp_pending is seen)
@@ -193,8 +200,23 @@ static void pointer_apply(void) {
     float nx, ny;
     warp_get(&nx, &ny);
     float x = nx * w, y = ny * h;
+    warp_seen_x[warp_seen_next] = x, warp_seen_y[warp_seen_next] = y;
+    warp_seen_until[warp_seen_next] = SDL_GetTicksNS() + WARP_EVENT_NS;
+    warp_seen_next = (warp_seen_next + 1) % WARP_SEEN;
     SDL_WarpMouseInWindow(win, x, y);
     pointer_store(x, y);
+}
+
+// 1 when a motion event that ended at x, y is a pointer_apply warp's (the first one to do so; each warp makes one event).
+static int motion_is_warp(float x, float y) {
+    uint64_t now = SDL_GetTicksNS();
+    for (int i = 0; i < WARP_SEEN; i++) {
+        if (now < warp_seen_until[i] && fabsf(x - warp_seen_x[i]) < 1.5f && fabsf(y - warp_seen_y[i]) < 1.5f) {
+            warp_seen_until[i] = 0;
+            return 1;
+        }
+    }
+    return 0;
 }
 
 // Any thread: the window thread applies the change at its next event.
@@ -287,7 +309,12 @@ void input_sdl_event(const SDL_Event *e) {
     }
     case SDL_EVENT_MOUSE_MOTION: {
         // The travel counts any motion, captured or not, as the Win32 back end's raw input does: it is what makes a
-        // moved mouse the device used last, so the menu pointer appears without a click or a key.
+        // moved mouse the device used last, so the menu pointer appears without a click or a key. The game's own warps
+        // (a menu opening puts the pointer in the middle, the touchpad moves it) are no mouse use: not counted.
+        if (!captured && motion_is_warp(e->motion.x, e->motion.y)) {
+            pointer_store(e->motion.x, e->motion.y);
+            break;
+        }
         travel_rem += fabsf(e->motion.xrel) + fabsf(e->motion.yrel);
         int32_t t = (int32_t)travel_rem;
         if (t) {

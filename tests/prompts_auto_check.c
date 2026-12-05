@@ -24,6 +24,10 @@ int main(void) {
     CHECK(input_prompts_pick("auto", "nintendo") == PROMPTS_AUTO && input_prompts_pick("AUTO", NULL) == PROMPTS_AUTO);
     CHECK(input_prompts_pick("nintendo", "auto") == PROMPTS_NINTENDO && input_prompts_pick("", "auto") == PROMPTS_NINTENDO);
     CHECK(!input_prompts_folder(PROMPTS_AUTO, "xbox") && !input_prompts_folder(PROMPTS_AUTO, NULL));
+    // the live folder is auto's on 1.4.3 (romfs.c overlay_init), no value of its own: "live" is an unknown value
+    CHECK(input_prompts_pick("live", "nintendo") == PROMPTS_NINTENDO && input_prompts_pick("LIVE", NULL) == PROMPTS_NINTENDO);
+    CHECK(!strcmp(input_prompts_folder(PROMPTS_LIVE, "xbox"), "romfs-patches-live") &&
+          !strcmp(input_prompts_folder(PROMPTS_LIVE, NULL), "romfs-patches-live"));
 
     // the controller kind to the prompts
     CHECK(input_prompts_for_pad(PAD_KIND_PLAYSTATION) == PROMPTS_PLAYSTATION);

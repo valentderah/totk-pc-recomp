@@ -91,22 +91,38 @@ loads the saves 1.4.3 wrote.
    `totk.exe --prepare-shaders`) in the install folder, then fold the shader cache's loose files (four per shader, about
    117,000) into `shader-cache/shader-cache.pack` (`tools/pack_shader_cache.py`). totk.exe reads the pack first and
    writes the translations it makes in play as loose files; running the tool again with the game closed folds those in.
-   The patches are written five times: `romfs-patches`, `romfs-patches-xbox` and `romfs-patches-xbox-label`
-   (`--prompts`: Xbox button prompts for `prompts = xbox`, the first for `pad_layout = nintendo`, the second for `xbox`
-   and `auto`), `romfs-patches-playstation` and `romfs-patches-playstation-xbox` (PlayStation prompts for
-   `prompts = playstation`, the same split). The prompt folders are optional: when one cannot be made, the setup warns
-   and finishes.
-   **PC prompts** (step `pc_prompts`): `romfs-patches-pc`, the keyboard and mouse prompts for `prompts = pc`, drawn
-   from the `bind_` lines of `totk.ini` (`--binds`). Its key holds those lines, so a setup run after a change of the
-   bindings draws only these again. Optional like the Xbox prompts. All six 16:9 folders are always written, so a
-   switch of the prompts style at 16:9 needs no setup run.
+   On game 1.4.3 `romfs-patches` is written alone: every prompts style, Nintendo's too (its variant 0), comes from the live folder below.
+   On 1.2.1 and 1.1.0 the patches are written five times: `romfs-patches`, `romfs-patches-xbox` and
+   `romfs-patches-xbox-label` (`--prompts`: Xbox button prompts for `prompts = xbox`, the first for
+   `pad_layout = nintendo`, the second for `xbox` and `auto`), `romfs-patches-playstation` and
+   `romfs-patches-playstation-xbox` (PlayStation prompts for `prompts = playstation`, the same split). The prompt
+   folders are optional: when one cannot be made, the setup warns and finishes.
+   **PC and live prompts** (step `pc_prompts`): on game 1.4.3 `romfs-patches-live`, the one folder with every style that
+   `prompts = auto`, `nintendo`, `xbox`, `playstation` and `pc` show while the game runs and switch live in the menu
+   (`--prompts live`, 45 MiB at 16:9); on 1.2.1 and 1.1.0 `romfs-patches-pc`, the keyboard and mouse prompts for
+   `prompts = pc` (`--prompts pc`). Both are drawn from the `bind_` lines of `totk.ini` (`--binds`). Its key holds those
+   lines, so a setup run after a change of the bindings draws only these again. Optional like the Xbox prompts. The
+   16:9 folders a game version needs are always written, so a switch of the prompts style at 16:9 needs no setup run;
+   1.4.3 needs 278 MiB less for them than the five per-style folders took (323 MiB). An install an earlier setup made for
+   1.4.3 keeps its `romfs-patches-xbox`, `-xbox-label`, `-playstation`, `-playstation-xbox` and `-pc` folders: the setup
+   does not delete them, the game does not load them while the live folder is valid and says so once in the log
+   (`prompts: the single-style prompt folders (...) are not loaded; they stay as the fallback when prompts-live.bin is
+   missing or damaged`). They are that fallback, so they are not safe to delete: a start where `prompts-live.bin` is
+   missing or damaged loads the one of the style at start. A per-style
+   folder made for another game version (an install that went from 1.2.1 to 1.4.3) is not one of these: the `prepare`
+   step removes it, since its original hashes differ from the new `romfs-patches` (the log names each). A live folder
+   (or a shaped one) whose `prompts-live.bin` is missing or does not pass `tools/prompts_live.py` (`read`, which refuses
+   what the runtime's parser refuses, game version included) is written again by the next run, which checks the file as
+   well as `manifest.tsv`.
    When the graphics driver crashes while building the shaders, `prepare_shaders.py` runs that part again without the
    variants it was building ([building.md](building.md), step 6), and the setup finishes with a warning that names how
    many were left out.
 8. **Shapes**: the UI laid out for each screen shape this player needs, `romfs-patches-<w>x<h>`
-   (`--aspect`), and with Xbox or PC prompts in `totk.ini` that layout with those prompts too,
-   `romfs-patches-<style>-<w>x<h>` (`--prompts <style> --aspect --reuse romfs-patches-<style>`, which hard-links every
-   file but the UI archive; for `pc` with the same `--binds` as the PC prompts step, whose key the step follows). The shapes are those of every connected display (Windows: `EnumDisplayDevices`; Linux:
+   (`--aspect`), and with Xbox, PlayStation or PC prompts, or `prompts = auto` (on 1.4.3 every value, `nintendo`
+   included, is the style `live`), in `totk.ini` that
+   layout with those prompts too, `romfs-patches-<style>-<w>x<h>` (`--prompts <style> --aspect --reuse
+   romfs-patches-<style>`, which hard-links every file but the UI archive; for `pc` and `live` with the same `--binds` as
+   the PC prompts step, whose key the step follows). The shapes are those of every connected display (Windows: `EnumDisplayDevices`; Linux:
    `xrandr`, else the DRM connectors), of the `output_res` the game defaults to on each, and of the `totk.ini`
    `output_res` (`installer/screens.py`). One folder per shape, named after the shape's size in `ASPECT_SIZES` (the
    closest within 1%; `5120x2160` uses `2560x1080`), or for an unlisted shape from 4:3 to 32:9 its own size (a

@@ -42,13 +42,17 @@ def main():
         command += [str(ROOT / 'tests/prompts_auto_check.c'), str(ROOT / 'runtime/input_map.c'), '-lm', '-o', str(exe)]
         subprocess.run(command, check=True)
         subprocess.run([str(exe)], check=True, timeout=30)
-        # the display's shape with prompts = auto, through the production cfg.c
-        shape_exe = folder / ('shape.exe' if os.name == 'nt' else 'shape')
-        subprocess.run([args.cc, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-I', str(ROOT / 'runtime'),
-                        str(ROOT / 'tests/prompts_auto_shape_check.c'), str(ROOT / 'runtime/cfg.c'),
-                        str(ROOT / 'runtime/input_map.c'), '-lm', '-o', str(shape_exe)], check=True)
+        # the display's shape with every prompts value, through the production cfg.c: with no shaped prompts folder, the
+        # live one (serves every style on 1.4.3 only) and the Xbox ones of an older setup
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith('TOTK_')}
-        subprocess.run([str(shape_exe)], check=True, timeout=30, cwd=folder, env=env)
+        for version, cases in (('143', ('none', 'live', 'xbox')), ('121', ('none', 'live'))):
+            shape_exe = folder / (f'shape{version}.exe' if os.name == 'nt' else f'shape{version}')
+            subprocess.run([args.cc, '-std=gnu11', '-Wall', '-Wextra', '-Werror', f'-DTEST_GAME_VERSION={version}',
+                            '-I', str(ROOT / 'runtime'), str(ROOT / 'tests/prompts_auto_shape_check.c'),
+                            str(ROOT / 'runtime/cfg.c'), str(ROOT / 'runtime/input_map.c'), '-lm', '-o', str(shape_exe)],
+                           check=True)
+            for case in cases:
+                subprocess.run([str(shape_exe), case], check=True, timeout=30, cwd=folder, env=env)
 
 
 if __name__ == '__main__':

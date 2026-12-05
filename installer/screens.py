@@ -181,21 +181,30 @@ def ini_value(text, name):
     return value
 
 
-# The pad prompts' folder suffixes (make_romfs_patches.py --prompts), each written at 16:9 on every install
-# (steps.Prepare): the Xbox and PlayStation ones, for the Nintendo pad layout and for xbox and auto
+# The pad prompts' folder suffixes (make_romfs_patches.py --prompts), each written at 16:9 on every install of a game
+# version before 1.4.3 (steps.Prepare): the Xbox and PlayStation ones, for the Nintendo pad layout and for xbox and auto
 PAD_PROMPTS = ('xbox', 'xbox-label', 'playstation', 'playstation-xbox')
-# Every prompts folder suffix: the pad ones and the keyboard and mouse one (steps.PcPrompts)
-PROMPTS_STYLES = PAD_PROMPTS + ('pc',)
+# Every prompts folder suffix: the pad ones, the keyboard and mouse one and the live one, which holds every style at once
+# (make_romfs_patches.py --prompts live; on 1.4.3 every prompts value, nintendo included, loads it, and the setup writes
+# it in place of the pad ones and the keyboard and mouse one). The keyboard and mouse one and the live one are the
+# steps.PcPrompts step's: their keys and icons follow totk.ini's bind_ lines.
+PROMPTS_STYLES = PAD_PROMPTS + ('pc', 'live')
 
 
-def prompts_style(text):
+def prompts_style(text, live=False):
     """The prompts' folder suffix the settings select, as runtime/input_map.c input_prompts_pick and
     input_prompts_folder pick it at start: 'pc', 'xbox' or 'playstation' (Nintendo pad layout), 'xbox-label' or
     'playstation-xbox' (any other), or None for the game's own prompts, the default without a totk.ini. prompts = auto
-    is None too: its style depends on the controller connected at start, so the setup writes the 16:9 folders of every
-    style (steps.Prepare, PcPrompts) and the game makes the shaped one of the style it picks (romfs.c
-    romfs_folders_prepare)."""
+    is None too where live is false (another game version): its style depends on the controller connected at start, so
+    the setup writes the 16:9 folders of every style (steps.Prepare, PcPrompts) and the game makes the shaped one of the
+    style it picks (romfs.c romfs_folders_prepare). When live is true (game 1.4.3) it is 'live' for every value,
+    Nintendo's too (its variant 0 is the game's own prompts): the game loads the one folder with every style (romfs.c
+    overlay_init). Where it cannot (a damaged folder) it makes the shaped folder of the style itself in the background."""
+    if live:
+        return 'live'
     p, layout = (ini_value(text, 'prompts') or '').lower(), (ini_value(text, 'pad_layout') or '').lower()
+    if p == 'auto':
+        return None
     if p == 'pc':
         return 'pc'
     nintendo = layout in ('nintendo', 'xbox_prompts')
@@ -206,9 +215,10 @@ def prompts_style(text):
     return 'xbox' if nintendo else 'xbox-label'
 
 
-def wanted(dest, screens=None):
-    """(sizes, style): the shape sizes to write layouts for, sorted, and the prompts style. A shape is wanted for each
-    display's own size and for the output_res the game defaults to there, and for the totk.ini output_res."""
+def wanted(dest, screens=None, live=False):
+    """(sizes, style): the shape sizes to write layouts for, sorted, and the prompts style (prompts_style, live as
+    there). A shape is wanted for each display's own size and for the output_res the game defaults to there, and for the
+    totk.ini output_res."""
     screens = displays() if screens is None else screens
     try:
         text = (Path(dest) / 'totk.ini').read_text(encoding='utf-8-sig', errors='replace')
@@ -227,4 +237,4 @@ def wanted(dest, screens=None):
     if m:
         sizes.add(shape_size(int(m.group(1)), int(m.group(2))))
     sizes.discard(None)
-    return sorted(sizes, key=size_order), prompts_style(text)
+    return sorted(sizes, key=size_order), prompts_style(text, live)

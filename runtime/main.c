@@ -34,6 +34,8 @@
 #include "layout.h"
 #include "loadwin.h"
 #include "platform/platform.h"
+#include "prompts_diamond.h"
+#include "prompts_switch_selftest.h"
 #include "sha256.h"
 
 #define MAX_MODULES 16
@@ -161,8 +163,12 @@ static RtConfig cfg;
 const RtConfig *rt_config(void) { return &cfg; }
 
 // ---- runtime services the generated code calls (cpu.h)
-volatile int g_fnprof = 0;   // resolution.c switches it on until the game sets its render size (res_fn_hit)
-void fnprof_hit(uint64_t addr, uint64_t lr, uint64_t x0) { (void)lr, res_fn_hit(addr, x0); }
+volatile int g_fnprof = 0;   // FNPROF_* bits (host.h): resolution.c's until the game sets its render size (res_fn_hit)
+void fnprof_hit(uint64_t addr, uint64_t lr, uint64_t x0) {
+    (void)lr;
+    res_fn_hit(addr, x0);
+    prompts_diamond_fn_hit(addr, x0);
+}
 
 // cpu.h RT_FPCR_NOTE: diagnostic only, the write itself takes effect as before (runtime/simd.h slow paths).
 void rt_fpcr_rmode(uint64_t fpcr, uint64_t lr) {
@@ -588,6 +594,9 @@ static int selftest(void) {
     mem_kernel_free(k1, 0x200);
     CHECK(mem_kernel_alloc(0x200, 16) == k1, "a freed kernel-region block is not reused");
     check_memory();
+    int prompts_failed = prompts_switch_selftest();
+    failures += prompts_failed;
+    printf("prompts: activated-input rule: %s\n", prompts_failed ? "FAIL" : "ok");
 
     float used, total, proc;
     plat_mem_info(&used, &total, &proc);

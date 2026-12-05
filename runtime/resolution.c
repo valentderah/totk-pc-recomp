@@ -640,7 +640,7 @@ void res_init(void) {
     rt_patch_switch(output, output_on);
     rt_patch_switch(scene, scene_on);
     R.on = 1;
-    if (R.live) g_fnprof = 1;   // until the game sets its render size: res_fn_hit, or res_present gives up
+    if (R.live) __atomic_fetch_or(&g_fnprof, FNPROF_RESOLUTION, __ATOMIC_SEQ_CST);   // until the game sets its render size: res_fn_hit, or res_present gives up
     // Another shape than 16:9 (more than 1% off): the camera takes the output's ratio (recomp/patches-v121.txt and
     // patches-v143.txt, set aspect), so a 21:9 output shows more of the world at the sides instead of a stretched 16:9 view. The HUD's layouts
     // for that shape come from romfs-patches-<w>x<h> (romfs.c overlay_init, tools/make_romfs_patches.py --aspect).
@@ -799,9 +799,12 @@ static uint64_t renderer;          // x0 of the game's own call of SET_RENDER_SI
 static volatile int size_pending;  // the page holds a size the game has not set yet
 
 void res_fn_hit(uint64_t addr, uint64_t x0) {
-    if (addr != SET_RENDER_SIZE) return;
+    // Other bits of g_fnprof (the live prompts' diamond) send every hooked entry here, our own rt_call of
+    // SET_RENDER_SIZE included: only the first one while our bit is set is the game's setup.
+    if (addr != SET_RENDER_SIZE ||
+        !(__atomic_fetch_and(&g_fnprof, ~FNPROF_RESOLUTION, __ATOMIC_SEQ_CST) & FNPROF_RESOLUTION))
+        return;
     renderer = x0;
-    g_fnprof = 0;
     rt_log("resolution: renderer at %#llx; the scene size can change while the game runs", (unsigned long long)x0);
 }
 
@@ -810,8 +813,8 @@ void res_present(Cpu *c) {
     // recomp/patches-v143.txt `hook`) stops after 1800 presents (half a minute at 60 fps) and modes change at the
     // next start.
     static unsigned waited;
-    if (g_fnprof && !renderer && ++waited == 1800) {
-        g_fnprof = 0;
+    if ((g_fnprof & FNPROF_RESOLUTION) && !renderer && ++waited == 1800) {
+        __atomic_fetch_and(&g_fnprof, ~FNPROF_RESOLUTION, __ATOMIC_SEQ_CST);
         rt_log("resolution: the game's render size setup was not seen; DLSS modes change at the next start");
     }
     if (!size_pending || !renderer) return;

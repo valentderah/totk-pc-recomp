@@ -23,6 +23,10 @@ keyboard and mouse ones every image (PC_HUD_TEXTURES: A, B, X, Y, L, ZL and the 
 pc_binds. The font's glyphs use pc_binds(text=True): a text prompt shows Y as T, the button guide the left mouse button.
 Prompts drawn as fixed images (some tutorial animations) keep the Switch icons.
 
+--prompts live (add_live_glyphs, LIVE_STYLES): the font keeps its glyphs and gains a block of the same glyphs for each
+style at U+F000 + 0x40 * style + (code point - U+E040), so the runtime can show a style by remapping code points; the
+button guide's images of every style go to a side file (tools/prompts_live.py).
+
 Needs fontTools (tools/requirements-installer.txt, tools/requirements-py314.txt).
 """
 import io
@@ -182,16 +186,22 @@ def dpad_key(*lit, advance=640):   # a cross with an arrow cut into each directi
     return advance, draw
 
 
-def xbox_icons(g):
+def xbox_icons(g, adv=None):
     """Code point -> (advance, draw(pen)) for the buttons an Xbox controller names differently from a Switch: L R = LB
     RB, ZL ZR = LT RT, Plus and Minus = Menu and View, the d-pad as a cross. g: Glyphs for the letters. The face
-    buttons keep the game's own glyphs (redraw_font swaps them for the Nintendo layout)."""
+    buttons keep the game's own glyphs (redraw_font swaps them for the Nintendo layout). adv (font_advances): each
+    drawing fits the game's advance of its glyph, which it keeps (the live prompts); without it the key widths below,
+    which are wider than the game's L and R."""
+    def a(cp, default):
+        return adv[cp] if adv else default
     return {
-        0xE044: bumper(g, 'LB'), 0xE045: bumper(g, 'RB'), 0xE046: trigger(g, 'LT'), 0xE047: trigger(g, 'RT'),
-        0xE04B: menu_key(), 0xE04C: view_key(),
-        0xE049: dpad_key('up', 'down', 'left', 'right'), 0xE060: dpad_key('up'), 0xE061: dpad_key('down'),
-        0xE062: dpad_key('left'), 0xE063: dpad_key('right'), 0xE064: dpad_key('up', 'down'),
-        0xE065: dpad_key('left', 'right'),
+        0xE044: bumper(g, 'LB', a(0xE044, 820)), 0xE045: bumper(g, 'RB', a(0xE045, 820)),
+        0xE046: trigger(g, 'LT', a(0xE046, 760)), 0xE047: trigger(g, 'RT', a(0xE047, 760)),
+        0xE04B: menu_key(a(0xE04B, 640)), 0xE04C: view_key(a(0xE04C, 640)),
+        0xE049: dpad_key('up', 'down', 'left', 'right', advance=a(0xE049, 640)),
+        0xE060: dpad_key('up', advance=a(0xE060, 640)), 0xE061: dpad_key('down', advance=a(0xE061, 640)),
+        0xE062: dpad_key('left', advance=a(0xE062, 640)), 0xE063: dpad_key('right', advance=a(0xE063, 640)),
+        0xE064: dpad_key('up', 'down', advance=a(0xE064, 640)), 0xE065: dpad_key('left', 'right', advance=a(0xE065, 640)),
     }
 
 
@@ -300,12 +310,22 @@ PC_MOUSE = ('mouse_l', 'mouse_r', 'mouse_m')
 # (runtime/menu_cursor.c), and T presses Y everywhere. The button guide in play and the action prompt keep the left
 # button (PC_BINDS), which attacks there.
 PC_TEXT_KEYS = {'Y': 't'}
+# The key names runtime/input_map.c knows (its key_names table; tests/romfs_prompts_test.py compares the two): a bind_
+# entry with another name binds nothing in the game, so it draws nothing here.
+PC_KEY_NAMES = frozenset(
+    [*'abcdefghijklmnopqrstuvwxyz0123456789'] + [f'num{n}' for n in range(10)]
+    + ['space', 'tab', 'lshift', 'lctrl', 'up', 'down', 'left', 'right', 'mouse_l', 'mouse_r', 'mouse_m', 'mouse_x1',
+       'mouse_x2', 'enter', 'backspace', 'rshift', 'rctrl', 'lalt', 'capslock', 'insert', 'delete', 'home', 'end',
+       'pageup', 'pagedown', 'f2', 'f3', 'f4', 'f5', 'f6', 'f7', 'f9', 'f12', 'num_add', 'num_sub', 'num_mul', 'num_div',
+       'num_decimal', 'minus', 'equals', 'lbracket', 'rbracket', 'semicolon', 'apostrophe', 'comma', 'period', 'slash',
+       'backslash', 'grave'])
 
 
 def pc_binds(ini_text=None, text=False):
     """PC_BINDS with the first key of each bind_<action> line of a totk.ini text over it (a line without a key entry,
-    or with key:default, keeps the default). text: the binds the button font is drawn with, where a button of
-    PC_TEXT_KEYS shows its first key that is not a mouse button (PC_TEXT_KEYS's without a line)."""
+    or with key:default, an empty or unknown key name keeps the default). text: the binds the button font is drawn
+    with, where a button of PC_TEXT_KEYS shows its first key that is not a mouse button (PC_TEXT_KEYS's without a
+    line)."""
     binds = dict(PC_BINDS, **(PC_TEXT_KEYS if text else {}))
     values = {}
     for line in (ini_text or '').lstrip('\ufeff').splitlines():
@@ -319,7 +339,7 @@ def pc_binds(ini_text=None, text=False):
             values[m.group(1).upper()] = value
     for button, value in values.items():
         keys = [e.strip()[4:].strip().lower() for e in value.split(',') if e.strip().lower().startswith('key:')]
-        keys = [k for k in keys if k != 'default']
+        keys = [k for k in keys if k in PC_KEY_NAMES]
         if text and button in PC_TEXT_KEYS:
             keys = [k for k in keys if not k.startswith('mouse_')] or keys
         if keys and button in binds:
@@ -482,6 +502,74 @@ def redraw_font(otf, icons, swaps=()):
     return out.getvalue()
 
 
+# ---- live prompts (--prompts live): the font holds every style at once. The button glyphs U+E040..U+E068 stay the
+# game's own (variant 0); variant v >= 0 adds a copy of each at LIVE_BASE + LIVE_BLOCK * v + (code point - U+E040) drawn
+# in the style of LIVE_STYLES[v], so the runtime shows a style by sending a button code point to its variant's one.
+LIVE_STYLES = ('nintendo', 'xbox', 'xbox-label', 'playstation', 'playstation-xbox', 'pc')
+BUTTON_FIRST, BUTTON_LAST, LIVE_BASE, LIVE_BLOCK = 0xE040, 0xE068, 0xF000, 0x40
+# The textures the styles paint in the button guide (every one of HUD_TEXTURES, PS_HUD_TEXTURES and PC_HUD_TEXTURES, and
+# the ones the Xbox prompts swap), in the order prompts-live.bin lists them.
+LIVE_TEXTURES = ('Nt_KeyTexA_00', 'Nt_KeyTexB_00', 'Nt_KeyTexX_00', 'Nt_KeyTexY_00', 'Nt_KeyTexL_00', 'Nt_KeyTexZL_00',
+                 'Nt_KeyTexLSt_00', 'Nt_KeyTexLSt_01')
+
+
+def live_codepoint(variant, cp):
+    """The code point of the button glyph cp in the font's block of variant."""
+    return LIVE_BASE + LIVE_BLOCK * variant + cp - BUTTON_FIRST
+
+
+def add_live_glyphs(otf, variants):
+    """The OpenType font otf with a block of button glyphs added for each of variants, a list of (icons, swaps) as
+    redraw_font takes them (the first is the game's own: empty): for every code point s of U+E040..U+E068 the font has,
+    the glyph at live_codepoint(variant, s) is the game's glyph of s with the swaps traded and the icons drawn over it,
+    keeping the game's advance of s. The game's glyphs stay as they are. Written again by fontTools like redraw_font."""
+    font = TTFont(io.BytesIO(otf), recalcTimestamp=False)
+    assert font['head'].unitsPerEm == 1000, f'em of {font["head"].unitsPerEm} units, the drawings assume 1000'
+    cff = font['CFF '].cff
+    top = cff.topDictIndex[0]
+    assert not hasattr(top, 'ROS'), 'CID-keyed CFF'
+    assert LIVE_BASE + LIVE_BLOCK * len(variants) <= 0xF8FF, 'the variants outgrow the private use area'
+    charstrings, private, hmtx, cmap, order = top.CharStrings, top.Private, font['hmtx'], font.getBestCmap(), list(font.getGlyphOrder())
+    nominal = getattr(private, 'nominalWidthX', 0)
+    sources = [cp for cp in range(BUTTON_FIRST, BUTTON_LAST + 1) if cp in cmap]
+    assert sources, 'no button glyphs in the font'
+    own = {cp: (charstrings[cmap[cp]], hmtx[cmap[cp]]) for cp in sources}
+    tables = [t for t in font['cmap'].tables if t.isUnicode()]
+    for v, (icons, swaps) in enumerate(variants):
+        trade = {**dict(swaps), **{b: a for a, b in swaps}}
+        for s in sources:
+            target, name = live_codepoint(v, s), f'uni{live_codepoint(v, s):04X}'
+            assert not any(target in t.cmap for t in tables) and name not in charstrings.charStrings, \
+                f'U+{target:04X} is already in the font'
+            advance, lsb = own[s][1]
+            rec = RecordingPen()
+            if s in icons:
+                icons[s][1](rec)
+            else:
+                charstring, (other, lsb) = own[trade.get(s, s)]
+                if other == advance:
+                    rec = None
+                else:   # a swapped glyph of another advance is drawn again with this one's
+                    charstring.draw(rec)
+            if rec is not None:
+                pen = T2CharStringPen(advance - nominal, None); rec.replay(pen)   # the width is relative to nominalWidthX
+                box = BoundsPen(None); rec.replay(box)
+                charstring, lsb = pen.getCharString(private=private, globalSubrs=cff.GlobalSubrs), int(round(box.bounds[0]))
+            charstrings.charStrings[name] = len(charstrings.charStringsIndex)
+            charstrings.charStringsIndex.append(charstring)
+            order.append(name)
+            hmtx[name] = (advance, lsb)
+            for t in tables:
+                if s in t.cmap:
+                    t.cmap[target] = name
+    top.charset = order
+    font.setGlyphOrder(order)
+    if 'OS/2' in font:   # the cmap now reaches the added blocks: usFirstCharIndex and usLastCharIndex follow it
+        font['OS/2'].updateFirstAndLastCharIndex(font)
+    out = io.BytesIO(); font.save(out)
+    return out.getvalue()
+
+
 # ---- the button guide's images: square R8_UNORM masks (white key, black letter), one mip, block-linear, 72x72 up to
 # 1.2.1 and 108x108 in 1.4.3. Each is drawn from the icon of the same Switch button, fitted into the square.
 R8_UNORM, HUD_MARGIN, SUPERSAMPLE = 0x201, 4, 4
@@ -572,6 +660,29 @@ def bntx_redraw(data, base, textures, icons):
     missing = sorted(set(textures) - set(done))
     assert not missing, f'not in the texture list: {", ".join(missing)}'
     return done
+
+
+def bntx_images(data, base, names):
+    """name -> (width, height, format id, image data) of each texture of names in the BNTX at data[base:]: the raw
+    block-linear bytes the game uploads, as stored. The names are without the ^ suffix; each texture is one mip."""
+    assert data[base:base + 4] == b'BNTX' and data[base + 0x20:base + 0x24] == b'NX  '
+    count, table = struct.unpack_from('<IQ', data, base + 0x24)
+    found = {}
+    for k in range(count):
+        info = base + struct.unpack_from('<Q', data, base + table + 8 * k)[0]
+        assert data[info:info + 4] == b'BRTI'
+        at = base + struct.unpack_from('<Q', data, info + 0x60)[0]
+        name = data[at + 2:at + 2 + struct.unpack_from('<H', data, at)[0]].decode().split('^')[0]
+        if name not in names:
+            continue
+        mips, fmt = struct.unpack_from('<H', data, info + 0x16)[0], struct.unpack_from('<I', data, info + 0x1c)[0]
+        assert mips == 1, f'{name}: {mips} mips'
+        (w, h), size = struct.unpack_from('<II', data, info + 0x24), struct.unpack_from('<I', data, info + 0x50)[0]
+        start = base + struct.unpack_from('<Q', data, base + struct.unpack_from('<Q', data, info + 0x70)[0])[0]
+        found[name] = (w, h, fmt, bytes(data[start:start + size]))
+    missing = sorted(set(names) - set(found))
+    assert not missing, f'not in the texture list: {", ".join(missing)}'
+    return found
 
 
 # ---- the resource size table: System/Resource/ResourceSizeTable.Product.<n>.Nin_NX_NVN.rsizetable.zs, a RESTBL whose

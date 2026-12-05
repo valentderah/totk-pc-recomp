@@ -556,8 +556,7 @@ static int folders_tick(bool now) {
     unsigned v = cfg_version();
     if (v != g_folders.seen) {
         g_folders.seen = v;
-        const char *layout = cfg_value("TOTK_PAD_LAYOUT");
-        const char *want = input_prompts_folder(romfs_prompts_pick(), layout);
+        const char *want = romfs_prompts_want();
         // Without an output_res the display's shape: the default falls back to 1920x1080 while that shape lacks the
         // prompts' folder, and the folders made for it bring the shape back at the next start (cfg_screen_size).
         unsigned s[2] = {0, 0};
@@ -1048,18 +1047,23 @@ static void rows_freecam(void) {
                                       : menu_text(why));
 }
 
-// The note under the prompts. The settings name a folder of prompts (input_prompts_folder: the prompts and the pad
-// layout, as a layout that puts A on the right button needs the face buttons named the other way round), but the game
-// reads its fonts and UI archive once at start (romfs.c overlay_init). While the folder in use differs: when the
+// The note under the prompts. The settings name a folder of prompts (romfs_prompts_want: the prompts and the pad
+// layout, as a layout that puts A on the right button needs the face buttons named the other way round; the live
+// folder, which holds every style, for every value on 1.4.3), but the game reads its fonts and UI archive once at start
+// (romfs.c overlay_init). While the folder in use differs: when the
 // install lacks the one asked for (folders_tick looked), that it is being made in the background, or that it is
 // missing (no setup's tools) or could not be made; else why it was left out at start (damaged, a RomFS mod with the
-// same files, TOTK_ROMFS_PATCHES), else "prompts change after restart", and only then *restart is set: a restart would
-// bring the prompts asked for. NULL when they match.
+// same files, TOTK_ROMFS_PATCHES, live prompts that cannot run), else "prompts change after restart", and only then
+// *restart is set: a restart would bring the prompts asked for. NULL when they match.
 static const char *prompts_note(bool *restart) {
     *restart = false;
-    const char *layout = cfg_value("TOTK_PAD_LAYOUT"), *used = romfs_prompts();
-    const char *want = input_prompts_folder(romfs_prompts_pick(), layout);
+    const char *used = romfs_prompts();
+    const char *want = romfs_prompts_want();
     if (want == used || (want && used && !strcmp(want, used))) return nullptr;
+    // Nintendo with no prompts folder loaded (1.4.3: live asked for, not loaded): the game's own prompts are what shows,
+    // whatever the reason live is off (romfs_prompts_off); folders_tick still makes the folder in the background.
+    if (!used && input_prompts_pick(cfg_get("TOTK_PROMPTS"), cfg_value("TOTK_PAD_LAYOUT")) == PROMPTS_NINTENDO)
+        return nullptr;
     // A game resolution of another shape needs a folder of its own for the prompts (<folder>-<w>x<h>, one per shape).
     // The setup writes it for the shapes of the displays it saw and the prompts totk.ini had then; at another shape
     // the shape is the reason, not a damaged install.
@@ -1073,18 +1077,23 @@ static const char *prompts_note(bool *restart) {
     case ROMFS_PROMPTS_FAILED: return menu_text(UI_MENU_PROMPTS_FAILED);
     case ROMFS_PROMPTS_MODS: return menu_text(UI_MENU_PROMPTS_OFF_MODS);
     case ROMFS_PROMPTS_PATCHES: return menu_text(UI_MENU_PROMPTS_OFF_PATCHES);
+    case ROMFS_PROMPTS_LIVE: return menu_text(UI_MENU_PROMPTS_LIVE_OFF);
     default: *restart = true; return menu_text(UI_MENU_PROMPTS_RESTART);
     }
 }
 
-// The note under the prompts while they are Automatic and nothing else needs saying: the style the game picked from the
-// controller connected at start ("in use: PlayStation", as pad_layout_note does for the layout), which stays until
-// restart (romfs.c romfs_prompts_pick). NULL for any other value.
+// The note under the prompts while they are Automatic and nothing else needs saying. With the live folder loaded
+// (romfs.c overlay_init) the prompts follow the input the player uses, and the note names the style shown now
+// (input.c input_prompts_active), which follows the input used while the menu is open too (keys, mouse and pad used in
+// the menu count; only a text entry blocks the switch); else the style
+// the game picked from the controller connected at start ("in use: PlayStation", as pad_layout_note does for the
+// layout), which stays until restart (romfs.c romfs_prompts_pick). NULL for any other value.
 static const char *prompts_auto_note(void) {
     if (input_prompts_pick(cfg_get("TOTK_PROMPTS"), cfg_value("TOTK_PAD_LAYOUT")) != PROMPTS_AUTO) return nullptr;
-    int style = romfs_prompts_pick();
-    static char note[96];
-    snprintf(note, sizeof note, menu_text(UI_MENU_PAD_LAYOUT_IN_USE),
+    bool live = romfs_prompts_live_dir() != nullptr;
+    int style = live ? input_prompts_active() : romfs_prompts_pick();
+    static char note[192];
+    snprintf(note, sizeof note, menu_text(live ? UI_MENU_PROMPTS_AUTO_LIVE : UI_MENU_PAD_LAYOUT_IN_USE),
              menu_text(style == PROMPTS_PLAYSTATION ? UI_MENU_PROMPTS_PLAYSTATION
                        : style == PROMPTS_XBOX      ? UI_MENU_PROMPTS_XBOX
                        : style == PROMPTS_PC        ? UI_MENU_PROMPTS_PC : UI_MENU_PROMPTS_NINTENDO));
