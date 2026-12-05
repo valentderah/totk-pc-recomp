@@ -72,12 +72,30 @@ static Nits nits(void) {
     return N.snap[__atomic_load_n(&N.cur, __ATOMIC_ACQUIRE)];
 }
 
-void vk_hdr_support(float out[4]) {
+static float scene_option(const char *key, float lo, float hi) {
+    return fminf(fmaxf((float)cfg_double(key), lo), hi);
+}
+
+void vk_hdr_support(float out[VK_HDR_SUPPORT_FLOATS]) {
     Nits n = nits();
     out[0] = n.game / n.ui;                              // the picture's white against the HUD's
     out[1] = n.peak > n.game ? n.peak / n.game : 1.0f;   // the peak against the picture's white
     out[2] = n.hue;                                      // hue correction of highlights (hdr_tonemap.frag)
     out[3] = 0;
+    static _Thread_local struct { unsigned version; float values[8]; } scene = {.version = ~0u};
+    unsigned version = cfg_version();
+    if (scene.version != version) {
+        scene.values[0] = scene_option("TOTK_HDR_GRADE_EXPOSURE", -2, 2);
+        scene.values[1] = scene_option("TOTK_HDR_GRADE_CONTRAST", 0.5f, 1.5f);
+        scene.values[2] = scene_option("TOTK_HDR_GRADE_SHADOWS", 0.5f, 1.5f);
+        scene.values[3] = scene_option("TOTK_HDR_GRADE_HIGHLIGHTS", 0.5f, 1.5f);
+        scene.values[4] = scene_option("TOTK_HDR_GRADE_SATURATION", 0, 2);
+        scene.values[5] = scene_option("TOTK_HDR_BLOOM", 0, 4);
+        scene.values[6] = scene_option("TOTK_HDR_SHARPEN", 0, 1);
+        scene.values[7] = scene_option("TOTK_HDR_VIGNETTE", 0, 1);
+        scene.version = version;
+    }
+    memcpy(out + 4, scene.values, sizeof scene.values);
 }
 
 // ---- 1. the tonemap shader
@@ -169,7 +187,7 @@ void vk_hdr_shader_swap(uint32_t **spirv, uint64_t *words) {
     }
     const uint32_t *w = *spirv;
     uint64_t n = *words;
-    // the game's constants: the BT.601 red weight, -1/ln 2 (e^-x as exp2), 2/3 (the grade's red weight), the bloom clamp
+    // the game's constants: the BT.601 red weight, -1/ln 2 (e^-x as exp2), 2/3 (the grade's red weight), the scene clamp
     static const float want[4] = {0.298900008f, -1.44269502f, 0.666666687f, 10000.0f};
     uint32_t float_type = 0, found = 0, ids[5] = {0}, bind[5], set[5];
     int has_bind[5] = {0};

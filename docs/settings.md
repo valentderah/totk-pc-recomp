@@ -291,3 +291,18 @@ These names are code patch sets built into the generated game code (`recomp/patc
 | `patch_scene` (default `0`) | Patch set that makes the game use the configured scene render size. | The resolution code switches this set from the render size setting; a manual value is replaced. | Unknown |
 | `report_guard` (default `1`) | Patch set on 1.4.3 only: in the model scene's report loop (main+0xa22d8, main+0xa2310) an object whose report handle is negative or whose row index is 0x8000 or more gets coverage 0 for that frame and its handle reset, the path the game takes after every read, instead of reading past the report rows. On valid rows the game's code runs unchanged. | `0` runs the game's code as shipped: a bad row index reads far past the rows and crashes, the class Weeping of the Empire met while using Ultrahand and aiming. | Risky |
 | `shutter_fix` (default `1`) | Patch set on 1.4.3 only (set `shutter`, main+0x25e55d0): the speed the AI node QueryBlackboardGetF32FromActorForOunce returns is scaled by 1 + 0.065 x (1 - frame ratio)^2 when the actor's shouldUseOunceSpeed flag is set, which only the two launchers of Tenbez Shrine (Dungeon034) set (#1215). Every other actor gets its value unchanged; 1.0 at 30 fps and below. | `0` runs the game's code: above about 45 fps the ball leaves the launcher too slowly and stays on the rim of the other launcher or falls into the pit. Measured: on dev at 60 fps the ball stuck from the first shots; with the set at 60 and 120 fps it went back and forth as at 30. | Safe |
+
+## HDR scene controls
+
+The Screen tab shows picture controls for the active output. The HDR output toggle is in the HDR section near the bottom of the Screen tab in both modes.
+
+| Setting | Effect |
+|---|---|
+| `hdr_grade_exposure` (default `0`) | HDR scene only, -2 to 2. Exposure in stops before tone mapping. +1 doubles the scene light. Applies immediately. |
+| `hdr_grade_contrast` (default `1`) | HDR scene only, 0.5 to 1.5. Above 1 increases contrast around mid-grey. Applies immediately. |
+| `hdr_grade_shadows` (default `1`) | HDR scene only, 0.5 to 1.5. Above 1 lifts shadows. Below 1 deepens them. Applies immediately. |
+| `hdr_grade_highlights` (default `1`) | HDR scene only, 0.5 to 1.5. Above 1 brightens the scene above mid-grey. Applies immediately. |
+| `hdr_grade_saturation` (default `1`) | HDR scene only, 0 to 2. Colour strength before tone mapping. 0 gives greyscale. Applies immediately. |
+| `hdr_bloom` (default `1`) | HDR scene only, 0 to 4. Strength of the game's bloom. 0 removes it and 1 uses the game's strength. Applies immediately. |
+| `hdr_sharpen` (default `0`) | HDR scene only, 0 to 1. Adds edge detail to the HDR scene before the HUD. 0 disables this filter. Applies immediately. |
+| `hdr_vignette` (default `0`) | HDR scene only, 0 to 1. Darkens the edges of the HDR scene. 0 disables this effect. Applies immediately. |
