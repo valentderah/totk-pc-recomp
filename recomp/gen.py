@@ -101,6 +101,13 @@ def code_name(k, a, orig=False):
     return f'fw{"o" if orig else ""}{k}_{a:x}'
 
 
+def fn_head(name, static=False):
+    """Opening line of an emitted function. The caller passes the Cpu pointer as c_; the body works with
+    c = rt_cpu_rebase(c_) (runtime/cpu.h), the same address that clang keeps as c_ + 128 in a register, so x0-x30 and
+    sp take an 8-bit displacement. recomp/vlocals.py FN matches this line."""
+    return f'{"static " if static else ""}void {name}(Cpu *c_) {{ Cpu *const c = rt_cpu_rebase(c_);'
+
+
 def open_module(name, path, base, table, plugin=False):
     """Module name for lifting: a plugin with a `plugin` line of the patch table (recomp/patches.py) is lifted from its
     image after the init, its inline-hook stubs returning where they would branch to their trampolines. A game module's
@@ -497,11 +504,11 @@ class Emitter:
         refs |= r
         name = code_name(k, entry, orig)
         text = '\n'.join(lines).replace(f'fb_{entry:x}(', f'fbw{"o" if orig else ""}{k}_{entry:x}(')
-        head = f'void {fname(entry)}(Cpu *c) {{'
+        head = fn_head(fname(entry))
         if head not in text:
             raise patches.PatchError(f'{entry:#x}: no function head to rename for its code copy')
         self.stats['code_copies'] += 1
-        return text.replace(head, f'static void {name}(Cpu *c) {{', 1)
+        return text.replace(head, fn_head(name, static=True), 1)
 
     def constant_branches(self, insns, entry, end):
         """In a code copy: each br / blr among the copy set's words whose register those words make a constant
@@ -534,10 +541,10 @@ class Emitter:
             self.patched, self.orig_copy = kept, False
         refs |= r
         text = '\n'.join(lines).replace(f'fb_{entry:x}(', f'fbo_{entry:x}(')
-        head = f'void {fname(entry)}(Cpu *c) {{'
+        head = fn_head(fname(entry))
         if head not in text:
             raise patches.PatchError(f'{entry:#x}: no function head to rename for its unpatched copy')
-        return text.replace(head, f'void {orig_name(entry)}(Cpu *c) {{', 1)
+        return text.replace(head, fn_head(orig_name(entry)), 1)
 
     def function(self, entry, end):
         """(lines of C, referenced function starts) for the guest function [entry, end)."""
@@ -614,13 +621,13 @@ class Emitter:
             cases = ' '.join(f'case {hx(t)}: goto L_{t:x};' for t in range(entry, end, 4))
             redispatch = f'{MUSTTAIL} {fb}(c);'
             out = [f'static void {fb}(Cpu *c);',
-                   f'void {fname(entry)}(Cpu *c) {{', *enter, f'    c->pc = {hx(entry)};',
+                   fn_head(fname(entry)), *enter, f'    c->pc = {hx(entry)};',
                    f'    {redispatch}', '}',
-                   f'static void {fb}(Cpu *c) {{', f'    switch (c->pc) {{ {cases} default: break; }}',
+                   fn_head(fb, static=True), f'    switch (c->pc) {{ {cases} default: break; }}',
                    f'    {MUSTTAIL} rt_dispatch(c);']
         else:
             redispatch = f'{MUSTTAIL} rt_dispatch(c);'
-            out = [f'void {fname(entry)}(Cpu *c) {{', *enter]
+            out = [fn_head(fname(entry)), *enter]
             if fp.used:
                 out.append('    ' + fp.decl())
 
@@ -659,6 +666,21 @@ class Emitter:
                 return f'{give(i)}{spill}{fname(r.target)}(c);{reload}{take(i)}'
             raise patches.PatchError(f'{a:#x}: patched instruction is a {r.kind}')
 
+        def fcmp_cond(i, a):
+            """A B.cond right after an FCMP/FCMPE tests the FCMP's operands directly (recomp/flags.py fcmp_cond) when
+            only the FCMP reaches it: it is no label (a branch target, a jump table case, every instruction of an
+            all-label function), neither word is a patch site, and the function keeps its flags local. The FCMP still
+            writes the packed flags for any other reader; None keeps the B.cond on them."""
+            if not (fp and fp.used) or i == 0 or a in labels or a in self.patched or a - 4 in self.patched:
+                return None
+            prev = insns[i - 1]
+            if prev.kind != 'op':
+                return None
+            e = flags.fcmp_cond(prev.code, insns[i].cond)
+            if e:
+                self.stats['fcmp_bcond_direct'] += 1
+            return e
+
         def patch(i, ins, a):
             """if (switch) { replacement } else if ... else { original } for a patched site (recomp/patches.py); an
             ordered set of a contested site tests the site's pick byte instead of its switch."""
@@ -696,7 +718,7 @@ class Emitter:
                 if self.spins.get(a) == ins.target and entry <= ins.target < end:
                     j = f'rt_spin_gate(c, {hx(ins.target)}); {j}'   # a pass of a spin wait
                     self.stats['spin_gates'] += 1
-                emit(i, '    ' + j if k == 'b' else f'    if ({fx(i, ins.cond)}) {{ {j} }}')
+                emit(i, '    ' + j if k == 'b' else f'    if ({fx(i, fcmp_cond(i, a) or ins.cond)}) {{ {j} }}')
             elif k == 'bl':
                 emit(i, '    ' + call(ins.target, a, i))
             elif k == 'blr':
@@ -1291,6 +1313,7 @@ def main():
                 'flag_entry_reads': stats['flag_entry_reads'],
                 'flag_reads_after_call': stats['flag_reads_after_call'],
                 'flag_publishing_exits': stats['flag_publishing_exits'],
+                'fcmp_bcond_direct': stats['fcmp_bcond_direct'],
                 'spin_gates': stats['spin_gates'],
                 'unsupported': stats['unsupported'],
                 'external_branches': stats['external_branches'],

@@ -818,7 +818,7 @@ void res_present(Cpu *c) {
     size_pending = 0;
     Cpu keep = *c;   // the guest's registers as at the present call: the setup runs as if it never happened
     rt_call(c, SET_RENDER_SIZE, 2, (uint64_t)renderer, (uint64_t)1);
-    memcpy(c->x, keep.x, sizeof c->x);
+    memcpy(c->x, keep.x, sizeof c->x);   // x0-x30 and sp (x[31]); the guest call returned with sp as it was anyway
     memcpy(c->v, keep.v, sizeof c->v);
     c->nzcv = keep.nzcv, c->fpsr = keep.fpsr;
     rt_log("resolution: the game set the scene size %ux%u", R.sw, R.sh);

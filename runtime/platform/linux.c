@@ -210,6 +210,9 @@ uint64_t plat_thread_cpu_ns(uint32_t tid) {
     return ns;
 }
 
+uint64_t plat_thread_cycles(uint32_t tid) { return plat_thread_cpu_ns(tid); }
+void plat_thread_cycles_forget(uint32_t tid) { (void)tid; }
+
 // ---- thread interruption: a signal handshake in place of Windows' SuspendThread / Get/SetThreadContext.
 // The caller moves the handle from IDLE to REQ and signals the thread. The thread's handler stores where it was and
 // moves REQ to STOPPED, then spins until the caller moves it on to GO (with the redirect in to), changes its own

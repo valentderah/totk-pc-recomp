@@ -115,6 +115,34 @@ uint64_t plat_thread_cpu_ns(uint32_t tid) {
     return ns;
 }
 
+// QueryThreadCycleTime with the thread handles kept between calls (a perf window asks about every guest thread).
+#define CYC_N 128
+static struct { uint32_t tid; HANDLE h; } cyc_tab[CYC_N];
+
+uint64_t plat_thread_cycles(uint32_t tid) {
+    int k = -1, fr = -1;
+    for (int i = 0; i < CYC_N; i++) {
+        if (cyc_tab[i].tid == tid) k = i;
+        else if (!cyc_tab[i].tid && fr < 0) fr = i;
+    }
+    if (k < 0) {
+        HANDLE h = fr < 0 ? NULL : OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, tid);
+        if (!h) return 0;
+        cyc_tab[fr].tid = tid, cyc_tab[fr].h = h;
+        k = fr;
+    }
+    ULONG64 c = 0;
+    return QueryThreadCycleTime(cyc_tab[k].h, &c) ? (uint64_t)c : 0;
+}
+
+void plat_thread_cycles_forget(uint32_t tid) {
+    for (int i = 0; i < CYC_N; i++)
+        if (cyc_tab[i].tid == tid) {
+            CloseHandle(cyc_tab[i].h);
+            cyc_tab[i].tid = 0, cyc_tab[i].h = NULL;
+        }
+}
+
 // ---- thread interruption: SuspendThread, Get/SetThreadContext, ResumeThread.
 struct PlatIntr {
     CONTEXT ctx;   // first: CONTEXT wants 16-byte alignment
