@@ -894,40 +894,44 @@ SI void simd_st(uint64_t a, int sz, uint64_t v) {
     default: ST64(a, v); break;
     }
 }
+// The loops of the structure loads and stores unroll fully: their bounds are constants of the call site, but -O1 leaves
+// loops of this size rolled, and a register index that varies in a loop (VSET((t + i) & 31)) keeps the function's
+// whole vr[] array in memory, so every V register access of a large lifted function goes through the stack.
+#define SL_UNROLL _Pragma("clang loop unroll(full)")
 // LDn/STn (multiple structures): selem interleaved registers, rpt repeats (LD1 with 2-4 registers)
 SI void sl_ldm(VCTX, int Q, int sz, int selem, int rpt, int t, uint64_t ea) {
     u128 r[4] = {0, 0, 0, 0};
     int ne = (8 << Q) >> sz;
-    for (int k = 0; k < rpt; k++)
-        for (int e = 0; e < ne; e++)
-            for (int s = 0; s < selem; s++, ea += 1 << sz) lset(&r[k + s], sz, e, simd_ld(ea, sz));
-    for (int i = 0; i < rpt + selem - 1; i++) VSET((t + i) & 31, r[i]);
+    SL_UNROLL for (int k = 0; k < rpt; k++)
+        SL_UNROLL for (int e = 0; e < ne; e++)
+            SL_UNROLL for (int s = 0; s < selem; s++, ea += 1 << sz) lset(&r[k + s], sz, e, simd_ld(ea, sz));
+    SL_UNROLL for (int i = 0; i < rpt + selem - 1; i++) VSET((t + i) & 31, r[i]);
 }
 SI void sl_stm(VCTX, int Q, int sz, int selem, int rpt, int t, uint64_t ea) {
     u128 r[4];
     int ne = (8 << Q) >> sz;
-    for (int i = 0; i < rpt + selem - 1; i++) r[i] = VGET((t + i) & 31);
-    for (int k = 0; k < rpt; k++)
-        for (int e = 0; e < ne; e++)
-            for (int s = 0; s < selem; s++, ea += 1 << sz) simd_st(ea, sz, lget(&r[k + s], sz, e));
+    SL_UNROLL for (int i = 0; i < rpt + selem - 1; i++) r[i] = VGET((t + i) & 31);
+    SL_UNROLL for (int k = 0; k < rpt; k++)
+        SL_UNROLL for (int e = 0; e < ne; e++)
+            SL_UNROLL for (int s = 0; s < selem; s++, ea += 1 << sz) simd_st(ea, sz, lget(&r[k + s], sz, e));
 }
 // single structure: lane idx of selem registers; LDnR replicates into every lane
 SI void sl_lds(VCTX, int sz, int selem, int idx, int t, uint64_t ea) {
-    for (int s = 0; s < selem; s++) {
+    SL_UNROLL for (int s = 0; s < selem; s++) {
         u128 v = VGET((t + s) & 31);
         lset(&v, sz, idx, simd_ld(ea + (s << sz), sz));
         VSET((t + s) & 31, v);
     }
 }
 SI void sl_sts(VCTX, int sz, int selem, int idx, int t, uint64_t ea) {
-    for (int s = 0; s < selem; s++) simd_st(ea + (s << sz), sz, lget(VPR((t + s) & 31), sz, idx));
+    SL_UNROLL for (int s = 0; s < selem; s++) simd_st(ea + (s << sz), sz, lget(VPR((t + s) & 31), sz, idx));
 }
 SI void sl_ldr(VCTX, int Q, int sz, int selem, int t, uint64_t ea) {
     uint64_t x[4];
-    for (int s = 0; s < selem; s++) x[s] = simd_ld(ea + (s << sz), sz);
-    for (int s = 0; s < selem; s++) {
+    SL_UNROLL for (int s = 0; s < selem; s++) x[s] = simd_ld(ea + (s << sz), sz);
+    SL_UNROLL for (int s = 0; s < selem; s++) {
         u128 v = 0;
-        for (int e = 0; e < (8 << Q) >> sz; e++) lset(&v, sz, e, x[s]);
+        SL_UNROLL for (int e = 0; e < (8 << Q) >> sz; e++) lset(&v, sz, e, x[s]);
         VSET((t + s) & 31, v);
     }
 }

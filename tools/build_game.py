@@ -122,6 +122,26 @@ def set_cpu(cpu):
     RT_FLAGS.append(f'-DRT_CPU_LEVEL={3 if cpu == "v3" else 2}')
 
 
+# CodeGenPrepare folds a field address such as &c->x[20] (the base register plus a displacement) into each load and
+# store only after scanning every user of the address, and gives up past 100 users. In a large lifted function the
+# address of a hot field, of a V register's slot in c->v or of the Cpu pointer itself has hundreds of users, so it
+# stays a value of its own, live across the function: a register while there is one, then a stack slot reloaded
+# before each access (2026-12-06, the top 20 guest functions of the fort profile: 45% of their host stack traffic at
+# -O1, 78% at -O2). A higher limit lets every access take the displacement form. The option is LLVM's own; a clang
+# that does not know it (older LLVM) builds without it.
+CGP_SCAN = ['-mllvm', '-cgp-max-address-users-to-scan=100000']
+
+
+def set_cgp_scan():
+    """Add CGP_SCAN to the generated code's flags when CLANG accepts it."""
+    r = subprocess.run([str(CLANG)] + CGP_SCAN + ['-x', 'c', '-S', '-o', os.devnull, '-'], input='',
+                       capture_output=True, text=True)
+    if r.returncode == 0:
+        GEN_FLAGS.extend(CGP_SCAN)
+    else:
+        print(f'build_game: {CLANG} does not take {" ".join(CGP_SCAN)}; generated code builds without it', flush=True)
+
+
 # Profile-guided optimisation (--pgo). Both modes compile the generated code at -O2, the level the profile's inlining and
 # hot/cold layout work at. A static function's profile name carries its source path by default; the base name alone
 # keeps the names equal between the training build and a build from another tree (a worktree, an install).
@@ -1188,6 +1208,7 @@ def main():
         if not tool.is_file():
             sys.exit(f'{tool} not found: install ' + ('MSYS2 UCRT64 clang, lld and ninja' if WIN else 'clang, lld and ninja')
                      + ' (docs/building.md)')
+    set_cgp_scan()
     if not (gen / 'layout.json').is_file():
         sys.exit(f'{gen / "layout.json"} not found: run the generator first')
 
