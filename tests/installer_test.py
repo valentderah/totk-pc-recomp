@@ -1390,6 +1390,18 @@ class ShapesTest(unittest.TestCase):
         self.assertEqual(len(self.calls), 1)
         self.assertEqual(self.calls[0][-2:], ['--binds', str(self.dest / 'totk.ini')])
 
+    def test_pc_prompts_pass_prefixed_and_bom_bindings_and_track_changes(self):
+        self.ctx.keys['extract'] = 'e'
+        path = self.dest / 'totk.ini'
+        step = steps.PcPrompts()
+        path.write_text('\ufeffTOTK_BIND_A = "key:f"\n', encoding='utf-8')
+        before = step.key(self.ctx)
+        self.assertEqual(steps.pc_binds(self.dest), ['--binds', path])
+        path.write_text('\ufeffTOTK_BIND_A = "key:g"\n', encoding='utf-8')
+        self.assertNotEqual(step.key(self.ctx), before)
+        self.assertEqual(step.run(self.ctx), {})
+        self.assertEqual(self.calls[-1][-2:], ['--binds', str(path)])
+
 
 class FontsTest(unittest.TestCase):
     """The fonts step: keyed by language and firmware, a no-op without firmware, writes dest/shared-fonts."""
@@ -1414,13 +1426,13 @@ class FontsTest(unittest.TestCase):
         self.ctx.reporter.close()
         self.tmp.cleanup()
 
-    def fake_tool(self, files=None, code=0):
+    def fake_tool(self, files=None, code=0, data=b'bfttf'):
         """Stand-in for extract_shared_fonts.py: writes the requested files where --output points."""
         def run(ctx, step, script, args):
             out = Path(args[args.index('--output') + 1])
             out.mkdir(parents=True)
             for name in steps.SHARED_FONT_FILES if files is None else files:
-                (out / name).write_bytes(b'bfttf')
+                (out / name).write_bytes(data)
             (out / 'manifest.json').write_text('{}')
             log = ctx.temp / 'fonts.log'
             log.write_text('error line\n')
@@ -1459,6 +1471,111 @@ class FontsTest(unittest.TestCase):
             steps.Fonts().run(self.ctx)
         self.assertEqual(e.exception.id, 'fonts.failed')
         self.assertTrue(steps.shared_fonts_ready(self.dest))
+
+    def font_snapshot(self, folder=None):
+        folder = folder or self.dest / steps.SHARED_FONTS
+        return {p.name: p.read_bytes() for p in folder.iterdir() if p.is_file()}
+
+    def old_fonts(self):
+        self.fake_tool(data=b'old-font')
+        steps.Fonts().run(self.ctx)
+        snapshot = self.font_snapshot()
+        self.fake_tool(data=b'new-font')
+        return snapshot
+
+    def publication_failure(self, error=PermissionError, rollback=False):
+        target = self.dest / steps.SHARED_FONTS
+        old = target.with_name(steps.SHARED_FONTS + '.old')
+        original_replace, original_move = steps.os.replace, steps.shutil.move
+        def replace(src, dst):
+            if Path(dst) == target and (rollback or Path(src) != old):
+                raise error('fixture publication failure')
+            return original_replace(src, dst)
+        def move(src, dst, *args, **kwargs):
+            if Path(dst) == target:
+                raise error('fixture publication failure')
+            return original_move(src, dst, *args, **kwargs)
+        return mock.patch.object(steps.os, 'replace', side_effect=replace), \
+            mock.patch.object(steps.shutil, 'move', side_effect=move)
+
+    def test_failed_publication_keeps_every_old_file(self):
+        old = self.old_fonts()
+        rename, move = self.publication_failure()
+        with rename, move:
+            with self.assertRaises(steps.InstallError) as error:
+                steps.Fonts().run(self.ctx)
+        self.assertEqual(error.exception.id, 'fonts.copy_failed')
+        self.assertTrue(steps.shared_fonts_ready(self.dest))
+        self.assertEqual(self.font_snapshot(), old)
+        self.assertEqual(steps.Fonts().run(self.ctx), {'files': 6})
+        self.assertEqual((self.dest / steps.SHARED_FONTS / steps.SHARED_FONT_FILES[0]).read_bytes(), b'new-font')
+
+    def test_cancelled_publication_restores_every_old_file(self):
+        old = self.old_fonts()
+        rename, move = self.publication_failure(KeyboardInterrupt)
+        with rename, move:
+            with self.assertRaises(KeyboardInterrupt):
+                steps.Fonts().run(self.ctx)
+        self.assertEqual(self.font_snapshot(), old)
+
+    def test_failed_staging_keeps_every_old_file(self):
+        old = self.old_fonts()
+        with mock.patch.object(steps.shutil, 'copytree', side_effect=OSError('fixture disk full')):
+            with self.assertRaises(steps.InstallError) as error:
+                steps.Fonts().run(self.ctx)
+        self.assertEqual(error.exception.id, 'fonts.copy_failed')
+        self.assertEqual(self.font_snapshot(), old)
+
+    def test_failed_backup_rename_keeps_every_old_file(self):
+        old = self.old_fonts()
+        target = self.dest / steps.SHARED_FONTS
+        original = steps.os.replace
+        def replace(src, dst):
+            if Path(src) == target:
+                raise PermissionError('fixture backup rename failure')
+            return original(src, dst)
+        with mock.patch.object(steps.os, 'replace', side_effect=replace):
+            with self.assertRaises(steps.InstallError):
+                steps.Fonts().run(self.ctx)
+        self.assertEqual(self.font_snapshot(), old)
+
+    def test_failed_rollback_retains_recoverable_backup_without_firmware(self):
+        old = self.old_fonts()
+        rename, move = self.publication_failure(rollback=True)
+        with rename, move:
+            with self.assertRaises(steps.InstallError):
+                steps.Fonts().run(self.ctx)
+        backup = self.dest / (steps.SHARED_FONTS + '.old')
+        self.assertEqual(self.font_snapshot(backup), old)
+        self.ctx.options.firmware = None
+        self.assertFalse(steps.Fonts().current(self.ctx, {'files': 6}))
+        self.assertEqual(steps.Fonts().run(self.ctx), {})
+        self.assertEqual(self.font_snapshot(), old)
+        self.assertFalse(backup.exists())
+
+    def test_interrupted_rename_is_recovered_for_other_languages(self):
+        old = self.old_fonts()
+        target = self.dest / steps.SHARED_FONTS
+        target.rename(target.with_name(steps.SHARED_FONTS + '.old'))
+        self.ctx.lang = self.ctx.options.lang = 'en-US'
+        self.ctx.options.firmware = None
+        self.assertFalse(steps.Fonts().current(self.ctx, {'files': 6}))
+        self.assertEqual(steps.Fonts().run(self.ctx), {})
+        self.assertEqual(self.font_snapshot(), old)
+
+    def test_old_cleanup_failure_keeps_the_new_complete_set(self):
+        self.old_fonts()
+        original = steps.remove
+        backup = self.dest / (steps.SHARED_FONTS + '.old')
+        def remove(path):
+            if path == backup and path.exists():
+                raise PermissionError('fixture cleanup failure')
+            original(path)
+        with mock.patch.object(steps, 'remove', side_effect=remove):
+            self.assertEqual(steps.Fonts().run(self.ctx), {'files': 6})
+        self.assertTrue(steps.shared_fonts_ready(self.dest))
+        self.assertEqual((self.dest / steps.SHARED_FONTS / steps.SHARED_FONT_FILES[0]).read_bytes(), b'new-font')
+        self.assertTrue(steps.Fonts().current(self.ctx, {'files': 6}))
 
     def test_incomplete_output_is_an_error(self):
         self.fake_tool(files=steps.SHARED_FONT_FILES[:1])
@@ -1591,6 +1708,51 @@ class DlssTest(unittest.TestCase):
         self.assertEqual(steps.Dlss().run(self.ctx), {'kept': True})
         self.assertEqual((self.dest / 'nvngx_dlss.dll').read_bytes(), b'newer')
         self.assertEqual(self.warnings(), ['warn.dlss_kept'])
+
+    def plan_record(self, record, host):
+        state = {'format': 1, 'release': 'same', 'inputs': {}, 'steps': {
+            'dlss': {'key': steps.Dlss().key(self.ctx), 'release': 'same', **record}}}
+        ctx = runner.Context(SimpleNamespace(release='same'), self.dest, self.ctx.temp,
+                             self.ctx.reporter, self.ctx.options, state=state)
+        ctx.steps = [steps.Check(), steps.Dlss()]
+        # Exercise Check.key's early host probe before Dlss.current participates in planning.
+        with mock.patch.object(steps.Check, 'check_host', side_effect=lambda c: setattr(c, 'host', host)):
+            ctx.plan()
+        return ctx
+
+    def test_no_rtx_record_retried_after_gpu_change(self):
+        rtx = self.ctx.host
+        amd = {'devices': [{'name': 'AMD Radeon RX 7800 XT'}]}
+        self.ctx.host = amd
+        record = steps.Dlss().run(self.ctx)
+        self.assertEqual(record, {'skipped': 'no_rtx'})
+        self.assertFalse(self.plan_record(record, amd).runs['dlss'])
+        ctx = self.plan_record(record, rtx)
+        self.assertTrue(ctx.runs['dlss'])
+        self.assertEqual(steps.Dlss().run(ctx), {'installed': steps.DLSS_VERSION})
+        self.assertEqual((self.dest / steps.DLSS_DLL).read_bytes(), self.src.read_bytes())
+
+    def test_non_windows_record_retried_on_windows(self):
+        ctx = self.plan_record({'skipped': 'not_windows'}, self.ctx.host)
+        self.assertTrue(ctx.runs['dlss'])
+        self.assertEqual(steps.Dlss().run(ctx), {'installed': steps.DLSS_VERSION})
+
+    def test_removed_custom_library_is_downloaded_on_resume(self):
+        target = self.dest / steps.DLSS_DLL
+        target.write_bytes(b'custom')
+        record = steps.Dlss().run(self.ctx)
+        self.assertEqual(record, {'kept': True})
+        self.assertFalse(self.plan_record(record, self.ctx.host).runs['dlss'])
+        target.unlink()
+        ctx = self.plan_record(record, self.ctx.host)
+        self.assertTrue(ctx.runs['dlss'])
+        self.assertEqual(steps.Dlss().run(ctx), {'installed': steps.DLSS_VERSION})
+        self.assertEqual(target.read_bytes(), self.src.read_bytes())
+
+    def test_disabled_step_stays_current_without_a_library(self):
+        self.ctx.options.dlss = False
+        ctx = self.plan_record({}, self.ctx.host)
+        self.assertFalse(ctx.runs['dlss'])
 
     def test_skipped_without_an_rtx_gpu(self):
         self.ctx.host = {'devices': [{'name': 'AMD Radeon RX 7800 XT', 'api': [1, 3, 0], 'type': 2}]}
@@ -1810,6 +1972,107 @@ class FsrTest(unittest.TestCase):
         self.assertEqual((self.dest / self.NAMES[1]).read_bytes(), b'newer')
         self.assertFalse((self.dest / self.NAMES[0]).exists())
         self.assertEqual(self.warnings(), ['warn.fsr_kept'])
+
+    def test_publication_failure_removes_new_files_and_retry_installs(self):
+        original = steps.replace_file
+        for fail_at in (1, 2):
+            with self.subTest(fail_at=fail_at):
+                calls = []
+                def publish(src, dst):
+                    calls.append(dst)
+                    if len(calls) == fail_at:
+                        raise PermissionError('fixture publication failure')
+                    original(src, dst)
+                with mock.patch.object(steps, 'replace_file', side_effect=publish):
+                    self.assertEqual(steps.Fsr().run(self.ctx), {'failed': True})
+                self.assertFalse(list(self.dest.iterdir()))
+                self.assertFalse(list(self.ctx.temp.iterdir()))
+                self.assertEqual(steps.Fsr().run(self.ctx), {'installed': steps.FSR_VERSION})
+                for name in self.NAMES:
+                    (self.dest / name).unlink()
+
+    def test_completes_either_matching_half_without_replacing_it(self):
+        for existing in self.NAMES:
+            with self.subTest(existing=existing):
+                path = self.dest / existing
+                path.write_bytes((self.src / existing).read_bytes())
+                # No source download or publication is allowed for the existing member.
+                (self.src / existing).rename(self.src / (existing + '.saved'))
+                original = steps.replace_file
+                with mock.patch.object(steps, 'replace_file', wraps=original) as publish:
+                    self.assertFalse(steps.Fsr().current(self.ctx, {'kept': True}))
+                    self.assertEqual(steps.Fsr().run(self.ctx), {'installed': steps.FSR_VERSION})
+                    self.assertEqual([call.args[1].name for call in publish.call_args_list],
+                                     [name for name in self.NAMES if name != existing])
+                (self.src / (existing + '.saved')).rename(self.src / existing)
+                for name in self.NAMES:
+                    self.assertEqual((self.dest / name).read_bytes(), (self.src / name).read_bytes())
+                    (self.dest / name).unlink()
+
+    def test_failed_repair_keeps_existing_matching_member(self):
+        path = self.dest / self.NAMES[0]
+        content = (self.src / self.NAMES[0]).read_bytes()
+        path.write_bytes(content)
+        with mock.patch.object(steps, 'replace_file', side_effect=PermissionError('fixture')):
+            self.assertEqual(steps.Fsr().run(self.ctx), {'failed': True})
+        self.assertEqual(path.read_bytes(), content)
+        self.assertFalse((self.dest / self.NAMES[1]).exists())
+        self.assertEqual(steps.Fsr().run(self.ctx), {'installed': steps.FSR_VERSION})
+
+    def test_matching_complete_pair_needs_no_download(self):
+        for name in self.NAMES:
+            (self.dest / name).write_bytes((self.src / name).read_bytes())
+        with mock.patch.object(steps.urllib.request, 'urlopen', side_effect=AssertionError('download')):
+            self.assertEqual(steps.Fsr().run(self.ctx), {'installed': steps.FSR_VERSION})
+        self.assertTrue(steps.Fsr().current(self.ctx, {'kept': True}))
+
+    def test_custom_pair_is_kept_even_with_one_matching_member(self):
+        (self.dest / self.NAMES[0]).write_bytes((self.src / self.NAMES[0]).read_bytes())
+        (self.dest / self.NAMES[1]).write_bytes(b'custom')
+        self.assertTrue(steps.Fsr().current(self.ctx, {'kept': True}))
+        self.assertEqual(steps.Fsr().run(self.ctx), {'kept': True})
+        self.assertEqual((self.dest / self.NAMES[1]).read_bytes(), b'custom')
+
+    def test_cancel_cleans_new_publications_and_propagates(self):
+        original = steps.replace_file
+        def publish(src, dst):
+            if dst.name == self.NAMES[1]:
+                raise KeyboardInterrupt()
+            original(src, dst)
+        with mock.patch.object(steps, 'replace_file', side_effect=publish):
+            with self.assertRaises(KeyboardInterrupt):
+                steps.Fsr().run(self.ctx)
+        self.assertFalse(list(self.dest.iterdir()))
+        self.assertFalse(list(self.ctx.temp.iterdir()))
+
+    def test_cleanup_failure_leaves_a_repairable_matching_half(self):
+        original_publish, original_remove = steps.replace_file, steps.remove
+        def publish(src, dst):
+            if dst.name == self.NAMES[1]:
+                raise PermissionError('fixture publication failure')
+            original_publish(src, dst)
+        def remove(path):
+            if path == self.dest / self.NAMES[0]:
+                raise PermissionError('fixture cleanup failure')
+            original_remove(path)
+        with mock.patch.object(steps, 'replace_file', side_effect=publish), \
+             mock.patch.object(steps, 'remove', side_effect=remove):
+            self.assertEqual(steps.Fsr().run(self.ctx), {'failed': True})
+        self.assertFalse(steps.Fsr().current(self.ctx, {'kept': True}))
+        self.assertEqual(steps.Fsr().run(self.ctx), {'installed': steps.FSR_VERSION})
+
+    def test_parked_empty_or_matching_half_is_planned_again(self):
+        for matching_half in (False, True):
+            with self.subTest(matching_half=matching_half):
+                if matching_half:
+                    (self.dest / self.NAMES[0]).write_bytes((self.src / self.NAMES[0]).read_bytes())
+                state = {'format': 1, 'release': 'old', 'inputs': {}, 'steps': {
+                    'fsr': {'key': steps.Fsr().key(self.ctx), 'release': 'old', 'kept': True}}}
+                ctx = runner.Context(SimpleNamespace(release='new'), self.dest, self.ctx.temp,
+                                     self.ctx.reporter, self.ctx.options, state=state)
+                ctx.steps = [steps.Fsr()]
+                ctx.plan()
+                self.assertTrue(ctx.runs['fsr'])
 
     def test_downloads_on_an_nvidia_gpu(self):
         self.ctx.host = {'devices': [{'name': 'NVIDIA GeForce GTX 1050', 'api': [1, 3, 0], 'type': 2}]}

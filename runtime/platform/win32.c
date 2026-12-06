@@ -115,6 +115,34 @@ uint64_t plat_thread_cpu_ns(uint32_t tid) {
     return ns;
 }
 
+// QueryThreadCycleTime with the thread handles kept between calls (a perf window asks about every guest thread).
+#define CYC_N 128
+static struct { uint32_t tid; HANDLE h; } cyc_tab[CYC_N];
+
+uint64_t plat_thread_cycles(uint32_t tid) {
+    int k = -1, fr = -1;
+    for (int i = 0; i < CYC_N; i++) {
+        if (cyc_tab[i].tid == tid) k = i;
+        else if (!cyc_tab[i].tid && fr < 0) fr = i;
+    }
+    if (k < 0) {
+        HANDLE h = fr < 0 ? NULL : OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, tid);
+        if (!h) return 0;
+        cyc_tab[fr].tid = tid, cyc_tab[fr].h = h;
+        k = fr;
+    }
+    ULONG64 c = 0;
+    return QueryThreadCycleTime(cyc_tab[k].h, &c) ? (uint64_t)c : 0;
+}
+
+void plat_thread_cycles_forget(uint32_t tid) {
+    for (int i = 0; i < CYC_N; i++)
+        if (cyc_tab[i].tid == tid) {
+            CloseHandle(cyc_tab[i].h);
+            cyc_tab[i].tid = 0, cyc_tab[i].h = NULL;
+        }
+}
+
 // ---- thread interruption: SuspendThread, Get/SetThreadContext, ResumeThread.
 struct PlatIntr {
     CONTEXT ctx;   // first: CONTEXT wants 16-byte alignment
@@ -1079,6 +1107,7 @@ int plat_run_self(const char *env_name, const char *env_value, char *out, size_t
                        .hStdOutput = wr, .hStdError = wr};
     PROCESS_INFORMATION pi;
     wchar_t *cmdline = _wcsdup(GetCommandLineW());
+    uint64_t end = GetTickCount64() + timeout_ms;
     SetEnvironmentVariableA(env_name, env_value);
     BOOL ok = cmdline && CreateProcessW(NULL, cmdline, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi);
     SetEnvironmentVariableA(env_name, NULL);
@@ -1089,14 +1118,40 @@ int plat_run_self(const char *env_name, const char *env_value, char *out, size_t
         return -1;
     }
     size_t len = 0;
-    DWORD got;
     char sink[512];
-    while (len + 1 < cap && ReadFile(rd, out + len, (DWORD)(cap - 1 - len), &got, NULL) && got) len += got;
+    int exited = 0;
+    DWORD drain_left = 0;
+    for (;;) {
+        if (!exited && WaitForSingleObject(pi.hProcess, 0) == WAIT_OBJECT_0) {
+            exited = 1;
+            // Only drain the bytes already buffered when this child exits. A descendant may still hold or write
+            // the inherited pipe; neither EOF nor an empty pipe is guaranteed to arrive from it.
+            if (!PeekNamedPipe(rd, NULL, 0, NULL, &drain_left, NULL)) drain_left = 0;
+        }
+        if (exited && !drain_left) break;
+        if (timeout_ms && GetTickCount64() >= end) {
+            if (!exited) TerminateProcess(pi.hProcess, 1), WaitForSingleObject(pi.hProcess, INFINITE);
+            break;
+        }
+        DWORD have = drain_left;
+        if (!exited && !PeekNamedPipe(rd, NULL, 0, NULL, &have, NULL)) have = 0;
+        if (have) {
+            size_t room = cap && len < cap - 1 ? cap - 1 - len : 0;
+            size_t chunk = room ? room : sizeof sink;
+            DWORD want = have < chunk ? have : (DWORD)chunk, got = 0;
+            // The parent is the only reader, so reading at most the available bytes cannot wait for the child.
+            if (ReadFile(rd, room ? out + len : sink, want, &got, NULL) && got) {
+                if (room) len += got;
+                if (exited) drain_left -= got;
+                continue;   // check the deadline even while the child continuously fills the pipe
+            }
+            if (exited) break;
+        }
+        // EOF is not process exit: a child can close its output and then hang too.
+        WaitForSingleObject(pi.hProcess, 5);
+    }
     if (cap) out[len] = 0;
-    while (ReadFile(rd, sink, sizeof sink, &got, NULL) && got) {}
     CloseHandle(rd);
-    if (WaitForSingleObject(pi.hProcess, timeout_ms ? timeout_ms : INFINITE) != WAIT_OBJECT_0)
-        TerminateProcess(pi.hProcess, 1), WaitForSingleObject(pi.hProcess, INFINITE);
     DWORD code = 1;
     GetExitCodeProcess(pi.hProcess, &code);
     CloseHandle(pi.hProcess);

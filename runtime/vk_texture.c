@@ -139,11 +139,30 @@ static uint32_t reg_serial;
 
 static uint32_t agen_idx(uint64_t addr) { return (uint32_t)(addr * 0x9E3779B97F4A7C15ull >> 52); }
 
+// slots_gen is read without the lock (vk_texture_slots_gen), and the replay's per-slot memos (vk_exec_draw.c
+// slot_still) take "generation moved, slot token unchanged" as "this slot still resolves the same" and stamp the new
+// generation into the memo. So a writer publishes the slot token parts it changes (sinfo, agen) first and the generation
+// last, with release order: a reader that loads the new generation (acquire) also sees the new token. Bumped the other
+// way round, a reader between the two stores saw the new generation with the old token, stamped its stale answer (a
+// view of the slot's old texture, an old texture type) as current, and kept it until the next bump, across
+// submissions too. Callers hold tex_lock, the only writer.
+static void slots_gen_publish(void) { __atomic_store_n(&slots_gen, slots_gen + 1, __ATOMIC_RELEASE); }
+
+// TOTK_BIND_INC=check (vk_texture_note_registers): the last registrations, so a check-mode mismatch on a slot that moved
+// during the draw can name the thread that registered it (vk_texture_registers). Off in every other mode: the register
+// path then tests one flag. Texture lock held for both writes and reads.
+#define REG_RING 64
+static struct { uint32_t gen, tid; int32_t id; } reg_ring[REG_RING];
+static uint32_t reg_ring_n;
+static int reg_ring_on;
+void vk_texture_note_registers(int on) { reg_ring_on = on; }
+
 static void tex_gen_bump(uint64_t addr) {
     if (!++tex_gen) tex_gen = 1;
-    slots_gen++;
     uint32_t *g = &agen[agen_idx(addr)];
     __atomic_store_n(g, *g + 1, __ATOMIC_RELEASE);
+    slots_gen_publish();   // after agen: see slots_gen_publish
+    vk_bind_epoch_bump();   // after the generation it covers (TOTK_BIND_FAST, bi_gens)
 }
 
 static volatile int32_t tex_ready;
@@ -162,6 +181,18 @@ static void lock(void) {
 static void unlock(void) {
     tex_depth--;
     plat_rmutex_unlock(&tex_lock);
+}
+// vk_texture_register and vk_texture_release, which game threads reach from nvnTexturePoolRegisterTexture,
+// nvnTextureFinalize and a re-initialize: a lock another thread holds (through an upload or a GPU wait) is timed for the
+// `waits:` line (VKW_TEX). An uncontended take costs what lock() does.
+static void lock_counted(void) {
+    if (!__atomic_load_n(&tex_ready, __ATOMIC_ACQUIRE)) plat_once(&tex_once, tex_init, NULL);
+    if (!plat_rmutex_trylock(&tex_lock)) {
+        uint64_t t0 = plat_now_ns();
+        plat_rmutex_lock(&tex_lock);
+        vk_wait_note(VKW_TEX, plat_now_ns() - t0);
+    }
+    tex_depth++;
 }
 
 static uint32_t umax(uint32_t a, uint32_t b) { return a > b ? a : b; }
@@ -652,6 +683,15 @@ static void destroy_tex(Tex *e) {
     // here, that thread read a stale VkImage from freed memory, made views of it and cached them by that handle. The
     // record goes with the image, once the submission being recorded is done; gone keeps views of it out of the caches.
     e->pub.gone = 1;
+    // The image of a present whose blit may still run: deferred frees cover it (vk_memory.c defer stamps at least the
+    // value after the blit), logged so a device loss report shows whether the game does this
+    uint64_t pf;
+    if (vk_present_reads(e->pub.image, &pf)) {
+        static uint64_t n;   // (under the texture lock) logged the 1st, 2nd, 4th, 8th... time
+        if (!(++n & (n - 1)))
+            rt_log("vk: texture %#llx freed while the present of frame %llu may still read its image (%llu times)",
+                   (unsigned long long)e->key.addr, (unsigned long long)pf, (unsigned long long)n);
+    }
     vk_exec_image_gone(e->pub.image);
     vk_defer_image(e->pub.image, e->alloc);
     free(e->snap);
@@ -1529,12 +1569,14 @@ static int small_pending;
 static uint64_t wb_limit = WB_SMALL_DEFAULT;
 static int wb_trace;
 static int wb_cfg_read;
+static uint32_t grass_cut_px;   // res_grass_cut_px, read with the rest (grass_cut_map)
 
 static void wb_cfg_init(void) {
     if (wb_cfg_read) return;
     int v = cfg_int("TOTK_WB_FENCE_LIMIT");
     wb_limit = v < 0 ? 0 : (uint64_t)v;
     wb_trace = (rt_trace & RT_TRACE_GFX) != 0;
+    grass_cut_px = res_grass_cut_px();
     wb_cfg_read = 1;
     if (wb_limit != WB_SMALL_DEFAULT) rt_log("vk: fence write-back limit %llu bytes", (unsigned long long)wb_limit);
 }
@@ -1543,7 +1585,18 @@ static void wb_cfg_init(void) {
 // read: in Hyrule Field three 256x256 RGBA8 targets and a 256x256 RG8 one, which cost 2.7 ms a frame to write back.
 // TotK's 260x260 RG8 grass maps, which its fire spread reads after a fence wait (#132), are drawn once per change, or
 // up to 9 frames in a row while a tile loads.
-static int wb_wanted(const Tex *e) { return e->t.L.size <= wb_limit || e->run < WB_RUN; }
+// The grass cut map (comment above vk_texture_small_dirty) is the exception: drawn every frame and read by the CPU.
+// At the game's 128x128 RGBA8 it is 64 KiB and passes wb_limit. grass_range above 112 grows it (res_grass_cut_px:
+// 192x192, 144 KiB, at 150; 256x256, 256 KiB, at 200); without this rule it would never go back, the CPU would keep
+// reading the map from before the first cut, and cut grass would react to every swing again (#1653). The rule takes
+// linear RGBA8 render targets of exactly that square. At 188 to 212 it also takes the game's other linear 256x256
+// RGBA8 target (one more 256 KiB copy a frame); that one does not change size with grass_range. grass_cut_px is 0 at
+// grass_range 112 and below, where this rule never holds.
+static int grass_cut_map(const Tex *e) {
+    return grass_cut_px && e->t.d.width == grass_cut_px && e->t.d.height == grass_cut_px &&
+           e->t.d.format == NVN_FORMAT_RGBA8 && (e->t.d.flags & NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET);
+}
+static int wb_wanted(const Tex *e) { return e->t.L.size <= wb_limit || e->run < WB_RUN || grass_cut_map(e); }
 
 // TOTK_WB_EAGER (wb_eager; 0, 1 or check, default 1). The fence write-back (write_back_n) read a target's image through
 // a staging copy submitted at that moment, which queued behind the frame already on the GPU and held the game thread
@@ -1643,7 +1696,7 @@ void vk_texture_release(const tex_t *t) {
     if (!t || !t->mem) return;
     TexKey k;
     make_key(t, &k);
-    lock();
+    lock_counted();
     Tex *e = nvn_hm_get(&by_key, &k);
     if (e && !e->released) {
         e->released = 1;
@@ -1674,7 +1727,7 @@ void vk_texture_range_gone(uint64_t lo, uint64_t size, VmaAllocation alloc) {
 // ---------------------------------------------------------------- descriptor slots
 void vk_texture_register(int id, const tex_t *t, const view_t *v) {
     if (id < 0 || id >= (1 << 20)) rt_fatal("vk: texture slot %d out of range", id);
-    lock();
+    lock_counted();
     if (id >= ntslots) {
         int n = ntslots ? ntslots : 1024;
         while (n <= id) n *= 2;
@@ -1694,12 +1747,17 @@ void vk_texture_register(int id, const tex_t *t, const view_t *v) {
     s->t = *t;
     s->used = 1;
     s->ce = NULL;
-    slots_gen++;
     if (!++reg_serial) reg_serial = 1;
     __atomic_store_n(&sinfo[id], (uint64_t)reg_serial << 16 | agen_idx((uintptr_t)t->mem), __ATOMIC_RELEASE);
     s->has_view = v != NULL;
     if (v) s->v = *v;
     else memset(&s->v, 0, sizeof s->v);
+    slots_gen_publish();   // after the slot's token (sinfo): see slots_gen_publish
+    vk_bind_epoch_bump();   // after the generation it covers (TOTK_BIND_FAST, bi_gens)
+    if (reg_ring_on) {
+        __typeof__(reg_ring[0]) *m = &reg_ring[reg_ring_n++ % REG_RING];
+        m->gen = slots_gen, m->tid = plat_thread_id(), m->id = id;
+    }
     unlock();
 }
 
@@ -1753,7 +1811,22 @@ static Tex *slot_resolve(TexSlot *s, view_t *view, int *has_view, uint32_t pos) 
 
 void vk_texture_lock(void) { lock(); }
 void vk_texture_unlock(void) { unlock(); }
-uint32_t vk_texture_slots_gen(void) { return slots_gen; }
+uint32_t vk_texture_slots_gen(void) { return __atomic_load_n(&slots_gen, __ATOMIC_ACQUIRE); }   // slots_gen_publish
+
+size_t vk_texture_registers(char *buf, size_t n, uint32_t since) {
+    size_t o = 0;
+    if (n) buf[0] = 0;
+    lock();
+    for (uint32_t i = reg_ring_n > REG_RING ? reg_ring_n - REG_RING : 0; i < reg_ring_n && o + 1 < n; i++) {
+        const __typeof__(reg_ring[0]) *m = &reg_ring[i % REG_RING];
+        if ((int32_t)(m->gen - since) <= 0) continue;
+        int w = snprintf(buf + o, n - o, "%sslot %d to %#x on tid %u", o ? ", " : "", m->id, m->gen, m->tid);
+        if (w < 0) break;
+        o += (size_t)w < n - o ? (size_t)w : n - o - 1;
+    }
+    unlock();
+    return o;
+}
 
 uint64_t vk_texture_slot_token(int id) {
     const uint64_t *si = __atomic_load_n(&sinfo, __ATOMIC_ACQUIRE);
@@ -1854,6 +1927,7 @@ int vk_texture_slot_checked(int id) {
 void vk_texture_new_submit(void) {
     lock();
     if (!++submit_epoch) submit_epoch = 1;
+    vk_bind_epoch_bump();
     coarse_ms = plat_now_ms();
     sweep_pressure();
     if (__atomic_load_n(&rt_oom_req, __ATOMIC_RELAXED) && __atomic_exchange_n(&rt_oom_req, 0, __ATOMIC_ACQUIRE))
@@ -2658,19 +2732,21 @@ void vk_texture_write_back(uint64_t addr, uint64_t size) {
 int vk_texture_small_dirty(void) { return __atomic_load_n(&small_pending, __ATOMIC_ACQUIRE); }
 
 // TOTK_TRACE=gfx: a dirty target the fence write-back leaves alone because it is over the limit and drawn every frame
-// (what a CPU read after the wait would miss), or sends back although it is over the default limit. One line per
-// target address and outcome; the table is small and a full one stops logging.
-static void wb_note(const Tex *e, int skipped) {
-    static uint64_t seen[2][64];
-    static int n_seen[2];
-    for (int i = 0; i < n_seen[skipped]; i++)
-        if (seen[skipped][i] == e->pub.addr) return;
-    if (n_seen[skipped] == 64) return;
-    seen[skipped][n_seen[skipped]++] = e->pub.addr;
+// (what a CPU read after the wait would miss), or sends back although it is over the default limit (grass-cut-map:
+// only because grass_cut_map holds). One line per target address and outcome; a full table stops logging.
+enum { WBN_OVER, WBN_SKIPPED, WBN_GRASS, WBN_N };
+static void wb_note(const Tex *e, int kind) {
+    static uint64_t seen[WBN_N][64];
+    static int n_seen[WBN_N];
+    static const char *const what[WBN_N] = {"over-default", "skipped-drawn-every-frame", "grass-cut-map"};
+    for (int i = 0; i < n_seen[kind]; i++)
+        if (seen[kind][i] == e->pub.addr) return;
+    if (n_seen[kind] == 64) return;
+    seen[kind][n_seen[kind]++] = e->pub.addr;
     const pool_t *p = e->t.pool;
     unsigned fl = p ? p->flags : 0;
     rt_log("vk: fence write-back %s %#llx %ux%u fmt %#x size %llu pool %s (limit %llu)",
-           skipped ? "skipped-drawn-every-frame" : "over-default", (unsigned long long)e->pub.addr, e->t.d.width, e->t.d.height,
+           what[kind], (unsigned long long)e->pub.addr, e->t.d.width, e->t.d.height,
            e->t.d.format, (unsigned long long)e->t.L.size,
            !p ? "none" : (fl & NVN_MEMORY_POOL_FLAGS_CPU_CACHED) ? "cpu-cached" : (fl & NVN_MEMORY_POOL_FLAGS_CPU_UNCACHED) ? "cpu-uncached" : "other",
            (unsigned long long)wb_limit);
@@ -2691,14 +2767,15 @@ void vk_texture_write_back_small(uint64_t fence) {
         if (!e->gpu_dirty) continue;
         if (!wb_wanted(e)) {
             if (wb_trace && e->gpu_fence <= fence) {
-                wb_note(e, 1);
+                wb_note(e, WBN_SKIPPED);
                 perf_count(PERF_CNT_WB_SKIP);
             }
             continue;
         }
         if (e->gpu_fence > fence) later = 1;
         else {
-            if (wb_trace && e->t.L.size > WB_SMALL_DEFAULT) wb_note(e, 0);
+            if (wb_trace && e->t.L.size > WB_SMALL_DEFAULT)
+                wb_note(e, e->t.L.size > wb_limit && e->run >= WB_RUN ? WBN_GRASS : WBN_OVER);
             hit[n++] = e;
         }
     }
@@ -2856,6 +2933,7 @@ void vk_sampler_register(int id, const samp_par *s) {
     sslots[id].s = sslots[id].sp = VK_NULL_HANDLE;
     sslots[id].used = 1;
     samp_gen++;
+    vk_bind_epoch_bump();
     unlock();
 }
 
@@ -2875,6 +2953,7 @@ void vk_sampler_dlss_bias(float b) {
         dlss_bias = b;
         for (int i = 0; i < nsslots; i++) sslots[i].s = sslots[i].sp = VK_NULL_HANDLE;   // looked up again (the key moves)
         samp_gen++;
+        vk_bind_epoch_bump();
     }
     unlock();
 }
@@ -3051,7 +3130,10 @@ void vk_texture_shutdown(void) {
     for (int i = 0; i < n; i++) destroy_tex(list[i]);
     free(list);
     for (uint32_t i = 0; i < samplers.cap; i++)
-        if (samplers.vals[i] && c) vkDestroySampler(c->device, (VkSampler)samplers.vals[i], NULL);
+        if (samplers.vals[i] && c) {
+            rec_check_handle(REC_SAMPLER, (uint64_t)(uintptr_t)samplers.vals[i], 1, 0, vk_sync_fence_done());
+            vkDestroySampler(c->device, (VkSampler)samplers.vals[i], NULL);
+        }
     free(by_key.keys), free(by_key.vals), free(by_addr.keys), free(by_addr.vals), free(samplers.keys), free(samplers.vals);
     by_key = (nvn_hmap){.klen = sizeof(TexKey)};
     by_addr = (nvn_hmap){.klen = 8};
