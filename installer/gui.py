@@ -512,7 +512,7 @@ class App:
             bar_holder.configure(height=dpi.px(22))
         self.space_label = ttk.Label(content, wraplength=WRAP, justify='left')
         self.space_label.pack(anchor='w')
-        self.warn_label = ttk.Label(content, wraplength=WRAP, justify='left', foreground='#9a6700')
+        self.warn_label = ttk.Label(content, wraplength=WRAP, justify='left', foreground='#e5c07b')
         self.warn_label.pack(anchor='w')
         self.log_frame = ttk.Frame(content)
         self.log = tk.Text(self.log_frame, height=10, wrap='word', state='disabled', font=(self.mono_font, 9),
