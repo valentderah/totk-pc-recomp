@@ -111,8 +111,9 @@ int fs_save_busy(void) {
 
 // ---- host directories
 static int make_dir(const char *p) {
+    if (plat_fs_is_dir(p)) return 1;
     int e = plat_fs_mkdir(p);
-    return !e || (e == PLAT_FS_EXISTS && plat_fs_kind(p) == PLAT_FS_DIR);
+    return !e || (e == PLAT_FS_EXISTS && plat_fs_is_dir(p));
 }
 
 // p and every missing parent.
@@ -227,11 +228,12 @@ static int crashed(void) {
 static int exists(const char *p) { return plat_fs_kind(p) != PLAT_FS_MISSING; }
 
 // Rename a directory, durably; retried every 50 ms, tries times in all, while another process (a virus scanner, the
-// indexer) holds a file in it. 0 on success.
+// indexer) holds a file in it. 0 on success, -2 when source and destination are on different filesystems, -1 otherwise.
 static int move_dir(const char *from, const char *to, int tries) {
     for (int i = 0; i < tries; i++) {
         int e = plat_fs_rename(from, to, 1);
         if (!e) return 0;
+        if (e == PLAT_FS_XDEV) return -2;
         if (e != PLAT_FS_BUSY) return -1;
         plat_sleep_ms(50);
     }
@@ -425,10 +427,101 @@ static const char *newest_save(void) { return *ready_root ? ready_root : save_ro
 // ready_root stays the newest save. (3) is tried for 200 ms only: the commit is safe in ready_root, the next Commit
 // or start tries again, and the game's next change to its save data waits for this one.
 #define SWAP_TRIES 4
+static int unlink_retry(const char *p) {
+    for (int i = 0; i < SWAP_TRIES; i++) {
+        int e = plat_fs_unlink(p);
+        if (!e || e == PLAT_FS_NOT_FOUND) return 0;
+        if (e != PLAT_FS_BUSY) return -1;
+        plat_sleep_ms(50);
+    }
+    return -1;
+}
+static const Listed *find_listed(const Listing *l, const char *name) {
+    for (int i = 0; i < l->n; i++)
+        if (l->e[i].kind != PLAT_FS_LINK && !strcmp(l->e[i].name, name)) return &l->e[i];
+    return NULL;
+}
+// Sync dst's contents in place to match src without removing or unlinking dst itself (used when save_root is a
+// symlink/junction or on a different filesystem from save-tx). 0 on success.
+static int sync_tree(const char *src, const char *dst, int durable) {
+    Listing sl, dl;
+    if (list_dir(src, &sl)) return -1;
+    if (list_dir(dst, &dl)) { listing_free(sl.e, sl.n); return -1; }
+    int bad = 0;
+    for (int i = 0; i < dl.n && !bad; i++) {
+        const Listed *keep = find_listed(&sl, dl.e[i].name);
+        if (keep && keep->kind == dl.e[i].kind) continue;
+        char *d = join(dst, dl.e[i].name);
+        bad = dl.e[i].kind == PLAT_FS_DIR ? remove_tree_retry(d) : unlink_retry(d);
+        free(d);
+    }
+    uint64_t bytes = 0;
+    for (int i = 0; i < sl.n && !bad; i++) {
+        if (sl.e[i].kind == PLAT_FS_LINK) continue;
+        char *s = join(src, sl.e[i].name), *d = join(dst, sl.e[i].name);
+        if (sl.e[i].kind == PLAT_FS_DIR) {
+            if (!make_dir(d) || sync_tree(s, d, durable)) bad = -1;
+        } else if (plat_fs_kind(d) != PLAT_FS_FILE || !same_file(s, d)) {
+            int k = plat_fs_kind(d);
+            if (k != PLAT_FS_MISSING) bad = k == PLAT_FS_DIR ? remove_tree_retry(d) : unlink_retry(d);
+            if (!bad && plat_fs_link(s, d)) bad = copy_file(s, d, durable, &bytes);
+            if (!bad && durable && crashed()) bad = -1;
+        }
+        free(s);
+        free(d);
+    }
+    listing_free(sl.e, sl.n);
+    listing_free(dl.e, dl.n);
+    if (!bad && durable) plat_fs_sync_dir(dst);
+    return bad;
+}
+static int move_or_copy_dir(const char *from, const char *to, int tries) {
+    int e = move_dir(from, to, tries);
+    if (e != -2) return e;
+    int n = 0, linked = 0;
+    uint64_t bytes = 0;
+    if (copy_tree(from, to, NULL, 1, &n, &linked, &bytes)) {
+        remove_tree(to);
+        return -1;
+    }
+    remove_tree(from);
+    return 0;
+}
+// Commit fallback when save_root is a symlink/junction or crosses filesystems: preserve save_root itself and sync its
+// contents in place from ready_root after backing up any existing committed save to old_root (#1605, #1044).
+static int swap_in_inplace(void) {
+    if (exists(save_root) && !exists(old_root)) {
+        int n = 0, linked = 0;
+        uint64_t bytes = 0;
+        if (copy_tree(save_root, old_root, NULL, 1, &n, &linked, &bytes)) {
+            remove_tree(old_root);
+            rt_log("fs: save commit: cannot back up %s to %s; the commit waits in %s", save_root, old_root, ready_root);
+            return -1;
+        }
+    }
+    if (crashed()) return -1;
+    if (!make_dir(save_root) || sync_tree(ready_root, save_root, 1)) {
+        char why[512];
+        plat_fs_busy_reason(save_root, why, sizeof why);
+        rt_log("fs: save commit: the committed save cannot be updated (%s); the commit waits in %s and the next "
+               "Commit or start retries", *why ? why : "a file in it is in use", ready_root);
+        return -1;
+    }
+    if (crashed()) return -1;
+    if (remove_tree_retry(ready_root))
+        rt_log("fs: save commit: cannot remove staged commit %s; keeping %s synced", ready_root, save_root);
+    *ready_root = 0;
+    if (crashed()) return -1;
+    rotate_backup();
+    return 0;
+}
 static int swap_in(void) {
     if (!*ready_root) return 0;
     rotate_backup();   // an old left by a failed (5): (3) needs its name
-    if (exists(save_root) && move_dir(save_root, old_root, SWAP_TRIES)) {
+    if (plat_fs_kind(save_root) == PLAT_FS_LINK) return swap_in_inplace();
+    int mv = exists(save_root) ? move_dir(save_root, old_root, SWAP_TRIES) : 0;
+    if (mv == -2) return swap_in_inplace();
+    if (mv) {
         char why[512];
         plat_fs_busy_reason(save_root, why, sizeof why);
         rt_log("fs: save commit: the committed save cannot be replaced (%s); the commit waits in %s and the next "
@@ -436,9 +529,11 @@ static int swap_in(void) {
         return -1;
     }
     if (crashed()) return -1;
-    if (move_dir(ready_root, save_root, MOVE_TRIES)) {
+    mv = move_dir(ready_root, save_root, MOVE_TRIES);
+    if (mv == -2) return swap_in_inplace();
+    if (mv) {
         rt_log("fs: save commit: cannot move the finished commit to the committed save; it waits in %s", ready_root);
-        move_dir(old_root, save_root, MOVE_TRIES);   // else save/<uid> stays absent and the next start rolls forward
+        move_or_copy_dir(old_root, save_root, MOVE_TRIES);   // else save/<uid> stays absent and the next start rolls forward
         return -1;
     }
     *ready_root = 0;
@@ -478,7 +573,7 @@ static void save_recover(void) {
     ready_scan();
     int has_save = exists(save_root);
     if (exists(new_root) && !has_save && !*ready_root) {
-        if (move_dir(new_root, save_root, MOVE_TRIES)) rt_fatal("fs: cannot complete an interrupted save commit");
+        if (move_or_copy_dir(new_root, save_root, MOVE_TRIES)) rt_fatal("fs: cannot complete an interrupted save commit");
         did = "completed an interrupted commit";
         has_save = 1;
     } else if (exists(new_root)) {
@@ -486,7 +581,7 @@ static void save_recover(void) {
         did = "rolled back an unfinished commit";
     }
     if (!has_save && !*ready_root && exists(old_root)) {
-        if (move_dir(old_root, save_root, MOVE_TRIES)) rt_fatal("fs: cannot roll back an interrupted save commit");
+        if (move_or_copy_dir(old_root, save_root, MOVE_TRIES)) rt_fatal("fs: cannot roll back an interrupted save commit");
         did = "rolled back an interrupted commit";
     } else if (exists(old_root))
         did = "moved the save an interrupted commit replaced to save-backup";
@@ -598,7 +693,7 @@ int fs_save_copy_slot(const char *slot, const char *dst) {
     char *src = join(newest_save(), slot);
     int n = 0, linked = 0;
     uint64_t bytes = 0;
-    int bad = plat_fs_kind(src) != PLAT_FS_DIR || remove_tree(dst) || copy_tree(src, dst, NULL, 1, &n, &linked, &bytes);
+    int bad = !plat_fs_is_dir(src) || remove_tree(dst) || copy_tree(src, dst, NULL, 1, &n, &linked, &bytes);
     plat_mutex_unlock(&tx_lock);
     free(src);
     return bad ? -1 : 0;

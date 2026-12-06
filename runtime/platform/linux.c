@@ -1113,6 +1113,7 @@ static int fs_err(int e) {
     case EEXIST: return PLAT_FS_EXISTS;
     case ENOTEMPTY: return PLAT_FS_NOT_EMPTY;
     case EBUSY: case ETXTBSY: return PLAT_FS_BUSY;
+    case EXDEV: return PLAT_FS_XDEV;
     default: return PLAT_FS_ERROR;
     }
 }
@@ -1121,6 +1122,11 @@ int plat_fs_kind(const char *path) {
     struct stat st;
     if (lstat(path, &st)) return PLAT_FS_MISSING;
     return S_ISLNK(st.st_mode) ? PLAT_FS_LINK : S_ISDIR(st.st_mode) ? PLAT_FS_DIR : PLAT_FS_FILE;
+}
+
+int plat_fs_is_dir(const char *path) {
+    struct stat st;
+    return !stat(path, &st) && S_ISDIR(st.st_mode);
 }
 
 int plat_fs_mkdir(const char *path) { return mkdir(path, 0755) ? fs_err(errno) : PLAT_FS_OK; }

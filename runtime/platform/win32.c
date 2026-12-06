@@ -1226,6 +1226,7 @@ static int fs_err(DWORD e) {
     case ERROR_FILE_EXISTS: case ERROR_ALREADY_EXISTS: return PLAT_FS_EXISTS;
     case ERROR_DIR_NOT_EMPTY: return PLAT_FS_NOT_EMPTY;
     case ERROR_ACCESS_DENIED: case ERROR_SHARING_VIOLATION: return PLAT_FS_BUSY;
+    case ERROR_NOT_SAME_DEVICE: return PLAT_FS_XDEV;
     default: return PLAT_FS_ERROR;
     }
 }
@@ -1252,6 +1253,21 @@ int plat_fs_kind(const char *path) {
     if (h == INVALID_HANDLE_VALUE) return PLAT_FS_LINK;
     FindClose(h);
     return fs_kind_of(&fd);
+}
+
+int plat_fs_is_dir(const char *path) {
+    wchar_t w[WPATH];
+    if (!widen(path, w, WPATH)) return 0;
+    DWORD a = GetFileAttributesW(w);
+    if (a == INVALID_FILE_ATTRIBUTES) return 0;
+    if (!(a & FILE_ATTRIBUTE_REPARSE_POINT)) return (a & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    HANDLE h = CreateFileW(w, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                           FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    BY_HANDLE_FILE_INFORMATION bi;
+    int is_dir = GetFileInformationByHandle(h, &bi) && (bi.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    CloseHandle(h);
+    return is_dir;
 }
 
 int plat_fs_mkdir(const char *path) {
