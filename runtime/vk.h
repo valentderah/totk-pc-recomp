@@ -473,6 +473,12 @@ int vk_mem_changed(uint64_t addr, uint64_t size, uint32_t since, uint32_t *now);
 // this epoch (a guest submission). For checks that may see writes made during the epoch one epoch late.
 int vk_mem_changed_snap(uint64_t addr, uint64_t size, uint32_t since, uint32_t epoch, uint32_t *now);
 void vk_mem_snap_stats(uint64_t *checks, uint64_t *calls, uint64_t *untracked);   // since the last call
+// TOTK_TEXCHK_PUSH: without the lock, whether the 2 MiB regions r0 .. r0+n-1 (address >> 21) were snapped in epoch,
+// are write-watched and have no page stamped after generation since (VK_SNAP_CLEAN), else the first reason found.
+enum { VK_SNAP_CLEAN, VK_SNAP_UNSNAPPED, VK_SNAP_UNTRACKED, VK_SNAP_WRITTEN };
+int vk_mem_snap_clean(uint32_t r0, uint32_t n, uint32_t since, uint32_t epoch);
+uint32_t vk_mem_gen_now(void);                        // the newest page generation handed out, without the lock
+uint32_t vk_mem_newest(uint64_t addr, uint64_t size);   // the newest generation stamped on a page of the range (0 none)
 
 // Upload batch: one command buffer on gfx_queue that texture uploads and texel copies record into. begin/end bracket
 // the recording (recursive lock); vk_staging (between them) returns a mapped host buffer that lives until the batch
@@ -620,6 +626,15 @@ const VkTexImage *vk_texture_by_id_locked(int id, view_t *view, int *has_view);
 // 1 when slot id's entry had its freshness check in this submission, so vk_texture_by_id_locked would only look it up.
 // No lock: a context of a chunked replay asks before taking the texture lock.
 int vk_texture_slot_checked(int id);
+// TOTK_TEXCHK_PUSH (vk_exec_draw.c tex_info_lookup), texture lock held, right after the vk_texture_by_id_locked that
+// returned img and ran its storage check: whether a descriptor memo of it may skip its later storage checks.
+// VK_TEXCHK_NONE: the check does nothing for it (not mirrored, or GPU-owned, which is never undone).
+// VK_TEXCHK_REGIONS: mirrored, CPU-owned and uploaded: a later check finds a change only on a page of
+//   [*addr, *addr + *size) stamped after *wg (the entry's write generation, which only grows).
+// VK_TEXCHK_PULL: never uploaded, or its upload was refused: every first binding in a submission checks.
+enum { VK_TEXCHK_PULL, VK_TEXCHK_REGIONS, VK_TEXCHK_NONE };
+int vk_texture_push_base(const VkTexImage *img, uint32_t *wg, uint64_t *addr, uint64_t *size);
+uint32_t vk_texture_uploads_here(void);   // uploads the calling thread made so far (TOTK_TEXCHK_PUSH=check)
 // 1 when the state scan revived a texture at the slot's storage in this submission: the slot's answer depends on the op
 // a chunk records, so no memo holds it (vk_exec_draw.c); a chunk sees every revival up to its last op.
 int vk_texture_slot_moves(int id);

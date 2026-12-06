@@ -463,7 +463,11 @@ typedef struct {
 // (ok: every binding of the vertex or fragment stage, a dirty map, sets with templates, a non-empty set 0, no binding
 // built on every draw but the support buffer), the support buffer's descriptor index (sup, UINT16_MAX: none) and per set
 // the packed bytes bind_resources' set step compares (0: the set has no bindings).
-typedef struct { uint8_t ok; uint16_t sup; uint32_t bytes[2]; } BfInfo;
+// why: when not ok, the first reason bf_info found (BFL_*, the TOTK_TRACE=perf census of bind_draw).
+typedef struct { uint8_t ok, why; uint16_t sup; uint32_t bytes[2]; } BfInfo;
+// BFL_ALWAYS*: a binding other than one support buffer is built on every draw (bi_tests' BT_ALWAYS): a storage buffer
+// the shader writes, one whose address is not in c0's table (a user uniform block holds it, ssbo_slot -1), or else.
+enum { BFL_NOTGFX, BFL_SPARSE, BFL_SIZE, BFL_ALWAYS_WRITTEN, BFL_ALWAYS_UBOADDR, BFL_ALWAYS, BFL_EMPTY0, BFL_NOTPL, BFL_N };
 typedef struct { uint32_t n, bytes; uint8_t sup, c0, ok, np; RsPtr p[RS_PTRS]; BiMask m; BiTest *t; BiSparse *sp; RsFrag f; BfInfo bf; RsRange r[]; } RsList;
 // (program, stage, answers) -> shader, 4-way set-associative, most recently used first. A miss costs a SHA-256 of the
 // whole shader code (gfx_shader.c req_init), slow on CPUs without SHA instructions: a field frame looks up ~3000 and
@@ -505,7 +509,11 @@ typedef struct { VkImage image; uint32_t l0, l1, a0, a1; } SubRange;
 #define FM_N 8192
 typedef struct { uint64_t h, tok; uint32_t gen; SubRange r; } FbMemo;
 
-// Sampled-texture descriptors per (handle, resource type, separate) (tex_info_lookup).
+// Sampled-texture descriptors per (handle, resource type, separate) (tex_info_lookup). One cache line: td_prefetch
+// requests it ahead of bind_resources' loop. The layout is not kept: a hit sets it from image (in_fbl).
+// TOTK_TEXCHK_PUSH (tex_info_lookup's td_check): wg is the entry's write generation after its last full storage check
+// (vk_texture_push_base); push packs VK_TEXCHK_* (bits 0-1), the number of 2 MiB regions of its storage minus one
+// (2-3), the low 7 bits of the submission of its last full check (4-10) and the first region (11-28, address >> 21).
 #define TD_N 8192
 typedef struct {
     uint64_t h, tok;
@@ -513,8 +521,11 @@ typedef struct {
     uint16_t type;
     uint8_t separate, valid;
     VkImage image;
-    VkDescriptorImageInfo out;
+    VkSampler sampler;
+    VkImageView view;
+    uint32_t wg, push;
 } TexMemo;
+_Static_assert(sizeof(TexMemo) == 64, "TexMemo is one cache line");
 
 // The previous draw's shaders and what they were looked up from (prepare_draw).
 typedef struct {
@@ -1393,6 +1404,80 @@ static int slot_desc_mode(void) {
     return SLD.mode;
 }
 
+// TOTK_TEXCHK_PUSH (0 default, 1, ab, check): the storage check a texture descriptor memo hit makes at a slot's first
+// binding in a submission (tex_info_lookup's td_check) runs only where the write-watch stamps say the texture may have
+// changed. Today that check looks the slot up (vk_texture_by_id_locked: two cold lines, the slot and its entry) and
+// asks the page table under its lock, about 1,300 times a frame on the fort, nearly always to find nothing. With push
+// the memo keeps the entry's write generation after its last full check and the 2 MiB regions its storage spans; the
+// hit skips the check when each region was snapped in this submission, is write-watched and has no page stamped
+// since (vk_memory.c vk_mem_snap_clean), or when the check does nothing for the entry (not mirrored, GPU-owned).
+// Everything else takes today's check: a stamped region, a region not snapped yet, an untracked one, an entry never
+// uploaded, and every 64 submissions an entry was bound, so its liveness (vk_texture.c dead_candidate) holds. Every
+// path that changes a texture's bytes ends in a page stamp (vk_memory.c stamp_page); every path that changes the entry
+// moves the slot token and misses the memo, as before. The chunked replay keeps today's check. check: push decides,
+// and where it skipped, today's check runs too; an upload it makes is counted as missed (the stamp was there before the
+// decision) or late (stamped after it) and the first few are logged. Counts under TOTK_TRACE=perf every 60 frames.
+enum { TPW_SKIP_CLEAN, TPW_SKIP_NONE, TPW_PULL, TPW_LIVE, TPW_UNSNAPPED, TPW_UNTRACKED, TPW_WRITTEN, TPW_N };
+static struct {
+    int mode, cur;   // cur: the side of the submission being recorded (0 off, 1 on, 3 check)
+    uint64_t n[TPW_N], cmp, missed, late;   // the replay thread's context only (td_check skips chunks)
+} TP = {-1};
+
+static int texchk_mode(void) {
+    if (TP.mode < 0) {
+        const char *e = cfg_get("TOTK_TEXCHK_PUSH");
+        int m = e && !strcmp(e, "check") ? 3 : rt_knob("TEXCHK_PUSH", "1");
+        if (m) rt_log("vk_exec: texture storage checks only where the write-watch stamps moved (TOTK_TEXCHK_PUSH) %s", knob_side(m));
+        TP.mode = m;
+    }
+    return TP.mode;
+}
+
+// Per-draw census of bind_fast_ok under TOTK_TRACE=perf (bind_draw): which test fails first, and the draws whose only
+// failing test is a uniform slot the pipeline reads changed (TOTK_UBO_LEAN's share). The replay thread's context only.
+enum { BFW_OK, BFW_NOBUILD, BFW_PIPE, BFW_TRANSIENT, BFW_COUNTING, BFW_LIST, BFW_GTEX, BFW_GBUF, BFW_PROG, BFW_UBO,
+       BFW_SSBO, BFW_IMG, BFW_TEX, BFW_C0SS, BFW_MODES, BFW_SUPPORT, BFW_LAYOUT, BFW_SETS, BFW_N };
+static struct { uint64_t draws, bound, why[BFW_N], list[BFL_N], ubo_only, frame; } BW;   // list: by BFL_* (bf_info)
+
+// TOTK_TRACE=perf: the TP and BW counts per frame, once per 60 frames, at the first submission after the perf line.
+static void drawcut_perf_lines(void) {
+    if (!(rt_trace & RT_TRACE_PERF)) return;
+    uint64_t f = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
+    if (!BW.frame) BW.frame = f;
+    if (f / 60 == BW.frame / 60 || f <= BW.frame) return;
+    double fr = (double)(f - BW.frame);
+    BW.frame = f;
+    if (TP.mode > 0) {
+        uint64_t *n = TP.n, due = 0;
+        for (int i = 0; i < TPW_N; i++) due += n[i];
+        rt_log("perf: frame %llu: texchk push: %.1f first bindings a frame with a storage check due, skipped %.1f "
+               "(clean %.1f, nothing to check %.1f), checked %.1f (never uploaded %.1f, liveness %.1f, region not "
+               "snapped %.1f, untracked %.1f, region written %.1f); check: %.1f compared a frame, %llu missed, %llu late",
+               (unsigned long long)f, due / fr, (n[TPW_SKIP_CLEAN] + n[TPW_SKIP_NONE]) / fr, n[TPW_SKIP_CLEAN] / fr,
+               n[TPW_SKIP_NONE] / fr, (due - n[TPW_SKIP_CLEAN] - n[TPW_SKIP_NONE]) / fr, n[TPW_PULL] / fr,
+               n[TPW_LIVE] / fr, n[TPW_UNSNAPPED] / fr, n[TPW_UNTRACKED] / fr, n[TPW_WRITTEN] / fr, TP.cmp / fr,
+               (unsigned long long)TP.missed, (unsigned long long)TP.late);
+        memset(TP.n, 0, sizeof TP.n), TP.cmp = 0;
+    }
+    const uint64_t *w = BW.why;
+    rt_log("perf: frame %llu: bind fast: %.1f draws a frame bound, %.1f through bind_fast_ok, kept %.1f; first failing "
+           "test (draws a frame): no build %.1f, pipeline %.1f, transient %.1f, counting %.1f, list %.1f, G_tex %.1f, "
+           "G_buf %.1f, program %.1f, uniform %.1f, storage %.1f, image %.1f, texture %.1f, c0 storage %.1f, modes %.1f, "
+           "support %.1f, layout %.1f, sets %.1f; uniform only %.1f",
+           (unsigned long long)f, BW.draws / fr, BW.bound / fr, w[BFW_OK] / fr, w[BFW_NOBUILD] / fr, w[BFW_PIPE] / fr,
+           w[BFW_TRANSIENT] / fr, w[BFW_COUNTING] / fr, w[BFW_LIST] / fr, w[BFW_GTEX] / fr, w[BFW_GBUF] / fr,
+           w[BFW_PROG] / fr, w[BFW_UBO] / fr, w[BFW_SSBO] / fr, w[BFW_IMG] / fr, w[BFW_TEX] / fr, w[BFW_C0SS] / fr,
+           w[BFW_MODES] / fr, w[BFW_SUPPORT] / fr, w[BFW_LAYOUT] / fr, w[BFW_SETS] / fr, BW.ubo_only / fr);
+    const uint64_t *q = BW.list;
+    rt_log("perf: frame %llu: bind fast: list refused (draws a frame): not graphics %.1f, no sparse plan %.1f, too many "
+           "bindings or sets %.1f, a binding built every draw: written storage buffer %.1f, storage buffer addressed by a "
+           "uniform block %.1f, other %.1f; empty set 0 %.1f, a set without a template %.1f",
+           (unsigned long long)f, q[BFL_NOTGFX] / fr, q[BFL_SPARSE] / fr, q[BFL_SIZE] / fr, q[BFL_ALWAYS_WRITTEN] / fr,
+           q[BFL_ALWAYS_UBOADDR] / fr, q[BFL_ALWAYS] / fr, q[BFL_EMPTY0] / fr, q[BFL_NOTPL] / fr);
+    BW.draws = BW.bound = BW.ubo_only = 0;
+    memset(BW.why, 0, sizeof BW.why), memset(BW.list, 0, sizeof BW.list);
+}
+
 void vk_exec_drawcut_begin(void) {
     static int mode = -1, rest = -1;
     if (sk_mode < 0) {
@@ -1427,6 +1512,9 @@ void vk_exec_drawcut_begin(void) {
     BF.cur = bf == 3 ? 3 : RT_KNOB_ON(bf);
     int sl = slot_desc_mode();
     SLD.cur = sl == 3 ? 3 : RT_KNOB_ON(sl);
+    int tp = texchk_mode();
+    TP.cur = tp == 3 ? 3 : RT_KNOB_ON(tp);
+    drawcut_perf_lines();
     __atomic_store_n(&vk_drawcut, on, __ATOMIC_RELAXED);
     __atomic_store_n(&vk_mem_counting, !on, __ATOMIC_RELAXED);
 }
@@ -2452,7 +2540,7 @@ static void feedback_written(VkExec *ex, const VkPipeState *s) {
 }
 
 static void tex_info_full(VkExec *ex, const GfxShaderRes *r, uint64_t h, int storage, int separate,
-                          VkDescriptorImageInfo *out, VkImage *image);
+                          VkDescriptorImageInfo *out, VkImage *image, const VkTexImage **ti);
 
 // Sampled-texture descriptors per (handle, resource type, separate), kept while nothing they derive from changed: the
 // slot's resolution and texture entry (slot_still) and the samplers (vk_sampler_gen); the layout is set again on every
@@ -2490,30 +2578,112 @@ static void td_prefetch(VkExec *ex, const VkPipeInfo *info, uint32_t skip) {
     }
 }
 
+// TOTK_TEXCHK_PUSH: the memo's push fields from the entry img that a full storage check of submission ep just saw
+// (texture lock held). No image, an entry never uploaded, a storage past the address limit or over 4 regions: pull.
+static void tp_fill(TexMemo *m, const VkTexImage *img, uint32_t ep) {
+    uint32_t wg = 0, st = VK_TEXCHK_PULL, r0 = 0, nr = 1;
+    uint64_t a, sz;
+    if (img) st = (uint32_t)vk_texture_push_base(img, &wg, &a, &sz);
+    if (st == VK_TEXCHK_REGIONS && !sz) st = VK_TEXCHK_NONE;   // vk_mem_changed_snap: an empty range never changed
+    if (st == VK_TEXCHK_REGIONS) {
+        uint64_t lo = a & ~0xfffull, hi = (a + sz + 0xfff) & ~0xfffull;   // the pages make_fresh_snap asks about
+        uint64_t q0 = lo >> 21, q1 = (hi - 1) >> 21;
+        if (hi > RT_ADDRESS_LIMIT || q1 - q0 > 3) st = VK_TEXCHK_PULL;
+        else r0 = (uint32_t)q0, nr = (uint32_t)(q1 - q0 + 1);
+    }
+    m->wg = wg;
+    m->push = st | (nr - 1) << 2 | (ep & 127) << 4 | r0 << 11;
+}
+
+// TOTK_TEXCHK_PUSH: whether the memo hit m, bound first in submission ep, may skip its storage check (TPW_SKIP_*), or
+// why it may not. m->epoch is still the submission it was bound last in. The liveness rule: a full check when the entry
+// was not bound for 64 submissions or its last full check is 64 old; as each skipped binding follows the last by under
+// 64, the distance to the last full check stays under 64, and its low 7 bits tell it exactly.
+static int tp_decide(const TexMemo *m, uint32_t ep) {
+    uint32_t p = m->push, st = p & 3;
+    if (st == VK_TEXCHK_PULL) return TPW_PULL;
+    if (ep - m->epoch >= 64 || ((ep - (p >> 4)) & 127) >= 64) return TPW_LIVE;
+    if (st == VK_TEXCHK_NONE) return TPW_SKIP_NONE;
+    int c = vk_mem_snap_clean(p >> 11, ((p >> 2) & 3) + 1, m->wg, ep);
+    return c == VK_SNAP_CLEAN ? TPW_SKIP_CLEAN : c == VK_SNAP_UNSNAPPED ? TPW_UNSNAPPED
+                                              : c == VK_SNAP_UNTRACKED  ? TPW_UNTRACKED : TPW_WRITTEN;
+}
+
+// TOTK_TEXCHK_PUSH=check: push skipped the check of handle h (why) with gdec the newest page generation before the
+// decision; today's check runs as tex_info_lookup always ran it. An upload it makes is a push miss when the newest stamp
+// on the storage is not newer than gdec, else late: stamped after the decision, which a check at that moment misses too.
+static void tp_verify(TexMemo *m, uint64_t h, int why, uint32_t gdec, int *locked) {
+    static volatile int32_t logged_miss, logged_late;
+    int id = (int)(h & 0xfffff);
+    TP.cmp++;
+    if (vk_texture_slot_checked(id)) return;
+    tex_lock(locked);
+    uint32_t u0 = vk_texture_uploads_here();
+    const VkTexImage *img = vk_texture_by_id_locked(id, NULL, NULL);
+    if (!img || vk_texture_uploads_here() == u0) return;
+    uint32_t wg;
+    uint64_t a, sz;
+    int st = vk_texture_push_base(img, &wg, &a, &sz);
+    uint32_t newest = vk_mem_newest(a, sz);
+    int late = newest > gdec;
+    late ? TP.late++ : TP.missed++;
+    if (__atomic_fetch_add(late ? &logged_late : &logged_miss, 1, __ATOMIC_RELAXED) >= (late ? 4 : 8)) return;
+    rt_log("texchk check: frame %llu: %s: slot %d texture %#llx (%llu bytes, %ux%u) skipped as %s, today's check "
+           "uploaded it; memo generation %u, entry now %u (state %d), newest stamp %u, generation at the decision %u, "
+           "regions %u+%u",
+           (unsigned long long)__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), late ? "late" : "MISSED", id,
+           (unsigned long long)a, (unsigned long long)sz, img->width, img->height,
+           why == TPW_SKIP_NONE ? "nothing to check" : "clean", m->wg, wg, st, newest, gdec, m->push >> 11,
+           ((m->push >> 2) & 3) + 1);
+}
+
+// The storage check of a memo hit at the slot's first binding in submission ep (tex_info_lookup): today's
+// vk_texture_by_id_locked, which checks the slot's entry once per submission; with TOTK_TEXCHK_PUSH on, only where
+// tp_decide finds a reason.
+static void td_check(VkExec *ex, TexMemo *m, uint64_t h, uint32_t ep, int *locked) {
+    int tp = ex->chunked ? 0 : TP.cur, id = (int)(h & 0xfffff);
+    if (tp) {
+        uint32_t gdec = tp == 3 ? vk_mem_gen_now() : 0;   // before the decision reads the regions
+        int why = tp_decide(m, ep);
+        TP.n[why]++;
+        if (why <= TPW_SKIP_NONE) {
+            if (tp == 3) tp_verify(m, h, why, gdec, locked);
+            return;
+        }
+    }
+    // The push fields are kept on push's side only: the off side (A blocks under ab) does exactly today's work, and the
+    // first binding on push's side after it finds them stale (liveness) and takes the full check.
+    if (!vk_texture_slot_checked(id)) {   // another context may have made it
+        tex_lock(locked);
+        const VkTexImage *img = vk_texture_by_id_locked(id, NULL, NULL);
+        if (tp) tp_fill(m, img, ep);
+    } else if (tp) {   // the entry was checked in this submission already: only the liveness moves
+        m->push = (m->push & ~(127u << 4)) | (ep & 127) << 4;
+    }
+}
+
 static void tex_info_lookup(VkExec *ex, const GfxShaderRes *r, uint64_t h, int storage, int separate,
                             VkDescriptorImageInfo *out, int *locked) {
     VkExecDraw *D = ex->draw;
     int td_on = td_mode();
     VkImage image;
-    if (!h || storage || !td_on || slot_moves(ex, h)) return tex_lock(locked), tex_info_full(ex, r, h, storage, separate, out, &image);
+    if (!h || storage || !td_on || slot_moves(ex, h))
+        return tex_lock(locked), tex_info_full(ex, r, h, storage, separate, out, &image, NULL);
     uint32_t gen = vk_texture_slots_gen(), ep = vk_texture_epoch(), sg = vk_sampler_gen();   // before any lookup
     typeof(D->TD[0]) *m = td_entry(D, h, r->type, separate);
     if (m->valid && m->h == h && m->type == r->type && m->separate == separate && m->sgen == sg &&
         slot_still(&m->gen, m->tok, h, gen)) {
         if (m->epoch != ep) {   // the slot's first binding in this submission: only its storage check is due
-            if (!vk_texture_slot_checked((int)(h & 0xfffff))) {   // another context may have made it
-                tex_lock(locked);
-                vk_texture_by_id_locked((int)(h & 0xfffff), NULL, NULL);
-            }
+            td_check(ex, m, h, ep, locked);
             m->epoch = ep;
         }
-        *out = m->out;
-        out->imageLayout = m->image && ex->nfbl && in_fbl(ex, m->image) ? VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT
-                                                                          : VK_IMAGE_LAYOUT_GENERAL;
+        *out = (VkDescriptorImageInfo){m->sampler, m->view,
+                                       m->image && ex->nfbl && in_fbl(ex, m->image) ? VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT
+                                                                                     : VK_IMAGE_LAYOUT_GENERAL};
         if (td_on == 2) {
             VkDescriptorImageInfo full;
             tex_lock(locked);
-            tex_info_full(ex, r, h, storage, separate, &full, &image);
+            tex_info_full(ex, r, h, storage, separate, &full, &image, NULL);
             if (full.sampler != out->sampler || full.imageView != out->imageView || full.imageLayout != out->imageLayout)
                 rt_fatal("vk_exec: texture descriptor memo of handle %#llx type %#x differs from a lookup",
                          (unsigned long long)h, r->type);
@@ -2521,14 +2691,17 @@ static void tex_info_lookup(VkExec *ex, const GfxShaderRes *r, uint64_t h, int s
         return;
     }
     uint64_t tok = token_of(h);   // before the lookup
+    const VkTexImage *ti = NULL;
     tex_lock(locked);
-    tex_info_full(ex, r, h, storage, separate, out, &image);
+    tex_info_full(ex, r, h, storage, separate, out, &image, &ti);
     *m = (typeof(*m)){.h = h, .tok = tok, .gen = gen, .epoch = ep, .sgen = sg, .type = r->type,
-                      .separate = (uint8_t)separate, .valid = 1, .image = image, .out = *out};
+                      .separate = (uint8_t)separate, .valid = 1, .image = image, .sampler = out->sampler,
+                      .view = out->imageView};
+    if (TP.cur && !ex->chunked) tp_fill(m, ti, ep);   // else push stays 0: VK_TEXCHK_PULL
 }
 
 static void tex_info_full(VkExec *ex, const GfxShaderRes *r, uint64_t h, int storage, int separate,
-                          VkDescriptorImageInfo *out, VkImage *image) {
+                          VkDescriptorImageInfo *out, VkImage *image, const VkTexImage **ti) {
     int ms = (r->type & 0x200) != 0;
     *image = VK_NULL_HANDLE;
     VkImageView view = VK_NULL_HANDLE;
@@ -2538,6 +2711,7 @@ static void tex_info_full(VkExec *ex, const GfxShaderRes *r, uint64_t h, int sto
         view_t v;
         int hv;
         const VkTexImage *img = vk_texture_by_id_locked((int)(h & 0xfffff), &v, &hv);
+        if (ti) *ti = img;
         if (img) view = get_view(ex, img, &v, hv, r->type, storage), *image = img->image;
         if (img && storage) vk_texture_storage_bound_locked(img);
         if (img && !storage && ex->nfbl && in_fbl(ex, img->image)) layout = VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT;
@@ -3280,19 +3454,30 @@ static void bf_info(const VkPipeInfo *info, RsList *l) {
     f->sup = UINT16_MAX;
     const BiSparse *x = l->sp;
     uint32_t n_sets = info->n_sets ? info->n_sets : 1, lo[2] = {0, 0}, hi[2] = {0, 0};
+    f->why = !l->m.gfx ? BFL_NOTGFX : !x->ok ? BFL_SPARSE : BFL_SIZE;
     if (!l->m.gfx || !x->ok || info->n_bindings > 128 || n_sets > 2) return;
     vk_pipe_set_ranges(info, lo, hi);
+    f->why = BFL_ALWAYS;
     for (uint32_t i = 0; i < info->n_bindings; i++) {
         if (!(l->t[i].f & BT_ALWAYS)) continue;
-        if (info->bindings[i].kind != VK_PIPE_SUPPORT || info->bindings[i].count > 1 || f->sup != UINT16_MAX) return;
+        const VkPipeBinding *b = &info->bindings[i];
+        if (b->kind != VK_PIPE_SUPPORT || b->count > 1 || f->sup != UINT16_MAX) {
+            int ubo = 0, st = nvn_stage_of(b->stage), slot = 0;
+            if (b->kind == GFX_RES_SSBO) slot = ssbo_slot(b->res, st >= 0 && st < 6 ? st : 0, &ubo);
+            f->why = b->kind != GFX_RES_SSBO ? BFL_ALWAYS : (b->res->flags & 1) ? BFL_ALWAYS_WRITTEN
+                   : slot < 0 || ubo ? BFL_ALWAYS_UBOADDR : BFL_ALWAYS;
+            return;
+        }
         f->sup = x->doff[i];
     }
     uint32_t d1 = n_sets == 2 ? (lo[1] < info->n_bindings ? x->doff[lo[1]] : x->nd) : x->nd;
     for (uint32_t s = 0; s < n_sets; s++) {
         if (hi[s] == lo[s]) {
+            f->why = BFL_EMPTY0;
             if (!s) return;   // the build pushes or writes an empty set 0 on every draw
             continue;
         }
+        f->why = BFL_NOTPL;
         if (!info->tpl[s]) return;
         f->bytes[s] = (uint32_t)((s ? x->nd - d1 : d1) * sizeof(VkDescSlot));
     }
@@ -5007,47 +5192,71 @@ static int bi_moved(VkExec *ex, int want, const uint64_t bgt[4], const uint64_t 
 
 // TOTK_BIND_FAST: the draw's pipeline list when bind_resources would keep every descriptor and record no set command,
 // with the generations gt and gb of the draw (bi_plan's flags only BT_ALWAYS, the dirty map's want set only the support
-// buffer, which equals the last build's, and every set as the build's set step finds it); NULL otherwise.
-static const RsList *bind_fast_ok(VkExec *ex, const VkPipeInfo *info, const uint64_t gt[4], const uint64_t gb[4]) {
+// buffer, which equals the last build's, and every set as the build's set step finds it); NULL otherwise. why (NULL:
+// not asked): the first test that failed, BFW_* (drawcut_perf_lines). ign_ubo: a changed uniform slot does not fail
+// (the census's "uniform only" class); 0 on the draw path.
+#define BF_FAIL(w) do { if (why) *why = (w); return NULL; } while (0)
+static const RsList *bind_fast_ok(VkExec *ex, const VkPipeInfo *info, const uint64_t gt[4], const uint64_t gb[4], int *why,
+                                  int ign_ubo) {
     VkExecDraw *D = ex->draw;
     const BiLast *L = &D->BL;
-    if (!D->B.bi_valid || L->info != info || D->BI.info != info || (D->BI.volm[0] | D->BI.volm[1]) || vk_mem_counting)
-        return NULL;
+    if (!D->B.bi_valid) BF_FAIL(BFW_NOBUILD);
+    if (L->info != info || D->BI.info != info) BF_FAIL(BFW_PIPE);
+    if (D->BI.volm[0] | D->BI.volm[1]) BF_FAIL(BFW_TRANSIENT);
+    if (vk_mem_counting) BF_FAIL(BFW_COUNTING);
     const RsList *l = rs_list(ex, info);
-    if (!l->bf.ok || memcmp(gt, L->gt, 4 * sizeof *gt) || memcmp(gb, L->gb, 4 * sizeof *gb)) return NULL;
+    if (!l->bf.ok) BF_FAIL(BFW_LIST);
+    if (memcmp(gt, L->gt, 4 * sizeof *gt)) BF_FAIL(BFW_GTEX);
+    if (memcmp(gb, L->gb, 4 * sizeof *gb)) BF_FAIL(BFW_GBUF);
     const VkExecDirty *dt = &ex->dirt;
-    if (dt->prog || ex->prog != L->prog || prog_serial(ex) != L->serial || D->c0_binst != L->binst) return NULL;
+    if (dt->prog || ex->prog != L->prog || prog_serial(ex) != L->serial || D->c0_binst != L->binst) BF_FAIL(BFW_PROG);
     const BiSparse *x = l->sp;
     static const int nst[2] = {NVN_STAGE_VS, NVN_STAGE_FS};
+    uint32_t um = ign_ubo ? 0 : ~0u;
     for (int s = 0; s < 2; s++) {   // bi_sparse_want's terms
         int st = nst[s];
-        if ((dt->ubo[st] & x->um[s]) | (dt->ssbo[st] & x->sm[s]) | (dt->img[st] & x->im[s]) |
+        if ((dt->ubo[st] & x->um[s] & um) | (dt->ssbo[st] & x->sm[s]) | (dt->img[st] & x->im[s]) |
             ((dt->tex[st][0] & x->tm[s][0]) | (dt->tex[st][1] & x->tm[s][1])) != 0)
-            return NULL;
-        if (dt->ssbo[st] && (x->c0ss[s][0] | x->c0ss[s][1])) return NULL;
+            BF_FAIL(dt->ubo[st] & x->um[s] & um ? BFW_UBO : dt->ssbo[st] & x->sm[s] ? BFW_SSBO
+                    : dt->img[st] & x->im[s] ? BFW_IMG : BFW_TEX);
+        if (dt->ssbo[st] && (x->c0ss[s][0] | x->c0ss[s][1])) BF_FAIL(BFW_C0SS);
     }
-    if (bind_why_on() || bind_stats_on() || drawtrim() == 3) return NULL;   // their counts need the build
+    if (bind_why_on() || bind_stats_on() || drawtrim() == 3) BF_FAIL(BFW_MODES);   // their counts need the build
     if (l->bf.sup != UINT16_MAX) {   // the support buffer's build: the same inputs give the buffer the last build bound
         float in[SUP_IN];
         support_in(ex, in);
-        if (!D->B.sup_valid || MX_NE(in, D->B.sup_in, sizeof in)) return NULL;
+        if (!D->B.sup_valid || MX_NE(in, D->B.sup_in, sizeof in)) BF_FAIL(BFW_SUPPORT);
         VkDescriptorBufferInfo sb = {D->B.sup_buf, D->B.sup_off, SUPPORT_BYTES};
-        if (memcmp(&D->BI.d[l->bf.sup].buffer, &sb, sizeof sb)) return NULL;
+        if (memcmp(&D->BI.d[l->bf.sup].buffer, &sb, sizeof sb)) BF_FAIL(BFW_SUPPORT);
     }
-    if (info->layout != D->B.ds_layout) return NULL;
+    if (info->layout != D->B.ds_layout) BF_FAIL(BFW_LAYOUT);
     uint32_t n_sets = info->n_sets ? info->n_sets : 1;
     for (uint32_t s = 0; s < n_sets; s++) {
         uint32_t n = l->bf.bytes[s];
         if (!n) continue;
         if (s ? info->push1 : info->push) {   // the push skip of an unchanged set
-            if (!push_skip_on() || !D->B.ds_pushed[s] || D->DS.pn[s] != n) return NULL;
+            if (!push_skip_on() || !D->B.ds_pushed[s] || D->DS.pn[s] != n) BF_FAIL(BFW_SETS);
         } else {   // the allocated set kept and still bound
             VkDescriptorSet set = D->B.ds_last[s];
             if (!set || D->B.ds_last_layout[s] != (s ? info->set_layout1 : info->set_layout) || D->DS.n[s] != n ||
                 D->B.ds_bound[s] != set)
-                return NULL;
+                BF_FAIL(BFW_SETS);
         }
     }
+    if (why) *why = BFW_OK;
+    return l;
+}
+#undef BF_FAIL
+
+// TOTK_TRACE=perf: bind_fast_ok's answer for this draw with its first failing test counted (BW), and whether the draw
+// would pass with its uniform slots ignored when a uniform slot was that test.
+static const RsList *bind_fast_counted(VkExec *ex, const VkPipeInfo *info, const uint64_t gt[4], const uint64_t gb[4]) {
+    if (!(rt_trace & RT_TRACE_PERF)) return bind_fast_ok(ex, info, gt, gb, NULL, 0);
+    int why = BFW_OK;
+    const RsList *l = bind_fast_ok(ex, info, gt, gb, &why, 0);
+    BW.bound++, BW.why[why]++;
+    if (why == BFW_LIST) BW.list[rs_list(ex, info)->bf.why]++;
+    if (why == BFW_UBO && bind_fast_ok(ex, info, gt, gb, NULL, 1)) BW.ubo_only++;
     return l;
 }
 
@@ -5097,11 +5306,11 @@ static void bind_fast_check(VkExec *ex, const VkPipeInfo *info, const uint64_t g
 // prepare_draw: the descriptors of a prepared graphics draw (bf: its TOTK_BIND_FAST side).
 static void bind_draw(VkExec *ex, const VkPipeInfo *info, int bf, const uint64_t gt[4], const uint64_t gb[4]) {
     if (bf == 1) {
-        const RsList *l = bind_fast_ok(ex, info, gt, gb);
+        const RsList *l = bind_fast_counted(ex, info, gt, gb);
         if (l) bind_fast_take(ex, info, l);
         else bind_resources(ex, info, gt, gb);
     } else if (bf == 3) {
-        bind_fast_check(ex, info, gt, gb, bind_fast_ok(ex, info, gt, gb));
+        bind_fast_check(ex, info, gt, gb, bind_fast_counted(ex, info, gt, gb));
     } else {
         bind_resources(ex, info, gt, gb);
     }
@@ -5879,6 +6088,7 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     D->sld_side = sl == 1 && bim != 1 ? 0 : sl;
     if (D->sld_side) sld_begin(ex, bgt, bgb);
     if (bim == 2) bi_census(ex, info, sp, bgt, bgb, bsg, sm_hit);   // on counts nothing: it is what gets timed
+    if (!ex->chunked) BW.draws++;   // TOTK_TRACE=perf's bind fast census (drawcut_perf_lines)
     if (bim) bind_draw(ex, info, bf, bgt, bgb);
     else bind_resources(ex, info, NULL, bgb);
     if (fbl & ex->fb_dirty) feedback_barrier(ex);
