@@ -45,11 +45,8 @@ from .guilogic import (DONE, FAILED, PENDING, RUNNING, SKIPPED, UI_LANGUAGE_LABE
 
 POLL_MS = 100
 GLYPH = {PENDING: '\u25cb', RUNNING: '\u25b6', DONE: '\u2714', SKIPPED: '\u2013', FAILED: '\u2716'}
-COLOR = {PENDING: '#888888', RUNNING: '#70a7ff', DONE: '#63c78b', SKIPPED: '#888888', FAILED: '#ff7474'}
 HEADING = '#e6e6e6'  # section titles, the details link and the update line
 MUTED = '#a6a6a6'    # secondary text: the details and the footer notice
-DARK_BG = '#1c1c1c'
-DARK_PANEL = '#252525'
 DARK_FIELD = '#303030'
 DARK_BORDER = '#3b3b3b'
 NOTICE_BG = '#3a3020'
@@ -936,6 +933,12 @@ def selftest(layout, shots=None):
             grab(root, Path(shots) / f'{name}.png')
 
     def run_all():
+        app.dark_var.set(False)
+        app.toggle_theme()
+        shot('theme-light')
+        app.dark_var.set(True)
+        app.toggle_theme()
+        shot('theme-dark')
         for lang in UI_LANGUAGES:
             app.ui_var.set(lang)
             app.switch_language()
