@@ -1,0 +1,22 @@
+#version 450
+// ReShade's depth (vk_reshade.c): the G-buffer's R32F linear depth (view distance / far) turned into the depth ReShade's
+// effects read with their default settings (ReShade.fxh: RESHADE_DEPTH_INPUT_IS_REVERSED 1, LOGARITHMIC 0, UPSIDE_DOWN 0,
+// RESHADE_DEPTH_LINEARIZATION_FAR_PLANE 1000 with a near plane of 1). ReShade.fxh's linearization of a stored value s is
+// x = 1 - s, L = x / (F - x * (F - 1)); with L = metres / F this stores s = 1 - L F / (1 + L (F - 1)), so its effects
+// see the distance in metres up to F. The sky and everything beyond F read as the far plane.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D lin;
+layout(binding = 1, r32f) uniform writeonly image2D outd;
+layout(push_constant) uniform P {
+    float zfar;   // the game's far plane in metres (the linear depth's 1.0)
+    float far;    // ReShade's far plane in metres (F)
+} p;
+
+void main() {
+    ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 sz = imageSize(outd);
+    if (q.x >= sz.x || q.y >= sz.y) return;
+    float l = clamp(texelFetch(lin, q, 0).r * p.zfar / p.far, 0.0, 1.0);
+    float x = l * p.far / (1.0 + l * (p.far - 1.0));
+    imageStore(outd, q, vec4(1.0 - x));
+}

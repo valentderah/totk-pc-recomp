@@ -342,6 +342,10 @@ void vk_contact_pass_begin(VkExec *ex);
 void vk_contact_flush(VkExec *ex);
 int vk_contact_plan(const VkExec *ex, int pass, VkExecJob *j);
 void vk_contact_exec(VkExec *ex, const VkExecJob *j);
+// vk_reshade.c: reshade_depth on (read once), and the frame's linear depth into ReShade's depth image (from
+// vk_contact_exec, at the composite).
+int vk_reshade_depth_on(void);
+void vk_reshade_record(VkExec *ex, const VkExecTarget *depth, float zfar);
 // vk_exec_xfer.c, samples-passed counting: a draw about to be recorded in the open pass (begins an occlusion query
 // when counting and none is active), and the open pass about to end (ends the active query).
 void vk_exec_oq_draw(VkExec *ex);
