@@ -208,7 +208,7 @@ SN T FN(slow)(Cpu *c, int op, T a, T b, T d) {
 // round-to-nearest, where the threshold is the smallest normal, and false for every result under a directed RMode,
 // where the threshold is NaN, so that RMode needs no test of its own. The threshold is a memory operand of the compare.
 #define FOKT(r, th) ((__builtin_elementwise_abs(r) < (th)) | (__builtin_elementwise_abs(r) > (th)))
-// RT_FPFORM (tools/build_game.py --fpform): ADD, SUB, ABD and SQRT check only "r or the threshold is NaN", one
+// RT_FPFORM (on in tools/build_game.py builds, off with --no-fpform): ADD, SUB, ABD and SQRT check only "r or the threshold is NaN", one
 // unordered compare without the abs. That is exact because these ops never hit the +-smallest normal case FOKT exists
 // for, with MXCSR in round-to-nearest and FTZ|DAZ equal to FPCR.FZ (cpu.h rt_fpcr_sync):
 // - FZ flushes a result when its exact value is tiny (below the smallest normal) before rounding on ARM, after

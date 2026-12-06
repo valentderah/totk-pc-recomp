@@ -3,16 +3,16 @@
 
 Usage: gen.py --exefs build/extracted/v121/exefs --out generated/v121 [--modules main,subsdk0,sdk] [--jobs N]
               [--limit N] [--chunk-fns N] [--chunk-bytes B] [--big-fn B] [--patches FILE] [--v-locals K [--v-trust]]
-              [--no-cache] [--fn-enter-all] [--plugins NSO[,NSO...]] [--plt-direct]
+              [--no-cache] [--fn-enter-all] [--plugins NSO[,NSO...]] [--no-plt-direct]
 
 --plugins places a mod's code modules (exlaunch plugins) after sdk as plugin0..N (recomp/layout.py) and lifts them with
 the game modules; their DT_INIT and init_array entries are seeds too (Module.init_functions). Without it the output is
 what it was before plugins existed.
 
---plt-direct binds each PLT stub of a game module (adrp x16; ldr x17, [x16, #slot]; add x16, x16, #slot; br x17) to the
-function its JUMP_SLOT symbol resolves to at lift time, so a call through it jumps straight to that function when the
-GOT word the stub loads is that address (runtime/pltdirect.h). Without it the output is byte for byte what it was
-before the option existed.
+--plt-direct, on by default, binds each PLT stub of a game module (adrp x16; ldr x17, [x16, #slot]; add x16, x16, #slot;
+br x17) to the function its JUMP_SLOT symbol resolves to at lift time, so a call through it jumps straight to that
+function when the GOT word the stub loads is that address (runtime/pltdirect.h) instead of going through rt_dispatch.
+--no-plt-direct lifts the stubs as plain indirect jumps, byte for byte the output from before the option existed.
 
 Output, under --out:
   layout.h, layout.json        module bases (recomp/layout.py)
@@ -1245,9 +1245,10 @@ def main():
     ap.add_argument('--fn-enter-all', action='store_true',
                     help='FN_ENTER (runtime/cpu.h) in every function, also with hook lines in the patch table '
                          '(recomp/patches.py `hook`): a whole-game function-entry profile')
-    ap.add_argument('--plt-direct', action='store_true',
+    ap.add_argument('--plt-direct', action=argparse.BooleanOptionalAction, default=True,
                     help='bind each PLT stub of a game module to the function its JUMP_SLOT resolves to, so the call '
-                         'jumps there directly while the GOT holds that address (runtime/pltdirect.h)')
+                         'jumps there directly while the GOT holds that address (runtime/pltdirect.h); on by default, '
+                         '--no-plt-direct lifts the stubs as plain indirect jumps through rt_dispatch')
     ap.add_argument('--no-cache', action='store_true',
                     help=f'lift every chunk, also those whose inputs match <mod>/{CACHE_FILE} (it is written anew); '
                          'so does the environment variable TOTK_LIFT_CACHE=0')
@@ -1257,7 +1258,7 @@ def main():
                 'TOTK_LIFT_CACHE=0' if os.environ.get('TOTK_LIFT_CACHE', '').strip() == '0' else None)
     opts = {'reg_locals': args.reg_locals, 'callee_saved': not args.no_callee_saved_trust, 'v_locals': args.v_locals,
             'v_trust': args.v_trust, 'fn_enter_all': args.fn_enter_all}
-    if args.plt_direct:   # only when set: a lift without it keys its chunks as before the option existed
+    if args.plt_direct:   # only when on: a --no-plt-direct lift keys its chunks as before the option existed
         opts['plt_direct'] = True
     gen_key = generator_key(opts)
 

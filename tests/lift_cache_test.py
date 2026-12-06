@@ -270,17 +270,17 @@ class LiftCache(unittest.TestCase):
         self.assertEqual(self.gen(patch_file(MOV_W8_200), 'gen', '--reg-locals', '0')['chunks_reused'], 0)
 
     def test_plt_direct(self):
-        """gen.py --plt-direct is in the generator key (this module has no PLT stub, so the text stays the same and
-        equals a fresh lift with the option); a bound stub inside a chunk's range is in its key, one outside is not;
+        """gen.py --plt-direct (the default) is in the generator key (this module has no PLT stub, so the text stays
+        the same as a --no-plt-direct lift and equals a fresh lift with the option); a bound stub inside a chunk's range is in its key, one outside is not;
         plt_bindings takes the module's own definition, else the first module in load order that defines the symbol,
         and binds only to a function start."""
-        self.gen(patch_file(MOV_W8_200))
+        self.gen(patch_file(MOV_W8_200), 'gen', '--no-plt-direct')
         before = self.files()
-        self.assertEqual(self.gen(patch_file(MOV_W8_200), 'gen', '--plt-direct')['chunks_reused'], 0)
+        self.assertEqual(self.gen(patch_file(MOV_W8_200), 'gen')['chunks_reused'], 0)
         manifest = json.loads((self.d / 'gen' / 'main' / 'manifest.json').read_text())
         self.assertEqual((manifest['plt_stubs'], manifest['plt_bound'], manifest['plt_direct']), (0, 0, 0))
         self.assertEqual(self.files(), before)
-        self.assertEqual(self.gen(patch_file(MOV_W8_200), 'fresh', '--no-cache', '--plt-direct')['chunks_reused'], 0)
+        self.assertEqual(self.gen(patch_file(MOV_W8_200), 'fresh', '--no-cache')['chunks_reused'], 0)
         self.assertEqual(self.files(), self.files('fresh'))
 
         import gen

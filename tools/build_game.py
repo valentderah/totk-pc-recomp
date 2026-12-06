@@ -1153,9 +1153,10 @@ def main():
                          '.profdata (tools/pgo.py merge)')
     ap.add_argument('--gen-o2', action='store_true',
                     help='compile the generated code at -O2 without a profile (the --pgo level), for A/B builds')
-    ap.add_argument('--fpform', action='store_true',
+    ap.add_argument('--fpform', action=argparse.BooleanOptionalAction, default=True,
                     help='compile the generated code with RT_FPFORM: cheaper exact forms of the FP result check and '
-                         'FPCR tests (runtime/simd_fp.h), for A/B builds')
+                         'FPCR tests (runtime/simd_fp.h, runtime/simd.h), bit-identical results; on by default, '
+                         '--no-fpform builds the plain forms for A/B builds')
     ap.add_argument('--expected', type=Path,
                     help='expected hashes (default tools/data/expected-<display version>.json)')
     ap.add_argument('--portable', action='store_true',
@@ -1176,7 +1177,7 @@ def main():
         set_pgo(args.pgo, out)
     elif args.gen_o2:
         GEN_FLAGS[GEN_FLAGS.index('-O1')] = '-O2'
-    if args.fpform:
+    if args.fpform:   # exact forms of runtime/simd_fp.h and simd.h, bit for bit the plain ones (tests/fpform_check.py)
         GEN_FLAGS.append('-DRT_FPFORM')
     extracted = None if args.exefs and args.romfs else work_dir() / 'extracted' / args.version
     paths = {'exefs': (args.exefs or extracted / 'exefs').resolve(),
