@@ -103,8 +103,7 @@ def use_sun_valley(root, ui_font):
         style.configure('.', background=c['bg'], foreground=c['fg'], troughcolor=c['bg'], focuscolor=c['selbg'],
                         selectbackground=c['selbg'], selectforeground=c['selfg'], insertwidth=1, insertcolor=c['fg'],
                         fieldbackground=c['bg'], font='SunValleyBodyFont', borderwidth=0, relief='flat')
-        style.map('.', foreground=[('disabled', c['disfg'])],
-                  fieldbackground=[('readonly', DARK_FIELD), ('disabled', DARK_PANEL)])
+        style.map('.', foreground=[('disabled', c['disfg'])])
         style.configure('TFrame', background=c['bg'])
         style.configure('TLabel', background=c['bg'], foreground=c['fg'])
         style.configure('TEntry', fieldbackground=DARK_FIELD, foreground=c['fg'])
