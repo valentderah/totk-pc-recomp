@@ -1253,6 +1253,11 @@ static int upload_gpu(Tex *e) {
     return 1;
 }
 
+// Uploads made by this thread (vk_texture_uploads_here): TOTK_TEXCHK_PUSH=check tells whether a storage check it ran
+// uploaded.
+static _Thread_local uint32_t tex_uploads_here;
+uint32_t vk_texture_uploads_here(void) { return tex_uploads_here; }
+
 // Copies the whole storage into the image (every level and layer the image has): on the GPU where it can
 // (upload_gpu), else on the CPU.
 static void upload(Tex *e) {
@@ -1281,6 +1286,7 @@ static void upload(Tex *e) {
     e->wt_n = 0;
     e->uploaded = 1;
     e->n_up++;
+    tex_uploads_here++;
     perf_end(PERF_TEX, p0);
 }
 
@@ -1916,6 +1922,13 @@ int vk_texture_slot_moves(int id) {
     if (!si || id < 0 || id >= (1 << 20)) return 0;
     uint64_t v = __atomic_load_n(&si[id], __ATOMIC_RELAXED);
     return __atomic_load_n(&arev[v & 0xffff], __ATOMIC_ACQUIRE) == __atomic_load_n(&submit_epoch, __ATOMIC_RELAXED);
+}
+
+int vk_texture_push_base(const VkTexImage *img, uint32_t *wg, uint64_t *addr, uint64_t *size) {
+    const Tex *e = (const Tex *)img;   // pub is the first member
+    *wg = e->wgen, *addr = e->pub.addr, *size = e->t.L.size;
+    if (!e->pub.mirrored || e->pub.gpu_owned) return VK_TEXCHK_NONE;   // make_fresh and make_fresh_snap return at once
+    return e->uploaded ? VK_TEXCHK_REGIONS : VK_TEXCHK_PULL;
 }
 
 int vk_texture_slot_checked(int id) {

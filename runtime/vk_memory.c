@@ -1137,7 +1137,8 @@ static uint64_t snap_regions(uint64_t r0, uint64_t r1, uint32_t epoch) {
     for (uint64_t r = r0; r <= r1;) {
         if (snap_at[r] == epoch) { r++; continue; }
         if (mem_frozen(r << SNAP_SHIFT)) {   // nothing in it changed since its freeze
-            snap_at[r] = epoch, snap_untracked[r] = 0;
+            snap_untracked[r] = 0;
+            __atomic_store_n(&snap_at[r], epoch, __ATOMIC_RELEASE);   // last: vk_mem_snap_clean
             r++;
             continue;
         }
@@ -1154,7 +1155,8 @@ static uint64_t snap_regions(uint64_t r0, uint64_t r1, uint32_t epoch) {
         }
         calls++;
         for (uint64_t j = r; j <= k; j++) {
-            snap_at[j] = epoch, snap_untracked[j] = (uint8_t)!tracked;
+            snap_untracked[j] = (uint8_t)!tracked;
+            __atomic_store_n(&snap_at[j], epoch, __ATOMIC_RELEASE);   // after the stamps: vk_mem_snap_clean
             if (tracked && freeze_idle && ww_ep - reg_last[j] >= (uint32_t)freeze_idle &&
                 ww_ep - reg_tried[j] >= (uint32_t)freeze_idle) {
                 reg_tried[j] = ww_ep;
@@ -1199,6 +1201,36 @@ int vk_mem_changed_snap(uint64_t addr, uint64_t size, uint32_t since, uint32_t e
     if (excl) plat_mutex_unlock(&gen_lock);
     else plat_mutex_unlock_shared(&gen_lock);
     return untracked ? -1 : changed;
+}
+
+// TOTK_TEXCHK_PUSH (vk_exec_draw.c tex_info_lookup): whether the 2 MiB regions r0 .. r0+n-1 were snapped in epoch,
+// are write-watched and carry no page stamped after since, without the lock. A stamp is written under gen_lock before
+// snap_regions publishes the region's snap_at with release, so a reader that loads snap_at == epoch with acquire sees
+// every stamp of that snapshot in reg_max; reg_max only grows (every stamp is the newest generation). A stamp racing
+// this read lands after it, as it would after a locked check made at this moment, and the next submission sees it.
+// Returns VK_SNAP_CLEAN or the first reason a check is needed.
+int vk_mem_snap_clean(uint32_t r0, uint32_t n, uint32_t since, uint32_t epoch) {
+    if ((uint64_t)r0 + n > SNAP_REGIONS) return VK_SNAP_UNSNAPPED;
+    for (uint32_t r = r0; r < r0 + n; r++) {
+        if (__atomic_load_n(&snap_at[r], __ATOMIC_ACQUIRE) != epoch) return VK_SNAP_UNSNAPPED;
+        if (__atomic_load_n(&snap_untracked[r], __ATOMIC_RELAXED)) return VK_SNAP_UNTRACKED;
+        if (__atomic_load_n(&reg_max[r], __ATOMIC_RELAXED) > since) return VK_SNAP_WRITTEN;
+    }
+    return VK_SNAP_CLEAN;
+}
+
+uint32_t vk_mem_gen_now(void) { return __atomic_load_n(&gen_now, __ATOMIC_ACQUIRE); }
+
+uint32_t vk_mem_newest(uint64_t addr, uint64_t size) {
+    uint64_t lo = addr & ~0xfffull, hi = (addr + size + 0xfff) & ~0xfffull;
+    uint32_t m = 0;
+    plat_mutex_lock_shared(&gen_lock);
+    for (uint64_t a = lo; a < hi && a < RT_ADDRESS_LIMIT; a += 1ull << GEN_PAGE_SHIFT) {
+        const uint32_t *s = gen_slot(a, 0);
+        if (s && *s > m) m = *s;
+    }
+    plat_mutex_unlock_shared(&gen_lock);
+    return m;
 }
 
 void vk_mem_snap_stats(uint64_t *checks, uint64_t *calls, uint64_t *untracked) {
