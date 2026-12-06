@@ -346,8 +346,15 @@ SI vf64 simd_thv_d(const Cpu *c) { return *(const vf64 *)c->fp_th_d; }
 #undef NL
 
 // ---- precision conversions (FCVT, FCVTL/N, FCVTXN); FZ flushes single/double inputs, never halves
+// RT_FPFORM: no FZ input flush. MXCSR.DAZ = FPCR.FZ (cpu.h rt_fpcr_sync), and CVTSS2SD reads a denormal source as a
+// zero of its sign under DAZ (it is one of the instructions that report denormal operands; checked on Zen 4), which is
+// the flushed operand ARM converts.
 SI double simd_s2d(Cpu *c, float x) {
+#ifdef RT_FPFORM
+    uint32_t u = fb_s(x);
+#else
     uint32_t u = fb_s(fz_s(c, x));
+#endif
     if (isnan_s(u)) {
         if (c->fpcr & FPCR_DN) return fv_d(0x7ff8000000000000ull);
         return fv_d(((uint64_t)(u >> 31) << 63) | 0x7ff8000000000000ull | ((uint64_t)(u & 0x3fffff) << 29));
@@ -689,6 +696,15 @@ SI void sv_fred_s(VCTX, int op, int d, int n) {
 // lane-wise FP conversions
 SI vu32 vtoint_s(Cpu *c, vf32 v, int rm, int fbits, int uns) {
     vu32 r;
+#ifdef RT_FPFORM
+    // FCVTZS on four lanes at once: the truncating conversion of simd_fp.h FN(toint) per lane (CVTTPS2DQ gives each
+    // lane what CVTTSS2SI gives it); any lane with the indefinite value takes the exact lane loop below.
+    if (rm == 3 && !uns) {
+        vf32 y = fbits ? v * (float)(1ull << (fbits - 1)) * 2.0f : v;
+        vs32 t = (vs32)_mm_cvttps_epi32((__m128)y);
+        if (__builtin_expect(_mm_movemask_ps((__m128)(t == INT32_MIN)) == 0, 1)) return (vu32)t;
+    }
+#endif
     for (int i = 0; i < 4; i++) r[i] = (uint32_t)toint_s(c, v[i], rm, fbits, 32, uns);
     return r;
 }
