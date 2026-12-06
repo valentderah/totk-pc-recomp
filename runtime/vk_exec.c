@@ -1177,7 +1177,7 @@ static void run_job(VkExec *ex) {
         vk_dlaa_exec(ex, &j);
     } else {
         // The scan resolved the scene, its depth and the lighting target without creating entries (vk_texture_revive):
-        // their images now. A lighting target without one leaves the march darkening every pixel.
+        // their images now. A lighting target without one leaves the frame without the march (vk_contact_exec).
         const VkTexImage *si = vk_texture_get(j.scene.tex), *di = vk_texture_get(j.depth.tex);
         const VkTexImage *ui = j.sun.img ? vk_texture_get(j.sun.tex) : NULL;
         j.sun.img = ui, j.sun.image = ui ? ui->image : VK_NULL_HANDLE;
