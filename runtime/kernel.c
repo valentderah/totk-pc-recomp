@@ -1398,6 +1398,17 @@ void kern_chain_cpu(uint64_t *main_ns, uint64_t *workers_ns) {
     *main_ns = (uint64_t)(m / cyc_per_ns), *workers_ns = (uint64_t)(w / cyc_per_ns);
 }
 
+// The sampling profiler (prof_win.c) labels a sampled thread as a guest thread with this list; it copies the tids under
+// G from its own thread, between samples, so it never holds G while another thread is suspended.
+int kern_guest_tids(uint32_t *tid, int max) {
+    int n = 0;
+    lock();
+    for (RtThread *t = g_all; t && n < max; t = t->all)
+        if (t->tid) tid[n++] = t->tid;
+    unlock();
+    return n;
+}
+
 void kern_sched_report(uint64_t frame) {
     static uint64_t last;
     typedef struct {
