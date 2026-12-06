@@ -3,6 +3,7 @@ with a newer release, totk.ini and the event stream. No game files, no tools; st
 
 Run: python tests/installer_test.py
 """
+import hashlib
 import http.client
 import io
 import json
@@ -43,6 +44,9 @@ class Fake(runner.Step):
         p = self.out(ctx)
         return p.is_file() and p.read_text() == ctx.keys[self.id]
 
+    def unconfirmed(self, ctx, record):
+        return self.id in ctx.options.unconfirmed
+
     def verify(self, ctx, record):
         ctx.options.verified.append(self.id)
         return ctx.options.verify_ok.get(self.id, True)
@@ -81,13 +85,13 @@ class Bed:
         self.dest, self.temp = base / 'dest', base / 'temp'
         self.temp.mkdir()
 
-    def run(self, release='1.0', inputs=None, fail=None, verify_ok=None, verify=False):
+    def run(self, release='1.0', inputs=None, fail=None, verify_ok=None, verify=False, unconfirmed=()):
         layout = Layout(root=Path('.'), dev=True, release=release, python=Path('python'), tools=Path('tools'),
                         recomp=Path('recomp'), llvm=Path('llvm'),
                         deps=Path('deps'), runtime=Path('rt'), runtime_lib=Path('lib'), ninja=Path('ninja'),
                         hactool=Path('hactool'), xlate=Path('xlate'))
         options = SimpleNamespace(inputs=inputs or {}, fail=dict(fail or {}), verify_ok=verify_ok or {}, ran=[],
-                                  verified=[], forced=[])
+                                  verified=[], forced=[], unconfirmed=set(unconfirmed))
         out = io.StringIO()
         ctx = runner.Context(layout, self.dest, self.temp, Reporter(out=out), options, state=state.load(self.dest),
                              verify=verify)
@@ -191,6 +195,17 @@ class RunnerTest(unittest.TestCase):
         self.bed.run()
         r = self.bed.run(verify=True)
         self.assertEqual(r.verified, ['extract', 'compile', 'prepare'])
+
+    def test_unconfirmed_output_gets_the_full_check_in_the_same_release(self):
+        self.bed.run()
+        r = self.bed.run(unconfirmed={'extract'})
+        self.assertEqual((r.ran, r.verified), (['check', 'cleanup'], ['extract']))
+
+    def test_unconfirmed_output_that_fails_the_full_check_runs_again(self):
+        self.bed.run()
+        r = self.bed.run(unconfirmed={'extract'}, verify_ok={'extract': False})
+        self.assertEqual(r.ran, ['check', 'extract', 'cleanup'])
+        self.assertEqual(r.forced, ['extract'])
 
     def test_state_errors(self):
         self.bed.dest.mkdir()
@@ -335,6 +350,86 @@ class RenamedVersionTest(unittest.TestCase):
         steps.migrate_state(self.ctx)
         self.assertEqual(self.ctx.state['version'], '1.4.3')
         self.assertEqual(self.ctx.state['steps']['extract']['key'], 'recorded by 0.2.8')
+
+
+class ExtractCacheTest(unittest.TestCase):
+    """An extraction copied to another OS stays (#1625): the key ignores CRLF in the expected file, and a RomFS whose
+    timestamp changed in the copy is kept after the full hash instead of extracted again."""
+
+    EXPECTED = b'{\n  "1.4.3": {\n    "romfs": {}\n  }\n}\n'
+    IMAGE = b'synthetic romfs image'
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        tools, self.dest = base / 'tools', base / 'dest'
+        (tools / 'data').mkdir(parents=True)
+        self.expected_file = tools / 'data' / 'expected-v1.4.3.json'
+        self.expected_file.write_bytes(self.EXPECTED)
+        layout = Layout(root=base, dev=True, release='9.9', python=Path('python'), tools=tools, recomp=Path('recomp'),
+                        llvm=Path('llvm'), deps=Path('deps'), runtime=Path('rt'), runtime_lib=Path('lib'),
+                        ninja=Path('ninja'), hactool=Path('hactool'), xlate=Path('xlate'))
+        self.image = self.dest / 'romfs' / 'romfs.bin'
+        self.image.parent.mkdir(parents=True)
+        self.image.write_bytes(self.IMAGE)
+        st = self.image.stat()
+        self.record = {'key': 'k', 'release': '9.9', 'romfs_size': st.st_size, 'romfs_mtime_ns': st.st_mtime_ns}
+        state = {'format': 1, 'release': '9.9', 'version': '1.4.3', 'inputs': {}, 'steps': {'extract': self.record}}
+        self.ctx = runner.Context(layout, self.dest, base, Reporter(out=io.StringIO()), SimpleNamespace(), state=state)
+        expected = {'romfs': {'size': len(self.IMAGE), 'sha256': hashlib.sha256(self.IMAGE).hexdigest()}}
+        self.enterContext(mock.patch.object(steps, 'expected_update', return_value=expected))
+        self.enterContext(mock.patch.object(steps.extract, 'exefs_problems', return_value=[]))
+        self.enterContext(mock.patch.object(steps.extract, 'romfs_verified', return_value=True))
+
+    def write_crlf(self):
+        self.expected_file.write_bytes(self.EXPECTED.replace(b'\n', b'\r\n'))
+
+    def test_lf_key_is_the_key_before_the_fix(self):
+        self.assertEqual(steps.Extract().key(self.ctx), steps.fingerprint('extract-1', self.expected_file))
+
+    def test_crlf_expected_file_gives_the_lf_key(self):
+        lf = steps.Extract().key(self.ctx)
+        self.write_crlf()
+        self.assertEqual(steps.Extract().key(self.ctx), lf)
+        self.assertNotEqual(steps.Extract().legacy_key(self.ctx), lf)
+
+    def test_key_recorded_from_a_crlf_copy_is_migrated(self):
+        self.write_crlf()
+        self.record['key'] = steps.Extract().legacy_key(self.ctx)
+        steps.migrate_state(self.ctx)
+        self.assertEqual(self.record['key'], steps.Extract().key(self.ctx))
+
+    def test_other_recorded_keys_are_untouched(self):
+        self.write_crlf()
+        steps.migrate_state(self.ctx)
+        self.assertEqual(self.record['key'], 'k')
+
+    def set_mtime(self, mtime_ns):
+        os.utime(self.image, ns=(mtime_ns, mtime_ns))
+
+    def test_copied_romfs_with_another_timestamp_is_kept_after_the_full_hash(self):
+        moved = self.record['romfs_mtime_ns'] - 3_899_545   # #1625: the copy lost the sub-10 ms part
+        self.set_mtime(moved)
+        step = steps.Extract()
+        self.assertTrue(step.current(self.ctx, self.record))
+        self.assertTrue(step.unconfirmed(self.ctx, self.record))
+        self.assertTrue(step.verify(self.ctx, self.record))
+        self.assertEqual(self.record['romfs_mtime_ns'], self.image.stat().st_mtime_ns)
+        self.assertFalse(step.unconfirmed(self.ctx, self.record))   # the next run takes the cheap check
+
+    def test_changed_romfs_of_the_same_size_fails_the_full_hash(self):
+        old = self.record['romfs_mtime_ns']
+        self.image.write_bytes(self.IMAGE[::-1])
+        self.set_mtime(old + 1_000_000_000)
+        step = steps.Extract()
+        self.assertTrue(step.unconfirmed(self.ctx, self.record))
+        self.assertFalse(step.verify(self.ctx, self.record))
+        self.assertEqual(self.record['romfs_mtime_ns'], old)
+
+    def test_romfs_of_another_size_runs_again(self):
+        self.image.write_bytes(self.IMAGE + b'!')
+        self.assertFalse(steps.Extract().current(self.ctx, self.record))
 
 
 class LiftKeyTest(unittest.TestCase):
