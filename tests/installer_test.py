@@ -8,9 +8,11 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import SimpleNamespace
@@ -947,8 +949,11 @@ class KitTest(unittest.TestCase):
         self.layout = fake_release(self.setup)
         self.missing = mock.patch.object(Layout, 'missing', lambda self, cpu='v3': [])
         self.missing.start()
+        self.releases = []
 
     def tearDown(self):
+        for release in self.releases:
+            release()
         self.missing.stop()
         self.tmp.cleanup()
 
@@ -988,6 +993,59 @@ class KitTest(unittest.TestCase):
         ctx, _ = self.install()
         self.assertEqual(ctx.layout.release, '1.1+def')
         self.assertFalse((self.dest / 'build-kit' / 'tools' / 'old-only').exists())
+
+    def hold_while_copying(self, release_after):
+        """A scanner: every file the kit copy writes stays open without FILE_SHARE_DELETE until release_after seconds
+        have passed (None: for the whole test)."""
+        real, held = shutil.copy2, []
+
+        def copy2(src, dst, **kw):
+            out = real(src, dst, **kw)
+            held.append(open(dst, 'rb'))
+            return out
+
+        def release():
+            while held:
+                held.pop().close()
+
+        self.releases.append(release)
+        if release_after is not None:
+            threading.Timer(release_after, release).start()
+        return mock.patch.object(steps.shutil, 'copy2', copy2)
+
+    def run_kit(self, seconds, release_after):
+        log_path = Path(self.tmp.name) / 'install.log'
+        rep = Reporter(out=io.StringIO(), log_path=log_path)
+        self.releases.append(rep.log_file.close)
+        ctx = SimpleNamespace(layout=self.layout, dest=self.dest, reporter=rep)
+        with self.hold_while_copying(release_after), mock.patch.object(steps, 'KIT_RETRY_SECONDS', seconds, create=True),                 mock.patch.object(steps, 'KIT_RETRY_PAUSE', 0.1, create=True):
+            try:
+                steps.Kit().run(ctx)
+            except steps.InstallError as e:
+                return e, log_path.read_text(encoding='utf-8')
+        return None, log_path.read_text(encoding='utf-8')
+
+    def test_a_scanner_holding_the_new_kit_for_a_few_seconds_only_delays_the_install(self):
+        error, log = self.run_kit(4, 1.0)
+        self.assertIsNone(error)
+        self.assertTrue((self.dest / 'build-kit' / 'VERSION').is_file())
+        self.assertFalse((self.dest / 'build-kit.new').exists())
+        self.assertIn('retrying', log)
+
+    def test_a_scanner_that_never_lets_go_fails_with_the_os_error_and_keeps_the_old_kit(self):
+        self.install()
+        (self.dest / 'build-kit' / 'tools' / 'old-only').write_text('old')
+        self.layout = fake_release(Path(self.tmp.name) / 'TotK-Setup-2', '1.1+def')
+        error, log = self.run_kit(1, None)
+        self.assertEqual(error.id, 'kit.in_use')
+        self.assertEqual((self.dest / 'build-kit' / 'tools' / 'old-only').read_text(), 'old')
+        self.assertIn('WinError', log)
+
+    def test_a_scanner_that_never_lets_go_with_no_old_kit_fails_cleanly(self):
+        error, log = self.run_kit(1, None)
+        self.assertEqual(error.id, 'kit.in_use')
+        self.assertFalse((self.dest / 'build-kit').exists())
+        self.assertIn('WinError', log)
 
     def test_rebuild_command_is_relative_to_the_install_folder(self):
         ctx, _ = self.install()
