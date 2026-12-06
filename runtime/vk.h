@@ -330,7 +330,7 @@ void vk_usnap_end(uint64_t fence);
 // NULL: counted here with an atomic add, for callers outside the per-draw path.
 int vk_usnap_find(uint64_t addr, uint64_t n, uint64_t at, uint64_t align, VkDescriptorBufferInfo *out, uint64_t *hits);
 void vk_usnap_hits_add(uint64_t n);
-// TOTK_USNAP_BINDS (vk_usnap.c, default 0): a snapshot built by TOTK_USNAP_FAST from the submit's uniform bind list also
+// TOTK_USNAP_BINDS (vk_usnap.c, default 1): a snapshot built by TOTK_USNAP_FAST from the submit's uniform bind list also
 // gets the region of each bind, in op order, from its direct index, the one vk_usnap_find would probe for that address
 // during the replay. vk_usnap_binds: that list for the submission being replayed (0, n 0: none); mode, set either way:
 // 0 off, 1 on, 3 check, this submission's side; serial: numbers the submissions (every vk_usnap_begin, the list built
@@ -347,7 +347,7 @@ void vk_usnap_check_counts(uint64_t *finds, uint64_t *bad);
 // vk_memory.c, TOTK_DRAWPLAN_CHECK: resolve cache lookups, hits, hits that differ from the index; pool_gen bumps by cause
 void vk_mem_resolve_check_counts(uint64_t *lookups, uint64_t *hits, uint64_t *bad, uint64_t bumps[5]);
 void vk_drawplan_check_log(void);   // vk_exec_draw.c: the TOTK_DRAWPLAN_CHECK counts, once at exit (gfx_exit_log)
-// TOTK_DRAWREST (0 default, 1, ab), the side of the submission being recorded (vk_exec_draw.c vk_exec_drawcut_begin):
+// TOTK_DRAWREST (1 default, 0, ab), the side of the submission being recorded (vk_exec_draw.c vk_exec_drawcut_begin):
 // vk_mem_resolve's cache by pool range and region instead of by page, the replay's paired shader lookups and memo
 // prefetches, the pipeline's copies of its bindings' reflection entries and set ranges.
 extern int vk_drawrest;
