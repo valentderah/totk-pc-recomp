@@ -1426,7 +1426,7 @@ static struct {
 static int texchk_mode(void) {
     if (TP.mode < 0) {
         const char *e = cfg_get("TOTK_TEXCHK_PUSH");
-        int m = e && !strcmp(e, "check") ? 3 : rt_knob("TEXCHK_PUSH", "0");
+        int m = e && !strcmp(e, "check") ? 3 : rt_knob("TEXCHK_PUSH", "1");
         if (m) rt_log("vk_exec: texture storage checks only where the write-watch stamps moved (TOTK_TEXCHK_PUSH) %s", knob_side(m));
         TP.mode = m;
     }
