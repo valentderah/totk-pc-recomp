@@ -34,6 +34,7 @@
 #include "cfg.h"
 #include "contact_shadow_spv.h"
 #include "host.h"
+#include "nvn_api.h"
 #include "vk_exec.h"
 
 static struct {
@@ -45,6 +46,7 @@ static struct {
     VkSampler sampler;
     VkExecTarget scene, depth;         // the last G-buffer's scene colour and linear depth
     VkExecTarget sun;                  // this frame's half-resolution lighting target (is_lighting); no img: none seen
+    uint64_t sun_frame;                // gfx_counters.frames when sun was taken: it serves that frame only
     int sun_missing;                   // the last march had no sun visibility
     unsigned sun_frames, sun_lines;    // marches since the visibility was last found or lost; log lines written
     int pending;                       // the composite into scene ran; the march waits for the next pass
@@ -145,6 +147,12 @@ static int is_composite(const VkExec *ex) {
            ex->depth.format == VK_FORMAT_D16_UNORM && ex->pass_w == C.scene.width && ex->pass_h == C.scene.height;
 }
 
+// The frames presented so far. The replay and the plan run in the order of the game's submissions and presents (the
+// replay thread handles a present after the submissions queued before it), so the value names the frame being replayed.
+static uint64_t frame_now(void) {
+    return __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
+}
+
 int vk_contact_plan(const VkExec *ex, int pass, VkExecJob *j) {
     if (!vk_contact_strength()) return 0;
     if (pass) {
@@ -157,14 +165,17 @@ int vk_contact_plan(const VkExec *ex, int pass, VkExecJob *j) {
             C.pending = 0;
             // A later G-buffer pass into the same scene colour and depth continues this frame's scene after its
             // lighting pass (the cooking scene draws one): keep the sun visibility, or the frame's march finds none.
-            // The march takes it (below), so the next frame's first G-buffer pass starts without one.
-            int same = C.sun.img && C.scene.image == scene->image && C.depth.image == depth->image;
+            // The march takes it (below), so the next frame's first G-buffer pass starts without one. A frame whose
+            // march did not run leaves it behind: the frame stamp drops it, because its texture record and pin may be
+            // freed once the submissions of that frame are done (vk_texture.c destroy_tex, nvn_pins_sweep).
+            int same = C.sun.img && C.sun_frame == frame_now() && C.scene.image == scene->image &&
+                       C.depth.image == depth->image;
             C.scene = *scene, C.depth = *depth;
             if (!same) C.sun = (VkExecTarget){0};
             return 0;
         }
         if (is_lighting(ex)) {
-            C.sun = ex->color[0];
+            C.sun = ex->color[0], C.sun_frame = frame_now();
             return 0;
         }
         if (is_composite(ex)) {
@@ -174,7 +185,8 @@ int vk_contact_plan(const VkExec *ex, int pass, VkExecJob *j) {
     }
     if (!C.pending) return 0;
     C.pending = 0;
-    VkExecTarget sun = C.sun;   // this frame's; the next frame's lighting pass sets its own
+    // This frame's lighting target, or none: one from an earlier frame may be freed already
+    VkExecTarget sun = C.sun_frame == frame_now() ? C.sun : (VkExecTarget){0};
     C.sun = (VkExecTarget){0};
     const float *u = (const float *)(uintptr_t)C.c4;
     float lx = -u[44 * 4 + 0], ly = -u[44 * 4 + 1], lz = -u[44 * 4 + 2], ll = sqrtf(lx * lx + ly * ly + lz * lz);
