@@ -222,6 +222,35 @@ SN T FN(redo)(Cpu *c, int op, T a, T b, T d, T r) {
     return FBAD(op, r) ? FN(fix)(c, op, a, b, d) : r;
 }
 
+// Slow-path entries of FN(op), one per op. A call site passes c and the operands the op reads, nothing else: the op is
+// in the entry's name, the host result is recomputed here from the same operands under the same MXCSR, and only MADD
+// has a third operand (d is unused by the other ops). redo returns the host result only when it is not NaN, and a
+// result that is not NaN has one value, so recomputing it gives redo the bits the call site computed. SNA
+// (preserve_all) keeps every register of the caller, so the cold block at the site is the argument moves, the call and
+// the jump back. FN(rd2) holds the register saves of the two-operand entries once per file; its op is the last
+// argument so the entries pass a and b on in the registers they arrived in.
+SNA T FN(rd2)(Cpu *c, T a, T b, int op) { return FN(redo)(c, op, a, b, K(0), FCALC(op, a, b, K(0), K, FMA_S)); }
+#define FRD2(nm, OP) SNA T FN(rd_##nm)(Cpu *c, T a, T b) { return FN(rd2)(c, a, b, OP); }
+FRD2(add, FOP_ADD) FRD2(sub, FOP_SUB) FRD2(mul, FOP_MUL) FRD2(mulx, FOP_MULX) FRD2(nmul, FOP_NMUL) FRD2(div, FOP_DIV)
+FRD2(abd, FOP_ABD) FRD2(sqrt, FOP_SQRT) FRD2(recps, FOP_RECPS) FRD2(rsqrts, FOP_RSQRTS)
+#undef FRD2
+SNA T FN(rd_madd)(Cpu *c, T a, T b, T d) { return FN(redo)(c, FOP_MADD, a, b, d, FCALC(FOP_MADD, a, b, d, K, FMA_S)); }
+SI T FN(rd)(Cpu *c, int op, T a, T b, T d) {
+    switch (op) {
+    case FOP_ADD: return FN(rd_add)(c, a, b);
+    case FOP_SUB: return FN(rd_sub)(c, a, b);
+    case FOP_MUL: return FN(rd_mul)(c, a, b);
+    case FOP_MULX: return FN(rd_mulx)(c, a, b);
+    case FOP_NMUL: return FN(rd_nmul)(c, a, b);
+    case FOP_DIV: return FN(rd_div)(c, a, b);
+    case FOP_ABD: return FN(rd_abd)(c, a, b);
+    case FOP_SQRT: return FN(rd_sqrt)(c, a, b);
+    case FOP_RECPS: return FN(rd_recps)(c, a, b);
+    case FOP_RSQRTS: return FN(rd_rsqrts)(c, a, b);
+    default: return FN(rd_madd)(c, a, b, d);
+    }
+}
+
 // Scalar FP op (constant op folds the selection). RMode = nearest runs on the host, with or without FZ. A directed
 // RMode is rare, so it shares the result check (the FOKT threshold): the host result, computed in round-to-nearest,
 // is then thrown away and redo recomputes in the FPCR mode. Min and max do not round, so RMode does not matter to them.
@@ -232,7 +261,7 @@ SI T FN(op)(Cpu *c, int op, T a, T b, T d) {
     }
     T r = FCALC(op, a, b, d, K, FMA_S);
     if (__builtin_expect(op == FOP_RSQRTS ? FREDO(op, r) | simd_directed(c) : !FOKT(r, SIMD_CAT(simd_th, F)(c)), 0))
-        r = FN(redo)(c, op, a, b, d, r);
+        r = FN(rd)(c, op, a, b, d);
     return r;
 }
 
@@ -241,23 +270,43 @@ SN VT FN(vslow)(Cpu *c, int op, VT a, VT b, VT d) {
     for (int i = 0; i < NL; i++) r[i] = FN(op)(c, op, a[i], b[i], d[i]);
     return r;
 }
-// Slow path of FN(vop) for a vector with flagged lanes. The operands come in c->fp_arg, stored by the caller just
-// before the call: passing three vectors by value costs every call site a stack copy of each (Win64 passes them by
-// reference), and the frames of the large lifted functions grow past a page (a ___chkstk_ms call at every entry). The
-// scratch is per thread and nothing runs between the store and the loads here. In round-to-nearest a lane that passed
-// the check equals what the scalar op returns for it (same host operation, same MXCSR), so only the flagged lanes go
-// through FN(op); the vector result is recomputed here rather than passed in, which keeps the call sites small. A
-// directed RMode reruns every lane.
-SN VT FN(vredo)(Cpu *c, int op) {
-    VT a, b, d;
+// Slow path of FN(vop) for a vector with flagged lanes, entered through FN(vrd). The operands come in c->fp_arg, stored
+// by the caller just before the call: passing vectors by value costs every call site a stack copy of each (Win64 passes
+// them by reference), and the frames of the large lifted functions grow past a page (a ___chkstk_ms call at every
+// entry). The scratch is per thread and nothing runs between the store and the loads here. Only MADD stores its third
+// operand; the other ops do not read d. In round-to-nearest a lane that passed the check equals what the scalar op
+// returns for it (same host operation, same MXCSR), so only the flagged lanes go through FN(op); the vector result is
+// recomputed here rather than passed in, which keeps the call sites small. A directed RMode reruns every lane.
+SNA VT FN(vredo)(Cpu *c, int op) {
+    VT a, b, d = {};
     memcpy(&a, &c->fp_arg[0], sizeof a);
     memcpy(&b, &c->fp_arg[1], sizeof b);
-    memcpy(&d, &c->fp_arg[2], sizeof d);
+    if (op == FOP_MADD) memcpy(&d, &c->fp_arg[2], sizeof d);
     if (c->fpcr & FPCR_RM) return FN(vslow)(c, op, a, b, d);
     VT r = FCALC(op, a, b, d, VK, FMA_V);
     for (int i = 0; i < NL; i++)
         if (op == FOP_RSQRTS ? FREDO(op, r[i]) : !FOK(r[i])) r[i] = FN(op)(c, op, a[i], b[i], d[i]);
     return r;
+}
+// One entry per op, as FN(rd): the call site passes only c, and vredo's register saves are emitted once per file.
+#define FVRD(nm, OP) SNA VT FN(vrd_##nm)(Cpu *c) { return FN(vredo)(c, OP); }
+FVRD(add, FOP_ADD) FVRD(sub, FOP_SUB) FVRD(mul, FOP_MUL) FVRD(mulx, FOP_MULX) FVRD(nmul, FOP_NMUL) FVRD(div, FOP_DIV)
+FVRD(abd, FOP_ABD) FVRD(sqrt, FOP_SQRT) FVRD(recps, FOP_RECPS) FVRD(rsqrts, FOP_RSQRTS) FVRD(madd, FOP_MADD)
+#undef FVRD
+SI VT FN(vrd)(Cpu *c, int op) {
+    switch (op) {
+    case FOP_ADD: return FN(vrd_add)(c);
+    case FOP_SUB: return FN(vrd_sub)(c);
+    case FOP_MUL: return FN(vrd_mul)(c);
+    case FOP_MULX: return FN(vrd_mulx)(c);
+    case FOP_NMUL: return FN(vrd_nmul)(c);
+    case FOP_DIV: return FN(vrd_div)(c);
+    case FOP_ABD: return FN(vrd_abd)(c);
+    case FOP_SQRT: return FN(vrd_sqrt)(c);
+    case FOP_RECPS: return FN(vrd_recps)(c);
+    case FOP_RSQRTS: return FN(vrd_rsqrts)(c);
+    default: return FN(vrd_madd)(c);
+    }
 }
 
 SI VTU FN(vsel)(VTS m, VTU x, VTU y) { return (x & (VTU)m) | (y & ~(VTU)m); }
@@ -289,8 +338,8 @@ SI VT FN(vop)(Cpu *c, int op, VT a, VT b, VT d) {
                                           : __builtin_reduce_and(FOKT(r, SIMD_CAT(simd_thv, F)(c))) == 0, 0)) {
         memcpy(&c->fp_arg[0], &a, sizeof a);
         memcpy(&c->fp_arg[1], &b, sizeof b);
-        memcpy(&c->fp_arg[2], &d, sizeof d);
-        return FN(vredo)(c, op);
+        if (op == FOP_MADD) memcpy(&c->fp_arg[2], &d, sizeof d);
+        return FN(vrd)(c, op);
     }
     return r;
 }

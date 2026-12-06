@@ -28,6 +28,17 @@ typedef __uint128_t u128;
 #ifndef SN
 #define SN static __attribute__((noinline))
 #endif
+// The entries of the FP result check's slow path (simd_fp.h FN(rd), FN(vrd)), called from a cold block at every FP op
+// of the lifted code: preserve_all also keeps the vector registers, so a call site neither spills nor copies its live
+// values around the call and the cold block shrinks to the argument moves, the call and the jump back.
+#if defined(__has_attribute)
+#if __has_attribute(preserve_all)
+#define SNA static __attribute__((noinline, preserve_all))
+#endif
+#endif
+#ifndef SNA
+#define SNA SN
+#endif
 #define SIMD_CAT2(a, b) a##_##b
 #define SIMD_CAT(a, b) SIMD_CAT2(a, b)
 
