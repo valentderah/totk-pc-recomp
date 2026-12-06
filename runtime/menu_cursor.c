@@ -187,6 +187,24 @@ static void layout_name(uint64_t scr, char *out, size_t n) {
 // TOTK_MENU_CURSOR_LOG=1 logs the open screens whenever the set changes.
 enum { SM_COUNT = 0x8, SM_SCREENS = 0x10 };
 #define DIALOGUE_SCREEN "MessageDialog_00"   // the box a character's lines and the game's messages are shown in
+
+// The settings read at every pad read, looked up again only after a setting changed (cfg_version): MS_CURSOR
+// TOTK_MENU_CURSOR, MS_DIALOGUE TOTK_DIALOGUE_CLICK (both off with TOTK_INPUT=none), MS_LOG TOTK_MENU_CURSOR_LOG=1.
+// The bits sit under the cfg_version read + 1, so one load gives both.
+enum { MS_CURSOR = 1, MS_DIALOGUE = 2, MS_LOG = 4 };
+static int settings(void) {
+    static uint64_t packed;   // (cfg_version + 1) << 8 | MS_* bits; 0: never read
+    unsigned v = cfg_version();
+    uint64_t p = __atomic_load_n(&packed, __ATOMIC_ACQUIRE);
+    if (p >> 8 == (uint64_t)v + 1) return (int)(p & 0xff);
+    const char *mc = cfg_get("TOTK_MENU_CURSOR"), *in = cfg_get("TOTK_INPUT"), *lg = cfg_get("TOTK_MENU_CURSOR_LOG");
+    int none = in && !strcmp(in, "none");
+    int b = (!(mc && !strcmp(mc, "0")) && !none ? MS_CURSOR : 0) |
+            (cfg_bool("TOTK_DIALOGUE_CLICK") && !none ? MS_DIALOGUE : 0) | (lg && !strcmp(lg, "1") ? MS_LOG : 0);
+    __atomic_store_n(&packed, ((uint64_t)v + 1) << 8 | (unsigned)b, __ATOMIC_RELEASE);
+    return b;
+}
+
 #define DIALOGUE_GAP_MS 500                  // how long after the box closed a click is still the dialogue's
 static uint64_t dialogue_scr;                // game thread only
 static int map_open(int *strip, int *camera) {
@@ -196,8 +214,7 @@ static int map_open(int *strip, int *camera) {
     uint64_t arr = rd64(sm + SM_SCREENS);
     *strip = *camera = 0;
     if (n <= 0 || n > 1024 || !ok_at(arr, 8ull * (uint64_t)n)) return 0;
-    const char *e = cfg_get("TOTK_MENU_CURSOR_LOG");
-    int verbose = e && !strcmp(e, "1"), pad = 0, map = 0, bg = 0, pointer = 0;
+    int verbose = (settings() & MS_LOG) != 0, pad = 0, map = 0, bg = 0, pointer = 0;
     char list[1024];
     size_t len = 0;
     uint64_t h = 1469598103934665603ull;
@@ -331,17 +348,9 @@ int menu_cursor_menu(void) { return __atomic_load_n(&g_menu, __ATOMIC_RELAXED); 
 int menu_cursor_strip(void) { return __atomic_load_n(&g_strip, __ATOMIC_RELAXED); }
 int menu_cursor_camera(void) { return __atomic_load_n(&g_camera, __ATOMIC_RELAXED); }
 
-static int enabled(void) {
-    if (!RT_V143) return 0;
-    const char *v = cfg_get("TOTK_MENU_CURSOR"), *in = cfg_get("TOTK_INPUT");
-    return !(v && !strcmp(v, "0")) && !(in && !strcmp(in, "none"));
-}
+static int enabled(void) { return RT_V143 && (settings() & MS_CURSOR); }
 // The left click in dialogue: its own setting, on with the menu cursor off too
-static int dialogue_enabled(void) {
-    if (!RT_V143) return 0;
-    const char *in = cfg_get("TOTK_INPUT");
-    return cfg_bool("TOTK_DIALOGUE_CLICK") && !(in && !strcmp(in, "none"));
-}
+static int dialogue_enabled(void) { return RT_V143 && (settings() & MS_DIALOGUE); }
 
 static void set_pointer(int on) {
     if (plat_xchg32(&g_pointer, on) == on) return;
@@ -360,8 +369,7 @@ static int picture_pos(float *px, float *py) {
 static void log_screen(const Focus *f, const char *nm, int n, float lw, float lh, const Xf *t, int stale) {
     static uint64_t last;
     static int lines;
-    const char *e = cfg_get("TOTK_MENU_CURSOR_LOG");
-    int verbose = e && !strcmp(e, "1");
+    int verbose = (settings() & MS_LOG) != 0;
     if (f->screen == last || (!verbose && lines >= 6)) return;
     last = f->screen, lines++;
     rt_log("menu_cursor: screen %s (layout %gx%g, %d nodes, %s hit panes, draw transform %s)", nm, lw, lh, n,
@@ -406,9 +414,8 @@ void menu_cursor_poll(uint64_t *buttons) {
     if (!talk) dialogue_seen = 0;
     if (box) {
         static int gap_lines;
-        const char *e = cfg_get("TOTK_MENU_CURSOR_LOG");
         uint64_t gap = dialogue_seen ? now - dialogue_seen : 0;
-        if (gap > 30 && gap < 5000 && gap_lines < 100 && e && !strcmp(e, "1"))
+        if (gap > 30 && gap < 5000 && gap_lines < 100 && (settings() & MS_LOG))
             gap_lines++, rt_log("menu_cursor: the dialogue box was closed for %llu ms", (unsigned long long)gap);
         dialogue_seen = now;
     }
