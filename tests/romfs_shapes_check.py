@@ -23,8 +23,19 @@ HARNESS = r'''
 #include "fs.h"
 #include "host.h"
 #include "platform/platform.h"
-#include "shape_functions.h"
+#include "input_map.h"
 const int rt_game_version = 143;
+// live_side_ok's three calls: whether the live prompts are asked for, the live folder's name, and the side file check
+// (prompts_live_folder_ok: the file is there; its contents are tests/prompts_live_check.py's)
+int romfs_live_style(void) { return 1; }
+const char *input_prompts_folder(int prompts,const char *pad_layout) {
+    (void)pad_layout; return prompts==PROMPTS_LIVE ? "romfs-patches-live" : NULL;
+}
+int plat_file_exists(const char *p);
+int prompts_live_folder_ok(const char *dir) {
+    char path[2500]; snprintf(path,sizeof path,"%s/prompts-live.bin",dir); return plat_file_exists(path);
+}
+#include "shape_functions.h"
 static char index_test[2400];
 static const char *hud_test="16:9", *override_test;
 static int spawns;
@@ -140,6 +151,19 @@ int main(int argc,char **argv) {
         int before=spawns; assert(shape_spawn(dummy,argv[1],folder)); assert(spawns==before+1);
         assert(shape_spawn(dummy,argv[1],folder)); assert(spawns==before+1);
     }
+    // prompts = auto on 1.4.3 wants the live folder: made like the PC one, from totk.ini's bind_ lines
+    snprintf(index_test,sizeof index_test,"%s/sixteen/romfs-index.bin",argv[1]);
+    int before=spawns;
+    assert(romfs_folders_missing(1920,1080,"romfs-patches-live")==ROMFS_NEED_PROMPTS);
+    assert(romfs_folders_prepare(1920,1080,"romfs-patches-live")); assert(spawns==before+1);
+    assert(!strcmp(arg("--prompts"),"live") && !arg("--aspect") && !arg("--hud") && !arg("--reuse"));
+    assert(arg("--binds") && strstr(arg("--binds"),"/totk.ini") && has("--background")); output_ends("/romfs-patches-live");
+    snprintf(index_test,sizeof index_test,"%s/generation/romfs-index.bin",argv[1]);
+    before=spawns;
+    // the shaped folder only: the layout and the 16:9 live folder were started above, once per process
+    assert(romfs_folders_prepare(5120,2160,"romfs-patches-live")); assert(spawns==before+1);
+    assert(!strcmp(arg("--prompts"),"live") && !strcmp(arg("--aspect"),"2560x1080") && !strcmp(arg("--hud"),"16:9"));
+    assert(!arg("--reuse") && arg("--binds")); output_ends("romfs-patches-live-2560x1080-hud16x9");
     puts("PASS production shape selection, command arguments and generation deduplication");
 }
 '''
@@ -152,7 +176,7 @@ def production_functions():
     the complete unit would require fake audio, mod, decompression and filesystem APIs.
     """
     source = (ROOT / 'runtime/romfs.c').read_text()
-    names = ('need', 'hud_suffix', 'shaped_name', 'selected_shape', 'index_path', 'index_folder',
+    names = ('need', 'live_side_ok', 'hud_suffix', 'shaped_name', 'selected_shape', 'index_path', 'index_folder',
              'shaped_folder_ready', 'romfs_shaped_ready', 'romfs_shaped_prompts_ready', 'prepare_tools',
              'plain_folder_ready', 'romfs_folders_missing', 'romfs_folders_can_prepare', 'shape_was_started',
              'shape_spawn', 'romfs_folders_prepare')

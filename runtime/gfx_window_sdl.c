@@ -26,6 +26,7 @@
 #include "ui/menu.h"
 #include "vk.h"
 #include "platform/platform.h"
+#include "sdl_init.h"
 
 int swkbd_sdl_event(const SDL_Event *e);   // swkbd_sdl.c: the text entry window's events
 
@@ -201,7 +202,7 @@ static void window_main(void *arg) {
     g_window_tid = plat_thread_id();
     SDL_SetHint(SDL_HINT_APP_ID, "totk-recomp");   // Wayland's app id: the desktop file and the taskbar match it
     SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "0");
-    g_video_ok = SDL_Init(SDL_INIT_VIDEO);
+    g_video_ok = sdl_init_subsystem(SDL_INIT_VIDEO);
     if (!g_video_ok) rt_log("gfx: SDL video init failed (%s)", SDL_GetError());
     // SDL's Vulkan queries need its Vulkan loader, which a window would load at creation: the instance and the device
     // are made before the window.

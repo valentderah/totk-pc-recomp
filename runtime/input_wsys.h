@@ -10,6 +10,9 @@ int ikb_escape(void);                         // Esc held (no key id: it belongs
 // The pointer in the client area, 0..1 from its top left; 0 when the window is not in front or the pointer is outside
 int ikb_pointer(float *nx, float *ny);
 void ikb_pointer_set(float nx, float ny);   // moves the pointer there (the window in front only)
+// Moves the pointer by dnx, dny of the client area's width and height, clamped to the client area (the window in front
+// only; a pointer outside it is brought in), so menu_cursor.c sees it as it sees the mouse. The touchpad's motion (input.c).
+void ikb_pointer_move(float dnx, float dny);
 int ikb_captured(void);                       // the cursor is captured for the mouse camera
 void ikb_mouse_take(int32_t *dx, int32_t *dy);   // raw mouse motion since the last call, in counts
 uint32_t ikb_mouse_travel(void);              // raw counts the mouse moved in total (|dx| + |dy|), captured or not

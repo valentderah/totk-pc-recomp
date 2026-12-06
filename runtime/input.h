@@ -9,8 +9,14 @@ void input_poll(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_
 // 1 when keyboard and mouse are the device the player used last, 0 when the gamepad is: what is shown for pointing
 // (menu_cursor.c shows the pointer in the game's menus only for the keyboard and mouse)
 int input_kbm_last(void);
+// The touchpad click is the left mouse button now (TOTK_TOUCHPAD_MOUSE): it went down in a menu with the pointer or on
+// the Purah Pad's map and stays so until it is released (menu_cursor.c reads it with the mouse's buttons)
+int input_touchpad_left(void);
 // Finalize held recording segments and close the file before normal shutdown; safe to call more than once.
 void input_record_save(void);
+// Hands the gamepad back before normal shutdown (plat_exit runs no atexit handlers): a DualSense's right trigger loses
+// the adaptive effect. Safe to call more than once.
+void input_exit(void);
 // Direct mouse input is consumed by the game's camera-input update, after its stick response. While that update
 // accepts camera input, the HID right stick contains only the controller and keyboard. Selectors route mouse input
 // separately: a persistent radial cursor for the ability wheel, discrete steps for horizontal quick lists.
@@ -30,6 +36,9 @@ uint64_t input_buttons_last(void);
 // mouse_direct.c: the right stick's side a mouse shake gives while Ultrahand holds an object (-1 / +1), 0 while the
 // mouse does not shake; input.c puts it on the stick
 int input_direct_mouse_shake(void);
+// mouse_direct.c: the bow is in hand (1.4.3 only; 0 on the other updates, whose player state is not known), read again at
+// most every 50 ms; any thread. input.c turns the DualSense's right trigger into a bowstring while it holds.
+int input_direct_player_bow(void);
 enum {
     INPUT_CAM_UNCLASSIFIED = 0,
     INPUT_CAM_FREE_ROAM,
@@ -58,6 +67,9 @@ int menu_cursor_dialogue(void);
 int menu_cursor_menu(void);
 // A D-pad strip's screen (ShortCut_00) is open; it has no focus box while held. 0 with the menu cursor off.
 int menu_cursor_strip(void);
+// menu_cursor.c, for prompts_diamond.c (1.4.3, any thread): the layout is one of the screen manager's screens' layouts, open
+// or not: 1 yes, 0 no, -1 the list cannot be read
+int menu_cursor_layout_listed(uint64_t layout);
 // The Purah Pad's camera is open: its frame and pointer without the map the Scope has. 0 with the menu cursor off.
 int menu_cursor_camera(void);
 // menu_cursor.c, the game's menus by name for quicksave.c (game thread, 1.4.3): a screen of that layout is open; the
@@ -100,6 +112,22 @@ uint32_t input_pad_combo(const char *env, const char *s);
 int input_pad_read(uint64_t *buttons, int32_t *lx, int32_t *ly);
 // The gamepad layout in effect (PAD_LAYOUT_*, input_map.h; TOTK_PAD_LAYOUT, live); -1 without a gamepad. Any thread.
 int input_pad_layout(void);
+// The layout the button mapping uses now (input.c pad_layout_get: TOTK_PAD_LAYOUT, the open pad's labels), also with no
+// gamepad (then as for a pad whose east button is not labelled A). Read without a lock (updated at each poll). Any thread.
+int input_pad_layout_in_effect(void);
+// The kind (PAD_KIND_*, input_map.h) of the connected gamepad, and its name in name (cap bytes; NULL for none), for
+// prompts = auto. Before input has started it starts SDL's gamepad subsystem only for a look (up to 400 ms while no pad
+// is there: a dongle's first report, a Bluetooth pad connecting) and quits it again on the same thread, so input
+// starts on the thread that polls it; once input runs it reads the open pad at once. Any thread.
+int input_pad_kind_now(char *name, size_t cap);
+// The prompt style (PROMPTS_NINTENDO, XBOX, PLAYSTATION or PC, input_map.h) the input method used last calls for, and
+// how many times it changed: a pad's button, trigger, stick or touchpad finger, or the keyboard's or the mouse's (the
+// rule and its dwell: prompts_switch.h). The style before any use is input_prompts_initial's, Nintendo's without one.
+// The live prompts (prompts_live.c) and the settings menu's note follow it. It follows the input used in the settings
+// menu too, and does not change while a text entry is open. Any thread.
+int input_prompts_active(void);
+// Sets the style shown before any use (prompts = auto's pick at start); PROMPTS_AUTO is ignored.
+void input_prompts_initial(int style);
 
 // Free camera (freecam.c). input.c steps it with TOTK_FREECAM_PAD and, while it moves, hands it the gamepad and gives
 // the game none: sticks -1..1 with up +y after the dead zone, triggers 0..1; each L or R press is one speed click.

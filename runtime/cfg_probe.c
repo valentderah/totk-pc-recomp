@@ -148,6 +148,8 @@ int probe_cfg(void) {
     CHECK(m && EQ(m->def, "off") && EQ(m->values, "off|fps|full") && m->live, "meta: perf_overlay is live, off by default");
     m = cfg_meta("VERT_PLUS");
     CHECK(m && EQ(m->def, "0") && m->live, "meta: vert_plus is live, off by default");
+    m = cfg_meta("PROMPTS");   // live on 1.4.3, where every value loads the live folder; the menu's own note covers the other versions
+    CHECK(m && EQ(m->def, "nintendo") && m->live, "meta: prompts is live, so the row has no generic \"after restart\" tag");
     CHECK(cfg_meta("BIND_A") == NULL && cfg_meta("FPS_COUNTER") == NULL && cfg_meta("NO_SUCH") == NULL,
           "meta: keys the menu does not show are NULL");
 
@@ -352,6 +354,54 @@ int probe_cfg(void) {
               EQ(input_prompts_folder(PROMPTS_PLAYSTATION, "auto"), "romfs-patches-playstation-xbox") &&
               EQ(input_prompts_folder(PROMPTS_PLAYSTATION, NULL), "romfs-patches-playstation-xbox"),
           "prompts: the PlayStation shapes by position for the Nintendo layout, by label for xbox and auto");
+    // prompts = auto: the style comes from the controller kind (input_prompts_for_pad), resolved before the folder
+    CHECK(input_prompts_pick("auto", "nintendo") == PROMPTS_AUTO && input_prompts_pick("AUTO", NULL) == PROMPTS_AUTO &&
+              input_prompts_pick("Auto", "xbox_prompts") == PROMPTS_AUTO,
+          "prompts: auto, any case, whatever the pad layout");
+    CHECK(!input_prompts_folder(PROMPTS_AUTO, "xbox"), "prompts: auto has no folder until its style is picked");
+    // The folder the settings ask for (romfs.c romfs_prompts_want): on 1.4.3 the live one for every value, nintendo's
+    // too (its variant 0); on the other versions none for nintendo (the game's own prompts) and the style's own folder
+    // for the others. This build's version is the one checked.
+    plat_setenv("TOTK_PROMPTS", NULL);
+    plat_setenv("TOTK_PAD_LAYOUT", NULL);
+    const char *live_env = getenv("TOTK_LIVE_PROMPTS");   // the run's own value, put back below
+    char *live_saved = live_env ? strdup(live_env) : NULL;
+    plat_setenv("TOTK_LIVE_PROMPTS", "1");   // whatever the environment holds
+    static const char *const prompt_values[] = {"nintendo", "xbox", "playstation", "pc", "auto"};
+    for (int i = 0; i < 5; i++) {
+        cfg_set("TOTK_PROMPTS", prompt_values[i]);
+        const char *want = romfs_prompts_want();
+        if (rt_game_version == 143)
+            CHECK(EQ(want, "romfs-patches-live"), "prompts: every value asks for the live folder on 1.4.3");
+        else if (i == 0)
+            CHECK(!want, "prompts: nintendo asks for no folder before 1.4.3");
+        else if (i < 4)
+            CHECK(want && !EQ(want, "romfs-patches-live"), "prompts: the other values ask for their own folder before 1.4.3");
+    }
+    // live_prompts = 0 (read at start, default 1): 1.4.3 asks for the folders of the other versions: none for nintendo,
+    // the style's own for xbox, playstation and pc
+    m = cfg_meta("LIVE_PROMPTS");
+    CHECK(m && EQ(m->def, "1") && EQ(m->values, "0|1") && !m->live, "meta: live_prompts is on by default and read at start");
+    plat_setenv("TOTK_LIVE_PROMPTS", "0");
+    for (int i = 0; i < 4; i++) {
+        cfg_set("TOTK_PROMPTS", prompt_values[i]);
+        const char *want = romfs_prompts_want();
+        if (!i)
+            CHECK(!want, "prompts: live_prompts = 0 asks for no folder for nintendo, on every version");
+        else
+            CHECK(want && !EQ(want, "romfs-patches-live"), "prompts: live_prompts = 0 asks for the style's own folder");
+    }
+    plat_setenv("TOTK_LIVE_PROMPTS", live_saved);
+    free(live_saved);
+    cfg_set("TOTK_PROMPTS", "nintendo");
+    CHECK(input_prompts_for_pad(PAD_KIND_PLAYSTATION) == PROMPTS_PLAYSTATION &&
+              input_prompts_for_pad(PAD_KIND_XBOX) == PROMPTS_XBOX &&
+              input_prompts_for_pad(PAD_KIND_NINTENDO) == PROMPTS_NINTENDO &&
+              input_prompts_for_pad(PAD_KIND_OTHER) == PROMPTS_XBOX &&
+              input_prompts_for_pad(PAD_KIND_NONE) == PROMPTS_PC &&
+              input_prompts_for_pad(PAD_KIND_DISABLED) == PROMPTS_NINTENDO && input_prompts_for_pad(99) == PROMPTS_XBOX,
+          "prompts: auto shows PlayStation, Xbox and Nintendo prompts for their pads, Xbox for another gamepad, PC for "
+          "none and the game's own with input off");
     // romfs-patches-xbox shows A as B (tests/romfs_prompts_test.py checks the folders' contents). It is right exactly
     // where the layout puts A on the east button, which an Xbox pad labels B. The PlayStation folder shows A as the
     // circle there, so its name follows the same split.

@@ -331,6 +331,7 @@ void rt_frame_presented(const tex_t *t, uint64_t n) {
     vk_pipeline_save();   // no-op without the Vulkan back end
     playtime_save();
     input_record_save();
+    input_exit();
     prof_write();
     fflush(stderr);
     plat_exit(0);

@@ -32,6 +32,7 @@
 #include "audren.h"
 #include "host.h"
 #include "ipc.h"
+#include "sdl_init.h"
 
 #define MAX_FRAME 1024
 #define RING_FRAMES 16384            // output frames, about 340 ms at 48 kHz
@@ -217,7 +218,7 @@ static int output_channels(void) {
     else if (!strcmp(want, "stereo")) n = 2;
     else {
         SDL_AudioSpec dev = {0};
-        int found, ok = SDL_InitSubSystem(SDL_INIT_AUDIO);
+        int found, ok = sdl_init_subsystem(SDL_INIT_AUDIO);
         SDL_AudioDeviceID id = ok ? device_pick(cfg_get("TOTK_AUDIO_DEVICE"), &found) : 0;
         n = ok && SDL_GetAudioDeviceFormat(id, &dev, NULL) && dev.channels >= 6 ? 6 : 2;
         const char *name = ok ? SDL_GetAudioDeviceName(id) : NULL;
@@ -332,7 +333,7 @@ static void output_open(Mixer *m, int rate) {
         rt_log("audio: TOTK_AUDIO=none: mixing without a device");
         return;
     }
-    if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
+    if (!sdl_init_subsystem(SDL_INIT_AUDIO)) {
         rt_log("audio: SDL audio init failed (%s): mixing without sound", SDL_GetError());
         return;
     }
@@ -567,7 +568,7 @@ void audio_mixer_close(AudioRenderer *r) {
     }
     if (m->stream) {   // destroying the stream closes the device and waits for the callback to finish
         SDL_DestroyAudioStream(m->stream);
-        SDL_QuitSubSystem(SDL_INIT_AUDIO);
+        sdl_quit_subsystem(SDL_INIT_AUDIO);
     }
     for (int i = 0; i < m->nsplit; i++) free(m->split[i].ids);
     for (int i = 0; i < r->param.effect_count; i++) {

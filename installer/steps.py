@@ -9,9 +9,10 @@ with the bundled clang (hostcheck.c).
 
 Install folder: exefs/, romfs/ (romfs.bin, index.json), profile/, shared-fonts/ (Chinese and Korean text), totk.exe
 and its DLLs, nvngx_dlss.dll (with --dlss), amd_fidelityfx_loader_vk.dll and amd_fidelityfx_upscaler_vk.dll (with
---fsr), romfs-index.bin, romfs-patches/, romfs-patches-xbox/,
-romfs-patches-xbox-label/, romfs-patches-pc/, romfs-patches-<w>x<h>/ and romfs-patches-<style>-<w>x<h>/ (for the
-screen shapes and the prompts style this player needs, installer/screens.py), totk_xlate.exe, the
+--fsr), romfs-index.bin, romfs-patches/, romfs-patches-live/ (game 1.4.3; the other versions romfs-patches-xbox/,
+romfs-patches-xbox-label/, romfs-patches-playstation*/ and romfs-patches-pc/), romfs-patches-<w>x<h>/ and
+romfs-patches-<style>-<w>x<h>/ (for the screen shapes and the prompts style this player needs,
+installer/screens.py), totk_xlate.exe, the
 shader state of totk.exe --prepare-shaders, totk.ini, totk-install.json, and on Windows build-kit/ (Kit): the release
 folder the steps after the kit step run from, and the game's rebuild with them.
 Temp folder (build-cache/work in the install folder on Windows, .setup-temp there on Linux, <temp>/<dest name>-<hash>
@@ -55,6 +56,7 @@ from .runner import InstallError, Step
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'tools'))
 import extract  # noqa: E402
 import ncz  # noqa: E402
+import prompts_live  # noqa: E402
 import shader_list  # noqa: E402
 from extract_exefs import (common_tickets, container_entries, load_keys, nca_ctr_key, nca_inventory,  # noqa: E402
                            program_nca)
@@ -344,6 +346,12 @@ def game_version(ctx):
     """The update this install is built from: what the check identified, else the recorded one. An install made before
     1.4.3 support records no version, and that install is 1.2.1: name it here rather than leaning on SUPPORTED's order."""
     return ctx.state.get('version', '1.2.1')
+
+
+def live_prompts(ctx):
+    """Whether this install's game loads the live prompts folder (romfs-patches-live: every prompts value, nintendo
+    included, runtime/romfs.c overlay_init) in place of one folder per style: game 1.4.3."""
+    return game_version(ctx) == '1.4.3'
 
 
 def expected_update(ctx):
@@ -1524,6 +1532,31 @@ SKIPPED = re.compile(r'prepare-shaders: (\d+) variants skipped: the graphics dri
 ASPECT_SIZES = screens.ASPECT_SIZES
 
 
+def manifest_originals(folder):
+    """path -> original_sha256 of an overlay folder's manifest.tsv (make_romfs_patches.py); empty when unreadable."""
+    try:
+        lines = (folder / 'manifest.tsv').read_text(encoding='utf-8').splitlines()
+    except (OSError, UnicodeDecodeError):
+        return {}
+    return {f[0]: f[3] for f in (line.split('\t') for line in lines if line and not line.startswith('#')) if len(f) == 4}
+
+
+def other_game_folders(dest):
+    """The prompts folders romfs-patches-<style> of dest (screens.PROMPTS_STYLES, the ones the setup writes) that an
+    earlier setup made for another game version: a folder holds the same files as romfs-patches, the plain one just
+    written, plus the fonts and the size table, so one whose original hashes differ from the plain one's for any of its
+    files (or lacks one) was made from another game and only takes space, and fails the game's overlay check."""
+    plain = manifest_originals(dest / 'romfs-patches')
+    found = []
+    for style in screens.PROMPTS_STYLES:
+        folder = dest / f'romfs-patches-{style}'
+        if folder.is_dir() and not folder.is_symlink():
+            have = manifest_originals(folder)
+            if plain and any(have.get(path) != original for path, original in plain.items()):
+                found.append(folder)
+    return found
+
+
 class Prepare(Step):
     id = 'prepare'
 
@@ -1577,9 +1610,13 @@ class Prepare(Step):
         # input_prompts_folder). All are written on every install, so the menu choices work without another run of
         # the setup. Optional: when one fails, the game keeps the Switch prompts with that layout and the menu says the
         # files are missing, so the setup warns once and goes on. The keyboard and mouse prompts are the PcPrompts
-        # step's: they follow totk.ini's bindings.
+        # step's: they follow totk.ini's bindings. Game 1.4.3 loads romfs-patches-live for all of them (PcPrompts), so
+        # its install gets none of these folders; the ones an earlier setup wrote stay, which the game no longer uses.
+        for old in other_game_folders(dest):
+            rep.log(f'prepare: {old.name} removed: made for another game version')
+            remove(old)
         failed = None
-        for style in screens.PAD_PROMPTS:
+        for style in () if live_prompts(ctx) else screens.PAD_PROMPTS:
             out = dest / f'romfs-patches-{style}'
             remove(out)
             code, log = run_tool(ctx, f'prepare-{style}', layout.tools / 'make_romfs_patches.py',
@@ -1645,38 +1682,68 @@ def bind_lines(dest):
                      if re.match(r'^\s*(?:totk_)?bind_\w+\s*=', line, re.IGNORECASE))
 
 
+def overlay_present(folder, version):
+    """Whether an overlay folder the setup wrote is whole: its manifest.tsv, and for a live folder (the name has -live
+    in it, shaped or not) a prompts-live.bin for the game version (version_tag, "v143") that tools/prompts_live.py read
+    accepts, as runtime/prompts_live_file.c does. A live folder without it (deleted, cut short, damaged, made for
+    another version) is written again."""
+    if not (folder / 'manifest.tsv').is_file():
+        return False
+    if not re.match(r'^romfs-patches-live(?:-|$)', folder.name):
+        return True
+    try:
+        prompts_live.read((folder / prompts_live.NAME).read_bytes(), version)
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def pc_binds(dest):
     """make_romfs_patches.py's --binds argument for the keyboard and mouse prompts: totk.ini when it has bind_ lines."""
     return ['--binds', dest / 'totk.ini'] if bind_lines(dest) else []
 
 
 class PcPrompts(Step):
-    """romfs-patches-pc (16:9), for prompts = pc: the prompts drawn as the keys and mouse buttons of totk.ini's bind_
-    lines (make_romfs_patches.py --prompts pc --binds), the keyboard defaults without them. Its own step, keyed by those
-    lines, so running the setup again after a change of the bindings draws the prompts again and leaves the shaders
-    alone. The shaped romfs-patches-pc-<w>x<h> are the Shapes step's, which follows this key. Optional like the Xbox
-    prompts: a failure warns, and the game keeps the Switch prompts."""
+    """On game 1.4.3 romfs-patches-live (16:9), the one folder with every style that every prompts value (nintendo's
+    variant 0 too) shows while the game runs (runtime/prompts_live.c): the keyboard and mouse prompts drawn as the keys and mouse
+    buttons of totk.ini's bind_ lines (make_romfs_patches.py --prompts live, --binds), the keyboard defaults without
+    them. On the other game versions romfs-patches-pc (--prompts pc, the same bind_ lines), the pad styles being
+    steps.Prepare's. Its own step, keyed by those lines, so running the setup again after a change of the bindings draws
+    the prompts again and leaves the shaders alone. The shaped romfs-patches-pc-<w>x<h> and romfs-patches-live-<w>x<h>
+    are the Shapes step's, which follows this key. Optional like the Xbox prompts: a failure warns, and the game keeps
+    the Switch prompts (for live, the start-time style's folder)."""
     id = 'pc_prompts'
+
+    @staticmethod
+    def folders(ctx):
+        return ('live',) if live_prompts(ctx) else ('pc',)
 
     def key(self, ctx):
         layout = ctx.layout
-        tools = [layout.tools / n for n in ('make_romfs_patches.py', 'ultrawide_layout.py', 'button_icons.py')]
-        return fingerprint('pc-prompts-1', ctx.keys['extract'], *tools, bind_lines(ctx.dest))
+        tools = [layout.tools / n for n in ('make_romfs_patches.py', 'ultrawide_layout.py', 'button_icons.py',
+                                            'prompts_live.py')]
+        return fingerprint('pc-prompts-2', ctx.keys['extract'], *tools, bind_lines(ctx.dest))
 
     def current(self, ctx, record):
-        return record.get('failed') or (ctx.dest / 'romfs-patches-pc' / 'manifest.tsv').is_file()
+        version = version_tag(game_version(ctx))
+        return record.get('failed') or all(overlay_present(ctx.dest / f'romfs-patches-{style}', version)
+                                          for style in self.folders(ctx))
 
     def run(self, ctx):
         layout, rep, dest = ctx.layout, ctx.reporter, ctx.dest
         rep.progress('pc_prompts', 'draw', force=True)
-        plain = dest / 'romfs-patches-pc'
-        remove(plain)
-        code, log = run_tool(ctx, 'prepare-pc', layout.tools / 'make_romfs_patches.py',
-                             ['--version', version_tag(game_version(ctx)), '--romfs', dest / 'romfs', '--out', plain,
-                              '--prompts', 'pc', *pc_binds(dest)])
-        if code:
+        failed = None
+        for style in self.folders(ctx):
+            plain = dest / f'romfs-patches-{style}'
             remove(plain)
-            rep.warning('warn.xbox_prompts_failed', code=code, log=str(log))
+            code, log = run_tool(ctx, f'prepare-{style}', layout.tools / 'make_romfs_patches.py',
+                                 ['--version', version_tag(game_version(ctx)), '--romfs', dest / 'romfs', '--out', plain,
+                                  '--prompts', style, *pc_binds(dest)])
+            if code:
+                remove(plain)
+                failed = failed or (code, log)
+        if failed:
+            rep.warning('warn.xbox_prompts_failed', code=failed[0], log=str(failed[1]))
             return {'failed': True}
         return {}
 
@@ -1728,8 +1795,8 @@ def shape_hud(size, hud):
 
 class Shapes(Step):
     """romfs-patches-<w>x<h> (the UI laid out for a shape, make_romfs_patches.py --aspect) and, with Xbox, PlayStation or
-    PC prompts
-    in totk.ini, romfs-patches-<style>-<w>x<h> (that layout with those prompts), for the shapes this player needs:
+    PC prompts, or prompts = auto (every style on 1.4.3, Nintendo's too: the live folder), in totk.ini,
+    romfs-patches-<style>-<w>x<h> (that layout with those prompts), for the shapes this player needs:
     those of the connected displays and of the totk.ini output_res, one folder per shape (installer/screens.py; the
     game maps its resolution to the folder in runtime/romfs.c overlay_init). A setup before this step wrote all 15
     sizes for every prompts style, 64 folders. The key holds the shapes, prompts style and selected HUD width, so a run after a
@@ -1741,13 +1808,14 @@ class Shapes(Step):
 
     def wanted(self, ctx):
         if not hasattr(ctx, 'shapes_wanted'):
-            ctx.shapes_wanted = screens.wanted(ctx.dest)
+            ctx.shapes_wanted = screens.wanted(ctx.dest, live=live_prompts(ctx))
         return ctx.shapes_wanted
 
     def key(self, ctx):
         sizes, style = self.wanted(ctx)
-        # The pc prompts' shaped folders are drawn from the same bindings as romfs-patches-pc, so they follow its key
-        prompts = ctx.keys.get('pc_prompts', '') if style == 'pc' else ''
+        # The pc and live prompts' shaped folders are drawn from the same bindings as romfs-patches-pc and
+        # romfs-patches-live, so they follow their key
+        prompts = ctx.keys.get('pc_prompts', '') if style in ('pc', 'live') else ''
         # Without a capped folder to write (hud_width full, or no shape wider than the cap) the key stays the one a
         # setup before hud_width wrote, so an existing install does not prepare its shaped folders again
         hud = hud_width(ctx.dest)
@@ -1756,8 +1824,8 @@ class Shapes(Step):
         return fingerprint('shapes-3', ctx.keys.get('prepare', ''), prompts, style or 'nintendo', hud, *sizes)
 
     def current(self, ctx, record):
-        return not record.get('failed') and all((ctx.dest / name / 'manifest.tsv').is_file()
-                                               for name in record.get('folders', []))
+        version = version_tag(game_version(ctx))
+        return not record.get('failed') and all(overlay_present(ctx.dest / name, version) for name in record.get('folders', []))
 
     def run(self, ctx):
         layout, rep, dest = ctx.layout, ctx.reporter, ctx.dest
@@ -1791,7 +1859,7 @@ class Shapes(Step):
                 code, log = run_tool(ctx, f'shapes-{style}', layout.tools / 'make_romfs_patches.py',
                                      ['--version', version, '--romfs', dest / 'romfs', '--out', out, '--prompts', style,
                                       '--aspect', size, *hud_args, '--reuse', plain,
-                                      *(pc_binds(dest) if style == 'pc' else ())])
+                                      *(pc_binds(dest) if style in ('pc', 'live') else ())])
                 if code:
                     remove(out)
                     failed = failed or (code, log)

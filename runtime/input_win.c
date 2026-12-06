@@ -281,6 +281,25 @@ void ikb_pointer_set(float nx, float ny) {
     if (ClientToScreen(h, &p)) SetCursorPos(p.x, p.y);
 }
 
+// The part of a pixel a move left over is kept for the next one, so a slow finger still moves the pointer. Its callers
+// (input.c touchpad_poll, menu_cursor.c set_pointer) all run on the game thread, which is why rem_x and rem_y are plain.
+void ikb_pointer_move(float dnx, float dny) {
+    static float rem_x, rem_y;
+    HWND h = gfx_window_handle();
+    RECT r;
+    POINT p;
+    if (!h || GetForegroundWindow() != h || !GetClientRect(h, &r) || r.right < 1 || r.bottom < 1 || !GetCursorPos(&p) ||
+        !ScreenToClient(h, &p))
+        return;
+    float fx = dnx * (float)r.right + rem_x, fy = dny * (float)r.bottom + rem_y;
+    LONG mx = (LONG)fx, my = (LONG)fy, x = p.x + mx, y = p.y + my;
+    rem_x = fx - (float)mx, rem_y = fy - (float)my;
+    if (x < 0 || x >= r.right) x = x < 0 ? 0 : r.right - 1, rem_x = 0;
+    if (y < 0 || y >= r.bottom) y = y < 0 ? 0 : r.bottom - 1, rem_y = 0;
+    p.x = x, p.y = y;
+    if (ClientToScreen(h, &p)) SetCursorPos(p.x, p.y);
+}
+
 uint32_t ikb_mouse_travel(void) { return (uint32_t)mouse_travel; }
 
 void ikb_mouse_take(int32_t *dx, int32_t *dy) {

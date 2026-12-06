@@ -59,6 +59,7 @@ int plat_screen_size(int *w, int *h) { (void)w; (void)h; return 0; }
 int romfs_shaped_prompts_ready(const char *folder, unsigned w, unsigned h) {
     (void)folder; (void)w; (void)h; return 0;
 }
+const int rt_game_version = 143;   // cfg.c shape_keeps_prompts
 void rt_log(const char *fmt, ...) { (void)fmt; }
 __attribute__((noreturn)) void rt_fatal(const char *fmt, ...) {
     va_list ap;
@@ -82,6 +83,7 @@ void vk_pipeline_save(void) { pipelines++; }
 void playtime_save(void) { playtimes++; }
 void prof_write(void) { profiles++; }
 void input_record_save(void) {}
+void input_exit(void) {}
 int plat_setenv(const char *name, const char *value) {
     check(!strcmp(name, "TOTK_REEXEC") && !value, "restart clears reexec setting");
     cleared_reexec++;

@@ -479,6 +479,11 @@
 # rumble_strength = 130
 # rumble_curve = 0.6
 # rumble_triggers = 0
+# DualSense adaptive triggers (1 = on): while Link has the bow in hand (game 1.4.3 only), the right trigger of a
+# DualSense or DualSense Edge pushes back like a bowstring and gives way about half way down, where ZR counts as
+# pressed. It goes back to normal when the bow goes away, while the menu is open and when the game ends. Other
+# controllers are not affected. Changes while the game runs take effect at once.
+# adaptive_triggers = 1
 # Which gamepad button is Switch A: nintendo (by position: east A, south B, west Y, north X), xbox (south A, east B,
 # west X, north Y, as an Xbox pad labels them; cross A on a PlayStation pad) or auto (nintendo for a pad with Nintendo
 # labels, xbox for the others). The bind_ lines below apply on top. Changes while the game runs take effect at once.
@@ -492,9 +497,28 @@
 # and A B X Y as labelled on the button pad_layout presses: with nintendo, A shows as B and X as Y), playstation
 # (○ × △ □, L1 R1 L2 R2, Options and Share, on the button pad_layout presses: with nintendo, A shows as ○), or pc
 # (the key or mouse button the keyboard defaults press each button with: E, Shift, Space, left click, Q, R, right
-# click, F, Tab, M, 1 to 4, W A S D, Ctrl, C, and the mouse for the right stick, whatever pad_layout). Read at start
-# (docs/controls.md, "Xbox and PlayStation button prompts", "PC button prompts").
+# click, F, Tab, M, 1 to 4, W A S D, Ctrl, C, and the mouse for the right stick, whatever pad_layout). auto, on game
+# 1.4.3, follows the input you use while you play: the prompts of the controller whose button, trigger, stick (past half
+# way) or touchpad you used last (playstation for a PlayStation pad, nintendo for a Switch pad, xbox for an Xbox pad or
+# any other gamepad), pc after a key, a mouse click or a mouse move, at most twice a second. It starts with the
+# controller connected when the game starts (pc without a gamepad, nintendo with input = none). The action prompt's
+# diamond (its letters and shape) follows too. On 1.4.3 nintendo, xbox, playstation and pc load the same prompt files as
+# auto (nintendo is their game's-own variant), so changing between any of them, auto and pad_layout shows at once with
+# no restart. Under auto the style follows what you use in the menu too (a key or the mouse
+# there shows pc, a pad button that pad's style), so the menu's "now:" updates as you go. Where
+# that cannot run (another game version, the live prompt files missing or damaged; the log says why) each value loads
+# its own style's files at start and auto picks one style for the controller connected then, and a controller connected
+# later changes nothing until the next start. On 1.4.3 a fresh install has no per-style files: until the game has made
+# the live ones again in the background (next start) the Switch prompts show, and only an install an earlier setup
+# made keeps its per-style files to fall back on. Read at start on the other game versions and where live cannot run:
+# there changing it takes a restart (docs/controls.md, "Xbox and PlayStation button prompts", "PC button prompts").
 # prompts = nintendo
+# 1 (default): on game 1.4.3 the prompts above switch while the game runs. 0 turns that off and the game behaves as it did
+# before: prompts = nintendo loads the plain romfs-patches, xbox, playstation and pc their per-style folders (a fresh
+# install has only the live one: the game makes the missing folder in the background for the next start, the Switch
+# prompts show until then), and auto picks one style for the controller connected at start. With 0 a change of prompts or
+# pad_layout takes a restart. No effect on the other game versions. Read at start.
+# live_prompts = 1
 # Gamepad stick dead zone in percent of full deflection (0 to 50). Raise it for a stick that drifts: inside the circle
 # the stick reads centred, and the rest of its travel is scaled to start there.
 # stick_deadzone = 8
@@ -519,6 +543,14 @@
 # it is bound to (Y by default). Needs menu_cursor = 1, which finds the map. 0 (the default) leaves the left button on
 # its binding there, one key per controller button. Changes while the game runs.
 # map_click = 0
+# The touchpad of a controller that has one (DualSense, DualShock 4) as a mouse, in the game's menus and on the Purah
+# Pad's map, 1.4.3 only.
+# 1 (the default): the finger moves the menus' pointer (a swipe across the pad is 60% of the window's width) and the
+# map's cursor like a laptop's touchpad, and the touchpad's click is the left mouse button there (A on the item under the
+# pointer; on the map what the left button does, see map_click) unless the touchpad is bound to a button (bind_touchpad):
+# then the click stays on that button and only the motion acts. In gameplay it does nothing new. 0 leaves the touchpad
+# as it is, its click on its binding. Changes while the game runs.
+# touchpad_mouse = 1
 # The mouse buttons in dialogue, 1.4.3 only. 1: while a dialogue box is open left click presses B (it continues the
 # text and skips its scroll) and right click presses A, instead of their bindings (Y by default, which opens the
 # dialogue log, and ZL). Dialogue choices keep the pointer, where left click picks. Works with menu_cursor = 0 too. The

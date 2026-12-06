@@ -1246,8 +1246,10 @@ site qstamp  main 6e1324 540000c1 540000c8            # b.ne 0x6e133c -> b.hi 0x
 
 # Function-entry hooks (FN_ENTER, runtime/cpu.h): only these functions check g_fnprof on entry, the others carry no
 # hook. main+0x585bd0 sets the render size (runtime/resolution.c SET_RENDER_SIZE): res_fn_hit takes the renderer from
-# the game's own call at start, so a DLSS mode can change while the game runs.
+# the game's own call at start, so a DLSS mode can change while the game runs. main+0x26a1c is nn::ui2d::Layout::Calculate
+# (x0 = the layout): runtime/prompts_diamond.c changes the action prompt's diamond there, on the thread that calculates it.
 hook main 585bd0
+hook main 26a1c
 
 # Sound command lists above 200 updates a second (issue #337): as in patches-v121.txt, which also says when the game's
 # guard fires. The audio thread's check of the command ring is main+0x148aec, which wants x8 = the engine (as 0x148ae0

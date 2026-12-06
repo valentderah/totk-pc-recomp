@@ -238,6 +238,7 @@ static void svc_body(Cpu *c, uint32_t imm, uint64_t pc) {
         vk_pipeline_save();
         playtime_save();
         input_record_save();
+        input_exit();
         prof_write();
         fflush(NULL);
         if (svc_test_exit_hook) return svc_test_exit_hook(0);

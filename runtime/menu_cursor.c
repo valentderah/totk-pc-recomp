@@ -20,6 +20,9 @@
 //
 // Only while keyboard and mouse are the device used last (input_kbm_last): a gamepad player sees the menus unchanged.
 // TOTK_MENU_CURSOR (live, default 1): 0 leaves the menus to the keys and the pad.
+// The touchpad of a DualSense or DualShock 4 is a mouse here (TOTK_TOUCHPAD_MOUSE, input.c touchpad_poll): its finger
+// moves the pointer through ikb_pointer_move, which this file reads as it reads the mouse's, and its click is the left
+// button below (input_touchpad_left). A finger moving counts as mouse use, so the pointer comes to a menu it moves in.
 //
 // With TOTK_MAP_CLICK=1 (live, default 0: one key per controller button) input.c makes the left mouse button A on the
 // map (menu_cursor_map), so a click acts at the map's cursor. The map is found while TOTK_MENU_CURSOR is on, and with
@@ -189,13 +192,19 @@ enum { SM_COUNT = 0x8, SM_SCREENS = 0x10 };
 #define DIALOGUE_SCREEN "MessageDialog_00"   // the box a character's lines and the game's messages are shown in
 #define DIALOGUE_GAP_MS 500                  // how long after the box closed a click is still the dialogue's
 static uint64_t dialogue_scr;                // game thread only
-static int map_open(int *strip, int *camera) {
+// The screen manager's array of screen pointers and its length; 0 when the manager or the array is not readable
+static int screen_list(uint64_t *arr, int32_t *n) {
     uint64_t sm = screen_mgr();
     if (!sm) return 0;
-    int32_t n = (int32_t)rd32(sm + SM_COUNT);
-    uint64_t arr = rd64(sm + SM_SCREENS);
+    *n = (int32_t)rd32(sm + SM_COUNT);
+    *arr = rd64(sm + SM_SCREENS);
+    return *n > 0 && *n <= 1024 && ok_at(*arr, 8ull * (uint64_t)*n);
+}
+static int map_open(int *strip, int *camera) {
+    uint64_t arr;
+    int32_t n;
     *strip = *camera = 0;
-    if (n <= 0 || n > 1024 || !ok_at(arr, 8ull * (uint64_t)n)) return 0;
+    if (!screen_list(&arr, &n)) return 0;
     const char *e = cfg_get("TOTK_MENU_CURSOR_LOG");
     int verbose = e && !strcmp(e, "1"), pad = 0, map = 0, bg = 0, pointer = 0;
     char list[1024];
@@ -446,7 +455,7 @@ void menu_cursor_poll(uint64_t *buttons) {
     // is, for up to 300 ms: releasing it there captured it again and centred it when the next tab took the focus
     int gap = !menu && !f.screen && menu_seen && now - menu_seen < 300 && ikb_foreground() && input_kbm_last();
     set_pointer(menu || gap);
-    int l = ikb_down(KEY_MOUSE_L), r = ikb_down(KEY_MOUSE_R);
+    int l = ikb_down(KEY_MOUSE_L) || input_touchpad_left(), r = ikb_down(KEY_MOUSE_R);
     int click_l = l && !held_l, click_r = r && !held_r;
     held_l = l, held_r = r;
     if (now < hold_until) {   // a click's button, held for 60 ms so the game sees one press whatever its read rate
@@ -513,6 +522,23 @@ int menu_cursor_shortcut(void) {
 // ---- The game's menus for quicksave.c, on the game thread: the same reads and focus writes as above, by name
 static void main_range(void) {
     if (!main_lo) main_lo = MOD_MAIN_BASE, main_hi = MOD_MAIN_BASE + MAIN_SIZE;
+}
+
+// For prompts_diamond.c, on any thread: 1 when the layout is the layout of one of the screens in the screen manager's list
+// (whether the screen is open or not), 0 when none is, -1 when the list cannot be read (the manager is not made yet, or
+// an entry is neither empty nor an object of the game): nothing is known then
+int menu_cursor_layout_listed(uint64_t layout) {
+    main_range();
+    uint64_t arr;
+    int32_t n;
+    if (!screen_list(&arr, &n)) return -1;
+    for (int32_t i = 0; i < n; i++) {
+        uint64_t scr = rd64(arr + 8ull * (uint64_t)i);
+        if (!scr) continue;   // an empty entry of the array
+        if (!game_object(scr, SCR_REQUEST + 1)) return -1;
+        if (rd64(scr + SCR_LAYOUT) == layout) return 1;
+    }
+    return 0;
 }
 // nn::ui2d::Pane: its name (+0xb0, 24 characters) and its children, an intrusive list whose links (+0x8 in each
 // child) start at +0x20

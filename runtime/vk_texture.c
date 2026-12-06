@@ -24,6 +24,7 @@
 #include "nvn_api.h"
 #include "nvn_hmap.h"
 #include "nvn_tex.h"
+#include "prompts_live.h"
 #include "tex.h"
 #include "vk.h"
 #include "vk_dlaa.h"
@@ -1745,6 +1746,10 @@ void vk_texture_register(int id, const tex_t *t, const view_t *v) {
     }
     TexSlot *s = &tslots[id];
     s->t = *t;
+    // live button prompts: the guide's images are recognised here, when the game puts them in a descriptor pool (before
+    // any draw samples them), by their bytes; prompts_live.c rewrites them when the prompt style changes
+    if (t->d.width == 108 && t->d.height == 108 && t->mem)
+        prompts_live_texture_seen(t->d.format, t->d.width, t->d.height, t->d.levels, (uintptr_t)t->mem, t->L.size);
     s->used = 1;
     s->ce = NULL;
     if (!++reg_serial) reg_serial = 1;

@@ -313,6 +313,9 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Lower values make weak vibration stronger.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Trigger vibration (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Vibrates the triggers of an Xbox controller too.",
+    [UI_MENU_ADAPTIVE_TRIGGERS] = "Adaptive triggers (DualSense)",
+    [UI_MENU_ADAPTIVE_TRIGGERS_DESC] = "The right trigger of a DualSense pushes back like a bowstring while Link has "
+                                       "the bow in hand.",
     [UI_MENU_PAD_LAYOUT] = "Button layout",
     [UI_MENU_PAD_LAYOUT_DESC] = "Which button is A. Nintendo: the right one, as on a Switch. Xbox: the bottom one, as "
                                 "labelled on an Xbox controller (cross on a PlayStation controller). Automatic picks "
@@ -322,15 +325,7 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_PAD_LAYOUT_XBOX] = "Xbox (A bottom)",
     [UI_MENU_PAD_LAYOUT_IN_USE] = "in use: %s",
     [UI_MENU_PROMPTS] = "Button prompts",
-    [UI_MENU_PROMPTS_DESC] = "Which controller's buttons the game's prompts show. Nintendo: the game's own. Xbox: LB, "
-                             "RB, LT, RT, Menu, View and a d-pad cross, and A, B, X and Y as labelled on the button "
-                             "the layout above presses (with Nintendo (A right) the right button is labelled B, so the "
-                             "prompts for A show B). PlayStation: the shapes on a PlayStation pad (○ × △ □, L1, R1, "
-                             "L2, R2, Options and Share), on the button the layout above presses. PC: the keys and "
-                             "mouse buttons of the keyboard's default layout (E, Shift, Space, left click...) and the "
-                             "mouse for the camera. The game reads its prompts at start, so they change after a "
-                             "restart. They are part of the game's files, so a button you remap in Controls keeps its "
-                             "old prompt on screen.",
+    [UI_MENU_PROMPTS_DESC] = "Changes the button icons shown in the game.",
     [UI_MENU_PROMPTS_NINTENDO] = "Nintendo", [UI_MENU_PROMPTS_XBOX] = "Xbox",
     [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation", [UI_MENU_PROMPTS_PC] = "PC",
     [UI_MENU_PROMPTS_MISSING] = "prompt files missing: run the setup again",
@@ -345,6 +340,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_SHAPE_PREPARE_FAILED] = "the setup's tools did not start: run the setup again",
     [UI_MENU_PROMPTS_OFF_MODS] = "off: a RomFS mod replaces their files",
     [UI_MENU_PROMPTS_OFF_PATCHES] = "off while TOTK_ROMFS_PATCHES is set",
+    [UI_MENU_PROMPTS_AUTO_LIVE] = "follows the controller you use (now: %s)",
+    [UI_MENU_PROMPTS_LIVE_OFF] = "live switching is off (see the log); prompts stay as at start",
     [UI_MENU_RESTART] = "Restart now",
     [UI_MENU_RESTART_DESC] = "Closes the game and starts it again with the new prompts. Progress since your last save "
                              "is lost.",
@@ -363,6 +360,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_MENU_CURSOR_DESC] = "In the game's own menus (title, inventory, shops, dialogue choices) the pointer shows: the item under it is selected, left click confirms, right click goes back. Only after the mouse or a key was used last, so a gamepad sees the menus unchanged (game 1.4.3).",
     [UI_MENU_MAP_CLICK] = "Left click on the map",
     [UI_MENU_MAP_CLICK_DESC] = "On the Purah Pad's map, the left mouse button presses A at the map's cursor instead of the button it is bound to (Y by default). Needs Mouse in the game's menus (game 1.4.3).",
+    [UI_MENU_TOUCHPAD_MOUSE] = "Touchpad as a mouse",
+    [UI_MENU_TOUCHPAD_MOUSE_DESC] = "The touchpad of a controller that has one (DualSense, DualShock 4) moves the pointer in the game's own menus and the cursor on the Purah Pad's map, and its click is the left mouse button there, unless the touchpad is bound to a button. Elsewhere it does nothing new (game 1.4.3).",
     [UI_MENU_DIALOGUE_CLICK] = "Clicks in dialogue",
     [UI_MENU_DIALOGUE_CLICK_DESC] = "While a dialogue box is open, left click presses B (it continues the text and skips its scroll) and right click presses A, instead of the buttons they are bound to (Y by default, which opens the dialogue log, and ZL). Dialogue choices keep the pointer: left click picks (game 1.4.3).",
     [UI_MENU_POINTER_IMAGE] = "Game pointer",
@@ -994,6 +993,9 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Чем ниже значение, тем сильнее слабая вибрация.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Вибрация триггеров (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Вибрация и в триггерах контроллера Xbox.",
+    [UI_MENU_ADAPTIVE_TRIGGERS] = "Адаптивные триггеры (DualSense)",
+    [UI_MENU_ADAPTIVE_TRIGGERS_DESC] = "Правый триггер DualSense сопротивляется, как тетива, пока Линк держит лук в "
+                                       "руках.",
     [UI_MENU_PAD_LAYOUT] = "Раскладка кнопок",
     [UI_MENU_PAD_LAYOUT_DESC] = "Какая кнопка работает как A. Nintendo: правая, как на Switch. Xbox: нижняя, как "
                                 "подписано на контроллере Xbox (крест на контроллере PlayStation). Автоматически: "
@@ -1003,15 +1005,7 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_PAD_LAYOUT_XBOX] = "Xbox (A снизу)",
     [UI_MENU_PAD_LAYOUT_IN_USE] = "сейчас: %s",
     [UI_MENU_PROMPTS] = "Подсказки кнопок",
-    [UI_MENU_PROMPTS_DESC] = "Кнопки какого контроллера показывают подсказки игры. Nintendo: как в самой игре. Xbox: "
-                             "LB, RB, LT, RT, Menu, View и крестовина, а A, B, X и Y подписаны так же, как кнопка, "
-                             "которую нажимает раскладка выше (в Nintendo (A справа) правая кнопка подписана B, и "
-                             "подсказки A показывают B). PlayStation: символы геймпада PlayStation (○ × △ □, L1, R1, "
-                             "L2, R2, Options и Share) на кнопке, которую нажимает раскладка выше. PC: клавиши и "
-                             "кнопки мыши стандартной раскладки клавиатуры (E, Shift, пробел, левый клик...) и мышь "
-                             "для камеры. Игра читает подсказки при запуске, так что они меняются после перезапуска. "
-                             "Подсказки записаны в файлах игры, поэтому у кнопки, переназначенной на вкладке "
-                             "управления, на экране остаётся прежняя подсказка.",
+    [UI_MENU_PROMPTS_DESC] = "Меняет значки кнопок в игре.",
     [UI_MENU_PROMPTS_NINTENDO] = "Nintendo", [UI_MENU_PROMPTS_XBOX] = "Xbox",
     [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation", [UI_MENU_PROMPTS_PC] = "PC",
     [UI_MENU_PROMPTS_MISSING] = "нет файлов подсказок: запустите установку снова",
@@ -1026,6 +1020,8 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_SHAPE_PREPARE_FAILED] = "инструменты установщика не запустились: запустите установщик снова",
     [UI_MENU_PROMPTS_OFF_MODS] = "выкл.: мод RomFS заменяет их файлы",
     [UI_MENU_PROMPTS_OFF_PATCHES] = "выкл., пока задан TOTK_ROMFS_PATCHES",
+    [UI_MENU_PROMPTS_AUTO_LIVE] = "следует за используемым контроллером (сейчас: %s)",
+    [UI_MENU_PROMPTS_LIVE_OFF] = "смена на лету выкл. (см. журнал); подсказки как при запуске",
     [UI_MENU_RESTART] = "Перезапустить сейчас",
     [UI_MENU_RESTART_DESC] = "Закрывает игру и запускает её снова с новыми подсказками. Прогресс после последнего "
                              "сохранения будет потерян.",
@@ -1044,6 +1040,8 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_MENU_CURSOR_DESC] = "В меню самой игры (заставка, инвентарь, магазины, варианты ответа) появляется указатель: пункт под ним выбирается, левый щелчок подтверждает, правый возвращает назад. Только если последними использовались мышь или клавиатура, поэтому с геймпадом меню не меняются (версия игры 1.4.3).",
     [UI_MENU_MAP_CLICK] = "Левый щелчок на карте",
     [UI_MENU_MAP_CLICK_DESC] = "На карте игры левая кнопка мыши нажимает A у курсора карты, а не назначенную ей кнопку (по умолчанию Y). Нужна «Мышь в меню игры» (версия игры 1.4.3).",
+    [UI_MENU_TOUCHPAD_MOUSE] = "Тачпад как мышь",
+    [UI_MENU_TOUCHPAD_MOUSE_DESC] = "Тачпад геймпада, у которого он есть (DualSense, DualShock 4), двигает указатель в меню самой игры и курсор на карте игры, а его нажатие там — левая кнопка мыши, если тачпад не назначен на кнопку. В остальных местах он ничего нового не делает (версия игры 1.4.3).",
     [UI_MENU_DIALOGUE_CLICK] = "Щелчки в диалоге",
     [UI_MENU_DIALOGUE_CLICK_DESC] = "Пока открыто окно диалога, левый щелчок нажимает B (продолжает текст и пропускает его прокрутку), а правый — A, вместо назначенных им кнопок (по умолчанию Y, она открывает журнал диалога, и ZL). В вариантах ответа по-прежнему работает указатель: левый щелчок выбирает (версия игры 1.4.3).",
     [UI_MENU_POINTER_IMAGE] = "Игровой курсор",
@@ -1574,6 +1572,9 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Valores menores deixam a vibração fraca mais forte.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Vibração dos gatilhos (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Também vibra os gatilhos de um controle de Xbox.",
+    [UI_MENU_ADAPTIVE_TRIGGERS] = "Gatilhos adaptativos (DualSense)",
+    [UI_MENU_ADAPTIVE_TRIGGERS_DESC] = "O gatilho direito do DualSense resiste como a corda de um arco enquanto o Link "
+                                       "está com o arco em mãos.",
     [UI_MENU_PAD_LAYOUT] = "Layout dos botões",
     [UI_MENU_PAD_LAYOUT_DESC] = "Qual botão é o A. Nintendo: o da direita, como no Switch. Xbox: o de baixo, como "
                                 "indicado no controle de Xbox (cruz no controle de PlayStation). Automático escolhe "
@@ -1867,15 +1868,7 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_HDR_UI] = "Brilho do HUD e do menu",
     [UI_MENU_HDR_UI_DESC] = "Nits do branco do HUD e deste menu.",
     [UI_MENU_PROMPTS] = "Ícones de botões",
-    [UI_MENU_PROMPTS_DESC] = "Os botões de qual controle os ícones do jogo mostram. Nintendo: os do próprio jogo. "
-                             "Xbox: LB, RB, LT, RT, Menu, Exibir e uma cruz direcional, e A, B, X e Y com a letra do "
-                             "botão que o layout acima aperta (com Nintendo (A à direita) o botão da direita tem a "
-                             "letra B, então os ícones de A mostram B). PlayStation: os símbolos de um controle "
-                             "PlayStation (○ × △ □, L1, R1, L2, R2, Options e Share), no botão que o layout acima "
-                             "aperta. PC: as teclas e os botões do mouse do layout padrão do teclado (E, Shift, "
-                             "Espaço, clique esquerdo...) e o mouse para a câmera. O jogo lê os ícones ao iniciar, "
-                             "então eles mudam depois de reiniciar. Eles fazem parte dos arquivos do jogo, então um "
-                             "botão remapeado em Controles continua com o ícone antigo na tela.",
+    [UI_MENU_PROMPTS_DESC] = "Muda os ícones dos botões mostrados no jogo.",
     [UI_MENU_PROMPTS_NINTENDO] = "Nintendo",
     [UI_MENU_PROMPTS_XBOX] = "Xbox",
     [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation",
@@ -1888,6 +1881,8 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_MENU_CURSOR_DESC] = "Nos menus do próprio jogo (título, inventário, lojas, escolhas de diálogo) o ponteiro aparece: o item sob ele fica selecionado, o clique esquerdo confirma e o direito volta. Só depois de usar o mouse ou uma tecla por último, então com um controle os menus ficam como antes (jogo 1.4.3).",
     [UI_MENU_MAP_CLICK] = "Clique esquerdo no mapa",
     [UI_MENU_MAP_CLICK_DESC] = "No mapa do jogo, o botão esquerdo do mouse aperta A no cursor do mapa, em vez do botão ao qual está atribuído (Y por padrão). Requer Mouse nos menus do jogo (jogo 1.4.3).",
+    [UI_MENU_TOUCHPAD_MOUSE] = "Touchpad como mouse",
+    [UI_MENU_TOUCHPAD_MOUSE_DESC] = "O touchpad de um controle que tenha um (DualSense, DualShock 4) move o ponteiro nos menus do próprio jogo e o cursor no mapa do jogo, e o clique dele é ali o botão esquerdo do mouse, a menos que o touchpad esteja atribuído a um botão. Em outros lugares ele não faz nada de novo (jogo 1.4.3).",
     [UI_MENU_DIALOGUE_CLICK] = "Cliques no diálogo",
     [UI_MENU_DIALOGUE_CLICK_DESC] = "Enquanto uma caixa de diálogo está aberta, o clique esquerdo aperta B (continua o texto e pula a rolagem) e o direito aperta A, em vez dos botões aos quais estão atribuídos (Y por padrão, que abre o registro do diálogo, e ZL). As escolhas de diálogo continuam com o ponteiro: o clique esquerdo escolhe (jogo 1.4.3).",
     [UI_MENU_POINTER_IMAGE] = "Ponteiro do jogo",
@@ -1915,6 +1910,8 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_SHAPE_PREPARE_FAILED] = "as ferramentas do instalador não abriram: rode o instalador de novo",
     [UI_MENU_PROMPTS_OFF_MODS] = "desligados: um mod de RomFS substitui os arquivos deles",
     [UI_MENU_PROMPTS_OFF_PATCHES] = "desligados enquanto TOTK_ROMFS_PATCHES está definido",
+    [UI_MENU_PROMPTS_AUTO_LIVE] = "acompanha o controle que você usa (agora: %s)",
+    [UI_MENU_PROMPTS_LIVE_OFF] = "troca ao vivo desligada (veja o log); ícones como na abertura",
     [UI_MENU_RESTART] = "Reiniciar agora",
     [UI_MENU_RESTART_DESC] = "Fecha o jogo e o abre de novo com os novos ícones. O progresso desde o último "
                              "salvamento é perdido.",
@@ -2334,6 +2331,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "数值越低，弱振动越强。",
     [UI_MENU_RUMBLE_TRIGGERS] = "扳机振动（Xbox）",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Xbox 手柄的扳机也会振动。",
+    [UI_MENU_ADAPTIVE_TRIGGERS] = "自适应扳机（DualSense）",
+    [UI_MENU_ADAPTIVE_TRIGGERS_DESC] = "林克手持弓时，DualSense 的右扳机会像弓弦一样产生阻力。",
     [UI_MENU_PAD_LAYOUT] = "按键布局",
     [UI_MENU_PAD_LAYOUT_DESC] = "哪个按键是 A。Nintendo：右侧按键，与 Switch 相同。Xbox：下方按键，"
                                 "与 Xbox 手柄上的标注一致（PlayStation 手柄上为叉键）。自动："
@@ -2692,11 +2691,7 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_HDR_UI] = "HUD 和菜单亮度",
     [UI_MENU_HDR_UI_DESC] = "HUD 和本菜单白色的尼特值。",
     [UI_MENU_PROMPTS] = "按键提示",
-    [UI_MENU_PROMPTS_DESC] = "游戏的按键提示显示哪种手柄的按键。Nintendo：游戏原有的提示。Xbox：LB、RB、LT、RT、Menu、View 和十字键，以及上方布局所按下的按键上标注的 "
-                             "A、B、X、Y（使用 Nintendo（A 在右）时右侧按键标为 B，因此 A 的提示显示 "
-                             "B）。PlayStation：PlayStation 手柄上的符号（○ × △ □、L1、R1、L2、R2、Options 和 Share），"
-                             "显示在上方布局所按下的按键上。PC：键盘默认布局的按键和鼠标按键（E、Shift、空格、左键……），镜头用鼠标。"
-                             "游戏在启动时读取按键提示，因此重启后才会改变。提示属于游戏文件，在“操作”中重新映射的按键在屏幕上仍显示原来的提示。",
+    [UI_MENU_PROMPTS_DESC] = "更改游戏中显示的按键图标。",
     [UI_MENU_PROMPTS_NINTENDO] = "Nintendo",
     [UI_MENU_PROMPTS_XBOX] = "Xbox",
     [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation",
@@ -2709,6 +2704,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_MENU_CURSOR_DESC] = "在游戏自身的菜单中（标题、背包、商店、对话选项）显示指针：指针下的项目被选中，左键确认，右键返回。仅在最后使用的是鼠标或键盘时生效，因此使用手柄时菜单保持不变（游戏 1.4.3）。",
     [UI_MENU_MAP_CLICK] = "在地图上左键单击",
     [UI_MENU_MAP_CLICK_DESC] = "在游戏地图上，鼠标左键在地图光标处按下 A 键，而不是按下它所绑定的按键（默认为 Y）。需要开启“在游戏菜单中使用鼠标”（游戏 1.4.3）。",
+    [UI_MENU_TOUCHPAD_MOUSE] = "触控板当作鼠标",
+    [UI_MENU_TOUCHPAD_MOUSE_DESC] = "带触控板的手柄（DualSense、DualShock 4）的触控板可在游戏自身的菜单中移动指针，在游戏地图上移动光标，按下触控板即为此处的鼠标左键；若触控板已绑定到某个按键，则除外。其他场合没有新的作用（游戏 1.4.3）。",
     [UI_MENU_DIALOGUE_CLICK] = "对话中的鼠标点击",
     [UI_MENU_DIALOGUE_CLICK_DESC] = "对话框打开时，鼠标左键按下 B 键（继续对话并跳过文字滚动），右键按下 A 键，而不是它们所绑定的按键（默认为 Y，会打开对话记录；以及 ZL）。对话选项仍使用指针：左键选择（游戏 1.4.3）。",
     [UI_MENU_POINTER_IMAGE] = "游戏指针",
@@ -2736,6 +2733,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_SHAPE_PREPARE_FAILED] = "安装程序的工具未能启动：请重新运行安装程序",
     [UI_MENU_PROMPTS_OFF_MODS] = "已关闭：RomFS 模组替换了它们的文件",
     [UI_MENU_PROMPTS_OFF_PATCHES] = "设置了 TOTK_ROMFS_PATCHES 时关闭",
+    [UI_MENU_PROMPTS_AUTO_LIVE] = "跟随你使用的手柄（当前：%s）",
+    [UI_MENU_PROMPTS_LIVE_OFF] = "实时切换已关闭（见日志）；提示保持启动时的样子",
     [UI_MENU_RESTART] = "立即重启",
     [UI_MENU_RESTART_DESC] = "关闭游戏并以新的按键提示重新启动。上次存档之后的进度将会丢失。",
     [UI_MENU_RESTART_CONFIRM] = "现在重启游戏？上次存档之后的进度将会丢失。",
@@ -3244,6 +3243,9 @@ static const char *const text_de[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Niedrigere Werte verstärken schwache Vibration.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Trigger-Vibration (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Lässt auch die Trigger eines Xbox-Controllers vibrieren.",
+    [UI_MENU_ADAPTIVE_TRIGGERS] = "Adaptive Trigger (DualSense)",
+    [UI_MENU_ADAPTIVE_TRIGGERS_DESC] = "Der rechte Trigger des DualSense spannt sich wie eine Bogensehne, solange Link "
+                                       "den Bogen in der Hand hält.",
     [UI_MENU_PAD_LAYOUT] = "Tastenbelegung",
     [UI_MENU_PAD_LAYOUT_DESC] = "Welche Taste A ist. Nintendo: die rechte, wie auf der Switch. Xbox: die untere, wie "
                                 "auf einem Xbox-Controller beschriftet (Kreuz auf einem PlayStation-Controller). "
@@ -3255,16 +3257,7 @@ static const char *const text_de[UI_TEXT_COUNT] = {
     [UI_MENU_PAD_LAYOUT_XBOX] = "Xbox (A unten)",
     [UI_MENU_PAD_LAYOUT_IN_USE] = "aktiv: %s",
     [UI_MENU_PROMPTS] = "Tastensymbole",
-    [UI_MENU_PROMPTS_DESC] = "Welche Controller-Tasten die Tastensymbole des Spiels zeigen. Nintendo: die eigenen des "
-                             "Spiels. Xbox: LB, RB, LT, RT, Menü, Ansicht und ein Steuerkreuz, dazu A, B, X und Y so, "
-                             "wie die Taste beschriftet ist, die die Tastenbelegung oben drückt (mit Nintendo (A "
-                             "rechts) ist die rechte Taste mit B beschriftet, daher zeigen die Symbole für A ein B). "
-                             "PlayStation: die Formen auf einem PlayStation-Controller (○ × △ □, L1, R1, L2, R2, "
-                             "Options und Share) auf der Taste, die die Tastenbelegung oben drückt. PC: die Tasten "
-                             "und Maustasten der Standardbelegung der Tastatur (E, Umschalt, Leertaste, "
-                             "Linksklick...) und die Maus für die Kamera. Das Spiel liest seine Symbole beim Start, "
-                             "daher ändern sie sich nach einem Neustart. Sie sind Teil der Spieldateien, daher behält "
-                             "eine Taste, die du unter Steuerung umbelegst, ihr altes Symbol auf dem Bildschirm.",
+    [UI_MENU_PROMPTS_DESC] = "Ändert die im Spiel angezeigten Tastensymbole.",
     [UI_MENU_PROMPTS_NINTENDO] = "Nintendo",
     [UI_MENU_PROMPTS_XBOX] = "Xbox",
     [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation",
@@ -3283,6 +3276,8 @@ static const char *const text_de[UI_TEXT_COUNT] = {
     [UI_MENU_SHAPE_PREPARE_FAILED] = "die Werkzeuge des Setups starteten nicht: Setup erneut ausführen",
     [UI_MENU_PROMPTS_OFF_MODS] = "aus: ein RomFS-Mod ersetzt ihre Dateien",
     [UI_MENU_PROMPTS_OFF_PATCHES] = "aus, solange TOTK_ROMFS_PATCHES gesetzt ist",
+    [UI_MENU_PROMPTS_AUTO_LIVE] = "folgt dem Controller, den du benutzt (jetzt: %s)",
+    [UI_MENU_PROMPTS_LIVE_OFF] = "Live-Wechsel aus (siehe Log); Symbole bleiben wie beim Start",
     [UI_MENU_RESTART] = "Jetzt neu starten",
     [UI_MENU_RESTART_DESC] = "Schließt das Spiel und startet es mit den neuen Symbolen erneut. Fortschritt seit dem "
                              "letzten Speichern geht verloren.",
@@ -3311,6 +3306,11 @@ static const char *const text_de[UI_TEXT_COUNT] = {
     [UI_MENU_MAP_CLICK_DESC] = "Auf der Karte des Purah-Pads drückt die linke Maustaste A am Kartencursor statt der "
                                "Taste, auf die sie gelegt ist (standardmäßig Y). Erfordert „Maus in den Spielmenüs“ "
                                "(Spiel 1.4.3).",
+    [UI_MENU_TOUCHPAD_MOUSE] = "Touchpad als Maus",
+    [UI_MENU_TOUCHPAD_MOUSE_DESC] = "Das Touchpad eines Controllers, der eines hat (DualSense, DualShock 4), bewegt in den "
+                                    "eigenen Menüs des Spiels den Zeiger und auf der Karte des Purah-Pads den Cursor; "
+                                    "sein Klick ist dort die linke Maustaste, außer das Touchpad ist auf eine Taste "
+                                    "gelegt. Sonst bewirkt es nichts Neues (Spiel 1.4.3).",
     [UI_MENU_DIALOGUE_CLICK] = "Klicks im Dialog",
     [UI_MENU_DIALOGUE_CLICK_DESC] = "Solange ein Dialogfenster offen ist, drückt Linksklick B (setzt den Text fort "
                                     "und überspringt sein schrittweises Einblenden) und Rechtsklick A, statt der "
@@ -4185,6 +4185,9 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Des valeurs plus basses renforcent les vibrations faibles.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Vibration des gâchettes (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Fait aussi vibrer les gâchettes d'une manette Xbox.",
+    [UI_MENU_ADAPTIVE_TRIGGERS] = "Gâchettes adaptatives (DualSense)",
+    [UI_MENU_ADAPTIVE_TRIGGERS_DESC] = "La gâchette droite de la DualSense résiste comme une corde d'arc tant que Link "
+                                       "tient l'arc en main.",
     [UI_MENU_PAD_LAYOUT] = "Disposition des boutons",
     [UI_MENU_PAD_LAYOUT_DESC] = "Quel bouton est A. Nintendo : celui de droite, comme sur une Switch. Xbox : celui du "
                                 "bas, comme indiqué sur une manette Xbox (croix sur une manette PlayStation). "
@@ -4196,16 +4199,7 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
     [UI_MENU_PAD_LAYOUT_XBOX] = "Xbox (A en bas)",
     [UI_MENU_PAD_LAYOUT_IN_USE] = "utilisé : %s",
     [UI_MENU_PROMPTS] = "Icônes des boutons",
-    [UI_MENU_PROMPTS_DESC] = "La manette dont les indications du jeu montrent les boutons. Nintendo : celles du jeu. "
-                             "Xbox : LB, RB, LT, RT, Menu, Affichage et une croix directionnelle, et A, B, X et Y "
-                             "tels qu'inscrits sur le bouton qu'actionne la disposition ci-dessus (avec Nintendo (A à "
-                             "droite), le bouton de droite porte l'inscription B, donc les indications pour A "
-                             "montrent B). PlayStation : les symboles d'une manette PlayStation (○ × △ □, L1, R1, L2, "
-                             "R2, Options et Share), sur le bouton qu'actionne la disposition ci-dessus. PC : les "
-                             "touches et boutons de souris de la disposition du clavier par défaut (E, Maj, Espace, "
-                             "clic gauche...) et la souris pour la caméra. Le jeu lit ses indications au démarrage, "
-                             "elles changent donc après un redémarrage. Elles font partie des fichiers du jeu, donc "
-                             "un bouton réattribué dans Commandes garde son ancienne indication à l'écran.",
+    [UI_MENU_PROMPTS_DESC] = "Change les icônes des boutons affichées dans le jeu.",
     [UI_MENU_PROMPTS_NINTENDO] = "Nintendo",
     [UI_MENU_PROMPTS_XBOX] = "Xbox",
     [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation",
@@ -4226,6 +4220,8 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
     [UI_MENU_SHAPE_PREPARE_FAILED] = "les outils de l'installation n'ont pas démarré : relancez l'installation",
     [UI_MENU_PROMPTS_OFF_MODS] = "désactivé : un mod RomFS remplace leurs fichiers",
     [UI_MENU_PROMPTS_OFF_PATCHES] = "désactivé tant que TOTK_ROMFS_PATCHES est défini",
+    [UI_MENU_PROMPTS_AUTO_LIVE] = "suit la manette que vous utilisez (actuellement : %s)",
+    [UI_MENU_PROMPTS_LIVE_OFF] = "changement en direct désactivé (voir le journal) ; icônes comme au démarrage",
     [UI_MENU_RESTART] = "Redémarrer maintenant",
     [UI_MENU_RESTART_DESC] = "Ferme le jeu et le relance avec les nouvelles icônes. La progression depuis votre "
                              "dernière sauvegarde est perdue.",
@@ -4255,6 +4251,11 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
     [UI_MENU_MAP_CLICK_DESC] = "Sur la carte de la tablette de Purah, le bouton gauche de la souris appuie sur A au "
                                "curseur de la carte au lieu du bouton qui lui est attribué (Y par défaut). Demande "
                                "Souris dans les menus du jeu (jeu 1.4.3).",
+    [UI_MENU_TOUCHPAD_MOUSE] = "Pavé tactile comme souris",
+    [UI_MENU_TOUCHPAD_MOUSE_DESC] = "Le pavé tactile d'une manette qui en a un (DualSense, DualShock 4) déplace le "
+                                    "pointeur dans les menus du jeu lui-même et le curseur sur la carte de la tablette "
+                                    "de Purah, et son clic y est le bouton gauche de la souris, sauf si un bouton est "
+                                    "attribué au pavé tactile. Ailleurs, il ne fait rien de nouveau (jeu 1.4.3).",
     [UI_MENU_DIALOGUE_CLICK] = "Clics dans les dialogues",
     [UI_MENU_DIALOGUE_CLICK_DESC] = "Quand une boîte de dialogue est ouverte, le clic gauche appuie sur B (il fait "
                                     "avancer le texte et saute son défilement) et le clic droit sur A, au lieu des "
@@ -5138,6 +5139,9 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Los valores bajos refuerzan la vibración débil.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Vibración de gatillos (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Hace vibrar también los gatillos de un mando Xbox.",
+    [UI_MENU_ADAPTIVE_TRIGGERS] = "Gatillos adaptativos (DualSense)",
+    [UI_MENU_ADAPTIVE_TRIGGERS_DESC] = "El gatillo derecho del DualSense ofrece resistencia como la cuerda de un arco "
+                                       "mientras Link lleva el arco en la mano.",
     [UI_MENU_PAD_LAYOUT] = "Distribución de botones",
     [UI_MENU_PAD_LAYOUT_DESC] = "Qué botón es A. Nintendo: el derecho, como en Switch. Xbox: el inferior, como está "
                                 "rotulado en un mando Xbox (cruz en un mando PlayStation). Automático elige Nintendo "
@@ -5148,16 +5152,7 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_MENU_PAD_LAYOUT_XBOX] = "Xbox (A abajo)",
     [UI_MENU_PAD_LAYOUT_IN_USE] = "en uso: %s",
     [UI_MENU_PROMPTS] = "Iconos de botones",
-    [UI_MENU_PROMPTS_DESC] = "De qué mando son los botones que muestran los avisos del juego. Nintendo: los del "
-                             "propio juego. Xbox: LB, RB, LT, RT, Menu, View y una cruceta, y A, B, X e Y según el "
-                             "rótulo del botón que pulsa la distribución de arriba (con Nintendo (A a la derecha) el "
-                             "botón derecho está rotulado B, así que los avisos de A muestran B). PlayStation: las "
-                             "formas de un mando PlayStation (○ × △ □, L1, R1, L2, R2, Options y Share), en el botón "
-                             "que pulsa la distribución de arriba. PC: las teclas y botones del ratón de la "
-                             "distribución predeterminada del teclado (E, Mayús, Espacio, clic izquierdo...) y el "
-                             "ratón para la cámara. El juego lee sus avisos al iniciar, así que cambian tras "
-                             "reiniciar. Forman parte de los archivos del juego, así que un botón que reasignes en "
-                             "Controles mantiene su aviso anterior en pantalla.",
+    [UI_MENU_PROMPTS_DESC] = "Cambia los iconos de los botones que muestra el juego.",
     [UI_MENU_PROMPTS_NINTENDO] = "Nintendo",
     [UI_MENU_PROMPTS_XBOX] = "Xbox",
     [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation",
@@ -5176,6 +5171,8 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_MENU_SHAPE_PREPARE_FAILED] = "las herramientas del instalador no se iniciaron: vuelve a ejecutar el instalador",
     [UI_MENU_PROMPTS_OFF_MODS] = "desactivado: un mod RomFS sustituye sus archivos",
     [UI_MENU_PROMPTS_OFF_PATCHES] = "desactivado mientras TOTK_ROMFS_PATCHES esté definido",
+    [UI_MENU_PROMPTS_AUTO_LIVE] = "sigue el mando que usas (ahora: %s)",
+    [UI_MENU_PROMPTS_LIVE_OFF] = "cambio en vivo desactivado (mira el registro); iconos como al iniciar",
     [UI_MENU_RESTART] = "Reiniciar ahora",
     [UI_MENU_RESTART_DESC] = "Cierra el juego y lo vuelve a iniciar con los nuevos iconos. Se pierde el progreso "
                              "desde tu último guardado.",
@@ -5204,6 +5201,11 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_MENU_MAP_CLICK_DESC] = "En el mapa de la tableta Sheikah, el botón izquierdo del ratón pulsa A en el cursor "
                                "del mapa en lugar del botón al que está asignado (predeterminado: Y). Requiere «Ratón "
                                "en los menús del juego» (versión 1.4.3 del juego).",
+    [UI_MENU_TOUCHPAD_MOUSE] = "Panel táctil como ratón",
+    [UI_MENU_TOUCHPAD_MOUSE_DESC] = "El panel táctil de un mando que lo tenga (DualSense, DualShock 4) mueve el puntero "
+                                    "en los menús propios del juego y el cursor en el mapa de la tableta Sheikah, y su "
+                                    "clic es allí el botón izquierdo del ratón, salvo que el panel táctil tenga un botón "
+                                    "asignado. En otros sitios no hace nada nuevo (versión 1.4.3 del juego).",
     [UI_MENU_DIALOGUE_CLICK] = "Clics en diálogos",
     [UI_MENU_DIALOGUE_CLICK_DESC] = "Mientras hay un cuadro de diálogo abierto, el clic izquierdo pulsa B (continúa "
                                     "el texto y salta su animación) y el clic derecho pulsa A, en lugar de los "
@@ -6079,6 +6081,9 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Valori più bassi rendono più forte la vibrazione debole.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Vibrazione dei grilletti (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Fa vibrare anche i grilletti di un controller Xbox.",
+    [UI_MENU_ADAPTIVE_TRIGGERS] = "Grilletti adattivi (DualSense)",
+    [UI_MENU_ADAPTIVE_TRIGGERS_DESC] = "Il grilletto destro del DualSense oppone resistenza come la corda di un arco "
+                                       "finché Link ha l'arco in mano.",
     [UI_MENU_PAD_LAYOUT] = "Disposizione dei pulsanti",
     [UI_MENU_PAD_LAYOUT_DESC] = "Quale pulsante è A. Nintendo: quello a destra, come su Switch. Xbox: quello in "
                                 "basso, come indicato su un controller Xbox (croce su un controller PlayStation). "
@@ -6090,16 +6095,7 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_PAD_LAYOUT_XBOX] = "Xbox (A in basso)",
     [UI_MENU_PAD_LAYOUT_IN_USE] = "in uso: %s",
     [UI_MENU_PROMPTS] = "Icone dei pulsanti",
-    [UI_MENU_PROMPTS_DESC] = "Di quale controller sono i pulsanti mostrati nei suggerimenti del gioco. Nintendo: "
-                             "quelli del gioco. Xbox: LB, RB, LT, RT, Menu, View e una croce, e A, B, X e Y come "
-                             "indicati sul pulsante che preme la disposizione sopra (con Nintendo (A a destra) il "
-                             "pulsante destro è indicato come B, quindi i suggerimenti per A mostrano B). "
-                             "PlayStation: i simboli di un controller PlayStation (○ × △ □, L1, R1, L2, R2, Options e "
-                             "Share), sul pulsante che preme la disposizione sopra. PC: i tasti e i pulsanti del "
-                             "mouse della disposizione predefinita della tastiera (E, Maiusc, Spazio, clic "
-                             "sinistro...) e il mouse per la telecamera. Il gioco legge i suggerimenti all'avvio, "
-                             "quindi cambiano dopo il riavvio. Fanno parte dei file del gioco, quindi un pulsante che "
-                             "riassegni in Comandi mantiene sullo schermo il suo vecchio suggerimento.",
+    [UI_MENU_PROMPTS_DESC] = "Cambia le icone dei pulsanti mostrate nel gioco.",
     [UI_MENU_PROMPTS_NINTENDO] = "Nintendo",
     [UI_MENU_PROMPTS_XBOX] = "Xbox",
     [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation",
@@ -6119,6 +6115,8 @@ static const char *const text_it[UI_TEXT_COUNT] = {
                                      "l'installazione",
     [UI_MENU_PROMPTS_OFF_MODS] = "disattivato: una mod RomFS sostituisce i loro file",
     [UI_MENU_PROMPTS_OFF_PATCHES] = "disattivato finché TOTK_ROMFS_PATCHES è impostato",
+    [UI_MENU_PROMPTS_AUTO_LIVE] = "segue il controller che usi (ora: %s)",
+    [UI_MENU_PROMPTS_LIVE_OFF] = "cambio dal vivo disattivato (vedi il log); icone come all'avvio",
     [UI_MENU_RESTART] = "Riavvia ora",
     [UI_MENU_RESTART_DESC] = "Chiude il gioco e lo riavvia con le nuove icone. I progressi dall'ultimo salvataggio "
                              "vanno persi.",
@@ -6147,6 +6145,11 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_MAP_CLICK_DESC] = "Sulla mappa del Purah Pad, il tasto sinistro del mouse preme A sul cursore della "
                                "mappa invece del pulsante a cui è assegnato (Y per impostazione predefinita). "
                                "Richiede «Mouse nei menu del gioco» (gioco 1.4.3).",
+    [UI_MENU_TOUCHPAD_MOUSE] = "Touchpad come mouse",
+    [UI_MENU_TOUCHPAD_MOUSE_DESC] = "Il touchpad di un controller che ne ha uno (DualSense, DualShock 4) muove il "
+                                    "puntatore nei menu del gioco stesso e il cursore sulla mappa del Purah Pad, e il "
+                                    "suo clic è lì il tasto sinistro del mouse, a meno che al touchpad non sia "
+                                    "assegnato un pulsante. Altrove non fa nulla di nuovo (gioco 1.4.3).",
     [UI_MENU_DIALOGUE_CLICK] = "Clic nei dialoghi",
     [UI_MENU_DIALOGUE_CLICK_DESC] = "Mentre è aperto un riquadro di dialogo, il clic sinistro preme B (prosegue il "
                                     "testo e ne salta lo scorrimento) e il clic destro preme A, invece dei pulsanti a "
@@ -7019,6 +7022,9 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Lagere waarden maken zwak trillen sterker.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Triggertrilling (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Laat ook de triggers van een Xbox-controller trillen.",
+    [UI_MENU_ADAPTIVE_TRIGGERS] = "Adaptieve triggers (DualSense)",
+    [UI_MENU_ADAPTIVE_TRIGGERS_DESC] = "De rechtertrigger van de DualSense biedt weerstand als een boogpees zolang "
+                                       "Link de boog vasthoudt.",
     [UI_MENU_PAD_LAYOUT] = "Knopindeling",
     [UI_MENU_PAD_LAYOUT_DESC] = "Welke knop A is. Nintendo: de rechter, zoals op een Switch. Xbox: de onderste, zoals "
                                 "gelabeld op een Xbox-controller (kruis op een PlayStation-controller). Automatisch "
@@ -7029,16 +7035,7 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
     [UI_MENU_PAD_LAYOUT_XBOX] = "Xbox (A onder)",
     [UI_MENU_PAD_LAYOUT_IN_USE] = "in gebruik: %s",
     [UI_MENU_PROMPTS] = "Knopsymbolen",
-    [UI_MENU_PROMPTS_DESC] = "Van welke controller de aanwijzingen van het spel de knoppen tonen. Nintendo: die van "
-                             "het spel zelf. Xbox: LB, RB, LT, RT, Menu, View en een richtingskruis, en A, B, X en Y "
-                             "zoals gelabeld op de knop die de knopindeling hierboven indrukt (met Nintendo (A "
-                             "rechts) heet de rechterknop B, dus de aanwijzingen voor A tonen B). PlayStation: de "
-                             "symbolen op een PlayStation-controller (○ × △ □, L1, R1, L2, R2, Options en Share), op "
-                             "de knop die de knopindeling hierboven indrukt. PC: de toetsen en muisknoppen van de "
-                             "standaardindeling van het toetsenbord (E, Shift, Spatie, linkerklik...) en de muis voor "
-                             "de camera. Het spel leest zijn aanwijzingen bij de start, dus ze veranderen na een "
-                             "herstart. Ze horen bij de spelbestanden, dus een knop die je bij Besturing omzet, houdt "
-                             "zijn oude aanwijzing op het scherm.",
+    [UI_MENU_PROMPTS_DESC] = "Verandert de knoppictogrammen die het spel toont.",
     [UI_MENU_PROMPTS_NINTENDO] = "Nintendo",
     [UI_MENU_PROMPTS_XBOX] = "Xbox",
     [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation",
@@ -7058,6 +7055,8 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
                                      "opnieuw uit",
     [UI_MENU_PROMPTS_OFF_MODS] = "uit: een RomFS-mod vervangt hun bestanden",
     [UI_MENU_PROMPTS_OFF_PATCHES] = "uit zolang TOTK_ROMFS_PATCHES is ingesteld",
+    [UI_MENU_PROMPTS_AUTO_LIVE] = "volgt de controller die je gebruikt (nu: %s)",
+    [UI_MENU_PROMPTS_LIVE_OFF] = "live wisselen staat uit (zie het logboek); symbolen blijven zoals bij de start",
     [UI_MENU_RESTART] = "Nu herstarten",
     [UI_MENU_RESTART_DESC] = "Sluit het spel en start het opnieuw met de nieuwe symbolen. Voortgang sinds je laatste "
                              "opslag gaat verloren.",
@@ -7085,6 +7084,11 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
     [UI_MENU_MAP_CLICK_DESC] = "Op de kaart van de Purah Pad drukt de linkermuisknop A in bij de cursor van de kaart, "
                                "in plaats van de knop waaraan hij is gekoppeld (standaard Y). Vereist Muis in de "
                                "spelmenu's (spel 1.4.3).",
+    [UI_MENU_TOUCHPAD_MOUSE] = "Touchpad als muis",
+    [UI_MENU_TOUCHPAD_MOUSE_DESC] = "De touchpad van een controller die er een heeft (DualSense, DualShock 4) beweegt "
+                                    "de aanwijzer in de eigen menu's van het spel en de cursor op de kaart van de Purah "
+                                    "Pad, en de klik ervan is daar de linkermuisknop, tenzij de touchpad aan een knop is "
+                                    "gekoppeld. Elders doet hij niets nieuws (spel 1.4.3).",
     [UI_MENU_DIALOGUE_CLICK] = "Klikken in dialogen",
     [UI_MENU_DIALOGUE_CLICK_DESC] = "Zolang een dialoogvenster open is, drukt linkerklik op B (de tekst gaat verder "
                                     "en het doorrollen wordt overgeslagen) en rechterklik op A, in plaats van de "
@@ -7884,6 +7888,8 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "値を下げると弱い振動が強くなります。",
     [UI_MENU_RUMBLE_TRIGGERS] = "トリガーの振動 (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Xbox コントローラーのトリガーも振動させます。",
+    [UI_MENU_ADAPTIVE_TRIGGERS] = "アダプティブトリガー (DualSense)",
+    [UI_MENU_ADAPTIVE_TRIGGERS_DESC] = "リンクが弓を構えている間、DualSense の右トリガーが弓の弦のように重くなります。",
     [UI_MENU_PAD_LAYOUT] = "ボタン配置",
     [UI_MENU_PAD_LAYOUT_DESC] = "どのボタンを A にするかです。Nintendo: Switch と同じく右のボタン。Xbox: Xbox コントローラーの表記どおり下のボタン "
                                 "(PlayStation コントローラーでは ×)。自動は、Nintendo 表記のコントローラーには Nintendo を、それ以外には Xbox "
@@ -7893,12 +7899,7 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_PAD_LAYOUT_XBOX] = "Xbox (A が下)",
     [UI_MENU_PAD_LAYOUT_IN_USE] = "使用中: %s",
     [UI_MENU_PROMPTS] = "ボタン表示",
-    [UI_MENU_PROMPTS_DESC] = "ゲームのボタン表示にどのコントローラーのボタンを使うかです。Nintendo: ゲーム本来の表示。Xbox: LB、RB、LT、RT、Menu、View、十字キー、そして"
-                             "上のボタン配置で押されるボタンの表記どおりの A、B、X、Y (Nintendo (A が右) では右のボタンの表記は B なので、A の表示は B "
-                             "になります)。PlayStation: PlayStation コントローラーの記号 (○ × △ □、L1、R1、L2、R2、Options、Share) "
-                             "を、上のボタン配置で押されるボタンに合わせて表示します。PC: キーボードの既定の配置のキーとマウスボタン (E、Shift、スペース、左クリック...) "
-                             "と、カメラ用のマウス。ゲームは起動時にボタン表示を読み込むため、変更は再起動後に反映されます。ボタン表示はゲームのファイ"
-                             "ルの一部なので、「操作」で割り当てを変えたボタンは、画面上では元の表示のままです。",
+    [UI_MENU_PROMPTS_DESC] = "ゲーム内に表示されるボタンアイコンを変更します。",
     [UI_MENU_PROMPTS_NINTENDO] = "Nintendo",
     [UI_MENU_PROMPTS_XBOX] = "Xbox",
     [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation",
@@ -7916,6 +7917,8 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_SHAPE_PREPARE_FAILED] = "セットアップのツールが起動しませんでした: セットアップを再実行してください",
     [UI_MENU_PROMPTS_OFF_MODS] = "オフ: RomFS の Mod がファイルを置き換えています",
     [UI_MENU_PROMPTS_OFF_PATCHES] = "TOTK_ROMFS_PATCHES が設定されている間はオフ",
+    [UI_MENU_PROMPTS_AUTO_LIVE] = "使っているコントローラーに合わせます (現在: %s)",
+    [UI_MENU_PROMPTS_LIVE_OFF] = "ライブ切り替えはオフです (ログを参照)。表示は起動時のままです",
     [UI_MENU_RESTART] = "今すぐ再起動",
     [UI_MENU_RESTART_DESC] = "ゲームを閉じ、新しいボタン表示で起動し直します。最後のセーブ以降の進行状況は失われます。",
     [UI_MENU_RESTART_CONFIRM] = "今すぐゲームを再起動しますか？最後のセーブ以降の進行状況は失われます。",
@@ -7937,6 +7940,9 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_MAP_CLICK] = "マップで左クリック",
     [UI_MENU_MAP_CLICK_DESC] = "プルアパッドのマップで、マウスの左ボタンが、割り当てられたボタン (既定では Y) の代わりに、マップのカーソル位置で A "
                                "を押します。「ゲームのメニューでマウスを使う」が必要です (ゲーム 1.4.3)。",
+    [UI_MENU_TOUCHPAD_MOUSE] = "タッチパッドをマウスとして使う",
+    [UI_MENU_TOUCHPAD_MOUSE_DESC] = "タッチパッドのあるコントローラー (DualSense、DualShock 4) のタッチパッドで、ゲーム本来のメニューのポインターとプルアパッドのマップのカーソルを動かします。そこではタッチパッドのクリックがマウスの左ボタンになります。"
+                                    "タッチパッドにボタンが割り当てられている場合は、そのボタンのままです。それ以外の場面では何も変わりません (ゲーム 1.4.3)。",
     [UI_MENU_DIALOGUE_CLICK] = "会話中のクリック",
     [UI_MENU_DIALOGUE_CLICK_DESC] = "会話ウィンドウが開いている間、左クリックで B (テキストを進め、文字送りを飛ばします)、右クリックで A を押します。割り当てられたボタン "
                                     "(既定では会話ログを開く Y と、ZL) の代わりです。会話の選択肢ではポインターのままです: 左クリックで選びます (ゲーム 1.4.3)。",
@@ -8667,6 +8673,8 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "값을 낮추면 약한 진동이 강해집니다.",
     [UI_MENU_RUMBLE_TRIGGERS] = "트리거 진동 (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Xbox 컨트롤러의 트리거도 진동시킵니다.",
+    [UI_MENU_ADAPTIVE_TRIGGERS] = "어댑티브 트리거 (DualSense)",
+    [UI_MENU_ADAPTIVE_TRIGGERS_DESC] = "링크가 활을 든 동안 DualSense의 오른쪽 트리거가 활시위처럼 저항합니다.",
     [UI_MENU_PAD_LAYOUT] = "버튼 배치",
     [UI_MENU_PAD_LAYOUT_DESC] = "어느 버튼을 A로 할지입니다. Nintendo: Switch처럼 오른쪽 버튼. Xbox: Xbox 컨트롤러 표기대로 아래 버튼(PlayStation "
                                 "컨트롤러에서는 ×). 자동은 Nintendo 표기 컨트롤러에는 Nintendo를, 그 외에는 Xbox를 고릅니다. 게임의 버튼 표시에 어느 컨트롤러를 "
@@ -8676,12 +8684,7 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_PAD_LAYOUT_XBOX] = "Xbox (A가 아래)",
     [UI_MENU_PAD_LAYOUT_IN_USE] = "사용 중: %s",
     [UI_MENU_PROMPTS] = "버튼 표시",
-    [UI_MENU_PROMPTS_DESC] = "게임의 버튼 표시가 어느 컨트롤러의 버튼을 보여 줄지입니다. Nintendo: 게임 원래 표시. Xbox: LB, RB, LT, RT, Menu, View, "
-                             "방향 패드 십자, 그리고 A, B, X, Y는 위의 버튼 배치가 누르는 버튼의 표기대로 표시합니다(Nintendo (A가 오른쪽)에서는 오른쪽 버튼이 B로 "
-                             "표기되므로 A의 표시가 B가 됩니다). PlayStation: PlayStation 컨트롤러의 기호(○ × △ □, L1, R1, L2, R2, "
-                             "Options, Share)를 위의 버튼 배치가 누르는 버튼에 표시합니다. PC: 키보드 기본 배치의 키와 마우스 버튼(E, Shift, 스페이스, 왼쪽 "
-                             "클릭...)과 카메라용 마우스. 게임은 시작할 때 버튼 표시를 읽으므로 재시작 후 바뀝니다. 버튼 표시는 게임 파일의 일부라서 '조작' 탭에서 다시 지정한 "
-                             "버튼에는 화면에 예전 표시가 남습니다.",
+    [UI_MENU_PROMPTS_DESC] = "게임에 표시되는 버튼 아이콘을 바꿉니다.",
     [UI_MENU_PROMPTS_NINTENDO] = "Nintendo",
     [UI_MENU_PROMPTS_XBOX] = "Xbox",
     [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation",
@@ -8699,6 +8702,8 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_SHAPE_PREPARE_FAILED] = "설치 프로그램의 도구가 시작되지 않았습니다: 설치를 다시 실행하세요",
     [UI_MENU_PROMPTS_OFF_MODS] = "꺼짐: RomFS 모드가 파일을 교체함",
     [UI_MENU_PROMPTS_OFF_PATCHES] = "TOTK_ROMFS_PATCHES가 설정된 동안 꺼짐",
+    [UI_MENU_PROMPTS_AUTO_LIVE] = "사용 중인 컨트롤러를 따라갑니다 (현재: %s)",
+    [UI_MENU_PROMPTS_LIVE_OFF] = "실시간 전환이 꺼져 있습니다 (로그 참조). 표시는 시작할 때 그대로입니다",
     [UI_MENU_RESTART] = "지금 재시작",
     [UI_MENU_RESTART_DESC] = "게임을 닫고 새 버튼 표시로 다시 시작합니다. 마지막 저장 이후의 진행은 사라집니다.",
     [UI_MENU_RESTART_CONFIRM] = "지금 게임을 재시작할까요? 마지막 저장 이후의 진행은 사라집니다.",
@@ -8720,6 +8725,9 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_MAP_CLICK] = "지도에서 왼쪽 클릭",
     [UI_MENU_MAP_CLICK_DESC] = "푸르아 패드의 지도에서 마우스 왼쪽 버튼이 지정된 버튼(기본값 Y) 대신 지도 커서 위치에서 A를 누릅니다. '게임 메뉴에서 마우스'가 필요합니다(게임 "
                                "1.4.3).",
+    [UI_MENU_TOUCHPAD_MOUSE] = "터치패드를 마우스로",
+    [UI_MENU_TOUCHPAD_MOUSE_DESC] = "터치패드가 있는 컨트롤러(DualSense, DualShock 4)의 터치패드로 게임 자체 메뉴의 포인터와 푸르아 패드 지도의 커서를 움직이며, 그곳에서는 터치패드 클릭이 마우스 왼쪽 버튼이 됩니다. "
+                                    "터치패드에 버튼이 지정되어 있으면 지정된 버튼이 그대로 눌립니다. 그 밖의 곳에서는 달라지는 것이 없습니다(게임 1.4.3).",
     [UI_MENU_DIALOGUE_CLICK] = "대화 중 클릭",
     [UI_MENU_DIALOGUE_CLICK_DESC] = "대화창이 열려 있는 동안 왼쪽 클릭은 B(텍스트를 진행하고 스크롤을 건너뜀)를, 오른쪽 클릭은 A를 누릅니다. 원래 지정된 버튼(기본값: 대화 "
                                     "기록을 여는 Y와 ZL) 대신입니다. 대화 선택지에서는 포인터가 그대로이며 왼쪽 클릭으로 고릅니다(게임 1.4.3).",
@@ -9434,6 +9442,8 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Giá trị thấp hơn làm rung yếu mạnh lên.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Rung cò (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Rung cả các cò của tay cầm Xbox.",
+    [UI_MENU_ADAPTIVE_TRIGGERS] = "Cò thích ứng (DualSense)",
+    [UI_MENU_ADAPTIVE_TRIGGERS_DESC] = "Cò phải của DualSense nặng tay như dây cung khi Link đang cầm cung.",
     [UI_MENU_PAD_LAYOUT] = "Bố cục nút",
     [UI_MENU_PAD_LAYOUT_DESC] = "Nút nào là A. Nintendo: nút bên phải, như trên Switch. Xbox: nút phía dưới, như ghi trên tay "
                                 "cầm Xbox (dấu X trên tay cầm PlayStation). Tự động chọn Nintendo cho tay cầm có nhãn "
@@ -9443,14 +9453,7 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
     [UI_MENU_PAD_LAYOUT_XBOX] = "Xbox (A phía dưới)",
     [UI_MENU_PAD_LAYOUT_IN_USE] = "đang dùng: %s",
     [UI_MENU_PROMPTS] = "Biểu tượng nút",
-    [UI_MENU_PROMPTS_DESC] = "Biểu tượng nút của tay cầm nào hiện trong game. Nintendo: của chính game. Xbox: LB, RB, LT, RT, "
-                             "Menu, View và chữ thập, cùng A, B, X, Y như ghi trên nút mà bố cục ở trên nhấn (với Nintendo "
-                             "(A bên phải), nút bên phải mang nhãn B, nên biểu tượng cho A hiện B). PlayStation: các hình "
-                             "trên tay cầm PlayStation (○ × △ □, L1, R1, L2, R2, Options và Share), trên nút mà bố cục ở "
-                             "trên nhấn. PC: các phím và nút chuột của bố cục bàn phím mặc định (E, Shift, Space, nhấp "
-                             "trái...) và chuột cho camera. Game đọc biểu tượng khi khởi động, nên chúng đổi sau khi khởi "
-                             "động lại. Chúng nằm trong tệp của game, nên nút bạn gán lại trong Điều khiển vẫn giữ biểu "
-                             "tượng cũ trên màn hình.",
+    [UI_MENU_PROMPTS_DESC] = "Thay đổi biểu tượng nút hiển thị trong game.",
     [UI_MENU_PROMPTS_NINTENDO] = "Nintendo", [UI_MENU_PROMPTS_XBOX] = "Xbox",
     [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation", [UI_MENU_PROMPTS_PC] = "PC",
     [UI_MENU_PROMPTS_MISSING] = "thiếu tệp biểu tượng: hãy chạy lại trình cài đặt",
@@ -9465,6 +9468,8 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
     [UI_MENU_SHAPE_PREPARE_FAILED] = "các công cụ của trình cài đặt không khởi chạy: hãy chạy lại trình cài đặt",
     [UI_MENU_PROMPTS_OFF_MODS] = "tắt: một mod RomFS thay các tệp của chúng",
     [UI_MENU_PROMPTS_OFF_PATCHES] = "tắt khi TOTK_ROMFS_PATCHES được đặt",
+    [UI_MENU_PROMPTS_AUTO_LIVE] = "theo tay cầm bạn đang dùng (hiện tại: %s)",
+    [UI_MENU_PROMPTS_LIVE_OFF] = "đổi trực tiếp đang tắt (xem nhật ký); biểu tượng giữ như lúc khởi động",
     [UI_MENU_RESTART] = "Khởi động lại ngay",
     [UI_MENU_RESTART_DESC] = "Đóng game và chạy lại với biểu tượng mới. Tiến trình từ lần lưu gần nhất sẽ mất.",
     [UI_MENU_RESTART_CONFIRM] = "Khởi động lại game ngay? Tiến trình từ lần lưu gần nhất sẽ mất.",
@@ -9482,6 +9487,8 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
     [UI_MENU_MENU_CURSOR_DESC] = "Trong menu riêng của game (tiêu đề, túi đồ, cửa hàng, lựa chọn hội thoại) con trỏ hiện ra: mục dưới nó được chọn, nhấp trái để xác nhận, nhấp phải để quay lại. Chỉ khi chuột hoặc phím được dùng gần nhất, nên tay cầm thấy menu không đổi (game 1.4.3).",
     [UI_MENU_MAP_CLICK] = "Nhấp trái trên bản đồ",
     [UI_MENU_MAP_CLICK_DESC] = "Trên bản đồ của Purah Pad, nút chuột trái nhấn A tại con trỏ bản đồ thay cho nút nó được gán (mặc định là Y). Cần bật Chuột trong menu của game (game 1.4.3).",
+    [UI_MENU_TOUCHPAD_MOUSE] = "Bàn cảm ứng như chuột",
+    [UI_MENU_TOUCHPAD_MOUSE_DESC] = "Bàn cảm ứng của tay cầm có trang bị (DualSense, DualShock 4) di chuyển con trỏ trong menu riêng của game và con trỏ bản đồ của Purah Pad, và cú nhấn bàn cảm ứng ở đó là nút chuột trái, trừ khi bàn cảm ứng đã được gán cho một nút. Ở nơi khác nó không làm gì mới (game 1.4.3).",
     [UI_MENU_DIALOGUE_CLICK] = "Nhấp chuột trong hội thoại",
     [UI_MENU_DIALOGUE_CLICK_DESC] = "Khi hộp hội thoại đang mở, nhấp trái nhấn B (tiếp tục văn bản và bỏ qua cuộn chữ) và nhấp phải nhấn A, thay cho các nút chúng được gán (mặc định là Y, mở nhật ký hội thoại, và ZL). Lựa chọn hội thoại giữ con trỏ: nhấp trái để chọn (game 1.4.3).",
     [UI_MENU_POINTER_IMAGE] = "Con trỏ game",
