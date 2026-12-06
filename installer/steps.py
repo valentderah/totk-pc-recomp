@@ -112,6 +112,30 @@ def remove(path):
         path.unlink()
 
 
+KIT_RETRY_SECONDS = 30   # how long the kit step retries a rename or delete a scanner or indexer blocks
+KIT_RETRY_PAUSE = 0.5
+
+
+def retrying(action, rep, what, seconds=None):
+    """Run action until it stops raising OSError, for at most `seconds` (KIT_RETRY_SECONDS). An antivirus scanner or the
+    search indexer opens files just written and holds them for a few seconds without FILE_SHARE_DELETE; renaming or
+    deleting a folder that contains one fails with a sharing or access error until it lets go. Each distinct failure
+    goes to the log with its OS error; the last one is raised when time runs out."""
+    deadline = time.monotonic() + (KIT_RETRY_SECONDS if seconds is None else seconds)
+    seen = None
+    while True:
+        try:
+            return action()
+        except OSError as e:
+            text = f'{what}: {e}'
+            if text != seen:
+                rep.log(f'kit: {text} (winerror {getattr(e, "winerror", None)}), retrying')
+                seen = text
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(KIT_RETRY_PAUSE)
+
+
 def replace_file(src, dst):
     """Copy src over dst through a temporary name, so a cancelled copy never leaves half a file under dst's name."""
     tmp = dst.with_name(dst.name + '.tmp')
@@ -890,8 +914,8 @@ class Kit(Step):
             return {}
         new, old = kit.with_name(layouts.KIT + '.new'), kit.with_name(layouts.KIT + '.old')
         try:
-            remove(new)   # what a cancelled or failed run left
-            remove(old)
+            retrying(lambda: remove(new), rep, f'delete {new}')   # what a cancelled or failed run left
+            retrying(lambda: remove(old), rep, f'delete {old}')
         except OSError as e:
             raise InstallError('kit.in_use', path=str(e.filename or old)) from None
         files = []
@@ -914,18 +938,25 @@ class Kit(Step):
             raise InstallError('kit.copy_failed', path=str(e.filename or new), detail=str(e)) from None
         # An open rebuild window, or a layout generator the game's settings menu started, holds files of the old kit:
         # then nothing is replaced, and the message asks to close the game and run the setup again
-        moved = False
+        # A scanner or indexer holding a file of build-kit.new blocks the rename for a few seconds, so each failed swap
+        # puts the old kit back and the swap is tried again for up to KIT_RETRY_SECONDS.
+        def swap():
+            moved = False
+            try:
+                if kit.exists():
+                    os.replace(kit, old)
+                    moved = True
+                os.replace(new, kit)
+            except OSError:
+                if moved and not kit.exists():
+                    retrying(lambda: os.replace(old, kit), rep, f'put back {kit}')   # the game keeps the kit it had
+                raise
         try:
-            if kit.exists():
-                os.replace(kit, old)
-                moved = True
-            os.replace(new, kit)
+            retrying(swap, rep, f'replace {kit}')
         except OSError:
-            if moved and not kit.exists():
-                os.replace(old, kit)   # the game keeps the kit it had
             raise InstallError('kit.in_use', path=str(kit)) from None
         try:
-            remove(old)
+            retrying(lambda: remove(old), rep, f'delete {old}', seconds=10)
         except OSError as e:
             rep.log(f'kit: the old kit stays until the next run: {e}')
         rep.log(f'kit: {len(files)} files, {total / GiB:.2f} GiB in {kit}')
