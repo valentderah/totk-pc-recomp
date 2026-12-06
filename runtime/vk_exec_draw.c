@@ -463,7 +463,9 @@ typedef struct {
 // (ok: every binding of the vertex or fragment stage, a dirty map, sets with templates, a non-empty set 0, no binding
 // built on every draw but the support buffer), the support buffer's descriptor index (sup, UINT16_MAX: none) and per set
 // the packed bytes bind_resources' set step compares (0: the set has no bindings).
-typedef struct { uint8_t ok; uint16_t sup; uint32_t bytes[2]; } BfInfo;
+// why: when not ok, the first reason bf_info found (BFL_*, the TOTK_TRACE=perf census of bind_draw).
+typedef struct { uint8_t ok, why; uint16_t sup; uint32_t bytes[2]; } BfInfo;
+enum { BFL_NOTGFX, BFL_SPARSE, BFL_SIZE, BFL_ALWAYS, BFL_EMPTY0, BFL_NOTPL, BFL_N };
 typedef struct { uint32_t n, bytes; uint8_t sup, c0, ok, np; RsPtr p[RS_PTRS]; BiMask m; BiTest *t; BiSparse *sp; RsFrag f; BfInfo bf; RsRange r[]; } RsList;
 // (program, stage, answers) -> shader, 4-way set-associative, most recently used first. A miss costs a SHA-256 of the
 // whole shader code (gfx_shader.c req_init), slow on CPUs without SHA instructions: a field frame looks up ~3000 and
@@ -1433,7 +1435,7 @@ static int texchk_mode(void) {
 // failing test is a uniform slot the pipeline reads changed (TOTK_UBO_LEAN's share). The replay thread's context only.
 enum { BFW_OK, BFW_NOBUILD, BFW_PIPE, BFW_TRANSIENT, BFW_COUNTING, BFW_LIST, BFW_GTEX, BFW_GBUF, BFW_PROG, BFW_UBO,
        BFW_SSBO, BFW_IMG, BFW_TEX, BFW_C0SS, BFW_MODES, BFW_SUPPORT, BFW_LAYOUT, BFW_SETS, BFW_N };
-static struct { uint64_t draws, bound, why[BFW_N], ubo_only, frame; } BW;
+static struct { uint64_t draws, bound, why[BFW_N], list[BFL_N], ubo_only, frame; } BW;   // list: by BFL_* (bf_info)
 
 // TOTK_TRACE=perf: the TP and BW counts per frame, once per 60 frames, at the first submission after the perf line.
 static void drawcut_perf_lines(void) {
@@ -1464,8 +1466,12 @@ static void drawcut_perf_lines(void) {
            w[BFW_TRANSIENT] / fr, w[BFW_COUNTING] / fr, w[BFW_LIST] / fr, w[BFW_GTEX] / fr, w[BFW_GBUF] / fr,
            w[BFW_PROG] / fr, w[BFW_UBO] / fr, w[BFW_SSBO] / fr, w[BFW_IMG] / fr, w[BFW_TEX] / fr, w[BFW_C0SS] / fr,
            w[BFW_MODES] / fr, w[BFW_SUPPORT] / fr, w[BFW_LAYOUT] / fr, w[BFW_SETS] / fr, BW.ubo_only / fr);
+    const uint64_t *q = BW.list;
+    rt_log("perf: frame %llu: bind fast: list refused (draws a frame): not graphics %.1f, no sparse plan %.1f, too many "
+           "bindings or sets %.1f, a binding built every draw %.1f, empty set 0 %.1f, a set without a template %.1f",
+           (unsigned long long)f, q[0] / fr, q[1] / fr, q[2] / fr, q[3] / fr, q[4] / fr, q[5] / fr);
     BW.draws = BW.bound = BW.ubo_only = 0;
-    memset(BW.why, 0, sizeof BW.why);
+    memset(BW.why, 0, sizeof BW.why), memset(BW.list, 0, sizeof BW.list);
 }
 
 void vk_exec_drawcut_begin(void) {
@@ -3444,8 +3450,10 @@ static void bf_info(const VkPipeInfo *info, RsList *l) {
     f->sup = UINT16_MAX;
     const BiSparse *x = l->sp;
     uint32_t n_sets = info->n_sets ? info->n_sets : 1, lo[2] = {0, 0}, hi[2] = {0, 0};
+    f->why = !l->m.gfx ? BFL_NOTGFX : !x->ok ? BFL_SPARSE : BFL_SIZE;
     if (!l->m.gfx || !x->ok || info->n_bindings > 128 || n_sets > 2) return;
     vk_pipe_set_ranges(info, lo, hi);
+    f->why = BFL_ALWAYS;
     for (uint32_t i = 0; i < info->n_bindings; i++) {
         if (!(l->t[i].f & BT_ALWAYS)) continue;
         if (info->bindings[i].kind != VK_PIPE_SUPPORT || info->bindings[i].count > 1 || f->sup != UINT16_MAX) return;
@@ -3454,9 +3462,11 @@ static void bf_info(const VkPipeInfo *info, RsList *l) {
     uint32_t d1 = n_sets == 2 ? (lo[1] < info->n_bindings ? x->doff[lo[1]] : x->nd) : x->nd;
     for (uint32_t s = 0; s < n_sets; s++) {
         if (hi[s] == lo[s]) {
+            f->why = BFL_EMPTY0;
             if (!s) return;   // the build pushes or writes an empty set 0 on every draw
             continue;
         }
+        f->why = BFL_NOTPL;
         if (!info->tpl[s]) return;
         f->bytes[s] = (uint32_t)((s ? x->nd - d1 : d1) * sizeof(VkDescSlot));
     }
@@ -5234,6 +5244,7 @@ static const RsList *bind_fast_counted(VkExec *ex, const VkPipeInfo *info, const
     int why = BFW_OK;
     const RsList *l = bind_fast_ok(ex, info, gt, gb, &why, 0);
     BW.bound++, BW.why[why]++;
+    if (why == BFW_LIST) BW.list[rs_list(ex, info)->bf.why]++;
     if (why == BFW_UBO && bind_fast_ok(ex, info, gt, gb, NULL, 1)) BW.ubo_only++;
     return l;
 }
