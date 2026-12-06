@@ -82,60 +82,64 @@ def fix_tcl_paths():
                 os.environ[var] = str(tcl / lib)
 
 
-def use_sun_valley(root, ui_font):
-    """Switch the window to the dark Sun Valley theme; False leaves the platform theme when it does not load.
+def use_sun_valley(root, ui_font, dark=True):
+    """Switch between the dark and light Sun Valley themes.
 
-    The theme sizes its fonts in pixels, which Tk does not scale with the display; they are turned into points (96 DPI
-    pixels * 0.75) so they grow with tk scaling like the rest of the window. Its Segoe UI Variable families exist on
-    Windows 11 only; elsewhere the fonts take `ui_font`, bold where the theme asked for Semibold. The theme's images
-    (check boxes, button and field borders) stay at their 100% pixel size.
-
-    sv.tcl answers <<ThemeChanged>> with configure_colors, whose tk_setPalette writes the theme's text and background
-    colour into every widget and into the option database, over the colours of our label styles. The binding is dropped
-    before the switch and the ttk half of configure_colors is done here."""
+    Sun Valley's theme files are loaded once. Switching themes afterwards only changes the active ttk theme; this avoids
+    recreating its named fonts and repeatedly converting their pixel sizes for Tk scaling.
+    """
+    loaded = getattr(root, '_sun_valley_loaded', False)
     try:
-        root.tk.call('source', str(SUN_VALLEY))
-        root.bind_class('Tk', '<<ThemeChanged>>', '')
+        if not loaded:
+            root.tk.call('source', str(SUN_VALLEY))
+            # Prevent sv.tcl's global Tk palette handler from overwriting our per-widget colours.
+            root.bind_class('Tk', '<<ThemeChanged>>', '')
         style = ttk.Style(root)
-        style.theme_use('sun-valley-dark')
-        c = {k: root.tk.call('set', f'ttk::theme::sv_dark::colors(-{k})')
+        theme = 'sun-valley-dark' if dark else 'sun-valley-light'
+        namespace = 'sv_dark' if dark else 'sv_light'
+        style.theme_use(theme)
+        c = {k: root.tk.call('set', f'ttk::theme::{namespace}::colors(-{k})')
              for k in ('fg', 'bg', 'disfg', 'selfg', 'selbg')}
+        field = DARK_FIELD if dark else c['bg']
         style.configure('.', background=c['bg'], foreground=c['fg'], troughcolor=c['bg'], focuscolor=c['selbg'],
                         selectbackground=c['selbg'], selectforeground=c['selfg'], insertwidth=1, insertcolor=c['fg'],
-                        fieldbackground=c['bg'], font='SunValleyBodyFont', borderwidth=0, relief='flat')
+                        fieldbackground=field, font='SunValleyBodyFont', borderwidth=0, relief='flat')
         style.map('.', foreground=[('disabled', c['disfg'])])
         style.configure('TFrame', background=c['bg'])
         style.configure('TLabel', background=c['bg'], foreground=c['fg'])
-        style.configure('TEntry', fieldbackground=DARK_FIELD, foreground=c['fg'])
-        style.configure('TCombobox', fieldbackground=DARK_FIELD, foreground=c['fg'],
+        style.configure('TEntry', fieldbackground=field, foreground=c['fg'])
+        style.configure('TCombobox', fieldbackground=field, foreground=c['fg'],
                         selectbackground=c['selbg'], selectforeground=c['selfg'])
+        style.map('TCombobox', fieldbackground=[('readonly', field), ('disabled', field)])
         style.configure('TCheckbutton', background=c['bg'], foreground=c['fg'])
-        style.configure('TProgressbar', background='#3b82f6', troughcolor=DARK_FIELD)
+        style.configure('TProgressbar', background='#3b82f6' if dark else '#0078d4', troughcolor=field)
         root.configure(background=c['bg'])
-        for cls in ('TEntry', 'TCombobox'):   # config_entry_font sets this only on fields that exist at the switch
+        for cls in ('TEntry', 'TCombobox'):
             root.option_add(f'*{cls}.font', 'SunValleyBodyFont')
     except (tk.TclError, OSError):
-        return False
-    families = set(root.tk.splitlist(root.tk.call('font', 'families')))
-    for name in root.tk.splitlist(root.tk.call('font', 'names')):
-        if not str(name).startswith('SunValley'):
-            continue
-        f = tkfont.nametofont(str(name), root=root)
-        size = int(f.cget('size'))
-        if size < 0:
-            f.configure(size=round(-size * 0.75))
-        family = f.cget('family')
-        if family not in families:
-            f.configure(family=ui_font, weight='bold' if 'Semibold' in family else 'normal')
-    return True
+        return None
 
+    if not loaded:
+        families = set(root.tk.splitlist(root.tk.call('font', 'families')))
+        for name in root.tk.splitlist(root.tk.call('font', 'names')):
+            if not str(name).startswith('SunValley'):
+                continue
+            f = tkfont.nametofont(str(name), root=root)
+            size = int(f.cget('size'))
+            if size < 0:
+                f.configure(size=round(-size * 0.75))
+            family = f.cget('family')
+            if family not in families:
+                f.configure(family=ui_font, weight='bold' if 'Semibold' in family else 'normal')
+        root._sun_valley_loaded = True
+    return c
 
 class ScrollArea(ttk.Frame):
     """A screen's content scrolls while its action bar stays outside the viewport."""
 
     def __init__(self, parent):
         super().__init__(parent)
-        background = DARK_BG
+        background = ttk.Style(parent).lookup('TFrame', 'background') or parent.winfo_toplevel().cget('background')
         self.canvas = tk.Canvas(self, width=1, height=1, borderwidth=0, highlightthickness=0, background=background)
         self.scrollbar = ttk.Scrollbar(self, orient='vertical', command=self.canvas.yview)
         self.canvas.configure(yscrollcommand=self.scrollbar.set)
@@ -205,6 +209,9 @@ class App:
         self.model = Model()
         self.process = None
         self.closing = False
+        self.dark_var = tk.BooleanVar(root, value=True)
+        self.colors = {}
+        self.scroll_areas = {}
         self.run_args = run_args or {}   # extra CLI options for tests: temp, verify
         self.log_entries = []            # events and raw lines of the run, rendered by render_log
         self.bound = []                  # (widget, option, id, params) retranslated on a language switch
@@ -230,22 +237,11 @@ class App:
         root.protocol('WM_DELETE_WINDOW', self.on_close)
         self.ui_font = 'Segoe UI' if os.name == 'nt' else 'DejaVu Sans'
         self.mono_font = 'Consolas' if os.name == 'nt' else 'DejaVu Sans Mono'
-        self.sun_valley = use_sun_valley(root, self.ui_font)
+        self.apply_theme()
         # A read-only combobox selects its text when a value is picked (ttk::combobox::SelectEntry), which draws the
         # value as highlighted text; the pick clears that selection once ttk has made it
         root.bind_class('TCombobox', '<<ComboboxSelected>>',
                         lambda e: e.widget.after_idle(e.widget.selection_clear), add='+')
-        style = ttk.Style(root)
-        style.configure('Title.TLabel', font=(self.ui_font, 15, 'bold'))
-        style.configure('Notice.TLabel', background=NOTICE_BG, foreground=NOTICE_FG, padding=dpi.px(8))
-        style.configure('Err.TLabel', foreground='#ff7474')
-        style.configure('Version.TLabel', foreground='#888888')
-        style.configure('Section.TLabel', foreground=HEADING, font=(self.ui_font, 10, 'bold'))
-        style.configure('Muted.TLabel', foreground=MUTED)
-        style.configure('Link.TLabel', foreground=HEADING)
-        style.configure('Status.TLabel', foreground=HEADING)
-        style.configure('Main.TButton', padding=(dpi.px(16), dpi.px(4)))   # Start: the native button, larger
-
         top = ttk.Frame(root, padding=(PAD, PAD, PAD, 0))
         top.pack(fill='x')
         self.title = self.label(top, 'ui.title', style='Title.TLabel')
@@ -255,6 +251,8 @@ class App:
         version.pack(side='left', padx=(dpi.px(10), 0), pady=(dpi.px(6), 0))
         sw = ttk.Frame(top)
         sw.pack(side='right')
+        self.dark_toggle = ttk.Checkbutton(sw, text='Dark', variable=self.dark_var, command=self.toggle_theme)
+        self.dark_toggle.pack(side='left', padx=(0, dpi.px(8)))
         self.ui_var = tk.StringVar(value=self.cat.lang)   # the window language code; the box shows its name
         labels = [UI_LANGUAGE_LABELS[c] for c in UI_LANGUAGES]
         self.ui_box = ttk.Combobox(sw, values=labels, state='readonly', width=max(map(len, labels)) + 1)
@@ -263,7 +261,6 @@ class App:
         self.ui_box.pack(side='left')
         self.body = ttk.Frame(root, padding=PAD)
         self.body.pack(fill='both', expand=True)
-        self.scroll_areas = {}
         self.frames = {'form': self.build_form(), 'run': self.build_run(), 'finish': self.build_finish()}
         self.vars['lang'].set(self.lang_label(self.lang_code))
         self.vars['dest'].trace_add('write', lambda *_: self.refresh_form())
@@ -318,6 +315,59 @@ class App:
         code = self.selected_lang()
         self.retext()
         self.vars['lang'].set(self.lang_label(code))
+        self.fit(shrink=True)
+
+    def apply_theme(self):
+        """Apply the selected Sun Valley theme and keep the custom Tk widgets in sync."""
+        dark = self.dark_var.get()
+        c = use_sun_valley(self.root, self.ui_font, dark=dark)
+        if c is None:
+            return
+
+        if dark:
+            steps = {PENDING: '#888888', RUNNING: '#70a7ff', DONE: '#63c78b',
+                     SKIPPED: '#888888', FAILED: '#ff7474'}
+            heading, muted = HEADING, MUTED
+            notice_bg, notice_fg = NOTICE_BG, NOTICE_FG
+            error, version = '#ff7474', '#888888'
+            field, border = DARK_FIELD, DARK_BORDER
+            log_select_bg, log_select_fg = '#315a91', '#ffffff'
+            log_focus, warning = '#70a7ff', '#e5c07b'
+        else:
+            steps = {PENDING: '#808080', RUNNING: '#1a5fb4', DONE: '#26a269',
+                     SKIPPED: '#808080', FAILED: '#c01c28'}
+            heading, muted = '#303030', '#6b6b6b'
+            notice_bg, notice_fg = '#fff3cd', '#664d03'
+            error, version = '#c01c28', '#808080'
+            field, border = c['bg'], '#d0d0d0'
+            log_select_bg, log_select_fg = c['selbg'], c['selfg']
+            log_focus, warning = '#0078d4', '#8a5a00'
+
+        self.colors = {'steps': steps}
+        style = ttk.Style(self.root)
+        style.configure('Title.TLabel', font=(self.ui_font, 15, 'bold'))
+        style.configure('Notice.TLabel', background=notice_bg, foreground=notice_fg, padding=dpi.px(8))
+        style.configure('Err.TLabel', foreground=error)
+        style.configure('Version.TLabel', foreground=version)
+        style.configure('Section.TLabel', foreground=heading, font=(self.ui_font, 10, 'bold'))
+        style.configure('Muted.TLabel', foreground=muted)
+        style.configure('Link.TLabel', foreground=heading)
+        style.configure('Status.TLabel', foreground=heading)
+        style.configure('Main.TButton', padding=(dpi.px(16), dpi.px(4)))
+
+        for area in self.scroll_areas.values():
+            area.canvas.configure(background=c['bg'])
+        warn_label = getattr(self, 'warn_label', None)
+        if warn_label is not None:
+            warn_label.configure(foreground=warning)
+        log = getattr(self, 'log', None)
+        if log is not None:
+            log.configure(background=field, foreground=c['fg'], insertbackground=c['fg'],
+                          selectbackground=log_select_bg, selectforeground=log_select_fg,
+                          highlightbackground=border, highlightcolor=log_focus)
+
+    def toggle_theme(self):
+        self.apply_theme()
         self.fit(shrink=True)
 
     def lang_label(self, code):
@@ -702,7 +752,7 @@ class App:
         m = self.model
         for s, (glyph, name) in self.step_rows.items():
             state = m.states.get(s, PENDING)
-            glyph.configure(text=GLYPH[state], foreground=COLOR[state])
+            glyph.configure(text=GLYPH[state], foreground=self.colors['steps'][state])
             name.configure(text=self.cat('step.' + s) + (f'  ({self.cat("ui.state_" + state)})'
                                                           if state in (SKIPPED, FAILED) else ''),
                            font=(self.ui_font, 10, 'bold') if state == RUNNING else (self.ui_font, 10))
@@ -801,7 +851,7 @@ class App:
         for s in m.steps:
             state = m.states.get(s, PENDING)
             ttk.Label(self.finish_steps, text=f'{GLYPH[state]}  {self.cat("step." + s)}',
-                      foreground=COLOR[state]).pack(anchor='w')
+                      foreground=self.colors['steps'][state]).pack(anchor='w')
         if result == 'ok':
             self.open_button.state(['!disabled'])
         else:
