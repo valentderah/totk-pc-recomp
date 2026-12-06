@@ -465,7 +465,9 @@ typedef struct {
 // the packed bytes bind_resources' set step compares (0: the set has no bindings).
 // why: when not ok, the first reason bf_info found (BFL_*, the TOTK_TRACE=perf census of bind_draw).
 typedef struct { uint8_t ok, why; uint16_t sup; uint32_t bytes[2]; } BfInfo;
-enum { BFL_NOTGFX, BFL_SPARSE, BFL_SIZE, BFL_ALWAYS, BFL_EMPTY0, BFL_NOTPL, BFL_N };
+// BFL_ALWAYS*: a binding other than one support buffer is built on every draw (bi_tests' BT_ALWAYS): a storage buffer
+// the shader writes, one whose address is not in c0's table (a user uniform block holds it, ssbo_slot -1), or else.
+enum { BFL_NOTGFX, BFL_SPARSE, BFL_SIZE, BFL_ALWAYS_WRITTEN, BFL_ALWAYS_UBOADDR, BFL_ALWAYS, BFL_EMPTY0, BFL_NOTPL, BFL_N };
 typedef struct { uint32_t n, bytes; uint8_t sup, c0, ok, np; RsPtr p[RS_PTRS]; BiMask m; BiTest *t; BiSparse *sp; RsFrag f; BfInfo bf; RsRange r[]; } RsList;
 // (program, stage, answers) -> shader, 4-way set-associative, most recently used first. A miss costs a SHA-256 of the
 // whole shader code (gfx_shader.c req_init), slow on CPUs without SHA instructions: a field frame looks up ~3000 and
@@ -1468,8 +1470,10 @@ static void drawcut_perf_lines(void) {
            w[BFW_MODES] / fr, w[BFW_SUPPORT] / fr, w[BFW_LAYOUT] / fr, w[BFW_SETS] / fr, BW.ubo_only / fr);
     const uint64_t *q = BW.list;
     rt_log("perf: frame %llu: bind fast: list refused (draws a frame): not graphics %.1f, no sparse plan %.1f, too many "
-           "bindings or sets %.1f, a binding built every draw %.1f, empty set 0 %.1f, a set without a template %.1f",
-           (unsigned long long)f, q[0] / fr, q[1] / fr, q[2] / fr, q[3] / fr, q[4] / fr, q[5] / fr);
+           "bindings or sets %.1f, a binding built every draw: written storage buffer %.1f, storage buffer addressed by a "
+           "uniform block %.1f, other %.1f; empty set 0 %.1f, a set without a template %.1f",
+           (unsigned long long)f, q[BFL_NOTGFX] / fr, q[BFL_SPARSE] / fr, q[BFL_SIZE] / fr, q[BFL_ALWAYS_WRITTEN] / fr,
+           q[BFL_ALWAYS_UBOADDR] / fr, q[BFL_ALWAYS] / fr, q[BFL_EMPTY0] / fr, q[BFL_NOTPL] / fr);
     BW.draws = BW.bound = BW.ubo_only = 0;
     memset(BW.why, 0, sizeof BW.why), memset(BW.list, 0, sizeof BW.list);
 }
@@ -3456,7 +3460,14 @@ static void bf_info(const VkPipeInfo *info, RsList *l) {
     f->why = BFL_ALWAYS;
     for (uint32_t i = 0; i < info->n_bindings; i++) {
         if (!(l->t[i].f & BT_ALWAYS)) continue;
-        if (info->bindings[i].kind != VK_PIPE_SUPPORT || info->bindings[i].count > 1 || f->sup != UINT16_MAX) return;
+        const VkPipeBinding *b = &info->bindings[i];
+        if (b->kind != VK_PIPE_SUPPORT || b->count > 1 || f->sup != UINT16_MAX) {
+            int ubo = 0, st = nvn_stage_of(b->stage), slot = 0;
+            if (b->kind == GFX_RES_SSBO) slot = ssbo_slot(b->res, st >= 0 && st < 6 ? st : 0, &ubo);
+            f->why = b->kind != GFX_RES_SSBO ? BFL_ALWAYS : (b->res->flags & 1) ? BFL_ALWAYS_WRITTEN
+                   : slot < 0 || ubo ? BFL_ALWAYS_UBOADDR : BFL_ALWAYS;
+            return;
+        }
         f->sup = x->doff[i];
     }
     uint32_t d1 = n_sets == 2 ? (lo[1] < info->n_bindings ? x->doff[lo[1]] : x->nd) : x->nd;
