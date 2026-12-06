@@ -607,6 +607,11 @@ static const struct { const char *key, *section; } sections[] = {
     {"MEMX", "performance"},
     {"BIND_INC", "performance"},
     {"BIND_FAST", "performance"},
+    {"DRAW_MEMO", "performance"},
+    {"USNAP_FAST", "performance"},
+    {"PIPE_KEEP", "performance"},
+    {"PROG_TRIM", "performance"},
+    {"REC_COPY", "performance"},
     {"TEX_MEMO", "performance"},
     {"TEXCHK_PUSH", "performance"},
     {"VB_USED", "performance"},
@@ -839,8 +844,14 @@ static const CfgMeta metas[] = {
     {"SHADER_MEMO", "1", "0|1", RESTART},
     {"PIPE_MEMO", "1", "0|1", RESTART},
     {"MEMX", "1", "0|1|check", RESTART},
-    {"BIND_INC", "0", "0|1|check|ab", RESTART},
-    {"BIND_FAST", "0", "0|1|check|ab", RESTART},
+    // The group switches (GROUPS below): a member read takes its group's row when the group is unset (cfg_get)
+    {"BIND_INC", "1", "0|1|check|ab", RESTART},
+    {"BIND_FAST", "1", "0|1|check|ab", RESTART},
+    {"DRAW_MEMO", "1", "0|1|check|ab", RESTART},
+    {"USNAP_FAST", "1", "0|1|check|ab", RESTART},
+    {"PIPE_KEEP", "1", "0|1|check|ab", RESTART},
+    {"PROG_TRIM", "1", "0|1|check|ab", RESTART},
+    {"REC_COPY", "1", "0|1|check|ab", RESTART},
     {"TEX_MEMO", "1", "0|1", RESTART},
     {"TEXCHK_PUSH", "1", "0|1|check|ab", RESTART},
     {"VB_USED", "1", "0|1", RESTART},
@@ -1006,7 +1017,10 @@ const char *cfg_device_profile(void) { return profile_of() ? "deck" : "desktop";
 // keeps reading each member under its own key (cfg_get("TOTK_SHADER_KEY"), rt_knob("SHADER_KEY")), and the code's
 // comments name the members by those keys; raw_get resolves a member key to its group's, so every member takes the
 // group's value and a member key set in the environment or totk.ini does nothing (the members are not in known[]). A
-// group that keeps a member's name (TOTK_USNAP_FAST, TOTK_BIND_FAST) is not listed for that member. One member reads
+// group that keeps a member's name (TOTK_USNAP_FAST, TOTK_BIND_FAST) is not listed for that member. A group neither
+// the environment nor totk.ini sets (or sets empty) takes its metas[] row's default: cfg_get answers the group key and
+// each member key with it, so a member's own fallback (rt_knob's def) never applies and one row turns a group on or
+// off by default. One member reads
 // the group's value differently: bind_dirty (vk_exec_draw.c bind_inc_base) runs its own check, which is bind_inc's
 // check, only under TOTK_BIND_INC=check, where TOTK_BIND_FAST 1 and check both mean check; elsewhere TOTK_BIND_FAST=check
 // runs bind_dirty on (1), so bind_fast's and slot_desc's checks have the sparse path to compare with.
@@ -1031,6 +1045,13 @@ static const char *group_of(const char *name) {
     for (size_t i = 0; i < sizeof GROUPS / sizeof *GROUPS; i++)
         if (!strcasecmp(GROUPS[i].member, name)) return GROUPS[i].group;
     return name;
+}
+
+// The group key (TOTK_DRAW_MEMO, ...) of a group key or a member key, else NULL.
+static const char *group_key(const char *name) {
+    for (size_t i = 0; i < sizeof GROUPS / sizeof *GROUPS; i++)
+        if (!strcasecmp(GROUPS[i].member, name) || !strcasecmp(GROUPS[i].group, name)) return GROUPS[i].group;
+    return NULL;
 }
 
 static const char *raw_get(const char *name) {
@@ -1140,7 +1161,13 @@ int cfg_screen_size(unsigned out[2]) {
 
 const char *cfg_get(const char *name) {
     const char *v = raw_get(name);
-    if (v || strncmp(name, PREFIX, PREFIX_LEN)) return v;
+    if (strncmp(name, PREFIX, PREFIX_LEN)) return v;
+    if (!v || !*v) {   // an unset group: its metas[] default, for every member (GROUPS)
+        const char *g = group_key(name);
+        const CfgMeta *m = g ? cfg_meta(g) : NULL;
+        if (m) return m->def;
+    }
+    if (v) return v;
     if (!profile_of())
         return screen_res[0] && !strcasecmp(name + PREFIX_LEN, "OUTPUT_RES") && shape_keeps_prompts() ? screen_res
                                                                                                          : NULL;

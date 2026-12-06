@@ -190,7 +190,18 @@
 # push_skip = 1
 # vb_used = 1
 # memx = 1
-# bind_inc = 0
+# bind_inc = 1
+# More of the same, each a group of cuts of render-thread work per draw (docs/settings.md, Graphics experiments): keep
+# shaders and feedback answers across draws (draw_memo), build the uniform snapshot from the submit's binds
+# (usnap_fast), keep the pipeline and its vertex input across depth, stencil and cull changes (pipe_keep), keep
+# shader pairs per program (prog_trim), rebuild only the bindings that changed (bind_fast, with bind_inc), move
+# descriptor writes and command copies off the render thread (rec_copy).
+# draw_memo = 1
+# usnap_fast = 1
+# pipe_keep = 1
+# prog_trim = 1
+# bind_fast = 1
+# rec_copy = 1
 # Submit GPU work in parts every N draws between passes so the GPU starts earlier (0 to 1000; 0 = off), each part at
 # least split_us microseconds long (0 to 20000).
 # split_draws = 64

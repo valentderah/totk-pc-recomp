@@ -1306,7 +1306,7 @@ static int sk_mode = -1, sk_cur, fk_mode = -1, fk_cur;
 
 static const char *knob_side(int m) { return m == 3 ? "check" : m == 2 ? "on in the B blocks (TOTK_AB)" : "on"; }
 
-// TOTK_DRAWTRIM (0 default, 1, ab, check): three copies and fetches a draw makes for nothing.
+// TOTK_DRAWTRIM (1 default, 0, ab, check): three copies and fetches a draw makes for nothing.
 // - bind_resources with TOTK_DRAWREST and TOTK_BIND_INC on fetches the sampled textures' memo entries ahead only for
 //   the bindings the draw builds again (td_prefetch's skip); the kept ones read no entry.
 // - The shader memo's key made with TOTK_SHADER_KEY on (not check) holds only what memo_match_sk reads: the target
@@ -1342,7 +1342,7 @@ static void dt_log(void) {
     DT.pf_skip = DT.pf_all = 0;
 }
 
-// TOTK_BIND_FAST (0 default, 1, ab, check): a draw with nothing changed prepared from what the last draw left. It works
+// TOTK_BIND_FAST (1 default, 0, ab, check): a draw with nothing changed prepared from what the last draw left. It works
 // where TOTK_BIND_DIRTY's sparse binding visits run (TOTK_BIND_DIRTY=1, or its B blocks under ab; TOTK_BIND_INC's
 // machinery on, not its check) and outside chunks; elsewhere it does nothing.
 // - The generations bi_gt and bi_gb read from other modules (texture slots, samplers, the submit epoch, pools and
@@ -1377,7 +1377,7 @@ static int bind_fast_mode(void) {
     return BF.mode;
 }
 
-// TOTK_SLOT_DESC (0 default, 1, ab, check): descriptors per guest slot across pipelines. TOTK_BIND_INC keeps a
+// TOTK_SLOT_DESC (1 default, 0, ab, check): descriptors per guest slot across pipelines. TOTK_BIND_INC keeps a
 // descriptor only from the last draw of the same pipeline; a draw of another pipeline builds all of its ~11, though the
 // game rebound only a few of the slots it reads since a pipeline last read them. The context keeps per stage and slot
 // the descriptor the slot's last build gave (VkExecDraw.SD): uniform slots 3..20 (ubo_info depends on the stage, the
@@ -2025,7 +2025,7 @@ static void limits_init(void) {
 static _Thread_local int mo_ovr_on;
 static _Thread_local VkDescriptorBufferInfo mo_ovr[2][32];   // [vertex, fragment][slot]; buffer 0: not replaced
 
-// ---- TOTK_USNAP_BINDS (0 default, 1, ab, check; read per submission by vk_usnap.c, vk.h vk_usnap_binds)
+// ---- TOTK_USNAP_BINDS (1 default, 0, ab, check; read per submission by vk_usnap.c, vk.h vk_usnap_binds)
 // A uniform build (ubo_info, slots 3..20) without the two lookups that depend only on the bound address and on state
 // the submission changes rarely:
 // - the snapshot copy: the region of each uniform bind of the submission comes from the snapshot build, which probes
@@ -3793,7 +3793,7 @@ static void fs_check(VkExec *ex, const VkDescSlot *d, uint32_t nd) {
            in ? (unsigned long long)d[at].w[1] : 0ull, in ? (unsigned long long)d[at].w[2] : 0ull);
 }
 
-// TOTK_DESCWRITE (default 0, ab, check): a template write of an allocated set goes to the recorder thread as a packet
+// TOTK_DESCWRITE (default 1, 0, ab, check): a template write of an allocated set goes to the recorder thread as a packet
 // ahead of the set's bind (vk_rec.c rec_set_tpl), so the driver's descriptor write (on A ~2.4% of the render thread on
 // the islands, all of it in vkUpdateDescriptorSetWithTemplate under write_set) runs off the replay. The GPU sees the
 // same writes: the set is new from this submission's pools, written once before its bind in the recorder's call order,
@@ -4837,7 +4837,7 @@ static void memo_key(VkExec *ex, uint32_t gen, const uint32_t mask[2], MemoKey *
 static int bind_inc_mode(void);
 static void bi_mismatch(VkExec *ex, int kind, const char *fmt, ...);
 
-// TOTK_SHADER_KEY (0 default, 1, ab, check): the shader memo compares only what the lookup reads. answers_for takes
+// TOTK_SHADER_KEY (1 default, 0, ab, check): the shader memo compares only what the lookup reads. answers_for takes
 // from the bound state the vertex attribute types (vk_pipeline_answers from pipe.vattr) and the fragment output types
 // (from pipe.color_fmt), and the types of the texture and image slots in each stage's read mask (slot_mask_of: ~0u,
 // every slot, while the program's translation is not known yet); shader_key adds the program's serial and stages. The
@@ -5040,7 +5040,7 @@ static uint32_t merge_unwritten_reads(const VkExec *ex, const VkPipeState *s, ui
 // 0 off, 1 on, 2 check. "ab" (measurement only): on in the B blocks, latched per submission by
 // vk_exec_drawcut_begin, so a submission never mixes the two; cb_res clears CbState (bi_valid) at each new submission,
 // so the first draw after a switch builds everything.
-// TOTK_BIND_DIRTY (0 off, 1 on, ab, check; default 0): per-binding dirty tracking. It runs TOTK_BIND_INC's machinery
+// TOTK_BIND_DIRTY (0 off, 1 on, ab, check; default 1): per-binding dirty tracking. It runs TOTK_BIND_INC's machinery
 // (the bind ops' marks, bi_plan's whole-draw tests, the shader, pipeline, feedback and vertex keeps) with two changes:
 // bind_resources visits only the bindings the marks name (BiSparse, bi_sparse_want) instead of testing every binding
 // of the draw, and graphics sets are allocated one at a time as without bind_inc (alloc_set_batched was in use when
@@ -5535,7 +5535,7 @@ static int anv_vs_barrier(void) {
 }
 
 // ---- program objects (ProgObj, TOTK_PROG_OBJ)
-// TOTK_PROG_OBJ (0 default, 1, ab, check): after the previous-draw shader memo (SM) missed, the bound program's
+// TOTK_PROG_OBJ (1 default, 0, ab, check): after the previous-draw shader memo (SM) missed, the bound program's
 // object (ProgObj) gives the shaders when one of its last variants was chosen by inputs equal to the bound state's
 // (po_shaders); otherwise the lookups run and their pair becomes the newest variant (po_learn). Not in a chunk (its
 // slots resolve per op). check: every hit also looks both shaders up and compares (a difference is logged, counted,
@@ -5694,7 +5694,7 @@ static int draw_may_write_storage(VkExecDraw *D, const GfxShader *vs, const GfxS
     return v->writes;
 }
 
-// TOTK_PIPE_KEYGEN (0 default, 1, ab, check): the pipeline memo (PM) answers a draw whose bound state changed since
+// TOTK_PIPE_KEYGEN (1 default, 0, ab, check): the pipeline memo (PM) answers a draw whose bound state changed since
 // the memo only in fields the pipeline key leaves out, the depth and stencil state and the cull mode, front face and
 // polygon offset enables (VkExec.pipe_dyn counts those writes; vk_pipeline.c gkey_fill reads none of them), when its
 // shaders and draw fields equal the memo's: the cache lookup of that state finds the memo's pipeline, since equal keys
@@ -5713,7 +5713,7 @@ static int pk_keygen(void) {
     return PK.mode == 3 ? 3 : RT_KNOB_ON(PK.mode);
 }
 
-// TOTK_PIPE_VI (0 default, 1, ab, check): the vertex input description a draw records comes from the pipeline instance
+// TOTK_PIPE_VI (1 default, 0, ab, check): the vertex input description a draw records comes from the pipeline instance
 // it uses (PipeCache.vi, built the first time that entry's state needed one) instead of being built from the vertex
 // shader's inputs and the attribute and stream states, which the entry's state holds (vk_pipeline_set_dynamic_delta).
 // check: built every time and compared with the kept one (vk_pipeline_vi_log).
