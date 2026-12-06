@@ -1,4 +1,4 @@
-"""installer/ bookkeeping with fake steps: fresh install, resume after a failure or cancel, transient steps, update
+﻿"""installer/ bookkeeping with fake steps: fresh install, resume after a failure or cancel, transient steps, update
 with a newer release, totk.ini and the event stream. No game files, no tools; stdlib only.
 
 Run: python tests/installer_test.py
@@ -405,8 +405,23 @@ class ExtractCacheTest(unittest.TestCase):
         steps.migrate_state(self.ctx)
         self.assertEqual(self.record['key'], 'k')
 
-    def set_mtime(self, mtime_ns):
-        os.utime(self.image, ns=(mtime_ns, mtime_ns))
+    def test_key_of_an_install_without_a_recorded_version_is_migrated(self):
+        # installs made before 1.4.3 record no version and are 1.2.1
+        (self.expected_file.parent / 'expected-v1.2.1.json').write_bytes(self.EXPECTED.replace(b'\n', b'\r\n'))
+        del self.ctx.state['version']
+        self.record['key'] = steps.Extract().legacy_key(self.ctx)
+        steps.migrate_state(self.ctx)
+        self.assertEqual(self.record['key'], steps.Extract().key(self.ctx))
+        self.assertNotEqual(self.record['key'], steps.Extract().legacy_key(self.ctx))
+
+    def test_missing_romfs_image_is_unconfirmed_and_fails_the_full_hash(self):
+        self.image.unlink()
+        step = steps.Extract()
+        self.assertTrue(step.unconfirmed(self.ctx, self.record))
+        with self.assertRaises(OSError):
+            step.verify(self.ctx, self.record)
+
+    def set_mtime(self, mtime_ns):        os.utime(self.image, ns=(mtime_ns, mtime_ns))
 
     def test_copied_romfs_with_another_timestamp_is_kept_after_the_full_hash(self):
         moved = self.record['romfs_mtime_ns'] - 3_899_545   # #1625: the copy lost the sub-10 ms part

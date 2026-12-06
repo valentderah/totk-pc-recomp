@@ -1,4 +1,4 @@
-"""The twelve setup steps of docs/installer.md: check, kit, fonts, extract, lift, compile, prepare, pc_prompts,
+﻿"""The twelve setup steps of docs/installer.md: check, kit, fonts, extract, lift, compile, prepare, pc_prompts,
 shapes, dlss, fsr, cleanup.
 
 Extraction runs in this process through tools/extract.py (the package's sibling tools/, which ships with it); fonts
@@ -409,7 +409,7 @@ def migrate_state(ctx):
         if record:
             record['key'] = Extract().key(ctx)
         ctx.reporter.log(f'state: the update recorded as {old} is {ctx.state["version"]}')
-    if record and ctx.state.get('version'):
+    if record:   # an install made before 1.4.3 records no version and is 1.2.1 (game_version)
         step = Extract()
         key = step.key(ctx)
         if record.get('key') != key and record.get('key') == step.legacy_key(ctx):
@@ -1150,7 +1150,10 @@ class Extract(Step):
         return (romfs / 'romfs.bin').stat().st_size == record.get('romfs_size')
 
     def unconfirmed(self, ctx, record):
-        return (ctx.dest / 'romfs' / 'romfs.bin').stat().st_mtime_ns != record.get('romfs_mtime_ns')
+        try:
+            return (ctx.dest / 'romfs' / 'romfs.bin').stat().st_mtime_ns != record.get('romfs_mtime_ns')
+        except OSError:
+            return True   # verify() then reports the missing image as a failed check
 
     def verify(self, ctx, record):
         image = ctx.dest / 'romfs' / 'romfs.bin'
