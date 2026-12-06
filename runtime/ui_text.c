@@ -161,12 +161,11 @@ static const char *const text_en[UI_TEXT_COUNT] = {
                                   "away. Spreads the shadow map over more ground: raise Shadow resolution with it. "
                                   "Takes effect at the next start.",
     [UI_MENU_GRASS_RANGE] = "Grass range",
-    [UI_MENU_GRASS_RANGE_DESC] = "How far around the camera grass grows (the game's: 62.5 m). Higher keeps the "
-                                 "grass in meadows further out instead of growing it in just in front of you; lower "
-                                 "draws less of it. On game version 1.4.3 it also moves where grass blades pop in: "
-                                 "blades reach the square root of the setting as far (twice as far at 400 %), and "
-                                 "high values draw more far grass, which costs GPU time. Takes effect at the next "
-                                 "start.",
+    [UI_MENU_GRASS_RANGE_DESC] = "How far around the camera grass grows (the game's: 62.5 m). Higher keeps the grass "
+                                 "in meadows further out instead of growing it in just in front of you; lower draws "
+                                 "less of it. On game version 1.4.3 it also moves where grass blades pop in: blades "
+                                 "reach the square root of the setting as far (twice as far at 400 %), and high values "
+                                 "draw more far grass, which costs CPU and GPU time. Takes effect at the next start.",
     [UI_MENU_DLSS_PRESET] = "DLSS model",
     [UI_MENU_DLSS_PRESET_DESC] = "Which DLSS model runs. Automatic follows NVIDIA's advice per mode: K for DLAA, Quality "
                                  "and Balanced, M for Performance, L for Ultra Performance. J: slightly less ghosting "
@@ -847,9 +846,9 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_GRASS_RANGE] = "Дальность травы",
     [UI_MENU_GRASS_RANGE_DESC] = "Как далеко вокруг камеры растёт трава (в игре 62,5 м). Выше: трава на лугах видна "
                                  "дальше и не вырастает прямо перед вами; ниже: травы меньше. В версии игры 1.4.3 "
-                                 "настройка также отодвигает место, где появляются травинки: они видны на корень "
-                                 "из значения дальше (вдвое дальше при 400 %), а высокие значения рисуют больше "
-                                 "дальней травы и нагружают видеокарту. Действует после перезапуска.",
+                                 "настройка также отодвигает место, где появляются травинки: они видны на корень из "
+                                 "значения дальше (вдвое дальше при 400 %), а высокие значения рисуют больше дальней "
+                                 "травы и нагружают процессор и видеокарту. Действует после перезапуска.",
     [UI_MENU_DLSS_PRESET] = "Модель DLSS",
     [UI_MENU_DLSS_PRESET_DESC] = "Какая модель DLSS работает. «Автоматически» следует совету NVIDIA для каждого режима: K "
                                  "для DLAA, «Качества» и «Баланса», M для «Производительности», L для «Макс. "
@@ -1996,10 +1995,10 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_GRASS_RANGE] = "Alcance da grama",
     [UI_MENU_GRASS_RANGE_DESC] = "Até onde a grama cresce ao redor da câmera (62,5 m no jogo). Mais alto mantém a "
                                  "grama dos campos mais longe em vez de ela surgir logo à sua frente; mais baixo "
-                                 "desenha menos grama. Na versão 1.4.3 do jogo também afasta o ponto onde as folhas "
-                                 "de grama surgem: elas vão a raiz quadrada do valor mais longe (o dobro a 400 %), "
-                                 "e valores altos desenham mais grama distante, o que custa tempo de GPU. Vale no "
-                                 "próximo início.",
+                                 "desenha menos grama. Na versão 1.4.3 do jogo também afasta o ponto onde as folhas de "
+                                 "grama surgem: elas vão a raiz quadrada do valor mais longe (o dobro a 400 %), e "
+                                 "valores altos desenham mais grama distante, o que custa tempo de CPU e de GPU. Vale "
+                                 "no próximo início.",
     [UI_MENU_CONTACT_SHADOWS] = "Sombras de contato",
     [UI_MENU_CONTACT_SHADOWS_DESC] = "Pequenas sombras do sol que os mapas de sombra não pegam: nos pés, sob pedras, "
                                      "na grama e em dobras. Traçadas na tela depois da iluminação. Vale no próximo "
@@ -2800,7 +2799,7 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_SHADOW_RANGE_DESC] = "把阴影变柔和的分界（游戏中为 20、40、80 和 160 米）推得更远。阴影贴图会覆盖更大的地面，请同时提高阴影分辨率。下次启动时生效。",
     [UI_MENU_GRASS_RANGE] = "草地范围",
     [UI_MENU_GRASS_RANGE_DESC] = "镜头周围长草的距离（游戏中为 62.5 米）。调高后草地延伸得更远，不会在你面前才长出来；调低则少画一些草。在游戏 1.4.3 版本中，它还会推远草叶突然出现的位置：草叶可见距离为设定值的平方根倍（400% 时为两倍），"
-                                 "设定值较高时会绘制更多远处的草，占用更多 GPU 时间。下次启动时生效。",
+                                 "设定值较高时会绘制更多远处的草，占用更多 CPU 和 GPU 时间。下次启动时生效。",
     [UI_MENU_CONTACT_SHADOWS] = "接触阴影",
     [UI_MENU_CONTACT_SHADOWS_DESC] = "阴影贴图遗漏的细小太阳阴影：脚下、石头下、草丛和褶皱中。在光照之后于屏幕空间追踪。下次启动时生效。",
     [UI_MENU_PCSS] = "柔和阴影",
@@ -3068,9 +3067,9 @@ static const char *const text_de[UI_TEXT_COUNT] = {
     [UI_MENU_GRASS_RANGE] = "Grasreichweite",
     [UI_MENU_GRASS_RANGE_DESC] = "Wie weit um die Kamera herum Gras wächst (im Spiel 62,5 m). Höher hält das Gras auf "
                                  "Wiesen weiter draußen, statt es erst direkt vor dir wachsen zu lassen; niedriger "
-                                 "zeichnet weniger davon. In Spielversion 1.4.3 verschiebt es auch die Stelle, an "
-                                 "der Grashalme auftauchen: Sie reichen um die Wurzel des Werts weiter (bei 400 % "
-                                 "doppelt so weit), und hohe Werte zeichnen mehr fernes Gras, was GPU-Zeit kostet. "
+                                 "zeichnet weniger davon. In Spielversion 1.4.3 verschiebt es auch die Stelle, an der "
+                                 "Grashalme auftauchen: Sie reichen um die Wurzel des Werts weiter (bei 400 % doppelt "
+                                 "so weit), und hohe Werte zeichnen mehr fernes Gras, was CPU- und GPU-Zeit kostet. "
                                  "Wirkt beim nächsten Start.",
     [UI_MENU_DLSS_PRESET] = "DLSS-Modell",
     [UI_MENU_DLSS_PRESET_DESC] = "Welches DLSS-Modell läuft. Automatisch folgt der Empfehlung von NVIDIA je Modus: K "
@@ -4010,10 +4009,10 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
     [UI_MENU_GRASS_RANGE] = "Portée de l'herbe",
     [UI_MENU_GRASS_RANGE_DESC] = "Jusqu'où l'herbe pousse autour de la caméra (dans le jeu : 62,5 m). Plus haut garde "
                                  "l'herbe des prairies plus loin au lieu de la faire pousser juste devant vous ; plus "
-                                 "bas en dessine moins. Dans la version 1.4.3 du jeu, il recule aussi l'endroit où "
-                                 "les brins d'herbe apparaissent : ils portent la racine carrée du réglage plus "
-                                 "loin (deux fois plus loin à 400 %), et les valeurs élevées dessinent plus "
-                                 "d'herbe lointaine, ce qui coûte du temps GPU. Prend effet au prochain démarrage.",
+                                 "bas en dessine moins. Dans la version 1.4.3 du jeu, il recule aussi l'endroit où les "
+                                 "brins d'herbe apparaissent : ils portent la racine carrée du réglage plus loin (deux "
+                                 "fois plus loin à 400 %), et les valeurs élevées dessinent plus d'herbe lointaine, ce "
+                                 "qui coûte du temps CPU et GPU. Prend effet au prochain démarrage.",
     [UI_MENU_DLSS_PRESET] = "Modèle DLSS",
     [UI_MENU_DLSS_PRESET_DESC] = "Le modèle DLSS utilisé. Automatique suit les conseils de NVIDIA pour chaque mode : "
                                  "K pour DLAA, Qualité et Équilibré, M pour Performance, L pour Ultra Performance. J "
@@ -4970,10 +4969,10 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_MENU_GRASS_RANGE] = "Alcance de hierba",
     [UI_MENU_GRASS_RANGE_DESC] = "Hasta qué distancia alrededor de la cámara crece la hierba (en el juego: 62,5 m). "
                                  "Más mantiene visible la hierba de los prados más lejos en lugar de hacerla crecer "
-                                 "justo delante de ti; menos dibuja menos hierba. En la versión 1.4.3 del juego también "
-                                 "aleja el punto donde aparecen las briznas: llegan la raíz cuadrada del valor más "
-                                 "lejos (el doble a 400 %), y los valores altos dibujan más hierba lejana, lo que "
-                                 "cuesta tiempo de GPU. Se aplica en el próximo inicio.",
+                                 "justo delante de ti; menos dibuja menos hierba. En la versión 1.4.3 del juego "
+                                 "también aleja el punto donde aparecen las briznas: llegan la raíz cuadrada del valor "
+                                 "más lejos (el doble a 400 %), y los valores altos dibujan más hierba lejana, lo que "
+                                 "cuesta tiempo de CPU y de GPU. Se aplica en el próximo inicio.",
     [UI_MENU_DLSS_PRESET] = "Modelo DLSS",
     [UI_MENU_DLSS_PRESET_DESC] = "Qué modelo de DLSS se usa. Automático sigue el consejo de NVIDIA para cada modo: K "
                                  "para DLAA, Calidad y Equilibrado, M para Rendimiento, L para Ultrarrendimiento. J: "
@@ -5914,9 +5913,9 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_GRASS_RANGE_DESC] = "Fin dove cresce l'erba intorno alla telecamera (nel gioco: 62,5 m). Più alta "
                                  "mantiene visibile l'erba dei prati più lontano invece di farla spuntare appena "
                                  "davanti a te; più bassa ne disegna meno. Nella versione 1.4.3 del gioco sposta anche "
-                                 "il punto in cui compaiono i fili d'erba: arrivano la radice quadrata del valore "
-                                 "più lontano (il doppio a 400 %), e valori alti disegnano più erba lontana, che "
-                                 "costa tempo GPU. Ha effetto al prossimo avvio.",
+                                 "il punto in cui compaiono i fili d'erba: arrivano la radice quadrata del valore più "
+                                 "lontano (il doppio a 400 %), e valori alti disegnano più erba lontana, che costa "
+                                 "tempo di CPU e GPU. Ha effetto al prossimo avvio.",
     [UI_MENU_DLSS_PRESET] = "Modello DLSS",
     [UI_MENU_DLSS_PRESET_DESC] = "Quale modello DLSS viene usato. Automatico segue il consiglio di NVIDIA per ogni "
                                  "modalità: K per DLAA, Qualità e Bilanciata, M per Prestazioni, L per Ultra "
@@ -6863,8 +6862,8 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
     [UI_MENU_GRASS_RANGE_DESC] = "Hoe ver rond de camera gras groeit (in het spel: 62,5 m). Hoger houdt het gras in "
                                  "weiden verder weg zichtbaar in plaats van het pas vlak voor je te laten opgroeien; "
                                  "lager tekent er minder van. In spelversie 1.4.3 schuift het ook de plek op waar "
-                                 "grassprieten verschijnen: ze reiken de wortel van de waarde verder (twee keer zo "
-                                 "ver bij 400 %), en hoge waarden tekenen meer ver gras, wat GPU-tijd kost. Werkt "
+                                 "grassprieten verschijnen: ze reiken de wortel van de waarde verder (twee keer zo ver "
+                                 "bij 400 %), en hoge waarden tekenen meer ver gras, wat CPU- en GPU-tijd kost. Werkt "
                                  "bij de volgende start.",
     [UI_MENU_DLSS_PRESET] = "DLSS-model",
     [UI_MENU_DLSS_PRESET_DESC] = "Welk DLSS-model draait. Automatisch volgt het advies van NVIDIA per modus: K voor "
@@ -7760,7 +7759,7 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_GRASS_RANGE] = "草の描画範囲",
     [UI_MENU_GRASS_RANGE_DESC] = "カメラの周りのどこまで草が生えるかです (ゲームでは 62.5 m)。高くすると草原の草がより遠くまで残り、目の前で生えてく"
                                  "ることがなくなります。低くすると描かれる草が減ります。ゲームのバージョン 1.4.3 では、草の葉が現れる位置も遠ざけます: "
-                                 "葉が見える距離は設定値の平方根倍になり (400% で 2 倍)、高い値では遠くの草が多く描かれ、GPU の負荷が増えます。次回の起動時に反映されます。",
+                                 "葉が見える距離は設定値の平方根倍になり (400% で 2 倍)、高い値では遠くの草が多く描かれ、CPU と GPU の負荷が増えます。次回の起動時に反映されます。",
     [UI_MENU_DLSS_PRESET] = "DLSS モデル",
     [UI_MENU_DLSS_PRESET_DESC] = "どの DLSS モデルを使うかです。「自動」はモードごとの NVIDIA の推奨に従います: DLAA、クオリティ、バランスでは K、パフォーマンスでは "
                                  "M、ウルトラパフォーマンスでは L。J: 動くキャラクターの後ろの残像がやや少なく、ちらつきがやや多くなります。K: "
@@ -8545,7 +8544,7 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_GRASS_RANGE] = "풀 표시 거리",
     [UI_MENU_GRASS_RANGE_DESC] = "카메라 주변 어디까지 풀이 자라는지입니다(게임: 62.5 m). 높이면 초원의 풀이 바로 앞에서 자라나지 않고 더 멀리까지 보이며, 낮추면 풀을 덜 "
                                  "그립니다. 게임 버전 1.4.3에서는 풀잎이 갑자기 나타나는 지점도 멀어집니다: 풀잎은 설정값의 제곱근 배만큼 멀리 보이며(400%에서 2배), "
-                                 "값이 높으면 먼 풀을 더 많이 그려 GPU 시간이 더 듭니다. 다음 실행 시 적용됩니다.",
+                                 "값이 높으면 먼 풀을 더 많이 그려 CPU와 GPU 시간이 더 듭니다. 다음 실행 시 적용됩니다.",
     [UI_MENU_DLSS_PRESET] = "DLSS 모델",
     [UI_MENU_DLSS_PRESET_DESC] = "어느 DLSS 모델을 실행할지입니다. '자동'은 모드별 NVIDIA 권장을 따릅니다: DLAA, 품질, 균형은 K, 성능은 M, 울트라 성능은 L. "
                                  "J: 움직이는 캐릭터 뒤의 잔상이 약간 적고 깜박임이 조금 많습니다. K: 모든 모드에서 가장 선명한 모델입니다. 즉시 적용됩니다.",
@@ -9313,11 +9312,11 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
                                   "bóng trải trên vùng đất rộng hơn: hãy tăng Độ phân giải bóng cùng lúc. Có hiệu lực từ "
                                   "lần khởi động kế tiếp.",
     [UI_MENU_GRASS_RANGE] = "Tầm cỏ",
-    [UI_MENU_GRASS_RANGE_DESC] = "Cỏ mọc xa đến đâu quanh camera (của game: 62,5 m). Cao hơn thì cỏ ở đồng cỏ xa vẫn còn thay "
-                                 "vì chỉ mọc ngay trước mặt bạn; thấp hơn thì vẽ ít cỏ hơn. Ở phiên bản game "
-                                 "1.4.3, nó còn đẩy xa chỗ các ngọn cỏ hiện ra: ngọn cỏ vươn xa gấp căn bậc hai của giá "
-                                 "trị (gấp đôi ở 400 %), và giá trị cao vẽ nhiều cỏ ở xa hơn, tốn thêm thời gian GPU. "
-                                 "Có hiệu lực từ lần khởi động kế tiếp.",
+    [UI_MENU_GRASS_RANGE_DESC] = "Cỏ mọc xa đến đâu quanh camera (của game: 62,5 m). Cao hơn thì cỏ ở đồng cỏ xa vẫn "
+                                 "còn thay vì chỉ mọc ngay trước mặt bạn; thấp hơn thì vẽ ít cỏ hơn. Ở phiên bản game "
+                                 "1.4.3, nó còn đẩy xa chỗ các ngọn cỏ hiện ra: ngọn cỏ vươn xa gấp căn bậc hai của "
+                                 "giá trị (gấp đôi ở 400 %), và giá trị cao vẽ nhiều cỏ ở xa hơn, tốn thêm thời gian "
+                                 "CPU và GPU. Có hiệu lực từ lần khởi động kế tiếp.",
     [UI_MENU_DLSS_PRESET] = "DLSS model",
     [UI_MENU_DLSS_PRESET_DESC] = "Model DLSS nào được chạy. Tự động theo khuyến nghị của NVIDIA cho từng chế độ: K cho DLAA, "
                                  "Chất lượng và Cân bằng, M cho Hiệu năng, L cho Siêu hiệu năng. J: bớt bóng mờ phía sau "
