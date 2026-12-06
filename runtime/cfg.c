@@ -221,6 +221,7 @@ static const char *const known[] = {
     "LIB_PREBUILD_KEEP",
     "LIB_PREBUILD_THREADS",
     "LIGHTNING_FIX",
+    "LIVE_PROMPTS",
     "LOCALE",
     "LOD_GUARD",
     "LOD_STEADY",
@@ -532,6 +533,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"PAD_BACKGROUND", "input"},
     {"PAD_LAYOUT", "input"},
     {"PROMPTS", "input"},
+    {"LIVE_PROMPTS", "input"},
     {"STICK_DEADZONE", "input"},
     {"LSTICK_DEADZONE", "input"},
     {"RSTICK_DEADZONE", "input"},
@@ -745,6 +747,7 @@ static const CfgMeta metas[] = {
     {"PAD_LAYOUT", "auto", "auto|nintendo|xbox", LIVE},
     {"PAD_BACKGROUND", "auto", "auto|0|1", RESTART},   // input.c start: SDL's background joystick events (#971, #1462)
     {"PROMPTS", "nintendo", "auto|nintendo|xbox|playstation|pc", LIVE},
+    {"LIVE_PROMPTS", "1", "0|1", RESTART},   // romfs.c romfs_live_style: 1.4.3's prompts switch while the game runs (prompts_live.c); 0 keeps the start-time prompts
     {"STICK_DEADZONE", "8", "0..50", LIVE},
     {"STICK_SENS", "1", "0.1..3", RESTART},
     {"LSTICK_DEADZONE", "", "0..50", LIVE},
@@ -1124,7 +1127,10 @@ static int shape_keeps_prompts(void) {
     const char *layout = raw_get(PREFIX "PAD_LAYOUT");
     int pick = input_prompts_pick(raw_get(PREFIX "PROMPTS"), layout);
     const char *folder = input_prompts_folder(pick, layout);
-    return pick == PROMPTS_AUTO || (folder && rt_game_version == 143 && screen_has_prompts("romfs-patches-live")) ||
+    const char *live_off = raw_get(PREFIX "LIVE_PROMPTS");   // live_prompts = 0: the single-style folders, as before
+    return pick == PROMPTS_AUTO ||
+           (folder && rt_game_version == 143 && !(live_off && !strcmp(live_off, "0")) &&
+            screen_has_prompts("romfs-patches-live")) ||
            screen_has_prompts(folder);
 }
 

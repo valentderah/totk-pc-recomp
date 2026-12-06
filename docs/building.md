@@ -134,9 +134,10 @@ of them.
    ([controls.md](controls.md), "PC button prompts").
    On game 1.4.3 run `make_romfs_patches.py --version v143 --prompts live` instead: it writes `romfs-patches-live`
    (with `prompts-live.bin`), the one folder every `prompts` value loads there, `nintendo` included (its variant 0 is
-   the game's own prompts), and the per-style folders above are only the fallback. Without it `prompts = nintendo` shows
-   the game's own prompts with the live switching off, and each other value loads its own per-style folder if you made
-   it (the log says `prompts: <value>: live off: ...`).
+   the game's own prompts), and the per-style folders above are only the fallback. Without it, or with
+   `TOTK_LIVE_PROMPTS=0`, `prompts = nintendo` shows the game's own prompts with the live switching off, and each other
+   value loads its own per-style folder if you made it (the log says `prompts: <value>: live off: ...`, or
+   `prompts: live_prompts = 0: ...`).
    `--aspect <w>x<h>` writes the UI laid out for a game resolution of another shape; with `--hud 16:9` or `--hud 21:9`
    (a screen wider than that) the HUD stays within the middle 16:9 or 21:9 instead of the screen's corners. The default
    `--out` then is `build\<ver>\romfs-patches-<w>x<h>-hud16x9` (`-hud21x9`), which the game loads for `hud_width = 16:9`
@@ -282,8 +283,9 @@ with the game's pane values and checks what each variant writes, that variant 0 
 byte, and that nothing is written twice. On `totk.exe` (with the `hook main 26a1c` line of `recomp/patches-v143.txt` lifted)
 a script that drops a weapon (the prompt opens about 9.5 s into the world) with `PROMPTS <style>` lines, shots of the
 prompt (`TOTK_SHOTS=w<lo>-<hi>:<step>`) and `TOTK_PROMPTS_DIAMOND_STATS=1` shows the diamond switch, against the same run
-with the fixed style's own folder (`TOTK_PROMPTS=<xbox|playstation|pc>`, `TOTK_PAD_LAYOUT`, on a build folder whose
-`romfs-patches-live` is left out so that the live prompts stay off and the per-style folders load).
+with the fixed style's own folder (`TOTK_LIVE_PROMPTS=0 TOTK_PROMPTS=<xbox|playstation|pc>`, `TOTK_PAD_LAYOUT`, on a build
+folder that has the `make_romfs_patches.py --prompts <style>` folder for it: `TOTK_LIVE_PROMPTS=0` keeps the live
+prompts off so that the per-style folders load).
 A change to the loading window (`runtime/loadwin.c`, `runtime/loadwin_win.c`) passes
 `python tests\loadwin_pace.py`, which runs its estimate and its hearts through every pair of emulated starts (warm, cold
 file cache, pipelines compiled anew, a slow guest start, a slow machine) and fails when the hearts go back, stand still

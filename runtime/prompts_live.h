@@ -6,7 +6,8 @@
 // (prompts_live_file.h); this module sends the glyph requests to the variant's block, rewrites the images in guest
 // memory and makes the game's font manager drop its glyph cache. On when romfs.c overlay_init loaded the live folder
 // (the folder, its side file and the game's glyph calls are all there; prompts = nintendo shows variant 0, the game's own); off otherwise
-// (one branch per call).
+// (one branch per call). live_prompts = 0 (TOTK_LIVE_PROMPTS) keeps it off: the folder is never asked for, so nothing here
+// records an image, remaps a glyph request or sets the diamond's hook.
 #pragma once
 #include <stddef.h>
 #include <stdint.h>

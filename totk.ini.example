@@ -513,6 +513,12 @@
 # made keeps its per-style files to fall back on. Read at start on the other game versions and where live cannot run:
 # there changing it takes a restart (docs/controls.md, "Xbox and PlayStation button prompts", "PC button prompts").
 # prompts = nintendo
+# 1 (default): on game 1.4.3 the prompts above switch while the game runs. 0 turns that off and the game behaves as it did
+# before: prompts = nintendo loads the plain romfs-patches, xbox, playstation and pc their per-style folders (a fresh
+# install has only the live one: the game makes the missing folder in the background for the next start, the Switch
+# prompts show until then), and auto picks one style for the controller connected at start. With 0 a change of prompts or
+# pad_layout takes a restart. No effect on the other game versions. Read at start.
+# live_prompts = 1
 # Gamepad stick dead zone in percent of full deflection (0 to 50). Raise it for a stick that drifts: inside the circle
 # the stick reads centred, and the rest of its travel is scaled to start there.
 # stick_deadzone = 8

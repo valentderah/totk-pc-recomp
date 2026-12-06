@@ -364,6 +364,9 @@ int probe_cfg(void) {
     // for the others. This build's version is the one checked.
     plat_setenv("TOTK_PROMPTS", NULL);
     plat_setenv("TOTK_PAD_LAYOUT", NULL);
+    const char *live_env = getenv("TOTK_LIVE_PROMPTS");   // the run's own value, put back below
+    char *live_saved = live_env ? strdup(live_env) : NULL;
+    plat_setenv("TOTK_LIVE_PROMPTS", "1");   // whatever the environment holds
     static const char *const prompt_values[] = {"nintendo", "xbox", "playstation", "pc", "auto"};
     for (int i = 0; i < 5; i++) {
         cfg_set("TOTK_PROMPTS", prompt_values[i]);
@@ -375,6 +378,21 @@ int probe_cfg(void) {
         else if (i < 4)
             CHECK(want && !EQ(want, "romfs-patches-live"), "prompts: the other values ask for their own folder before 1.4.3");
     }
+    // live_prompts = 0 (read at start, default 1): 1.4.3 asks for the folders of the other versions: none for nintendo,
+    // the style's own for xbox, playstation and pc
+    m = cfg_meta("LIVE_PROMPTS");
+    CHECK(m && EQ(m->def, "1") && EQ(m->values, "0|1") && !m->live, "meta: live_prompts is on by default and read at start");
+    plat_setenv("TOTK_LIVE_PROMPTS", "0");
+    for (int i = 0; i < 4; i++) {
+        cfg_set("TOTK_PROMPTS", prompt_values[i]);
+        const char *want = romfs_prompts_want();
+        if (!i)
+            CHECK(!want, "prompts: live_prompts = 0 asks for no folder for nintendo, on every version");
+        else
+            CHECK(want && !EQ(want, "romfs-patches-live"), "prompts: live_prompts = 0 asks for the style's own folder");
+    }
+    plat_setenv("TOTK_LIVE_PROMPTS", live_saved);
+    free(live_saved);
     cfg_set("TOTK_PROMPTS", "nintendo");
     CHECK(input_prompts_for_pad(PAD_KIND_PLAYSTATION) == PROMPTS_PLAYSTATION &&
               input_prompts_for_pad(PAD_KIND_XBOX) == PROMPTS_XBOX &&

@@ -92,6 +92,9 @@ loads the saves 1.4.3 wrote.
    117,000) into `shader-cache/shader-cache.pack` (`tools/pack_shader_cache.py`). totk.exe reads the pack first and
    writes the translations it makes in play as loose files; running the tool again with the game closed folds those in.
    On game 1.4.3 `romfs-patches` is written alone: every prompts style, Nintendo's too (its variant 0), comes from the live folder below.
+   A player who sets `live_prompts = 0` in `totk.ini` gets the per-style folder of the prompts they chose from the game's
+   background generator at the next start (`romfs_folders_prepare`), as for any folder the install lacks; the setup writes
+   nothing extra for it.
    On 1.2.1 and 1.1.0 the patches are written five times: `romfs-patches`, `romfs-patches-xbox` and
    `romfs-patches-xbox-label` (`--prompts`: Xbox button prompts for `prompts = xbox`, the first for
    `pad_layout = nintendo`, the second for `xbox` and `auto`), `romfs-patches-playstation` and

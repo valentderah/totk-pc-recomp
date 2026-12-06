@@ -238,6 +238,7 @@ int prompts_live_prepare(const char *dir, char *why, size_t cap) {
     const char *bad = NULL;   // a side file that is missing or damaged: the player's setup has to make the folder again
     const char *gone = NULL;  // anything else
     if (rt_game_version != 143) gone = "the game is not 1.4.3";
+    else if (!romfs_live_style()) gone = "live_prompts = 0";   // as it was at start: romfs.c asks for no live folder then
     else if (snprintf(path, sizeof path, "%s/" SIDE_FILE, dir) >= (int)sizeof path) gone = "its path is too long";
     else {
         free(file);

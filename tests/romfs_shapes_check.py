@@ -25,8 +25,9 @@ HARNESS = r'''
 #include "platform/platform.h"
 #include "input_map.h"
 const int rt_game_version = 143;
-// live_side_ok's two calls: the live folder's name, and the side file check (prompts_live_folder_ok: the file is there;
-// its contents are tests/prompts_live_check.py's)
+// live_side_ok's three calls: whether the live prompts are asked for, the live folder's name, and the side file check
+// (prompts_live_folder_ok: the file is there; its contents are tests/prompts_live_check.py's)
+int romfs_live_style(void) { return 1; }
 const char *input_prompts_folder(int prompts,const char *pad_layout) {
     (void)pad_layout; return prompts==PROMPTS_LIVE ? "romfs-patches-live" : NULL;
 }

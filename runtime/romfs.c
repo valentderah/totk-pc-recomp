@@ -1145,7 +1145,7 @@ static void older_folders_log(void) {
 static int live_side_ok(const char *base, const char *folder) {
     const char *live = input_prompts_folder(PROMPTS_LIVE, 0);
     char path[2400];
-    if (rt_game_version != 143 || !live || !folder || strncmp(folder, live, strlen(live))) return 1;
+    if (!romfs_live_style() || !live || !folder || strncmp(folder, live, strlen(live))) return 1;   // (no side file read with live off)
     return snprintf(path, sizeof path, "%s/%s", base, folder) < (int)sizeof path && prompts_live_folder_ok(path);
 }
 
@@ -1159,11 +1159,19 @@ int romfs_prompts_pick(void) {
 
 // On 1.4.3 every value of the setting (auto, nintendo, xbox, playstation, pc) comes from the live folder, so none needs a
 // restart: nintendo is its variant 0, the game's own prompts (prompts_live.c). Without a usable live folder (overlay_init)
-// nintendo loads the plain romfs-patches and the others their own folders.
-static int live_style(void) { return rt_game_version == 143; }
+// nintendo loads the plain romfs-patches and the others their own folders. live_prompts = 0 (read once, by overlay_init:
+// the hooks and the overlay are chosen then, so a later change of the setting, the menu's "Reset all" included, changes
+// nothing until restart) asks for no live folder at all: prompts are the ones of the start, as on the other versions.
+// Before overlay_init (cfg_probe) the setting is read at each call.
+static int live_prompts_start = -1;
+
+int romfs_live_style(void) {
+    int on = live_prompts_start < 0 ? cfg_bool("TOTK_LIVE_PROMPTS") : live_prompts_start;
+    return rt_game_version == 143 && on;
+}
 
 const char *romfs_prompts_want(void) {
-    if (live_style()) return input_prompts_folder(PROMPTS_LIVE, 0);
+    if (romfs_live_style()) return input_prompts_folder(PROMPTS_LIVE, 0);
     return input_prompts_folder(romfs_prompts_pick(), cfg_value("TOTK_PAD_LAYOUT"));
 }
 
@@ -1276,6 +1284,7 @@ static void overlay_init(void) {
     // fonts: romfs-patches loads in their place, so the mod's file is not served beside prompts files made for the
     // game's own. A mod's resource size table is no clash: restbl_overlay merges it with the prompts' one.
     char def[2100], path[2100];
+    live_prompts_start = cfg_bool("TOTK_LIVE_PROMPTS");   // before anything asks romfs_live_style
     const char *patches = cfg_get("TOTK_ROMFS_PATCHES"), *mods = cfg_get("TOTK_ROMFS_MODS");
     int wide = 0;
     unsigned out[2];
@@ -1323,7 +1332,10 @@ static void overlay_init(void) {
     // runtime/prompts_live.c switches them while the game runs, `start` being the style shown first (a fixed setting's
     // own, until the setting changes). When live cannot run, the setting is what it was before: the folder of `start`
     // (none for Nintendo: the plain romfs-patches), loaded below after the log says why.
-    int setting = prompts_setting(), live_try = live_style();
+    int setting = prompts_setting(), live_try = romfs_live_style();
+    if (rt_game_version == 143 && !live_try)
+        rt_log("prompts: live_prompts = 0: no live folder, no glyph or texture tracking; the prompts are the ones at start "
+               "(%s), a change of prompts or pad_layout shows after a restart", setting_name(setting));
     int pick = live_try ? PROMPTS_LIVE : start;
     const char *style = prompts_style_name(pick);
     prompts_wanted = input_prompts_folder(pick, layout);

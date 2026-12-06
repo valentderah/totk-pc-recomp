@@ -71,6 +71,9 @@ const char *romfs_prompts(void);
 // The path of the loaded romfs-patches-live[-<w>x<h>] folder, NULL when another folder or none loaded: any prompts value on
 // 1.4.3 with that folder and what goes with it, whose button prompts then switch while the game runs (runtime/prompts_live.c).
 const char *romfs_prompts_live_dir(void);
+// 1 when the live prompts are asked for: the game is 1.4.3 and live_prompts was on when overlay_init ran (the setting is
+// read once, at start).
+int romfs_live_style(void);
 // The folder the settings in effect ask for now, which the menu compares with romfs_prompts and has made in the
 // background: romfs-patches-live for every prompts value on 1.4.3, else input_prompts_folder of
 // romfs_prompts_pick; NULL for the game's own prompts.
