@@ -213,6 +213,7 @@ void hostfn_seal(void) {
     sealed = 1;
     int n = rt_linked_modules(mods, 16);
     rt_dispatch_init(mods, n);
+    rt_plt_check();   // the GOT slots as ldr_load bound them
 }
 
 uint64_t hostfn_calls(void) {

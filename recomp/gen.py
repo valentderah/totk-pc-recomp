@@ -999,9 +999,11 @@ def _emit_chunk(task):
 
 # ------------------------------------------------------------------------------------------------ driver
 
-def table_text(name, addrs, extra=None):
+def table_text(name, addrs, extra=None, plt=None):
     """<mod>_table.c: the function starts and their C; extra {address: C function name} adds entries of functions
-    lifted elsewhere (a plugin's trampoline reaching the unpatched copy of a game function, recomp/patches.py `orig`)."""
+    lifted elsewhere (a plugin's trampoline reaching the unpatched copy of a game function, recomp/patches.py `orig`).
+    plt: [(GOT slot, bound function)] of a --plt-direct lift's bound stubs, as <mod>_plt_bound[] and
+    <mod>_plt_bound_count for the boot check (runtime/dispatch.c rt_plt_check)."""
     extra = extra or {}
     names = {a: fname(a) for a in addrs if a not in extra}
     names.update(extra)
@@ -1013,6 +1015,10 @@ def table_text(name, addrs, extra=None):
     lines.append(f'\n}};\nconst GuestFn {name}_fn_ptrs[] = {{\n')
     lines.append(',\n'.join(names[a] for a in addrs))
     lines.append(f'\n}};\nconst uint64_t {name}_fn_count = {len(addrs)};\n')
+    if plt:
+        lines.append(f'\nconst uint64_t {name}_plt_bound[] = {{\n')
+        lines.append(',\n'.join(f'{hx(g)}, {hx(t)}' for g, t in plt))
+        lines.append(f'\n}};\nconst uint64_t {name}_plt_bound_count = {len(plt)};\n')
     return ''.join(lines)
 
 
@@ -1339,6 +1345,7 @@ def main():
         for name in stubs:
             plt[name] = plt_bindings(stubs[name], slots[name], defs, order, every)
             info[name]['plt'] = (len(stubs[name]), len(plt[name]))
+            info[name]['plt_pairs'] = [(g, plt[name][s]) for s, g in stubs[name] if s in plt[name]]
             print(f'{name}: {len(plt[name])} of {len(stubs[name])} PLT stubs bound', file=sys.stderr, flush=True)
     for est_sum, name, number, path, fns, kargs in pending_keys:
         tasks.append((est_sum, (name, number, path, fns, chunk_key(*kargs, plt=plt.get(name)))))
@@ -1402,7 +1409,7 @@ def main():
             unsupported.update(r['unsupported'])
         t = time.perf_counter()
         table_written = write_if_changed(moddir / f'{name}_table.c', table_text(
-            name, d['emitted'], {t: orig_name(f) for t, f in d['extra'].items()}))
+            name, d['emitted'], {t: orig_name(f) for t, f in d['extra'].items()}, d.get('plt_pairs')))
         write_if_changed(moddir / 'folded.txt', folded_text(name, merge_ranges(folded[name])))
         removed = remove_stale(moddir, name, d['chunks'], errors)
         manifest = {

@@ -270,6 +270,43 @@ void rt_plt_miss(Cpu *c) {
     __attribute__((musttail)) return rt_dispatch(c);
 }
 
+// The module ldr_load loaded for m (same name and base), or NULL: a mod plugin the loader left out, or no load at all
+// (a probe), so its GOT is not mapped.
+static const RtLoaded *loaded_as(const RtModule *m) {
+    for (int i = 0; i < ldr_count(); i++) {
+        const RtLoaded *l = ldr_module(i);
+        if (l->base == m->base && !strcmp(l->name, m->name)) return l;
+    }
+    return NULL;
+}
+
+void rt_plt_check(void) {
+    for (int i = 0; i < g_nmods; i++) {
+        const RtModule *m = g_mods[i];
+        const RtLoaded *l = m->plt_bound_count ? loaded_as(m) : NULL;
+        if (!l) continue;
+        uint64_t bound = 0, host = 0, other = 0;
+        for (uint64_t k = 0; k < m->plt_bound_count; k++) {
+            uint64_t slot = m->plt_bound[2 * k], fn = m->plt_bound[2 * k + 1], off = slot - l->base;
+            if ((slot & 7) || off >= l->size || l->size - off < 8) {
+                other++;
+                continue;
+            }
+            uint64_t v = LD64(slot);
+            if (v == fn) bound++;
+            else if (v - RT_PLT_HOSTFN_BASE < RT_PLT_HOSTFN_SLOTS) host++;
+            else if (other++ < 4) {
+                char a[64], b[64], c[64];
+                rt_log("plt-direct: %s: GOT %s holds %s, the lift bound %s", m->name, rt_guest_name(slot, a, sizeof a),
+                       rt_guest_name(v, b, sizeof b), rt_guest_name(fn, c, sizeof c));
+            }
+        }
+        rt_log("plt-direct: %s: %llu stubs bound at lift time; GOT holds the bound function %llu, a host function %llu, "
+               "another word %llu", m->name, (unsigned long long)m->plt_bound_count, (unsigned long long)bound,
+               (unsigned long long)host, (unsigned long long)other);
+    }
+}
+
 // The plugin trace (plugin_init.c, TOTK_PLUGIN_TRACE): the slot of the function start a runs fn from now on. Once per
 // traced function, before the game's code runs; the hot path stays as it is. 0 when a is no function start of the
 // table or fn lies out of the reach of a slot's 32-bit offset. A PLT stub bound at lift time (pltdirect.h) reaches its
