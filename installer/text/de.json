@@ -6,6 +6,8 @@
  "step.lift": "Spielcode nach C übersetzen",
  "step.compile": "{game_exe} kompilieren",
  "step.prepare": "Shader vorbereiten",
+ "step.resume_sequences": "Direktstart vorbereiten",
+ "warn.resume_sequences_failed": "Der Direktstart konnte nicht vorbereitet werden. Das Spiel öffnet den Titelbildschirm. Siehe {log}.",
  "step.pc_prompts": "Tastatur- und Maussymbole zeichnen",
  "step.shapes": "Spielbildschirme für deine Monitore anordnen",
  "step.dlss": "NVIDIA DLSS herunterladen",

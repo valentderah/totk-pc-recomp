@@ -1167,6 +1167,59 @@ static int port_layout_loaded(void) {
     return 0;
 }
 
+// Treat the three startup sequences as a set. A changed input, missing file or player override keeps the title.
+static const struct { const char *name, *original, *prepared; } resume_files[] = {
+    {"Sequence/BeforeTitle.module.ainb",
+     "f841259e691464d063919f244a54d8e6db8e0d3dceef7b0ecffa7f746fcecaa0", "7599ad92510ec74f81885b2120b9b0b4ca39c4c86962fd03f19987bfa04d9ae6"},
+    {"Sequence/NormalTitle.module.ainb",
+     "2153cdf66cb35d2035456f07a93ee83bdd97c7af6c14a0daf961c8f1e2ccbc84", "123cd0dcfb481294d67ad2958d4b5582efd4603d32af535cc6dd0eb8df426564"},
+    {"Sequence/NormalTitle.140.module.ainb",
+     "7af883569741c09e6b1b8b078df1ccce031165b36bb2105aecdd98363f875fad", "7ca54d2419be64f89976ccab69e896d4c5a0390e97dcbed380e683abdd6b574f"},
+};
+
+static int resume_matches(PlatFile *f, uint64_t off, uint64_t size, const char *expected) {
+    if (!f || !size || size > 65536) return 0;
+    uint8_t *bytes = malloc((size_t)size), digest[32];
+    int ok = bytes && read_at(f, bytes, (uint32_t)size, off) == (int64_t)size;
+    if (ok) {
+        char hex[65];
+        rt_sha256(bytes, (size_t)size, digest);
+        hex32(digest, hex);
+        ok = !strcmp(hex, expected);
+    }
+    free(bytes);
+    return ok;
+}
+
+static void resume_overlay(void) {
+    if (rt_game_version != 143 || !cfg_bool("TOTK_RESUME_LATEST") || !fs_has_resume_slot()) return;
+    size_t first = noverlay;
+    for (size_t n = 0; n < sizeof resume_files / sizeof *resume_files; ++n) {
+        const char *name = resume_files[n].name;
+        uint64_t i = lower(name);
+        if (i >= file_count || strcmp(entry_name(entry(i)), name)) goto fallback;
+        for (size_t j = 0; j < first; ++j) if (overlays[j].index == i) goto fallback;
+        char path[2100];
+        if (snprintf(path, sizeof path, "%s/resume-latest/%s", index_dir, name) >= (int)sizeof path) goto fallback;
+        Entry e = entry(i);
+        if (!resume_matches(image, e.offset, e.size, resume_files[n].original)) goto fallback;
+        PlatFile *f = open_read(path);
+        if (!f) goto fallback;
+        Identity id = identity_of(f);
+        int ok = resume_matches(f, 0, id.size, resume_files[n].prepared);
+        plat_file_close(f);
+        if (!ok) goto fallback;
+        char *disk = strdup(path), *rel = strdup(name);
+        need(disk && rel, "resume sequence paths");
+        overlay_push((Overlay){i, id.size, disk, rel, id, 1, 0});
+    }
+    rt_log("startup: using the game's most recent save");
+    return;
+fallback:
+    overlay_drop(first, noverlay);
+    rt_log("startup: title sequences unavailable, changed or overridden; opening the title normally");
+}
+
 static void overlay_init(void) {
     // TOTK_ROMFS_PATCHES unset: romfs-patches next to romfs-index.bin if it has a manifest (tools/make_romfs_patches.py).
     // A game resolution that is not 16:9 takes romfs-patches-<w>x<h> instead when it is there (shaped_name: the exact
@@ -1294,6 +1347,7 @@ static void overlay_init(void) {
         if (wide) overlay_load(def, 0, 0);
         else if (plain_ok) overlay_load(plain, 0, 0);
     }
+    resume_overlay();
     restbl_collect();
     int port_layout = port_layout_loaded();
     overlay_contest();

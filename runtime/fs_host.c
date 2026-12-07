@@ -676,6 +676,21 @@ static void ready(void) {
     plat_once(&once, storage_init, NULL);
 }
 
+int fs_has_resume_slot(void) {
+    ready();   // includes recovery of a previously interrupted save commit
+    plat_mutex_lock(&tx_lock);
+    char path[PATH_CAP];
+    int found = 0;
+    for (unsigned i = 0; i < 6 && !found; ++i) {
+        snprintf(path, sizeof path, "%s/slot_%02u/progress.sav", newest_save(), i);
+        if (plat_fs_kind(path) != PLAT_FS_FILE) continue;
+        snprintf(path, sizeof path, "%s/slot_%02u/caption.sav", newest_save(), i);
+        found = plat_fs_kind(path) == PLAT_FS_FILE;
+    }
+    plat_mutex_unlock(&tx_lock);
+    return found;
+}
+
 void fs_host_set_profile(const char *dir) {
     if (plat_cas32(&storage_ready, 0, 0)) rt_fatal("fs_host_set_profile after the first storage use");
     need(dir && snprintf(profile, sizeof profile, "%s", dir) < (int)sizeof profile, "profile path");

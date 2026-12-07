@@ -5,5 +5,8 @@ numpy==2.5.4
 lz4==4.4.5
 cryptography==50.0.2
 fonttools==4.68.0
+# Build the optional title sequences from the extracted game, once at setup.
+ainb==0.2.17
+mmh3==5.3.1
 cffi==2.1.1
 pycparser==3.11

@@ -1204,6 +1204,24 @@ class KitTest(unittest.TestCase):
         self.assertIsNone(steps.adopt_old_temp(self.layout, self.dest, temp))
 
 
+class ResumeSequencesTest(unittest.TestCase):
+    def test_incomplete_or_changed_sequences_are_repaired_independently(self):
+        step = steps.ResumeSequences()
+        with tempfile.TemporaryDirectory() as temp:
+            dest = Path(temp)
+            ctx = SimpleNamespace(dest=dest)
+            folder = dest / 'resume-latest' / 'Sequence'
+            folder.mkdir(parents=True)
+            self.assertFalse(step.current(ctx, {}))
+            for name in step.names:
+                (folder / name).write_bytes(name.encode())
+            record = {'checksums': {n: steps.file_sha256(folder / n) for n in step.names}}
+            self.assertTrue(step.current(ctx, record))
+            (folder / step.names[0]).write_bytes(b'changed')
+            self.assertFalse(step.current(ctx, record))
+            self.assertTrue(step.current(ctx, {'unsupported': True}))
+
+
 class RuntimeKeyTest(unittest.TestCase):
     def test_clangs_folder_is_not_in_the_key(self):
         layout = SimpleNamespace(clang=Path('clang'), tools=Path('tools'), runtime=Path('rt'), deps=None, sysroot=None,
@@ -1609,7 +1627,7 @@ class FontsTest(unittest.TestCase):
 
     def test_all_steps_order(self):
         self.assertEqual([s.id for s in steps.all_steps()],
-                         ['check', 'kit', 'fonts', 'extract', 'lift', 'compile', 'prepare', 'pc_prompts', 'shapes', 'dlss',
+                         ['check', 'kit', 'fonts', 'extract', 'lift', 'compile', 'prepare', 'resume_sequences', 'pc_prompts', 'shapes', 'dlss',
                           'fsr', 'cleanup'])
 
     def test_extracts_into_the_install_folder(self):

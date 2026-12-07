@@ -654,6 +654,8 @@
 # Gameplay Tweaks: independent live switches.
 [gameplay tweaks]
 # gameplay_tweaks_enabled = 0
+# Game 1.4.3: start with the latest manual or automatic save. Takes effect on the next launch.
+# resume_latest = 0
 # gameplay_ultrahand_rotate = 1
 # gameplay_ultrahand_c_axis = 1
 # gameplay_ultrahand_distance = 1

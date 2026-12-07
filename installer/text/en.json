@@ -6,6 +6,8 @@
  "step.lift": "Translating the game code to C",
  "step.compile": "Compiling {game_exe}",
  "step.prepare": "Preparing the shaders",
+ "step.resume_sequences": "Preparing direct startup",
+ "warn.resume_sequences_failed": "Direct startup could not be prepared. The game will open the title screen. See {log}.",
  "step.pc_prompts": "Drawing the keyboard and mouse prompts",
  "step.shapes": "Laying out the game screens for your displays",
  "step.dlss": "Downloading NVIDIA DLSS",

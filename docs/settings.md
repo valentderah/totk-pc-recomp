@@ -2,6 +2,8 @@
 
 `totk.ini.example` describes the settings for players. This page lists the rest: diagnostics, test hooks, paths and experiments. Set one as `name = value` in `totk.ini`, or as the environment variable `TOTK_NAME`, which wins over the file. Remove the line to go back to the default.
 
+On 1.4.3, `resume_latest = 1` in F1 > Game loads the newest manual or automatic save through the native title sequence. The change applies at the next start. An empty profile opens the title. Returning to the title within the same session can also resume the latest save. Setup prepares the sequences from the player’s extraction.
+
 ## Safety
 
 - **Safe**: changes only what the row says, with no effect on stability or saves.

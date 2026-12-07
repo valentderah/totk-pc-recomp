@@ -1721,6 +1721,34 @@ def pc_binds(dest):
     return ['--binds', dest / 'totk.ini'] if bind_lines(dest) else []
 
 
+class ResumeSequences(Step):
+    """Prepare direct startup independently of shader translation and personal save data."""
+    id = 'resume_sequences'
+    names = ('BeforeTitle.module.ainb', 'NormalTitle.module.ainb', 'NormalTitle.140.module.ainb')
+
+    def key(self, ctx):
+        return fingerprint('resume-sequences-1', ctx.keys['extract'], ctx.layout.tools / 'prepare_resume.py')
+
+    def current(self, ctx, record):
+        if record.get('unsupported'):
+            return True
+        checksums = record.get('checksums', {})
+        folder = ctx.dest / 'resume-latest' / 'Sequence'
+        return all((folder / name).is_file() and checksums.get(name) == file_sha256(folder / name)
+                   for name in self.names)
+
+    def run(self, ctx):
+        if version_tag(game_version(ctx)) != 'v143':
+            return {'unsupported': True}
+        out = ctx.dest / 'resume-latest'
+        code, log = run_tool(ctx, 'prepare-resume', ctx.layout.tools / 'prepare_resume.py',
+                             ['--romfs', ctx.dest / 'romfs', '--out', out])
+        if code or not all((out / 'Sequence' / name).is_file() for name in self.names):
+            ctx.reporter.warning('warn.resume_sequences_failed', log=str(log))
+            return {}
+        return {'checksums': {name: file_sha256(out / 'Sequence' / name) for name in self.names}}
+
+
 class PcPrompts(Step):
     """romfs-patches-pc (16:9), for prompts = pc: the prompts drawn as the keys and mouse buttons of totk.ini's bind_
     lines (make_romfs_patches.py --prompts pc --binds), the keyboard defaults without them. Its own step, keyed by those
@@ -2133,5 +2161,5 @@ def romfs_problem(romfs, expected):
 
 
 def all_steps():
-    return [Check(), Kit(), Fonts(), Extract(), Lift(), Compile(), Prepare(), PcPrompts(), Shapes(), Dlss(), Fsr(),
+    return [Check(), Kit(), Fonts(), Extract(), Lift(), Compile(), Prepare(), ResumeSequences(), PcPrompts(), Shapes(), Dlss(), Fsr(),
             Cleanup()]
