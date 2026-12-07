@@ -35,6 +35,7 @@
 #include "cfg.h"
 #include "fs.h"
 #include "host.h"
+#include "optimized_loading.h"
 #include "input_map.h"
 #include "loadwin.h"
 #include "mods.h"
@@ -1113,6 +1114,25 @@ static void overlay_drop(size_t a, size_t b) {
     noverlay -= b - a;
 }
 
+// Mount prepared routes before the first event. A player-supplied file takes precedence.
+static void quick_loading_overlay(void) {
+    const char *folder = "quick-loading";
+    if (rt_game_version != 143) return;
+    char dir[2200], manifest[2300];
+    if (snprintf(dir, sizeof dir, "%s/%s", index_dir, folder) >= (int)sizeof dir ||
+        snprintf(manifest, sizeof manifest, "%s/manifest.tsv", dir) >= (int)sizeof manifest ||
+        !plat_file_exists(manifest)) return;
+    size_t first = noverlay;
+    if (!overlay_load(dir, 1, 1)) return;
+    for (size_t i = noverlay; i > first; --i) {
+        const char *path = overlay_clash(0, first, i-1, i);
+        if (path) {
+            rt_log("RomFS: keeping the previously mounted resource for %s instead of %s", path, folder);
+            overlay_drop(i-1, i);
+        }
+    }
+}
+
 // The HUD cap for the canonical shape. An inapplicable cap is full, as in installer/steps.py shape_hud. The generator
 // takes that same shape, so a resolution alias near the one-percent boundary cannot ask for an invalid variant.
 static const char *hud_suffix(unsigned w, unsigned h) {
@@ -1293,6 +1313,10 @@ static void overlay_init(void) {
         prompts_off = ROMFS_PROMPTS_MODS;
         if (wide) overlay_load(def, 0, 0);
         else if (plain_ok) overlay_load(plain, 0, 0);
+    }
+    if (rt_game_version == 143 && cfg_bool("TOTK_OPTIMIZED_LOADING")) {
+        quick_loading_overlay();
+        menu_prepare_loading_symbol();
     }
     restbl_collect();
     int port_layout = port_layout_loaded();

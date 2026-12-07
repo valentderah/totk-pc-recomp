@@ -1361,3 +1361,10 @@ site lightning main 62b3d8 bd4ccd09 bd4ccd09 f001a52a f943e54a f940654a bd403942
 site lightning main 62b51c bd4ccd01 bd4ccd01 f001a52a f943e54a f940654a bd403942 1e2e1003 1e237842 1e220821   # ldr s1, [x8, #0xccc] (0.01)
 #   each: the game's load; adrp x10, main+0x3ad2000; ldr x10, [x10, #0x7c8]; ldr x10, [x10, #0xc8];
 #   ldr s3 (s2), [x10, #0x38] (ratio); fmov s4 (s3), #1.0; fminnm (ratio, 1.0); fmul (chance * ratio)
+
+# Restrict the faster actor batches and bounded closing animation to an active zone load.
+set optimizedloading TOTK_OPTIMIZED_LOADING 0
+site optimizedloading main d6f608 39091008 @call:main+3adfcc0 39091008
+site optimizedloading main d6f65c 1e2e1008 @call:main+3adfcd0 d503201f
+site optimizedloading main 993c78 71007e9f f81f0ff0 @call:main+3adfce0 6b10029f f84107f0
+site optimizedloading main 993cbc 71007e9f f81f0ff0 @call:main+3adfce0 6b10029f f84107f0

@@ -189,27 +189,7 @@ assert index['status'] == 'pass'
 files = {f['path']: f for f in index['files']}
 
 
-def sarc_nodes(data):
-    """(name, node offset, absolute start, end) of every SARC member, in SFAT order."""
-    assert data[:4] == b'SARC' and data[6:8] == b'\xff\xfe'
-    header, size, start = struct.unpack_from('<HxxII', data, 4)
-    assert size == len(data) and data[header:header + 4] == b'SFAT'
-    count = struct.unpack_from('<H', data, header + 6)[0]
-    names = header + 12 + count * 16
-    assert data[names:names + 4] == b'SFNT'
-    names += 8
-    out = []
-    for i in range(count):
-        node = header + 12 + i * 16
-        _, attribute, lo, hi = struct.unpack_from('<4I', data, node)
-        offset = names + (attribute & 0xffffff) * 4
-        out.append((data[offset:data.index(0, offset, start)].decode(), node, start + lo, start + hi))
-    return out
-
-
-def sarc_members(data):
-    """name -> (absolute start, end) of every SARC member."""
-    return {name: (lo, hi) for name, _, lo, hi in sarc_nodes(data)}
+from ultrawide_layout import sarc_members, sarc_nodes
 
 
 def flvi_keys(data, base):

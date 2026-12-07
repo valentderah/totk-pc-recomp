@@ -2,6 +2,8 @@
 
 `totk.ini.example` describes the settings for players. This page lists the rest: diagnostics, test hooks, paths and experiments. Set one as `name = value` in `totk.ini`, or as the environment variable `TOTK_NAME`, which wins over the file. Remove the line to go back to the default.
 
+On 1.4.3, `optimized_loading = 1` in F1 > Game shortens the scenery fades, accelerates loading-screen updates and increases the actor batch during a zone transition. Native world readiness still gates the return to gameplay. Setup prepares the fade sequences and loading icon locally. Restart after changing this setting.
+
 ## Safety
 
 - **Safe**: changes only what the row says, with no effect on stability or saves.

@@ -654,6 +654,8 @@
 # Gameplay Tweaks: independent live switches.
 [gameplay tweaks]
 # gameplay_tweaks_enabled = 0
+# Shorter in-game scenery fades and larger loading-only actor batches (1.4.3, after restart).
+# optimized_loading = 0
 # gameplay_ultrahand_rotate = 1
 # gameplay_ultrahand_c_axis = 1
 # gameplay_ultrahand_distance = 1

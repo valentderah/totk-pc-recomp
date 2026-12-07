@@ -1540,13 +1540,18 @@ class Compile(Step):
         # The release string too: build_game.py bakes the VERSION of the tools' folder into totk.exe (the menu's title
         # line), and a release that leaves the lift and the runtime alone would otherwise keep the old exe and its
         # old version.
-        return fingerprint('compile-4', ctx.keys['lift'], runtime_key(ctx), ctx.layout.release,
+        return fingerprint('compile-5', ctx.keys['lift'], runtime_key(ctx), ctx.layout.release,
+                           ctx.layout.tools / 'quick_loading.py', ctx.layout.tools / 'ultrawide_layout.py',
                            ctx.layout.pgo(game_version(ctx)) or 'no profile')
 
     def current(self, ctx, record):
         exe = ctx.dest / ('totk' + EXE)
         if not exe.is_file() or not (ctx.dest / 'romfs-index.bin').is_file():
             return False
+        for rel, digest in record.get("quick_loading", {}).items():
+            path = ctx.dest / "quick-loading" / rel
+            if not path.is_file() or file_sha256(path) != digest:
+                return False
         if plugins_stale(ctx):   # the lift runs (Lift.current), and a transient step runs only with the step after it
             return False
         if not all((ctx.dest / d.name).is_file() for d in ctx.layout.dlls):
@@ -1579,9 +1584,24 @@ class Compile(Step):
         except PermissionError:
             raise InstallError('compile.exe_in_use', path=str(dest / exe.name)) from None
         replace_file(build / 'romfs-index.bin', dest / 'romfs-index.bin')
+        import quick_loading
+
+        source, target = build / 'quick-loading', dest / 'quick-loading'
+        overlay = {}
+        if version_tag(game_version(ctx)) == 'v143' and (source / 'manifest.tsv').is_file():
+            for rel in (*quick_loading.FILES, quick_loading.ICON, 'manifest.tsv'):
+                if rel == quick_loading.ICON and not (source / rel).is_file():
+                    (target / rel).unlink(missing_ok=True)
+                    continue
+                (target / rel).parent.mkdir(parents=True, exist_ok=True)
+                replace_file(source / rel, target / rel)
+                overlay[rel] = file_sha256(target / rel)
+        else:
+            (target / 'manifest.tsv').unlink(missing_ok=True)
+            (target / quick_loading.ICON).unlink(missing_ok=True)
         for dll in layout.dlls:
             replace_file(dll, dest / dll.name)
-        return {'exe_sha256': file_sha256(dest / exe.name), 'cpu': cpu}
+        return {'exe_sha256': file_sha256(dest / exe.name), 'cpu': cpu, 'quick_loading': overlay}
 
 
 # ---- 6. prepare
