@@ -2,6 +2,8 @@
 
 `totk.ini.example` describes the settings for players. This page lists the rest: diagnostics, test hooks, paths and experiments. Set one as `name = value` in `totk.ini`, or as the environment variable `TOTK_NAME`, which wins over the file. Remove the line to go back to the default.
 
+On the 1.4.3 world map, enable `map_cursor_coordinates = 1` in F1 > Mods > Built into the port to show the X and Y coordinates under the cursor. The native altitude (Z) appears over Link’s arrow on his current layer. Turning the option off restores the player coordinates immediately.
+
 ## Safety
 
 - **Safe**: changes only what the row says, with no effect on stability or saves.

@@ -1361,3 +1361,9 @@ site lightning main 62b3d8 bd4ccd09 bd4ccd09 f001a52a f943e54a f940654a bd403942
 site lightning main 62b51c bd4ccd01 bd4ccd01 f001a52a f943e54a f940654a bd403942 1e2e1003 1e237842 1e220821   # ldr s1, [x8, #0xccc] (0.01)
 #   each: the game's load; adrp x10, main+0x3ad2000; ldr x10, [x10, #0x7c8]; ldr x10, [x10, #0xc8];
 #   ldr s3 (s2), [x10, #0x38] (ratio); fmov s4 (s3), #1.0; fminnm (ratio, 1.0); fmul (chance * ratio)
+
+# World-map coordinate presentation on 1.4.3. The captured stock values restore the legend when disabled.
+set maplegend TOTK_MAP_LEGEND_HOOK 1
+site maplegend main 917ee4 b94cb008 @call:main+3adfc90 b94cb008
+site maplegend main 918498 6d4a23e9 @call:main+3adfca0 6d4a23e9
+site maplegend main 96cda4 b902c660 @call:main+3adfcb0 b902c660   # capture the marker before the cursor can pan

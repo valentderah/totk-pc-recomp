@@ -225,6 +225,7 @@ static const char *const known[] = {
     "LOD_STEADY",
     "LSTICK_DEADZONE",
     "MAP_CLICK",
+    "MAP_CURSOR_COORDINATES",
     "MAP_VIEW_PATCH",
     "MEMORY",
     "MEMX",
@@ -440,6 +441,7 @@ static const char *const known[] = {
 
 // The totk.ini section a key cfg_set may write goes to when the file lacks it (totk.ini.example's sections).
 static const struct { const char *key, *section; } sections[] = {
+    {"MAP_CURSOR_COORDINATES", "mods"},
     {"FPS_LIMIT", "frame rate"},
     {"FPS60", "frame rate"},
     {"FRAME_QUEUE", "frame rate"},
@@ -709,6 +711,7 @@ static const CfgMeta metas[] = {
     {"CONTACT_SHADOWS", "0", "0..100", RESTART},
     {"PCSS", "0", "0..200", RESTART},
     // Game
+    {"MAP_CURSOR_COORDINATES", "0", "0|1", LIVE},
     {"FPS_LIMIT", "60", "30|40|45|60|90|120|144|display", LIVE},
     {"FPS60", "1", "0|1", LIVE},
     {"FRAME_QUEUE", "0", "0|1", LIVE},

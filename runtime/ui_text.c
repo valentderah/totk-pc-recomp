@@ -40,6 +40,8 @@ typedef struct { const char *lang; const char *const *text; } Row;
 #define FFX_FILES "amd_fidelityfx_loader_vk.dll, amd_fidelityfx_upscaler_vk.dll"
 
 static const char *const text_en[UI_TEXT_COUNT] = {
+    [UI_MENU_MAP_CURSOR_COORDINATES] = "Map cursor coordinates",
+    [UI_MENU_MAP_CURSOR_COORDINATES_DESC] = "Shows the map cursor’s X and Y coordinates. Point at Link’s yellow arrow to see his altitude (Z) as well.",
     SWKBD("Text entry", "Enter a name", "Horse", "OK", "Cancel", "Controller: A = OK, B = Cancel"),
     // The SDL text entry draws with SDL's ASCII debug font, so these three exist in English only (the other rows fall
     // back to it).
@@ -726,6 +728,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
 };
 
 static const char *const text_ru[UI_TEXT_COUNT] = {
+    [UI_MENU_MAP_CURSOR_COORDINATES] = "Координаты курсора на карте",
+    [UI_MENU_MAP_CURSOR_COORDINATES_DESC] = "Показывает X и Y курсора. Наведите его на жёлтую стрелку Линка, чтобы увидеть также высоту Z.",
     SWKBD("Ввод текста", "Введите имя", "Лошадь", "ОК", "Отмена", "Контроллер: A — ОК, B — отмена"),
 
     [UI_MENU_TITLE] = "Настройки",
@@ -1413,6 +1417,8 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
 };
 
 static const char *const text_pt_br[UI_TEXT_COUNT] = {
+    [UI_MENU_MAP_CURSOR_COORDINATES] = "Coordenadas do cursor no mapa",
+    [UI_MENU_MAP_CURSOR_COORDINATES_DESC] = "Mostra X e Y do cursor. Aponte para a seta amarela de Link para ver também a altitude Z.",
     SWKBD("Inserir texto", "Insira um nome", "Cavalo", "OK", "Cancelar", "Controle: A = OK, B = Cancelar"),
 
     [UI_MENU_TITLE] = "Configurações",
@@ -2142,6 +2148,8 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
 // when the menu language is zh-Hans (ui_text.h menu_text). The rows are fixed width, so the strings stay close to the
 // English length; an id without a Chinese entry falls back to English.
 static const char *const text_zh_hans[UI_TEXT_COUNT] = {
+    [UI_MENU_MAP_CURSOR_COORDINATES] = "地图光标坐标",
+    [UI_MENU_MAP_CURSOR_COORDINATES_DESC] = "显示地图光标的 X 和 Y 坐标。指向林克的黄色箭头时也会显示高度 Z。",
     SWKBD("文字输入", "请输入名字", "马儿", "确定", "取消", "手柄：A 确定，B 取消"),
 
     [UI_MENU_TITLE] = "设置",
@@ -2911,6 +2919,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
 
 // German
 static const char *const text_de[UI_TEXT_COUNT] = {
+    [UI_MENU_MAP_CURSOR_COORDINATES] = "Kartenkoordinaten des Cursors",
+    [UI_MENU_MAP_CURSOR_COORDINATES_DESC] = "Zeigt X und Y des Cursors. Über Links gelbem Pfeil erscheint auch seine Höhe Z.",
     SWKBD("Texteingabe", "Gib einen Namen ein", "Pferd", "OK", "Abbrechen", "Controller: A = OK, B = Abbrechen"),
 
     [UI_MENU_TITLE] = "Einstellungen",
@@ -3850,6 +3860,8 @@ static const char *const text_de[UI_TEXT_COUNT] = {
 
 // French
 static const char *const text_fr[UI_TEXT_COUNT] = {
+    [UI_MENU_MAP_CURSOR_COORDINATES] = "Coordonnées du curseur de la carte",
+    [UI_MENU_MAP_CURSOR_COORDINATES_DESC] = "Affiche les coordonnées X et Y du curseur. Survolez la flèche jaune de Link pour voir aussi son altitude Z.",
     SWKBD("Saisie de texte", "Entrez un nom", "Cheval", "OK", "Annuler", "Manette : A = OK, B = Annuler"),
 
     [UI_MENU_TITLE] = "Paramètres",
@@ -4812,6 +4824,8 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
 
 // Spanish
 static const char *const text_es[UI_TEXT_COUNT] = {
+    [UI_MENU_MAP_CURSOR_COORDINATES] = "Coordenadas del cursor en el mapa",
+    [UI_MENU_MAP_CURSOR_COORDINATES_DESC] = "Muestra los ejes X e Y del cursor. Al señalar la flecha amarilla de Link, muestra también su altura (Z).",
     SWKBD("Introducir texto", "Introduce un nombre", "Caballo", "Aceptar", "Cancelar", "Mando: A = Aceptar, B = Cancelar"),
 
     [UI_MENU_TITLE] = "Ajustes",
@@ -5757,6 +5771,8 @@ static const char *const text_es[UI_TEXT_COUNT] = {
 
 // Italian
 static const char *const text_it[UI_TEXT_COUNT] = {
+    [UI_MENU_MAP_CURSOR_COORDINATES] = "Coordinate del cursore sulla mappa",
+    [UI_MENU_MAP_CURSOR_COORDINATES_DESC] = "Mostra le coordinate X e Y del cursore. Punta sulla freccia gialla di Link per visualizzare anche la quota Z.",
     SWKBD("Inserimento testo", "Inserisci un nome", "Cavallo", "OK", "Annulla", "Controller: A = OK, B = Annulla"),
 
     [UI_MENU_TITLE] = "Impostazioni",
@@ -6704,6 +6720,8 @@ static const char *const text_it[UI_TEXT_COUNT] = {
 
 // Dutch
 static const char *const text_nl[UI_TEXT_COUNT] = {
+    [UI_MENU_MAP_CURSOR_COORDINATES] = "Kaartcoördinaten van de cursor",
+    [UI_MENU_MAP_CURSOR_COORDINATES_DESC] = "Toont X en Y van de cursor. Wijs de gele pijl van Link aan om ook zijn hoogte Z te zien.",
     SWKBD("Tekstinvoer", "Voer een naam in", "Paard", "OK", "Annuleren", "Controller: A = OK, B = Annuleren"),
 
     [UI_MENU_TITLE] = "Instellingen",
@@ -7633,6 +7651,8 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
 
 // Japanese
 static const char *const text_ja[UI_TEXT_COUNT] = {
+    [UI_MENU_MAP_CURSOR_COORDINATES] = "マップカーソルの座標",
+    [UI_MENU_MAP_CURSOR_COORDINATES_DESC] = "カーソルのX・Y座標を表示します。リンクの黄色い矢印に合わせると高度Zも表示します。",
     SWKBD("文字入力", "名前を入力してください", "ウマ", "OK", "キャンセル", "コントローラー: A = OK、B = キャンセル"),
 
     [UI_MENU_TITLE] = "設定",
@@ -8415,6 +8435,8 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
 
 // Korean
 static const char *const text_ko[UI_TEXT_COUNT] = {
+    [UI_MENU_MAP_CURSOR_COORDINATES] = "지도 커서 좌표",
+    [UI_MENU_MAP_CURSOR_COORDINATES_DESC] = "지도 커서의 X, Y 좌표를 표시합니다. 링크의 노란 화살표를 가리키면 고도 Z도 표시합니다.",
     SWKBD("문자 입력", "이름을 입력하세요", "말", "확인", "취소", "컨트롤러: A 확인, B 취소"),
 
     [UI_MENU_TITLE] = "설정",
@@ -9199,6 +9221,8 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
 // Vietnamese: the software keyboard and the whole menu, so the menu and the overlay read Vietnamese when the menu
 // language is vi (ui_text.h menu_text). An id without a Vietnamese entry falls back to English.
 static const char *const text_vi[UI_TEXT_COUNT] = {
+    [UI_MENU_MAP_CURSOR_COORDINATES] = "Tọa độ con trỏ bản đồ",
+    [UI_MENU_MAP_CURSOR_COORDINATES_DESC] = "Hiện tọa độ X và Y của con trỏ. Trỏ vào mũi tên vàng của Link để xem cả độ cao Z.",
     SWKBD("Nhập văn bản", "Nhập một cái tên", "Ngựa", "OK", "Hủy", "Tay cầm: A = OK, B = Hủy"),
 
     [UI_MENU_TITLE] = "Cài đặt",

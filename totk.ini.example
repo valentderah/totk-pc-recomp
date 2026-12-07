@@ -607,6 +607,8 @@
 # bind_Y = pad:north, key:mouse_l
 
 [mods]
+# Show the cursor's two map axes. The player marker on its own layer also shows the native elevation.
+# map_cursor_coordinates = 0
 # Folder with the player's mods, one subfolder per mod (<name>/romfs, <name>/exefs, <name>/cheats). Default: mods next
 # to totk.exe.
 # mods_dir =
