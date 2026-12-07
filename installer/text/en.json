@@ -129,6 +129,8 @@
  "warn.fsr_kept": "An FSR library is already in the install folder ({path}); the setup keeps the libraries there.",
  "warn.fsr_download_failed": "AMD FSR 4 could not be downloaded from {url}: {detail}. The game runs without it; the next setup run tries again.",
 
+ "ui.dark_mode": "Dark mode",
+
  "ui.title": "TotK Setup",
  "ui.rebuild_title": "Rebuilding the game for your mods",
  "ui.start_game": "Start the game",

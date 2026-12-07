@@ -123,6 +123,7 @@
  "warn.dlss_download_failed": "NVIDIA DLSS konnte nicht von {url} heruntergeladen werden: {detail}. Das Spiel läuft ohne; der nächste Setup-Lauf versucht es erneut.",
  "warn.fsr_kept": "Im Installationsordner liegt bereits eine FSR-Bibliothek ({path}); das Setup behält die Bibliotheken dort.",
  "warn.fsr_download_failed": "AMD FSR 4 konnte nicht von {url} heruntergeladen werden: {detail}. Das Spiel läuft ohne; der nächste Setup-Lauf versucht es erneut.",
+ "ui.dark_mode": "Dunkelmodus",
  "ui.title": "TotK-Setup",
  "ui.rebuild_title": "Spiel für deine Mods neu bauen",
  "ui.start_game": "Spiel starten",

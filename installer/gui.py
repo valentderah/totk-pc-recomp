@@ -45,6 +45,7 @@ from .guilogic import (DONE, FAILED, PENDING, RUNNING, SKIPPED, UI_LANGUAGE_LABE
 
 POLL_MS = 100
 GLYPH = {PENDING: '\u25cb', RUNNING: '\u25b6', DONE: '\u2714', SKIPPED: '\u2013', FAILED: '\u2716'}
+COLOR = {PENDING: '#808080', RUNNING: '#1a5fb4', DONE: '#26a269', SKIPPED: '#808080', FAILED: '#c01c28'}
 HEADING = '#e6e6e6'  # section titles, the details link and the update line
 MUTED = '#a6a6a6'    # secondary text: the details and the footer notice
 DARK_FIELD = '#303030'
@@ -206,8 +207,8 @@ class App:
         self.model = Model()
         self.process = None
         self.closing = False
-        self.dark_var = tk.BooleanVar(root, value=True)
-        self.colors = {}
+        self.dark_var = tk.BooleanVar(root, value=False)
+        self.colors = {'steps': COLOR}
         self.scroll_areas = {}
         self.run_args = run_args or {}   # extra CLI options for tests: temp, verify
         self.log_entries = []            # events and raw lines of the run, rendered by render_log
@@ -234,7 +235,6 @@ class App:
         root.protocol('WM_DELETE_WINDOW', self.on_close)
         self.ui_font = 'Segoe UI' if os.name == 'nt' else 'DejaVu Sans'
         self.mono_font = 'Consolas' if os.name == 'nt' else 'DejaVu Sans Mono'
-        self.apply_theme()
         # A read-only combobox selects its text when a value is picked (ttk::combobox::SelectEntry), which draws the
         # value as highlighted text; the pick clears that selection once ttk has made it
         root.bind_class('TCombobox', '<<ComboboxSelected>>',
@@ -248,7 +248,8 @@ class App:
         version.pack(side='left', padx=(dpi.px(10), 0), pady=(dpi.px(6), 0))
         sw = ttk.Frame(top)
         sw.pack(side='right')
-        self.dark_toggle = ttk.Checkbutton(sw, text='Dark', variable=self.dark_var, command=self.toggle_theme)
+        self.dark_toggle = ttk.Checkbutton(sw, variable=self.dark_var, command=self.toggle_theme)
+        self.bind_text(self.dark_toggle, 'text', 'ui.dark_mode')
         self.dark_toggle.pack(side='left', padx=(0, dpi.px(8)))
         self.ui_var = tk.StringVar(value=self.cat.lang)   # the window language code; the box shows its name
         labels = [UI_LANGUAGE_LABELS[c] for c in UI_LANGUAGES]
@@ -259,6 +260,7 @@ class App:
         self.body = ttk.Frame(root, padding=PAD)
         self.body.pack(fill='both', expand=True)
         self.frames = {'form': self.build_form(), 'run': self.build_run(), 'finish': self.build_finish()}
+        self.apply_theme()
         self.vars['lang'].set(self.lang_label(self.lang_code))
         self.vars['dest'].trace_add('write', lambda *_: self.refresh_form())
         self.show('form')
@@ -319,6 +321,7 @@ class App:
         dark = self.dark_var.get()
         c = use_sun_valley(self.root, self.ui_font, dark=dark)
         if c is None:
+            self.colors = {'steps': COLOR}
             return
 
         if dark:
@@ -559,14 +562,11 @@ class App:
             bar_holder.configure(height=dpi.px(22))
         self.space_label = ttk.Label(content, wraplength=WRAP, justify='left')
         self.space_label.pack(anchor='w')
-        self.warn_label = ttk.Label(content, wraplength=WRAP, justify='left', foreground='#e5c07b')
+        self.warn_label = ttk.Label(content, wraplength=WRAP, justify='left')
         self.warn_label.pack(anchor='w')
         self.log_frame = ttk.Frame(content)
         self.log = tk.Text(self.log_frame, height=10, wrap='word', state='disabled', font=(self.mono_font, 9),
-                           background=DARK_FIELD, foreground='#e6e6e6', insertbackground='#e6e6e6',
-                           selectbackground='#315a91', selectforeground='#ffffff',
-                           relief='flat', borderwidth=0, highlightthickness=1, highlightbackground=DARK_BORDER,
-                           highlightcolor='#70a7ff')
+                           relief='flat', borderwidth=0, highlightthickness=1)
         scroll = ttk.Scrollbar(self.log_frame, command=self.log.yview)
         self.log.configure(yscrollcommand=scroll.set)
         scroll.pack(side='right', fill='y')
@@ -924,7 +924,7 @@ def selftest(layout, shots=None):
     root = tk.Tk()
     root.geometry('+60+40')
     app = App(root, 'en', layout)
-    steps, mixed = [], []
+    steps, mixed, toggle_labels = [], [], []
 
     def shot(name):
         root.update()
@@ -942,6 +942,7 @@ def selftest(layout, shots=None):
         for lang in UI_LANGUAGES:
             app.ui_var.set(lang)
             app.switch_language()
+            toggle_labels.append(app.dark_toggle.cget('text') == app.cat('ui.dark_mode'))
             tag = lang
             app.vars['dest'].set('Z:/selftest/TotK')
             app.vars['base'].set('Z:/selftest/totk.xci')
@@ -997,7 +998,7 @@ def selftest(layout, shots=None):
     root.after(200, run_all)
     root.after(60000, root.destroy)   # never leaves a window open
     root.mainloop()
-    return 0 if len(steps) == len(UI_LANGUAGES) and all(steps) and mixed == [False] else 1
+    return 0 if len(steps) == len(UI_LANGUAGES) and all(steps) and mixed == [False] and all(toggle_labels) else 1
 
 
 def main(argv=None):
