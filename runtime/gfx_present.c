@@ -105,6 +105,7 @@ void gfx_window_closed(void) {
         plat_setenv("TOTK_REEXEC", NULL);   // the new process counts its own address-space retries (memory.c)
         if (!plat_restart()) rt_log("gfx: the restart could not start the game again");
     }
+    input_shutdown();
     plat_exit(0);
 }
 

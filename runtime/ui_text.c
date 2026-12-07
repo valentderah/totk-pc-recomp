@@ -38,6 +38,46 @@ typedef struct { const char *lang; const char *const *text; } Row;
 // AMD's FSR 4 libraries (Windows only), as the setup downloads them next to the executable.
 #define FFX_FILES "amd_fidelityfx_loader_vk.dll, amd_fidelityfx_upscaler_vk.dll"
 
+// HD Rumble menu strings (English fallback shared across menu languages).
+#define HD_RUMBLE_EN_TEXTS \
+    [UI_MENU_GROUP_HD_RUMBLE] = "Rumble", \
+    [UI_MENU_HD_RUMBLE] = "HD Rumble", \
+    [UI_MENU_HD_RUMBLE_DESC] = "Plays the game's HD Rumble in full detail on Switch Pro, DualSense (with HD Haptics), " \
+                               "Xbox One S and Steam Controller (2026). Off uses the standard two-motor rumble.", \
+    [UI_MENU_HD_TEST] = "Test rumble", \
+    [UI_MENU_HD_TEST_DESC] = "Sends a short test pulse to the connected controller.", \
+    [UI_MENU_HD_NO_CONTROLLER] = "Connect a controller to see its settings.", \
+    [UI_MENU_HD_OTHER] = "Other controllers", \
+    [UI_MENU_HD_OTHER_DESC] = "Configure HD Rumble settings for controller families not currently connected.", \
+    [UI_MENU_HD_ADVANCED] = "Advanced", \
+    [UI_MENU_HD_ADVANCED_DESC] = "Fine-tune per-controller HD Rumble parameters and reset to recommended defaults.", \
+    [UI_MENU_HD_RESET] = "Reset to recommended", \
+    [UI_MENU_HD_RESET_DESC] = "Restores every HD Rumble option to the core's recommended defaults in totk.ini.", \
+    [UI_MENU_HD_RECOMMENDED] = "Recommended", \
+    [UI_MENU_HD_CUSTOM] = "Custom", \
+    [UI_MENU_HD_STEAM_GRIPS] = "Grips \xC2\xB7 Experimental", \
+    [UI_MENU_HD_STEAM_GRIPS_DESC] = "Follows the master switch. If rumble stops, close Steam or reconnect the controller.", \
+    [UI_MENU_HD_LINK_USB] = "USB", \
+    [UI_MENU_HD_LINK_BT] = "Bluetooth", \
+    [UI_MENU_HD_WRONG_LINK_USB] = "Not in use: the controller is connected by USB.", \
+    [UI_MENU_HD_WRONG_LINK_BT] = "Not in use: the controller is connected by Bluetooth.", \
+    [UI_MENU_HD_REQUIRES_PARENT] = "Turn on the parent option above to use this setting.", \
+    [UI_MENU_HD_FAM_GENERAL] = "General", \
+    [UI_MENU_HD_FAM_SWITCH] = "Switch Pro / Switch 2 Pro", \
+    [UI_MENU_HD_FAM_SWITCH_USB] = "Switch Pro / Switch 2 Pro (Wired)", \
+    [UI_MENU_HD_FAM_SWITCH_BT] = "Switch Pro / Switch 2 Pro (Bluetooth)", \
+    [UI_MENU_HD_FAM_DUALSENSE] = "DualSense / Edge", \
+    [UI_MENU_HD_FAM_XBOX] = "Xbox", \
+    [UI_MENU_HD_FAM_STEAM] = "Steam Controller (2026)", \
+    [UI_MENU_HD_RUMBLE_TYPE] = "Rumble type", \
+    [UI_MENU_HD_RUMBLE_TYPE_DESC] = "Standard: regular rumble. HD Haptics: detailed voice-coil HD haptics. " \
+                                    "HD Haptics+: adds RenHDrum's auxiliary speaker haptics and rumble-reactive " \
+                                    "L2/R2 trigger vibration over USB and Bluetooth.", \
+    [UI_MENU_HD_TYPE_STANDARD] = "Standard", \
+    [UI_MENU_HD_TYPE_HD] = "HD Haptics", \
+    [UI_MENU_HD_TYPE_HD_PLUS] = "HD Haptics+", \
+    [UI_MENU_HD_CREDIT] = "Powered by RenHDrum (github.com/trzz1214/RenHDrum)"
+
 static const char *const text_en[UI_TEXT_COUNT] = {
     SWKBD("Text entry", "Enter a name", "Horse", "OK", "Cancel", "Controller: A = OK, B = Cancel"),
     // The SDL text entry draws with SDL's ASCII debug font, so these three exist in English only (the other rows fall
@@ -720,6 +760,7 @@ static const char *const text_en[UI_TEXT_COUNT] = {
                                     "list.",
     [UI_MENU_MODS_CODE_OVERRIDDEN] = "%u of its code patch sites are overridden by %s, which is higher in the list.",
     [UI_MENU_MODS_OVERRIDES_CODE] = "It overrides %u code patch sites of %s, which is lower in the list.",
+    HD_RUMBLE_EN_TEXTS,
 };
 
 static const char *const text_ru[UI_TEXT_COUNT] = {
@@ -1405,6 +1446,7 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_OVERRIDES_DATA] = "%u байт его изменений данных игры заменяют изменения мода %s, он ниже в списке.",
     [UI_MENU_MODS_CODE_OVERRIDDEN] = "%u мест его патчей кода перекрыты модом %s, он выше в списке.",
     [UI_MENU_MODS_OVERRIDES_CODE] = "Он перекрывает %u мест патчей кода мода %s, он ниже в списке.",
+    HD_RUMBLE_EN_TEXTS,
 };
 
 static const char *const text_pt_br[UI_TEXT_COUNT] = {
@@ -2128,6 +2170,7 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_CODE_OVERRIDDEN] = "%u pontos dos seus patches de código são sobrepostos por %s, que está acima na "
                                      "lista.",
     [UI_MENU_MODS_OVERRIDES_CODE] = "Ele sobrepõe %u pontos dos patches de código de %s, que está abaixo na lista.",
+    HD_RUMBLE_EN_TEXTS,
 };
 
 // Simplified Chinese: this row covers the software keyboard and the whole menu, so the menu and the overlay read Chinese
@@ -2898,6 +2941,7 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_OVERRIDES_DATA] = "它对游戏数据的修改中有 %u 字节取代了列表中更靠下的 %s 的修改。",
     [UI_MENU_MODS_CODE_OVERRIDDEN] = "它有 %u 处代码补丁位置被列表中更靠上的 %s 覆盖。",
     [UI_MENU_MODS_OVERRIDES_CODE] = "它覆盖了 %u 处代码补丁位置，这些位置原属于列表中更靠下的 %s。",
+    HD_RUMBLE_EN_TEXTS,
 };
 
 // German
@@ -9800,6 +9844,7 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_OVERRIDES_DATA] = "%u byte thay đổi dữ liệu game của nó thay của %s, mod thấp hơn trong danh sách.",
     [UI_MENU_MODS_CODE_OVERRIDDEN] = "%u vị trí vá mã của nó bị %s ghi đè, mod cao hơn trong danh sách.",
     [UI_MENU_MODS_OVERRIDES_CODE] = "Nó ghi đè %u vị trí vá mã của %s, mod thấp hơn trong danh sách.",
+    HD_RUMBLE_EN_TEXTS,
     // The loading window (loadwin_win.c)
     [UI_LW_STAGE_START] = "Đang chuẩn bị",
     [UI_LW_STAGE_GPU] = "Đang khởi động đồ họa",

@@ -103,7 +103,27 @@ def on_path(name):
 
 CLANG = UCRT / 'clang.exe' if WIN else on_path('clang')
 NINJA = UCRT / 'ninja.exe' if WIN else on_path('ninja')
-SDL3_DLLS = [UCRT / 'SDL3.dll', UCRT / 'libiconv-2.dll', UCRT / 'libopus-0.dll'] if WIN else []
+
+
+def _renhdrum_dll():
+    candidates = []
+    if os.environ.get('RENHDRUM_DLL'):
+        candidates.append(Path(os.environ['RENHDRUM_DLL']))
+    candidates += [
+        ROOT / 'bin' / 'renhdrum.dll',   # the release folder (tools/make_release.py)
+        ROOT / 'runtime' / 'renhdrum.dll',
+        ROOT / 'toolchain' / 'deps-mingw' / 'bin' / 'renhdrum.dll',
+        ROOT.parent.parent / 'RenHDrum' / 'target' / 'release' / 'renhdrum.dll',
+        UCRT / 'renhdrum.dll',
+    ]
+    for p in candidates:
+        if p.is_file():
+            return p
+    return None
+
+
+_RH_DLL = _renhdrum_dll() if WIN else None
+SDL3_DLLS = [UCRT / 'SDL3.dll', UCRT / 'libiconv-2.dll', UCRT / 'libopus-0.dll', *([_RH_DLL] if _RH_DLL else [])] if WIN else []
 
 # Flags for generated code as LAS Recomp builds it (Makefile GENFLAGS, Windows), plus -march for the FP/SIMD lowering.
 # --cpu v2 replaces the level for CPUs without AVX2/FMA; runtime/fma.c then supplies the correctly rounded fma the
@@ -369,12 +389,12 @@ RUNTIME = ROOT / 'runtime'   # --runtime: a copy of runtime/ lets a task build w
 
 
 def other_os(name):
-    """A runtime file for another OS: Win32 ones (*_win.*, platform/win32.c, totk.rc) off Windows, the SDL window's
+    """A runtime file for another OS: Win32 ones (*_win.*, platform/win32.c, totk.rc, renhdrum_recomp_bridge.c) off Windows, the SDL window's
     (*_sdl.*) and platform/linux.c on Windows."""
     stem = name.rsplit('.', 1)[0]
     if WIN:
         return stem.endswith('_sdl') or name == 'linux.c'
-    return stem.endswith('_win') or name in ('win32.c', 'totk.rc')
+    return stem.endswith('_win') or name in ('win32.c', 'totk.rc', 'renhdrum_recomp_bridge.c')
 
 
 def runtime_sources(skip=()):
@@ -1173,6 +1193,10 @@ def main():
     if args.toolchain and WIN or args.deps and (args.toolchain or not WIN):   # Linux: --deps only, never deps-mingw
         DEPS = (args.deps or DEFAULT_DEPS).resolve()
         dlls = sorted((DEPS / 'bin').glob('*.dll')) if WIN else []
+        if WIN and not any(d.name.lower() == 'renhdrum.dll' for d in dlls):
+            rh = _renhdrum_dll()
+            if rh and rh.is_file():
+                dlls.append(rh)
     if DEPS and not WIN:
         # A release (--deps): Opus, libvpx and zstd go into the executable, so it needs no more than libc, Vulkan and
         # the libSDL3.so.0 beside it

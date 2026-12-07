@@ -152,7 +152,8 @@ def release_layout(root):
         runtime_lib_v2=root / 'runtime' / 'libtotkrt-v2.a',
         ninja=root / 'bin' / ('ninja' + EXE), hactool=root / 'bin' / ('hactool' + EXE),
         xlate=root / 'bin' / ('totk_xlate' + EXE),
-        dlls=(root / 'bin' / 'SDL3.dll', root / 'bin' / 'libopus-0.dll') if WIN else (root / 'bin' / 'libSDL3.so.0',),
+        dlls=tuple(p for p in (root / 'bin' / 'SDL3.dll', root / 'bin' / 'libopus-0.dll', root / 'bin' / 'renhdrum.dll')
+                   if p.name != 'renhdrum.dll' or p.is_file()) if WIN else (root / 'bin' / 'libSDL3.so.0',),
         shader_list=root / 'data' / 'shader_list.tsv', ini_example=root / 'totk.ini.example',
         pgo_dir=root / 'data',   # a Linux release built with make_release_linux.py --no-pgo carries none
         # None: the install folder's TEMP_IN_DEST (temp_for). Windows: the rebuild's working state stays with the install
