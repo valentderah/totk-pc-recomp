@@ -2,6 +2,8 @@
 
 `totk.ini.example` describes the settings for players. This page lists the rest: diagnostics, test hooks, paths and experiments. Set one as `name = value` in `totk.ini`, or as the environment variable `TOTK_NAME`, which wins over the file. Remove the line to go back to the default.
 
+On game 1.4.3, `horse_call = 1` in F1 > Game lets a whistle recall the living registered horse currently taken out from the stable. The game places it on reachable, open ground outside the camera on the Surface, checks the arrival again, and has it run to the whistle. A change to this setting affects the next whistle.
+
 ## Safety
 
 - **Safe**: changes only what the row says, with no effect on stability or saves.

@@ -1361,3 +1361,14 @@ site lightning main 62b3d8 bd4ccd09 bd4ccd09 f001a52a f943e54a f940654a bd403942
 site lightning main 62b51c bd4ccd01 bd4ccd01 f001a52a f943e54a f940654a bd403942 1e2e1003 1e237842 1e220821   # ldr s1, [x8, #0xccc] (0.01)
 #   each: the game's load; adrp x10, main+0x3ad2000; ldr x10, [x10, #0x7c8]; ldr x10, [x10, #0xc8];
 #   ldr s3 (s2), [x10, #0x38] (ratio); fmov s4 (s3), #1.0; fminnm (ratio, 1.0); fmul (chance * ratio)
+
+# Optional recall of the registered horse on safe ground on the Surface.
+set horsecall TOTK_HORSE_CALL 0
+site horsecall main 241ba3c 97ee92a1 @call:main+3adfd40 d503201f
+site horsecall main 6286d8 6d580a61 @call:main+3adfd50 6d580a61
+site horsecall main f24010 f9000148 @call:main+3adfd60 f9000148
+site horsecall main 16eae0 52810209 @call:main+3adfd70 52810209
+site horsecall main 271e18c d10103ff @call:main+3adfd80 d10103ff
+site horsecall main c71c44 d10243ff @call:main+3adfd90 d10243ff
+site horsecall main 1fc5380 f9400108 f9400108 b4000208 # loaded optional post-warp pointer is null: use native empty-context return
+site horsecall main 1fc5384 f9402d09 f9402d09 b40001e9 # loaded optional post-warp pointer is null: use native empty-context return
