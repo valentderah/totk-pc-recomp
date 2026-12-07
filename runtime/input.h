@@ -170,6 +170,9 @@ int motion_calibration_enabled(void);
 // The drift tracker's switch (gyro_auto_bias, live): the drift left after calibration, learned while the controller
 // lies still, is subtracted too.
 int motion_auto_bias_enabled(void);
+// The roll-free switch (gyro_roll_free, live): the fusion takes each sample as the same motion of a controller that
+// is not rolled, so tilting a rolled handheld up or down aims up or down only (motion_fusion.c roll_free).
+int motion_roll_free_enabled(void);
 // SDL sensor values (accelerometer m/s^2, gyro rad/s, SDL gamepad axes) to the Switch controller frame motion_feed
 // takes (acceleration in G as gravity reads, rotation rad/s). The mapping is documented in input_win.c.
 void input_motion_axes(const float sdl_acc[3], const float sdl_gyro[3], double acc_g[3], double gyro[3]);

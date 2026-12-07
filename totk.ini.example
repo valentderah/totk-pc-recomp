@@ -467,6 +467,12 @@
 # without a calibration. The log says "gyro drift at rest learned" once it has settled. A controller held in the hand
 # is not learned from, and there is no dead zone, so slow aiming is untouched. Off, nothing is learned or subtracted.
 # gyro_auto_bias = 0
+# Upright aim on a tilted handheld (1 = on, off by default): the game splits motion aiming into up/down and sideways by
+# gravity, so on a handheld held rolled (one grip lower) tilting the screen up or down also moves the aim sideways. On,
+# a tilt of the screen aims up or down only, whatever the roll, and turning about the vertical still turns the aim
+# sideways at its full rate. A controller held level aims the same either way. Changes while the game runs take
+# effect at once.
+# gyro_roll_free = 0
 # The measured bias in rad/s and the controller it was measured from, written by the game when calibration finishes;
 # they are not meant to be typed. The bias applies only while gyro_bias_pad names the connected controller (its name,
 # plus a hash of its serial number when it reports one), so another controller starts with no bias. One controller's

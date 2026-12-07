@@ -324,6 +324,18 @@ gyro all the time. Pick an activation the game does not need (a back button), or
 of the game's own motion. Under Steam the Steam Controller's gyro arrives already corrected, so it keeps a bias of its
 own (`gyro_bias_pad` ends in "(under Steam)").
 
+`gyro_roll_free = 1` (*Upright aim on a tilted handheld* on the Controls tab, live, off by default) is for handhelds,
+where the screen and the sensor are one device. The game splits the aim into pitch and yaw by the down the six-axis
+sensor reports; with the device rolled (one grip held lower) its x axis is no longer level, so tilting the screen up or
+down, a turn about that axis, partly counts as a turn about the vertical and the aim moves diagonally (#1721). With the
+switch on, `runtime/motion_fusion.c` `roll_free` hands the fusion each sample as the motion of the same controller
+without its roll: the rate about the x axis stays the pitch rate, the rate about the vertical without the x axis's part,
+scaled back to its full size, becomes the yaw rate about the up of a pose pitched like the device and not rolled, and
+the acceleration points along that pose's down with the measured magnitude. Calibration and the drift tracker still see
+the controller's own motion. A controller held level gets the same pitch and yaw either way. A rotation about the
+screen's normal (steering) still turns the aim by its part about the vertical, which a reclined screen has, as with
+the switch off. Changing the switch starts a fresh orientation.
+
 On Linux the gamepad keeps playing while the game window has no focus (#971), except in a game Steam started: the
 Steam overlay and Steam's menus (the Quick Access menu and the Steam menu in SteamOS's Game Mode) take the focus while
 they are open, and the presses meant for them must not reach the game too (#1462). Steam sets `SteamGameId` for its

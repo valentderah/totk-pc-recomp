@@ -566,6 +566,16 @@ static double feed_for(MotionFusion *m, const double acc[3], const double rate[3
     }
     return motion_read(m, &s, 1, *t + 1000000) == 1 ? s.angle[2] : NAN;
 }
+// gyro_roll_free: a fresh fusion held still at acc for a second, then one sample turning at rate. *s receives that
+// sample's state; returns the yaw rate the game reads from it (rad/s about the up the state reports, dir's z column).
+static double roll_sample(const double acc[3], const double rate[3], MotionState *s, uint64_t t) {
+    MotionFusion *f = motion_new();
+    const double still[3] = {0, 0, 0};
+    for (int i = 0; i < 250; i++) motion_feed(f, acc, still, t += 4000000);
+    motion_feed(f, acc, rate, t += 4000000);
+    if (motion_read(f, s, 1, t + 1000000) != 1) return NAN;
+    return 2 * M_PI * (s->gyro[0] * s->dir[2] + s->gyro[1] * s->dir[5] + s->gyro[2] * s->dir[8]);
+}
 
 static int at_rest(const MotionState *s) {
     return !s->attributes && !s->sampling && near3(s->acc, 0, 0, -1, 0) && near3(s->gyro, 0, 0, 0, 0) &&
@@ -773,6 +783,33 @@ static void probe_feedback(uint32_t pid, uint32_t style) {
     CHECK(up_1s > 0.99 && ms[0].dir[8] > 0.99999 && fabs(l_rate) < 0.001,
           "levelling with drift: z up %.5f after 1 s, %.6f after 21 s, yaw %.5f rad/s", up_1s, (double)ms[0].dir[8],
           l_rate);
+    // Roll-free aiming (gyro_roll_free, #1721): a handheld standing on its bottom edge, rolled 30 degrees. Tilting the
+    // screen (0.5 rad/s about x) leaks sin 30 of its rate into the game's yaw with the switch off and none with it on;
+    // a turn about the vertical (0.5 rad/s) keeps its full rate either way. Held level, the switch changes neither the
+    // rates nor the orientation the game reads.
+    char *keep_roll = cfg_get("TOTK_GYRO_ROLL_FREE") ? strdup(cfg_get("TOTK_GYRO_ROLL_FREE")) : NULL;
+    const double roll = M_PI / 6, rolled[3] = {-sin(roll), -cos(roll), 0}, tilt[3] = {0.5, 0, 0};
+    const double vertical[3] = {0.5 * sin(roll), 0.5 * cos(roll), 0};
+    double tilt_yaw[2], turn_yaw[2];
+    MotionState level[2];
+    for (int on = 0; on < 2; on++) {
+        set_live("TOTK_GYRO_ROLL_FREE", on ? "1" : "0");
+        tilt_yaw[on] = roll_sample(rolled, tilt, &ms[0], t);
+        turn_yaw[on] = roll_sample(rolled, vertical, &ms[0], t);
+        roll_sample(standing, tilt, &level[on], t);
+    }
+    float level_diff = 0;
+    for (int i = 0; i < 9; i++) level_diff = fmaxf(level_diff, fabsf(level[0].dir[i] - level[1].dir[i]));
+    for (int i = 0; i < 3; i++) level_diff = fmaxf(level_diff, fabsf(level[0].gyro[i] - level[1].gyro[i]));
+    CHECK(fabs(tilt_yaw[0] - 0.25) < 0.01 && fabs(tilt_yaw[1]) < 0.005 && fabs(turn_yaw[0] - 0.5) < 0.01 &&
+              fabs(turn_yaw[1] - 0.5) < 0.01 && level_diff < 1e-4,
+          "roll-free aiming, rolled 30 degrees: tilt reads yaw %.4f rad/s off, %.4f on; vertical turn %.4f off, %.4f on; "
+          "held level, off and on differ by %.6f",
+          tilt_yaw[0], tilt_yaw[1], turn_yaw[0], turn_yaw[1], (double)level_diff);
+    set_live("TOTK_GYRO_ROLL_FREE", keep_roll);
+    free(keep_roll);
+    printf("hid roll-free aiming: tilt yaw %.4f off, %.4f on; vertical turn %.4f off, %.4f on (rad/s)\n", tilt_yaw[0],
+           tilt_yaw[1], turn_yaw[0], turn_yaw[1]);
     printf("hid drift at rest: yaw %.5f rad/s off, %.5f on; after calibration %.5f, then %.5f; slow aim %.4f of 0.5 "
            "rad; levelled z %.5f, yaw %.5f rad/s\n",
            drift_rate[0], drift_rate[1], c_early, c_late, turned, up_1s, l_rate);
