@@ -40,6 +40,8 @@ typedef struct { const char *lang; const char *const *text; } Row;
 #define FFX_FILES "amd_fidelityfx_loader_vk.dll, amd_fidelityfx_upscaler_vk.dll"
 
 static const char *const text_en[UI_TEXT_COUNT] = {
+    [UI_MENU_FREE_SPRINT] = "Sprint without stamina cost",
+    [UI_MENU_FREE_SPRINT_DESC] = "Sprinting and dash jumps use no stamina. Climbing, swimming and gliding keep their normal costs.",
     SWKBD("Text entry", "Enter a name", "Horse", "OK", "Cancel", "Controller: A = OK, B = Cancel"),
     // The SDL text entry draws with SDL's ASCII debug font, so these three exist in English only (the other rows fall
     // back to it).
@@ -726,6 +728,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
 };
 
 static const char *const text_ru[UI_TEXT_COUNT] = {
+    [UI_MENU_FREE_SPRINT] = "Спринт без расхода выносливости",
+    [UI_MENU_FREE_SPRINT_DESC] = "Спринт и прыжки с разбега не тратят выносливость. Затраты при лазании, плавании и планировании обычные.",
     SWKBD("Ввод текста", "Введите имя", "Лошадь", "ОК", "Отмена", "Контроллер: A — ОК, B — отмена"),
 
     [UI_MENU_TITLE] = "Настройки",
@@ -1413,6 +1417,8 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
 };
 
 static const char *const text_pt_br[UI_TEXT_COUNT] = {
+    [UI_MENU_FREE_SPRINT] = "Correr sem gastar vigor",
+    [UI_MENU_FREE_SPRINT_DESC] = "Correr e saltar em corrida não gastam vigor. Escalar, nadar e planar mantêm o custo normal.",
     SWKBD("Inserir texto", "Insira um nome", "Cavalo", "OK", "Cancelar", "Controle: A = OK, B = Cancelar"),
 
     [UI_MENU_TITLE] = "Configurações",
@@ -2142,6 +2148,8 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
 // when the menu language is zh-Hans (ui_text.h menu_text). The rows are fixed width, so the strings stay close to the
 // English length; an id without a Chinese entry falls back to English.
 static const char *const text_zh_hans[UI_TEXT_COUNT] = {
+    [UI_MENU_FREE_SPRINT] = "冲刺不消耗精力",
+    [UI_MENU_FREE_SPRINT_DESC] = "冲刺和冲刺跳跃不消耗精力。攀爬、游泳和滑翔的精力消耗保持正常。",
     SWKBD("文字输入", "请输入名字", "马儿", "确定", "取消", "手柄：A 确定，B 取消"),
 
     [UI_MENU_TITLE] = "设置",
@@ -2911,6 +2919,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
 
 // German
 static const char *const text_de[UI_TEXT_COUNT] = {
+    [UI_MENU_FREE_SPRINT] = "Sprint ohne Ausdauerverbrauch",
+    [UI_MENU_FREE_SPRINT_DESC] = "Sprinten und Sprünge aus dem Sprint verbrauchen keine Ausdauer. Klettern, Schwimmen und Gleiten kosten wie gewohnt Ausdauer.",
     SWKBD("Texteingabe", "Gib einen Namen ein", "Pferd", "OK", "Abbrechen", "Controller: A = OK, B = Abbrechen"),
 
     [UI_MENU_TITLE] = "Einstellungen",
@@ -3850,6 +3860,8 @@ static const char *const text_de[UI_TEXT_COUNT] = {
 
 // French
 static const char *const text_fr[UI_TEXT_COUNT] = {
+    [UI_MENU_FREE_SPRINT] = "Sprinter sans dépenser d’endurance",
+    [UI_MENU_FREE_SPRINT_DESC] = "Le sprint et les sauts en sprint ne consomment pas d’endurance. L’escalade, la nage et le vol plané gardent leur coût habituel.",
     SWKBD("Saisie de texte", "Entrez un nom", "Cheval", "OK", "Annuler", "Manette : A = OK, B = Annuler"),
 
     [UI_MENU_TITLE] = "Paramètres",
@@ -4812,6 +4824,8 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
 
 // Spanish
 static const char *const text_es[UI_TEXT_COUNT] = {
+    [UI_MENU_FREE_SPRINT] = "Correr sin gastar aguante",
+    [UI_MENU_FREE_SPRINT_DESC] = "Esprintar y saltar en carrera no gasta aguante. Trepar, nadar y planear mantienen su coste.",
     SWKBD("Introducir texto", "Introduce un nombre", "Caballo", "Aceptar", "Cancelar", "Mando: A = Aceptar, B = Cancelar"),
 
     [UI_MENU_TITLE] = "Ajustes",
@@ -5757,6 +5771,8 @@ static const char *const text_es[UI_TEXT_COUNT] = {
 
 // Italian
 static const char *const text_it[UI_TEXT_COUNT] = {
+    [UI_MENU_FREE_SPRINT] = "Scatto senza consumo di vigore",
+    [UI_MENU_FREE_SPRINT_DESC] = "Scatti e salti in corsa non consumano vigore. Arrampicata, nuoto e planata mantengono il costo normale.",
     SWKBD("Inserimento testo", "Inserisci un nome", "Cavallo", "OK", "Annulla", "Controller: A = OK, B = Annulla"),
 
     [UI_MENU_TITLE] = "Impostazioni",
@@ -6704,6 +6720,8 @@ static const char *const text_it[UI_TEXT_COUNT] = {
 
 // Dutch
 static const char *const text_nl[UI_TEXT_COUNT] = {
+    [UI_MENU_FREE_SPRINT] = "Sprinten zonder uithoudingsvermogen te verbruiken",
+    [UI_MENU_FREE_SPRINT_DESC] = "Sprinten en springen tijdens het sprinten kosten geen uithoudingsvermogen. Klimmen, zwemmen en zweven kosten evenveel als normaal.",
     SWKBD("Tekstinvoer", "Voer een naam in", "Paard", "OK", "Annuleren", "Controller: A = OK, B = Annuleren"),
 
     [UI_MENU_TITLE] = "Instellingen",
@@ -7633,6 +7651,8 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
 
 // Japanese
 static const char *const text_ja[UI_TEXT_COUNT] = {
+    [UI_MENU_FREE_SPRINT] = "ダッシュでがんばりゲージを消費しない",
+    [UI_MENU_FREE_SPRINT_DESC] = "ダッシュとダッシュジャンプではがんばりゲージを消費しません。登る・泳ぐ・滑空する際の消費量は通常どおりです。",
     SWKBD("文字入力", "名前を入力してください", "ウマ", "OK", "キャンセル", "コントローラー: A = OK、B = キャンセル"),
 
     [UI_MENU_TITLE] = "設定",
@@ -8415,6 +8435,8 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
 
 // Korean
 static const char *const text_ko[UI_TEXT_COUNT] = {
+    [UI_MENU_FREE_SPRINT] = "스태미나 소모 없이 대시",
+    [UI_MENU_FREE_SPRINT_DESC] = "대시와 대시 점프 시 스태미나가 소모되지 않습니다. 등반, 수영, 활강의 소모량은 평소와 같습니다.",
     SWKBD("문자 입력", "이름을 입력하세요", "말", "확인", "취소", "컨트롤러: A 확인, B 취소"),
 
     [UI_MENU_TITLE] = "설정",
@@ -9199,6 +9221,8 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
 // Vietnamese: the software keyboard and the whole menu, so the menu and the overlay read Vietnamese when the menu
 // language is vi (ui_text.h menu_text). An id without a Vietnamese entry falls back to English.
 static const char *const text_vi[UI_TEXT_COUNT] = {
+    [UI_MENU_FREE_SPRINT] = "Chạy nước rút không tốn thể lực",
+    [UI_MENU_FREE_SPRINT_DESC] = "Chạy nước rút và nhảy khi chạy nước rút không tốn thể lực. Leo trèo, bơi và lượn vẫn tiêu hao như thường.",
     SWKBD("Nhập văn bản", "Nhập một cái tên", "Ngựa", "OK", "Hủy", "Tay cầm: A = OK, B = Hủy"),
 
     [UI_MENU_TITLE] = "Cài đặt",

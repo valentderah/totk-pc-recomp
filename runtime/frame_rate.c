@@ -143,6 +143,7 @@ static void frame_limit_live(void) {
     if (limit_read && v == limit_seen) return;
     limit_read = 1;
     limit_seen = v;
+    if (rt_game_version == 143) rt_patch_switch(rt_patch_set("sprintcost"), cfg_bool("TOTK_FREE_SPRINT"));
     int hz = limit_parse();
     if (hz == limit_hz) return;
     limit_hz = hz;

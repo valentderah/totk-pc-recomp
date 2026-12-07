@@ -2,6 +2,8 @@
 
 `totk.ini.example` describes the settings for players. This page lists the rest: diagnostics, test hooks, paths and experiments. Set one as `name = value` in `totk.ini`, or as the environment variable `TOTK_NAME`, which wins over the file. Remove the line to go back to the default.
 
+Enable `free_sprint = 1` under F1 > Mods > Built into the port to remove the 1.4.3 ground sprint and dash-jump stamina costs. Swimming, climbing and gliding keep their native costs. The setting changes live.
+
 ## Safety
 
 - **Safe**: changes only what the row says, with no effect on stability or saves.

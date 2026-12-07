@@ -1361,3 +1361,10 @@ site lightning main 62b3d8 bd4ccd09 bd4ccd09 f001a52a f943e54a f940654a bd403942
 site lightning main 62b51c bd4ccd01 bd4ccd01 f001a52a f943e54a f940654a bd403942 1e2e1003 1e237842 1e220821   # ldr s1, [x8, #0xccc] (0.01)
 #   each: the game's load; adrp x10, main+0x3ad2000; ldr x10, [x10, #0x7c8]; ldr x10, [x10, #0xc8];
 #   ldr s3 (s2), [x10, #0x38] (ratio); fmov s4 (s3), #1.0; fminnm (ratio, 1.0); fmul (chance * ratio)
+
+# Make only the ground sprint and dash-jump stamina costs optional.
+set sprintcost TOTK_FREE_SPRINT 0
+site sprintcost main 23f62f0 52a872c8 52800008
+site sprintcost main 23f6350 1e269000 1e2703e0
+site sprintcost main 23f6374 52a84908 52800008
+site sprintcost main cdc858 943bd212 d503201f

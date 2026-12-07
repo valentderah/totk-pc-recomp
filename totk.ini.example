@@ -607,6 +607,8 @@
 # bind_Y = pad:north, key:mouse_l
 
 [mods]
+# Remove the stamina cost of a sprint and a dash jump.
+# free_sprint = 0
 # Folder with the player's mods, one subfolder per mod (<name>/romfs, <name>/exefs, <name>/cheats). Default: mods next
 # to totk.exe.
 # mods_dir =
