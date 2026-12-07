@@ -81,6 +81,8 @@ typedef struct VkExecJob {
                                          // frame generation: the picture to copy
     VkExecTarget sun;                    // contact: the half-resolution lighting target whose alpha is sun visibility
                                          // (no img: none in this frame)
+    VkExecTarget water_class;            // material classes from the same G-buffer pass
+    float water_axes[3][4];              // inverse-view X, Z and Y captured with this scene
     float pc[16];                        // the march's push constants
 } VkExecJob;
 
@@ -342,6 +344,7 @@ void vk_contact_pass_begin(VkExec *ex);
 void vk_contact_flush(VkExec *ex);
 int vk_contact_plan(const VkExec *ex, int pass, VkExecJob *j);
 void vk_contact_exec(VkExec *ex, const VkExecJob *j);
+void vk_water_exec(VkExec *ex, const VkExecJob *j);
 // vk_exec_xfer.c, samples-passed counting: a draw about to be recorded in the open pass (begins an occlusion query
 // when counting and none is active), and the open pass about to end (ends the active query).
 void vk_exec_oq_draw(VkExec *ex);

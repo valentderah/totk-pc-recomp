@@ -196,7 +196,7 @@ static uint64_t read_ptr(uint64_t a) {
 // read it, and one of them reproduces this walk (the 14-component check, component 13, the 0x70 stride and the name
 // compare) instruction for instruction. Its slot is a GOT entry pointing to the singleton's storage, so it needs
 // one more dereference than the direct singleton slots of 1.2.1 and 1.4.3.
-static int player_pos(float xyz[3]) {
+uint64_t frame_player_actor(void) {
     uint64_t module = read_ptr(MOD_MAIN_BASE + (RT_V143 ? 0x3add238 : RT_V110 ? 0x4630a68 : 0x4728538));
     if (RT_V110) module = read_ptr(module);
     uint64_t scene = module ? read_ptr(module + 0x1e8) : 0;
@@ -210,9 +210,14 @@ static int player_pos(float xyz[3]) {
         uint64_t name = actor ? read_ptr(actor + 0x218) : 0;
         char text[7];
         if (name && read_guest(name, text, 7) && !memcmp(text, "Player", 7))
-            return read_guest(actor + 0x2b4, xyz, 12) && isfinite(xyz[0]) && isfinite(xyz[2]);
+            return actor;
     }
     return 0;
+}
+
+static int player_pos(float xyz[3]) {
+    uint64_t actor = frame_player_actor();
+    return actor && read_guest(actor + 0x2b4, xyz, 12) && isfinite(xyz[0]) && isfinite(xyz[2]);
 }
 
 static void speed_report(uint64_t now, double step, int interval) {

@@ -40,6 +40,8 @@ typedef struct { const char *lang; const char *const *text; } Row;
 #define FFX_FILES "amd_fidelityfx_loader_vk.dll, amd_fidelityfx_upscaler_vk.dll"
 
 static const char *const text_en[UI_TEXT_COUNT] = {
+    [UI_MENU_WATER_PHYSICS] = "Interactive water",
+    [UI_MENU_WATER_PHYSICS_DESC] = "Characters, objects and projectiles make waves on ordinary water. The waves displace the surface and affect floating objects. Experimental on 1.4.3.",
     SWKBD("Text entry", "Enter a name", "Horse", "OK", "Cancel", "Controller: A = OK, B = Cancel"),
     // The SDL text entry draws with SDL's ASCII debug font, so these three exist in English only (the other rows fall
     // back to it).
@@ -726,6 +728,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
 };
 
 static const char *const text_ru[UI_TEXT_COUNT] = {
+    [UI_MENU_WATER_PHYSICS] = "Интерактивная вода",
+    [UI_MENU_WATER_PHYSICS_DESC] = "Персонажи, предметы и снаряды создают волны на обычной воде. Они изменяют её поверхность и качают плавающие предметы. Экспериментально в 1.4.3.",
     SWKBD("Ввод текста", "Введите имя", "Лошадь", "ОК", "Отмена", "Контроллер: A — ОК, B — отмена"),
 
     [UI_MENU_TITLE] = "Настройки",
@@ -1413,6 +1417,8 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
 };
 
 static const char *const text_pt_br[UI_TEXT_COUNT] = {
+    [UI_MENU_WATER_PHYSICS] = "Água interativa",
+    [UI_MENU_WATER_PHYSICS_DESC] = "Personagens, objetos e projéteis geram ondas na água comum. As ondas deslocam a superfície e movem objetos flutuantes. Experimental na versão 1.4.3.",
     SWKBD("Inserir texto", "Insira um nome", "Cavalo", "OK", "Cancelar", "Controle: A = OK, B = Cancelar"),
 
     [UI_MENU_TITLE] = "Configurações",
@@ -2142,6 +2148,8 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
 // when the menu language is zh-Hans (ui_text.h menu_text). The rows are fixed width, so the strings stay close to the
 // English length; an id without a Chinese entry falls back to English.
 static const char *const text_zh_hans[UI_TEXT_COUNT] = {
+    [UI_MENU_WATER_PHYSICS] = "水面互动",
+    [UI_MENU_WATER_PHYSICS_DESC] = "角色、物体和弹丸会在普通水面上激起波浪。波浪使水面起伏并带动漂浮物。此功能在 1.4.3 中为实验性功能。",
     SWKBD("文字输入", "请输入名字", "马儿", "确定", "取消", "手柄：A 确定，B 取消"),
 
     [UI_MENU_TITLE] = "设置",
@@ -2911,6 +2919,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
 
 // German
 static const char *const text_de[UI_TEXT_COUNT] = {
+    [UI_MENU_WATER_PHYSICS] = "Interaktives Wasser",
+    [UI_MENU_WATER_PHYSICS_DESC] = "Figuren, Gegenstände und Geschosse erzeugen Wellen auf gewöhnlichem Wasser. Die Wellen heben und senken die Oberfläche und bewegen schwimmende Objekte. Experimentell in 1.4.3.",
     SWKBD("Texteingabe", "Gib einen Namen ein", "Pferd", "OK", "Abbrechen", "Controller: A = OK, B = Abbrechen"),
 
     [UI_MENU_TITLE] = "Einstellungen",
@@ -3850,6 +3860,8 @@ static const char *const text_de[UI_TEXT_COUNT] = {
 
 // French
 static const char *const text_fr[UI_TEXT_COUNT] = {
+    [UI_MENU_WATER_PHYSICS] = "Eau interactive",
+    [UI_MENU_WATER_PHYSICS_DESC] = "Les personnages, objets et projectiles créent des vagues sur l’eau ordinaire. Elles déforment la surface et font bouger les objets flottants. Expérimental en 1.4.3.",
     SWKBD("Saisie de texte", "Entrez un nom", "Cheval", "OK", "Annuler", "Manette : A = OK, B = Annuler"),
 
     [UI_MENU_TITLE] = "Paramètres",
@@ -4812,6 +4824,8 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
 
 // Spanish
 static const char *const text_es[UI_TEXT_COUNT] = {
+    [UI_MENU_WATER_PHYSICS] = "Agua física",
+    [UI_MENU_WATER_PHYSICS_DESC] = "Los personajes, los objetos y los proyectiles generan olas en el agua normal. La superficie se deforma y afecta a los objetos que flotan. Experimental en 1.4.3.",
     SWKBD("Introducir texto", "Introduce un nombre", "Caballo", "Aceptar", "Cancelar", "Mando: A = Aceptar, B = Cancelar"),
 
     [UI_MENU_TITLE] = "Ajustes",
@@ -5757,6 +5771,8 @@ static const char *const text_es[UI_TEXT_COUNT] = {
 
 // Italian
 static const char *const text_it[UI_TEXT_COUNT] = {
+    [UI_MENU_WATER_PHYSICS] = "Acqua interattiva",
+    [UI_MENU_WATER_PHYSICS_DESC] = "Personaggi, oggetti e proiettili creano onde sull’acqua normale. Le onde muovono la superficie e gli oggetti galleggianti. Sperimentale nella versione 1.4.3.",
     SWKBD("Inserimento testo", "Inserisci un nome", "Cavallo", "OK", "Annulla", "Controller: A = OK, B = Annulla"),
 
     [UI_MENU_TITLE] = "Impostazioni",
@@ -6704,6 +6720,8 @@ static const char *const text_it[UI_TEXT_COUNT] = {
 
 // Dutch
 static const char *const text_nl[UI_TEXT_COUNT] = {
+    [UI_MENU_WATER_PHYSICS] = "Interactief water",
+    [UI_MENU_WATER_PHYSICS_DESC] = "Personages, voorwerpen en projectielen maken golven in gewoon water. De golven vervormen het oppervlak en bewegen drijvende voorwerpen. Experimenteel in 1.4.3.",
     SWKBD("Tekstinvoer", "Voer een naam in", "Paard", "OK", "Annuleren", "Controller: A = OK, B = Annuleren"),
 
     [UI_MENU_TITLE] = "Instellingen",
@@ -7633,6 +7651,8 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
 
 // Japanese
 static const char *const text_ja[UI_TEXT_COUNT] = {
+    [UI_MENU_WATER_PHYSICS] = "水面の物理演算",
+    [UI_MENU_WATER_PHYSICS_DESC] = "キャラクターや物体、飛び道具が通常の水面に波を起こします。波で水面が上下し、浮いている物体も揺れます。1.4.3の実験的機能です。",
     SWKBD("文字入力", "名前を入力してください", "ウマ", "OK", "キャンセル", "コントローラー: A = OK、B = キャンセル"),
 
     [UI_MENU_TITLE] = "設定",
@@ -8415,6 +8435,8 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
 
 // Korean
 static const char *const text_ko[UI_TEXT_COUNT] = {
+    [UI_MENU_WATER_PHYSICS] = "물 표면 상호작용",
+    [UI_MENU_WATER_PHYSICS_DESC] = "캐릭터, 물체, 투사체가 일반 물에 파도를 일으킵니다. 파도가 수면을 움직이고 떠 있는 물체를 흔듭니다. 1.4.3의 실험 기능입니다.",
     SWKBD("문자 입력", "이름을 입력하세요", "말", "확인", "취소", "컨트롤러: A 확인, B 취소"),
 
     [UI_MENU_TITLE] = "설정",
@@ -9199,6 +9221,8 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
 // Vietnamese: the software keyboard and the whole menu, so the menu and the overlay read Vietnamese when the menu
 // language is vi (ui_text.h menu_text). An id without a Vietnamese entry falls back to English.
 static const char *const text_vi[UI_TEXT_COUNT] = {
+    [UI_MENU_WATER_PHYSICS] = "Mặt nước tương tác",
+    [UI_MENU_WATER_PHYSICS_DESC] = "Nhân vật, vật thể và vật phóng tạo sóng trên nước thường. Sóng làm mặt nước nhấp nhô và khiến vật nổi chuyển động. Tính năng thử nghiệm cho bản 1.4.3.",
     SWKBD("Nhập văn bản", "Nhập một cái tên", "Ngựa", "OK", "Hủy", "Tay cầm: A = OK, B = Hủy"),
 
     [UI_MENU_TITLE] = "Cài đặt",

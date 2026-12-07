@@ -1361,3 +1361,15 @@ site lightning main 62b3d8 bd4ccd09 bd4ccd09 f001a52a f943e54a f940654a bd403942
 site lightning main 62b51c bd4ccd01 bd4ccd01 f001a52a f943e54a f940654a bd403942 1e2e1003 1e237842 1e220821   # ldr s1, [x8, #0xccc] (0.01)
 #   each: the game's load; adrp x10, main+0x3ad2000; ldr x10, [x10, #0x7c8]; ldr x10, [x10, #0xc8];
 #   ldr s3 (s2), [x10, #0x38] (ratio); fmov s4 (s3), #1.0; fminnm (ratio, 1.0); fmul (chance * ratio)
+
+# Report contacts in ordinary water, using the native swim plane for the character controller.
+set waterphysics TOTK_WATER_PHYSICS 0
+site waterphysics main 8de400 b9409b08 b9409b08 @call:main+3adfc20 d503201f   # capture the source of the selected fluid contact
+site waterphysics main 29ab2cc b9408aa1 b9408aa1 @call:main+3adfc40 d503201f   # report the displaced volume computed by that clip
+site waterphysics main 298feac 295322e9 295322e9 @call:main+3adfc50 d503201f   # sample the character controller from its copied water contact
+site waterphysics main 8dde78 b9009ae8 b9009ae8 @call:main+3adfc60 d503201f   # bind a character-only contact to its real water body
+site waterphysics main 8ddfa4 b9009ae8 b9009ae8 @call:main+3adfc60 d503201f   # bind a character-only contact to its real water body
+site waterphysics main 29bb490 bd010a71 bd010a71 @call:main+3adfc70 d503201f   # share native local shape bounds for rotating and translating bodies
+site waterphysics main 8ddd0c b90099a8 b90099a8 @call:main+3adfc80 d503201f   # world contact before a short-lived collider or projectile can disappear
+site waterphysics main 1d286a0 9a8e01e3 9a8e01e3 @call:main+3adfb60 d503201f   # ordinary-water contact from the shared arrow collision list
+site waterphysics main 1d295b0 b950bbe8 b950bbe8 @call:main+3adfb70 d503201f   # ordinary-water hit from the projectile sweep even when its body does not float

@@ -49,6 +49,8 @@ static struct {
     uint64_t sun_frame;                // gfx_counters.frames when sun was taken: it serves that frame only
     int sun_missing;                   // the last march had no sun visibility
     unsigned sun_frames, sun_lines;    // marches since the visibility was last found or lost; log lines written
+    VkExecTarget water_class;           // object classes from the current G-buffer
+    int storage;                       // the scene colour can be stored into: the march can run
     int pending;                       // the composite into scene ran; the march waits for the next pass
     uint64_t c4;
 } C;
@@ -112,6 +114,7 @@ static int init(VkCtx *c) {
 }
 
 // A G-buffer pass: a B10G11R11 scene colour, an R32F linear depth and a D32F depth, all one size, at least 640 wide.
+// The shadow march needs STORAGE usage on the scene colour. Water resolves into separate work images.
 static int is_gbuffer(const VkExec *ex, const VkExecTarget **scene, const VkExecTarget **depth) {
     *scene = *depth = NULL;
     if (ex->pass_noatt || ex->pass_w < 640 || ex->depth.format != VK_FORMAT_D32_SFLOAT || ex->depth.level) return 0;
@@ -121,7 +124,16 @@ static int is_gbuffer(const VkExec *ex, const VkExecTarget **scene, const VkExec
         if (t->format == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && !*scene) *scene = t;
         if (t->format == VK_FORMAT_R32_SFLOAT && !*depth) *depth = t;
     }
-    return *scene && *depth && (*scene)->img && ((*scene)->img->usage & VK_IMAGE_USAGE_STORAGE_BIT);
+    return *scene && *depth && (*scene)->img;
+}
+
+// Target i of the G-buffer pass as the water pass reads it: RGBA8 of the pass's size, else none.
+static VkExecTarget aux_target(const VkExec *ex, uint32_t i) {
+    const VkExecTarget *t = &ex->color[i];
+    if (i < ex->pass_ncolor && t->image && t->img && !t->level && t->format == VK_FORMAT_R8G8B8A8_UNORM &&
+        t->width == ex->pass_w && t->height == ex->pass_h && t->samples <= 1 && !t->is3d)
+        return *t;
+    return (VkExecTarget){0};
 }
 
 static void mem_barrier(VkCommandBuffer cb) {
@@ -154,7 +166,8 @@ static uint64_t frame_now(void) {
 }
 
 int vk_contact_plan(const VkExec *ex, int pass, VkExecJob *j) {
-    if (!vk_contact_strength()) return 0;
+    int waves = vk_water_wanted();
+    if (!vk_contact_strength() && !waves) return 0;
     if (pass) {
         const VkExecTarget *scene, *depth;
         // The camera block: c4 of the fragment stage, 0x940 bytes. The composite binds it only after its pass begins, so
@@ -171,7 +184,9 @@ int vk_contact_plan(const VkExec *ex, int pass, VkExecJob *j) {
             int same = C.sun.img && C.sun_frame == frame_now() && C.scene.image == scene->image &&
                        C.depth.image == depth->image;
             C.scene = *scene, C.depth = *depth;
+            C.water_class = waves ? aux_target(ex, 0) : (VkExecTarget){0};
             if (!same) C.sun = (VkExecTarget){0};
+            C.storage = (scene->img->usage & VK_IMAGE_USAGE_STORAGE_BIT) != 0;
             return 0;
         }
         if (is_lighting(ex)) {
@@ -191,17 +206,31 @@ int vk_contact_plan(const VkExec *ex, int pass, VkExecJob *j) {
     const float *u = (const float *)(uintptr_t)C.c4;
     float lx = -u[44 * 4 + 0], ly = -u[44 * 4 + 1], lz = -u[44 * 4 + 2], ll = sqrtf(lx * lx + ly * ly + lz * lz);
     float px = u[7 * 4 + 0], py = u[8 * 4 + 1], zfar = u[14 * 4 + 1];
-    if (!(ll > 1e-6f) || !(px > 0) || !(py > 0) || !(zfar > 1)) return 0;
+    if (!(px > 0) || !(py > 0) || !(zfar > 1)) return 0;
+    // the march's strength: none without a sun direction, or where the scene colour cannot be stored into
+    float k = C.storage && ll > 1e-6f ? (float)vk_contact_strength() / 100.0f : 0.0f;
+    if (!(k > 0) && !waves) return 0;
+    if (!(ll > 1e-6f)) ll = 1.0f;
     float w = (float)C.scene.width, h = (float)C.scene.height;
-    *j = (VkExecJob){.scene = C.scene, .depth = C.depth, .sun = sun,
-                     .pc = {px, py, zfar, (float)C.strength / 100.0f,
+    *j = (VkExecJob){.scene = C.scene, .depth = C.depth, .sun = sun, .water_class = C.water_class,
+                     .pc = {px, py, zfar, k,
                             lx / ll, ly / ll, lz / ll, 0.6f,
                             w, h, 1.0f / w, 1.0f / h,
                             0, 0, 0, 0}};
+    if (waves) {
+        // Rows 0..2 are the same rigid view transform vk_fg_camera reads. Snapshot its
+        // inverse here: a replay worker must not reconstruct waves from a later camera.
+        for (int i = 0; i < 3; i++) {
+            int k = i == 2 ? 1 : i * 2;
+            float *axis = j->water_axes[i];
+            axis[0] = u[k]; axis[1] = u[4 + k]; axis[2] = u[8 + k];
+            axis[3] = -(axis[0] * u[3] + axis[1] * u[7] + axis[2] * u[11]);
+        }
+    }
     return 1;
 }
 
-void vk_contact_exec(VkExec *ex, const VkExecJob *j) {
+static void march(VkExec *ex, const VkExecJob *j) {
     if (!C.tried) init(vk_ctx());
     if (!C.ok) return;
     VkImageView in = vk_exec_target_view(j->depth.img, VK_FORMAT_R32_SFLOAT, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT,
@@ -259,6 +288,11 @@ void vk_contact_exec(VkExec *ex, const VkExecJob *j) {
     mem_barrier(cb);   // and what follows sees the darkened colour
     ex->recorded += 6;
     vk_exec_draw_new_cb(ex);   // the game's bound compute pipeline and descriptors were replaced: bind them again
+}
+
+void vk_contact_exec(VkExec *ex, const VkExecJob *j) {
+    if (j->pc[3] > 0) march(ex, j);
+    vk_water_exec(ex, j);
 }
 
 // The sequential replay's hooks; a chunk leaves the marches to the scan.
