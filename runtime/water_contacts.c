@@ -12,7 +12,7 @@
 #define BASE UINT64_C(0x7000000000)
 #define PTR(p) ((uint64_t)(uintptr_t)(p))
 
-struct Pair {uint64_t body, record, source; int64_t time,exact;};
+struct Pair {uint64_t body, record, source; int64_t time,exact,character;};
 static struct Pair bindings[256];
 static PlatMutex bindings_lock=PLAT_MUTEX_INIT;
 static _Thread_local struct Pair current;
@@ -28,15 +28,18 @@ static uint64_t ptr_at(uint64_t owner,size_t offset) {
     uint64_t p=0;
     return owner && plat_mem_read(owner+offset,&p,sizeof p) ? p : 0;
 }
+static uint64_t primary_body(uint64_t actor) {
+    uint64_t physics=ptr_at(ptr_at(actor,0x228),0x50);
+    uint64_t primary=ptr_at(ptr_at(ptr_at(physics,0x20),0x10),8);
+    return ptr_at(primary,0x18);
+}
 static uint64_t equipment_body(uint64_t entry) {
     uint64_t holder=ptr_at(entry,8), actor=ptr_at(holder,0x40);
     uint32_t id, generation, state;
     if(!actor || !plat_mem_read(entry+0x10,&id,4) || id==UINT32_MAX ||
        !plat_mem_read(holder+0x48,&generation,4) || generation!=id ||
        !plat_mem_read(actor+0x24,&state,4) || state<2 || (state>=7 && state<12)) return 0;
-    uint64_t physics=ptr_at(ptr_at(actor,0x228),0x50);
-    uint64_t primary=ptr_at(ptr_at(ptr_at(physics,0x20),0x10),8);
-    uint64_t body=ptr_at(primary,0x18);
+    uint64_t body=primary_body(actor);
     return ptr_at(holder,0x40)==actor && plat_mem_read(holder+0x48,&generation,4) &&
            generation==id && ptr_at(entry,8)==holder && plat_mem_read(entry+0x10,&generation,4) &&
            generation==id ? body : 0;
@@ -52,6 +55,84 @@ static int carried_equipment(uint64_t body,int64_t us) {
     }
     for(unsigned i=0;i<8;i++) if(carried[i]==body) return 1;
     return 0;
+}
+
+// The controller can cancel its vertical velocity before publishing a water contact.
+// Keep a short approach measurement for the player's own body, including airborne frames.
+static struct { uint64_t actor,body; int64_t time,fall,last_native; WaterVec p; float speed,from_y; } player;
+static void observe(WaterContact in,int64_t t,float down,int native);
+
+static void player_clip(uint64_t body,WaterVec feet,int64_t t) {
+    // This is the controller's current Phive clip, also used by the native swim update.
+    // The render thread only copies checked data. It never calls into guest physics.
+    uint64_t record=ptr_at(body,0x208);
+    unsigned char data[0xc8];
+    if(!record || !plat_mem_read(record,data,sizeof data) || ptr_at(body,0x208)!=record) return;
+    uint64_t source,owner,r=PTR(data);
+    memcpy(&source,data+0xb0,sizeof source);
+    memcpy(&owner,data+0xc0,sizeof owner);
+    float level=flt(r+0x40), wet=flt(r+0x1c), total=flt(r+0x30);
+    if(owner!=body || u32(r+0x98)!=38 || !(flt(r+0x4c)>.5f && flt(r+0x34)>0 && wet>0 && total>0) ||
+       !(feet.y<level+.55f && feet.y>level-2.2f)) return;
+    if(!source) {
+        plat_mutex_lock(&bindings_lock);
+        struct Pair pair=bindings[bucket(body)];
+        plat_mutex_unlock(&bindings_lock);
+        if(pair.body!=body || pair.record!=record || t<pair.time || t-pair.time>250000) return;
+        source=pair.source;
+    }
+    float vy=0;
+    if(!plat_mem_read(body+0xfc,&vy,sizeof vy)) return;
+    WaterContact in={source,body,38,feet,level,wet,total};
+    in.top=NAN;
+    observe(in,t,-vy,0);
+}
+
+void water_player_frame(int enabled) {
+    static int64_t last=-1;
+    int64_t t=frame_step_world_us();
+    if(enabled && last>=0 && t>=last && t-last<25000) return;
+    if(!enabled && last<0) return;
+    last=enabled ? t : -1;
+    uint64_t actor=enabled && t>=0 ? frame_player_actor() : 0;
+    WaterVec p={0};
+    uint64_t body=actor && plat_mem_read(actor+0x2b4,&p,sizeof p) ? primary_body(actor) : 0;
+    plat_mutex_lock(&bindings_lock);
+    float dt=(t-player.time)*1.e-6f;
+    if(!body || body!=player.body || actor!=player.actor || !isfinite(p.x+p.y+p.z) ||
+       dt<=0 || dt>.15f || hypotf(p.x-player.p.x,p.z-player.p.z)>1.f+70.f*dt ||
+       fabsf(p.y-player.p.y)>.35f+90.f*dt) {
+        player.speed=0;
+        player.last_native=-1000000;
+    } else {
+        float down=(player.p.y-p.y)/dt;
+        if(down>=1.5f) {
+            player.fall=t;
+            player.from_y=player.p.y;
+            player.speed=fminf(down,75.f);
+        } else if(t-player.fall>150000 || down < -1.5f) player.speed=0;
+    }
+    player.body=body; player.actor=actor; player.p=p; player.time=t;
+    int sample=body && t-player.last_native>80000;
+    plat_mutex_unlock(&bindings_lock);
+    if(sample) player_clip(body,p,t);
+}
+
+static void observe(WaterContact input,int64_t t,float speed,int native) {
+    plat_mutex_lock(&bindings_lock);
+    int is_player=input.body==player.body;
+    if(is_player && native) player.last_native=t;
+    if(is_player && player.speed>0 && t>=player.fall && t-player.fall<=150000 &&
+       player.from_y>=input.level-.5f && fabsf(player.p.y-input.level)<3.f)
+        speed=fmaxf(speed,player.speed);
+    plat_mutex_unlock(&bindings_lock);
+    input.entry_speed=speed;
+    if(water_observe(input,t)) {
+        static int logged[2];
+        if(!__atomic_exchange_n(&logged[is_player],1,__ATOMIC_RELAXED))
+            rt_log("water physics: first %s surface entry, %.2f m/s down, %.3f cubic metres",
+                   is_player ? "player" : "body",speed,input.total_volume);
+    }
 }
 
 static _Thread_local WaterBox shape;
@@ -95,7 +176,9 @@ static void capture(Cpu *c,uint64_t record,uint64_t body,uint64_t source) {
     current=(struct Pair){body,record,source,t};
     plat_mutex_lock(&bindings_lock);
     struct Pair previous=bindings[bucket(body)];
-    current.exact=previous.body==body && previous.record==record && previous.source==source?previous.exact:-1000000;
+    int same=previous.body==body && previous.record==record && previous.source==source && t>=previous.time;
+    current.exact=same ? previous.exact : -1000000;
+    current.character=same ? previous.character : -1;
     bindings[bucket(body)]=current;
     plat_mutex_unlock(&bindings_lock);
     if(water_needs_bounds(source,t)) {
@@ -109,7 +192,6 @@ static void capture(Cpu *c,uint64_t record,uint64_t body,uint64_t source) {
     }
 }
 static void rigid_source(Cpu *c) {capture(c,c->x[24],c->x[20],c->x[21]);}
-static void character_source(Cpu *c) {capture(c,c->x[23],c->x[20],c->x[21]);}
 
 static int rigid_match(Cpu *c) {
     return current.source && current.record+0x10==c->x[21] && current.body==c->x[19] &&
@@ -125,7 +207,7 @@ static void report_volume(Cpu *c) {
     // The native clip measured the undisturbed volume. Only free rigid bodies receive
     // wave buoyancy. The character controller and the next observation retain the stock waterline.
     float h=water_sample(current.source,input.position,input.level,t);
-    water_observe(input,t); remember_exact(current.body,t);
+    observe(input,t,-flt(current.body+0xfc),1); remember_exact(current.body,t);
     float ratio=flt(r+0x24), volume=input.total_volume;
     if(!c->x[26] && isfinite(h) && volume>.0001f && ratio>0 && ratio<1) {
         float depth=2.f*(input.top-input.position.y);
@@ -137,36 +219,50 @@ static void report_volume(Cpu *c) {
     if(!__atomic_exchange_n(&noticed_rigid,1,__ATOMIC_RELAXED))
         rt_log("water physics: first native rigid-body displacement, submerged %.4f of %.4f cubic metres",input.wet_volume,input.total_volume);
 }
+static void observe_character(Cpu *c,struct Pair pair,int64_t t) {
+    uint64_t record=pair.record, body=pair.body;
+    if(!pair.source || !(flt(record+0x4c)>.5f) || pair.character==t || t-pair.exact<=80000) return;
+    // Shape and surface are already valid in the producer. Some controller paths
+    // skip the later copy entirely; others only expose the current water record there.
+    Cpu local=*c;
+    WaterBox bounds={{0}};
+    rt_call(&local,BASE+0x72aadc,2,body,PTR(&bounds));
+    WaterContact in={pair.source,body,38,origin(body),flt(record+0x40)};
+    in.top=NAN;
+    extent(&in,bounds,body);
+    float half=in.top-in.position.y;
+    if(!(half>.01f && half<12.f)) return;
+    float fraction=fminf(1.f,fmaxf(0,(in.level-in.position.y+half)/(2.f*half)));
+    float volume=(bounds.max[0]-bounds.min[0])*(bounds.max[1]-bounds.min[1])*(bounds.max[2]-bounds.min[2]);
+    in.total_volume=.52f*volume;
+    in.wet_volume=in.total_volume*fraction;
+    observe(in,t,-flt(body+0xfc),1);
+    plat_mutex_lock(&bindings_lock);
+    struct Pair *p=&bindings[bucket(body)];
+    if(p->body==body && p->source==pair.source && p->record==record) p->character=t;
+    plat_mutex_unlock(&bindings_lock);
+    if(!__atomic_exchange_n(&noticed_character,1,__ATOMIC_RELAXED))
+        rt_log("water physics: first character controller on an ordinary-water surface");
+}
+static void character_source(Cpu *c) {
+    capture(c,c->x[23],c->x[20],c->x[21]);
+    if(current.source) observe_character(c,current,current.time);
+}
 static void character_contact(Cpu *c) {
     uint64_t record=c->x[23], body=c->x[22];
     int64_t t=frame_step_world_us();
-    if(t<0 || !body || u32(record+0x98)!=38 || flt(record+0x4c)<.5f || carried_equipment(body,t)) return;
+    if(t<0 || !body || !record || u32(record+0x98)!=38 || carried_equipment(body,t)) return;
     plat_mutex_lock(&bindings_lock);
     struct Pair pair=bindings[bucket(body)];
     plat_mutex_unlock(&bindings_lock);
-    if(pair.body!=body || pair.record!=record || t<pair.time || t-pair.time>250000) return;
-    WaterVec p=origin(body);
-    float level=flt(record+0x40);
-    // Character controllers can report a surface contact without running the rigid-body clip.
-    // Once a rigid volume has been published, that producer owns the displacement entirely.
-    if(t-pair.exact>80000) {
-        // Use the controller's actual oriented collision shape. Some character bodies are
-        // centred at the hips and others at the feet; there is no hardcoded Link transform.
-        Cpu local=*c; WaterBox bounds={{0}};
-        rt_call(&local,BASE+0x72aadc,2,body,PTR(&bounds));
-        WaterContact in={pair.source,body,38,p,level,0,.165f};
-        extent(&in,bounds,body);
-        float vertical=in.top-in.position.y;
-        if(vertical>.01f && vertical<12.f) {
-            float frac=fminf(1.f,fmaxf(0,(level-in.position.y+vertical)/(2.f*vertical)));
-            float full=(bounds.max[0]-bounds.min[0])*(bounds.max[1]-bounds.min[1])*(bounds.max[2]-bounds.min[2]);
-            in.total_volume=.52f*full; // capsule within its bounding box
-            in.wet_volume=in.total_volume*frac;
-            water_observe(in,t);
-        }
+    if(pair.body!=body || pair.record!=record || t<pair.time || t-pair.time>250000) {
+        // The native collision writer stores the selected water body in this field.
+        // Its value is an identity only and can already have been cleared by the next step.
+        uint64_t source=ptr_at(record,0xb0);
+        if(!source) return;
+        pair=(struct Pair){body,record,source,t,-1000000,-1};
     }
-    if(!__atomic_exchange_n(&noticed_character,1,__ATOMIC_RELAXED))
-        rt_log("water physics: first character controller on an ordinary-water surface");
+    observe_character(c,pair,t);
 }
 static int logged_arrow, logged_impact;
 static void contact_impact(Cpu *c) {
@@ -226,4 +322,6 @@ __attribute__((constructor)) static void register_water(void) {
     rt_register_host(RT_PATCH_PAGE+0xc50,character_contact);
     rt_register_host(RT_PATCH_PAGE+0xc60,character_source);
 }
+#else
+void water_player_frame(int enabled) {(void)enabled;}
 #endif

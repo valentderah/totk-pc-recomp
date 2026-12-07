@@ -14,6 +14,7 @@ typedef struct {
     WaterVec position;
     float level, wet_volume, total_volume;
     float xx,xz,zz,top;   // collider footprint in world XZ, and highest occupied Y
+    float entry_speed;    // pre-immersion downward speed in metres per second
 } WaterContact;
 
 typedef struct {
@@ -27,11 +28,12 @@ typedef struct {
 } WaterMap;
 
 void water_reset(void);
+void water_player_frame(int enabled);
 void water_boundary(uint64_t source, WaterBox box, int64_t us);
 int water_needs_bounds(uint64_t source, int64_t us);
 int water_new_collision(uint64_t body,uint64_t source,int64_t us);
 void water_impact(uint64_t source,uint64_t body,WaterVec at,float normal_speed,float body_volume,int64_t us);
-void water_observe(WaterContact contact, int64_t us);
+int water_observe(WaterContact contact, int64_t us);
 float water_sample(uint64_t source, WaterVec position, float level, int64_t us);
 int water_active(int64_t us);
 int water_snapshot(WaterMap *map, int64_t us);

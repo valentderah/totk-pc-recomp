@@ -39,7 +39,7 @@ typedef struct {
     float h[NC], v[NC], future[NC];
     int8_t dry[NC];
 } Field;
-typedef struct { uint64_t source, body; int64_t seen; Footprint prev; } Body;
+typedef struct { uint64_t source, body; int64_t seen, moved, entry_until; Footprint prev; } Body;
 typedef struct { uint64_t source; int64_t time; WaterBox box; int valid; } Boundary;
 static struct {
     Field f[NP];
@@ -104,12 +104,17 @@ static void advance(Field *f) {
     }
     memcpy(f->h,f->future,sizeof f->h);
 }
-static float ellipse(float x,float z,const Footprint *p,float major,float minor) {
+static float ellipse(float x,float z,const Footprint *p,float major,float minor,int rim) {
     float u=(x*p->ux+z*p->uz)/major, v=(z*p->ux-x*p->uz)/minor;
-    float a=1-u*u-v*v;
+    float r2=u*u+v*v;
+    float a=1.f-r2;
+    if(rim) {
+        float offset=(r2-.64f)/.30f;
+        a=1.f-offset*offset;
+    }
     return a>0?a*a:0;
 }
-static void displace(Field *f,const Footprint *p,float volume) {
+static void displace(Field *f,const Footprint *p,float volume,int rim,float kick) {
     if(fabsf(volume)<.000001f) return;
     float cell=f->cell, major=fmaxf(p->major,1.10f*cell),minor=fmaxf(p->minor,1.10f*cell);
     float gx=(p->x-f->x)/cell, gz=(p->z-f->z)/cell, spread=major/cell;
@@ -119,12 +124,16 @@ static void displace(Field *f,const Footprint *p,float volume) {
     float norm=0;
     // Include dry cells in the denominator only by excluding them in both passes.
     for(int j=top;j<=bot;j++) for(int i=l;i<=rr;i++) if(wet(f,j*NW+i))
-        norm+=ellipse((i-gx)*cell,(j-gz)*cell,p,major,minor);
+        norm+=ellipse((i-gx)*cell,(j-gz)*cell,p,major,minor,rim);
     if(norm<=0) return;
     float scale=volume/(norm*cell*cell);
     for(int j=top;j<=bot;j++) for(int i=l;i<=rr;i++) {
         int k=j*NW+i;
-        if(wet(f,k)) f->h[k]+=scale*ellipse((i-gx)*cell,(j-gz)*cell,p,major,minor);
+        if(wet(f,k)) {
+            float dh=scale*ellipse((i-gx)*cell,(j-gz)*cell,p,major,minor,rim);
+            f->h[k]+=dh;
+            f->v[k]+=kick*dh;
+        }
     }
 }
 static Field *at(uint64_t src,float level,float x,float z,float margin,float min_cell) {
@@ -169,12 +178,12 @@ static Field *new_field(uint64_t src,float y,float x,float z,float cell,int64_t 
     }
     return f;
 }
-static void deposit(uint64_t source,const Footprint *p,float volume,int64_t us) {
+static void deposit(uint64_t source,const Footprint *p,float volume,int rim,float kick,int64_t us) {
     for(int i=0;i<NP;i++) {
         Field *f=&sim.f[i];
         if(f->source!=source || fabsf(f->y-p->level)>.55f || p->x<f->x-p->major || p->z<f->z-p->major ||
             p->x>f->x+(NW-1)*f->cell+p->major || p->z>f->z+(NW-1)*f->cell+p->major) continue;
-        displace(f,p,volume); f->energized=us;
+        displace(f,p,volume,rim,kick); f->energized=us;
     }
 }
 static void clock_to(int64_t us) {
@@ -209,10 +218,12 @@ float water_sample(uint64_t source,WaterVec p,float level,int64_t us) {
     float h=f?limit(sample(f,p.x,p.z),-f->max_height,f->max_height):0;
     plat_mutex_unlock(&lock); return h;
 }
-void water_observe(WaterContact c,int64_t us) {
+static int impact_locked(uint64_t source,uint64_t body,WaterVec pos,float speed,float volume,int64_t us);
+
+int water_observe(WaterContact c,int64_t us) {
     if(c.material!=38 || !c.source || !c.body || us<0 || !sane(c.position.x) || !sane(c.position.y) ||
         !sane(c.position.z) || !sane(c.level) || !isfinite(c.total_volume) || c.total_volume<=0 ||
-        !isfinite(c.wet_volume) || c.wet_volume<0) return;
+        !isfinite(c.wet_volume) || c.wet_volume<0) return 0;
     float x=c.position.x,z=c.position.z;
     Footprint p=footprint(c);
     plat_mutex_lock(&lock); clock_to(us);
@@ -221,13 +232,30 @@ void water_observe(WaterContact c,int64_t us) {
         if(sim.b[i].body==c.body && sim.b[i].source==c.source) { b=&sim.b[i]; break; }
         if(!sim.b[i].body || sim.b[i].seen<old->seen) old=&sim.b[i];
     }
-    int fresh=!b || us<b->seen || us-b->seen>400000 || fabsf(c.level-b->prev.level)>.55f || fabsf(x-b->prev.x)+fabsf(z-b->prev.z)>12.f;
-    if(!b) b=old;
-    // A sleeping or newly streamed body already displaces water at equilibrium.
-    if(fresh) {
-        *b=(Body){c.source,c.body,us,p};
+    if(b && us<b->seen) {
         plat_mutex_unlock(&lock);
-        return;
+        return 0;
+    }
+    int same_tick=b && us==b->seen;
+    int fresh=!b || us-b->seen>400000 || fabsf(c.level-b->prev.level)>.55f || fabsf(x-b->prev.x)+fabsf(z-b->prev.z)>12.f;
+    if(!b) b=old;
+    int entry=0;
+    if(fresh) *b=(Body){c.source,c.body,us,us,us+140000,p};
+    // A first clip can already be deeply immersed. Only verified downward motion
+    // turns a new wet contact into a landing. Stationary streamed bodies stay at rest.
+    if(c.wet_volume<=0.f) b->entry_until=us+140000;
+    else if(us<=b->entry_until && isfinite(c.entry_speed) && c.entry_speed>=1.5f &&
+            (!isfinite(c.top) || c.top>=c.level-.25f)) {
+        WaterVec hit={x,c.level,z};
+        entry=impact_locked(c.source,c.body,hit,c.entry_speed,c.total_volume,us);
+        b->entry_until=-1;
+    }
+    if(fresh || same_tick) {
+        // Several native paths can describe the same pose in a single step.
+        // Consume a late entry speed once and baseline any revised clip for the next step.
+        b->prev=p;
+        plat_mutex_unlock(&lock);
+        return entry;
     }
     Footprint oldp=b->prev;
     float change=p.volume-oldp.volume;
@@ -250,25 +278,33 @@ void water_observe(WaterContact c,int64_t us) {
             int k=(int)lroundf((z-f->z)/f->cell)*NW+(int)lroundf((x-f->x)/f->cell);
             if(k>=0 && k<NC && f->dry[k]!=100) f->dry[k]=-2;
             // Only part of a moving hull's displacement goes into surface waves.
-            float transported=.105f*fminf(oldp.volume,p.volume);
-            deposit(c.source,&oldp,-transported+.11f*fminf(change,0),us);
-            deposit(c.source,&p,transported+.11f*fmaxf(change,0),us);
+            float seconds=(us-b->moved)*1.e-6f;
+            float speed=seconds>0 ? travel/seconds : 0;
+            float coupling=.105f+.096f*limit((speed-.25f)/1.65f,0.f,1.f);
+            float transported=coupling*fminf(oldp.volume,p.volume);
+            deposit(c.source,&oldp,-transported+.11f*fminf(change,0),0,0,us);
+            deposit(c.source,&p,transported+.11f*fmaxf(change,0),0,0,us);
         }
     }
-    if(moving) b->prev=p;
+    if(moving) {b->prev=p;b->moved=us;}
     b->seen=us;
     plat_mutex_unlock(&lock);
+    return entry;
 }
 int water_new_collision(uint64_t body,uint64_t source,int64_t us) {
     plat_mutex_lock(&lock);
     const struct Impact *i=&sim.impacts[((body>>4)^(body>>16))&127];
     int fresh=i->source!=source || i->body!=body || us<i->seen || us-i->seen>=220000;
+    if(fresh) {
+        for(int j=0;j<BODIES;j++) {
+            const Body *b=&sim.b[j];
+            if(b->body==body && b->source==source && b->entry_until<0 && b->prev.volume>0 &&
+               us>=b->seen && us-b->seen<=400000) {fresh=0;break;}
+        }
+    }
     plat_mutex_unlock(&lock);return fresh;
 }
-void water_impact(uint64_t source,uint64_t body,WaterVec pos,float speed,float volume,int64_t us) {
-    if(!source || !body || us<0 || !sane(pos.x) || !sane(pos.y) || !sane(pos.z) ||
-       !isfinite(speed) || !isfinite(volume) || speed<1.25f || volume<=0) return;
-    plat_mutex_lock(&lock); clock_to(us);
+static int impact_locked(uint64_t source,uint64_t body,WaterVec pos,float speed,float volume,int64_t us) {
     unsigned slot=(unsigned)((body>>4)^(body>>16))&127;
     // A projectile sweep supplies a verified water material and hit point even if the body
     // vanishes that frame. Bind it to a nearby collider field, or let its first real contact adopt it.
@@ -286,7 +322,8 @@ void water_impact(uint64_t source,uint64_t body,WaterVec pos,float speed,float v
     }
     *i=(struct Impact){source,body,us,pos,sweep,repeated};
     if(!repeated) {
-        float radius=limit(cbrtf(volume)*.65f,.34f,4.f);
+        int hull=!sweep && volume>=.08f;
+        float radius=hull ? limit(.87f*cbrtf(volume),.50f,4.f) : limit(.65f*cbrtf(volume),.34f,4.f);
         Field *f=at(source,pos.y,pos.x,pos.z,3,0);
         if(!f) f=new_field(source,pos.y,pos.x,pos.z,cell_for(radius),us);
         if(f) {
@@ -296,11 +333,25 @@ void water_impact(uint64_t source,uint64_t body,WaterVec pos,float speed,float v
             // Tangential speed is excluded; a grazing arrow has a weaker normal impulse.
             float impulse=fminf(.30f, .0080f*speed*sqrtf(fmaxf(1.f,radius)))*radius*radius;
             Footprint p={pos.x,pos.z,pos.y,0,radius,radius,1,0};
-            deposit(source,&p,-impulse,us);
-            p.minor=p.major=radius*2.15f;
-            deposit(source,&p,impulse,us);
+            if(hull) {
+                impulse=fminf(.43f,.035f*speed)*radius*radius;
+                p.minor=p.major=radius*1.14f;
+                f->max_height=fmaxf(f->max_height,limit(.08f+.024f*speed,WATER_LIMIT,WATER_MAX_HEIGHT));
+            }
+            float kick=hull ? 4.5f : 0.f;
+            deposit(source,&p,-impulse,0,kick,us);
+            p.minor=p.major=radius*(hull ? 1.75f : 2.15f);
+            deposit(source,&p,impulse,hull,kick,us);
+            return 1;
         }
     }
+    return 0;
+}
+void water_impact(uint64_t source,uint64_t body,WaterVec pos,float speed,float volume,int64_t us) {
+    if(!source || !body || us<0 || !sane(pos.x) || !sane(pos.y) || !sane(pos.z) ||
+       !isfinite(speed) || !isfinite(volume) || speed<1.25f || volume<=0) return;
+    plat_mutex_lock(&lock); clock_to(us);
+    impact_locked(source,body,pos,speed,volume,us);
     plat_mutex_unlock(&lock);
 }
 int water_active(int64_t us) {

@@ -94,6 +94,7 @@ void vk_water_frame(void) {
             rt_patch_switch(set, on);
             water_reset();
         }
+        water_player_frame(set >= 0 && on);
         __atomic_store_n(&S.physical, set >= 0 && on, __ATOMIC_RELEASE);
     }
 }
