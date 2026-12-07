@@ -1186,6 +1186,7 @@ static int blocked(volatile int32_t *flag, volatile uint64_t *closed, const char
 
 void input_poll(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
     poll_merged(buttons, lx, ly, rx, ry);
+    sprint_controls_sample(*buttons, *lx, *ly, !g_menu && !g_block && ikb_foreground() && !quicksave_busy());
     // While quick load drives the game's load menu the pointer leaves it alone and the game gets only its presses
     if (!g_block && !g_menu && !quicksave_busy()) menu_cursor_poll(buttons);
     // A quick load under way goes on while the settings menu or a text entry opens: the held picture ends with it

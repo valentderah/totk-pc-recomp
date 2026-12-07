@@ -1361,3 +1361,9 @@ site lightning main 62b3d8 bd4ccd09 bd4ccd09 f001a52a f943e54a f940654a bd403942
 site lightning main 62b51c bd4ccd01 bd4ccd01 f001a52a f943e54a f940654a bd403942 1e2e1003 1e237842 1e220821   # ldr s1, [x8, #0xccc] (0.01)
 #   each: the game's load; adrp x10, main+0x3ad2000; ldr x10, [x10, #0x7c8]; ldr x10, [x10, #0xc8];
 #   ldr s3 (s2), [x10, #0x38] (ratio); fmov s4 (s3), #1.0; fminnm (ratio, 1.0); fmul (chance * ratio)
+
+# Short press to crouch and hold to latch sprint. Native Cancel remains independent.
+set sticksprint TOTK_STICK_SPRINT 0
+site sticksprint main f2400c f940166a @call:main+3adfd00 f940166a
+site sticksprint main 277f6f4 97d132d1 f9401c08 f9400108 aa081108 9ac12508 12000100 1000003e # native key query with Cancel or Dash
+site sticksprint main 590cb0 36280068 aa081108 36280068 # test Cancel or Dash in a temporary only

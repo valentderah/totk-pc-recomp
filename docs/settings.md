@@ -2,6 +2,8 @@
 
 `totk.ini.example` describes the settings for players. This page lists the rest: diagnostics, test hooks, paths and experiments. Set one as `name = value` in `totk.ini`, or as the environment variable `TOTK_NAME`, which wins over the file. Remove the line to go back to the default.
 
+On 1.4.3, `stick_sprint = 1` in F1 > Controls preserves a short left-stick press for crouching. Hold the stick button for 250 ms at full travel to latch sprint. Release the button to keep running, ease the stick back or press Cancel to stop.
+
 ## Safety
 
 - **Safe**: changes only what the row says, with no effect on stability or saves.
