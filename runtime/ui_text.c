@@ -40,6 +40,10 @@ typedef struct { const char *lang; const char *const *text; } Row;
 #define FFX_FILES "amd_fidelityfx_loader_vk.dll, amd_fidelityfx_upscaler_vk.dll"
 
 static const char *const text_en[UI_TEXT_COUNT] = {
+    [UI_MENU_PAD_HOLD_QUIT] = "Hold Start and Select to quit",
+    [UI_MENU_PAD_HOLD_QUIT_DESC] = "Hold both for two seconds to close the game. A short chord opens the settings. Exiting does not request a save.",
+    [UI_MENU_PAD_HOLD_SAVE] = "Hold Start to quick save",
+    [UI_MENU_PAD_HOLD_SAVE_DESC] = "Hold Start for 0.65 seconds to request a quick save. The game must allow saving.",
     SWKBD("Text entry", "Enter a name", "Horse", "OK", "Cancel", "Controller: A = OK, B = Cancel"),
     // The SDL text entry draws with SDL's ASCII debug font, so these three exist in English only (the other rows fall
     // back to it).
@@ -726,6 +730,10 @@ static const char *const text_en[UI_TEXT_COUNT] = {
 };
 
 static const char *const text_ru[UI_TEXT_COUNT] = {
+    [UI_MENU_PAD_HOLD_QUIT] = "Удерживайте Start и Select для выхода",
+    [UI_MENU_PAD_HOLD_QUIT_DESC] = "Удерживайте обе кнопки две секунды для выхода без сохранения. Короткое нажатие открывает настройки.",
+    [UI_MENU_PAD_HOLD_SAVE] = "Удерживайте Start для быстрого сохранения",
+    [UI_MENU_PAD_HOLD_SAVE_DESC] = "Удерживайте Start 0,65 секунды. Быстрое сохранение доступно там, где игра разрешает сохраняться.",
     SWKBD("Ввод текста", "Введите имя", "Лошадь", "ОК", "Отмена", "Контроллер: A — ОК, B — отмена"),
 
     [UI_MENU_TITLE] = "Настройки",
@@ -1413,6 +1421,10 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
 };
 
 static const char *const text_pt_br[UI_TEXT_COUNT] = {
+    [UI_MENU_PAD_HOLD_QUIT] = "Segurar Start e Select para sair",
+    [UI_MENU_PAD_HOLD_QUIT_DESC] = "Segure os dois por dois segundos para sair sem salvar. Um toque breve abre as configurações.",
+    [UI_MENU_PAD_HOLD_SAVE] = "Segurar Start para salvar rapidamente",
+    [UI_MENU_PAD_HOLD_SAVE_DESC] = "Segure Start por 0,65 segundo para salvar quando o jogo permitir.",
     SWKBD("Inserir texto", "Insira um nome", "Cavalo", "OK", "Cancelar", "Controle: A = OK, B = Cancelar"),
 
     [UI_MENU_TITLE] = "Configurações",
@@ -2142,6 +2154,10 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
 // when the menu language is zh-Hans (ui_text.h menu_text). The rows are fixed width, so the strings stay close to the
 // English length; an id without a Chinese entry falls back to English.
 static const char *const text_zh_hans[UI_TEXT_COUNT] = {
+    [UI_MENU_PAD_HOLD_QUIT] = "长按 Start 和 Select 退出",
+    [UI_MENU_PAD_HOLD_QUIT_DESC] = "同时按住两键两秒即可退出，退出时不会存档。短按组合键可打开设置。",
+    [UI_MENU_PAD_HOLD_SAVE] = "长按 Start 快速保存",
+    [UI_MENU_PAD_HOLD_SAVE_DESC] = "按住 Start 0.65 秒即可快速保存，仅在游戏允许存档时生效。",
     SWKBD("文字输入", "请输入名字", "马儿", "确定", "取消", "手柄：A 确定，B 取消"),
 
     [UI_MENU_TITLE] = "设置",
@@ -2911,6 +2927,10 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
 
 // German
 static const char *const text_de[UI_TEXT_COUNT] = {
+    [UI_MENU_PAD_HOLD_QUIT] = "Zum Beenden Start und Select halten",
+    [UI_MENU_PAD_HOLD_QUIT_DESC] = "Beide Tasten zwei Sekunden halten, um das Spiel ohne Speichern zu beenden. Kurzes Drücken öffnet die Einstellungen.",
+    [UI_MENU_PAD_HOLD_SAVE] = "Zum Schnellspeichern Start halten",
+    [UI_MENU_PAD_HOLD_SAVE_DESC] = "Start 0,65 Sekunden halten. Schnellspeichern funktioniert, wenn das Spiel Speichern erlaubt.",
     SWKBD("Texteingabe", "Gib einen Namen ein", "Pferd", "OK", "Abbrechen", "Controller: A = OK, B = Abbrechen"),
 
     [UI_MENU_TITLE] = "Einstellungen",
@@ -3850,6 +3870,10 @@ static const char *const text_de[UI_TEXT_COUNT] = {
 
 // French
 static const char *const text_fr[UI_TEXT_COUNT] = {
+    [UI_MENU_PAD_HOLD_QUIT] = "Maintenir Start et Select pour quitter",
+    [UI_MENU_PAD_HOLD_QUIT_DESC] = "Maintenez les deux boutons deux secondes pour quitter sans sauvegarder. Un appui bref ouvre les réglages.",
+    [UI_MENU_PAD_HOLD_SAVE] = "Maintenir Start pour une sauvegarde rapide",
+    [UI_MENU_PAD_HOLD_SAVE_DESC] = "Maintenez Start pendant 0,65 seconde pour sauvegarder lorsque le jeu le permet.",
     SWKBD("Saisie de texte", "Entrez un nom", "Cheval", "OK", "Annuler", "Manette : A = OK, B = Annuler"),
 
     [UI_MENU_TITLE] = "Paramètres",
@@ -4812,6 +4836,10 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
 
 // Spanish
 static const char *const text_es[UI_TEXT_COUNT] = {
+    [UI_MENU_PAD_HOLD_QUIT] = "Salir al mantener Start y Select",
+    [UI_MENU_PAD_HOLD_QUIT_DESC] = "Mantenga ambos dos segundos para salir. Una pulsación breve abre los ajustes. Salir no guarda la partida.",
+    [UI_MENU_PAD_HOLD_SAVE] = "Guardado rápido al mantener Start",
+    [UI_MENU_PAD_HOLD_SAVE_DESC] = "Mantenga Start durante 0,65 segundos para guardar cuando el juego lo permita.",
     SWKBD("Introducir texto", "Introduce un nombre", "Caballo", "Aceptar", "Cancelar", "Mando: A = Aceptar, B = Cancelar"),
 
     [UI_MENU_TITLE] = "Ajustes",
@@ -5757,6 +5785,10 @@ static const char *const text_es[UI_TEXT_COUNT] = {
 
 // Italian
 static const char *const text_it[UI_TEXT_COUNT] = {
+    [UI_MENU_PAD_HOLD_QUIT] = "Tieni premuti Start e Select per uscire",
+    [UI_MENU_PAD_HOLD_QUIT_DESC] = "Tieni premuti entrambi i pulsanti per due secondi per uscire senza salvare. Una pressione breve apre le impostazioni.",
+    [UI_MENU_PAD_HOLD_SAVE] = "Tieni premuto Start per il salvataggio rapido",
+    [UI_MENU_PAD_HOLD_SAVE_DESC] = "Tieni premuto Start per 0,65 secondi per salvare quando il gioco lo consente.",
     SWKBD("Inserimento testo", "Inserisci un nome", "Cavallo", "OK", "Annulla", "Controller: A = OK, B = Annulla"),
 
     [UI_MENU_TITLE] = "Impostazioni",
@@ -6704,6 +6736,10 @@ static const char *const text_it[UI_TEXT_COUNT] = {
 
 // Dutch
 static const char *const text_nl[UI_TEXT_COUNT] = {
+    [UI_MENU_PAD_HOLD_QUIT] = "Houd Start en Select ingedrukt om af te sluiten",
+    [UI_MENU_PAD_HOLD_QUIT_DESC] = "Houd beide knoppen twee seconden ingedrukt om af te sluiten zonder op te slaan. Druk ze kort in om de instellingen te openen.",
+    [UI_MENU_PAD_HOLD_SAVE] = "Houd Start ingedrukt om snel op te slaan",
+    [UI_MENU_PAD_HOLD_SAVE_DESC] = "Houd Start 0,65 seconde ingedrukt om snel op te slaan wanneer het spel dit toestaat.",
     SWKBD("Tekstinvoer", "Voer een naam in", "Paard", "OK", "Annuleren", "Controller: A = OK, B = Annuleren"),
 
     [UI_MENU_TITLE] = "Instellingen",
@@ -7633,6 +7669,10 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
 
 // Japanese
 static const char *const text_ja[UI_TEXT_COUNT] = {
+    [UI_MENU_PAD_HOLD_QUIT] = "StartとSelectの長押しで終了",
+    [UI_MENU_PAD_HOLD_QUIT_DESC] = "両方を2秒間押し続けるとセーブせずに終了します。短く同時に押すと設定が開きます。",
+    [UI_MENU_PAD_HOLD_SAVE] = "Startの長押しでクイックセーブ",
+    [UI_MENU_PAD_HOLD_SAVE_DESC] = "セーブできる場面でStartを0.65秒間押し続けるとクイックセーブします。",
     SWKBD("文字入力", "名前を入力してください", "ウマ", "OK", "キャンセル", "コントローラー: A = OK、B = キャンセル"),
 
     [UI_MENU_TITLE] = "設定",
@@ -8415,6 +8455,10 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
 
 // Korean
 static const char *const text_ko[UI_TEXT_COUNT] = {
+    [UI_MENU_PAD_HOLD_QUIT] = "Start와 Select를 길게 눌러 종료",
+    [UI_MENU_PAD_HOLD_QUIT_DESC] = "두 버튼을 2초간 누르면 저장하지 않고 종료합니다. 짧게 동시에 누르면 설정이 열립니다.",
+    [UI_MENU_PAD_HOLD_SAVE] = "Start를 길게 눌러 빠른 저장",
+    [UI_MENU_PAD_HOLD_SAVE_DESC] = "저장할 수 있는 상황에서 Start를 0.65초간 누르면 빠르게 저장합니다.",
     SWKBD("문자 입력", "이름을 입력하세요", "말", "확인", "취소", "컨트롤러: A 확인, B 취소"),
 
     [UI_MENU_TITLE] = "설정",
@@ -9199,6 +9243,10 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
 // Vietnamese: the software keyboard and the whole menu, so the menu and the overlay read Vietnamese when the menu
 // language is vi (ui_text.h menu_text). An id without a Vietnamese entry falls back to English.
 static const char *const text_vi[UI_TEXT_COUNT] = {
+    [UI_MENU_PAD_HOLD_QUIT] = "Giữ Start và Select để thoát",
+    [UI_MENU_PAD_HOLD_QUIT_DESC] = "Giữ cả hai nút trong hai giây để thoát mà không lưu. Bấm nhanh cả hai để mở cài đặt.",
+    [UI_MENU_PAD_HOLD_SAVE] = "Giữ Start để lưu nhanh",
+    [UI_MENU_PAD_HOLD_SAVE_DESC] = "Giữ Start trong 0,65 giây để lưu nhanh khi trò chơi cho phép.",
     SWKBD("Nhập văn bản", "Nhập một cái tên", "Ngựa", "OK", "Hủy", "Tay cầm: A = OK, B = Hủy"),
 
     [UI_MENU_TITLE] = "Cài đặt",

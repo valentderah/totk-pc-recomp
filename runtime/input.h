@@ -78,6 +78,7 @@ struct Cpu;
 int quicksave_on(void);   // TOTK_QUICKSAVE is on and the game is 1.4.3
 void quicksave_keys(uint8_t *down, int act);
 void quicksave_request(int load);
+void quicksave_pad_request(void);
 void quicksave_guest(struct Cpu *c);
 int quicksave_poll(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry);
 int quicksave_busy(void);

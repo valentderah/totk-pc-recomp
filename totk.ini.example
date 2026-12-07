@@ -464,6 +464,10 @@
 # audio_device = default
 
 [input]
+# Hold Start for 650 ms to quick save when gameplay permits it (game 1.4.3).
+# pad_hold_save = 0
+# Hold Start and Select for two seconds to exit. Release a short chord to open the settings.
+# pad_hold_quit = 0
 # Gamepad motion controls (0 = off) and vibration (0 = off).
 # motion = 1
 # Gyro bias calibration (1 = on): the Controls tab's "Calibrate gyro" row measures the controller's resting drift over

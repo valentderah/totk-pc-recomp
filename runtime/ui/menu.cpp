@@ -1185,6 +1185,8 @@ static void tab_controls(float scale) {
     opt_toggle("TOTK_DIALOGUE_CLICK", UI_MENU_DIALOGUE_CLICK, UI_MENU_DIALOGUE_CLICK_DESC);
     opt_toggle("TOTK_POINTER_IMAGE", UI_MENU_POINTER_IMAGE, UI_MENU_POINTER_IMAGE_DESC);
     opt_toggle("TOTK_QUICKSAVE", UI_MENU_QUICKSAVE, UI_MENU_QUICKSAVE_DESC);
+    opt_toggle("TOTK_PAD_HOLD_QUIT", UI_MENU_PAD_HOLD_QUIT, UI_MENU_PAD_HOLD_QUIT_DESC);
+    if (rt_game_version == 143) opt_toggle("TOTK_PAD_HOLD_SAVE", UI_MENU_PAD_HOLD_SAVE, UI_MENU_PAD_HOLD_SAVE_DESC);
     row_quicksave_keys();
     row_walk_key();
     opt_slider("TOTK_WALK_SCALE", UI_MENU_WALK_SCALE, 0.2f, 0.9f, UI_MENU_WALK_SCALE_DESC, 0.01f, "%.2f");
