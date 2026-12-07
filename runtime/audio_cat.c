@@ -78,7 +78,7 @@ static int all_zero32(const uint8_t *p) {
     return 1;
 }
 
-static uint64_t fnv1a32(const uint8_t *p) {
+uint64_t audio_adpcm_coef_hash(const uint8_t *p) {
     uint64_t h = 14695981039346656037ULL;
     for (int i = 0; i < 32; i++) {
         h ^= p[i];
@@ -91,7 +91,7 @@ static uint64_t fnv1a32(const uint8_t *p) {
 // effect bank follows the voice setting.
 static void register_coef32(const uint8_t *coef, int cat) {
     if (cat <= AUDIO_CAT_UNKNOWN || cat > AUDIO_CAT_VOICE || all_zero32(coef)) return;
-    uint64_t h = fnv1a32(coef);
+    uint64_t h = audio_adpcm_coef_hash(coef);
     for (uint32_t step = 0; step < COEF_PROBES; step++) {
         Coef *e = &coefs[((uint32_t)h + step) & (COEF_CAP - 1)];
         uint64_t cur = atomic_load_explicit(&e->hash, memory_order_acquire);
@@ -113,7 +113,7 @@ int audio_cat_lookup_coef(uint64_t extra_addr, uint64_t extra_size) {
         return AUDIO_CAT_UNKNOWN;
     const uint8_t *p = (const uint8_t *)(uintptr_t)extra_addr;
     if (all_zero32(p)) return AUDIO_CAT_UNKNOWN;
-    uint64_t h = fnv1a32(p);
+    uint64_t h = audio_adpcm_coef_hash(p);
     for (uint32_t step = 0; step < COEF_PROBES; step++) {
         Coef *e = &coefs[((uint32_t)h + step) & (COEF_CAP - 1)];
         uint64_t cur = atomic_load_explicit(&e->hash, memory_order_acquire);

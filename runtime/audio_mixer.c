@@ -67,6 +67,7 @@ typedef struct Mixer {
     _Atomic uint64_t flush_until; _Atomic unsigned stop_epoch; unsigned callback_epoch;
     EffectState *effect; int *effect_order; unsigned effect_reported;
     uint64_t *sink_address; uint32_t *sink_size, *sink_offset, *sink_old, *sink_written;
+    uint64_t next_spur_sample;                     // earliest output sample for the next recovery chime
     unsigned reported;                             // one-time reports
     float voice_scratch[6][MAX_FRAME], filter_scratch[MAX_FRAME], output_scratch[MAX_FRAME * OUT_MAX];
     double level_sum, level_peak; uint64_t level_count, level_frames; int first_sound_logged;
@@ -791,6 +792,22 @@ static void voice_render(AudioRenderer *r, ServerVoice *v, float out[6][MAX_FRAM
     v->adpcm.history[0] = w.h1; v->adpcm.history[1] = w.h2; v->adpcm.buffer = w.abuf; v->adpcm.at = w.aat;
 }
 
+// The HUD can start Sys_spur_revival several times within one 30 Hz game tick (#817).
+// Identify only that mono chime at voice start. A suppressed voice still decodes and returns its buffers.
+static int duplicate_spur_start(AudioRenderer *r, const ServerVoice *v) {
+    if (v->in.sample_format != FMT_ADPCM || v->in.channel_count != 1 || v->in.sample_rate != 48000 ||
+        !v->in.extra_address || v->in.extra_size < 32)
+        return 0;
+    const uint8_t *coef = (const uint8_t *)(uintptr_t)v->in.extra_address;
+    if (audio_adpcm_coef_hash(coef) != UINT64_C(0x57e27b8d81962295)) return 0;
+
+    Mixer *m = r->mixer;
+    uint64_t now = r->elapsed_frames * r->param.sample_count;
+    if (now < m->next_spur_sample) return 1;
+    m->next_spur_sample = now + (r->param.sample_rate + 29u) / 30u;
+    return 0;
+}
+
 /* ---------- mixing ---------- */
 static float *mixbuf(Mixer *m, int i) { return m->buf + (size_t)i * (size_t)m->frame; }
 static void accumulate(Mixer *m, int buffer, const float *src, float vol, int frames) {
@@ -1004,7 +1021,9 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
         ServerVoice *v = &r->voices[i];
         if (!v->in.in_use || v->state != SV_STARTED || !v->in.sample_rate || !v->valid[v->index]) continue;
         int cc = (int)v->in.channel_count; if (cc < 1 || cc > 6) { report_once(m, 2, "voice channel count unsupported", cc); continue; }
-        const float vvol = by_category ? v->in.volume * category_volume(voice_category(v)) : v->in.volume;
+        if (!v->played && !v->offset) v->spur_duplicate = duplicate_spur_start(r, v);
+        const float gain = by_category ? category_volume(voice_category(v)) : 1.0f;
+        const float vvol = v->spur_duplicate ? 0.0f : v->in.volume * gain;
         voice_render(r, v, vs, frames);
         for (int f = 0; f < 2; f++) if (v->in.biquads[f].enable) {
             const AudrenBiquad *b = &v->in.biquads[f];
