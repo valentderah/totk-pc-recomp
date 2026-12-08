@@ -2,6 +2,7 @@
 // keys to the key ids of input_map.h, the mouse camera's raw motion (raw input, WM_INPUT) and the cursor capture.
 // Keys and their map: docs/controls.md.
 #include <windows.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -183,8 +184,10 @@ int input_window_msg(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *res) {
     case WM_INPUT: {
         RAWINPUT ri;
         UINT sz = sizeof ri;
-        if (GetRawInputData((HRAWINPUT)l, RID_INPUT, &ri, &sz, sizeof(RAWINPUTHEADER)) != (UINT)-1 &&
-            ri.header.dwType == RIM_TYPEMOUSE && !(ri.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE)) {
+        if (GetRawInputData((HRAWINPUT)l, RID_INPUT, &ri, &sz, sizeof(RAWINPUTHEADER)) == (UINT)-1 ||
+            sz < offsetof(RAWINPUT, data.mouse) + sizeof ri.data.mouse || ri.header.dwType != RIM_TYPEMOUSE)
+            break;   // DefWindowProc must see WM_INPUT for cleanup
+        if (!(ri.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE)) {
             LONG x = ri.data.mouse.lLastX, y = ri.data.mouse.lLastY;
             InterlockedAdd(&mouse_travel, (x < 0 ? -x : x) + (y < 0 ? -y : y));
             if (cur_captured) {
@@ -196,8 +199,7 @@ int input_window_msg(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *res) {
         // cursor is captured, or released over the client area: a game menu with the pointer (menu_cursor.c) takes it
         // as steps of its focus. input.c drops the notches where nothing takes them.
         float px, py;
-        if (ri.header.dwType == RIM_TYPEMOUSE && (ri.data.mouse.usButtonFlags & RI_MOUSE_WHEEL) &&
-            (cur_captured || ikb_pointer(&px, &py)))
+        if ((ri.data.mouse.usButtonFlags & RI_MOUSE_WHEEL) && (cur_captured || ikb_pointer(&px, &py)))
             InterlockedAdd(&mouse_wheel, (SHORT)ri.data.mouse.usButtonData);
         break;   // DefWindowProc must see WM_INPUT for cleanup
     }
