@@ -2070,16 +2070,7 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
     int folders_wait = open ? folders_tick(false) : 0;   // before the rows, whose notes it sets
     if (loading) {
         ImDrawList *draw = ImGui::GetBackgroundDrawList();
-        draw->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(0, 0, 0, 255));
-        if (!draw_loading_symbol(draw, io.DisplaySize, t0)) {
-            const ImVec2 centre(55 * scale, io.DisplaySize.y - 48 * scale);
-            int phase = (int)((t0 / 95000000) % 8);
-            for (int i = 0; i < 8; ++i) {
-                float angle = i * .78539816f;
-                ImVec2 at(centre.x + cosf(angle)*11*scale, centre.y + sinf(angle)*11*scale);
-                draw->AddCircleFilled(at, 2.7f * scale, IM_COL32(244, 241, 220, 245 - 26*((phase-i+8)%8)));
-            }
-        }
+        draw_loading_symbol(draw, io.DisplaySize, t0);
     }
     if (open) layout_menu(t->width, t->height, scale);
     perf_draw(t, scale);

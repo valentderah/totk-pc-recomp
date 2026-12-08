@@ -232,7 +232,7 @@ DEFAULT_DEPS = ROOT / 'toolchain' / 'deps-mingw'
 # page. plugin_init.c reads the install's own plugin records from patches.h (RT_PLUGINS, RT_PLUGIN_WRITES): a mod plugin
 # the rebuild built in. A library source that includes one of PER_VERSION_HEADERS stops the library build
 # (library_sources).
-INSTALL_SIDE = {'romfs.c', 'patches.c', 'ov_zstd.c', 'mouse_direct.c', 'ov_ability.c', 'plugin_init.c', 'freecam.c', 'optimized_loading.c'}
+INSTALL_SIDE = {'romfs.c', 'patches.c', 'ov_zstd.c', 'mouse_direct.c', 'ov_ability.c', 'plugin_init.c', 'freecam.c'}
 PER_VERSION_HEADERS = ('"patches.h"', '"romfs_config.h"')
 LIB_NAME = 'libtotkrt.a'
 AR = UCRT / 'llvm-ar.exe' if WIN else on_path('llvm-ar')
@@ -1264,10 +1264,6 @@ def main():
     else:
         romfs_index.write_placeholder(out)
         print(f'build_game: warning: no {paths["romfs"] / "index.json"}; {EXE} will have no RomFS', file=sys.stderr)
-    if has_romfs and args.version == 'v143' and not (args.make_runtime_lib or args.compile_only):
-        import quick_loading
-        if not quick_loading.prepare(paths['romfs'], out):
-            print('build_game: unrecognized loading sequences; keeping original scenery fades')
     copy_romfs_patches(args.version, out)
     global RUNTIME
     RUNTIME = (args.runtime or RUNTIME).resolve()

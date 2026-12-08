@@ -9,7 +9,7 @@
 #ifdef RT_PATCH_PAGE
 enum { IDLE, WORKING, CLOSING };
 static int state, loading_set = -1;
-int optimized_loading_working(void) {
+static int optimized_loading_working(void) {
     return __atomic_load_n(&state, __ATOMIC_ACQUIRE) == WORKING;
 }
 
@@ -78,6 +78,5 @@ __attribute__((constructor)) static void register_loading(void) {
     rt_register_host(RT_PATCH_PAGE + 0xce0, f_7003adfce0);
 }
 #else
-int optimized_loading_working(void) { return 0; }
 int optimized_loading_screen(void) { return 0; }
 #endif

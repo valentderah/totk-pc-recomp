@@ -52,7 +52,6 @@
 #include "cfg.h"
 #include "gfx.h"
 #include "host.h"
-#include "optimized_loading.h"
 #include "layout.h"
 #include "platform/platform.h"
 
@@ -166,7 +165,6 @@ uint64_t frame_step_cap_ns(void) {
     // while the last frame went out with a generated picture: a menu or a fade, which has none, keeps the whole limit.
     // The real-time step follows the game's presents (frame_step_present), so it is the drawn frames' interval.
     if (gfx_frame_gen_live()) hz = hz / 2 < LIMIT_MIN_HZ ? LIMIT_MIN_HZ : hz / 2;
-    else if (step_word && optimized_loading_working() && hz < 240) hz = 240;
     return (uint64_t)(1e9 / hz + 0.5);
 }
 

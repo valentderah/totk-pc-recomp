@@ -2,8 +2,6 @@
 
 `totk.ini.example` describes the settings for players. This page lists the rest: diagnostics, test hooks, paths and experiments. Set one as `name = value` in `totk.ini`, or as the environment variable `TOTK_NAME`, which wins over the file. Remove the line to go back to the default.
 
-On 1.4.3, `optimized_loading = 1` in F1 > Game shortens the scenery fades, accelerates loading-screen updates and increases the actor batch during a zone transition. Native world readiness still gates the return to gameplay. Setup prepares the fade sequences and loading icon locally. Restart after changing this setting.
-
 ## Safety
 
 - **Safe**: changes only what the row says, with no effect on stability or saves.
@@ -103,6 +101,12 @@ Many rows below are developer tools that only act together with another setting 
 | `test_pad` | `<lx>,<ly>,<rx>,<ry>` attaches a virtual gamepad whose sticks rest at these raw SDL axis values (-32768 to 32767). | The game sees a controller with that drift or deflection; a malformed value is logged and ignored. | Caution |
 | `test_pad_rumble_ms` | `<n>` gives the `test_pad` gamepad rumble, and each rumble write to it takes n ms, as a slow Bluetooth write does. | Only with `test_pad`; checks that a slow rumble write does not hold up the game thread. | Caution |
 | `test_prepare_shaders` | `1` translates every recorded shader on all usable CPUs during start. | Start takes longer and fills the shader cache folder; the CPU is fully used while it runs. | Caution |
+
+## Gameplay tweaks
+
+| Setting | What it does | Effect of changing it | Safety |
+| --- | --- | --- | --- |
+| `optimized_loading` (default `0`) | Shortens scenery fades and increases the actor loading budget during zone transitions (1.4.3). Shows the game’s animated loading symbol on black when available. | Next start. Respects the selected frame limit. | Caution |
 
 ## Input
 
