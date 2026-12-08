@@ -1361,3 +1361,10 @@ site lightning main 62b3d8 bd4ccd09 bd4ccd09 f001a52a f943e54a f940654a bd403942
 site lightning main 62b51c bd4ccd01 bd4ccd01 f001a52a f943e54a f940654a bd403942 1e2e1003 1e237842 1e220821   # ldr s1, [x8, #0xccc] (0.01)
 #   each: the game's load; adrp x10, main+0x3ad2000; ldr x10, [x10, #0x7c8]; ldr x10, [x10, #0xc8];
 #   ldr s3 (s2), [x10, #0x38] (ratio); fmov s4 (s3), #1.0; fminnm (ratio, 1.0); fmul (chance * ratio)
+
+# UIHorseGaugeScreen polls Recover until the icon reaches its last frame. Play publishes
+# the integer animation frame to SLink each time. Only frame zero plays the recovery chime.
+# Recover's speed is zero after a reset and +1 once started. While its frame (s9) is below
+# that speed, keep the already-running animation and take the normal pending-icon path.
+set spurchime TOTK_HORSE_SPUR_CHIME_FIX 1
+site spurchime main 215028c f9400d00 f9400d00 bd405000 1e203920 1e260009 37f800c9

@@ -792,7 +792,7 @@ static void voice_render(AudioRenderer *r, ServerVoice *v, float out[6][MAX_FRAM
     v->adpcm.history[0] = w.h1; v->adpcm.history[1] = w.h2; v->adpcm.buffer = w.abuf; v->adpcm.at = w.aat;
 }
 
-// The HUD can start Sys_spur_revival several times within one 30 Hz game tick (#817).
+// Older game builds can start Sys_spur_revival several times within one 30 Hz game tick (#817).
 // Identify only that mono chime at voice start. A suppressed voice still decodes and returns its buffers.
 static int duplicate_spur_start(AudioRenderer *r, const ServerVoice *v) {
     if (v->in.sample_format != FMT_ADPCM || v->in.channel_count != 1 || v->in.sample_rate != 48000 ||
@@ -801,6 +801,8 @@ static int duplicate_spur_start(AudioRenderer *r, const ServerVoice *v) {
     const uint8_t *coef = (const uint8_t *)(uintptr_t)v->in.extra_address;
     if (audio_adpcm_coef_hash(coef) != UINT64_C(0x57e27b8d81962295)) return 0;
 
+    // With the HUD fix each icon delivers one event. Preserve even two distinct recoveries in the same audio block.
+    if (rt_patch_enabled(rt_patch_set("spurchime"))) return 0;
     Mixer *m = r->mixer;
     uint64_t now = r->elapsed_frames * r->param.sample_count;
     if (now < m->next_spur_sample) return 1;
