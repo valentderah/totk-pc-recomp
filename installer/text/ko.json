@@ -6,8 +6,6 @@
  "step.lift": "게임 코드를 C로 변환",
  "step.compile": "{game_exe} 컴파일",
  "step.prepare": "셰이더 준비",
- "step.resume_sequences": "저장 데이터로 바로 시작 준비 중",
- "warn.resume_sequences_failed": "바로 시작을 준비할 수 없어 타이틀 화면이 열립니다. 자세한 내용은 {log}을 확인하세요.",
  "step.pc_prompts": "키보드 및 마우스 버튼 표시 그리기",
  "step.shapes": "모니터에 맞게 게임 화면 배치",
  "step.dlss": "NVIDIA DLSS 다운로드",

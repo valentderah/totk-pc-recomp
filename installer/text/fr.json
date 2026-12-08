@@ -6,8 +6,6 @@
  "step.lift": "Traduction du code du jeu en C",
  "step.compile": "Compilation de {game_exe}",
  "step.prepare": "Préparation des shaders",
- "step.resume_sequences": "Préparation du démarrage direct",
- "warn.resume_sequences_failed": "Le démarrage direct est indisponible. Le jeu affichera l’écran titre. Voir {log}.",
  "step.pc_prompts": "Dessin des icônes du clavier et de la souris",
  "step.shapes": "Mise en page des écrans du jeu pour vos moniteurs",
  "step.dlss": "Téléchargement de NVIDIA DLSS",

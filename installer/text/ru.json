@@ -6,8 +6,6 @@
  "step.lift": "Перевод кода игры в C",
  "step.compile": "Сборка {game_exe}",
  "step.prepare": "Подготовка шейдеров",
- "step.resume_sequences": "Подготовка прямого запуска",
- "warn.resume_sequences_failed": "Прямой запуск недоступен. Игра откроет титульный экран. См. {log}.",
  "step.pc_prompts": "Рисование подсказок клавиатуры и мыши",
  "step.shapes": "Раскладка экранов игры под ваши мониторы",
  "step.dlss": "Загрузка NVIDIA DLSS",

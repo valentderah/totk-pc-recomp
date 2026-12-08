@@ -6,8 +6,6 @@
  "step.lift": "ゲームコードの C への変換",
  "step.compile": "{game_exe} のコンパイル",
  "step.prepare": "シェーダーの準備",
- "step.resume_sequences": "セーブからの直接起動を準備中",
- "warn.resume_sequences_failed": "直接起動を準備できませんでした。タイトル画面を表示します。詳しくは {log} を確認してください。",
  "step.pc_prompts": "キーボードとマウスのボタン表示の作成",
  "step.shapes": "ディスプレイに合わせたゲーム画面のレイアウト",
  "step.dlss": "NVIDIA DLSS のダウンロード",

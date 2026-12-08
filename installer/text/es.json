@@ -6,8 +6,6 @@
  "step.lift": "Traduciendo el código del juego a C",
  "step.compile": "Compilando {game_exe}",
  "step.prepare": "Preparando los shaders",
- "step.resume_sequences": "Preparando la carga directa de la partida",
- "warn.resume_sequences_failed": "La carga directa no está disponible. Se abrirá la pantalla de título. Consulte {log}.",
  "step.pc_prompts": "Dibujando los iconos de teclado y ratón",
  "step.shapes": "Ajustando las pantallas del juego a tus monitores",
  "step.dlss": "Descargando NVIDIA DLSS",

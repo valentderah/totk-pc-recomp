@@ -6,8 +6,6 @@
  "step.lift": "Traduzione del codice del gioco in C",
  "step.compile": "Compilazione di {game_exe}",
  "step.prepare": "Preparazione degli shader",
- "step.resume_sequences": "Preparazione dell’avvio diretto",
- "warn.resume_sequences_failed": "L’avvio diretto non è disponibile. Il gioco mostrerà la schermata del titolo. Vedi {log}.",
  "step.pc_prompts": "Disegno delle icone di tastiera e mouse",
  "step.shapes": "Impaginazione delle schermate del gioco per i tuoi monitor",
  "step.dlss": "Download di NVIDIA DLSS",

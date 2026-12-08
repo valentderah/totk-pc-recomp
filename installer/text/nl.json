@@ -6,8 +6,6 @@
  "step.lift": "Spelcode naar C vertalen",
  "step.compile": "{game_exe} compileren",
  "step.prepare": "Shaders voorbereiden",
- "step.resume_sequences": "Direct starten voorbereiden",
- "warn.resume_sequences_failed": "Direct starten is niet beschikbaar. Het spel opent het titelscherm. Zie {log}.",
  "step.pc_prompts": "Toetsenbord- en muispictogrammen tekenen",
  "step.shapes": "De spelschermen voor je beeldschermen indelen",
  "step.dlss": "NVIDIA DLSS downloaden",

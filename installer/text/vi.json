@@ -6,8 +6,6 @@
  "step.lift": "Chuyển mã trò chơi sang C",
  "step.compile": "Biên dịch {game_exe}",
  "step.prepare": "Chuẩn bị shader",
- "step.resume_sequences": "Chuẩn bị mở thẳng bản lưu",
- "warn.resume_sequences_failed": "Không thể chuẩn bị mở thẳng bản lưu. Trò chơi sẽ mở màn hình tiêu đề. Xem {log}.",
  "step.pc_prompts": "Vẽ biểu tượng nút bàn phím và chuột",
  "step.shapes": "Bố trí giao diện trò chơi theo màn hình của bạn",
  "step.dlss": "Tải xuống NVIDIA DLSS",

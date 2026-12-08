@@ -41,7 +41,7 @@ typedef struct { const char *lang; const char *const *text; } Row;
 
 static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_RESUME_LATEST] = "Resume latest save on startup",
-    [UI_MENU_RESUME_LATEST_DESC] = "Loads the newest manual or automatic save at the next start. With no save, the game opens normally.",
+    [UI_MENU_RESUME_LATEST_DESC] = "Loads the newest manual or automatic save at the next start. With no save, the game opens normally. Turn it off for the title screen or a new game.",
     SWKBD("Text entry", "Enter a name", "Horse", "OK", "Cancel", "Controller: A = OK, B = Cancel"),
     // The SDL text entry draws with SDL's ASCII debug font, so these three exist in English only (the other rows fall
     // back to it).
@@ -729,7 +729,7 @@ static const char *const text_en[UI_TEXT_COUNT] = {
 
 static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_RESUME_LATEST] = "Продолжить при запуске",
-    [UI_MENU_RESUME_LATEST_DESC] = "При следующем запуске загружает последнее ручное или автоматическое сохранение.",
+    [UI_MENU_RESUME_LATEST_DESC] = "При следующем запуске загружает последнее ручное или автоматическое сохранение. Отключите для титульного экрана или новой игры.",
     SWKBD("Ввод текста", "Введите имя", "Лошадь", "ОК", "Отмена", "Контроллер: A — ОК, B — отмена"),
 
     [UI_MENU_TITLE] = "Настройки",
@@ -1418,7 +1418,7 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
 
 static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_RESUME_LATEST] = "Continuar ao iniciar",
-    [UI_MENU_RESUME_LATEST_DESC] = "Na próxima inicialização, carrega o salvamento manual ou automático mais recente.",
+    [UI_MENU_RESUME_LATEST_DESC] = "Na próxima inicialização, carrega o salvamento manual ou automático mais recente. Desative para abrir a tela de título ou começar um novo jogo.",
     SWKBD("Inserir texto", "Insira um nome", "Cavalo", "OK", "Cancelar", "Controle: A = OK, B = Cancelar"),
 
     [UI_MENU_TITLE] = "Configurações",
@@ -2149,7 +2149,7 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
 // English length; an id without a Chinese entry falls back to English.
 static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_RESUME_LATEST] = "启动时继续游戏",
-    [UI_MENU_RESUME_LATEST_DESC] = "下次启动时加载最近的手动或自动存档。",
+    [UI_MENU_RESUME_LATEST_DESC] = "下次启动时加载最近的手动或自动存档。 如需进入标题画面或开始新游戏，请关闭此项。",
     SWKBD("文字输入", "请输入名字", "马儿", "确定", "取消", "手柄：A 确定，B 取消"),
 
     [UI_MENU_TITLE] = "设置",
@@ -2920,7 +2920,7 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
 // German
 static const char *const text_de[UI_TEXT_COUNT] = {
     [UI_MENU_RESUME_LATEST] = "Letzten Spielstand beim Start laden",
-    [UI_MENU_RESUME_LATEST_DESC] = "Lädt beim nächsten Start den neuesten manuellen oder automatischen Spielstand.",
+    [UI_MENU_RESUME_LATEST_DESC] = "Lädt beim nächsten Start den neuesten manuellen oder automatischen Spielstand. Für den Titelbildschirm oder ein neues Spiel ausschalten.",
     SWKBD("Texteingabe", "Gib einen Namen ein", "Pferd", "OK", "Abbrechen", "Controller: A = OK, B = Abbrechen"),
 
     [UI_MENU_TITLE] = "Einstellungen",
@@ -3861,7 +3861,7 @@ static const char *const text_de[UI_TEXT_COUNT] = {
 // French
 static const char *const text_fr[UI_TEXT_COUNT] = {
     [UI_MENU_RESUME_LATEST] = "Reprendre au démarrage",
-    [UI_MENU_RESUME_LATEST_DESC] = "Au prochain lancement, charge la sauvegarde manuelle ou automatique la plus récente.",
+    [UI_MENU_RESUME_LATEST_DESC] = "Au prochain lancement, charge la sauvegarde manuelle ou automatique la plus récente. Désactivez cette option pour afficher le titre ou commencer une nouvelle partie.",
     SWKBD("Saisie de texte", "Entrez un nom", "Cheval", "OK", "Annuler", "Manette : A = OK, B = Annuler"),
 
     [UI_MENU_TITLE] = "Paramètres",
@@ -4825,7 +4825,7 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
 // Spanish
 static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_MENU_RESUME_LATEST] = "Cargar la última partida al iniciar",
-    [UI_MENU_RESUME_LATEST_DESC] = "En el próximo arranque carga el guardado más reciente, manual o automático. Sin partida, el juego empieza de forma normal.",
+    [UI_MENU_RESUME_LATEST_DESC] = "En el próximo arranque carga el guardado más reciente, manual o automático. Sin partida, el juego empieza de forma normal. Desactívalo para ver la pantalla de título o empezar una partida nueva.",
     SWKBD("Introducir texto", "Introduce un nombre", "Caballo", "Aceptar", "Cancelar", "Mando: A = Aceptar, B = Cancelar"),
 
     [UI_MENU_TITLE] = "Ajustes",
@@ -5772,7 +5772,7 @@ static const char *const text_es[UI_TEXT_COUNT] = {
 // Italian
 static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_RESUME_LATEST] = "Carica al prossimo avvio",
-    [UI_MENU_RESUME_LATEST_DESC] = "Al prossimo avvio carica il salvataggio manuale o automatico più recente.",
+    [UI_MENU_RESUME_LATEST_DESC] = "Al prossimo avvio carica il salvataggio manuale o automatico più recente. Disattivala per il menu iniziale o una nuova partita.",
     SWKBD("Inserimento testo", "Inserisci un nome", "Cavallo", "OK", "Annulla", "Controller: A = OK, B = Annulla"),
 
     [UI_MENU_TITLE] = "Impostazioni",
@@ -6721,7 +6721,7 @@ static const char *const text_it[UI_TEXT_COUNT] = {
 // Dutch
 static const char *const text_nl[UI_TEXT_COUNT] = {
     [UI_MENU_RESUME_LATEST] = "Laatste spel laden bij opstarten",
-    [UI_MENU_RESUME_LATEST_DESC] = "Laadt bij de volgende start het nieuwste handmatige of automatische opslagpunt.",
+    [UI_MENU_RESUME_LATEST_DESC] = "Laadt bij de volgende start het nieuwste handmatige of automatische opslagpunt. Schakel dit uit voor het titelscherm of een nieuw spel.",
     SWKBD("Tekstinvoer", "Voer een naam in", "Paard", "OK", "Annuleren", "Controller: A = OK, B = Annuleren"),
 
     [UI_MENU_TITLE] = "Instellingen",
@@ -7652,7 +7652,7 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
 // Japanese
 static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_RESUME_LATEST] = "起動時に続きから遊ぶ",
-    [UI_MENU_RESUME_LATEST_DESC] = "次回の起動時に、最新の手動または自動セーブをロードします。",
+    [UI_MENU_RESUME_LATEST_DESC] = "次回の起動時に、最新の手動または自動セーブをロードします。 タイトル画面やニューゲームを開くにはオフにします。",
     SWKBD("文字入力", "名前を入力してください", "ウマ", "OK", "キャンセル", "コントローラー: A = OK、B = キャンセル"),
 
     [UI_MENU_TITLE] = "設定",
@@ -8436,7 +8436,7 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
 // Korean
 static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_RESUME_LATEST] = "시작할 때 이어하기",
-    [UI_MENU_RESUME_LATEST_DESC] = "다음 시작 시 가장 최근의 수동 또는 자동 저장을 불러옵니다.",
+    [UI_MENU_RESUME_LATEST_DESC] = "다음 시작 시 가장 최근의 수동 또는 자동 저장을 불러옵니다. 타이틀 화면이나 새 게임을 열려면 이 옵션을 끄세요.",
     SWKBD("문자 입력", "이름을 입력하세요", "말", "확인", "취소", "컨트롤러: A 확인, B 취소"),
 
     [UI_MENU_TITLE] = "설정",
@@ -9222,7 +9222,7 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
 // language is vi (ui_text.h menu_text). An id without a Vietnamese entry falls back to English.
 static const char *const text_vi[UI_TEXT_COUNT] = {
     [UI_MENU_RESUME_LATEST] = "Tiếp tục khi khởi động",
-    [UI_MENU_RESUME_LATEST_DESC] = "Lần khởi động sau sẽ tải bản lưu thủ công hoặc tự động mới nhất.",
+    [UI_MENU_RESUME_LATEST_DESC] = "Lần khởi động sau sẽ tải bản lưu thủ công hoặc tự động mới nhất. Tắt để vào màn hình tiêu đề hoặc bắt đầu trò chơi mới.",
     SWKBD("Nhập văn bản", "Nhập một cái tên", "Ngựa", "OK", "Hủy", "Tay cầm: A = OK, B = Hủy"),
 
     [UI_MENU_TITLE] = "Cài đặt",
