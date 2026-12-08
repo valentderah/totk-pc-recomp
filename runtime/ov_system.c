@@ -297,14 +297,17 @@ static volatile int32_t nfp_state;
 static uint64_t nfp_activate_ev;
 static uint64_t nfp_deactivate_ev;
 
+// amiibo.c calls these from the menu thread, the frame's amiibo timer and StartDetection. The game destroys and
+// attaches these events again before a detection, so the kept pointer may name a destroyed event: the kernel drops
+// such a signal instead of signalling a closed handle.
 static void nfp_signal_activate(void) {
     uint64_t ev = __atomic_load_n(&nfp_activate_ev, __ATOMIC_ACQUIRE);
-    if (ev) kern_signal_system_event(ev);
+    if (ev) kern_signal_bound_system_event(ev);
 }
 
 static void nfp_signal_deactivate(void) {
     uint64_t ev = __atomic_load_n(&nfp_deactivate_ev, __ATOMIC_ACQUIRE);
-    if (ev) kern_signal_system_event(ev);
+    if (ev) kern_signal_bound_system_event(ev);
 }
 
 static void ov_nfp_initialize(Cpu *c) {
@@ -345,7 +348,10 @@ static void ov_nfp_list(Cpu *c) {
 static void ov_nfp_availability(Cpu *c) {
     uint64_t ev = arg_x(c, 0);
     if (!ev) rt_fatal("nn::nfp::AttachAvailabilityChangeEvent: null event");
-    // Horizon NFP attaches auto-clear SystemEvents; the game only polls TryWaitSystemEvent (no ClearSystemEvent import).
+    // The SDK's nn::nfp::Attach*Event attach the three nfp events with EventClearMode 1, auto clear. The game polls
+    // them with TryWaitSystemEvent on each pass of its reader state machine and imports no ClearSystemEvent: a manual-clear availability event
+    // stayed set and made each poll stop and start detection again, and a set activate event mounted the tag again
+    // on every poll.
     kern_bind_system_event(c, ev, 1);
     kern_signal_system_event(ev);
     ret_x(c, 0);
