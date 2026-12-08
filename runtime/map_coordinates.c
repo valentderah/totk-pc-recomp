@@ -19,18 +19,20 @@ enum { MAP_ZOOM = 0x2bc, MAP_LAYER = 0x2c0, WORLD_EAST = 0x2c8, WORLD_NORTH = 0x
 typedef struct { uint64_t text; int32_t units; uint32_t padding; uint64_t attributes; } MapMessage;
 typedef struct { MapMessage message; uint64_t archive, entry; } MapScratch;
 
-// main+96cd38..96cda4 initializes the cursor from Link's marker and classifies his
-// layer before any pan. The display's Z uses the game's own altitude datum and formatter.
-static _Thread_local struct {
-    uint64_t screen;
-    float x, north;
-    unsigned layer;
-} marker;
 static _Thread_local uint64_t tick_screen;
-static _Thread_local struct {
+static PlatMutex map_lock = PLAT_MUTEX_INIT;
+static struct {
     uint64_t screen, layout, sampled, presented;
-    int custom, eligible, east, north;
+    int custom, eligible, east, north, marker_valid;
+    uint32_t layer;
+    float player_x, player_north;
 } last;
+
+void map_coordinates_refresh(void) {
+    plat_mutex_lock(&map_lock);
+    rt_patch_switch(rt_patch_set("maplegend"), cfg_bool("TOTK_MAP_CURSOR_COORDINATES") || last.custom);
+    plat_mutex_unlock(&map_lock);
+}
 
 static uint64_t read64(uint64_t a) {
     uint64_t result; memcpy(&result, (const void *)(uintptr_t)a, sizeof result); return result;
@@ -73,33 +75,42 @@ static int show_coordinates(Cpu *c, uint64_t layout, int use_cursor, int east, i
     return ok & 1;
 }
 
-void f_7003adfcb0(Cpu *c) {
-    uint64_t screen = c->x[19];
-    marker.screen = 0;
-    if (!screen || !mem_guest_readable(screen, WORLD_NORTH + sizeof(float))) return;
-    marker.x = read_float(screen + WORLD_EAST);
-    marker.north = read_float(screen + WORLD_NORTH);
-    marker.layer = (unsigned)c->x[0];
-    if (marker.layer <= 2 && isfinite(marker.x) && isfinite(marker.north)) marker.screen = screen;
+// Use the very same position and layer queries as AppMap initialization at main+96cd38/98.
+static void sample_marker(Cpu *c) {
+    uint64_t scratch = (c->sp - 16) & ~UINT64_C(15);
+    last.marker_valid = 0;
+    if (!mem_guest_readable(scratch, 16)) return;
+    Cpu saved = *c;
+    c->sp = scratch;
+    float *pos = (float *)(uintptr_t)scratch;
+    pos[0] = pos[1] = pos[2] = NAN;
+    rt_call(c, MAIN_V143 + 0x91a954, 1, scratch);
+    if (isfinite(pos[0]) && isfinite(pos[1]) && isfinite(pos[2])) {
+        last.player_x = pos[0];
+        last.player_north = -pos[2];
+        last.layer = (uint32_t)rt_call(c, MAIN_V143 + 0x401ad0, 2, scratch, UINT64_C(0));
+        last.marker_valid = 1;
+    }
+    *c = saved;
 }
 
 static int over_player(uint64_t screen, float x, float north) {
-    unsigned layer;
+    uint32_t layer;
     memcpy(&layer, (void *)(uintptr_t)(screen + MAP_LAYER), sizeof layer);
-    if (screen != marker.screen || layer != marker.layer) return 0;
+    if (!last.marker_valid || layer != last.layer) return 0;
     float zoom = read_float(screen + MAP_ZOOM);
     if (!(zoom > 0) || !isfinite(zoom)) return 0;
     // The map canvas scales three layout units per world metre by the current
     // zoom (main+2159640). B_Bounding_00 on PaMapIconPlayer_00 is 14 by 14.
     float unit = 3.0f * zoom;
-    return fabsf(x - marker.x) * unit <= 7.0f && fabsf(north - marker.north) * unit <= 7.0f;
+    return fabsf(x - last.player_x) * unit <= 7.0f && fabsf(north - last.player_north) * unit <= 7.0f;
 }
 
 // AppMap's own update thread, before x0 is repurposed. The common epilogue may
 // hold a pane-field address in x19, so remember the actual screen at entry.
 void f_7003adfc90(Cpu *c) { tick_screen = c->x[0]; }
 
-void f_7003adfca0(Cpu *c) {
+static void update_legend(Cpu *c) {
     uint64_t screen = tick_screen;
     tick_screen = 0;
     if (!screen || !mem_guest_readable(screen, WORLD_NORTH + sizeof(float))) return;
@@ -119,6 +130,7 @@ void f_7003adfca0(Cpu *c) {
         last.sampled = now;
         last.eligible = menu_ui_open("AppMenuBG_00") && menu_ui_open("AppMenuOverlay_00") &&
                         menu_ui_world_map_layout(layout);
+        if (enabled && last.eligible) sample_marker(c);
     }
     float x = read_float(screen + WORLD_EAST), y = read_float(screen + WORLD_NORTH);
     if (!enabled || !last.eligible || !isfinite(x) || !isfinite(y) || fabsf(x) > 5000.1f || fabsf(y) > 4000.1f ||
@@ -135,10 +147,19 @@ void f_7003adfca0(Cpu *c) {
     }
 }
 
+void f_7003adfca0(Cpu *c) {
+    plat_mutex_lock(&map_lock);
+    update_legend(c);
+    if (!last.custom && !cfg_bool("TOTK_MAP_CURSOR_COORDINATES"))
+        rt_patch_switch(rt_patch_set("maplegend"), 0);
+    plat_mutex_unlock(&map_lock);
+}
+
 __attribute__((constructor)) static void register_map_coordinates(void) {
     if (rt_game_version != 143) return;
-    rt_register_host(RT_PATCH_PAGE + 0xcb0, f_7003adfcb0);
     rt_register_host(RT_PATCH_PAGE + 0xc90, f_7003adfc90);
     rt_register_host(RT_PATCH_PAGE + 0xca0, f_7003adfca0);
 }
+#else
+void map_coordinates_refresh(void) {}
 #endif

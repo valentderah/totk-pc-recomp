@@ -52,6 +52,7 @@
 #include "cfg.h"
 #include "gfx.h"
 #include "host.h"
+#include "input.h"
 #include "layout.h"
 #include "platform/platform.h"
 
@@ -143,6 +144,7 @@ static void frame_limit_live(void) {
     if (limit_read && v == limit_seen) return;
     limit_read = 1;
     limit_seen = v;
+    map_coordinates_refresh();
     int hz = limit_parse();
     if (hz == limit_hz) return;
     limit_hz = hz;
