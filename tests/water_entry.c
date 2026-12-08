@@ -27,7 +27,44 @@ static float entry(float down, int hz, int repeat) {
     return peak;
 }
 
+static void projectile_and_hull(void) {
+    WaterMap map;
+    WaterVec point = {73, 5, 39};
+    water_reset();
+    water_impact(101, 77, point, 6, .01f, 1000000);
+    assert(water_snapshot(&map, 1000000) == 1);
+    const WaterTile *tile = &map.tiles[0];
+    float volume = 0, crest = 0, trough = 0;
+    for (unsigned i = 0; i < WATER_CELLS; ++i) {
+        float height = tile->height[i];
+        volume += height * tile->base[3] * tile->base[3];
+        crest = fmaxf(crest, height);
+        trough = fminf(trough, height);
+    }
+    assert(fabsf(volume) < .000001f && crest > .001f && trough < -.002f);
+    assert(water_sample(102, point, 5, 1000000) == 0);
+    assert(water_sample(101, point, 15, 1000000) == 0);
+
+    water_reset();
+    WaterContact hull = swimmer();
+    hull.total_volume = 2;
+    hull.xx = 1.45f * 1.45f;
+    hull.zz = 1.1f * 1.1f;
+    for (int i = 0; i <= 20; ++i) {
+        hull.wet_volume = .01f + .05f * i;
+        water_observe(hull, 12500 * i);
+    }
+    float immersed = water_sample(hull.source, hull.position, 0, 250000);
+    for (int i = 1; i <= 20; ++i) {
+        hull.wet_volume = 1.01f - .05f * i;
+        water_observe(hull, 250000 + 12500 * i);
+    }
+    float lifted = water_sample(hull.source, hull.position, 0, 500000);
+    assert(immersed > .012f && lifted < immersed - .02f);
+}
+
 int main(void) {
+    projectile_and_hull();
     WaterContact c=swimmer();
     water_reset();
     assert(!water_observe(c,0) && !water_active(0));

@@ -89,7 +89,9 @@ static struct WaveFrame *wave_frame(const VkExecJob *j,int64_t t) {
 
 void vk_water_frame(void) {
     if (rt_game_version == 143) {
-        int set = rt_patch_set("waterphysics"), on = cfg_bool("TOTK_WATER_PHYSICS");
+        static int set = -1;
+        if (set < 0) set = rt_patch_set("waterphysics");
+        int on = cfg_bool("TOTK_WATER_PHYSICS");
         if (set >= 0 && rt_patch_enabled(set) != on) {
             rt_patch_switch(set, on);
             water_reset();

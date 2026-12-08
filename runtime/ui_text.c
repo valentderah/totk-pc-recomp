@@ -41,7 +41,7 @@ typedef struct { const char *lang; const char *const *text; } Row;
 
 static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_WATER_PHYSICS] = "Interactive water",
-    [UI_MENU_WATER_PHYSICS_DESC] = "Characters, objects and projectiles make waves on ordinary water. The waves displace the surface and affect floating objects. Experimental on 1.4.3.",
+    [UI_MENU_WATER_PHYSICS_DESC] = "Characters, objects and projectiles make waves on ordinary water. The waves displace the surface and change the buoyancy of floating objects. Experimental on 1.4.3.",
     SWKBD("Text entry", "Enter a name", "Horse", "OK", "Cancel", "Controller: A = OK, B = Cancel"),
     // The SDL text entry draws with SDL's ASCII debug font, so these three exist in English only (the other rows fall
     // back to it).
@@ -4825,7 +4825,7 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
 // Spanish
 static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_MENU_WATER_PHYSICS] = "Agua física",
-    [UI_MENU_WATER_PHYSICS_DESC] = "Los personajes, los objetos y los proyectiles generan olas en el agua normal. La superficie se deforma y afecta a los objetos que flotan. Experimental en 1.4.3.",
+    [UI_MENU_WATER_PHYSICS_DESC] = "Los personajes, los objetos y los proyectiles generan olas en el agua normal. Las olas deforman la superficie y hacen subir y bajar los objetos que flotan. Experimental en 1.4.3.",
     SWKBD("Introducir texto", "Introduce un nombre", "Caballo", "Aceptar", "Cancelar", "Mando: A = Aceptar, B = Cancelar"),
 
     [UI_MENU_TITLE] = "Ajustes",
