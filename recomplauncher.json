@@ -8,19 +8,19 @@
       "id": "game",
       "label": "Tears of the Kingdom base game (version 1.0.0), dumped from your own console: XCI or NSP (NSZ and XCZ work too)",
       "role": "game",
-      "formats": [{ "type": "file", "extensions": ["xci", "nsp", "xcz", "nsz"] }]
+      "formats": [{ "type": "file", "extensions": ["xci", "nsp", "xcz", "nsz"], "requires": ["keys"] }]
     },
     {
       "id": "update",
       "label": "Its update 1.4.3, 1.2.1 or 1.1.0 as NSP or NSZ (1.4.3 is the one most players use)",
       "role": "update",
-      "formats": [{ "type": "file", "extensions": ["nsp", "nsz"] }]
+      "formats": [{ "type": "file", "extensions": ["nsp", "nsz"], "requires": ["keys"] }]
     },
     {
       "id": "keys",
       "label": "Your console's prod.keys",
       "role": "key",
-      "shared": "switch.prod-keys"
+      "formats": [{ "type": "file", "extensions": ["keys"] }]
     },
     {
       "id": "firmware",
@@ -28,7 +28,7 @@
       "help": "The game's Chinese and Korean text needs the Switch system fonts; the setup takes them from the firmware. Skip it for every other language.",
       "role": "other",
       "optional": true,
-      "formats": [{ "type": "folder" }]
+      "formats": [{ "type": "folder", "requires": ["keys"] }]
     }
   ],
   "prepare": {
