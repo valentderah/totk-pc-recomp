@@ -363,22 +363,19 @@ static void probe_messages(void) {
            (unsigned long long)(waited / 1000000), late == 0x21 ? "ok" : "FAILED");
 }
 
-// A system event bound by an override: not signalled, then signalled through the kernel, then (auto-clear) cleared.
-static int event_works(uint64_t ev, int autoclear) {
+static int try_wait_event(uint64_t ev) {
     static uint64_t try_wait;
     if (!try_wait && !(try_wait = ldr_symbol(TRY_WAIT_SYSTEM_EVENT))) rt_fatal("probe-services: no %s", TRY_WAIT_SYSTEM_EVENT);
-    int before = (uint8_t)rt_call(gc, try_wait, 1, ev);
-    kern_signal_system_event(ev);
-    int after = (uint8_t)rt_call(gc, try_wait, 1, ev);
-    int again = (uint8_t)rt_call(gc, try_wait, 1, ev);
-    return !before && after && again == !autoclear;
+    return (uint8_t)rt_call(gc, try_wait, 1, ev);
 }
 
-// A manual-clear system event an override signalled when binding it: set, and still set on a second wait.
-static int event_set(uint64_t ev) {
-    static uint64_t try_wait;
-    if (!try_wait && !(try_wait = ldr_symbol(TRY_WAIT_SYSTEM_EVENT))) rt_fatal("probe-services: no %s", TRY_WAIT_SYSTEM_EVENT);
-    return (uint8_t)rt_call(gc, try_wait, 1, ev) && (uint8_t)rt_call(gc, try_wait, 1, ev);
+// A system event bound by an override: not signalled, then signalled through the kernel, then (auto-clear) cleared.
+static int event_works(uint64_t ev, int autoclear) {
+    int before = try_wait_event(ev);
+    kern_signal_system_event(ev);
+    int after = try_wait_event(ev);
+    int again = try_wait_event(ev);
+    return !before && after && again == !autoclear;
 }
 
 static void probe_applet(void) {
@@ -394,9 +391,9 @@ static void probe_applet(void) {
     CHECK((uint32_t)CALL("nfp.ListDevices", U(handles), U(&count), 4) == 0 && count == 1, "nfp ListDevices");
     uint64_t ev = U(guest_alloc(0x100));
     CHECK(CALL("nfp.AttachAvailabilityChangeEvent", ev) == 0, "AttachAvailabilityChangeEvent");
-    // The emulated reader is there from the start (amiibo.c), so the availability event is set when it is attached.
-    int nfp_event = event_set(ev);
-    CHECK(nfp_event, "the nfp availability event is not set for the emulated reader, or clears itself");
+    // The emulated reader is there from the start (amiibo.c), so the auto-clear availability event fires once when attached.
+    int nfp_event = try_wait_event(ev) && !try_wait_event(ev) && event_works(ev, 1);
+    CHECK(nfp_event, "the nfp availability event is not auto-clear signalled for the emulated reader");
     CHECK((uint32_t)CALL("nfp.GetDeviceState", U(handles)) == 0, "nfp device state");
     static const char *const none[] = {"nfp.Mount", "nfp.GetTagInfo", "nfp.GetModelInfo"};
     uint8_t out[0x100];
@@ -409,7 +406,7 @@ static void probe_applet(void) {
     uint64_t activate = U(guest_alloc(0x100)), deactivate = U(guest_alloc(0x100));
     CHECK(CALL("nfp.AttachActivateEvent", activate, U(handles)) == 0, "nfp AttachActivateEvent");
     CHECK(CALL("nfp.AttachDeactivateEvent", deactivate, U(handles)) == 0, "nfp AttachDeactivateEvent");
-    CHECK(event_works(activate, 0), "the nfp activate event is set without an amiibo on the reader");
+    CHECK(event_works(activate, 1), "the nfp activate event is set without an amiibo, or not auto-clear");
     CHECK((uint32_t)CALL("nfp.StartDetection", U(handles)) == 0, "nfp StartDetection");
     CHECK((uint32_t)CALL("nfp.StopDetection", U(handles)) == 0, "nfp StopDetection");
     // The game attaches again before each detection: DestroySystemEvent on the attached event, then Attach* on the
@@ -420,8 +417,8 @@ static void probe_applet(void) {
     rt_call(gc, destroy, 1, deactivate);
     CHECK(CALL("nfp.AttachActivateEvent", activate, U(handles)) == 0, "nfp AttachActivateEvent again");
     CHECK(CALL("nfp.AttachDeactivateEvent", deactivate, U(handles)) == 0, "nfp AttachDeactivateEvent again");
-    int reattached = event_works(activate, 0) && event_works(deactivate, 0);
-    CHECK(reattached, "the nfp events do not work after DestroySystemEvent and a second Attach");
+    int reattached = event_works(activate, 1) && event_works(deactivate, 1);
+    CHECK(reattached, "the nfp events do not work as auto-clear after DestroySystemEvent and a second Attach");
     CHECK((uint32_t)CALL("nfp.StartDetection", U(handles)) == 0, "nfp StartDetection again");
     // An amiibo's NTAG215 header: UID with its two check bytes, static lock 0F E0, capability container F1 10 FF EE.
     // The loader takes it and refuses the same file with a plain NDEF container (E1).
@@ -445,6 +442,20 @@ static void probe_applet(void) {
           ti[0], ti[1], ti[2], ti[3], ti[4], ti[5], ti[6]);
     CHECK(amiibo_ok && !memcmp(mi, want_model, 7), "amiibo ModelInfo %02x %02x %02x %02x %02x %02x %02x", mi[0], mi[1],
           mi[2], mi[3], mi[4], mi[5], mi[6]);
+    // Tag tap during detection signals activate once; removal signals deactivate once; tap before StartDetection fires on start.
+    CHECK(!try_wait_event(activate) && !try_wait_event(deactivate), "nfp tag events set before tap");
+    amiibo_tap_tag();
+    CHECK(try_wait_event(activate) && !try_wait_event(activate), "amiibo_tap_tag did not signal auto-clear activate once");
+    CHECK((uint32_t)CALL("nfp.Mount", U(handles), 1, 0) == 0, "nfp Mount after tap");
+    amiibo_remove_tag();
+    CHECK(try_wait_event(deactivate) && !try_wait_event(deactivate), "amiibo_remove_tag did not signal auto-clear deactivate once");
+    CHECK((uint32_t)CALL("nfp.StopDetection", U(handles)) == 0, "nfp StopDetection after remove");
+    amiibo_tap_tag();
+    CHECK(!try_wait_event(activate), "amiibo_tap_tag signalled activate while not detecting");
+    CHECK((uint32_t)CALL("nfp.StartDetection", U(handles)) == 0, "nfp StartDetection with waiting tag");
+    CHECK(try_wait_event(activate) && !try_wait_event(activate), "nfp StartDetection did not signal activate for waiting tag");
+    amiibo_remove_tag();
+    CHECK(try_wait_event(deactivate) && !try_wait_event(deactivate), "cleanup remove did not signal deactivate once");
     dump[0x0C] = 0xE1;
     amiibo_ok = amiibo_ok && plat_file_write(dump_path, dump, sizeof dump) && !amiibo_load_file(dump_path);
     plat_fs_unlink(dump_path);
