@@ -54,6 +54,43 @@ class ProfReportTest(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertIn('call chains: 3 samples in 1 chains', run.stdout)
 
+    def test_a_truncated_last_line_is_reported_and_ignored(self):
+        self.write_map(symbol(0x1100, 'sample_add(int)'))
+        head = 'totk-prof 1\nbase 140000000\nsamples 3\nmodule 140000000 4000 synthetic.exe\n'
+        for tail in ('stack', 'rip 1400', 'base', 'module 1400', 'tinfo 5 main'):
+            with self.subTest(tail=tail):
+                profile = self.folder / 'short.prof'
+                profile.write_text(head + tail, encoding='utf-8')
+                run = subprocess.run([sys.executable, str(ROOT / 'tools' / 'prof_report.py'),
+                                      str(profile), str(self.map)], capture_output=True, text=True)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertIn('is incomplete', run.stderr)
+                self.assertIn('the profile ends there', run.stderr)
+
+    def test_a_broken_line_in_the_middle_stops_the_report(self):
+        self.write_map(symbol(0x1100, 'sample_add(int)'))
+        profile = self.folder / 'broken.prof'
+        profile.write_text('totk-prof 1\nbase 140000000\nsamples 3\nmodule 140000000 4000 synthetic.exe\n'
+                           'stack\nrip 140001104 3\n', encoding='utf-8')
+        run = subprocess.run([sys.executable, str(ROOT / 'tools' / 'prof_report.py'),
+                              str(profile), str(self.map)], capture_output=True, text=True)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn('line 5 cannot be parsed', run.stderr)
+        self.assertNotIn('Traceback', run.stderr)
+
+    def test_a_truncated_profile_does_not_blame_the_writer(self):
+        self.write_map(symbol(0x1100, 'sample_add(int)'))
+        text = ('totk-prof 1\nbase 140000000\nsamples 5\nmodule 140000000 4000 synthetic.exe\n'
+                'stack 3 140001104\n')
+        for tail, blamed in (('', True), ('stack', False)):
+            with self.subTest(tail=tail):
+                profile = self.folder / 'chains.prof'
+                profile.write_text(text + tail, encoding='utf-8')
+                run = subprocess.run([sys.executable, str(ROOT / 'tools' / 'prof_report.py'),
+                                      str(profile), str(self.map)], capture_output=True, text=True)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertEqual('kept only the top chains' in run.stdout, blamed)
+
     def test_cli_attributes_samples_and_chains_to_the_cpp_functions(self):
         self.write_map(symbol(0x1000, 'runtime_helper') + symbol(0x1100, 'sample_add(int)') +
                        symbol(0x1200, 'sample_pair(int, int)'))

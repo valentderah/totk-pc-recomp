@@ -44,13 +44,16 @@ HEADER_INTS = ('samples', 'dropped', 'ticks', 'window_ns', 'window_tsc', 'window
 def load_profile(path):
     """The profile as a dict. rips: (rip, count) of all threads (a Rip repeats once per thread in a profile with
     per-thread lines); rip_threads: (rip, count, tid), empty in an old profile; tinfo: tid -> (role, syscall samples,
-    start cycles, end cycles), empty in an old profile; window_*, ticks: 0 in an old profile."""
-    prof = {'rips': [], 'rip_threads': [], 'modules': [], 'threads': [], 'tinfo': {}, 'stacks': [], 'base': 0}
+    start cycles, end cycles), empty in an old profile; window_*, ticks: 0 in an old profile; truncated: 1 when the
+    profile ends in an incomplete line (the warning says where)."""
+    prof = {'rips': [], 'rip_threads': [], 'modules': [], 'threads': [], 'tinfo': {}, 'stacks': [], 'base': 0,
+            'truncated': 0}
     prof.update(dict.fromkeys(HEADER_INTS, 0))
-    for line in Path(path).read_text().splitlines():
+
+    def parse(line):
         p = line.split(None, 3)
         if not p:
-            continue
+            return
         if p[0] == 'base':
             prof['base'] = int(p[1], 16)
         elif p[0] in HEADER_INTS:
@@ -70,6 +73,18 @@ def load_profile(path):
         elif p[0] == 'stack':
             f = line.split()
             prof['stacks'].append((int(f[1]), [int(x, 16) for x in f[2:]]))
+
+    lines = Path(path).read_text().splitlines()
+    for no, line in enumerate(lines, 1):
+        try:
+            parse(line)
+        except (IndexError, ValueError):
+            # A truncation can only cut the end: an unreadable line with more after it is a broken format.
+            if any(rest.strip() for rest in lines[no:]):
+                sys.exit(f'{path}: line {no} cannot be parsed ({line})')
+            print(f'WARNING: {path}: line {no} is incomplete ({line}), the profile ends there', file=sys.stderr)
+            prof['truncated'] = 1
+            break
     return prof
 
 
@@ -92,7 +107,7 @@ def report_chains(prof, name_of, in_exe, top):
     print(f'\ncall chains: {total} samples in {len(stacks)} chains (render thread, or every thread with TOTK_PROFILE_CHAINS); '
           f'chain table full {prof["stacks_dropped"]}, no stack copy {prof["chainless"]}')
     lost = prof['samples'] - total - prof['stacks_dropped'] - prof['chainless']
-    if lost:
+    if lost and not prof['truncated']:
         print(f'WARNING: {lost} samples are in no stack line (the writer of this profile kept only the top chains)')
     incl = collections.Counter()
     for n, chain in stacks:
@@ -203,7 +218,7 @@ def main():
     print(f'samples {prof["samples"]} (in rip lines {total}, dropped {prof["dropped"]}), 1 ms nominal period; '
           f'ntdll/win32u/KERNELBASE (blocked threads) {100 * idle / total:.1f}%')
     lost = unwritten(prof)
-    if lost:
+    if lost and not prof['truncated']:
         print(f'WARNING: {lost} samples ({100 * lost / max(prof["samples"], 1):.1f}%) are in no rip line: the writer of this '
               'profile kept only the top Rips, so shares are of the written samples and absolute times undercount')
     print('\ncategory (% of all samples, % of running samples = all minus ntdll/win32u/KERNELBASE)')
