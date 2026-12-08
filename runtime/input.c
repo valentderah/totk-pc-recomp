@@ -1441,12 +1441,13 @@ static SDL_Gamepad *motion_source(void) {
             for (int r = 0; r < 8; r++) seen |= rejected[r] == ids[i];
             if (ids[i] == skip || seen || !steam_hidden_id(ids[i])) continue;
             SDL_Gamepad *g = SDL_OpenGamepad(ids[i]);
-            if (g && has_motion(g)) {
+            if (!g) continue;   // an open failure says nothing about sensors; retry at the next bounded scan
+            if (has_motion(g)) {
                 motion_extra = g;
                 rt_log("input: motion from \"%s\" (%04x:%04x), the controller behind Steam Input's virtual gamepad",
                        SDL_GetGamepadName(g), SDL_GetGamepadVendor(g), SDL_GetGamepadProduct(g));
             } else {
-                if (g) SDL_CloseGamepad(g);
+                SDL_CloseGamepad(g);
                 memmove(rejected + 1, rejected, sizeof rejected - sizeof rejected[0]);
                 rejected[0] = ids[i];
             }
