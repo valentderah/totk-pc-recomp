@@ -1046,6 +1046,63 @@ def fake_release(root, version='1.0+abc'):
     return layouts.release_layout(root)
 
 
+class KitCancellationTest(unittest.TestCase):
+    """Publication cancellation must not strand the installed tools under build-kit.old."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.setup, self.dest = root / 'setup', root / 'game'
+        self.setup.mkdir()
+        self.dest.mkdir()
+        (self.setup / 'VERSION').write_text('new release')
+        self.kit = self.dest / layouts.KIT
+        self.kit.mkdir()
+        (self.kit / 'VERSION').write_text('installed release')
+        (self.kit / 'old-only.txt').write_text('installed tools')
+        self.ctx = SimpleNamespace(layout=SimpleNamespace(root=self.setup), dest=self.dest,
+                                   reporter=Reporter(out=io.StringIO()))
+        uses = mock.patch.object(layouts, 'uses_kit', return_value=True)
+        items = mock.patch.object(layouts, 'KIT_ITEMS', ('VERSION',))
+        uses.start()
+        items.start()
+        self.addCleanup(uses.stop)
+        self.addCleanup(items.stop)
+
+    def test_cancel_during_publication_restores_the_installed_kit(self):
+        replace = os.replace
+        new = self.kit.with_name(layouts.KIT + '.new')
+
+        def cancel_new(src, dst):
+            if Path(src) == new:
+                raise KeyboardInterrupt
+            return replace(src, dst)
+
+        with mock.patch.object(steps.os, 'replace', side_effect=cancel_new):
+            with self.assertRaises(KeyboardInterrupt):
+                steps.Kit().run(self.ctx)
+        self.assertEqual((self.kit / 'VERSION').read_text(), 'installed release')
+        self.assertEqual((self.kit / 'old-only.txt').read_text(), 'installed tools')
+        self.assertFalse(self.kit.with_name(layouts.KIT + '.old').exists())
+
+    def test_failed_publication_restores_the_installed_kit(self):
+        replace = os.replace
+        new = self.kit.with_name(layouts.KIT + '.new')
+
+        def reject_new(src, dst):
+            if Path(src) == new:
+                raise PermissionError('new kit is still being scanned')
+            return replace(src, dst)
+
+        with mock.patch.object(steps.os, 'replace', side_effect=reject_new), \
+             mock.patch.object(steps, 'KIT_RETRY_SECONDS', 0):
+            with self.assertRaises(steps.InstallError) as error:
+                steps.Kit().run(self.ctx)
+        self.assertEqual(error.exception.id, 'kit.in_use')
+        self.assertEqual((self.kit / 'old-only.txt').read_text(), 'installed tools')
+
+
 @unittest.skipUnless(steps.os.name == 'nt', 'the build kit is Windows-only')
 class KitTest(unittest.TestCase):
     """The build kit: the setup's release folder copied into the install folder, the later steps and the rebuild
