@@ -38,13 +38,22 @@ static char path[1100];
 // (an editor may add one). 1 when the file reads so and n is at most TOTAL_CAP_S.
 static int parse(const uint8_t *b, uint64_t n, uint64_t *seconds) {
     if (n >= 3 && !memcmp(b, "\xEF\xBB\xBF", 3)) b += 3, n -= 3;
-    char text[64] = {0};
-    memcpy(text, b, n < sizeof text - 1 ? n : sizeof text - 1);
-    unsigned long long s = 0;
-    char tail = 0;
-    if (sscanf(text, "total_seconds %llu%c", &s, &tail) < 1 || (tail && tail != '\n' && tail != '\r') ||
-        s > TOTAL_CAP_S)
-        return 0;
+    static const char key[] = "total_seconds";
+    size_t k = sizeof key - 1;
+    if (n <= k || memcmp(b, key, k) || (b[k] != ' ' && b[k] != '\t')) return 0;
+    b += k, n -= k;
+    while (n && (*b == ' ' || *b == '\t')) b++, n--;
+    if (!n || *b < '0' || *b > '9') return 0;
+    uint64_t s = 0;
+    do {
+        unsigned digit = *b - '0';
+        if (s > (TOTAL_CAP_S - digit) / 10) return 0;
+        s = s * 10 + digit;
+        b++, n--;
+    } while (n && *b >= '0' && *b <= '9');
+    if (n && *b == '\r') b++, n--;
+    if (n && *b == '\n') b++, n--;
+    if (n) return 0;   // the whole file must be one record, including bytes beyond a NUL or a line end
     *seconds = s;
     return 1;
 }
@@ -220,13 +229,17 @@ int probe_playtime(void) {
     playtime_get(&total, &session);
     CHECK(total == 3 && session == 0, "the next run reads the total back");
 
-    static const char damaged[] = "total_seconds twelve\n";
-    plat_file_write_atomic(file, damaged, sizeof damaged - 1);
-    reset();
-    load(dir);
-    playtime_get(&total, &session);
-    CHECK(total == 0, "a damaged file counts from zero");
-    CHECK(file_is(bad, damaged), "a damaged file is kept whole as playtime.txt.bad");
+    static const char *const damaged[] = {
+        "total_seconds twelve\n", "total_seconds 42\nextra", "total_seconds -18446744073709551615\n",
+    };
+    for (size_t i = 0; i < sizeof damaged / sizeof *damaged; i++) {
+        CHECK(plat_file_write_atomic(file, damaged[i], strlen(damaged[i])), "write the damaged probe file");
+        reset();
+        load(dir);
+        playtime_get(&total, &session);
+        CHECK(total == 0, "a damaged file counts from zero");
+        CHECK(file_is(bad, damaged[i]), "a damaged file is kept whole as playtime.txt.bad");
+    }
 
     plat_file_delete(file);
     plat_file_delete(bad);
