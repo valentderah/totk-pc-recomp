@@ -915,11 +915,12 @@ static uint32_t commit(const char *name) {
     plat_mutex_unlock_shared(&lock);
     if (!found) return FS_R_PATH_NOT_FOUND;
     if (save) return save_commit();   // durability comes from the staging copy, not the working copy's handles
+    int ok = 1;
     plat_mutex_lock_shared(&lock);
     for (int i = 0; i < NFILES; i++)
-        if (files[i].h && (files[i].mode & FS_OPEN_WRITE)) plat_file_fsync(files[i].h);
+        if (files[i].h && (files[i].mode & FS_OPEN_WRITE) && !plat_file_fsync(files[i].h)) ok = 0;
     plat_mutex_unlock_shared(&lock);
-    return 0;
+    return ok ? 0 : FS_R_INVALID_ARGUMENT;
 }
 
 // ---- files
@@ -1045,7 +1046,7 @@ static uint32_t write_file(uint64_t h, int64_t offset, const void *buffer, uint6
         if (put <= 0) rt_fatal("fs: host save write failure");
         done += (uint64_t)put;
     }
-    if (option && (*option & 1)) plat_file_fsync(f);   // WriteOptionFlag_Flush
+    if (option && (*option & 1) && !plat_file_fsync(f)) return FS_R_INVALID_ARGUMENT;   // WriteOptionFlag_Flush
     return 0;
 }
 
@@ -1072,7 +1073,7 @@ static uint32_t flush_file(uint64_t h) {
     PlatFile *f;
     int mode;
     if (!file_of(h, &f, &mode)) return FS_R_INVALID_ARGUMENT;
-    if (mode & FS_OPEN_WRITE) plat_file_fsync(f);
+    if ((mode & FS_OPEN_WRITE) && !plat_file_fsync(f)) return FS_R_INVALID_ARGUMENT;
     return 0;
 }
 
