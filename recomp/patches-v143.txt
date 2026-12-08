@@ -1362,6 +1362,22 @@ site lightning main 62b51c bd4ccd01 bd4ccd01 f001a52a f943e54a f940654a bd403942
 #   each: the game's load; adrp x10, main+0x3ad2000; ldr x10, [x10, #0x7c8]; ldr x10, [x10, #0xc8];
 #   ldr s3 (s2), [x10, #0x38] (ratio); fmov s4 (s3), #1.0; fminnm (ratio, 1.0); fmul (chance * ratio)
 
+# Horse spur recovery chime (issue #939). The horse gauge HUD update (main+0x215012c) walks the spur icons each frame
+# and, for an icon whose spur is back, calls Play(1.0, 0) (vtable +0xc8, main+0xaa83f4) on its Recover animation until
+# that reaches its last frame. The animation advances on its own (UpdateFrame, vtable +0x18, main+0x105d2f4: frame +=
+# speed * step); Play stores the speed (+0x50) and, with the animation's sound flag, sends "_play" with the integer
+# frame to the HUD's sound link (main+0xaa84b8). Frame 0 starts Sys_spur_revival, so every update before the frame
+# reaches 1 starts it again: once at 30 fps, four times at 120 fps, and twice at 30 fps when a measured step is below
+# 1. The site skips Play while frame (s9, loaded at 0x2150228) < speed: the speed is 0 after a reset (StopAtStart,
+# vtable +0xe0) and 1 after the first Play, so the first Play of a recovery runs, the later ones from frame 1 on run as
+# before, and only the repeats below frame 1 go. Each icon has its own animation, so two icons recovering at once
+# still chime once each. x9 and s0 are free: 0x2150290 sets s0 before the call and 0x2150264 sets w9; the skip goes
+# to 0x21502a4 (mov w22, wzr), as Play's return does. 0 runs the game's load.
+set spurchime TOTK_HORSE_SPUR_CHIME_FIX 1
+site spurchime main 215028c f9400d00 f9400d00 bd405000 1e203920 1e260009 37f800c9
+#   ldr x0, [x8, #0x18] (Recover); ldr s0, [x0, #0x50] (speed); fsub s0, s9, s0; fmov w9, s0;
+#   tbnz w9, #31, 0x21502a4 (frame < speed: skip Play)
+
 # World-map coordinate presentation on 1.4.3. The captured stock values restore the legend when disabled.
 set maplegend TOTK_MAP_CURSOR_COORDINATES 0
 site maplegend main 917ee4 b94cb008 @call:main+3adfc90 b94cb008
