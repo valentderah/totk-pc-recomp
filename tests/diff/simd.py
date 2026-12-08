@@ -33,6 +33,8 @@ from common import BUF, BUF_SIZE, ROOT, UC_INVALID, Emu, build_harness, diff_sta
 from lifter import Lifter, Unsupported
 import vlocals
 
+UC_INVALID = (uc.UC_ERR_INSN_INVALID, uc.UC_ERR_EXCEPTION)
+
 print = functools.partial(print, flush=True)
 BASE_AREA = BUF + 0x8000
 CODE, CODE_SIZE = 0x7210000000, 0x400000
