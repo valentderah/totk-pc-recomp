@@ -456,6 +456,14 @@ static void probe_applet(void) {
     CHECK(try_wait_event(activate) && !try_wait_event(activate), "nfp StartDetection did not signal activate for waiting tag");
     amiibo_remove_tag();
     CHECK(try_wait_event(deactivate) && !try_wait_event(deactivate), "cleanup remove did not signal deactivate once");
+    // The game destroys the attached events before it attaches them again; a tap or removal from the menu in between
+    // drops its signal (kern_signal_bound_system_event) instead of signalling the closed handles.
+    rt_call(gc, destroy, 1, activate);
+    rt_call(gc, destroy, 1, deactivate);
+    amiibo_tap_tag();
+    amiibo_remove_tag();
+    CHECK(!kern_signal_bound_system_event(activate) && !kern_signal_bound_system_event(deactivate),
+          "a destroyed nfp event was signalled");
     dump[0x0C] = 0xE1;
     amiibo_ok = amiibo_ok && plat_file_write(dump_path, dump, sizeof dump) && !amiibo_load_file(dump_path);
     plat_fs_unlink(dump_path);
