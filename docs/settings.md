@@ -111,6 +111,19 @@ Many rows below are developer tools that only act together with another setting 
 | `quicksave_key` (default `f6`) | The key of quick save with `quicksave = 1`: a key name of the remapping list (`docs/controls.md`, "Remapping") or `none`; an unknown name is logged and `f6` is used. | While `quicksave = 1` the key reaches no binding. | Safe |
 | `quickload_key` (default `f7`) | The key of quick load with `quicksave = 1`, as `quicksave_key`; an unknown name is logged and `f7` is used, the same key as `quicksave_key` leaves loading without a key. | While `quicksave = 1` the key reaches no binding; it reloads the quick save, losing the progress since. | Safe |
 
+## Streamline repetitive actions
+
+On game 1.4.3, **F1 → Mods → Built into the port → Shorter repeat events** applies to new event requests immediately. The installer prepares alternate presentations from the player's own RomFS. Active player replacements take precedence. The original resource stays available to the game under its original name.
+
+| Setting | What it does | Effect of changing it | Safety |
+| --- | --- | --- | --- |
+| `streamlined_events` (default `0`) | Shortens repeated interactions and shows eligible, already-discovered rewards in the HUD. | Enable to use the shortcuts below. Disable to request the original presentations again. | Optional |
+
+- **Travel and exploration.** Shorter shrine activation, arrival, goal and crystal-shrine sequences, warp-out and warp-in, Lightroot activation and the cherry-tree offering that reveals cave entrances. Repeat Skyview Tower launches end in free fall. Repeat Blood Moons go directly to the world reset.
+- **Equipment and exchanges.** Shorter battery and Goddess Statue exchanges, Great Fairy armor upgrades, Hestu inventory exchanges, dyeing clothes and changing the paraglider fabric. The dance still plays.
+- **Everyday activities.** Shorter cooking, Zonai Device Dispenser sequences, Beedle's post-trade dialogue, shop sale and farewell dialogue, home-stable horse selection and stable services including horse registration, boarding, retrieval, inn and photo scenes. Disguised Yiga reveals have shorter camera beats.
+- **Chests, Koroks and other rewards.** A successful chest can grant its contents while the lid opens. Hidden Koroks skip the camera and reward greeting, backpack reunions shorten the handover, and the native counter shows the seeds gained. The conversation pointing out the distant friend remains available. Eligible repeat scripted rewards use a pickup receipt, including during conversations. First discoveries, full inventory, heart and stamina containers, shrine blessings and required interaction windows keep their native handling.
+
 ## Paths and files
 
 | Setting | What it does | Effect of changing it | Safety |

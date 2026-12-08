@@ -1377,3 +1377,38 @@ set spurchime TOTK_HORSE_SPUR_CHIME_FIX 1
 site spurchime main 215028c f9400d00 f9400d00 bd405000 1e203920 1e260009 37f800c9
 #   ldr x0, [x8, #0x18] (Recover); ldr s0, [x0, #0x50] (speed); fsub s0, s9, s0; fmov w9, s0;
 #   tbnz w9, #31, 0x21502a4 (frame < speed: skip Play)
+
+# Optional fast EventFlow routes and scripted reward presentation.
+set quickevents TOTK_STREAMLINED_EVENTS 0
+# Scripted rewards have a resolved item here, before the inventory grant.
+site quickevents main 2392ee4 aa1f03e7 aa1f03e7 @call:main+3adfdd0 35000128
+# Keep the original result cleanup after a successful cooking notification.
+site quickevents main 2393704 52800026 52800026 @call:main+3adfdd0 35000048
+# Dispatch successful receipt branches after the original query returns.
+# Select the complete EventFlow for the main event and its dependencies before cache lookup.
+site quickevents main 75a0e0 381ff11f 381ff11f @call:main+3adfe20 d503201f
+site quickevents main 75a28c 381ff11f 381ff11f @call:main+3adfe20 d503201f
+site quickevents main 75e668 381ff11f 381ff11f @call:main+3adfe20 d503201f
+site quickevents main 75e848 381ff11f 381ff11f @call:main+3adfe20 d503201f
+# Record discovery before a cooked item is added, even if the option changes mid-event.
+site quickevents main 1c57044 f9004288 f9004288 @call:main+3adfde0 d503201f
+# Keep a first discovery pending when the pouch receives the item before its scripted window.
+site quickevents main 923fbc d10023a2 d10023a2 @call:main+3adfdf0 d503201f
+site quickevents main 7750b8 5280050b 5280050b @call:main+3adfdc0 d503201f
+# ExecuteOpenGetUI and NoticeGetUIClosable ignore an inactive special-power panel.
+site quickevents main 23930ac f868d920 f868d920 @call:main+3adfe30 d503201f
+site quickevents main 2549380 97f9271f @call:main+3adfe40 d503201f
+# The open action already failed. Do not mark the missing modal window as open.
+site quickevents main 2392f28 17fffff1 17fffff8
+# Associate the real confirmation with the world pickup that opened this window.
+site quickevents main 2392ee8 97f6e73b @call:main+3adfe50 97f6e73b
+site quickevents main 214c800 aa1303e0 aa1303e0 @call:main+3adfe60 d503201f
+site quickevents main 239310c b5fffd40 @call:main+3adfe80 35fffd88
+# Restore the seed display from its pre-grant value and use its native change indicator for +1 as well.
+site quickevents main 2393ad0 97f7fc74 @call:main+3adfe90 97f7fc74
+site quickevents main b20274 b9422e69 b9422e69 @call:main+3adfe70 d503201f
+site quickevents main 24f177c 39400101 39400101 @call:main+3adfeb0 d503201f
+site quickevents main 2163504 54000b40 51000509 1a8903e9 34000b49
+# Bound HeartGauge's visual wait when it never reaches its native target.
+site quickevents main 24dc7b0 97f0484f @call:main+3adfea0 d503201f
+site quickevents main 24dc7f8 b900227f d503201f

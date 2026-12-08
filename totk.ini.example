@@ -610,6 +610,8 @@
 # bind_Y = pad:north, key:mouse_l
 
 [mods]
+# Shorter repeat events and compact receipts for known ordinary items (1.4.3, live).
+# streamlined_events = 0
 # Folder with the player's mods, one subfolder per mod (<name>/romfs, <name>/exefs, <name>/cheats). Default: mods next
 # to totk.exe.
 # mods_dir =

@@ -7,3 +7,4 @@ cryptography==50.0.2
 fonttools==4.68.0
 cffi==2.1.1
 pycparser==3.11
+evfl==1.3.0

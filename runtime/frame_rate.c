@@ -143,6 +143,7 @@ static void frame_limit_live(void) {
     if (limit_read && v == limit_seen) return;
     limit_read = 1;
     limit_seen = v;
+    streamlined_configure(cfg_bool("TOTK_STREAMLINED_EVENTS"));
     int hz = limit_parse();
     if (hz == limit_hz) return;
     limit_hz = hz;

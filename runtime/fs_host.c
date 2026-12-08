@@ -986,6 +986,10 @@ static uint32_t open_file(uint64_t *out, const char *path, int mode) {
     int err = 0;
     PlatFile *f = plat_fs_open(p, (mode & FS_OPEN_WRITE) != 0, &err);
     if (!f) return fs_result(err);
+    if (kind == M_SAVE && !(mode & FS_OPEN_WRITE)) {
+        const char *leaf = strrchr(path, '/');
+        if (leaf && !strcmp(leaf, "/progress.sav")) streamlined_reset_discoveries();
+    }
     plat_mutex_lock(&lock);
     for (int i = 0; i < NFILES; i++)
         if (!files[i].h) {

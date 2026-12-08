@@ -58,7 +58,7 @@ _Static_assert(sizeof(Entry) == 24, "index entry layout");
 typedef struct { uint32_t volume, pad; uint64_t file_id, size, write_time, create_time; } Identity;   // no padding
 // prio: which overlay serves a path two of them give (the higher); romfs-patches 0, the TOTK_ROMFS_MODS manifest 1, a
 // player mod 2 + its distance from the bottom of the order. mod: its index in mods_at + 1, 0 for any other overlay.
-typedef struct { uint64_t index, size; char *path, *name; Identity id; int prio, mod; } Overlay;
+typedef struct { uint64_t index, size; char *path, *name; Identity id; int prio, mod, event_pack; } Overlay;
 
 static uint8_t *index_bytes;
 static size_t index_size;
@@ -245,9 +245,9 @@ static int overlay_load(const char *dir, int optional, int prio) {
         if (line[0] == '#' || line[0] == '\n' || line[0] == '\r') continue;
         char name[4096], sha[65], orig[65], hex[65];
         unsigned long long size = 0;
-        need(sscanf(line, "%4095[^\t]\t%llu\t%64[0-9a-f]\t%64[0-9a-f-]", name, &size, sha, orig) == 4 &&
-             strlen(sha) == 64 && (strlen(orig) == 64 || !strcmp(orig, "-")), "overlay manifest line");
-        need(romfs_path_valid_relative(name), "overlay path");
+        if (sscanf(line, "%4095[^\t]\t%llu\t%64[0-9a-f]\t%64[0-9a-f-]", name, &size, sha, orig) != 4 ||
+            strlen(sha) != 64 || (strlen(orig) != 64 && strcmp(orig, "-")) || !romfs_path_valid_relative(name))
+            BAD("RomFS overlay: invalid line in %s/manifest.tsv", dir);
         uint64_t i = lower(name);
         int known = i < file_count && !strcmp(entry_name(entry(i)), name), add = !strcmp(orig, "-");
         if (!known && !add)
@@ -367,6 +367,34 @@ static size_t nshipped;
 static int ends_with(const char *s, const char *tail) {
     size_t n = strlen(s), k = strlen(tail);
     return n >= k && !strcmp(s + n - k, tail);
+}
+
+static const char event_prefix[] = "Event/EventFlow/";
+static const char quick_prefix[] = "Event/EventFlow/__PortQuick_";
+
+static uint64_t original_event(const char *alias) {
+    char path[320];
+    size_t n = sizeof quick_prefix - 1;
+    if (strncmp(alias, quick_prefix, n) ||
+        snprintf(path, sizeof path, "%s%s", event_prefix, alias+n) >= (int)sizeof path) return UINT64_MAX;
+    return file_index(path);
+}
+
+void romfs_streamlined_event(char *path, size_t capacity, int enabled) {
+    char name[320];
+    if (!enabled || strncmp(path, event_prefix, sizeof event_prefix-1) || !ends_with(path, ".bfevfl")) return;
+    if (snprintf(name, sizeof name, "%s.zs", path) >= (int)sizeof name) return;
+    uint64_t original = file_index(name);
+    if (original >= file_count || overlay_slot(original)) return;   // user mods have priority
+    int n = snprintf(name, sizeof name, "%s%s.zs", quick_prefix, path+sizeof event_prefix-1);
+    if (n < 3 || n >= (int)sizeof name || (size_t)(n-3) >= capacity) return;
+    uint64_t variant = file_index(name);
+    if (variant == UINT64_MAX) return;
+    uint32_t slot = overlay_slot(variant);
+    if (slot && overlays[slot-1].event_pack) {
+        name[n-3] = 0;
+        memcpy(path, name, (size_t)n-2);
+    }
 }
 
 // 1 when rel is a resource size table of any game version.
@@ -958,9 +986,13 @@ static void restbl_overlay(void) {
         uint64_t now = mc ? o->size : content_size(f, 0, o->size, o->name);
         if (f) plat_file_close(f);
         uint32_t entry_size, want;
-        if (o->index != ADDED) {
-            if (!restbl_get(base, key, &entry_size)) continue;   // the game sizes it without the table (streamed)
-            Entry e = entry(o->index);
+        uint64_t original = o->event_pack ? original_event(o->name) : o->index;
+        char original_key[4200];
+        const char *basis = key;
+        if (o->event_pack && original < file_count) basis = restbl_key(entry_name(entry(original)), original_key, sizeof original_key);
+        if (original < file_count) {
+            if (!restbl_get(base, basis, &entry_size)) continue;   // the game sizes it without the table (streamed)
+            Entry e = entry(original);
             uint64_t was = mc ? e.size : content_size(image, e.offset, e.size, o->name);
             want = restbl_grow(key, entry_size, was, now, mc);
         } else {
@@ -1293,6 +1325,15 @@ static void overlay_init(void) {
         prompts_off = ROMFS_PROMPTS_MODS;
         if (wide) overlay_load(def, 0, 0);
         else if (plain_ok) overlay_load(plain, 0, 0);
+    }
+    if (rt_game_version == 143) {
+        char dir[2200], manifest[2300];
+        size_t first = noverlay;
+        if (snprintf(dir, sizeof dir, "%s/streamlined-events", index_dir) < (int)sizeof dir &&
+            snprintf(manifest, sizeof manifest, "%s/manifest.tsv", dir) < (int)sizeof manifest &&
+            plat_file_exists(manifest) && overlay_load(dir, 1, 1)) {
+            for (size_t i = first; i < noverlay; ++i) overlays[i].event_pack = 1;
+        }
     }
     restbl_collect();
     int port_layout = port_layout_loaded();

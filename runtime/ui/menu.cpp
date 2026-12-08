@@ -1424,6 +1424,7 @@ static void go_to(int tab, const char *key) {
 // read at start; the rows change the order and switches for the next start.
 static void mods_builtin_rows(void) {
     opt_group(UI_MENU_MODS_BUILTIN);
+    if (rt_game_version == 143) opt_toggle("TOTK_STREAMLINED_EVENTS", UI_MENU_STREAMLINED_EVENTS, UI_MENU_STREAMLINED_EVENTS_DESC);
     char fps[64], res[64];
     const char *lim = cfg_value("TOTK_FPS_LIMIT");
     if (!strcmp(lim, "display")) snprintf(fps, sizeof fps, "%s", menu_text(UI_MENU_FPS_DISPLAY));
@@ -1974,18 +1975,18 @@ static bool toast_live(void) {
            plat_now_ns() < g_toast_until.load(std::memory_order_relaxed);
 }
 
-static void toast_draw(const MenuTarget *t, float scale) {
-    int id = g_toast_text.load(std::memory_order_acquire);
-    uint64_t now = plat_now_ns(), until = g_toast_until.load(std::memory_order_relaxed);
-    if (id < 0 || id >= UI_TEXT_COUNT || now >= until) return;
+static void toast_line(const MenuTarget *t, float scale, const char *text, uint64_t until, int row) {
+    uint64_t now = plat_now_ns();
+    if (now >= until) return;
     double left_ms = (until - now) / 1e6;
     float a = left_ms < 500 ? (float)(left_ms / 500) : 1.0f;
-    const char *text = ui_text((UiTextId)id);
     ImDrawList *dl = ImGui::GetForegroundDrawList();
     ImFont *font = ImGui::GetFont();
     float size = ImGui::GetFontSize() * 1.25f, pad = 10 * scale;
     ImVec2 sz = font->CalcTextSizeA(size, FLT_MAX, 0, text);
-    ImVec2 p((t->width - sz.x) / 2 - pad, 48 * scale);   // under the top edge, between the hearts and the corner
+    float x = row < 0 ? (t->width - sz.x) / 2 - pad : t->width - sz.x - 4 * pad;
+    float y = row < 0 ? 48 * scale : 78 * scale + row * (size + 2.5f * pad);
+    ImVec2 p(x, y);
     ImVec2 q(p.x + sz.x + 2 * pad, p.y + sz.y + 2 * pad);
     dl->AddRectFilled(p, q, IM_COL32(0, 0, 0, (int)(160 * a)), 6 * scale);
     dl->AddText(font, size, ImVec2(p.x + pad, p.y + pad), IM_COL32(255, 255, 255, (int)(240 * a)), text);
@@ -2000,6 +2001,8 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
     perf_tick(plat_now_ns(), t);
     amiibo_tick();
     bool open = g_open.load(std::memory_order_relaxed);
+    ItemReceipt receipts[ITEM_RECEIPT_ROWS];
+    int n_receipts = open ? 0 : streamlined_item_receipts(receipts, 0);
     if (!open) {
         // closed: the last change goes to totk.ini now, and the folders it needs start being made
         if (g_save_pending) g_save_pending = opt_save_tick(1) | folders_tick(true);
@@ -2009,7 +2012,7 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
             g_tab_request = 0;
             set_open(1);
             open = true;
-        } else if (!g_perf_mode && !toast_live()) {
+        } else if (!g_perf_mode && !toast_live() && !n_receipts) {
             return 0;
         }
     }
@@ -2065,7 +2068,11 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
     int folders_wait = open ? folders_tick(false) : 0;   // before the rows, whose notes it sets
     if (open) layout_menu(t->width, t->height, scale);
     perf_draw(t, scale);
-    toast_draw(t, scale);
+    int toast = g_toast_text.load(std::memory_order_acquire);
+    if (toast >= 0 && toast < UI_TEXT_COUNT)
+        toast_line(t, scale, ui_text((UiTextId)toast), g_toast_until.load(std::memory_order_relaxed), -1);
+    for (int i = 0; i < n_receipts; i++)
+        toast_line(t, scale, receipts[i].label, receipts[i].until, i);
     ImGui::Render();
     if (open) g_save_pending = opt_save_tick(0) | folders_wait;
     g_cost_ns += plat_now_ns() - t0;

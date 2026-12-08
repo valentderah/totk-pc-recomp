@@ -45,6 +45,7 @@ int romfs_handle(uint64_t h);                              // h is a RomFS file 
 // nn::fs::MountRom: name joins the RomFS mount names (ROMFS_MOUNTS of them); the same name again returns 0.
 uint32_t romfs_mount(const char *name);
 int romfs_unmount(const char *name);                       // 1 when name is a RomFS mount (the first stays mounted)
+void romfs_streamlined_event(char *path, size_t capacity, int enabled);
 uint32_t romfs_open(uint64_t *out, const char *path, int mode);
 uint32_t romfs_read(uint64_t *out, uint64_t h, int64_t offset, void *buffer, uint64_t size);
 uint32_t romfs_size(int64_t *out, uint64_t h);

@@ -687,6 +687,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_LW_COPIED] = "Copied",
     [UI_LW_CLOSE] = "Close and quit the game",
     [UI_LW_THOUSANDS] = ",",
+    [UI_MENU_STREAMLINED_EVENTS] = "Shorter repeat events",
+    [UI_MENU_STREAMLINED_EVENTS_DESC] = "Shortens the time spent opening chests, finding Koroks, visiting shrines, cooking and shopping. Common rewards use a short notice.",
     [UI_MENU_CHEATS_REBUILD] = "Rebuild the game now",
     [UI_MENU_CHEATS_REBUILD_DESC] = "Some cheats change the game's code and are not built into it: they are new or "
                                     "edited, or their last rebuild failed or was cancelled. Closes the game; the setup "
@@ -1375,6 +1377,8 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_LW_COPIED] = "Скопировано",
     [UI_LW_CLOSE] = "Закрыть и выйти из игры",
     [UI_LW_THOUSANDS] = " ",
+    [UI_MENU_STREAMLINED_EVENTS] = "Короткие повторные действия",
+    [UI_MENU_STREAMLINED_EVENTS_DESC] = "Сокращает сцены сундуков, готовки, покупок, святилищ и обычных предметов.",
     [UI_MENU_CHEATS_REBUILD] = "Пересобрать игру сейчас",
     [UI_MENU_CHEATS_REBUILD_DESC] = "Некоторые читы меняют код игры и ещё не собраны в неё: они новые или изменены, "
                                     "либо прошлая пересборка не удалась или была отменена. Закрывает игру; установщик "
@@ -2098,6 +2102,8 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_LW_COPIED] = "Copiado",
     [UI_LW_CLOSE] = "Fechar e sair do jogo",
     [UI_LW_THOUSANDS] = ".",
+    [UI_MENU_STREAMLINED_EVENTS] = "Ações repetidas mais rápidas",
+    [UI_MENU_STREAMLINED_EVENTS_DESC] = "Encurta baús, cozinha, compras, santuários e avisos de itens comuns.",
     [UI_MENU_CHEATS_REBUILD] = "Recompilar o jogo agora",
     [UI_MENU_CHEATS_REBUILD_DESC] = "Alguns cheats alteram o código do jogo e ainda não foram compilados nele: são "
                                     "novos ou editados, ou a última recompilação falhou ou foi cancelada. Fecha o "
@@ -2887,6 +2893,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_LW_COPIED] = "已复制",
     [UI_LW_CLOSE] = "关闭并退出游戏",
     [UI_LW_THOUSANDS] = ",",
+    [UI_MENU_STREAMLINED_EVENTS] = "缩短重复事件",
+    [UI_MENU_STREAMLINED_EVENTS_DESC] = "缩短宝箱、烹饪、购物、神庙和普通物品提示。",
     [UI_MENU_CHEATS_REBUILD] = "立即重新构建游戏",
     [UI_MENU_CHEATS_REBUILD_DESC] = "有些金手指会修改游戏代码，但尚未构建进游戏：它们是新增或修改的，或上次重新构建失败或被取消。将关闭游戏；安装程序会把它们构建进去（几分钟）并重新启动游戏。上次存档之后的进度会丢失。",
     [UI_MENU_MODS_EXEFS_UNSUPPORTED] = "此模组修改游戏代码（exefs）的方式本移植无法应用，因此整个模组保持关闭。打开下方它的“不带代码使用 ...”开关即可使用其余部分。%s",
@@ -3846,6 +3854,8 @@ static const char *const text_de[UI_TEXT_COUNT] = {
     [UI_LW_COPIED] = "Kopiert",
     [UI_LW_CLOSE] = "Schließen und Spiel beenden",
     [UI_LW_THOUSANDS] = ".",
+    [UI_MENU_STREAMLINED_EVENTS] = "Kürzere Ereignisse",
+    [UI_MENU_STREAMLINED_EVENTS_DESC] = "Verkürzt Truhen, Kochen, Einkäufe, Schreine und gewöhnliche Fundmeldungen.",
 };
 
 // French
@@ -4808,6 +4818,8 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
     [UI_LW_COPIED] = "Copié",
     [UI_LW_CLOSE] = "Fermer et quitter le jeu",
     [UI_LW_THOUSANDS] = " ",
+    [UI_MENU_STREAMLINED_EVENTS] = "Séquences raccourcies",
+    [UI_MENU_STREAMLINED_EVENTS_DESC] = "Abrège les coffres, la cuisine, les achats, les sanctuaires et les objets ordinaires.",
 };
 
 // Spanish
@@ -5753,6 +5765,8 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_LW_COPIED] = "Copiado",
     [UI_LW_CLOSE] = "Cerrar y salir del juego",
     [UI_LW_THOUSANDS] = ".",
+    [UI_MENU_STREAMLINED_EVENTS] = "Agilizar acciones repetitivas",
+    [UI_MENU_STREAMLINED_EVENTS_DESC] = "Acorta los tiempos al abrir cofres, descubrir kolog, visitar santuarios, cocinar y comprar. Los premios comunes se muestran con un aviso breve.",
 };
 
 // Italian
@@ -6700,6 +6714,8 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_LW_COPIED] = "Copiato",
     [UI_LW_CLOSE] = "Chiudi ed esci dal gioco",
     [UI_LW_THOUSANDS] = ".",
+    [UI_MENU_STREAMLINED_EVENTS] = "Sequenze più brevi",
+    [UI_MENU_STREAMLINED_EVENTS_DESC] = "Abbrevia forzieri, cucina, acquisti, sacrari e avvisi per gli oggetti comuni.",
 };
 
 // Dutch
@@ -7629,6 +7645,8 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
     [UI_LW_COPIED] = "Gekopieerd",
     [UI_LW_CLOSE] = "Sluiten en spel afsluiten",
     [UI_LW_THOUSANDS] = ".",
+    [UI_MENU_STREAMLINED_EVENTS] = "Kortere gebeurtenissen",
+    [UI_MENU_STREAMLINED_EVENTS_DESC] = "Verkort schatkisten, koken, winkelen, tempels en meldingen over gewone voorwerpen.",
 };
 
 // Japanese
@@ -8411,6 +8429,8 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_LW_COPIED] = "コピーしました",
     [UI_LW_CLOSE] = "閉じてゲームを終了",
     [UI_LW_THOUSANDS] = ",",
+    [UI_MENU_STREAMLINED_EVENTS] = "繰り返す演出を短縮",
+    [UI_MENU_STREAMLINED_EVENTS_DESC] = "宝箱、料理、買い物、祠、一般アイテムの演出を短縮します。",
 };
 
 // Korean
@@ -9194,6 +9214,8 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_LW_COPIED] = "복사됨",
     [UI_LW_CLOSE] = "닫고 게임 종료",
     [UI_LW_THOUSANDS] = ",",
+    [UI_MENU_STREAMLINED_EVENTS] = "반복 연출 단축",
+    [UI_MENU_STREAMLINED_EVENTS_DESC] = "보물 상자, 요리, 쇼핑, 사당 및 일반 아이템 안내를 단축합니다.",
 };
 
 // Vietnamese: the software keyboard and the whole menu, so the menu and the overlay read Vietnamese when the menu
@@ -9854,6 +9876,8 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
     [UI_LW_COPIED] = "Đã sao chép",
     [UI_LW_CLOSE] = "Đóng và thoát game",
     [UI_LW_THOUSANDS] = ".",
+    [UI_MENU_STREAMLINED_EVENTS] = "Rút ngắn sự kiện lặp lại",
+    [UI_MENU_STREAMLINED_EVENTS_DESC] = "Rút ngắn cảnh mở rương, nấu ăn, mua sắm, đền thờ và nhận vật phẩm thường.",
 };
 
 #define SWKBD_ONLY(name, ...) static const char *const name[UI_TEXT_COUNT] = {SWKBD(__VA_ARGS__)}

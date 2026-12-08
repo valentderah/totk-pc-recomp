@@ -379,6 +379,7 @@ static const char *const known[] = {
     "SPLIT_US",
     "STICK_DEADZONE",
     "STICK_SENS",
+    "STREAMLINED_EVENTS",
     "SWKBD_ANSWER",
     "SWKBD_TEST",
     "SYNC_AHEAD",
@@ -503,6 +504,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"CONTACT_SHADOWS", "display"},
     {"PCSS", "display"},
     {"MODS_DIR", "mods"},
+    {"STREAMLINED_EVENTS", "mods"},
     {"MODS_ORDER", "mods"},
     {"MODS_DISABLED", "mods"},
     {"MODS_NO_CODE", "mods"},
@@ -770,6 +772,7 @@ static const CfgMeta metas[] = {
     // freecam.c: the patch set of its hook (off: the game's camera code as shipped), then the combo and key that step it
     {"FREECAM_PATCH", "0", "0|1", RESTART},
     {"FREECAM_PAD", "none", NULL, LIVE},
+    {"STREAMLINED_EVENTS", "0", "0|1", LIVE},
     {"FREECAM_KEY", "none", NULL, LIVE},
     // Gameplay Tweaks
     {"GAMEPLAY_TWEAKS_ENABLED", "0", "0|1", LIVE},

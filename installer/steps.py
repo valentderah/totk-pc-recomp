@@ -1540,13 +1540,18 @@ class Compile(Step):
         # The release string too: build_game.py bakes the VERSION of the tools' folder into totk.exe (the menu's title
         # line), and a release that leaves the lift and the runtime alone would otherwise keep the old exe and its
         # old version.
-        return fingerprint('compile-4', ctx.keys['lift'], runtime_key(ctx), ctx.layout.release,
+        routes = [ctx.layout.tools / n for n in ('event_resources.py', 'quick_timings.py', 'quick_reward_flows.py')]
+        return fingerprint('compile-5', *routes, ctx.keys['lift'], runtime_key(ctx), ctx.layout.release,
                            ctx.layout.pgo(game_version(ctx)) or 'no profile')
 
     def current(self, ctx, record):
         exe = ctx.dest / ('totk' + EXE)
         if not exe.is_file() or not (ctx.dest / 'romfs-index.bin').is_file():
             return False
+        for rel, digest in record.get('event_files', {}).items():
+            f = ctx.dest / 'streamlined-events' / rel
+            if not f.is_file() or file_sha256(f) != digest:
+                return False
         if plugins_stale(ctx):   # the lift runs (Lift.current), and a transient step runs only with the step after it
             return False
         if not all((ctx.dest / d.name).is_file() for d in ctx.layout.dlls):
@@ -1579,9 +1584,24 @@ class Compile(Step):
         except PermissionError:
             raise InstallError('compile.exe_in_use', path=str(dest / exe.name)) from None
         replace_file(build / 'romfs-index.bin', dest / 'romfs-index.bin')
+        src = build / 'streamlined-events'
+        output = dest / 'streamlined-events'
+        manifest = src / 'manifest.tsv'
+        event_files = {}
+        if version_tag(game_version(ctx)) == 'v143' and manifest.is_file():
+            for row in manifest.read_text('ascii').splitlines():
+                rel, _, digest, _ = row.split('\t')
+                target = output / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                replace_file(src / rel, target)
+                event_files[rel] = digest
+            replace_file(manifest, output / manifest.name)
+            event_files[manifest.name] = file_sha256(output / manifest.name)
+        else:
+            (output / 'manifest.tsv').unlink(missing_ok=True)
         for dll in layout.dlls:
             replace_file(dll, dest / dll.name)
-        return {'exe_sha256': file_sha256(dest / exe.name), 'cpu': cpu}
+        return {'exe_sha256': file_sha256(dest / exe.name), 'cpu': cpu, 'event_files': event_files}
 
 
 # ---- 6. prepare
