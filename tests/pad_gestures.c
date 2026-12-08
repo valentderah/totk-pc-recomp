@@ -12,7 +12,7 @@ int main(void) {
         sample(1,1,opts); assert(!sample(650,1,opts).save);
         assert(sample(651,1,opts).save == !!(opts & 1));
         assert(!sample(850,1,opts).save);
-        assert(sample(860,0,opts).buttons == ((opts & 1) ? 0u : 1u));
+        assert(!sample(860,0,opts).buttons);
         sample(1000,1,opts);
         assert(sample(1090,3,opts).menu == !(opts & 2));
         assert(!sample(1300,2,opts).buttons);
@@ -32,5 +32,16 @@ int main(void) {
     pad_gesture(&s,450000000,1,3,0,0); assert(!sample(900,1,3).save);
     assert(!sample(910,0,3).buttons);
     sample(950,1,3); assert(!sample(960,1,2).buttons); assert(!sample(970,0,2).buttons);
+    // With only hold-to-quit enabled, standalone Start and Select stay down across polls.
+    for (unsigned button = 1; button <= 2; ++button) {
+        s=(PadGesture){0}; sample(0,0,2);
+        assert(!sample(10,button,2).buttons && !sample(109,button,2).buttons);
+        assert(sample(110,button,2).buttons == button && sample(500,button,2).buttons == button);
+        assert(sample(520,3,2).buttons == 3 && !sample(2600,3,2).quit);
+        assert(!sample(2700,0,2).buttons);
+    }
+    s=(PadGesture){0}; sample(0,0,3); sample(2,1,3);
+    assert(sample(652,1,3).save && !sample(700,3,3).menu && !sample(2800,3,3).quit);
+    assert(!sample(2810,0,3).buttons);
     return 0;
 }

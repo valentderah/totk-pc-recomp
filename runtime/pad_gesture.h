@@ -6,7 +6,7 @@ enum { PAD_GESTURE_SAVE = 1u, PAD_GESTURE_QUIT = 2u };
 typedef struct {
     uint64_t since, pulse_end;
     unsigned previous, pulse, options;
-    int chord, released, held, fired, blocked;
+    int chord, released, held, fired, blocked, passthrough;
 } PadGesture;
 typedef struct { unsigned buttons; int save, menu, quit; } PadGestureResult;
 
@@ -31,7 +31,20 @@ static inline PadGestureResult pad_gesture(PadGesture *s, uint64_t now, unsigned
         }
         return r;
     }
-    if (raw == 3) {
+    // Give the second button a short window to join before exposing a standalone hold.
+    // Once exposed, preserve native button levels until both buttons are up.
+    if (s->passthrough) {
+        r.buttons = raw;
+        if (!raw) *s = (PadGesture){.options = options};
+        return r;
+    }
+    if (s->previous && (raw & s->previous) && now - s->since >= 100000000ull &&
+        !(s->previous == 1 && (options & PAD_GESTURE_SAVE))) {
+        s->passthrough = 1;
+        r.buttons = raw;
+        return r;
+    }
+    if (raw == 3 && !s->fired) {
         *s = (PadGesture){.since = now, .options = options, .chord = 1};
         if (!(options & PAD_GESTURE_QUIT)) { r.menu = 1; s->fired = 1; }
         return r;
@@ -39,6 +52,7 @@ static inline PadGestureResult pad_gesture(PadGesture *s, uint64_t now, unsigned
     if (s->previous == 1 && (options & PAD_GESTURE_SAVE) && !s->fired && now - s->since >= 650000000ull) {
         r.save = 1; s->fired = 1; s->pulse = 0;
     }
+    if (s->fired && raw) return r;
     if (raw != s->previous) {
         if (s->previous && !s->fired) { s->pulse = s->previous; s->pulse_end = now + 60000000ull; }
         s->previous = raw; s->since = now; s->fired = 0;
