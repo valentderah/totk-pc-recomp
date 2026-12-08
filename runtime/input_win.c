@@ -184,8 +184,10 @@ int input_window_msg(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *res) {
     case WM_INPUT: {
         RAWINPUT ri;
         UINT sz = sizeof ri;
-        if (GetRawInputData((HRAWINPUT)l, RID_INPUT, &ri, &sz, sizeof(RAWINPUTHEADER)) == (UINT)-1 ||
-            sz < offsetof(RAWINPUT, data.mouse) + sizeof ri.data.mouse || ri.header.dwType != RIM_TYPEMOUSE)
+        // With a buffer given, GetRawInputData returns the bytes it copied ((UINT)-1 on failure) and leaves sz alone.
+        UINT got = GetRawInputData((HRAWINPUT)l, RID_INPUT, &ri, &sz, sizeof(RAWINPUTHEADER));
+        if (got == (UINT)-1 || got < offsetof(RAWINPUT, data.mouse) + sizeof ri.data.mouse ||
+            ri.header.dwType != RIM_TYPEMOUSE)
             break;   // DefWindowProc must see WM_INPUT for cleanup
         if (!(ri.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE)) {
             LONG x = ri.data.mouse.lLastX, y = ri.data.mouse.lLastY;
