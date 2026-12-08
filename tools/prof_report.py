@@ -45,7 +45,7 @@ def load_profile(path):
     """The profile as a dict. rips: (rip, count) of all threads (a Rip repeats once per thread in a profile with
     per-thread lines); rip_threads: (rip, count, tid), empty in an old profile; tinfo: tid -> (role, syscall samples,
     start cycles, end cycles), empty in an old profile; window_*, ticks: 0 in an old profile; truncated: 1 when the
-    profile ends in an incomplete line (the warning says where)."""
+    file does not end with a newline, so its last line was cut (the warning says where)."""
     prof = {'rips': [], 'rip_threads': [], 'modules': [], 'threads': [], 'tinfo': {}, 'stacks': [], 'base': 0,
             'truncated': 0}
     prof.update(dict.fromkeys(HEADER_INTS, 0))
@@ -74,17 +74,19 @@ def load_profile(path):
             f = line.split()
             prof['stacks'].append((int(f[1]), [int(x, 16) for x in f[2:]]))
 
-    lines = Path(path).read_text().splitlines()
+    text = Path(path).read_text()
+    lines = text.splitlines()
+    # The profiler ends every line with a newline (runtime/prof_win.c): a file that does not was cut, and its last
+    # line is dropped even when it reads.
+    cut = lines.pop() if text and not text.endswith('\n') else None
     for no, line in enumerate(lines, 1):
         try:
             parse(line)
         except (IndexError, ValueError):
-            # A truncation can only cut the end: an unreadable line with more after it is a broken format.
-            if any(rest.strip() for rest in lines[no:]):
-                sys.exit(f'{path}: line {no} cannot be parsed ({line})')
-            print(f'WARNING: {path}: line {no} is incomplete ({line}), the profile ends there', file=sys.stderr)
-            prof['truncated'] = 1
-            break
+            sys.exit(f'{path}: line {no} cannot be parsed ({line})')
+    if cut is not None:
+        print(f'WARNING: {path}: line {len(lines) + 1} is incomplete ({cut}), the profile ends there', file=sys.stderr)
+        prof['truncated'] = 1
     return prof
 
 
@@ -120,7 +122,7 @@ def report_chains(prof, name_of, in_exe, top):
     by_mod = collections.defaultdict(collections.Counter)
     paths = collections.defaultdict(collections.Counter)
     for n, chain in stacks:
-        if not chain:   # a truncated profile can end a stack line after its count
+        if not chain:   # prof_win.c never writes a stack line without frames; skip one rather than index it
             continue
         if in_exe(chain[0]):
             continue

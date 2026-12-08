@@ -44,7 +44,7 @@ class ProfReportTest(unittest.TestCase):
                          ([0x1000, 0x1100], ['first(int)', 'plain_c_function']))
 
     def test_a_stack_line_without_frames_does_not_crash_the_report(self):
-        # A truncated profile can end a stack line after its sample count.
+        # prof_win.c never writes a stack line without frames, but a file could hold one: skip it rather than index it.
         self.write_map(symbol(0x1100, 'sample_add(int)'))
         profile = self.folder / 'truncated.prof'
         profile.write_text('totk-prof 1\nbase 140000000\nsamples 3\n'
@@ -57,7 +57,7 @@ class ProfReportTest(unittest.TestCase):
     def test_a_truncated_last_line_is_reported_and_ignored(self):
         self.write_map(symbol(0x1100, 'sample_add(int)'))
         head = 'totk-prof 1\nbase 140000000\nsamples 3\nmodule 140000000 4000 synthetic.exe\n'
-        for tail in ('stack', 'rip 1400', 'base', 'module 1400', 'tinfo 5 main'):
+        for tail in ('stack', 'rip 1400', 'base', 'module 1400', 'tinfo 5 main', 'stack 3 140001104'):
             with self.subTest(tail=tail):
                 profile = self.folder / 'short.prof'
                 profile.write_text(head + tail, encoding='utf-8')
@@ -66,6 +66,42 @@ class ProfReportTest(unittest.TestCase):
                 self.assertEqual(run.returncode, 0, run.stderr)
                 self.assertIn('is incomplete', run.stderr)
                 self.assertIn('the profile ends there', run.stderr)
+
+    def test_an_unreadable_last_line_with_a_newline_is_an_error(self):
+        # A complete line that does not parse is a broken format, not a truncation.
+        self.write_map(symbol(0x1100, 'sample_add(int)'))
+        head = 'totk-prof 1\nbase 140000000\nsamples 3\nmodule 140000000 4000 synthetic.exe\n'
+        for tail in ('stack\n', 'rip 1400\n', 'base\n'):
+            with self.subTest(tail=tail):
+                profile = self.folder / 'broken.prof'
+                profile.write_text(head + tail, encoding='utf-8')
+                run = subprocess.run([sys.executable, str(ROOT / 'tools' / 'prof_report.py'),
+                                      str(profile), str(self.map)], capture_output=True, text=True)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn('cannot be parsed', run.stderr)
+
+    def test_windows_line_endings(self):
+        # prof_win.c opens the profile in text mode: Windows writes \r\n, which read_text turns back into \n.
+        self.write_map(symbol(0x1100, 'sample_add(int)'))
+        text = ('totk-prof 1\r\nbase 140000000\r\nsamples 3\r\nmodule 140000000 4000 synthetic.exe\r\n'
+                'rip 140001104 3\r\n')
+        profile = self.folder / 'crlf.prof'
+        for tail, warned in (('', False), ('rip 140001104', True)):
+            with self.subTest(tail=tail):
+                profile.write_text(text + tail, encoding='utf-8')
+                run = subprocess.run([sys.executable, str(ROOT / 'tools' / 'prof_report.py'),
+                                      str(profile), str(self.map)], capture_output=True, text=True)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertEqual('is incomplete' in run.stderr, warned)
+
+    def test_an_empty_profile_is_not_a_truncated_one(self):
+        self.write_map(symbol(0x1100, 'sample_add(int)'))
+        profile = self.folder / 'empty.prof'
+        profile.write_text('', encoding='utf-8')
+        run = subprocess.run([sys.executable, str(ROOT / 'tools' / 'prof_report.py'),
+                              str(profile), str(self.map)], capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertNotIn('incomplete', run.stderr)
 
     def test_a_broken_line_in_the_middle_stops_the_report(self):
         self.write_map(symbol(0x1100, 'sample_add(int)'))
@@ -82,7 +118,7 @@ class ProfReportTest(unittest.TestCase):
         self.write_map(symbol(0x1100, 'sample_add(int)'))
         text = ('totk-prof 1\nbase 140000000\nsamples 5\nmodule 140000000 4000 synthetic.exe\n'
                 'stack 3 140001104\n')
-        for tail, blamed in (('', True), ('stack', False)):
+        for tail, blamed in (('', True), ('stack', False), ('stack 3 140001104', False)):
             with self.subTest(tail=tail):
                 profile = self.folder / 'chains.prof'
                 profile.write_text(text + tail, encoding='utf-8')
