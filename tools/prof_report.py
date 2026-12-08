@@ -105,6 +105,8 @@ def report_chains(prof, name_of, in_exe, top):
     by_mod = collections.defaultdict(collections.Counter)
     paths = collections.defaultdict(collections.Counter)
     for n, chain in stacks:
+        if not chain:   # a truncated profile can end a stack line after its count
+            continue
         if in_exe(chain[0]):
             continue
         mod = name_of(chain[0]).split('!')[0]

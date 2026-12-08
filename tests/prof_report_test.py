@@ -43,6 +43,17 @@ class ProfReportTest(unittest.TestCase):
         self.assertEqual(prof_report.load_map(self.map),
                          ([0x1000, 0x1100], ['first(int)', 'plain_c_function']))
 
+    def test_a_stack_line_without_frames_does_not_crash_the_report(self):
+        # A truncated profile can end a stack line after its sample count.
+        self.write_map(symbol(0x1100, 'sample_add(int)'))
+        profile = self.folder / 'truncated.prof'
+        profile.write_text('totk-prof 1\nbase 140000000\nsamples 3\n'
+                           'module 140000000 4000 synthetic.exe\nstack 3\n', encoding='utf-8')
+        run = subprocess.run([sys.executable, str(ROOT / 'tools' / 'prof_report.py'),
+                              str(profile), str(self.map)], capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn('call chains: 3 samples in 1 chains', run.stdout)
+
     def test_cli_attributes_samples_and_chains_to_the_cpp_functions(self):
         self.write_map(symbol(0x1000, 'runtime_helper') + symbol(0x1100, 'sample_add(int)') +
                        symbol(0x1200, 'sample_pair(int, int)'))
