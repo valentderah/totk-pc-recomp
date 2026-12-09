@@ -184,7 +184,8 @@ static void layout_name(uint64_t scr, char *out, size_t n) {
 // 1.4.3 constructor keeps). The map has no focus box, so it is found here: the Purah Pad's frame (AppMenuOverlay_00)
 // with AppMap_00 and the menu's background AppMenuBG_00 open. The Scope opens the frame over AppMap_00 without that
 // background (Weeping of the Empire's engine/runtime/totk_menu_cursor.cpp census tells them apart the same way).
-// The dialogue window (DIALOGUE_SCREEN) has no focus box either: the scan remembers its screen for dialogue_shown.
+// The dialogue window (DIALOGUE_SCREEN) has no focus box either: the scan remembers its screen for dialogue_shown, and
+// the ability wheel's and the D-pad strips' screens for menu_cursor_shortcut.
 // A D-pad strip has no focus box either while it is held open: *strip is ShortCut_00 being open. *camera is the
 // Purah Pad's camera (the ability wheel's camera): the frame and its pointer CameraPointer_00 open without AppMap_00,
 // which the Scope has with them.
@@ -244,13 +245,30 @@ static int map_open(int *strip, int *camera) {
     *camera = pad && pointer && !map && !bg;
     return pad && map && bg;
 }
+// The screen is still in the screen manager's array. A screen the game destroyed (a load builds the screens again)
+// leaves the array, but its freed memory in the heap stays readable and can still read as an open screen of its
+// layout, so a pointer kept from an earlier scan is trusted only while the array holds it. n pointer compares.
+static int screen_listed(uint64_t scr) {
+    uint64_t sm = screen_mgr();
+    if (!sm) return 0;
+    int32_t n = (int32_t)rd32(sm + SM_COUNT);
+    uint64_t arr = rd64(sm + SM_SCREENS);
+    if (n <= 0 || n > 1024 || !ok_at(arr, 8ull * (uint64_t)n)) return 0;
+    for (int32_t i = 0; i < n; i++)
+        if (rd64(arr + 8ull * (uint64_t)i) == scr) return 1;
+    return 0;
+}
 // A cached screen is currently open. Read at every pad read from the screen the last scan found open, so a click or
 // shortcut check follows the screen without waiting for the 100 ms scan: the game keeps its screens, so the one found
-// once is the one that opens the next time. A screen that is no longer that layout (a reload rebuilt it) is forgotten.
+// once is the one that opens the next time. A screen that left the screen manager or is no longer that layout (a load
+// rebuilt the screens) is forgotten until a scan finds it again.
 static int screen_cached_open(const char *layout, volatile uint64_t *cache) {
     uint64_t scr = __atomic_load_n(cache, __ATOMIC_RELAXED);
     if (!scr) return 0;
-    if (!game_object(scr, SCR_REQUEST + 1)) { __atomic_store_n(cache, 0, __ATOMIC_RELAXED); return 0; }
+    if (!game_object(scr, SCR_REQUEST + 1) || !screen_listed(scr)) {
+        __atomic_store_n(cache, 0, __ATOMIC_RELAXED);
+        return 0;
+    }
     if (rd8(scr + SCR_STATE) != SCR_OPENED) return 0;
     char nm[48];
     layout_name(scr, nm, sizeof nm);
@@ -514,9 +532,8 @@ void menu_cursor_poll(uint64_t *buttons) {
     }
 }
 
-// The L ability wheel or a D-pad strip (materials, weapons, shields, bows) has the focus: 1 / 0, -1 with the menu
-// cursor off (the screens are not read). input.c asks while L or the D-pad is held, before it gives the mouse to their
-// selectors: L also soothes the horse and turns menu tabs, the D-pad does other things too.
+// The open screens once, for an open ability wheel or D-pad strip: each one found is cached for screen_cached_open.
+// 1: one of them is open.
 static int scan_shortcut_screens(void) {
     uint64_t sm = screen_mgr();
     if (!sm) return 0;
@@ -534,14 +551,19 @@ static int scan_shortcut_screens(void) {
     }
     return found;
 }
+// The L ability wheel or a D-pad strip (materials, weapons, shields, bows) is open: 1 / 0, -1 with the menu cursor off
+// (the screens are not read). input.c asks while L or the D-pad is held, before it gives the mouse to their selectors:
+// L also soothes the horse and turns menu tabs, the D-pad does other things too.
 int menu_cursor_shortcut(void) {
     if (!enabled()) return -1;
     Focus f = focus_now();
     char nm[48] = "";
     if (f.screen) layout_name(f.screen, nm, sizeof nm);
     if (f.screen && (!strcmp(nm, "ShortCutMainItem_00") || !strcmp(nm, "ShortCut_00"))) return 1;
-    // In 1.4.3 the ability wheel (ShortCutMainItem_00) and D-pad strips (ShortCut_00) open without a BoxCursor_00
-    // focus node, so check the cached open screens too (#1676).
+    // On 1.4.3 the wheel (ShortCutMainItem_00) and the strips (ShortCut_00) open without the focus box, so their
+    // screens are read directly: the cached ones first, and while one of the two was never found (or was forgotten),
+    // a scan of the open screens at most every 20 ms, so the first open after a load is seen without waiting for
+    // menu_cursor_poll's 100 ms scan.
     if (screen_cached_open("ShortCutMainItem_00", &wheel_scr) || screen_cached_open("ShortCut_00", &strip_scr))
         return 1;
     if (!__atomic_load_n(&wheel_scr, __ATOMIC_RELAXED) || !__atomic_load_n(&strip_scr, __ATOMIC_RELAXED)) {
