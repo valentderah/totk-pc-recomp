@@ -90,6 +90,7 @@ void romfs_crash_report(void);                             // the last RomFS ope
 int fs_host_mounted(const char *name);                     // name is a save, temporary, cache or SD card mount
 void fs_host_set_profile(const char *dir);                 // profile directory; before the first storage mount only
                                                            // (default rt_config()->profile)
+int fs_has_resume_slot(void);                              // a committed manual or automatic slot for this account
 int fs_save_busy(void);                                    // a save is being written: a save file open for writing,
                                                            // or save data changed in the last 3 s and not committed
 void fs_save_flush(void);                                  // wait for a save Commit still running in the background;

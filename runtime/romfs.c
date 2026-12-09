@@ -592,14 +592,23 @@ static void *read_served(const char *rel, Overlay **base, size_t *n, const char 
 
 // Serves out[0..out_n) (malloc'd, freed here) in place of RomFS file `rel` and of an overlay that replaces it (base):
 // written to <profile>/<sub>/<file name of rel>. `what` names the change in the log. 0 when it cannot be written.
-static int serve_generated(const char *rel, Overlay *base, void *out, size_t out_n, const char *sub, const char *what,
-                           const char *keeps) {
+static int serve_generated_file(const char *rel, Overlay *base, void *out, size_t out_n, const char *sub, const char *what,
+                           const char *keeps, int cache) {
     char dir[2100], file[2200];
     const char *leaf = strrchr(rel, '/') ? strrchr(rel, '/') + 1 : rel;
     need(snprintf(dir, sizeof dir, "%s/%s", rt_config()->profile, sub) < (int)sizeof dir, "generated overlay path");
     need(snprintf(file, sizeof file, "%s/%s", dir, leaf) < (int)sizeof file, "generated overlay path");
     plat_file_mkdir_p(dir);
-    int ok = plat_file_write(file, out, out_n);
+    int ok = 0;
+    if (cache) {
+        PlatFile *existing=open_read(file);
+        if (existing) {
+            void *saved=identity_of(existing).size == out_n ? malloc(out_n) : NULL;
+            ok=saved && read_at(existing,saved,(uint32_t)out_n,0)==(int64_t)out_n && !memcmp(saved,out,out_n);
+            free(saved); plat_file_close(existing);
+        }
+    }
+    if (!ok) ok=cache ? plat_file_write_atomic(file,out,out_n) : plat_file_write(file,out,out_n);
     free(out);
     PlatFile *r = ok ? open_read(file) : NULL;
     if (!r) {
@@ -627,6 +636,11 @@ static int serve_generated(const char *rel, Overlay *base, void *out, size_t out
     }
     rt_log("RomFS overlay: %s (%zu bytes, %s) replaces %s", file, out_n, what, base ? "the mod's file" : "the original");
     return 1;
+}
+
+static int serve_generated(const char *rel, Overlay *base, void *out, size_t out_n, const char *sub, const char *what,
+                           const char *keeps) {
+    return serve_generated_file(rel,base,out,out_n,sub,what,keeps,0);
 }
 
 // ---- the resource size table (restbl.c)
@@ -1170,6 +1184,42 @@ static int port_layout_loaded(void) {
     return 0;
 }
 
+#include "resume_sequence.h"
+static void resume_overlay(void) {
+    if (rt_game_version != 143 || !cfg_bool("TOTK_RESUME_LATEST") || !fs_has_resume_slot()) return;
+    static const struct { const char *source, *sha; } files[] = {
+        {"Sequence/BeforeTitle.module.ainb","f841259e691464d063919f244a54d8e6db8e0d3dceef7b0ecffa7f746fcecaa0"},
+        {"Sequence/NormalTitle.module.ainb","2153cdf66cb35d2035456f07a93ee83bdd97c7af6c14a0daf961c8f1e2ccbc84"},
+        {"Sequence/NormalTitle.140.module.ainb","7af883569741c09e6b1b8b078df1ccce031165b36bb2105aecdd98363f875fad"},
+        {"Sequence/Retry.module.ainb","bd5223b66f475e7f864158831726ded273325bf76b3c20157b276e84bce54bb2"},
+    };
+    const char *keeps="keeping the native title";
+    size_t first=noverlay;
+    for (unsigned i=0;i<sizeof files/sizeof *files;++i) {
+        const char *target=i==RESUME_SELECTOR ? "Sequence/" RESUME_MODULE ".ainb" : files[i].source;
+        for (size_t j=0;j<first;++j) if (!strcmp(overlays[j].name,target)) goto fallback;
+        size_t n=0, size=0;
+        uint8_t *raw=read_original(files[i].source,&n,keeps);
+        uint8_t *result=NULL;
+        if (raw) {
+            uint8_t digest[32]; char hex[65];
+            rt_sha256(raw,n,digest); hex32(digest,hex);
+            if (!strcmp(hex,files[i].sha)) result=resume_sequence(i,raw,n,&size);
+            free(raw);
+        }
+        if (!result || !serve_generated_file(target,NULL,result,size,"resume-latest","direct startup",keeps,1)) goto fallback;
+        Overlay *o=&overlays[noverlay-1];
+        o->prio=1; // include generated or newly named resources in the native resource size table
+        if (i==RESUME_SELECTOR) o->index=ADDED;
+    }
+    rt_log("startup: using the game's most recent save");
+    return;
+fallback:
+    overlay_drop(first,noverlay);
+    rt_log("startup: incompatible or overridden sequences; keeping the native title");
+}
+
+
 static void overlay_init(void) {
     // TOTK_ROMFS_PATCHES unset: romfs-patches next to romfs-index.bin if it has a manifest (tools/make_romfs_patches.py).
     // A game resolution that is not 16:9 takes romfs-patches-<w>x<h> instead when it is there (shaped_name: the exact
@@ -1297,6 +1347,7 @@ static void overlay_init(void) {
         if (wide) overlay_load(def, 0, 0);
         else if (plain_ok) overlay_load(plain, 0, 0);
     }
+    resume_overlay();
     restbl_collect();
     int port_layout = port_layout_loaded();
     overlay_contest();
