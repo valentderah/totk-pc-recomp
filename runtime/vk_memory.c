@@ -2494,26 +2494,96 @@ static uint64_t vma_block_bytes(VkCtx *c) {
     return s;
 }
 
-// The room mirrors may take, read once for mirror_fits: the device-local use and budget (vram: read), the system's
-// room before any reserve (host_room_raw).
-typedef struct { uint64_t used, budget, room; int vram; } MirrorRoom;
+// Bytes inside VMA's device-local blocks that no allocation holds, the texture pool's blocks included
+// (tex_pool_free_bytes gives those apart): a heap's statistics cover every block of the heap, custom pools too
+// (VmaBudget::statistics).
+static uint64_t tex_pool_free_bytes(void);
+static uint64_t vma_free_in_blocks(const VkCtx *c) {
+    VmaBudget vb[VK_MAX_MEMORY_HEAPS];
+    vmaGetHeapBudgets(c->vma, vb);
+    uint64_t s = 0;
+    for (uint32_t h = 0; h < c->mem_props.memoryHeapCount && h < VK_MAX_MEMORY_HEAPS; h++)
+        if (c->mem_props.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT &&
+            vb[h].statistics.blockBytes > vb[h].statistics.allocationBytes)
+            s += vb[h].statistics.blockBytes - vb[h].statistics.allocationBytes;
+    return s;
+}
+
+// The room mirrors may take, read once for mirror_fits: the device-local use and budget (vram: read), the part of the
+// use that is free space inside VMA's blocks (free), the system's room before any reserve (host_room_raw).
+typedef struct { uint64_t used, budget, free, room; int vram; } MirrorRoom;
 
 static void mirror_room(MirrorRoom *m) {
     int exact;
     m->room = host_room_raw();
     m->vram = vram_device(&m->used, &m->budget, &exact);
+    m->free = m->vram ? vma_free_in_blocks(vk_ctx()) : 0;
+    if (m->free > m->used) m->free = m->used;
+}
+
+// Mirrors that passed the VRAM test because they fit free space in a block VMA already held (mirror_fits), since start.
+static volatile int64_t m_inblock_n, m_inblock_bytes;
+
+// Whether mirror_create's allocation of a mirror of n bytes will take free space in a device-local block VMA already
+// holds rather than new device memory: a trial allocation of the same buffer that may not allocate
+// (VMA_ALLOCATION_CREATE_NEVER_ALLOCATE_BIT), freed at once. VMA places it only in one free range large enough for it,
+// so free space split into smaller ranges does not count. The trial is held to the memory type mirror_create's
+// allocation tries first, where VMA tries the existing blocks before a new one (VmaBlockVector::Allocate); a buffer VMA
+// gives memory of its own (over half a block, or one the driver prefers dedicated memory for:
+// VmaAllocator_T::AllocateMemoryOfType) never fits. A thread that takes the range between the trial and
+// mirror_create's allocation makes that allocation a new block, as every mirror did before.
+// After mkw-recomp (MIT) @ 7f826d2c243b42e3dab671b81b1c0ab7eb2bd308, runtime/gfx/vk/mem/vk_mem_mirror.c
+// mirror_in_free_space, which places the mirror itself this way (and in the texture pool's blocks): their 3.5 GB card
+// mirrored 372 MiB of pools it refused before and its GPU frame went from 13.5-17.5 ms to 10.5-11.3.
+static int mirror_in_block(const VkCtx *c, uint64_t n) {
+    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = n, .usage = pool_usage(c),
+                             .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
+    VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE,
+                                  .requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT};
+    uint32_t type;
+    if (vmaFindMemoryTypeIndexForBufferInfo(c->vma, &bi, &ai, &type) != VK_SUCCESS) return 0;
+    VkDeviceSize heap = c->mem_props.memoryHeaps[c->mem_props.memoryTypes[type].heapIndex].size;
+    VkDeviceSize block = heap <= (1ull << 30) ? heap / 8 : c->vma_block;   // VmaAllocator_T::CalcPreferredBlockSize
+    if (n > block / 2) return 0;
+    VkDeviceBufferMemoryRequirements q = {.sType = VK_STRUCTURE_TYPE_DEVICE_BUFFER_MEMORY_REQUIREMENTS,
+                                          .pCreateInfo = &bi};
+    VkMemoryDedicatedRequirements dr = {.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS};
+    VkMemoryRequirements2 mr = {.sType = VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2, .pNext = &dr};
+    vkGetDeviceBufferMemoryRequirements(c->device, &q, &mr);
+    if (dr.prefersDedicatedAllocation || dr.requiresDedicatedAllocation) return 0;
+    ai.flags = VMA_ALLOCATION_CREATE_NEVER_ALLOCATE_BIT, ai.memoryTypeBits = 1u << type;
+    VkBuffer b;
+    VmaAllocation a;
+    if (vmaCreateBuffer(c->vma, &bi, &ai, &b, &a, NULL) != VK_SUCCESS) return 0;
+    vmaDestroyBuffer(c->vma, b, a);
+    return 1;
 }
 
 // Whether a mirror of n bytes fits m, with taken bytes already promised to other pools (mirror_retry_pass); why, when
 // not NULL, gets the reason it does not. An eighth of the driver's VRAM budget stays free for textures and render
 // targets; the system's memory has a line of its own, mirror_floor, below the reserve the optional users stop at
 // (host_room_raw).
-static int mirror_fits(const VkCtx *c, const MirrorRoom *m, uint64_t n, uint64_t taken, char *why, size_t wn) {
+// The driver's use (heapUsage) and VMA's blockBytes count whole blocks with their free space: on a full card that
+// refused every mirror, even a 0.0 MiB one ("6503 of 7368 MiB in use" on an 8 GB card), while the blocks held room for
+// it. A mirror that fits free space in a block (mirror_in_block, tried for mirror_create: create) adds no device
+// memory, so the VRAM test counts the allocations instead: the free space inside the blocks is taken off the use, and
+// the eighth stays reserved against what the allocations hold. A mirror that needs a new block is tested against the
+// whole blocks, as before. The retry pass (create 0) counts the allocations for every pool and leaves the trial to
+// mirror_create, which tests again.
+static int mirror_fits(const VkCtx *c, const MirrorRoom *m, uint64_t n, uint64_t taken, int create, char *why,
+                       size_t wn) {
+    int inblock = 0;
     if (m->vram && m->used + taken + n + m->budget / 8 > m->budget) {
-        if (why)
-            snprintf(why, wn, "its %.1f MiB mirror does not fit the VRAM budget (%.0f of %.0f MiB in use)",
-                     n / 1048576.0, m->used / 1048576.0, m->budget / 1048576.0);
-        return 0;
+        inblock = !create || mirror_in_block(c, n);
+        if (!inblock || m->used - m->free + taken + n + m->budget / 8 > m->budget) {
+            if (why)
+                snprintf(why, wn, "its %.1f MiB mirror does not fit the VRAM budget (%.0f of %.0f MiB in use, %.0f "
+                         "MiB of it free inside VMA's blocks, %.0f of that in the texture pool's; %s)", n / 1048576.0,
+                         m->used / 1048576.0, m->budget / 1048576.0, m->free / 1048576.0,
+                         tex_pool_free_bytes() / 1048576.0,
+                         inblock ? "the mirror fits a block" : "no free range of a block takes the mirror");
+            return 0;
+        }
     }
     // A mirror that finds no space in VMA's blocks makes a new one (vk_device.c: TOTK_VMA_BLOCK_MIB, 256), and the
     // block's whole size is what the commit grows by, so a whole block has to fit above the floor.
@@ -2526,6 +2596,7 @@ static int mirror_fits(const VkCtx *c, const MirrorRoom *m, uint64_t n, uint64_t
                      n / 1048576.0, room / 1048576.0, mirror_floor / 1048576.0);
         return 0;
     }
+    if (inblock && create) plat_inc64(&m_inblock_n), plat_add64(&m_inblock_bytes, (int64_t)n);
     return 1;
 }
 
@@ -2553,8 +2624,8 @@ static void mirror_create(PoolRec *r) {
     if (r1 >= SNAP_REGIONS) return refuse(r, MR_UNTRACKED, "outside the write-watched address space");
     MirrorRoom room;
     mirror_room(&room);
-    char why[160];
-    if (!mirror_fits(c, &room, n, 0, why, sizeof why)) return refuse(r, MR_BUDGET, why);
+    char why[256];
+    if (!mirror_fits(c, &room, n, 0, 1, why, sizeof why)) return refuse(r, MR_BUDGET, why);
     plat_mutex_lock(&gen_lock);
     mrep.sync_queries += snap_regions(r0, r1, mepoch);
     int untracked = 0;
@@ -3328,7 +3399,7 @@ static void mirror_retry_pass(void) {
         PoolRec *r = rlist[i];
         uint64_t n = r->import_hi - r->import_lo;
         if (r->dying || frame < r->rafter || (given && taken + n > RETRY_PASS_BYTES) ||
-            !mirror_fits(c, &room, n, taken, NULL, 0)) {
+            !mirror_fits(c, &room, n, taken, 0, NULL, 0)) {
             i++;
             continue;
         }
@@ -3937,18 +4008,24 @@ static void mirror_log(uint64_t frame) {
         snprintf(ver, sizeof ver, "; verify: pages compared %lld, skipped %lld (written since), mismatches %lld",
                  (long long)plat_xchg64(&v_pages, 0), (long long)plat_xchg64(&v_skipped, 0),
                  (long long)plat_xchg64(&v_mismatch, 0));
+    // The mirrors let into free space of VMA's blocks past a VRAM test the whole blocks failed (mirror_fits), and the
+    // free space inside VMA's device-local blocks now, which the VRAM budget's use counts as taken.
+    char inblock[192];
+    snprintf(inblock, sizeof inblock, "; in free block space past the VRAM test %lld (%.1f MiB); %.0f MiB free inside "
+             "VMA's device-local blocks, %.0f of it in the texture pool's", (long long)m_inblock_n, m_inblock_bytes / M,
+             vma_free_in_blocks(vk_ctx()) / M, tex_pool_free_bytes() / M);
     rt_log("mem: mirror frame %llu: pools %lld, %.1f MiB device-local; stay imported: budget %lld (%.1f MiB), untracked "
            "%lld, overlapping %lld, failed %lld, retried %lld, made %lld; per frame: submits %.2f, syncs %.1f, upload %.3f MiB in %.1f ranges, "
            "first use %.2f pools %.3f MiB, write-back %.3f MiB in %.1f ranges, merge %.3f MiB in %.1f dispatches "
            "(snapshots %.3f MiB, new buffers %.2f), flush calls %.1f (%.3f MiB), queries "
-           "%.1f pre-snap (%.1f MiB) + %.1f sync, prologues %.2f, tracking cpu %.3f ms (pre-snap %.3f, syncs %.3f)%s",
+           "%.1f pre-snap (%.1f MiB) + %.1f sync, prologues %.2f, tracking cpu %.3f ms (pre-snap %.3f, syncs %.3f)%s%s",
            (unsigned long long)frame, (long long)m_live_n, m_live_bytes / M, (long long)m_refused_n[MR_BUDGET],
            m_refused_bytes[MR_BUDGET] / M, (long long)m_refused_n[MR_UNTRACKED], (long long)m_refused_n[MR_OVERLAP],
            (long long)m_refused_n[MR_ALLOC], (long long)m_retry_n, (long long)m_retry_made, a.subs / f, a.syncs / f, a.upload_bytes / f / M, a.upload_copies / f,
            a.first_n / f, a.first_bytes / f / M, a.wb_bytes / f / M, a.wb_copies / f, a.merge_bytes / f / M,
            a.merge_dispatches / f, a.snap_bytes / f / M, a.snap_allocs / f, fc / f, fb / f / M,
            a.presnap_queries / f, a.presnap_bytes / f / M, a.sync_queries / f, a.prologues / f, qpc_ms(a.presnap_t + a.sync_t) / f,
-           qpc_ms(a.presnap_t) / f, qpc_ms(a.sync_t) / f, ver);
+           qpc_ms(a.presnap_t) / f, qpc_ms(a.sync_t) / f, ver, inblock);
     rt_log("mem: mirror frame %llu: upload sources per frame, overlaps counted twice: written pages %.3f MiB; flush ranges "
            "%.2f, %.3f MiB, from %.1f flushes of %.3f MiB", (unsigned long long)frame, a.page_bytes / f / M, a.flush_n / f,
            a.flush_bytes / f / M, a.flush_calls / f, a.flush_sum / f / M);
@@ -4368,6 +4445,14 @@ static void tex_pool_init(VkCtx *c, const VkImageCreateInfo *ci) {
         __atomic_store_n(&tex_pool_tried, 1, __ATOMIC_RELEASE);
     }
     plat_rmutex_unlock(&cmd_lock);
+}
+
+// Bytes inside the texture pool's blocks that no texture holds; 0 without the pool (mirror_fits, mirror_log).
+static uint64_t tex_pool_free_bytes(void) {
+    if (!__atomic_load_n(&tex_pool_tried, __ATOMIC_ACQUIRE) || !tex_pool) return 0;
+    VmaStatistics st;
+    vmaGetPoolStatistics(vk_ctx()->vma, tex_pool, &st);
+    return st.blockBytes > st.allocationBytes ? st.blockBytes - st.allocationBytes : 0;
 }
 
 VkResult vk_texture_image(const VkImageCreateInfo *ci, VkImage *img, VmaAllocation *alloc) {
