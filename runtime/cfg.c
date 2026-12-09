@@ -386,6 +386,7 @@ static const char *const known[] = {
     "TEST_OOM",
     "TEST_PAD",
     "TEST_PAD_RUMBLE_MS",
+    "TEST_PAD_STALL",
     "TEST_PREPARE_SHADERS",
     "TEXCHK_PUSH",
     "TEX_ALIAS",
