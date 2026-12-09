@@ -40,6 +40,8 @@ typedef struct { const char *lang; const char *const *text; } Row;
 #define FFX_FILES "amd_fidelityfx_loader_vk.dll, amd_fidelityfx_upscaler_vk.dll"
 
 static const char *const text_en[UI_TEXT_COUNT] = {
+    [UI_MENU_OPTIMIZED_LOADING] = "Optimized loading",
+    [UI_MENU_OPTIMIZED_LOADING_DESC] = "Shortens zone-transition fades and processes more pending actors per update. Shows a dark screen until the destination is ready.",
     SWKBD("Text entry", "Enter a name", "Horse", "OK", "Cancel", "Controller: A = OK, B = Cancel"),
     // The SDL text entry draws with SDL's ASCII debug font, so these three exist in English only (the other rows fall
     // back to it).
@@ -726,6 +728,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
 };
 
 static const char *const text_ru[UI_TEXT_COUNT] = {
+    [UI_MENU_OPTIMIZED_LOADING] = "Оптимизированная загрузка",
+    [UI_MENU_OPTIMIZED_LOADING_DESC] = "Сокращает затемнения при смене зоны и обрабатывает больше объектов за такт. Экран остаётся тёмным, пока новая зона загружается.",
     SWKBD("Ввод текста", "Введите имя", "Лошадь", "ОК", "Отмена", "Контроллер: A — ОК, B — отмена"),
 
     [UI_MENU_TITLE] = "Настройки",
@@ -1413,6 +1417,8 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
 };
 
 static const char *const text_pt_br[UI_TEXT_COUNT] = {
+    [UI_MENU_OPTIMIZED_LOADING] = "Carregamento otimizado",
+    [UI_MENU_OPTIMIZED_LOADING_DESC] = "Encurta as transições entre áreas e processa mais objetos a cada atualização. A tela fica escura até o destino estar pronto.",
     SWKBD("Inserir texto", "Insira um nome", "Cavalo", "OK", "Cancelar", "Controle: A = OK, B = Cancelar"),
 
     [UI_MENU_TITLE] = "Configurações",
@@ -2142,6 +2148,8 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
 // when the menu language is zh-Hans (ui_text.h menu_text). The rows are fixed width, so the strings stay close to the
 // English length; an id without a Chinese entry falls back to English.
 static const char *const text_zh_hans[UI_TEXT_COUNT] = {
+    [UI_MENU_OPTIMIZED_LOADING] = "优化加载",
+    [UI_MENU_OPTIMIZED_LOADING_DESC] = "缩短区域切换时的淡入淡出，每次更新处理更多对象。目的地就绪前保持黑屏。",
     SWKBD("文字输入", "请输入名字", "马儿", "确定", "取消", "手柄：A 确定，B 取消"),
 
     [UI_MENU_TITLE] = "设置",
@@ -2911,6 +2919,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
 
 // German
 static const char *const text_de[UI_TEXT_COUNT] = {
+    [UI_MENU_OPTIMIZED_LOADING] = "Optimierte Ladezeiten",
+    [UI_MENU_OPTIMIZED_LOADING_DESC] = "Verkürzt Überblendungen beim Gebietswechsel und verarbeitet mehr Objekte pro Aktualisierung. Der Bildschirm bleibt dunkel, bis das Ziel bereit ist.",
     SWKBD("Texteingabe", "Gib einen Namen ein", "Pferd", "OK", "Abbrechen", "Controller: A = OK, B = Abbrechen"),
 
     [UI_MENU_TITLE] = "Einstellungen",
@@ -3850,6 +3860,8 @@ static const char *const text_de[UI_TEXT_COUNT] = {
 
 // French
 static const char *const text_fr[UI_TEXT_COUNT] = {
+    [UI_MENU_OPTIMIZED_LOADING] = "Chargement optimisé",
+    [UI_MENU_OPTIMIZED_LOADING_DESC] = "Raccourcit les fondus entre les zones et traite davantage d’objets par mise à jour. L’écran reste sombre jusqu’à ce que la destination soit prête.",
     SWKBD("Saisie de texte", "Entrez un nom", "Cheval", "OK", "Annuler", "Manette : A = OK, B = Annuler"),
 
     [UI_MENU_TITLE] = "Paramètres",
@@ -4812,6 +4824,8 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
 
 // Spanish
 static const char *const text_es[UI_TEXT_COUNT] = {
+    [UI_MENU_OPTIMIZED_LOADING] = "Carga optimizada",
+    [UI_MENU_OPTIMIZED_LOADING_DESC] = "Acorta los fundidos y prepara más actores por actualización al cambiar de zona. Muestra una pantalla negra hasta que el destino está listo.",
     SWKBD("Introducir texto", "Introduce un nombre", "Caballo", "Aceptar", "Cancelar", "Mando: A = Aceptar, B = Cancelar"),
 
     [UI_MENU_TITLE] = "Ajustes",
@@ -5757,6 +5771,8 @@ static const char *const text_es[UI_TEXT_COUNT] = {
 
 // Italian
 static const char *const text_it[UI_TEXT_COUNT] = {
+    [UI_MENU_OPTIMIZED_LOADING] = "Caricamento ottimizzato",
+    [UI_MENU_OPTIMIZED_LOADING_DESC] = "Accorcia le dissolvenze nei cambi di zona ed elabora più oggetti per aggiornamento. Lo schermo resta scuro finché la destinazione è pronta.",
     SWKBD("Inserimento testo", "Inserisci un nome", "Cavallo", "OK", "Annulla", "Controller: A = OK, B = Annulla"),
 
     [UI_MENU_TITLE] = "Impostazioni",
@@ -6704,6 +6720,8 @@ static const char *const text_it[UI_TEXT_COUNT] = {
 
 // Dutch
 static const char *const text_nl[UI_TEXT_COUNT] = {
+    [UI_MENU_OPTIMIZED_LOADING] = "Geoptimaliseerd laden",
+    [UI_MENU_OPTIMIZED_LOADING_DESC] = "Verkort de beeldovergangen tussen gebieden en verwerkt meer objecten per update. Het scherm blijft donker tot het nieuwe gebied klaar is.",
     SWKBD("Tekstinvoer", "Voer een naam in", "Paard", "OK", "Annuleren", "Controller: A = OK, B = Annuleren"),
 
     [UI_MENU_TITLE] = "Instellingen",
@@ -7633,6 +7651,8 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
 
 // Japanese
 static const char *const text_ja[UI_TEXT_COUNT] = {
+    [UI_MENU_OPTIMIZED_LOADING] = "ロードの最適化",
+    [UI_MENU_OPTIMIZED_LOADING_DESC] = "エリア移動時のフェードを短くし、1回の更新で処理するオブジェクトを増やします。移動先の準備が整うまで画面は暗くなります。",
     SWKBD("文字入力", "名前を入力してください", "ウマ", "OK", "キャンセル", "コントローラー: A = OK、B = キャンセル"),
 
     [UI_MENU_TITLE] = "設定",
@@ -8415,6 +8435,8 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
 
 // Korean
 static const char *const text_ko[UI_TEXT_COUNT] = {
+    [UI_MENU_OPTIMIZED_LOADING] = "로딩 최적화",
+    [UI_MENU_OPTIMIZED_LOADING_DESC] = "지역 이동 시 화면 전환 시간을 줄이고 한 번에 더 많은 오브젝트를 처리합니다. 목적지가 준비될 때까지 화면은 어둡게 유지됩니다.",
     SWKBD("문자 입력", "이름을 입력하세요", "말", "확인", "취소", "컨트롤러: A 확인, B 취소"),
 
     [UI_MENU_TITLE] = "설정",
@@ -9199,6 +9221,8 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
 // Vietnamese: the software keyboard and the whole menu, so the menu and the overlay read Vietnamese when the menu
 // language is vi (ui_text.h menu_text). An id without a Vietnamese entry falls back to English.
 static const char *const text_vi[UI_TEXT_COUNT] = {
+    [UI_MENU_OPTIMIZED_LOADING] = "Tối ưu tải khu vực",
+    [UI_MENU_OPTIMIZED_LOADING_DESC] = "Rút ngắn hiệu ứng chuyển cảnh và xử lý thêm đối tượng trong mỗi lần cập nhật. Màn hình vẫn tối cho đến khi khu vực mới sẵn sàng.",
     SWKBD("Nhập văn bản", "Nhập một cái tên", "Ngựa", "OK", "Hủy", "Tay cầm: A = OK, B = Hủy"),
 
     [UI_MENU_TITLE] = "Cài đặt",

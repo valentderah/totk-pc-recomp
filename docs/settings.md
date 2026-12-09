@@ -105,6 +105,12 @@ Many rows below are developer tools that only act together with another setting 
 | `test_pad_stall` | `<ms>,<s>` makes one update of the `test_pad` gamepad take ms milliseconds every s seconds, as SDL's device detection does when a controller connects or drops. | Only with `test_pad`; checks that no frame waits for a slow SDL gamepad call. | Caution |
 | `test_prepare_shaders` | `1` translates every recorded shader on all usable CPUs during start. | Start takes longer and fills the shader cache folder; the CPU is fully used while it runs. | Caution |
 
+## Gameplay tweaks
+
+| Setting | What it does | Effect of changing it | Safety |
+| --- | --- | --- | --- |
+| `optimized_loading` (default `0`) | Shortens scenery fades and increases the actor loading budget during zone transitions (1.4.3). Shows the game’s animated loading symbol on black when available. | Next start. Respects the selected frame limit. | Caution |
+
 ## Input
 
 | Setting | What it does | Effect of changing it | Safety |

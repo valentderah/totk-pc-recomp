@@ -276,6 +276,7 @@ static const char *const known[] = {
     "NULL_ATTACH",
     "ONE_PER_CORE",
     "OPERATION_MODE",
+    "OPTIMIZED_LOADING",
     "OPTREF_GUARD",
     "OUTPUT_RES",
     "PAD_BACKGROUND",
@@ -448,6 +449,7 @@ static const char *const known[] = {
 
 // The totk.ini section a key cfg_set may write goes to when the file lacks it (totk.ini.example's sections).
 static const struct { const char *key, *section; } sections[] = {
+    {"OPTIMIZED_LOADING", "gameplay tweaks"},
     {"FPS_LIMIT", "frame rate"},
     {"FPS60", "frame rate"},
     {"FRAME_QUEUE", "frame rate"},
@@ -721,6 +723,7 @@ static const CfgMeta metas[] = {
     {"CONTACT_SHADOWS", "0", "0..100", RESTART},
     {"PCSS", "0", "0..200", RESTART},
     // Game
+    {"OPTIMIZED_LOADING", "0", "0|1", RESTART},
     {"FPS_LIMIT", "60", "30|40|45|60|90|120|144|display", LIVE},
     {"FPS60", "1", "0|1", LIVE},
     {"FRAME_QUEUE", "0", "0|1", LIVE},

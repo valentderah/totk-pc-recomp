@@ -1377,3 +1377,10 @@ set spurchime TOTK_HORSE_SPUR_CHIME_FIX 1
 site spurchime main 215028c f9400d00 f9400d00 bd405000 1e203920 1e260009 37f800c9
 #   ldr x0, [x8, #0x18] (Recover); ldr s0, [x0, #0x50] (speed); fsub s0, s9, s0; fmov w9, s0;
 #   tbnz w9, #31, 0x21502a4 (frame < speed: skip Play)
+
+# Restrict the faster actor batches and bounded closing animation to an active zone load.
+set optimizedloading TOTK_OPTIMIZED_LOADING 0
+site optimizedloading main d6f608 39091008 @call:main+3adfcc0 39091008
+site optimizedloading main d6f65c 1e2e1008 @call:main+3adfcd0 d503201f
+site optimizedloading main 993c78 71007e9f f81f0ff0 @call:main+3adfce0 6b10029f f84107f0
+site optimizedloading main 993cbc 71007e9f f81f0ff0 @call:main+3adfce0 6b10029f f84107f0

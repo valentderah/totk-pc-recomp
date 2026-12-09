@@ -35,6 +35,7 @@
 #include "cfg.h"
 #include "fs.h"
 #include "host.h"
+#include "optimized_loading.h"
 #include "input_map.h"
 #include "loadwin.h"
 #include "mods.h"
@@ -592,14 +593,23 @@ static void *read_served(const char *rel, Overlay **base, size_t *n, const char 
 
 // Serves out[0..out_n) (malloc'd, freed here) in place of RomFS file `rel` and of an overlay that replaces it (base):
 // written to <profile>/<sub>/<file name of rel>. `what` names the change in the log. 0 when it cannot be written.
-static int serve_generated(const char *rel, Overlay *base, void *out, size_t out_n, const char *sub, const char *what,
-                           const char *keeps) {
+static int serve_generated_file(const char *rel, Overlay *base, void *out, size_t out_n, const char *sub, const char *what,
+                           const char *keeps, int cache) {
     char dir[2100], file[2200];
     const char *leaf = strrchr(rel, '/') ? strrchr(rel, '/') + 1 : rel;
     need(snprintf(dir, sizeof dir, "%s/%s", rt_config()->profile, sub) < (int)sizeof dir, "generated overlay path");
     need(snprintf(file, sizeof file, "%s/%s", dir, leaf) < (int)sizeof file, "generated overlay path");
     plat_file_mkdir_p(dir);
-    int ok = plat_file_write(file, out, out_n);
+    int ok = 0;
+    if (cache) {
+        PlatFile *existing=open_read(file);
+        if (existing) {
+            void *saved=identity_of(existing).size == out_n ? malloc(out_n) : NULL;
+            ok=saved && read_at(existing,saved,(uint32_t)out_n,0)==(int64_t)out_n && !memcmp(saved,out,out_n);
+            free(saved); plat_file_close(existing);
+        }
+    }
+    if (!ok) ok=cache ? plat_file_write_atomic(file,out,out_n) : plat_file_write(file,out,out_n);
     free(out);
     PlatFile *r = ok ? open_read(file) : NULL;
     if (!r) {
@@ -627,6 +637,11 @@ static int serve_generated(const char *rel, Overlay *base, void *out, size_t out
     }
     rt_log("RomFS overlay: %s (%zu bytes, %s) replaces %s", file, out_n, what, base ? "the mod's file" : "the original");
     return 1;
+}
+
+static int serve_generated(const char *rel, Overlay *base, void *out, size_t out_n, const char *sub, const char *what,
+                           const char *keeps) {
+    return serve_generated_file(rel,base,out,out_n,sub,what,keeps,0);
 }
 
 // ---- the resource size table (restbl.c)
@@ -1116,6 +1131,86 @@ static void overlay_drop(size_t a, size_t b) {
     noverlay -= b - a;
 }
 
+// The symbol and its motion come from the three layouts in the verified 1.4.3 archive.
+typedef struct {
+    char magic[8]; uint32_t count; float period, fps, x, y; uint32_t color;
+    struct { float x, y, radius, keys[9]; } dots[10];
+} ZoneSymbol;
+_Static_assert(sizeof(ZoneSymbol) == 512, "loading symbol cache layout");
+
+static float zone_float(const uint8_t *p) { float x; memcpy(&x, p, sizeof x); return x; }
+
+static void zone_layout_member(const char *name, const uint8_t *p, size_t n, void *ctx) {
+    ZoneSymbol *s = ctx;
+    if (!strcmp(name, "blyt/SaveLoadIcon_00.bflyt") && n == 3080) {
+        s->x = 960.f + zone_float(p+1492) + zone_float(p+1820);
+        s->y = 540.f - zone_float(p+1496) - zone_float(p+1824);
+    } else if (!strcmp(name, "blyt/PaSaveLoadIcon_00.bflyt") && n == 3344) {
+        for (unsigned i = 0; i < 10; ++i) {
+            const uint8_t *pane = p + 1340 + 136*i;
+            s->dots[i].x = zone_float(pane);
+            s->dots[i].y = zone_float(pane+4);
+            s->dots[i].radius = zone_float(pane+32) * .5f;
+        }
+    } else if (!strcmp(name, "anim/PaSaveLoadIcon_00_Loop.bflan") && n == 1636) {
+        uint16_t period; memcpy(&period, p+104, sizeof period); s->period = period;
+        for (unsigned i = 0; i < 10; ++i) memcpy(s->dots[i].keys, p+220+148*i, sizeof s->dots[i].keys);
+    }
+}
+
+static int zone_hash(const void *p, size_t n, const char *sha) {
+    uint8_t digest[32]; char hex[65]; rt_sha256(p,n,digest); hex32(digest,hex);
+    return !strcmp(hex,sha);
+}
+
+static void zone_icon(void) {
+    const char *symbol_sha = "cace9146460fe7cf53c9893e40374863c35da7cbfbd3a57f983dc685de2500a4";
+    char dir[2100], file[2200];
+    if (snprintf(dir,sizeof dir,"%s/quick-loading",rt_config()->profile) >= (int)sizeof dir ||
+        snprintf(file,sizeof file,"%s/loading-symbol.bin",dir) >= (int)sizeof file) return;
+    ZoneSymbol s = {.magic="LDICON01",.count=10,.fps=30,.color=0xffc6fcff};
+    PlatFile *cached = open_read(file);
+    if (cached) {
+        ZoneSymbol saved;
+        int ok = identity_of(cached).size == sizeof saved && read_at(cached,&saved,sizeof saved,0) == sizeof saved &&
+                 zone_hash(&saved,sizeof saved,symbol_sha);
+        plat_file_close(cached);
+        if (ok) { menu_prepare_loading_symbol(&saved,sizeof saved); return; }
+    }
+    size_t n=0, size=0;
+    void *z = read_original("UI/LayoutArchive/Common.Product.140.Nin_NX_NVN.blarc.zs",&n,"keeping the native loading screen");
+    Packs ps = {0};
+    if (z && zone_hash(z,n,"613af5ec5547e27a025d0b603ef91fa48912c5109c1fffb7917276d1fd98d424") && packs_open(&ps)) {
+        uint8_t *raw=pack_unpack(&ps,z,n,&size);
+        if (raw && restbl_sarc_each(raw,size,zone_layout_member,&s) && zone_hash(&s,sizeof s,symbol_sha)) {
+            plat_file_mkdir_p(dir);
+            plat_file_write_atomic(file,&s,sizeof s);
+            menu_prepare_loading_symbol(&s,sizeof s);
+        }
+        free(raw);
+    }
+    packs_close(&ps); free(z);
+}
+
+static void quick_loading_overlay(void) {
+    if (rt_game_version != 143 || !cfg_bool("TOTK_OPTIMIZED_LOADING")) return;
+    static const struct { const char *path, *original; size_t fade; } files[] = {
+        {"Sequence/PrepareScreensOfLoading.module.ainb","0ddccff59e2213954f7963b76a3b3225bbe1b28559c07ce7316f4335b818c722",3916},
+        {"Sequence/CloseLoadingFade.module.ainb","de4486900d4437d9e3978d2e1774eab104318b064a70cc466ee96d15db934d55",6144},
+    };
+    for (size_t j=0; j<sizeof files/sizeof *files; ++j) {
+        const char *keeps="keeping the original scenery fade";
+        Overlay *base; size_t n=0;
+        uint8_t *raw=read_served(files[j].path,&base,&n,keeps);
+        if (!raw || base || n < files[j].fade+sizeof(float) || !zone_hash(raw,n,files[j].original)) { free(raw); continue; }
+        float fade=.05f;
+        memcpy(raw+files[j].fade,&fade,sizeof fade);
+        serve_generated_file(files[j].path,NULL,raw,n,"quick-loading","shorter scenery fade",keeps,1);
+    }
+    zone_icon();
+}
+
+
 // The HUD cap for the canonical shape. An inapplicable cap is full, as in installer/steps.py shape_hud. The generator
 // takes that same shape, so a resolution alias near the one-percent boundary cannot ask for an invalid variant.
 static const char *hud_suffix(unsigned w, unsigned h) {
@@ -1297,6 +1392,7 @@ static void overlay_init(void) {
         if (wide) overlay_load(def, 0, 0);
         else if (plain_ok) overlay_load(plain, 0, 0);
     }
+    quick_loading_overlay();
     restbl_collect();
     int port_layout = port_layout_loaded();
     overlay_contest();
