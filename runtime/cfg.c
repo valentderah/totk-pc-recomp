@@ -370,6 +370,8 @@ static const char *const known[] = {
     "SHOTS_FULL",
     "SHUTTER_FIX",
     "SKIP_CS",
+    "SKIP_FS",
+    "SKIP_VS",
     "SPEED_PROBE",
     "SPIN",
     "SPIN_HANDOFF_US",
