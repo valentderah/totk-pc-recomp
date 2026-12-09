@@ -1103,7 +1103,11 @@ static void stamp_range(uint64_t lo, uint64_t hi, uint32_t g) {
 void vk_guest_written(uint64_t addr, uint64_t size) {
     if (!size || nvn_gpu_only(addr)) return;
     uint64_t lo = addr & ~0xfffull, hi = (addr + size + 0xfff) & ~0xfffull;
-    plat_mutex_lock(&gen_lock);
+    if (!plat_mutex_trylock(&gen_lock)) {
+        uint64_t t0 = plat_now_ns();
+        plat_mutex_lock(&gen_lock);
+        vk_wait_note(VKW_GENLOCK, plat_now_ns() - t0);
+    }
     stamp_range(lo, hi, ++gen_now);
     plat_mutex_unlock(&gen_lock);
 }

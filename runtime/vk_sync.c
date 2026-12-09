@@ -331,7 +331,8 @@ void vk_waits_log(uint64_t frame, int final) {
     static const char *const names[VKW_N] = {
         "done publish", "fence waits past the GPU", "pool teardown drain", "queue lock", "queue lock during a teardown",
         "texture lock (register/release)", "pipeline cache copy", "builds waiting for the copy",
-        "completion callbacks", "completion frees", "upload lock"};
+        "completion callbacks", "completion frees", "upload lock", "guest-written gen lock", "occlusion query read",
+        "occlusion counter write"};
     char buf[1536];
     int k = 0;
     for (int i = 0; i < VKW_N && k < (int)sizeof buf; i++) {

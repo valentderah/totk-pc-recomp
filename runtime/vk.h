@@ -729,6 +729,9 @@ enum {
     VKW_CB,         // completion thread: the callbacks of one wait return (side effects and the frees queued as callbacks)
     VKW_COLLECT,    // completion thread: one vk_mem_collect pass (the cmd_lock wait and the deferred frees)
     VKW_UPLOCK,     // vk_upload_begin taken while another thread held cmd_lock: the wait
+    VKW_GENLOCK,    // vk_guest_written (completion callbacks: GPU writes into guest memory) waiting for gen_lock
+    VKW_OQ_READ,    // occlusion query callback: vkGetQueryPoolResults and the host reset of one segment
+    VKW_OQ_WRITE,   // occlusion query callback: the counter's write into guest memory (a frozen page faults)
     VKW_N
 };
 void vk_wait_note(int which, uint64_t ns);
