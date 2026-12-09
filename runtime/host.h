@@ -380,6 +380,7 @@ int frame_step_realtime(void);                             // the real-time step
 uint64_t frame_step_cap_last_ns(void);                     // its last answer, without reading the setting (any thread)
 uint64_t frame_step_cap_ns(void);                          // with the real-time step: the shortest frame in ns
 double frame_step_limit_hz(void);                         // the frame rate the limit gives (overlay); 0 unknown
+uint64_t frame_player_actor(void);
 int64_t frame_step_world_us(void);                         // game time since the loaded save's first frame, -1 before
                                                            // (TOTK_FPS_LIMIT, live)
 double frame_step_now_s(void);                             // the step the game reads now (s): the one the frame being presented ran with

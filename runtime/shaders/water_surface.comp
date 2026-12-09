@@ -1,0 +1,151 @@
+#version 450
+// Intersect the native depth with the simulated free surface and shade its displaced material.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D scene_tex;
+layout(binding = 1) uniform sampler2D lin_depth;
+layout(binding = 2) uniform sampler2D class_tex;
+layout(binding = 3, rgba16f) uniform writeonly image2D dst;
+layout(push_constant) uniform P {
+    vec4 proj;
+    vec4 size;
+    vec4 world_x, world_z;
+} pc;
+
+ivec2 clamp_px(ivec2 q) { return clamp(q, ivec2(0), ivec2(pc.size.xy) - 1); }
+float dist_at(ivec2 q) { return texelFetch(lin_depth, clamp_px(q), 0).r * pc.proj.z; }   // metres in front of the camera
+
+vec3 view_at(vec2 px, float z) {
+    vec2 ndc = px / pc.size.xy * 2.0 - 1.0;
+    return vec3(ndc.x * z / pc.proj.x, -ndc.y * z / pc.proj.y, -z);
+}
+
+// pixel x, y and 1 / distance of a view-space point
+vec3 to_screen(vec3 v) {
+    float iw = -1.0 / v.z;
+    return vec3((0.5 + 0.5 * v.x * pc.proj.x * iw) * pc.size.x, (0.5 - 0.5 * v.y * pc.proj.y * iw) * pc.size.y, iw);
+}
+
+bool water_pixel(ivec2 q) {
+    vec3 cls = texelFetch(class_tex, clamp_px(q), 0).rgb;
+    return abs(cls.r - 0.2) < 0.035 && cls.g <= 0.3 && cls.b <= 0.3;
+}
+
+// The depth written below is the intersection with the displaced free surface, in metres.
+// The class/depth at its projection back onto the rest surface provides its native material.
+const int wn=49, wc=2401, wp=4;
+struct Tile { vec4 base; float h[wc]; float max_height; float pad[2]; };
+layout(binding=4,std430) buffer Surface {
+    vec4 vertical; vec4 flags;
+    Tile tile[wp]; int shores[wp*wc];
+} waves;
+layout(binding=5,r32f) uniform writeonly image2D displaced_depth;
+struct SurfaceHit { bool valid; float d; float shade; ivec2 donor; };
+float wave_height(int t,vec2 xz) {
+    float cell=waves.tile[t].base.w;
+    vec2 g=clamp((xz-waves.tile[t].base.xy)/cell,vec2(0),vec2(wn-1.0001));
+    ivec2 p=ivec2(g); vec2 f=fract(g); int j=p.y*wn+p.x;
+    vec4 v=vec4(waves.tile[t].h[j],waves.tile[t].h[j+1],waves.tile[t].h[j+wn],waves.tile[t].h[j+wn+1]);
+    // The dry sentinel is outside the physical height range. Extend only to the wet side.
+    v=mix(vec4(0),v,greaterThan(v,vec4(-7)));
+    return mix(mix(v.x,v.y,f.x),mix(v.z,v.w,f.x),f.y);
+}
+vec3 world_to_view(vec3 v) {
+    return pc.world_x.xyz*v.x + waves.vertical.xyz*v.y + pc.world_z.xyz*v.z;
+}
+vec3 camera() { return vec3(pc.world_x.w,waves.vertical.w,pc.world_z.w); }
+bool is_on_screen(vec2 q) { return all(greaterThanEqual(q,vec2(0))) && all(lessThan(q,pc.size.xy)); }
+void observe_shore(ivec2 q) {
+    if(waves.flags.y<.5 || q.x>=wn*wp || q.y>=wn) return;
+    int t=q.x/wn, col=q.x%wn, i=q.y*wn+col; int material=0;
+    vec4 base=waves.tile[t].base;
+    vec3 surface=vec3(base.x+col*base.w,base.z,base.y+q.y*base.w);
+    vec3 v=world_to_view(surface-camera());
+    if(base.w>0. && v.z < -pc.proj.w) {
+        vec2 px=to_screen(v).xy;
+        if(is_on_screen(px)) {
+            ivec2 at=ivec2(px); float sample_d=dist_at(at),delta=-v.z-sample_d;
+            vec3 c=texelFetch(class_tex,at,0).rgb;
+            float collision_y=dot(waves.vertical,vec4(view_at(vec2(at)+.5,sample_d),1))-base.z;
+            if(water_pixel(at) && abs(collision_y)<.16) material=1;
+            // Accept opaque ground just above the plane only. An intervening character, bridge
+            // high above the water, sky, or missing depth is inconclusive and cannot erase a lake.
+            else if(!water_pixel(at) && c.g<=.3 && c.b<=.3 && delta>=-.03 && delta<3. &&
+                    collision_y>-.025 && collision_y<1.2 && sample_d>pc.proj.w) material=-1;
+        }
+    }
+    waves.shores[t*wc+i]=material;
+}
+SurfaceHit intersect_water(ivec2 q,vec2 fp) {
+    SurfaceHit best=SurfaceHit(false,1e30,1.,q);
+    if (texelFetch(class_tex,q,0).g>.3) return best;
+    vec3 eye=camera(), vr=view_at(fp,1.);
+    vec3 ray=vec3(dot(pc.world_x.xyz,vr),dot(waves.vertical.xyz,vr),dot(pc.world_z.xyz,vr));
+    vec3 inv=1./mix(vec3(1e-7),ray,greaterThan(abs(ray),vec3(1e-7)));
+    float original=dist_at(q); bool old_water=water_pixel(q);
+    for(int t=0;t<wp;t++) {
+        vec4 b=waves.tile[t].base;
+        float cell=b.w;
+        if(cell<=0.) continue;
+        float max_wave=waves.tile[t].max_height+.01;
+        vec3 lo=vec3(b.x,b.z-max_wave,b.y),hi=lo+vec3((wn-1)*cell,2.*max_wave,(wn-1)*cell);
+        vec3 a=(lo-eye)*inv,z=(hi-eye)*inv;
+        vec3 low=min(a,z),high=max(a,z);
+        float start=max(pc.proj.w,max(low.x,max(low.y,low.z)));
+        float end=min(best.d,min(high.x,min(high.y,high.z)));
+        if(!old_water && original>0.) end=min(end,original-.008);
+        if(end<=start || end>pc.proj.z) continue;
+        // Walk from the camera toward the back of this world-space tile. At grazing angles a
+        // ray may cross more than once. Keep the first crossing and refine it to subpixel depth.
+        float travel=length(ray.xz)*(end-start);
+        int steps=int(clamp(ceil(travel/(cell*.6)),3.,100.));
+        float last=start; vec3 v=eye+ray*last;
+        float before=v.y-b.z-wave_height(t,v.xz);
+        for(int k=1;k<=steps;k++) {
+            float here=mix(start,end,float(k)/steps); v=eye+ray*here;
+            float after=v.y-b.z-wave_height(t,v.xz);
+            if((before>=0.) != (after>=0.)) {
+                float l=last,r=here;
+                for(int j=0;j<7;j++) {
+                    float m=(l+r)*.5; vec3 u=eye+ray*m;
+                    if((u.y-b.z-wave_height(t,u.xz)>=0.)==(before>=0.)) l=m; else r=m;
+                }
+                float d=(l+r)*.5; vec3 hit=eye+ray*d;
+                vec2 grid=(hit.xz-b.xy)/cell;
+                ivec2 near_node=clamp(ivec2(round(grid)),ivec2(0),ivec2(wn-1));
+                if(waves.tile[t].h[near_node.y*wn+near_node.x] < -7.) break;
+                vec3 rest=world_to_view(vec3(hit.x,b.z,hit.z)-eye);
+                if(rest.z>=-pc.proj.w) break;
+                vec2 px=to_screen(rest).xy;
+                if(!is_on_screen(px)) break;
+                ivec2 at=ivec2(px);
+                float donor_d=dist_at(at);
+                float y=dot(waves.vertical,vec4(view_at(vec2(at)+.5,donor_d),1));
+                if(!water_pixel(at) || abs(y-b.z)>max(.10,donor_d*.0006)) break;
+                if(old_water) {
+                    float old_y=dot(waves.vertical,vec4(vr*original,1));
+                    if(abs(old_y-b.z)>.35 && original<d) break;
+                }
+                vec2 ex=vec2(cell*.5,0);
+                float sx=(wave_height(t,hit.xz+ex)-wave_height(t,hit.xz-ex))/cell;
+                float sz=(wave_height(t,hit.xz+ex.yx)-wave_height(t,hit.xz-ex.yx))/cell;
+                if(abs(hit.y-b.z)+abs(sx)+abs(sz)<.0008) break;
+                float shade=clamp(1.-.55*dot(vec2(sx,sz),waves.flags.zw),.78,1.24);
+                best=SurfaceHit(true,d,shade,at);
+                break;
+            }
+            last=here; before=after;
+        }
+    }
+    return best;
+}
+
+void main() {
+    ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+    if (q.x >= int(pc.size.x) || q.y >= int(pc.size.y)) return;
+    observe_shore(q);
+    SurfaceHit surface = intersect_water(q, vec2(q) + 0.5);
+    float depth = surface.valid ? surface.d / pc.proj.z : texelFetch(lin_depth, q, 0).r;
+    vec3 colour = texelFetch(scene_tex, surface.valid ? surface.donor : q, 0).rgb;
+    imageStore(displaced_depth, q, vec4(depth));
+    imageStore(dst, q, vec4(colour * surface.shade, 1.0));
+}

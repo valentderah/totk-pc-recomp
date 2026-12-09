@@ -433,6 +433,7 @@ static const char *const known[] = {
     "VS_OUTS",
     "WALK_KEY",
     "WALK_SCALE",
+    "WATER_PHYSICS",
     "WB_EAGER",
     "WB_EXACT",
     "WB_FENCE_LIMIT",
@@ -508,6 +509,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"SHADOW_RANGE", "display"},
     {"GRASS_RANGE", "display"},
     {"CONTACT_SHADOWS", "display"},
+    {"WATER_PHYSICS", "display"},
     {"PCSS", "display"},
     {"MODS_DIR", "mods"},
     {"MODS_ORDER", "mods"},
@@ -720,6 +722,7 @@ static const CfgMeta metas[] = {
     {"GRASS_RANGE", "100", "50..400", RESTART},
     {"CONTACT_SHADOWS", "0", "0..100", RESTART},
     {"PCSS", "0", "0..200", RESTART},
+    {"WATER_PHYSICS", "0", "0|1", LIVE},
     // Game
     {"FPS_LIMIT", "60", "30|40|45|60|90|120|144|display", LIVE},
     {"FPS60", "1", "0|1", LIVE},

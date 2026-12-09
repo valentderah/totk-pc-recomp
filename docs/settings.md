@@ -2,6 +2,8 @@
 
 `totk.ini.example` describes the settings for players. This page lists the rest: diagnostics, test hooks, paths and experiments. Set one as `name = value` in `totk.ini`, or as the environment variable `TOTK_NAME`, which wins over the file. Remove the line to go back to the default.
 
+On 1.4.3, `water_physics = 1` in F1 > Screen simulates local displacement and buoyancy on ordinary water. Native fluid contacts drive nearby ripples, including those from independent bodies and projectiles. Link uses the native swim level and equipped items do not displace water. Switch it off at any time to restore the stock surface.
+
 ## Safety
 
 - **Safe**: changes only what the row says, with no effect on stability or saves.
