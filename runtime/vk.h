@@ -284,9 +284,12 @@ void vk_mem_dirty_submit(void);                   // vk_sync_submit, under its l
 // VRAM mirror of buffer-bound pools (vk_memory.c). vk_mirror_on: TOTK_MEMORY=mirror|verify, or the
 // device class is discrete and TOTK_MEMORY is unset or auto; set at device selection. The replay (submitting thread
 // under vk_sync_submit's lock) calls:
-// - VK_MEM_USE at a vertex, index, uniform, storage or indirect binding of a span vk_mem_resolve returned: the pool's
-//   mirror is created on first use and sp.buffer becomes it (same offsets); a pool that stays imported keeps its buffer.
-// - VK_MEM_PICK where a copy, fill or update reads or writes a span: the mirror if the pool has one, never a new one.
+// - VK_MEM_USE(sp, n) at a vertex, index, uniform, storage or indirect binding of a span vk_mem_resolve returned: the
+//   pool's mirror is created on first use and sp.buffer becomes it (same offsets); a pool that stays imported keeps its
+//   buffer. n: the bytes from sp.offset the GPU may read (sp.avail when the command does not bound them), the bytes a
+//   lazy mirror (TOTK_MIRROR_LAZY) then keeps; every range the binding's commands touch must lie inside it.
+// - VK_MEM_PICK(sp, n) where a copy, fill or update reads or writes n bytes of a span: the mirror if the pool has one,
+//   never a new one.
 // - vk_mem_gpu_wrote after recording a GPU write of [sp.offset, sp.offset + size) into sp.buffer: a mirror's bytes go
 //   back to guest memory at the end of the submission. No-op for imported buffers.
 // - vk_mem_mirror_begin at the start of a submission's recording, vk_mem_mirror_end (records the write-backs; returns
@@ -294,10 +297,10 @@ void vk_mem_dirty_submit(void);                   // vk_sync_submit, under its l
 // vk_sync.c records the copies the mirrors' first accesses queued (vk_mem_mirror_pending) into a prologue command
 // buffer with vk_mem_mirror_prologue and submits it right before each part.
 extern int vk_mirror_on;
-void vk_mem_use(VkMemSpan *sp);
-void vk_mem_pick(VkMemSpan *sp);
-#define VK_MEM_USE(sp) do { if (vk_mirror_on && (sp).pool) vk_mem_use(&(sp)); } while (0)
-#define VK_MEM_PICK(sp) do { if (vk_mirror_on && (sp).pool) vk_mem_pick(&(sp)); } while (0)
+void vk_mem_use(VkMemSpan *sp, uint64_t n);
+void vk_mem_pick(VkMemSpan *sp, uint64_t n);
+#define VK_MEM_USE(sp, n) do { if (vk_mirror_on && (sp).pool) vk_mem_use(&(sp), (n)); } while (0)
+#define VK_MEM_PICK(sp, n) do { if (vk_mirror_on && (sp).pool) vk_mem_pick(&(sp), (n)); } while (0)
 // TOTK_SYNC_AHEAD=check (vk_ahead.c): VK_AHEAD_READ after VK_MEM_USE / VK_MEM_PICK notes a binding or copy of
 // [addr, addr+size) that the GPU reads (use: VK_MUSE_*; GPU_WRITE for a write) in place in guest memory: an imported
 // pool without a mirror or shadow. One test of vk_ahead_on when the mode is off.
@@ -425,8 +428,10 @@ void vk_mem_gpu_pending(uint64_t addr, uint64_t size);
 void vk_gpu_written(uint64_t addr, uint64_t size);
 int vk_mem_flush_add_probe(void);        // --probe-vkexec: the flush range list; 0 or the number of the failed check
 uint64_t vk_mem_mirror_uploaded(void);   // --probe-vkexec: bytes copied into mirrors since the last summary line
-int vk_mem_mirror_probe(uint64_t addr);   // --probe-vkexec: the pool at addr gets its mirror as on a first buffer use;
-                                          // 1 when it has one
+// --probe-vkexec: the pool at addr gets its mirror as on a first buffer use of n bytes (0: to the pool's end); 1 when
+// it has one. vk_mem_mirror_lazy: 1 when mirrors keep only the granules used (TOTK_MIRROR_LAZY).
+int vk_mem_mirror_probe(uint64_t addr, uint64_t n);
+int vk_mem_mirror_lazy(void);
 // --probe-vkexec: stage 0 refuses the mirror of the pool at addr for room, as an over-budget first use would (1: it is
 // refused and waits for a retry); stage 1 runs the retry pass with the pool's backoff over (2: it got its mirror).
 // 0: not done (import mode, TOTK_MEM_MIRROR_RETRY=0, or the pool was not in that state).
