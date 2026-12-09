@@ -140,7 +140,9 @@ static int limit_parse(void) {
 
 static void frame_limit_live(void) {
     unsigned v = cfg_version();
-    if (limit_read && v == limit_seen) return;
+    static int finish_horse_call;
+    if (limit_read && v == limit_seen && !finish_horse_call) return;
+    finish_horse_call = horse_call_refresh();
     limit_read = 1;
     limit_seen = v;
     int hz = limit_parse();

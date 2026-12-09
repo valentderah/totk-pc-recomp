@@ -40,6 +40,8 @@ typedef struct { const char *lang; const char *const *text; } Row;
 #define FFX_FILES "amd_fidelityfx_loader_vk.dll, amd_fidelityfx_upscaler_vk.dll"
 
 static const char *const text_en[UI_TEXT_COUNT] = {
+    [UI_MENU_HORSE_CALL] = "Call distant horse",
+    [UI_MENU_HORSE_CALL_DESC] = "On the Surface, whistle for your active registered horse, wherever it is. It approaches from open ground outside your view.",
     SWKBD("Text entry", "Enter a name", "Horse", "OK", "Cancel", "Controller: A = OK, B = Cancel"),
     // The SDL text entry draws with SDL's ASCII debug font, so these three exist in English only (the other rows fall
     // back to it).
@@ -726,6 +728,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
 };
 
 static const char *const text_ru[UI_TEXT_COUNT] = {
+    [UI_MENU_HORSE_CALL] = "Позвать далёкую лошадь",
+    [UI_MENU_HORSE_CALL_DESC] = "Свистните, и ваша зарегистрированная лошадь прибежит с открытого места вне поля зрения. Только на поверхности.",
     SWKBD("Ввод текста", "Введите имя", "Лошадь", "ОК", "Отмена", "Контроллер: A — ОК, B — отмена"),
 
     [UI_MENU_TITLE] = "Настройки",
@@ -1413,6 +1417,8 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
 };
 
 static const char *const text_pt_br[UI_TEXT_COUNT] = {
+    [UI_MENU_HORSE_CALL] = "Chamar cavalo distante",
+    [UI_MENU_HORSE_CALL_DESC] = "Assobie para seu cavalo registrado se aproximar por um local aberto fora da sua visão. Apenas na superfície.",
     SWKBD("Inserir texto", "Insira um nome", "Cavalo", "OK", "Cancelar", "Controle: A = OK, B = Cancelar"),
 
     [UI_MENU_TITLE] = "Configurações",
@@ -2142,6 +2148,8 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
 // when the menu language is zh-Hans (ui_text.h menu_text). The rows are fixed width, so the strings stay close to the
 // English length; an id without a Chinese entry falls back to English.
 static const char *const text_zh_hans[UI_TEXT_COUNT] = {
+    [UI_MENU_HORSE_CALL] = "呼唤远处的马",
+    [UI_MENU_HORSE_CALL_DESC] = "吹口哨让已登记的马从视野外的开阔地跑来。仅限地表。",
     SWKBD("文字输入", "请输入名字", "马儿", "确定", "取消", "手柄：A 确定，B 取消"),
 
     [UI_MENU_TITLE] = "设置",
@@ -2911,6 +2919,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
 
 // German
 static const char *const text_de[UI_TEXT_COUNT] = {
+    [UI_MENU_HORSE_CALL] = "Fernes Pferd rufen",
+    [UI_MENU_HORSE_CALL_DESC] = "Pfeife, damit dein registriertes Pferd von offenem Gelände außerhalb deines Blickfelds kommt. Nur an der Oberfläche.",
     SWKBD("Texteingabe", "Gib einen Namen ein", "Pferd", "OK", "Abbrechen", "Controller: A = OK, B = Abbrechen"),
 
     [UI_MENU_TITLE] = "Einstellungen",
@@ -3850,6 +3860,8 @@ static const char *const text_de[UI_TEXT_COUNT] = {
 
 // French
 static const char *const text_fr[UI_TEXT_COUNT] = {
+    [UI_MENU_HORSE_CALL] = "Appeler un cheval éloigné",
+    [UI_MENU_HORSE_CALL_DESC] = "Sifflez pour que votre cheval enregistré arrive depuis un terrain dégagé hors de vue. À la surface uniquement.",
     SWKBD("Saisie de texte", "Entrez un nom", "Cheval", "OK", "Annuler", "Manette : A = OK, B = Annuler"),
 
     [UI_MENU_TITLE] = "Paramètres",
@@ -4812,6 +4824,8 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
 
 // Spanish
 static const char *const text_es[UI_TEXT_COUNT] = {
+    [UI_MENU_HORSE_CALL] = "Llamar al caballo lejano",
+    [UI_MENU_HORSE_CALL_DESC] = "En la superficie, silba y tu caballo registrado que está fuera de la posta acudirá esté donde esté. Se acerca desde un lugar despejado fuera de tu vista.",
     SWKBD("Introducir texto", "Introduce un nombre", "Caballo", "Aceptar", "Cancelar", "Mando: A = Aceptar, B = Cancelar"),
 
     [UI_MENU_TITLE] = "Ajustes",
@@ -5757,6 +5771,8 @@ static const char *const text_es[UI_TEXT_COUNT] = {
 
 // Italian
 static const char *const text_it[UI_TEXT_COUNT] = {
+    [UI_MENU_HORSE_CALL] = "Chiama il cavallo lontano",
+    [UI_MENU_HORSE_CALL_DESC] = "Fischia per far arrivare il tuo cavallo registrato da uno spazio aperto fuori vista. Solo in superficie.",
     SWKBD("Inserimento testo", "Inserisci un nome", "Cavallo", "OK", "Annulla", "Controller: A = OK, B = Annulla"),
 
     [UI_MENU_TITLE] = "Impostazioni",
@@ -6704,6 +6720,8 @@ static const char *const text_it[UI_TEXT_COUNT] = {
 
 // Dutch
 static const char *const text_nl[UI_TEXT_COUNT] = {
+    [UI_MENU_HORSE_CALL] = "Ver paard roepen",
+    [UI_MENU_HORSE_CALL_DESC] = "Fluit om je geregistreerde paard vanaf open terrein buiten beeld te laten komen. Alleen aan de oppervlakte.",
     SWKBD("Tekstinvoer", "Voer een naam in", "Paard", "OK", "Annuleren", "Controller: A = OK, B = Annuleren"),
 
     [UI_MENU_TITLE] = "Instellingen",
@@ -7633,6 +7651,8 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
 
 // Japanese
 static const char *const text_ja[UI_TEXT_COUNT] = {
+    [UI_MENU_HORSE_CALL] = "遠くの馬を呼ぶ",
+    [UI_MENU_HORSE_CALL_DESC] = "口笛を吹くと、登録した馬が視界の外の開けた場所から駆け寄ります。地上でのみ有効です。",
     SWKBD("文字入力", "名前を入力してください", "ウマ", "OK", "キャンセル", "コントローラー: A = OK、B = キャンセル"),
 
     [UI_MENU_TITLE] = "設定",
@@ -8415,6 +8435,8 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
 
 // Korean
 static const char *const text_ko[UI_TEXT_COUNT] = {
+    [UI_MENU_HORSE_CALL] = "멀리 있는 말 부르기",
+    [UI_MENU_HORSE_CALL_DESC] = "휘파람을 불면 등록한 말이 시야 밖의 탁 트인 곳에서 달려옵니다. 지상에서만 적용됩니다.",
     SWKBD("문자 입력", "이름을 입력하세요", "말", "확인", "취소", "컨트롤러: A 확인, B 취소"),
 
     [UI_MENU_TITLE] = "설정",
@@ -9199,6 +9221,8 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
 // Vietnamese: the software keyboard and the whole menu, so the menu and the overlay read Vietnamese when the menu
 // language is vi (ui_text.h menu_text). An id without a Vietnamese entry falls back to English.
 static const char *const text_vi[UI_TEXT_COUNT] = {
+    [UI_MENU_HORSE_CALL] = "Gọi ngựa ở xa",
+    [UI_MENU_HORSE_CALL_DESC] = "Huýt sáo để ngựa đã đăng ký chạy tới từ nơi trống ngoài tầm nhìn. Chỉ trên mặt đất.",
     SWKBD("Nhập văn bản", "Nhập một cái tên", "Ngựa", "OK", "Hủy", "Tay cầm: A = OK, B = Hủy"),
 
     [UI_MENU_TITLE] = "Cài đặt",

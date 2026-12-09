@@ -1377,3 +1377,14 @@ set spurchime TOTK_HORSE_SPUR_CHIME_FIX 1
 site spurchime main 215028c f9400d00 f9400d00 bd405000 1e203920 1e260009 37f800c9
 #   ldr x0, [x8, #0x18] (Recover); ldr s0, [x0, #0x50] (speed); fsub s0, s9, s0; fmov w9, s0;
 #   tbnz w9, #31, 0x21502a4 (frame < speed: skip Play)
+
+# Optional recall of the registered horse on safe ground on the Surface.
+set horsecall TOTK_HORSE_CALL 0
+site horsecall main 241ba3c 97ee92a1 @call:main+3adfd40 d503201f
+site horsecall main 6286d8 6d580a61 @call:main+3adfd50 6d580a61
+site horsecall main f24010 f9000148 @call:main+3adfd60 f9000148
+site horsecall main 16eae0 52810209 @call:main+3adfd70 52810209
+site horsecall main 271e18c d10103ff @call:main+3adfd80 d10103ff
+site horsecall main c71c44 d10243ff @call:main+3adfd90 d10243ff
+site horsecall main 1fc5380 f9400108 f9400108 b4000208 # loaded optional post-warp pointer is null: use native empty-context return
+site horsecall main 1fc5384 f9402d09 f9402d09 b40001e9 # loaded optional post-warp pointer is null: use native empty-context return

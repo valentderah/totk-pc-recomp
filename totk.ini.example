@@ -657,6 +657,8 @@
 # Gameplay Tweaks: independent live switches.
 [gameplay tweaks]
 # gameplay_tweaks_enabled = 0
+# On game 1.4.3, a whistle can recall the living registered horse currently taken out. Surface only.
+# horse_call = 0
 # gameplay_ultrahand_rotate = 1
 # gameplay_ultrahand_c_axis = 1
 # gameplay_ultrahand_distance = 1
