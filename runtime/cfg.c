@@ -49,6 +49,7 @@ static const char *const known[] = {
     "ASPECT_PATCH",
     "ASSUME_FOCUS",
     "ASTC",
+    "ASTC_BAND",
     "ASTC_BC",
     "ASTC_TIME",
     "ASYNC_PREEMPT",
@@ -607,6 +608,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"TEX_BLOCK_MIB", "performance"},
     {"VMA_BLOCK_MIB", "performance"},
     {"ASTC_BC", "performance"},
+    {"ASTC_BAND", "performance"},
     {"LOD_GUARD", "performance"},
     {"FIX_C0", "performance"},
     {"FIX_ZERO", "performance"},
@@ -842,6 +844,7 @@ static const CfgMeta metas[] = {
     {"TEX_BLOCK_MIB", "64", "0..1024", RESTART},
     {"VMA_BLOCK_MIB", "64", "0..1024", RESTART},
     {"ASTC_BC", "", "0|1", RESTART},
+    {"ASTC_BAND", "1", "0|1", RESTART},
     {"ZSTD_NATIVE", "1", "0|1", RESTART},
     {"ZSTD_CHECK", "0", "0|1", RESTART},
     // crash guards: code patch sets (recomp/patches-v*.txt) over game reads that crash on stale data
