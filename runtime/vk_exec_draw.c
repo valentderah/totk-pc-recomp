@@ -2818,7 +2818,7 @@ static Twin *twin_update(VkExec *ex, const VkTexImage *img) {
             TwinBuf *old = malloc(sizeof *old);
             if (!old) rt_fatal("vk: out of memory (depth twin)");
             *old = (TwinBuf){twin_buf, twin_buf_mem};
-            vk_completion_add(vk_sync_issued() + 1, twin_buf_free, old);
+            vk_completion_add_free(vk_sync_issued() + 1, twin_buf_free, old);
         }
         twin_buf = nb, twin_buf_mem = nm, twin_buf_cap = want;
     }
@@ -2833,7 +2833,7 @@ static Twin *twin_update(VkExec *ex, const VkTexImage *img) {
             Twin *old = malloc(sizeof *old);
             if (!old) rt_fatal("vk: out of memory (depth twin)");
             *old = *t;
-            vk_completion_add(vk_sync_issued() + 1, twin_free, old);
+            vk_completion_add_free(vk_sync_issued() + 1, twin_free, old);
         }
         *t = (Twin){.src = img->image, .w = img->width, .h = img->height, .layers = layers, .fmt = df};
         VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = df,
