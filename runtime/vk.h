@@ -722,6 +722,9 @@ enum {
     VKW_TEX,        // vk_texture_register / vk_texture_release: the wait for a texture lock another thread held
     VKW_PCOPY,      // pipeline cache saves: the vkGetPipelineCacheData copy
     VKW_PBUILD,     // pipeline builds that waited for cache_use (a save's copy held it)
+    VKW_CB,         // completion thread: the callbacks of one wait return (side effects and the frees queued as callbacks)
+    VKW_COLLECT,    // completion thread: one vk_mem_collect pass (the cmd_lock wait and the deferred frees)
+    VKW_UPLOCK,     // vk_upload_begin taken while another thread held cmd_lock: the wait
     VKW_N
 };
 void vk_wait_note(int which, uint64_t ns);

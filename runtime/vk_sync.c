@@ -294,8 +294,9 @@ void vk_waits_log(uint64_t frame, int final) {
     if (final && plat_xchg32(&final_done, 1)) return;
     static const char *const names[VKW_N] = {
         "done publish", "fence waits past the GPU", "pool teardown drain", "queue lock", "queue lock during a teardown",
-        "texture lock (register/release)", "pipeline cache copy", "builds waiting for the copy"};
-    char buf[1024];
+        "texture lock (register/release)", "pipeline cache copy", "builds waiting for the copy",
+        "completion callbacks", "completion frees", "upload lock"};
+    char buf[1536];
     int k = 0;
     for (int i = 0; i < VKW_N && k < (int)sizeof buf; i++) {
         WaitCtr *w = final ? &waits_run[i] : &waits_win[i];
@@ -382,16 +383,21 @@ static void completion_main(void *arg) {
                 __atomic_store_n(&wd_progress_ns, t_ret, __ATOMIC_RELEASE);
             } else t_ret = 0;
         }
+        uint64_t t_cb = 0;
         while (qn && queue[qhead].fence <= reached) {
             Pending p = queue[qhead++];
             qn--;
             plat_mutex_unlock(&st_lock);
+            if (!t_cb) t_cb = plat_now_ns();
             p.fn(p.arg);
             plat_mutex_lock(&st_lock);
         }
+        if (t_cb) vk_wait_note(VKW_CB, plat_now_ns() - t_cb);
         if (reached > done) {
             plat_mutex_unlock(&st_lock);
+            uint64_t t_col = plat_now_ns();
             vk_mem_collect();
+            vk_wait_note(VKW_COLLECT, plat_now_ns() - t_col);
             plat_mutex_lock(&st_lock);
             __atomic_store_n(&done, reached, __ATOMIC_RELEASE);
             plat_cond_broadcast(&cv_done);

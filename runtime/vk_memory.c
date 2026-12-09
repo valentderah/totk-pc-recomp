@@ -338,6 +338,8 @@ int vk_pool_init(pool_t *p) {
     return 1;
 }
 
+static uint32_t msub;                  // the VRAM mirror section's submission number (defined there)
+
 // queued: the replay thread's half of a teardown vk_pool_fini_begin queued (vk_backend.c vk_be_pool_fini).
 static void pool_fini(const pool_t *p, int queued) {
     VkCtx *c = vk_ctx();
@@ -363,6 +365,7 @@ static void pool_fini(const pool_t *p, int queued) {
     }
     plat_mutex_unlock(&pool_lock);
     if (!r) return;
+    const char *store = r->mstate == MS_ON ? "VRAM mirror" : r->smap ? "shadow" : "no copy";   // the slow-drain line
     if (r->smap) shadow_forget(r);
     if (r->kind == POOL_IMPORT) mem_thaw(r->lo, r->size);   // the storage goes back to the guest writable
     // Images cut from this range go first; a used buffer or memory waits until the GPU is done with it, since the
@@ -384,7 +387,7 @@ static void pool_fini(const pool_t *p, int queued) {
                    m ? "a queue marker outside the queue lock" : "the idle queue under the queue lock", m);
             __atomic_store_n(&marker, m, __ATOMIC_RELAXED);
         }
-        uint64_t t0 = plat_now_ns();
+        uint64_t t0 = plat_now_ns(), iss0 = vk_sync_issued(), done0 = vk_sync_fence_done();
         if (marker) {
             vk_upload_flush(0);
             vk_queue_marker_wait();
@@ -396,7 +399,17 @@ static void pool_fini(const pool_t *p, int queued) {
             vk_queue_fini_hold(0);
             vk_queue_unlock();
         }
-        vk_wait_note(VKW_FINI, plat_now_ns() - t0);
+        uint64_t dt = plat_now_ns() - t0;
+        vk_wait_note(VKW_FINI, dt);
+        // The slow drains, for sizing what a per-pool wait would save: the pool's kind and storage, how far the GPU was
+        // behind the submissions then, and when the replay last synced its mirror (submissions before the current one).
+        static volatile int32_t slow_logged;
+        if (dt >= 2000000 && plat_inc32(&slow_logged) <= 32)
+            rt_log("mem: pool teardown drain %.2f ms: %s pool %#llx bytes, %s; submitted %llu, done %llu at the start%s%u",
+                   dt / 1e6, r->kind == POOL_IMPORT ? "import" : "physical", (unsigned long long)r->size,
+                   store, (unsigned long long)iss0,
+                   (unsigned long long)done0, r->mstate == MS_ON ? "; mirror last synced submissions ago: " : "; -",
+                   r->mstate == MS_ON ? __atomic_load_n(&msub, __ATOMIC_RELAXED) - __atomic_load_n(&r->acc_sub, __ATOMIC_RELAXED) : 0u);
     }
     vk_mem_collect();
     // The record, its buffers and its memory outlive the submission being recorded, of any pool kind. The wait above
@@ -4125,7 +4138,11 @@ static void collect_locked(VkCtx *c) {
 
 VkCommandBuffer vk_upload_begin(void) {
     plat_once(&cmd_once, cmd_init, NULL);
-    plat_rmutex_lock(&cmd_lock);
+    if (!plat_rmutex_trylock(&cmd_lock)) {
+        uint64_t t0 = plat_now_ns();
+        plat_rmutex_lock(&cmd_lock);
+        vk_wait_note(VKW_UPLOCK, plat_now_ns() - t0);
+    }
     VkCtx *c = vk_ctx();
     if (!c) rt_fatal("vk: upload before vk_init");
     if (open_active) return open_b.cb;
