@@ -157,6 +157,8 @@ static void ts_submitted(void) {
     ts_n_unsent = 0;
 }
 
+uint64_t vk_gpu_last_end_ns(void) { return ts_last_end_ns > 0 ? (uint64_t)ts_last_end_ns : 0; }
+
 static void ts_read_cb(void *arg) {   // completion thread, in submission order
     TsRead *t = arg;
     VkCtx *c = vk_ctx();

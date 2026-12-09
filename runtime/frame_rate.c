@@ -155,6 +155,9 @@ static void frame_limit_live(void) {
     else rt_log("frame rate: limit at the monitor's refresh rate (60 until the window measures it)");
 }
 
+static _Atomic uint64_t cap_last_ns;   // the last frame_step_cap_ns answer, for other threads
+uint64_t frame_step_cap_last_ns(void) { return atomic_load_explicit(&cap_last_ns, memory_order_relaxed); }
+
 uint64_t frame_step_cap_ns(void) {
     frame_limit_live();
     double hz = limit_hz ? limit_hz : gfx_window_refresh_hz();
@@ -165,7 +168,9 @@ uint64_t frame_step_cap_ns(void) {
     // while the last frame went out with a generated picture: a menu or a fade, which has none, keeps the whole limit.
     // The real-time step follows the game's presents (frame_step_present), so it is the drawn frames' interval.
     if (gfx_frame_gen_live()) hz = hz / 2 < LIMIT_MIN_HZ ? LIMIT_MIN_HZ : hz / 2;
-    return (uint64_t)(1e9 / hz + 0.5);
+    uint64_t ns = (uint64_t)(1e9 / hz + 0.5);
+    atomic_store_explicit(&cap_last_ns, ns, memory_order_relaxed);
+    return ns;
 }
 
 // The frame rate the limit gives, for the performance overlay: the setting, the monitor's rate for "display", 60 at
@@ -258,6 +263,7 @@ static _Atomic uint64_t game_us;   // game time stepped since the first present 
 static uint64_t presents;
 
 int64_t frame_step_world_us(void) { return atomic_load_explicit(&world_us, memory_order_relaxed); }
+double frame_step_now_s(void) { return step_word ? step_now : 1.0 / 60; }
 uint64_t frame_step_ticks(void) { return atomic_load_explicit(&game_us, memory_order_relaxed) * 60 / 1000000; }
 
 static void world_clock(double dt, double step) {
