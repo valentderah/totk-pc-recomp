@@ -16,6 +16,8 @@
 #include "host.h"
 #include "input.h"
 #include "input_map.h"
+#include "pad_gesture.h"
+#include "fs.h"
 #include "input_wsys.h"
 #include "nvn_api.h"
 #include "ui/menu.h"
@@ -849,9 +851,19 @@ static int pad_physical(uint8_t pd[PAD_COUNT]) {
 static uint8_t pad_seen[PAD_COUNT + 1];
 static int16_t trigger_seen[2];
 
-static int pad_read(uint64_t *b, int32_t sl[2], int32_t sr[2]) {
+static PadGesture pad_gestures;
+// Both the game and the F1 renderer sample the same physical pad. Return each
+// classified edge to the reader that saw it, before another sample can clear it.
+static void run_pad_action(PadGestureResult action, int toggle) {
+    if (action.quit) gfx_window_request_close();
+    else if (action.menu || toggle) menu_toggle();
+    else if (action.save && !g_block && !g_menu) quicksave_pad_request();
+}
+
+static int pad_read(uint64_t *b, int32_t sl[2], int32_t sr[2], PadGestureResult *action) {
     uint8_t pd[PAD_COUNT] = {0};
     if (!pad_physical(pd)) {
+        pad_gesture(&pad_gestures, plat_now_ns(), 3, 0, 0, 0);
         memset(pad_seen, 0, sizeof pad_seen);
         memset(trigger_seen, 0, sizeof trigger_seen);
         return 0;
@@ -860,6 +872,14 @@ static int pad_read(uint64_t *b, int32_t sl[2], int32_t sr[2]) {
     pad_seen[PAD_GUIDE] = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_GUIDE);
     trigger_seen[0] = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER);
     trigger_seen[1] = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER);
+    unsigned gestures = (rt_game_version == 143 && cfg_bool("TOTK_PAD_HOLD_SAVE") ? PAD_GESTURE_SAVE : 0) |
+                        (cfg_bool("TOTK_PAD_HOLD_QUIT") ? PAD_GESTURE_QUIT : 0);
+    unsigned raw = (pd[PAD_START] ? 1u : 0u) | (pd[PAD_BACK] ? 2u : 0u);
+    if (gestures || pad_gestures.options || pad_gestures.blocked) {
+        *action = pad_gesture(&pad_gestures, plat_now_ns(), raw, gestures, ikb_foreground(), fs_save_busy());
+        pd[PAD_START] = (action->buttons & 1u) != 0;
+        pd[PAD_BACK] = (action->buttons & 2u) != 0;
+    }
     *b |= input_map_pad_buttons(pd, pad_layout_get());
     stick(SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_LEFTY, stick_dead_get(0), sl);
     stick(SDL_GAMEPAD_AXIS_RIGHTX, SDL_GAMEPAD_AXIS_RIGHTY, stick_dead_get(1), sr);
@@ -1004,13 +1024,14 @@ int input_pad_stick_percent(double pct[2]) {
 static uint64_t g_buttons_last;   // the merged buttons of the last poll (input_buttons_last)
 
 static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
+    PadGestureResult action = {0};
     uint64_t b = 0;
     int32_t sl[2] = {0, 0}, sr[2] = {0, 0};
     plat_mutex_lock(&lock);
     if (!state) start();
     if (state > 0) {
         binds_refresh();
-        if (state == 1) pad_read(&b, sl, sr);
+        if (state == 1) pad_read(&b, sl, sr, &action);
         int pad_used = b || abs(sl[0]) > PAD_USED || abs(sl[1]) > PAD_USED || abs(sr[0]) > PAD_USED ||
                        abs(sr[1]) > PAD_USED, kbm_used = 0;
         if (ikb_foreground()) {
@@ -1123,7 +1144,7 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
     sl[0] = st[0], sl[1] = st[1], sr[0] = st[2], sr[1] = st[3];
     freecam_gate(&b, sl, sr);   // TOTK_FREECAM_PAD steps the free camera, which takes the pad while moving (freecam.c)
     plat_mutex_unlock(&lock);
-    if (toggle) menu_toggle();
+    run_pad_action(action, toggle);
     if (overlay) menu_perf_cycle();
     stick_bits(&b, sl[0], sl[1], B_SL_LEFT);
     stick_bits(&b, sr[0], sr[1], B_SR_LEFT);
@@ -1202,13 +1223,15 @@ void input_poll_ui(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int
 }
 
 int input_pad_read(uint64_t *buttons, int32_t *lx, int32_t *ly) {
+    PadGestureResult action = {0};
     uint64_t b = 0;
     int32_t sl[2] = {0, 0}, sr[2] = {0, 0};
     plat_mutex_lock(&lock);
     if (!state) start();
     if (state > 0) binds_refresh();
-    int ok = state == 1 && pad_read(&b, sl, sr);
+    int ok = state == 1 && pad_read(&b, sl, sr, &action);
     plat_mutex_unlock(&lock);
+    run_pad_action(action, 0);
     *buttons = b;
     *lx = sl[0];
     *ly = sl[1];

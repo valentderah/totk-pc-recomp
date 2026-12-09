@@ -277,6 +277,8 @@ static const char *const known[] = {
     "OPTREF_GUARD",
     "OUTPUT_RES",
     "PAD_BACKGROUND",
+    "PAD_HOLD_QUIT",
+    "PAD_HOLD_SAVE",
     "PAD_LAYOUT",
     "PASS_CRUMBS",
     "PATCH_OUTPUT",
@@ -442,6 +444,8 @@ static const char *const known[] = {
 
 // The totk.ini section a key cfg_set may write goes to when the file lacks it (totk.ini.example's sections).
 static const struct { const char *key, *section; } sections[] = {
+    {"PAD_HOLD_SAVE", "input"},
+    {"PAD_HOLD_QUIT", "input"},
     {"FPS_LIMIT", "frame rate"},
     {"FPS60", "frame rate"},
     {"FRAME_QUEUE", "frame rate"},
@@ -712,6 +716,8 @@ static const CfgMeta metas[] = {
     {"CONTACT_SHADOWS", "0", "0..100", RESTART},
     {"PCSS", "0", "0..200", RESTART},
     // Game
+    {"PAD_HOLD_SAVE", "0", "0|1", LIVE},
+    {"PAD_HOLD_QUIT", "0", "0|1", LIVE},
     {"FPS_LIMIT", "60", "30|40|45|60|90|120|144|display", LIVE},
     {"FPS60", "1", "0|1", LIVE},
     {"FRAME_QUEUE", "0", "0|1", LIVE},

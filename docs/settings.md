@@ -2,6 +2,8 @@
 
 `totk.ini.example` describes the settings for players. This page lists the rest: diagnostics, test hooks, paths and experiments. Set one as `name = value` in `totk.ini`, or as the environment variable `TOTK_NAME`, which wins over the file. Remove the line to go back to the default.
 
+In F1 > Controls, `pad_hold_save = 1` saves with a 650 ms Start hold during valid 1.4.3 gameplay. Independently, `pad_hold_quit = 1` exits after holding Start and Select for two seconds. Releasing the chord early opens F1. A normal tap of either button retains its original action.
+
 ## Safety
 
 - **Safe**: changes only what the row says, with no effect on stability or saves.

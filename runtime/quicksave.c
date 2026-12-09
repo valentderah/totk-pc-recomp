@@ -1,6 +1,6 @@
 // Quick save and quick load, 1.4.3 only (TOTK_QUICKSAVE, live, default 0): one key saves the game at once and another
 // loads that save, F6 and F7 by default as in Half-Life (TOTK_QUICKSAVE_KEY, TOTK_QUICKLOAD_KEY: a key name of
-// input_map.c, or none; live). Keyboard and mouse keys only: a gamepad has no quick save button. No menu shows: quick
+// input_map.c, or none; live). The independent PAD_HOLD_SAVE option also saves on a long Start press. No menu shows: quick
 // save asks the game directly, quick load runs the game's load menu under a held picture.
 //
 // Quick save asks the game for an autosave the way its own event graphs do (the execute of the sequence node
@@ -59,7 +59,7 @@
 #define SAVE_MS 5000                 // the most the game takes from the request to the commit of the save (0.5 s seen)
 #define REQ_FLAGS 0x128ull           // mgr+0x128: the request flags; AUTOSAVE_REQ sets bit 0 of their byte 5
 
-enum { REQ_NONE, REQ_SAVE, REQ_LOAD };
+enum { REQ_NONE, REQ_SAVE, REQ_LOAD, REQ_PAD_SAVE };
 static volatile int32_t g_request;   // REQ_*, set by the keys or a script, taken by quicksave_guest
 static int saving;                   // 1 waiting for the commit of the requested autosave, 2 copying it
 static uint32_t commits_before;
@@ -111,6 +111,16 @@ int quicksave_on(void) {
 void quicksave_request(int load) {
     if (!quicksave_on()) return;
     plat_cas32(&g_request, load ? REQ_LOAD : REQ_SAVE, REQ_NONE);
+}
+
+void quicksave_pad_request(void) {
+    if (RT_V143 && cfg_bool("TOTK_PAD_HOLD_SAVE"))
+        plat_cas32(&g_request, REQ_PAD_SAVE, REQ_NONE);
+}
+
+static int pending_save(void) {
+    int value = __atomic_load_n(&g_request, __ATOMIC_RELAXED);
+    return value == REQ_SAVE || value == REQ_PAD_SAVE;
 }
 
 void quicksave_keys(uint8_t *down, int act) {
@@ -431,20 +441,23 @@ static void guest_locked(Cpu *c);
 
 // Once per game pad read (ov_input.c), with the reading thread's Cpu: quick save
 void quicksave_guest(Cpu *c) {
-    if (!saving && __atomic_load_n(&g_request, __ATOMIC_RELAXED) != REQ_SAVE) return;   // a plain read when idle
+    if (!saving && !pending_save()) return;   // a plain read when idle
     if (!plat_mutex_trylock(&qs_lock)) return;
     guest_locked(c);
     plat_mutex_unlock(&qs_lock);
 }
 
 static void guest_locked(Cpu *c) {
-    if (!saving && __atomic_load_n(&g_request, __ATOMIC_RELAXED) != REQ_SAVE) return;   // a plain read when idle
+    if (!saving && !pending_save()) return;   // a plain read when idle
     if (saving) {
         save_wait();
+        plat_cas32(&g_request, REQ_NONE, REQ_PAD_SAVE);
         plat_cas32(&g_request, REQ_NONE, REQ_SAVE);   // a key pressed while it saves is dropped, not queued
         return;
     }
-    if (plat_cas32(&g_request, REQ_NONE, REQ_SAVE) != REQ_SAVE || !quicksave_on()) return;
+    if (plat_cas32(&g_request, REQ_NONE, REQ_PAD_SAVE) == REQ_PAD_SAVE) {
+        if (!RT_V143 || !cfg_bool("TOTK_PAD_HOLD_SAVE")) return;
+    } else if (plat_cas32(&g_request, REQ_NONE, REQ_SAVE) != REQ_SAVE || !quicksave_on()) return;
     if (m.state != ST_IDLE) return;
     save_start(c);
 }
