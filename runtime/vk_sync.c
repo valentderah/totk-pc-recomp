@@ -289,6 +289,42 @@ void vk_wait_note(int which, uint64_t ns) {
     }
 }
 
+// Completion callbacks by function, for the `waits:` window: the completion thread writes, the log line reads and
+// clears (a callback timed during the clear may be lost). Named in the log by their offset in the executable.
+#define CBF_N 32
+static struct { volatile uintptr_t fn; volatile int64_t n, ns, max; } cbf[CBF_N];
+
+static void cbf_note(void (*fn)(void *), uint64_t ns) {
+    uintptr_t f = (uintptr_t)fn;
+    for (int i = 0; i < CBF_N; i++) {
+        uintptr_t c = __atomic_load_n(&cbf[i].fn, __ATOMIC_RELAXED);
+        if (c && c != f) continue;
+        if (!c) __atomic_store_n(&cbf[i].fn, f, __ATOMIC_RELAXED);
+        plat_inc64(&cbf[i].n);
+        plat_add64(&cbf[i].ns, (int64_t)ns);
+        max64(&cbf[i].max, (int64_t)ns);
+        return;
+    }
+}
+
+static void cbf_log(void) {
+    char buf[1024];
+    int k = 0;
+    for (int round = 0; round < 6; round++) {   // the six with the most time
+        int best = -1;
+        for (int i = 0; i < CBF_N; i++)
+            if (cbf[i].fn && cbf[i].ns >= 0 && (best < 0 || cbf[i].ns > cbf[best].ns)) best = i;
+        if (best < 0 || cbf[best].ns <= 0) break;
+        if (k < (int)sizeof buf)
+            k += snprintf(buf + k, sizeof buf - (size_t)k, "%s+%#llx %lld / %.1f ms / max %.2f ms", round ? "; " : "",
+                          (unsigned long long)(cbf[best].fn - plat_exe_base()), (long long)cbf[best].n,
+                          cbf[best].ns / 1e6, cbf[best].max / 1e6);
+        cbf[best].ns = -1;
+    }
+    for (int i = 0; i < CBF_N; i++) cbf[i].n = 0, cbf[i].ns = 0, cbf[i].max = 0;
+    if (k) rt_log("waits: completion callbacks by function (exe offset: n / sum / max): %s", buf);
+}
+
 void vk_waits_log(uint64_t frame, int final) {
     static int32_t final_done;
     if (final && plat_xchg32(&final_done, 1)) return;
@@ -306,6 +342,7 @@ void vk_waits_log(uint64_t frame, int final) {
                       (long long)n, ns / 1e6, mx / 1e6);
     }
     rt_log("waits: %s frame %llu (n / sum / max): %s", final ? "over the run to" : "at", (unsigned long long)frame, buf);
+    if (!final) cbf_log();
 }
 
 // The completion thread's wait returns (value reached, time), for the late part of fence waits: a waiter takes the
@@ -388,8 +425,10 @@ static void completion_main(void *arg) {
             Pending p = queue[qhead++];
             qn--;
             plat_mutex_unlock(&st_lock);
-            if (!t_cb) t_cb = plat_now_ns();
+            uint64_t t1 = plat_now_ns();
+            if (!t_cb) t_cb = t1;
             p.fn(p.arg);
+            cbf_note(p.fn, plat_now_ns() - t1);
             plat_mutex_lock(&st_lock);
         }
         if (t_cb) vk_wait_note(VKW_CB, plat_now_ns() - t_cb);
