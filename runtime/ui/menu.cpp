@@ -726,6 +726,13 @@ static void row_draw_distance(void) {
     opt_choice_list("TOTK_DRAW_DISTANCE", UI_MENU_DRAW_DISTANCE, vals, names, 4, UI_MENU_DRAW_DISTANCE_DESC);
 }
 
+static void row_clarity(void) {
+    static const char *const vals[] = {"off", "subtle", "balanced", "crystal"};
+    const char *const names[] = {menu_text(UI_MENU_OFF), menu_text(UI_MENU_CLARITY_SUBTLE),
+                                 menu_text(UI_MENU_CLARITY_BALANCED), menu_text(UI_MENU_CLARITY_CRYSTAL)};
+    opt_choice_list("TOTK_CLARITY", UI_MENU_CLARITY, vals, names, 4, UI_MENU_CLARITY_DESC);
+}
+
 static void row_gpu(void) {
     const char *vals[MAX_GPUS + 1], *names[MAX_GPUS + 1];
     char idx[MAX_GPUS][4];
@@ -864,6 +871,7 @@ static void tab_screen(float scale) {
     opt_toggle("TOTK_LOD_STEADY", UI_MENU_LOD_STEADY, UI_MENU_LOD_STEADY_DESC);
     opt_slider("TOTK_PCSS", UI_MENU_PCSS, 0, 200, UI_MENU_PCSS_DESC, 10, "%.0f %%");
     opt_slider("TOTK_CONTACT_SHADOWS", UI_MENU_CONTACT_SHADOWS, 0, 100, UI_MENU_CONTACT_SHADOWS_DESC, 10, "%.0f %%");
+    row_clarity();
     const char *engine = row_scene_upscaler();
     if (strcmp(engine, "off")) {   // the mode serves both engines
         static const UiTextId dlss[] = {UI_MENU_DLSS_DLAA, UI_MENU_DLSS_QUALITY, UI_MENU_DLSS_BALANCED,

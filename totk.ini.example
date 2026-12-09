@@ -363,6 +363,9 @@
 # from one shadow cascade to the next, so it does not step up where a farther cascade begins. Done in the translated
 # shaders (translator patches 0010 and 0017), so the shader cache is rebuilt once after an update. Read at start.
 # pcss = 0
+# Clearer air: off (the game's own fog and bloom), subtle (1.75x fog distance), balanced (2.4x) or crystal (5x).
+# Fog fades further away, the volumetric haze thins and bloom softens; caves get gentler values. Read at start.
+# clarity = off
 
 # The temporal upscaler for the 3D scene: off (the game's own scaling and FXAA), dlss (NVIDIA DLSS, on NVIDIA RTX GPUs
 # with the DLSS model from NVIDIA's DLSS SDK next to the executable: Windows nvngx_dlss.dll next to totk.exe; Linux
