@@ -1026,6 +1026,18 @@ static uint32_t reg_max[RT_ADDRESS_LIMIT >> REG_SHIFT];
 // mirror summary, all consumers together; the queries that found written pages (they also flush TLBs) apart.
 static uint64_t ww_calls, ww_bytes, ww_ticks, ww_dirty_calls, ww_dirty_ticks, ww_pages;
 
+// A full answer (all of gen_pages) may have left written pages: the loops below ask again from just past the last
+// page reported, not from the start of the range. GetWriteWatch and PAGEMAP_SCAN list pages in address order and the
+// reset clears only those listed (gfx_abi_probe.c check_write_watch, "max 2"), so every page before the last one
+// reported is either stamped or was written after the query, which keeps its OS bit for the next query, as any write
+// landing after the loop does. Asking from the start again rescanned the whole range once per 1024 pages: quadratic on
+// a large freshly written range.
+static int ww_next(uint64_t n, uint64_t *lo) {
+    if (n < sizeof gen_pages / sizeof *gen_pages) return 0;
+    *lo = gen_pages[n - 1] + (1ull << GEN_PAGE_SHIFT);
+    return 1;
+}
+
 static uint64_t ww_query(uint64_t addr, uint64_t size) {
     uint64_t t0 = qpc();
     uint64_t n = mem_written_pages(addr, size, gen_pages, sizeof gen_pages / sizeof *gen_pages);
@@ -1102,11 +1114,11 @@ int vk_mem_changed(uint64_t addr, uint64_t size, uint32_t since, uint32_t *now) 
     uint32_t g = ++gen_now;
     int tracked = 1, frozen = 1;
     for (uint64_t a = lo & ~((1ull << REG_SHIFT) - 1); a < hi && frozen; a += 1ull << REG_SHIFT) frozen = mem_frozen(a);
-    while (!frozen) {
-        uint64_t n = ww_query(lo, hi - lo);
+    for (uint64_t q = lo; !frozen && q < hi;) {
+        uint64_t n = ww_query(q, hi - q);
         if (n == UINT64_MAX) { tracked = 0; break; }
         for (uint64_t k = 0; k < n; k++) stamp_page(gen_pages[k], g);
-        if (n < sizeof gen_pages / sizeof *gen_pages) break;   // a full answer may have left pages for the next call
+        if (!ww_next(n, &q)) break;   // a full answer may have left pages for the next call
     }
     int changed = 0;
     for (uint64_t a = lo; tracked && a < hi && !changed; a += 1ull << GEN_PAGE_SHIFT) {
@@ -1147,11 +1159,11 @@ static uint64_t snap_regions(uint64_t r0, uint64_t r1, uint32_t epoch) {
         uint64_t a = r << SNAP_SHIFT, b = (k + 1) << SNAP_SHIFT;
         int tracked = 1;
         if (!g) g = ++gen_now;
-        for (;;) {
-            uint64_t n = ww_query(a, b - a);
+        for (uint64_t q = a; q < b;) {
+            uint64_t n = ww_query(q, b - q);
             if (n == UINT64_MAX) { tracked = 0; break; }
             for (uint64_t j = 0; j < n; j++) stamp_page(gen_pages[j], g);
-            if (n < sizeof gen_pages / sizeof *gen_pages) break;
+            if (!ww_next(n, &q)) break;
         }
         calls++;
         for (uint64_t j = r; j <= k; j++) {
@@ -1286,12 +1298,13 @@ static uint64_t page_hi(const PoolRec *r) { return (r->lo + r->size + 0xfff) & ~
 
 // gen_lock held exclusively. 0: the range is not write-watched.
 static int query_stamp(uint64_t lo, uint64_t hi, uint32_t g) {
-    for (;;) {
-        uint64_t n = ww_query(lo, hi - lo);
+    for (uint64_t q = lo; q < hi;) {
+        uint64_t n = ww_query(q, hi - q);
         if (n == UINT64_MAX) return 0;
         for (uint64_t k = 0; k < n; k++) stamp_page(gen_pages[k], g);
-        if (n < sizeof gen_pages / sizeof *gen_pages) return 1;
+        if (!ww_next(n, &q)) return 1;
     }
+    return 1;
 }
 
 // ---------------------------------------------------------------- TOTK_SYNC_AHEAD=check (vk_ahead.c)
