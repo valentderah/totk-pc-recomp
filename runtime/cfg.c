@@ -241,6 +241,7 @@ static const char *const known[] = {
     "MENU_TEST_SET",
     "MINIMAL_LAYOUT",
     "MIRROR_GAP",
+    "MIRROR_LAZY",
     "MODS_DIR",
     "MODS_DISABLED",
     "MODS_NO_CODE",
