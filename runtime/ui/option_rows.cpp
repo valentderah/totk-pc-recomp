@@ -30,6 +30,7 @@ static const ImU32 kGrey = IM_COL32(110, 110, 102, 255);
 static float g_scale = 1;
 static bool g_focus_req, g_take_first;   // opt_focus_first: requested / this page's first row takes it
 static char g_focus_key[64];             // opt_focus_key: the row that takes the cursor when it is next drawn
+static char g_last_key[64];              // the row that last had the cursor on this page: opt_focus_restore
 static bool g_held;                      // the last row's left / right has been held a while (steppers go faster)
 static float g_bottom;                   // opt_reserve_bottom: kept free under the panes
 static bool g_disable_next;              // opt_disable_next: the next row is greyed out with g_disable_note
@@ -51,7 +52,15 @@ static void desc_set(Desc &d, const char *desc, const char *key, const CfgMeta *
         snprintf(d.text + n, sizeof d.text - n, "\n\n%s", menu_text(UI_MENU_AFTER_RESTART));
 }
 
-void opt_focus_first(void) { g_focus_req = true; }
+void opt_focus_first(void) {
+    g_focus_req = true;
+    g_last_key[0] = 0;   // a new page: the row kept from the last one is not on it
+}
+
+void opt_focus_restore(void) {
+    if (g_last_key[0]) opt_focus_key(g_last_key);
+    else opt_focus_first();
+}
 
 void opt_focus_key(const char *key) { snprintf(g_focus_key, sizeof g_focus_key, "%s", key); }
 
@@ -135,6 +144,7 @@ static int row_text(const char *key, const char *label, const char *desc, const 
         g_take_first = false;
         if (to_key) g_focus_key[0] = 0;
     }
+    if (ImGui::IsItemFocused()) snprintf(g_last_key, sizeof g_last_key, "%s", key);
     bool hov = ImGui::IsItemHovered(), foc = ImGui::IsItemFocused() && ImGui::GetCurrentContext()->NavCursorVisible;
     int step = clicked && !off ? 2 : 0;
     g_held = false;
@@ -447,6 +457,7 @@ int opt_bind_row(const char *key, const char *label, UiTextId desc, const char *
             g_take_first = false;
             if (to_key) g_focus_key[0] = 0;
         }
+        if (ImGui::IsItemFocused()) snprintf(g_last_key, sizeof g_last_key, "%s", id);
         bool hov = ImGui::IsItemHovered(), foc = ImGui::IsItemFocused() && ImGui::GetCurrentContext()->NavCursorVisible;
         row_foc |= foc;
         row_hov |= hov;
