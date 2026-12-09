@@ -381,7 +381,7 @@ static int ensure_init(void) {
     save_quiet = rt_knob("PIPE_SAVE_QUIET", "1") != 0;
     rt_log("vk_pipeline: cache autosave %s builds (TOTK_PIPE_CACHE_LOCK=%s), %s (TOTK_PIPE_SAVE_QUIET=%d)",
            cache_lock ? "holds back" : "runs beside", cl_auto ? "auto" : cl,
-           save_quiet ? "after 3 s without a new pipeline and 5 min since the last save, or after 7 min"
+           save_quiet ? "at exit, and after 3 s without a new pipeline and 30 min since the last save, or after 32 min"
                       : "every 20 s after new pipelines", save_quiet);
     rt_log("vk_pipeline: max push descriptors %u; dynamic vertex input %d, depth clamp %d, polygon mode %d, blend enable %d, "
            "blend equation %d, write mask %d, alpha to coverage %d; cache %s",
@@ -3739,17 +3739,18 @@ static void cache_save(int wait) {
 
 void vk_pipeline_save(void) { cache_save(1); }
 
-// The game never shuts the device down (boot.c and the window end the process), so the cache is saved while it
-// runs, only after new pipelines were built. TOTK_PIPE_SAVE_QUIET=1 (default) saves in a quiet window: 3 s without a
-// new pipeline and SAVE_MIN_MS since the last save (the first counts from the autosave thread's start), or SAVE_CAP_MS
-// since it whatever the builds do; a save during a burst of builds is the one a build meets. Every save writes the
-// whole cache (vkGetPipelineCacheData has no delta), 56-66 MB on 1.4.3, so the minutes keep the writes to a few a
-// session (Savage Wind Recomp device.c pc_saver saves after 30 s, LASRecomp's pipeline_cache_saver every 3 min). A
-// crash loses at most those minutes of cache data, not the pipelines: their keys are appended every 2 s and the next
-// start's prewarm builds them again before play. 0 saves every 20 s after new pipelines, as before. The 500 ms poll is
-// the resolution of "without a new pipeline".
-#define SAVE_MIN_MS 300000ull
-#define SAVE_CAP_MS 420000ull
+// The game never shuts the device down (boot.c and the window end the process), so the cache is saved at exit (the
+// window closed, the guest's ExitProcess) and, as a safety copy, while it runs. TOTK_PIPE_SAVE_QUIET=1 (default) saves
+// in a quiet window: 3 s without a new pipeline and SAVE_MIN_MS since the last save (the first counts from the autosave
+// thread's start), or SAVE_CAP_MS since it whatever the builds do; a save during a burst of builds is the one a build
+// meets. Every save writes the whole cache (vkGetPipelineCacheData has no delta), 56-66 MB on 1.4.3 and over 300 MB on
+// NVIDIA (#1708), while a session adds a few MB to it, so the running saves are rare. The cache file matters little
+// to the next start: the driver keeps its own disk cache of compiled pipelines, and on machine A (RX 9070) the start's
+// prewarm took 7.8 s without pipeline-cache.bin and 8.1 s with it. A crash loses at most those minutes of cache data,
+// not the pipelines: their keys are appended every 2 s and the next start's prewarm builds them again before play.
+// 0 saves every 20 s after new pipelines, as before. The 500 ms poll is the resolution of "without a new pipeline".
+#define SAVE_MIN_MS 1800000ull
+#define SAVE_CAP_MS 1920000ull
 static void autosave_once(void) {
     static uint64_t last_n, last_ms, last_keys, seen_n, last_new_ms;
     if (!P.ready) return;
