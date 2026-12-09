@@ -1377,3 +1377,8 @@ set spurchime TOTK_HORSE_SPUR_CHIME_FIX 1
 site spurchime main 215028c f9400d00 f9400d00 bd405000 1e203920 1e260009 37f800c9
 #   ldr x0, [x8, #0x18] (Recover); ldr s0, [x0, #0x50] (speed); fsub s0, s9, s0; fmov w9, s0;
 #   tbnz w9, #31, 0x21502a4 (frame < speed: skip Play)
+
+# World-map coordinate presentation on 1.4.3. The captured stock values restore the legend when disabled.
+set maplegend TOTK_MAP_CURSOR_COORDINATES 0
+site maplegend main 917ee4 b94cb008 @call:main+3adfc90 b94cb008
+site maplegend main 918498 6d4a23e9 @call:main+3adfca0 6d4a23e9

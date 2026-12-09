@@ -1,5 +1,6 @@
 // Host input sampling (runtime/input.c, with input_win.c or input_sdl.c): SDL3 gamepad and the keyboard as one Switch npad.
 #pragma once
+void map_coordinates_refresh(void);
 #include <stdint.h>
 
 // Bits of libnx HidNpadButton (A=0 B=1 X=2 Y=3 StickL=4 StickR=5 L=6 R=7 ZL=8 ZR=9 Plus=10 Minus=11 Left=12 Up=13 Right=14
@@ -64,6 +65,7 @@ int menu_cursor_camera(void);
 // screen with the focus box (its layout name) and the focused node, 0 with none; the focused screen's shown button of
 // parts layout parts with root pane root (usable_out: it can be pressed), 0 none; the load list's first entry with a
 // save; the focus to node (1 once it is there)
+int menu_ui_world_map_layout(uint64_t layout);
 int menu_ui_open(const char *layout);
 int menu_ui_focus(char *screen, size_t n, uint64_t *node);
 uint64_t menu_ui_button(const char *parts, const char *root, int *usable_out);

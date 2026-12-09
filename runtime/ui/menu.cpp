@@ -1424,6 +1424,7 @@ static void go_to(int tab, const char *key) {
 // read at start; the rows change the order and switches for the next start.
 static void mods_builtin_rows(void) {
     opt_group(UI_MENU_MODS_BUILTIN);
+    if (rt_game_version == 143) opt_toggle("TOTK_MAP_CURSOR_COORDINATES", UI_MENU_MAP_CURSOR_COORDINATES, UI_MENU_MAP_CURSOR_COORDINATES_DESC);
     char fps[64], res[64];
     const char *lim = cfg_value("TOTK_FPS_LIMIT");
     if (!strcmp(lim, "display")) snprintf(fps, sizeof fps, "%s", menu_text(UI_MENU_FPS_DISPLAY));

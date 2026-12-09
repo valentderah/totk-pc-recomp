@@ -604,6 +604,15 @@ static uint64_t pane_find(uint64_t pane, const char *name, int depth) {
     return 0;
 }
 
+// AppMap can present a dungeon floor or the overworld. Read the actual world
+// parts pane, the same visibility chain as the native cursor hit test.
+int menu_ui_world_map_layout(uint64_t layout) {
+    if (!ok_at(layout, LYT_ROOT + 8)) return 0;
+    uint64_t root = rd64(layout + LYT_ROOT);
+    uint64_t world = pane_find(root, "Pa_Map_00", 0);
+    return world && pane_shown(world);
+}
+
 int menu_ui_open(const char *layout) {
     main_range();
     uint64_t sm = screen_mgr();
