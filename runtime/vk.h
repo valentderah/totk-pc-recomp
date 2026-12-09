@@ -757,6 +757,9 @@ void vk_sync_ts_close(VkCommandBuffer cb, int pair, uint64_t fence);
 // Runs fn(arg) on the completion thread once fence is done on the GPU (event writes, counter reports, sync state).
 // Callbacks run in the order they were added, after those of earlier values; a value already done runs at once there.
 void vk_completion_add(uint64_t fence, void (*fn)(void *), void *arg);
+// Completion thread only: the GPU end of the newest timed submission part read so far, on the kern_now_ns clock; 0
+// without calibrated timestamps (TOTK_TRACE=perf or the full overlay turns the timing on).
+uint64_t vk_gpu_last_end_ns(void);
 // Callbacks of a part recorded on another thread: between vk_completion_defer(d) and vk_completion_defer(NULL) the
 // calling thread's vk_completion_add calls collect in d, and vk_completion_flush adds them, in their order, when the
 // part takes its place in the submission (vk_exec.c record_chunks).
