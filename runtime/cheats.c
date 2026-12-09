@@ -426,7 +426,7 @@ static void add_word(Cheat *c, uint32_t v, int *cap) {
 static void parse(char *s, const char *mod) {
     int first = g_n, wcap = 0;
     for (char *line = s; line && *line;) {
-        char *end = strchr(line, '\n'), *next = end ? end + 1 : NULL;
+        char *end = strpbrk(line, "\r\n"), *next = end ? end + 1 : NULL;
         if (end) *end = 0;
         while (*line == ' ' || *line == '\t') line++;
         size_t len = strlen(line);
