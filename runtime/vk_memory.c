@@ -2348,7 +2348,7 @@ static void dirty_frame(uint64_t frame) {
 // range is not write-watched, it overlaps another pool or the allocation fails. The first two and a failed allocation
 // are room that can come back (textures released, other pools freed): those pools get another try later
 // (mirror_retry_pass).
-// - Lazy granules (TOTK_MIRROR_LAZY, default 1; xc2-recomp's XC2_MIRROR_LAZY, MIT): a mirror keeps only the 64 KiB
+// - Lazy granules (TOTK_MIRROR_LAZY=1, default 0; xc2-recomp's XC2_MIRROR_LAZY, MIT): a mirror keeps only the 64 KiB
 //   granules the replay has used as a buffer (PoolRec.gmap). Much of what the CPU writes into a mirrored pool is never
 //   read by the GPU as a buffer (streaming staging areas, texture storage, which textures upload from guest memory),
 //   yet the first use copied the whole pool: about 380 new mirrors after a load, staged on the CPU at 5 GB/s. Now a
@@ -2361,7 +2361,12 @@ static void dirty_frame(uint64_t frame) {
 //   TOTK_MIRROR_LAZY=0: whole-range mirrors; count: granules tracked and logged, copies as with 0. A GPU write into a
 //   granule its binding did not mark (vk_mem_gpu_wrote: the write-back would copy stale mirror bytes over guest memory)
 //   marks it there and counts as missed; verify mode logs the count with the run totals.
+//   Off by default: a reader that declares fewer bytes than the GPU reads gets stale VRAM, which verify mode cannot
+//   see (it skips granules not kept). TOTK_MIRROR_LAZY=poison, for tests: lazy, and the prologue fills every new mirror
+//   with MIRROR_POISON before any granule copy into it, so such a read shows as broken geometry or colours instead of
+//   plausible old bytes.
 #define GRAN_SHIFT 16
+#define MIRROR_POISON 0x7f7f7f7fu   // a huge float, an index out of every range
 #define VERIFY_BYTES (4u << 20)
 #define VERIFY_SAMPLES 64
 #define VERIFY_LOG 16
@@ -2371,6 +2376,9 @@ int vk_mirror_on;
 int vk_mem_census_on;   // vk.h: the TOTK_TRACE=perf dirty census runs (mirror_mode)
 static int mirror_verify;
 static int mirror_lazy;                // TOTK_MIRROR_LAZY: 0 whole-range mirrors, 1 lazy granules, 2 count only
+static int mirror_poison;              // TOTK_MIRROR_LAZY=poison: lazy, new mirrors filled with MIRROR_POISON first
+static PoolRec **pois;                 // mirror_lock: new mirrors the next prologue fills (mirror_poison)
+static int npois, cpois, pois_seal;
 static volatile int64_t m_gran_live, m_gran_run, m_mirror_run, m_gran_missed;   // granule bytes kept: live, over the run;
                                                                                  // mirror bytes made over the run
 static int mirror_gap = 2;             // pre-snap: hot pools at most this many 2 MiB regions apart share one query
@@ -2449,11 +2457,15 @@ static void mirror_mode(int discrete, int host_import) {
         flush_cap = 1;
         rt_log("mem: a pool's flushes copy one span from the lowest to the highest (TOTK_FLUSH_SPAN=1)");
     }
-    const char *lz = cfg_get("TOTK_MIRROR_LAZY");
-    mirror_lazy = !lz || !*lz ? 1 : !strcmp(lz, "count") ? 2 : strcmp(lz, "0") != 0;
-    if (mode && mirror_lazy != 1)
-        rt_log("mem: mirrors copy their whole range on first use (TOTK_MIRROR_LAZY=%s)%s", lz,
-               mirror_lazy == 2 ? "; the granules bindings and copies touch are counted" : "");
+    const char *lz = cfg_value("TOTK_MIRROR_LAZY");
+    mirror_poison = !strcmp(lz, "poison");
+    mirror_lazy = !strcmp(lz, "count") ? 2 : strcmp(lz, "0") != 0;
+    if (mode && mirror_lazy == 1)
+        rt_log("mem: mirrors keep only the 64 KiB granules bindings and copies use (TOTK_MIRROR_LAZY=%s)%s", lz,
+               mirror_poison ? "; new mirrors are filled with 0x7f7f7f7f before their first granule copy (tests)" : "");
+    else if (mode && mirror_lazy == 2)
+        rt_log("mem: mirrors copy their whole range on first use; the granules bindings and copies touch are counted "
+               "(TOTK_MIRROR_LAZY=count)");
     mirror_retry = rt_knob("MEM_MIRROR_RETRY", "1");
     if (!mirror_retry && mode)
         rt_log("mem: pools refused a mirror for room stay imported for the session (TOTK_MEM_MIRROR_RETRY=0)");
@@ -2778,6 +2790,10 @@ static void mirror_create(PoolRec *r) {
         r->gmap = calloc((r->ngran + 63) / 64, sizeof *r->gmap);
         if (mirror_verify && mirror_lazy == 1) r->gsub = calloc(r->ngran, sizeof *r->gsub);
         if (!r->gmap || (mirror_verify && mirror_lazy == 1 && !r->gsub)) rt_fatal("vk: out of memory (mirror granules)");
+        if (mirror_poison) {   // sealed with or before the first granule copy it precedes (vk_mem_mirror_seal)
+            if (npois == cpois) grow((void **)&pois, &cpois, sizeof *pois);
+            pois[npois++] = r;
+        }
     }
     if (mirror_lazy != 1) {   // lazy: each granule's copy on its first use (mirror_touch)
         range_add(&pend, &npend, &cpend, pend_seal, r, 0, n);
@@ -3704,13 +3720,13 @@ void vk_mem_mirror_begin(void) {
 // prologue, whose shadow sync comes first.
 void vk_mem_mirror_seal(void) {
     plat_mutex_lock(&mirror_lock);
-    pend_seal = npend, snl_seal = nsnl;
+    pend_seal = npend, snl_seal = nsnl, pois_seal = npois;
     plat_mutex_unlock(&mirror_lock);
 }
 
 int vk_mem_mirror_pending(void) {
     plat_mutex_lock(&mirror_lock);
-    int n = pend_seal || snl_copied < snl_seal;
+    int n = pend_seal || pois_seal || snl_copied < snl_seal;
     plat_mutex_unlock(&mirror_lock);
     return n;
 }
@@ -3950,7 +3966,7 @@ static void stage_ranges(VkCommandBuffer cb, MRange *a, int n, uint64_t fence) {
 
 void vk_mem_mirror_prologue(VkCommandBuffer cb, uint64_t fence) {
     plat_mutex_lock(&mirror_lock);
-    if (!pend_seal && snl_copied == snl_seal) {
+    if (!pend_seal && !pois_seal && snl_copied == snl_seal) {
         plat_mutex_unlock(&mirror_lock);
         return;
     }
@@ -3963,6 +3979,14 @@ void vk_mem_mirror_prologue(VkCommandBuffer cb, uint64_t fence) {
     mbarrier(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, st,
              VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT |
                  (staged ? VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT : 0));
+    // TOTK_MIRROR_LAZY=poison: the fills go before every copy into these mirrors, which are sealed with them or later
+    if (pois_seal) {
+        for (int i = 0; i < pois_seal; i++) vkCmdFillBuffer(cb, pois[i]->mbuf, 0, VK_WHOLE_SIZE, MIRROR_POISON);
+        mbarrier(cb, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                 VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
+        memmove(pois, pois + pois_seal, sizeof *pois * (size_t)(npois - pois_seal));
+        npois -= pois_seal, pois_seal = 0;
+    }
     if (staged) stage_ranges(cb, pend, pend_seal, fence);
     else {
         uint64_t b0 = mrep.upload_bytes;
@@ -4075,7 +4099,7 @@ void vk_mem_verify_log(void) {
     if (mirror_lazy)
         rt_log("mem: mirror granules over the run (TOTK_MIRROR_LAZY=%s): kept %.1f of %.1f MiB of mirrors made (%.1f%%); "
                "live %.1f of %.1f MiB; GPU writes past their binding's granules %lld",
-               mirror_lazy == 2 ? "count" : "1", m_gran_run / 1048576.0, m_mirror_run / 1048576.0,
+               mirror_lazy == 2 ? "count" : mirror_poison ? "poison" : "1", m_gran_run / 1048576.0, m_mirror_run / 1048576.0,
                m_mirror_run ? 100.0 * (double)m_gran_run / (double)m_mirror_run : 0.0, m_gran_live / 1048576.0,
                m_live_bytes / 1048576.0, (long long)m_gran_missed);
     if (!mirror_verify) return;
@@ -4990,7 +5014,8 @@ void vk_mem_shutdown(void) {
     plat_mutex_lock(&pool_lock);
     for (int i = 0; i < pool_index.n; i++) destroy_rec(c, pool_index.e[i].buf);
     pool_index.n = 0;
-    nm = npend = pend_seal = nwbl = nsnl = snl_seal = snl_copied = ndq = 0;   // mirrors went with their pools
+    // mirrors went with their pools
+    nm = npend = pend_seal = nwbl = nsnl = snl_seal = snl_copied = ndq = npois = pois_seal = 0;
     plat_mutex_lock(&snap_pool_lock);
     for (int i = 0; i < nsnap_pool; i++) vmaDestroyBuffer(c->vma, snap_pool[i].buf, snap_pool[i].alloc);
     nsnap_pool = 0, snap_pool_bytes = 0;
