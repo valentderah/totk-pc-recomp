@@ -187,6 +187,13 @@ static void cache_path_init(void) {
 }
 
 // Cache data whose header names another device or driver is dropped before Vulkan sees it.
+// The driver's serialized size of P.cache when it was last written to the file, or after the load: a save whose size
+// query returns no more than this is skipped, as LASRecomp's vk_pipeline_cache_save does. Without it every start
+// rewrote the whole file (66 MB on the 1.4.3 fairy save) once, since the prewarm's pipelines, all found in the loaded
+// cache, counted as new; and each autosave rewrote it for the few new pipelines (about 57 KB a save in one 97-save
+// session, 5.7 GB written). The caches only grow, so an equal size means nothing new.
+static size_t saved_size;
+
 static void cache_load(VkCtx *c) {
     cache_path_init();
     void *data = NULL;
@@ -216,6 +223,9 @@ static void cache_load(VkCtx *c) {
         if (vkCreatePipelineCache(c->device, &ci, NULL, &P.cache) != VK_SUCCESS) P.cache = VK_NULL_HANDLE;
     }
     free(data);
+    size_t now = 0;   // the driver's own size for the loaded data, which need not equal the file's
+    if (P.cache && ci.initialDataSize && vkGetPipelineCacheData(c->device, P.cache, &now, NULL) == VK_SUCCESS)
+        saved_size = now;
 }
 
 static void keys_open(void);
@@ -371,7 +381,7 @@ static int ensure_init(void) {
     save_quiet = rt_knob("PIPE_SAVE_QUIET", "1") != 0;
     rt_log("vk_pipeline: cache autosave %s builds (TOTK_PIPE_CACHE_LOCK=%s), %s (TOTK_PIPE_SAVE_QUIET=%d)",
            cache_lock ? "holds back" : "runs beside", cl_auto ? "auto" : cl,
-           save_quiet ? "after 3 s without a new pipeline and 30 s since the last save, or after 120 s"
+           save_quiet ? "after 3 s without a new pipeline and 5 min since the last save, or after 7 min"
                       : "every 20 s after new pipelines", save_quiet);
     rt_log("vk_pipeline: max push descriptors %u; dynamic vertex input %d, depth clamp %d, polygon mode %d, blend enable %d, "
            "blend equation %d, write mask %d, alpha to coverage %d; cache %s",
@@ -3697,6 +3707,13 @@ static void cache_save(int wait) {
     for (int tries = 0; tries < 4 && !ok; tries++) {
         size_t need = 0;
         if (vkGetPipelineCacheData(P.device, P.cache, &need, NULL) != VK_SUCCESS || !need) break;
+        if (!tries && need <= saved_size) {   // nothing new since the last write or the load
+            if (locked) plat_mutex_unlock(&cache_use);
+            rt_log("vk_pipeline: cache %s skipped: %.1f MB, not grown since the last write", wait ? "save" : "autosave",
+                   (double)need / 1e6);
+            plat_mutex_unlock(&save_lock);
+            return;
+        }
         size = locked ? need : need + need / 16;
         free(data);
         if (!(data = malloc(size))) break;
@@ -3715,6 +3732,7 @@ static void cache_save(int wait) {
            locked ? "" : " (builds not held back)", ok ? "" : short_n ? ": the cache kept growing, not written" : ": failed");
     if (short_n) rt_log("vk_pipeline: cache copy came up short %d times (VK_INCOMPLETE)", short_n);
     if (ok && !plat_file_write_atomic(P.cache_path, data, size)) rt_log("vk_pipeline: cannot write %s", P.cache_path);
+    else if (ok) saved_size = size;
     free(data);
     plat_mutex_unlock(&save_lock);
 }
@@ -3723,10 +3741,15 @@ void vk_pipeline_save(void) { cache_save(1); }
 
 // The game never shuts the device down (boot.c and the window end the process), so the cache is saved while it
 // runs, only after new pipelines were built. TOTK_PIPE_SAVE_QUIET=1 (default) saves in a quiet window: 3 s without a
-// new pipeline and 30 s since the last save (the first counts from the autosave thread's start, so it misses the
-// boot's builds), or 120 s since it whatever the builds do, as Savage Wind Recomp device.c pc_saver does; a save
-// during a burst of builds is the one a build meets. 0 saves every 20 s after new pipelines, as before. New pipeline
-// keys are appended every 2 s either way. The 500 ms poll is the resolution of "without a new pipeline".
+// new pipeline and SAVE_MIN_MS since the last save (the first counts from the autosave thread's start), or SAVE_CAP_MS
+// since it whatever the builds do; a save during a burst of builds is the one a build meets. Every save writes the
+// whole cache (vkGetPipelineCacheData has no delta), 56-66 MB on 1.4.3, so the minutes keep the writes to a few a
+// session (Savage Wind Recomp device.c pc_saver saves after 30 s, LASRecomp's pipeline_cache_saver every 3 min). A
+// crash loses at most those minutes of cache data, not the pipelines: their keys are appended every 2 s and the next
+// start's prewarm builds them again before play. 0 saves every 20 s after new pipelines, as before. The 500 ms poll is
+// the resolution of "without a new pipeline".
+#define SAVE_MIN_MS 300000ull
+#define SAVE_CAP_MS 420000ull
 static void autosave_once(void) {
     static uint64_t last_n, last_ms, last_keys, seen_n, last_new_ms;
     if (!P.ready) return;
@@ -3749,7 +3772,7 @@ static void autosave_once(void) {
     if (n != seen_n) seen_n = n, last_new_ms = now;
     if (n == last_n) return;
     uint64_t since = now - last_ms;
-    if (since < 120000 && (since < 30000 || now - last_new_ms < 3000)) return;
+    if (since < SAVE_CAP_MS && (since < SAVE_MIN_MS || now - last_new_ms < 3000)) return;
     last_n = n, last_ms = now;
     cache_save(0);
 }
