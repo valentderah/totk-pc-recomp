@@ -339,6 +339,7 @@ int vk_pool_init(pool_t *p) {
 }
 
 static uint32_t msub;                  // the VRAM mirror section's submission number (defined there)
+static PlatMutex shadow_lock;          // the shadow storage section's lock (defined there)
 
 // queued: the replay thread's half of a teardown vk_pool_fini_begin queued (vk_backend.c vk_be_pool_fini).
 static void pool_fini(const pool_t *p, int queued) {
@@ -366,7 +367,17 @@ static void pool_fini(const pool_t *p, int queued) {
     plat_mutex_unlock(&pool_lock);
     if (!r) return;
     const char *store = r->mstate == MS_ON ? "VRAM mirror" : r->smap ? "shadow" : "no copy";   // the slow-drain line
-    if (r->smap) shadow_forget(r);
+    // A shadow's newest reader: the value of the last submission that synced it or carries a deferred copy into it;
+    // touched since the last sync, the submission being recorded may read it too (no value yet).
+    uint64_t s_last = 0;
+    int s_touched = 0;
+    if (r->smap) {
+        plat_mutex_lock(&shadow_lock);
+        s_last = r->suse > r->sdefer ? r->suse : r->sdefer;
+        s_touched = r->stouched;
+        plat_mutex_unlock(&shadow_lock);
+        shadow_forget(r);
+    }
     if (r->kind == POOL_IMPORT) mem_thaw(r->lo, r->size);   // the storage goes back to the guest writable
     // Images cut from this range go first; a used buffer or memory waits until the GPU is done with it, since the
     // guest gets the storage back when this returns.
@@ -378,8 +389,30 @@ static void pool_fini(const pool_t *p, int queued) {
     // upload batch and waits for a queue marker (vk_sync.c vk_queue_marker_wait) with the queue lock released, so the
     // recorder, the present thread and other uploads keep queueing work during the drain; 0 waits for the batch's
     // fence and then vkQueueWaitIdle under the queue lock, as before. Both cover every command submitted before them.
+    // Shadow storage (TOTK_POOL_FINI_LAST=1, default): the GPU reads and writes the shadow, a buffer of ours that
+    // pool_retire frees after the retire value below, never the guest storage; the fence's copy back into guest memory
+    // (vk_gpu_written) finds the pool in the index, which it left above under pool_lock. So the drain of every command
+    // submitted waited for work that cannot touch what the guest gets back: on the 7900X iGPU with shadow storage
+    // (the #1768 path) 4-8 ms a teardown, up to 66 ms, and 4273 teardowns took 11.7 s of one #1768 session. Such a pool
+    // now waits only until `done` passed its newest reader (s_last, callbacks included), most often already the case.
+    // A shadow touched by the recording in progress, or whose reader is not submitted yet, keeps the drain.
+    static int per_pool = -1;
+    if (per_pool < 0) {
+        int m = rt_knob("POOL_FINI_LAST", "1") != 0;
+        rt_log("mem: teardowns of pools with shadow storage wait for %s (TOTK_POOL_FINI_LAST=%d)",
+               m ? "their newest reader only" : "every command submitted", m);
+        __atomic_store_n(&per_pool, m, __ATOMIC_RELAXED);
+    }
     if (queued) vk_upload_flush(0);
-    else if (r->used && r->kind != POOL_VIRT) {
+    else if (r->used && r->kind != POOL_VIRT && r->smap && per_pool && !s_touched && s_last <= vk_sync_issued()) {
+        if (s_last > vk_sync_fence_done()) {
+            uint64_t t0 = plat_now_ns();
+            vk_sync_fence_wait(s_last, UINT64_MAX);
+            vk_wait_note(VKW_FINI, plat_now_ns() - t0);
+        } else {
+            vk_wait_note(VKW_FINI, 0);
+        }
+    } else if (r->used && r->kind != POOL_VIRT) {
         static int marker = -1;
         if (marker < 0) {
             int m = rt_knob("POOL_FINI_MARKER", "1") != 0;
