@@ -147,9 +147,25 @@ static int memory_type(const VkCtx *c, uint32_t bits, VkMemoryPropertyFlags want
     return -1;
 }
 
+// The memory types a host pointer can be imported as (vkGetMemoryHostPointerPropertiesEXT) are asked once and kept:
+// every pool lies in guest memory reserved the same way (memory.c), so the answer is the same for each, and on the
+// NVIDIA driver the query cost as much as the import itself (Metroid Prime 4 Recomp 1542a37: about 25 ms per pool
+// through a save load). A pool whose import fails with the kept types asks again. Pools are created on several game
+// threads without a common lock: the kept answer is one word, read and written atomically.
+static uint32_t host_bits;   // memory types of the last successful query; 0: not asked yet
+static int import_pool_q(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size, uint32_t kept);
+
 // CPU-visible storage: the guest pages themselves become the buffer's memory (VK_EXT_external_memory_host).
 static int import_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
     if (shadow_on) return shadow_pool(c, r, addr, size);
+    uint32_t kept = __atomic_load_n(&host_bits, __ATOMIC_RELAXED);
+    if (import_pool_q(c, r, addr, size, kept)) return 1;
+    return kept && import_pool_q(c, r, addr, size, 0);
+}
+
+// kept: the memory types to import as without asking the driver, failing quietly (import_pool asks again); 0 asks,
+// and keeps the answer on success.
+static int import_pool_q(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size, uint32_t kept) {
     if (!p_host_props)
         p_host_props = (PFN_vkGetMemoryHostPointerPropertiesEXT)vkGetDeviceProcAddr(c->device, "vkGetMemoryHostPointerPropertiesEXT");
     uint64_t al = c->min_imported_host_alignment ? c->min_imported_host_alignment : 0x1000;
@@ -159,8 +175,10 @@ static int import_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
     // TOTK_HEAP_LAZY: the caller's mem_thaw committed the pool's own chunks; an alignment above 4 KiB can widen the
     // import into a neighbouring chunk the game never touched, and the driver refuses reserved pages.
     mem_heap_commit(r->import_lo, n);
-    VkMemoryHostPointerPropertiesEXT hp = {.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
-    VkResult res = p_host_props ? p_host_props(c->device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
+    VkMemoryHostPointerPropertiesEXT hp = {.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT,
+                                           .memoryTypeBits = kept};
+    VkResult res = kept ? VK_SUCCESS
+                 : p_host_props ? p_host_props(c->device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
                                                (void *)(uintptr_t)r->import_lo, &hp)
                                 : VK_ERROR_EXTENSION_NOT_PRESENT;
     if (res != VK_SUCCESS || !hp.memoryTypeBits) {
@@ -172,7 +190,7 @@ static int import_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
     VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .pNext = &eb, .size = n,
                              .usage = pool_usage(c), .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
     if ((res = vkCreateBuffer(c->device, &bi, NULL, &r->buf)) != VK_SUCCESS) {
-        rt_log("vk: pool %#llx: vkCreateBuffer for the import failed (%d)", (unsigned long long)addr, (int)res);
+        if (!kept) rt_log("vk: pool %#llx: vkCreateBuffer for the import failed (%d)", (unsigned long long)addr, (int)res);
         return 0;
     }
     VkMemoryRequirements req;
@@ -180,7 +198,8 @@ static int import_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
     int type = memory_type(c, req.memoryTypeBits & hp.memoryTypeBits,
                            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
     if (type < 0 || req.size > n) {
-        rt_log("vk: pool %#llx: no memory type for the import (buffer %#x, host %#x, size %#llx of %#llx)",
+        if (!kept)
+            rt_log("vk: pool %#llx: no memory type for the import (buffer %#x, host %#x, size %#llx of %#llx)",
                (unsigned long long)addr, req.memoryTypeBits, hp.memoryTypeBits, (unsigned long long)req.size,
                (unsigned long long)n);
         vkDestroyBuffer(c->device, r->buf, NULL);
@@ -194,13 +213,14 @@ static int import_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
                                .memoryTypeIndex = (uint32_t)type};
     if ((res = vkAllocateMemory(c->device, &ai, NULL, &r->mem)) != VK_SUCCESS ||
         (res = vkBindBufferMemory(c->device, r->buf, r->mem, 0)) != VK_SUCCESS) {
-        rt_log("vk: pool %#llx+%#llx: host memory import failed (%d)", (unsigned long long)addr, (unsigned long long)size, (int)res);
+        if (!kept) rt_log("vk: pool %#llx+%#llx: host memory import failed (%d)", (unsigned long long)addr, (unsigned long long)size, (int)res);
         if (r->mem) vkFreeMemory(c->device, r->mem, NULL);
         vkDestroyBuffer(c->device, r->buf, NULL);
         r->buf = VK_NULL_HANDLE;
         r->mem = VK_NULL_HANDLE;
         return 0;
     }
+    if (!kept) __atomic_store_n(&host_bits, hp.memoryTypeBits, __ATOMIC_RELAXED);
     plat_inc32(&n_imports);
     return 1;
 }
