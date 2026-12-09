@@ -965,6 +965,34 @@ class CleanupTest(unittest.TestCase):
     def test_intact_romfs_passes(self):
         self.assertEqual(self.run_cleanup(), 'ok')
 
+    def test_update_preserves_language_changed_after_install(self):
+        path = self.dest / 'totk.ini'
+        path.write_text('[language]\nlang = en-US\nTOTK_LANG = "de"\n', encoding='utf-8-sig')
+        self.ctx.mode = 'update'
+        self.ctx.options = SimpleNamespace(lang=None)
+        self.ctx.state['lang'] = 'en-US'
+        self.ctx.lang = steps.requested_lang(self.ctx)
+        self.assertEqual(self.run_cleanup(), 'ok')
+        self.assertEqual(ini.get_language(path.read_text(encoding='utf-8-sig')), 'de')
+        self.assertEqual(self.ctx.state['lang'], 'de')
+
+    def test_update_language_precedence(self):
+        self.ctx.mode = 'resume'
+        self.ctx.state['lang'] = 'fr'
+        self.ctx.options = SimpleNamespace(lang=None)
+        path = self.dest / 'totk.ini'
+        for content in (None, b'lang = unknown', b'\xff'):
+            if content is not None:
+                path.write_bytes(content)
+            self.assertEqual(steps.requested_lang(self.ctx), 'fr')
+        path.write_text('lang = zh-TW')
+        self.assertEqual(steps.requested_lang(self.ctx), 'zh-Hant')
+        self.ctx.options.lang = 'ja'
+        self.assertEqual(steps.requested_lang(self.ctx), 'ja')
+        self.ctx.options.lang = None
+        self.ctx.mode = 'install'
+        self.assertIsNone(steps.requested_lang(self.ctx))
+
     def test_selected_language_overrides_the_last_duplicate(self):
         path = self.dest / 'totk.ini'
         path.write_text('lang = ru\n[language]\nTOTK_LANG = ja\n[display]\nfps_limit = 60\n')

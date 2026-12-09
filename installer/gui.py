@@ -569,7 +569,7 @@ class App:
         self.match_prefill(state)
         if state is not None:
             self.update_hint.configure(text=self.cat('ui.update_mode'))
-            recorded = ini.canonical_language(state.get('lang'))
+            recorded = ini.installed_language(form.dest.strip(), state)
             if recorded in ini.LANGUAGES and not self.lang_touched:
                 self.vars['lang'].set(self.lang_label(recorded))
         else:

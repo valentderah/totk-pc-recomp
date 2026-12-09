@@ -65,6 +65,21 @@ def get_language(text):
     return None
 
 
+def read_language(dest):
+    """Read the active game language from an install folder, including older aliases."""
+    try:
+        text = (Path(dest) / 'totk.ini').read_text(encoding='utf-8-sig')
+    except (OSError, UnicodeDecodeError):
+        return None
+    return canonical_language(get_language(text))
+
+
+def installed_language(dest, state):
+    """For updates, prefer the player's current supported language to the install record."""
+    current = read_language(dest)
+    return current if current in LANGUAGES else canonical_language(state.get('lang'))
+
+
 def write(dest, lang, example=None):
     """Write dest/totk.ini with lang; an existing file keeps its other lines. Returns the path."""
     path = Path(dest) / 'totk.ini'

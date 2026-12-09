@@ -466,8 +466,11 @@ FONTS_NEED = 32 << 20     # the six BFTTF files and their manifest
 
 
 def requested_lang(ctx):
-    """The language this run uses: --lang, else the one recorded for the install (Check canonicalizes it)."""
-    return ini.canonical_language(getattr(ctx.options, 'lang', None) or ctx.state.get('lang'))
+    """An explicit choice wins. On resume/update the player may have changed the game language."""
+    lang = getattr(ctx.options, 'lang', None)
+    if lang or ctx.mode == 'install':
+        return ini.canonical_language(lang)
+    return ini.installed_language(ctx.dest, ctx.state)
 
 
 def firmware_dir(value):
