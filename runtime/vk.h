@@ -570,6 +570,10 @@ void vk_exec_pool_journal_log(void);
 // the journal does not know the pool (its owner table filled up).
 int vk_exec_pool_held(uint64_t pool, uint64_t serial, uint64_t *owner);
 void vk_mem_collect(void);                         // frees what has completed
+// The completion thread's collect: up to max finished deferred objects destroyed outside cmd_lock; 1 when more are left.
+int vk_mem_reap(int max);
+// on: the completion thread reaps (vk_mem_reap), and the upload flush retires its batches without the deferred frees.
+void vk_mem_reaper(int on);
 // After a failed allocation, on a thread that may hold the texture lock and the upload lock (cmd_lock) but no VMA
 // lock: frees the headroom blocks and the completed upload batches and deferred objects, and requests the release
 // of released textures at the next submit (rt_oom_request).
@@ -727,6 +731,12 @@ enum {
     VKW_TEX,        // vk_texture_register / vk_texture_release: the wait for a texture lock another thread held
     VKW_PCOPY,      // pipeline cache saves: the vkGetPipelineCacheData copy
     VKW_PBUILD,     // pipeline builds that waited for cache_use (a save's copy held it)
+    VKW_CB,         // completion thread: the callbacks of one wait return (side effects and the frees queued as callbacks)
+    VKW_COLLECT,    // completion thread: one vk_mem_collect pass (the cmd_lock wait and the deferred frees)
+    VKW_UPLOCK,     // vk_upload_begin taken while another thread held cmd_lock: the wait
+    VKW_GENLOCK,    // vk_guest_written (completion callbacks: GPU writes into guest memory) waiting for gen_lock
+    VKW_OQ_READ,    // occlusion query callback: vkGetQueryPoolResults and the host reset of one segment
+    VKW_OQ_WRITE,   // occlusion query callback: the counter's write into guest memory (a frozen page faults)
     VKW_N
 };
 void vk_wait_note(int which, uint64_t ns);
@@ -762,6 +772,9 @@ void vk_sync_ts_close(VkCommandBuffer cb, int pair, uint64_t fence);
 // Runs fn(arg) on the completion thread once fence is done on the GPU (event writes, counter reports, sync state).
 // Callbacks run in the order they were added, after those of earlier values; a value already done runs at once there.
 void vk_completion_add(uint64_t fence, void (*fn)(void *), void *arg);
+// The same for a callback that only frees what the GPU no longer uses (no state another thread reads once the value is
+// done): with TOTK_DONE_FIRST it runs after `done` is published, so fence waiters do not wait for the free.
+void vk_completion_add_free(uint64_t fence, void (*fn)(void *), void *arg);
 // Completion thread only: the GPU end of the newest timed submission part read so far, on the kern_now_ns clock; 0
 // without calibrated timestamps (TOTK_TRACE=perf or the full overlay turns the timing on).
 uint64_t vk_gpu_last_end_ns(void);
@@ -775,7 +788,7 @@ void vk_completion_flush(VkDeferred *d);
 void rdoc_init(void);                     // runtime/rdoc.c: TOTK_RDOC debug capture; before vkCreateInstance
 int rdoc_active(void);
 void rdoc_after_present(uint64_t frame);
-void vk_present_drain(void);               // returns once every queued present was submitted to gfx_queue
+void vk_present_drain(void);               // returns once every present queued before the call was submitted to gfx_queue
 int vk_replay_async(void);                 // TOTK_REPLAY_ASYNC (default 0): submissions replay on the replay thread
 void vk_program_release(const prog_t *p);  // GfxBackend.program_release: vk_pipeline.c; weak no-op in vk_backend.c
 void vk_backend_shutdown(void);            // presents, vk_sync_shutdown, vk_mem_shutdown, vk_shutdown in that order

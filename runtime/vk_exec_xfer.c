@@ -227,6 +227,7 @@ static void oq_cb(void *arg) {
         while (j < s->n && j - i < 64 && s->q[j] == s->q[j - 1] + 1) j++;
         // The fence has passed, so a query that is still unavailable will not become available: waiting would block the
         // completion thread, and with it every later callback, for good. It counts as visible (one sample).
+        uint64_t t0 = kern_now_ns();
         VkResult r = vkGetQueryPoolResults(dev, oq_pool, s->q[i], j - i, sizeof v, v, 2 * sizeof v[0],
                                            VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
         if (r != VK_SUCCESS && r != VK_NOT_READY) {
@@ -234,6 +235,7 @@ static void oq_cb(void *arg) {
             rt_fatal("vk: occlusion query results failed (%d)", (int)r);
         }
         vkResetQueryPool(dev, oq_pool, s->q[i], j - i);
+        vk_wait_note(VKW_OQ_READ, kern_now_ns() - t0);
         for (uint32_t k = i; k < j; k++) {
             if (v[2 * (k - i) + 1]) sum += v[2 * (k - i)];
             else {
@@ -248,7 +250,11 @@ static void oq_cb(void *arg) {
     else {
         oq_count += sum;
         if (s->lost && !oq_count) oq_count = 1;
-        if (s->addr) write_counter(s->addr, oq_count);
+        if (s->addr) {
+            uint64_t t0 = kern_now_ns();
+            write_counter(s->addr, oq_count);
+            vk_wait_note(VKW_OQ_WRITE, kern_now_ns() - t0);
+        }
     }
     free(s);
 }

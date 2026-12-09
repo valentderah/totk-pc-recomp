@@ -58,7 +58,12 @@ typedef struct { VkImage image, gen; VkFormat format, gen_format; int w, h, has_
 static PlatMutex pl = PLAT_MUTEX_INIT;
 static PlatCond pcv = PLAT_COND_INIT;   // job queued, job taken, job submitted
 static PresentJob job;
-static int pending, busy, present_thread;
+static int pending, present_thread;
+// Presents queued and presents whose blit was submitted, under pl. vk_present_drain waits for the count queued when it
+// was called: a wait for no present pending or being blitted starved while another thread keeps the slot filled (the next
+// present queued during each blit), and its callers are game threads (pool and texture teardown, texel writes).
+// Metroid Prime 4 Recomp fc1e5e1 saw the movie thread held 13 s in nvnTextureWriteTexels that way.
+static uint64_t p_queued, p_done;
 
 // Sleeps on a high-resolution timer to 1 ms before at, then yields until at: the timer alone wakes up to ~0.5 ms late.
 static void wait_until(uint64_t at) {
@@ -272,13 +277,13 @@ static void present_main(void *arg) {
         while (!pending) plat_cond_wait(&pcv, &pl);
         PresentJob j = job;
         pending = 0;
-        busy = 1;
         plat_cond_broadcast(&pcv);
         plat_mutex_unlock(&pl);
         if (flight_on) vk_thumbs_frame(j.frame);
         vk_reflex_present_frame(j.pid);   // the present of this blit, and the submission after it, are the frame's
         vk_reflex_submit_frame(j.pid);
-        // the frame's last submission, its interpolation included: no submission goes out while busy
+        // the frame's last submission, its interpolation included: no submission goes out before p_done counts this
+        // blit (vk_present_drain)
         uint64_t drawn = j.gen ? vk_sync_issued() : 0;
         int pair = j.gen && vk_present_blit_pair(j.gen, j.gen_format, j.image, j.format, j.w, j.h, j.has_crop ? j.crop : NULL);
         if (!j.gen) vk_present_blit(j.image, VK_IMAGE_LAYOUT_GENERAL, j.format, j.w, j.h, j.has_crop ? j.crop : NULL);
@@ -296,7 +301,7 @@ static void present_main(void *arg) {
             vk_completion_add(f, pt_done, (void *)(uintptr_t)pn);
         }
         plat_mutex_lock(&pl);
-        busy = 0;
+        p_done++;
         plat_cond_broadcast(&pcv);
         plat_mutex_unlock(&pl);
         uint64_t t0 = kern_now_ns();
@@ -336,7 +341,10 @@ static void present_main(void *arg) {
 void vk_present_drain(void) {
     uint64_t p0 = perf_begin();
     plat_mutex_lock(&pl);
-    while (pending || busy) plat_cond_wait(&pcv, &pl);
+    // The presents queued before this call; later ones go on the queue after whatever the caller submits next, as
+    // they would had they been queued after it returned.
+    uint64_t target = p_queued;
+    while (p_done < target) plat_cond_wait(&pcv, &pl);
     plat_mutex_unlock(&pl);
     perf_end(PERF_DRAIN, p0);
 }
@@ -351,7 +359,10 @@ static void present_image(const tex_t *t, const int crop[4], uint64_t at_ns, uin
     vk_mvsurvey_frame();
     vk_mvprev_frame();
     vk_mem_census(frame);
-    if (frame % 1800 == 0) vk_waits_log(frame, 0);
+    // One more `waits:` line when the world clock starts, so the windows after it hold play only, not the load.
+    static int32_t waits_world;
+    if (frame % 1800 == 0 || (!waits_world && frame_step_world_us() >= 0 && !plat_xchg32(&waits_world, 1)))
+        vk_waits_log(frame, 0);
     if (vk_dump_armed) vk_dump_present(frame);
     __atomic_store_n(&gfx_counters.validation_errors, (uint64_t)vk_validation_errors_total(), __ATOMIC_RELAXED);
     const VkTexImage *img = vk_texture_get(t);
@@ -385,6 +396,7 @@ static void present_image(const tex_t *t, const int crop[4], uint64_t at_ns, uin
     while (pending) plat_cond_wait(&pcv, &pl);   // one present in waiting at most
     job = j;
     pending = 1;
+    p_queued++;
     plat_cond_broadcast(&pcv);
     plat_mutex_unlock(&pl);
     if (rdoc_active()) { vk_present_drain(); rdoc_after_present(frame); }
@@ -686,6 +698,7 @@ void gfx_exit_log(void) {
     vk_texture_eager_log();
     vk_mem_shadow_read_log();
     vk_mem_verify_log();
+    vk_waits_log(__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), 0);   // the last window
     vk_waits_log(__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), 1);
     vk_ahead_log_final();
     vk_ahead_log_guards();
