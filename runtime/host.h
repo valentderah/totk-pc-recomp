@@ -317,6 +317,15 @@ void cam_pack_served(void);                                // romfs.c serves the
 uint64_t res_grass_heap_extra_kib(void);                   // TOTK_GRASS_RANGE: added to the HeapDef grass heap; 0 = none
 uint64_t res_grass_heap_extra_bytes(void);                 // the same, added to the application pool, 2 MiB steps
 uint32_t res_grass_cut_px(void);                          // TOTK_GRASS_RANGE: grown grass cut map side; 0 = 128
+// ---- draw distance (draw_distance.c): TOTK_DRAW_DISTANCE
+uint64_t draw_distance_actor_heap_extra_kib(void);         // added to ActorInstanceHeap and Actor; 0 = off
+uint64_t draw_distance_actor_heap_extra_bytes(void);       // the same, added to the application pool, 2 MiB steps
+int draw_distance_pack_build(const char *rel, int is_actor, const void *in, size_t n,
+                             const void *zsdic, size_t zsdic_n, void **out, size_t *out_n);
+                                                            // builds the patched pack (actor or LOD), malloc'd
+int draw_distance_patch_actor_table(void *data, size_t n, int preset); // --probe-draw-distance
+int draw_distance_patch_lod_pack(void *data, size_t n, int preset);   // --probe-draw-distance
+int probe_draw_distance(void);                             // --probe-draw-distance
 uint64_t res_heap_extra_bytes(void);                       // added to the application pool (mem_init), 2 MiB steps
 uint64_t res_heap_extra_kib(void);                         // added to the HeapDef texture heap and its parent; 0 = none
 uint64_t res_tex_heap_extra_bytes(void);                   // TOTK_TEX_HEAP_EXTRA_MB: added to the application pool and

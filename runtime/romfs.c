@@ -1036,7 +1036,8 @@ static void *plain_mod_heapdef(size_t *n, const char **who) {
     return NULL;
 }
 static void heapdef_overlay(void) {
-    if (!res_heap_extra_kib() && !res_tex_heap_extra_bytes() && !res_grass_heap_extra_kib()) return;
+    if (!res_heap_extra_kib() && !res_tex_heap_extra_bytes() && !res_grass_heap_extra_kib()
+        && !draw_distance_actor_heap_extra_kib()) return;
     static const char keeps[] = "the game keeps its own resolution";
     Overlay *base;
     size_t n;
@@ -1072,6 +1073,56 @@ static void camera_overlay(void) {
     free(in);
     free(dic);
     if (ok && serve_generated(CAMPACK, base, out, out_n, "camera", "camera speed", keeps)) cam_pack_served();
+}
+
+// Draw Distance: TOTK_DRAW_DISTANCE scales static actor radii in RSDB/ActorInfo.Product.*.rstbl.byml.zs
+// and widens the LOD middle band in Pack/ResidentCommon.pack.zs. The base is the RomFS original
+// (or a mod's pack if it replaces one of them); the dictionary is Pack/ZsDic.pack.zs.
+// The actor table uses zs.zsdic, the LOD pack uses pack.zsdic; the dict ID is matched automatically.
+#define ACTORINFO_PATTERN "RSDB/ActorInfo.Product."
+#define RESIDENT_COMMON "Pack/ResidentCommon.pack.zs"
+
+static int find_actorinfo_index(void) {
+    for (uint64_t i = 0; i < file_count; i++) {
+        const char *n = entry_name(entry(i));
+        if (!strncmp(n, ACTORINFO_PATTERN, strlen(ACTORINFO_PATTERN)) &&
+            strstr(n, ".rstbl.byml.zs"))
+            return (int)i;
+    }
+    return -1;
+}
+
+static void draw_distance_overlay(void) {
+    if (!draw_distance_actor_heap_extra_kib()) return;
+    static const char keeps[] = "the game keeps its own draw distances";
+    Overlay *base, *dic_base;
+    size_t n, dn;
+    int actor_idx = find_actorinfo_index();
+    if (actor_idx < 0) {
+        rt_log("draw_distance: no ActorInfo table in RomFS; distances stay the game's");
+        return;
+    }
+    const char *actor_name = entry_name(entry((uint64_t)actor_idx));
+    void *in = read_served(actor_name, &base, &n, keeps);
+    void *dic = in ? read_served("Pack/ZsDic.pack.zs", &dic_base, &dn, keeps) : NULL;
+    size_t out_n = 0;
+    void *out = NULL;
+    int ok = in && dic && draw_distance_pack_build(actor_name, 1, in, n, dic, dn, &out, &out_n);
+    free(in);
+    free(dic);
+    if (ok && serve_generated(actor_name, base, out, out_n, "draw_distance", "actor distances", keeps)) {
+        // Also patch the LOD pack
+        in = read_served(RESIDENT_COMMON, &base, &n, keeps);
+        dic = in ? read_served("Pack/ZsDic.pack.zs", &dic_base, &dn, keeps) : NULL;
+        out_n = 0;
+        out = NULL;
+        ok = in && dic && draw_distance_pack_build(RESIDENT_COMMON, 0, in, n, dic, dn, &out, &out_n);
+        free(in);
+        free(dic);
+        if (ok && serve_generated(RESIDENT_COMMON, base, out, out_n, "draw_distance", "LOD scale", keeps)) {
+            rt_log("draw_distance: actor distances and LOD scale patched (TOTK_DRAW_DISTANCE)");
+        }
+    }
 }
 
 // The button prompts' folders (input_prompts_folder) and whether each had a manifest next to romfs-index.bin at start;
@@ -1306,6 +1357,7 @@ static void overlay_init(void) {
     lw_count_end(LW_FILES);
     heapdef_overlay();
     camera_overlay();
+    draw_distance_overlay();
     added_init();
     if (noverlay) qsort(overlays, noverlay, sizeof *overlays, overlay_order);
     for (size_t k = 1; k < noverlay; k++)   // overlay_contest left one per file; the generated ones replace in place
