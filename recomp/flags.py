@@ -33,6 +33,23 @@ KIND_NAME = {'subs': 'sub', 'adds': 'add', 'logic': 'logic'}
 
 ENTRY, CALL, HOOK = 'entry', 'call', 'hook'   # HOOK: (HOOK, i), the callback's flags at hook site i
 
+# FCMP/FCMPE as recomp/simd_c.py emits it (FCCMP has a condition in front of cmp_ and never matches).
+FCMP_DEF = re.compile(r'c->nzcv = cmp_([sd])\(c, (VSF(?:32|64)\(\d+\)), (VSF(?:32|64)\(\d+\)|0)\);')
+# Each condition after an FCMP as one compare of its operands. cmp_s/cmp_d (runtime/simd_fp.h) set NZCV 0110 for
+# a == b, 1000 for a < b, 0010 for a > b and 0011 for unordered, so a condition holds for a subset of these four
+# outcomes, and the C compare below holds for the same subset (a NaN makes ==, <, <=, >= and > false).
+# tests/fcmp_cond_check.py checks the table against COND_xx of cmp_s/cmp_d's NZCV. AL and NV are not listed: their
+# B.cond stays as it is.
+FCMP_COND = {
+    'EQ': '{a} == {b}', 'NE': '!({a} == {b})',
+    'CS': '!({a} < {b})', 'CC': '{a} < {b}',
+    'MI': '{a} < {b}', 'PL': '!({a} < {b})',
+    'VS': '__builtin_isunordered({a}, {b})', 'VC': '!__builtin_isunordered({a}, {b})',
+    'HI': '!({a} <= {b})', 'LS': '{a} <= {b}',
+    'GE': '{a} >= {b}', 'LT': '!({a} >= {b})',
+    'GT': '{a} > {b}', 'LE': '!({a} > {b})',
+}
+
 
 class FlagError(Exception):
     pass
@@ -184,3 +201,16 @@ def plan(effects, succ, calls, exits, through=(), hooks=()):
         if r and r != {ENTRY}:
             p.pre[i] = use(r)
     return p
+
+
+def fcmp_cond(fcmp, cond):
+    """The condition cond (a B.cond's `COND_xx(c)`) right after the FCMP whose C is fcmp, as a compare of the FCMP's
+    operands, or None when either is of another form. The caller makes sure nothing else reaches the B.cond: the
+    FCMP's packed NZCV is still written, for every other reader and for the exits."""
+    d, c = FCMP_DEF.fullmatch(fcmp), COND.fullmatch(cond)
+    if not d or not c or c.group(1) not in FCMP_COND:
+        return None
+    a, b = d.group(2), d.group(3)
+    if b == '0':
+        b = '(float)0' if d.group(1) == 's' else '(double)0'
+    return '(' + FCMP_COND[c.group(1)].format(a=a, b=b) + ')'

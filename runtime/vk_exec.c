@@ -885,7 +885,7 @@ VkBuffer vk_exec_inline_buffer(VkDeviceSize size) {
                              .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
     if (!t || vmaCreateBuffer(vk_ctx()->vma, &bi, &ai, &t->b, &t->a, NULL) != VK_SUCCESS) { free(t); return VK_NULL_HANDLE; }
-    vk_completion_add(x_cur->fence, free_inline_buf, t);
+    vk_completion_add_free(x_cur->fence, free_inline_buf, t);
     return t->b;
 }
 
@@ -1177,7 +1177,7 @@ static void run_job(VkExec *ex) {
         vk_dlaa_exec(ex, &j);
     } else {
         // The scan resolved the scene, its depth and the lighting target without creating entries (vk_texture_revive):
-        // their images now. A lighting target without one leaves the march darkening every pixel.
+        // their images now. A lighting target without one leaves the frame without the march (vk_contact_exec).
         const VkTexImage *si = vk_texture_get(j.scene.tex), *di = vk_texture_get(j.depth.tex);
         const VkTexImage *ui = j.sun.img ? vk_texture_get(j.sun.tex) : NULL;
         j.sun.img = ui, j.sun.image = ui ? ui->image : VK_NULL_HANDLE;
@@ -1501,7 +1501,7 @@ static void views_release(VkExec *ex) {
     if (!l) rt_fatal("vk: out of memory");
     l->n = ex->nviews;
     for (int i = 0; i < ex->nviews; i++) l->v[i] = ((ViewEnt *)ex->views)[i].view;
-    vk_completion_add(ex->fence, free_views, l);
+    vk_completion_add_free(ex->fence, free_views, l);
     ex->nviews = 0;
 }
 

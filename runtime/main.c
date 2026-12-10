@@ -193,41 +193,27 @@ __attribute__((constructor)) static void tick_scale_init(void) { tick_scale = pl
 uint64_t rt_ticks(void) { return plat_scaled(tick_scale, plat_counter()); }
 
 // ---- crash reporter
-typedef struct { uintptr_t host; uint64_t guest; } FnRev;
-static FnRev *fn_rev;
-static uint64_t fn_rev_n;
-
-static int by_host(const void *a, const void *b) {
-    uintptr_t x = ((const FnRev *)a)->host, y = ((const FnRev *)b)->host;
-    return x < y ? -1 : x > y;
-}
-
 // The lifted function that contains a host code address, by the nearest function start below it; 0 outside the lifted
-// code. *host, when given, gets the function's host start.
+// code. *host, when given, gets the function's host start. Runs only in the crash handler: one pass over the linked
+// modules' function tables per address (under a millisecond for 1.4.3's 283k functions) and no allocation, so a fault
+// inside the heap or with the heap lock held still gets its report.
 static uint64_t lifted_function_at(uintptr_t rip, uintptr_t *host) {
-    if (!fn_rev) {
-        static RtModule mods[MAX_MODULES];
-        int n = rt_linked_modules(mods, MAX_MODULES);
-        uint64_t total = 0;
-        for (int i = 0; i < n; i++) total += mods[i].count;
-        fn_rev = malloc((total ? total : 1) * sizeof *fn_rev);
-        if (!fn_rev) return 0;
-        for (int i = 0; i < n; i++)
-            for (uint64_t k = 0; k < mods[i].count; k++)
-                fn_rev[fn_rev_n++] = (FnRev){(uintptr_t)mods[i].fns[k], mods[i].addrs[k]};
-        qsort(fn_rev, fn_rev_n, sizeof *fn_rev, by_host);
-    }
+    static RtModule mods[MAX_MODULES];
+    static int n = -1;
+    if (n < 0) n = rt_linked_modules(mods, MAX_MODULES);
+    uintptr_t best = 0, last = 0;
+    uint64_t guest = 0;
+    for (int i = 0; i < n; i++)
+        for (uint64_t k = 0; k < mods[i].count; k++) {
+            uintptr_t f = (uintptr_t)mods[i].fns[k];
+            if (f > last) last = f;
+            if (f <= rip && f > best) best = f, guest = mods[i].addrs[k];
+        }
     // The lifted code is one range with the host code outside it (kernel.c ap_init checks that); an address above the
     // last function start is taken for host code, which costs only the last function's body.
-    if (!fn_rev_n || rip > fn_rev[fn_rev_n - 1].host) return 0;
-    uint64_t lo = 0, hi = fn_rev_n;
-    while (lo < hi) {
-        uint64_t mid = (lo + hi) / 2;
-        if (fn_rev[mid].host <= rip) lo = mid + 1;
-        else hi = mid;
-    }
-    if (lo && host) *host = fn_rev[lo - 1].host;
-    return lo ? fn_rev[lo - 1].guest : 0;
+    if (!best || rip > last) return 0;
+    if (host) *host = best;
+    return guest;
 }
 
 static uint64_t lifted_function(uintptr_t rip) { return lifted_function_at(rip, NULL); }
@@ -333,9 +319,48 @@ static void crash_compound_shape(const Cpu *c) {
     }
 }
 
+// The first fault of another thread while a report is being written: crash_handler adds it at the report's end.
+static struct { const char *what, *module; uintptr_t offset; int access; uint64_t addr; uint32_t tid; } crash_other;
+static volatile int32_t crash_other_taken, crash_other_ready, crash_others;
+
+// A host function the guest calls (hostfn.c) whose code holds pc, for the host frames: " = host <name>", or nothing.
+static void crash_host_name(uintptr_t pc) {
+    const char *h = hostfn_name_of_code(plat_code_start(pc));
+    if (h) rt_logf(" = host %s", h);
+}
+
+// One report per process, written by the first thread that faults. Another thread that faults meanwhile (the same bad
+// object read by several threads, or a thread that ran on into state the first left half done) waits for that report,
+// whose end ends the process; ending the process from here cut the first report off after its first lines. A fault
+// inside the report, on the reporting thread, ends it with one line that says so.
+static void crash_wait_or_exit(const PlatCrash *x, uint32_t owner, uint32_t self, volatile int32_t *done) {
+    static volatile int32_t nested;
+    if (owner == self) {
+        if (!plat_xchg32(&nested, 1))
+            rt_logf("  (the crash report faulted itself: %s at host %p; the report ends here)\n", x->what,
+                    (void *)x->rip);
+        plat_exit(71);
+    }
+    __atomic_fetch_add(&crash_others, 1, __ATOMIC_RELAXED);
+    if (!plat_xchg32(&crash_other_taken, 1)) {
+        crash_other.what = x->what, crash_other.module = x->module, crash_other.offset = x->offset;
+        crash_other.access = x->access, crash_other.addr = x->addr, crash_other.tid = self;
+        __atomic_store_n(&crash_other_ready, 1, __ATOMIC_RELEASE);
+    }
+    // Bounded: a report stuck on a lock that a stopped thread holds still ends the process with exit code 71
+    for (int ms = 0; ms < 30000 && !__atomic_load_n(done, __ATOMIC_ACQUIRE); ms += 50) plat_sleep_ms(50);
+    while (__atomic_load_n(done, __ATOMIC_ACQUIRE)) plat_sleep_ms(1000);   // the loading window may hold the end
+    rt_logf("  (the crash report of thread %u did not finish in 30 s)\n", owner);
+    plat_exit(71);
+}
+
+static volatile uint32_t crash_owner;   // the thread writing the report
+
 static void crash_handler(const PlatCrash *x) {
-    static volatile int32_t busy;
-    if (plat_xchg32(&busy, 1)) plat_exit(71);
+    static volatile int32_t done;
+    uint32_t self = plat_thread_id(), prev = 0;
+    if (!__atomic_compare_exchange_n(&crash_owner, &prev, self, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        crash_wait_or_exit(x, prev, self, &done);
     char d[160];
     uintptr_t rip = x->rip;
     rt_logf("FATAL: %s (%#x) at host %p (", x->what, x->code, (void *)rip);
@@ -354,17 +379,23 @@ static void crash_handler(const PlatCrash *x) {
     rt_logf("  memory commit: this process %.0f MB, the system %.0f of %.0f MB\n", proc, used, limit);
     uintptr_t fstart = 0;
     uint64_t f = x->module ? 0 : lifted_function_at(rip, &fstart);
-    if (f)
+    if (f) {
         rt_logf("  in lifted function f_%llx = %s, host +%#llx into it\n", (unsigned long long)f,
                 ldr_describe(f, d, sizeof d), (unsigned long long)(rip - fstart));
+    } else if (!x->module && plat_code_start(rip)) {
+        // host code: the offset differs per build, so the function start and the host function it is, when it is one
+        rt_logf("  in host code, function at totk+%#llx", (unsigned long long)(plat_code_start(rip) - plat_exe_base()));
+        crash_host_name(rip);
+        rt_log_raw("\n", 1);
+    }
     if (x->has_regs) {
         static const char *const gpr_names[16] = PLAT_GPR_NAMES;
         for (int i = 0; i < 16; i++)
             rt_logf("  %-3s %016llx%s", gpr_names[i], (unsigned long long)x->gpr[i], i % 4 == 3 ? "\n" : "");
         crash_code_bytes(rip);
     }
-    // abort and invalid parameter: where the host code called it; a fault in another module: the driver code and the
-    // host calls that led into it
+    // abort and invalid parameter: where the host code called it; a fault in this executable: the host calls that led
+    // there; a fault in another module: the driver code and the host calls that led into it
     uintptr_t exe = plat_exe_base();
     for (int i = 0; i < x->nframes; i++) {
         const char *m = x->frame_module[i];
@@ -376,6 +407,7 @@ static void crash_handler(const PlatCrash *x) {
         uint64_t g = lifted_function(x->frames[i]);
         rt_logf("  host frame %2d: totk+%#llx", i, (unsigned long long)(x->frames[i] - exe));
         if (g) rt_logf(" in lifted function f_%llx", (unsigned long long)g);
+        else crash_host_name(x->frames[i]);
         rt_log_raw("\n", 1);
     }
     if (x->frames_left_out) rt_logf("  (%d frames in other modules left out)\n", x->frames_left_out);
@@ -401,7 +433,20 @@ static void crash_handler(const PlatCrash *x) {
     crash_compound_shape(c);
     fs_crash_report();   // a mod's file that did not open or load often comes before the crash it causes
     kern_free_cores_note();
+    int others = __atomic_load_n(&crash_others, __ATOMIC_RELAXED);
+    if (__atomic_load_n(&crash_other_ready, __ATOMIC_ACQUIRE)) {
+        rt_logf("  meanwhile %d other thread%s faulted, the first: thread %u, %s at %s+%#llx", others,
+                others == 1 ? "" : "s", crash_other.tid, crash_other.what,
+                !crash_other.module ? "totk" : *crash_other.module ? crash_other.module : "outside every module",
+                (unsigned long long)crash_other.offset);
+        if (crash_other.access >= 0)
+            rt_logf(", %s address %#llx", crash_other.access == 1 ? "writing" : crash_other.access == 8 ? "executing"
+                                                                                                         : "reading",
+                    (unsigned long long)crash_other.addr);
+        rt_log_raw("\n", 1);
+    }
     fflush(stderr);
+    __atomic_store_n(&done, 1, __ATOMIC_RELEASE);
     lw_fatal(NULL);   // a crash before the game window: the loading window shows it until the player closes it
     plat_exit(71);
 }
@@ -604,9 +649,24 @@ static int selftest(void) {
 static size_t (*volatile probe_strlen)(const char *) = strlen;
 static void (*volatile probe_null)(void);
 
-static int probe_crash(int null) {
-    if (null) probe_null();
-    else printf("%zu\n", probe_strlen((const char *)(uintptr_t)8));
+// --probe-crash-host: host code in this executable writes address 0 on the main thread. --probe-crash-race: a host
+// thread does, and a second host thread as soon as the first one's report has begun; the log holds the first report
+// whole, with a line naming the second fault, because crash_handler makes the second thread wait.
+static int *volatile probe_zero;
+
+static void probe_host_write(void *later) {
+    while (later && !__atomic_load_n(&crash_owner, __ATOMIC_ACQUIRE)) plat_sleep_ms(0);
+    *probe_zero = 1;
+}
+
+static int probe_crash(int kind) {
+    if (kind == 1) probe_null();
+    else if (kind == 2) probe_host_write(NULL);
+    else if (kind == 3) {
+        PlatThread *t = plat_thread_new(probe_host_write, NULL, "probe-crash first");
+        plat_thread_new(probe_host_write, (void *)1, "probe-crash second");
+        plat_thread_join(t);
+    } else printf("%zu\n", probe_strlen((const char *)(uintptr_t)8));
     printf("probe-crash: still running, the crash did not happen\n");
     return 1;
 }
@@ -615,7 +675,8 @@ static int usage(const char *argv0) {
     fprintf(stderr, "usage: %s [--exefs DIR] [--romfs DIR] [--profile DIR] [--selftest | --probe-loader | "
                     "--probe-cfg | --probe-dpi | --probe-mods | --probe-playtime | --probe-kernel | --probe-ipc | --probe-services | --probe-fs | --probe-gfx-abi | "
                     "--probe-nvn | --probe-nvn-tex | --probe-window | --probe-shader | --probe-vkmem | "
-                    "--probe-vkexec | --probe-astc | --probe-movie | --probe-crash-call | --probe-crash-null | --probe-discord | "
+                    "--probe-vkexec | --probe-astc | --probe-movie | --probe-crash-call | --probe-crash-null | "
+                    "--probe-crash-host | --probe-crash-race | --probe-discord | "
                     "--prepare-shaders | --warm-shaders | --boot | --plugin-init DIR | --seconds S [--shot PNG]]\n", argv0);
     return 2;
 }
@@ -733,6 +794,8 @@ int main(int argc, char **argv) {
     if (!strcmp(mode, "--probe-loader")) return probe_loader();
     if (!strcmp(mode, "--probe-crash-call")) return probe_crash(0);
     if (!strcmp(mode, "--probe-crash-null")) return probe_crash(1);
+    if (!strcmp(mode, "--probe-crash-host")) return probe_crash(2);
+    if (!strcmp(mode, "--probe-crash-race")) return probe_crash(3);
     if (!strcmp(mode, "--probe-cfg")) return probe_cfg();
 #ifdef _WIN32
     if (!strcmp(mode, "--probe-dpi")) return probe_dpi();   // the Win32 DPI awareness of totk.manifest

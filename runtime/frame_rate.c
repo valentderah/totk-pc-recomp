@@ -155,17 +155,42 @@ static void frame_limit_live(void) {
     else rt_log("frame rate: limit at the monitor's refresh rate (60 until the window measures it)");
 }
 
+static _Atomic uint64_t cap_last_ns;   // the last frame_step_cap_ns answer, for other threads
+uint64_t frame_step_cap_last_ns(void) { return atomic_load_explicit(&cap_last_ns, memory_order_relaxed); }
+
+// A limit of 60 or 60/k fps on a monitor whose rate divided by a whole number is within 0.5% of it (59.94 Hz, 119.88
+// Hz) paces at that exact rate: at exactly 60 against 59.94 the pacer makes one frame more than the monitor shows every
+// 16.7 s, which mailbox drops and FIFO holds as a frame of latency until its queue is full. The rate is the one
+// Windows reports for the monitor (gfx_window_win.c monitor_rate_hz, QueryDisplayConfig's rational rate). The
+// real-time step follows the display times the pacer gives (frame_step_present), so game speed stays right at 59.94
+// frames a second. 144 Hz, variable refresh and 60.000 Hz monitors keep the limit. 30 on a 59.94 Hz monitor paces at
+// 29.97, just under LIMIT_MIN_HZ: the floors below allow the 0.5%.
+// Behaviour from dkb-pc-recomp 1f213ae (its vsync thread and pacer), written here for the limit only.
+static double monitor_locked_hz(int limit) {
+    double r = gfx_window_refresh_hz();
+    if (limit <= 0 || 60 % limit || r <= 0) return limit;
+    double k = round(r / limit), m = k >= 1 ? r / k : 0;
+    if (!(k >= 1 && fabs(m - limit) < limit * 0.005)) return limit;
+    static _Atomic uint32_t said_mhz;
+    uint32_t mhz = (uint32_t)(m * 1000 + 0.5);
+    if (atomic_exchange_explicit(&said_mhz, mhz, memory_order_relaxed) != mhz && m != limit)
+        rt_log("frame rate: limit %d fps paced at %.3f Hz, the %.3f Hz monitor's rate / %.0f", limit, m, r, k);
+    return m;
+}
+
 uint64_t frame_step_cap_ns(void) {
     frame_limit_live();
-    double hz = limit_hz ? limit_hz : gfx_window_refresh_hz();
-    if (hz < LIMIT_MIN_HZ) hz = 60;   // display rate unknown (no window yet)
+    double hz = limit_hz ? monitor_locked_hz(limit_hz) : gfx_window_refresh_hz();
+    if (hz < LIMIT_MIN_HZ * 0.995) hz = 60;   // display rate unknown (no window yet)
     if (hz > LIMIT_MAX_HZ) hz = LIMIT_MAX_HZ;
     // Frame generation (vk_backend.c present_pair) shows two pictures for each frame the game draws: the limit counts
     // the pictures shown and the game draws half, 30 at least (Savage Wind's framepace_period_ns, PR #1089). Only
     // while the last frame went out with a generated picture: a menu or a fade, which has none, keeps the whole limit.
     // The real-time step follows the game's presents (frame_step_present), so it is the drawn frames' interval.
-    if (gfx_frame_gen_live()) hz = hz / 2 < LIMIT_MIN_HZ ? LIMIT_MIN_HZ : hz / 2;
-    return (uint64_t)(1e9 / hz + 0.5);
+    if (gfx_frame_gen_live()) hz = hz / 2 < LIMIT_MIN_HZ * 0.995 ? LIMIT_MIN_HZ : hz / 2;
+    uint64_t ns = (uint64_t)(1e9 / hz + 0.5);
+    atomic_store_explicit(&cap_last_ns, ns, memory_order_relaxed);
+    return ns;
 }
 
 // The frame rate the limit gives, for the performance overlay: the setting, the monitor's rate for "display", 60 at
@@ -258,6 +283,7 @@ static _Atomic uint64_t game_us;   // game time stepped since the first present 
 static uint64_t presents;
 
 int64_t frame_step_world_us(void) { return atomic_load_explicit(&world_us, memory_order_relaxed); }
+double frame_step_now_s(void) { return step_word ? step_now : 1.0 / 60; }
 uint64_t frame_step_ticks(void) { return atomic_load_explicit(&game_us, memory_order_relaxed) * 60 / 1000000; }
 
 static void world_clock(double dt, double step) {
