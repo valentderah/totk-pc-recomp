@@ -21,7 +21,7 @@ class HostTest(unittest.TestCase):
         host = dict(x86_64_v2=True, x86_64_v3=True, loader=True, devices=devices)
         host.update(changes)
         with tempfile.TemporaryDirectory() as tmp:
-            layout = SimpleNamespace(clang=Path('clang'), deps=None, sysroot=None, dev=False)
+            layout = SimpleNamespace(clang=Path('clang'), deps=None, sysroot=None, dlls=(), dev=False)
             ctx = SimpleNamespace(layout=layout, temp=Path(tmp), reporter=SimpleNamespace(log=lambda _: None))
             with patch.object(steps, 'linux_glibc', return_value=None), \
                  patch.object(steps, 'linux_kernel', return_value=None), \
