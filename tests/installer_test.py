@@ -976,6 +976,33 @@ class CleanupTest(unittest.TestCase):
         self.assertEqual(ini.get_language(path.read_text(encoding='utf-8-sig')), 'de')
         self.assertEqual(self.ctx.state['lang'], 'de')
 
+    def test_update_preserves_automatic_language(self):
+        path = self.dest / 'totk.ini'
+        path.write_text('[language]\n# lang = en-US\nlocale = fr-CA\n')
+        self.ctx.mode = 'update'
+        self.ctx.options = SimpleNamespace(lang=None)
+        self.ctx.state['lang'] = 'de'
+        self.ctx.lang = steps.requested_lang(self.ctx)
+        self.assertEqual(self.ctx.lang, 'auto')
+        self.assertEqual(self.run_cleanup(), 'ok')
+        self.assertIsNone(ini.get_language(path.read_text()))
+        self.assertIn('locale = fr-CA', path.read_text())
+        self.assertEqual(self.ctx.state['lang'], 'auto')
+        self.assertEqual(steps.requested_lang(self.ctx), 'auto')
+
+    def test_explicit_automatic_removes_all_language_overrides(self):
+        path = self.dest / 'totk.ini'
+        path.write_text('lang = de\n[language]\nTOTK_LANG = "ja"\nlocale = fr-CA\n')
+        self.ctx.mode = 'update'
+        self.ctx.options = SimpleNamespace(lang='auto')
+        self.ctx.state['lang'] = 'de'
+        self.ctx.lang = steps.requested_lang(self.ctx)
+        self.assertEqual(self.run_cleanup(), 'ok')
+        self.assertIsNone(ini.get_language(path.read_text()))
+        self.assertIn('locale = fr-CA', path.read_text())
+        self.ctx.options.lang = 'ko'
+        self.assertEqual(steps.requested_lang(self.ctx), 'ko')
+
     def test_update_language_precedence(self):
         self.ctx.mode = 'resume'
         self.ctx.state['lang'] = 'fr'
