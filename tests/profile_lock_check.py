@@ -81,12 +81,12 @@ def main():
             owner.communicate(timeout=10)
             subprocess.run([str(exe), str(profile), 'recover'], check=True, timeout=30)
             print('same profile available after forced owner termination', flush=True)
-            blocked = folder / 'file-instead-of-profile'
-            blocked.write_text('keep')
-            result = subprocess.run([str(exe), str(blocked), 'recover'], capture_output=True, timeout=30)
-            assert result.returncode == 74, result.stdout
-            assert blocked.read_text() == 'keep'
-            print('invalid profile reports an I/O error without modifying it', flush=True)
+            unlocked = folder / 'lock-unavailable'
+            (unlocked / '.totk.lock').mkdir(parents=True)
+            result = subprocess.run([str(exe), str(unlocked), 'recover'], capture_output=True, timeout=30)
+            assert result.returncode == 0 and b'continuing without profile lock' in result.stdout, result
+            assert (unlocked / '.totk.lock').is_dir()
+            print('unavailable lock file permits startup on a writable profile', flush=True)
         finally:
             if owner.poll() is None:
                 owner.kill()

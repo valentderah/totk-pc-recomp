@@ -33,7 +33,8 @@ int main(int argc, char **argv) {
 #ifdef PROFILE_LOCK_AVAILABLE
     int busy;
     PlatProfileLock *held = plat_profile_lock(argv[1], &busy);
-    if (!held) { printf("profile refused before storage startup, busy=%d\n", busy); return busy ? 73 : 74; }
+    if (!held && busy) { puts("profile refused before storage startup, busy=1"); return 73; }
+    if (!held) puts("continuing without profile lock");
 #endif
     fs_host_set_profile(argv[1]);
     storage_init(NULL);
