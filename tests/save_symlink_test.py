@@ -233,6 +233,38 @@ int main(int argc, char **argv) {
     snprintf(p, sizeof p, "%s/slot_00/progress.sav", uid_target); read_bytes(p, buf, sizeof buf);
     assert(strcmp(buf, "v3-recovered") == 0);
 
+    // At every interruption the published ready tree rolls forward; backups never mix two versions.
+    snprintf(p, sizeof p, "%s/peer", uid_target); write_bytes(p, "v3-recovered");
+    for (int k = 1; k < 40; k++) {
+        char value[64], names[64][48], cutoff[48] = "";
+        int count = backup_names(names);
+        if (count) snprintf(cutoff, sizeof cutoff, "%s", names[count - 1]);
+        snprintf(value, sizeof value, "generation-%d", k);
+        make_dirs(r3s0);
+        snprintf(p, sizeof p, "%s/progress.sav", r3s0); write_bytes(p, value);
+        snprintf(p, sizeof p, "%s/peer", r3); write_bytes(p, value);
+        snprintf(ready_root, sizeof ready_root, "%s", r3);
+        tx_step = tx_dead = 0; tx_crash_at = k;
+        int result = swap_in(), died = tx_dead;
+        tx_step = tx_dead = tx_crash_at = 0;
+        assert(!result || died);
+        save_recover();
+        snprintf(p, sizeof p, "%s/slot_00/progress.sav", uid_target); read_bytes(p, buf, sizeof buf);
+        assert(!strcmp(buf, value));
+        snprintf(p, sizeof p, "%s/peer", uid_target); read_bytes(p, buf, sizeof buf);
+        assert(!strcmp(buf, value));
+        count = backup_names(names);
+        for (int j = 0; j < count; j++) {
+            if (strcmp(names[j], cutoff) <= 0) continue;
+            char *dir = join(backup_root, names[j]);
+            char *one = join(dir, "peer"), *two = join(dir, "slot_00/progress.sav");
+            assert(exists(one) && exists(two) && same_file(one, two));
+            free(one); free(two); free(dir);
+        }
+        if (!died) break;
+        assert(k < 39);
+    }
+
     printf("save symlink test passed\n");
     return 0;
 }
@@ -312,14 +344,15 @@ def main():
 
         prof_dir = td_path / 'profile'
         (prof_dir / 'save').mkdir(parents=True)
-        uid_target = td_path / 'uid_target'
-        uid_target.mkdir()
-        uid_link = prof_dir / 'save' / 'e94b3e15160cbfde92c08fd6f9918fe9'
-        make_dir_link(uid_link, uid_target)
+        # Set this to a directory on another volume to force the hard-link fallback.
+        with tempfile.TemporaryDirectory(dir=os.environ.get('TOTK_TEST_SAVE_VOLUME') or td_path) as target:
+            uid_target = Path(target)
+            uid_link = prof_dir / 'save' / 'e94b3e15160cbfde92c08fd6f9918fe9'
+            make_dir_link(uid_link, uid_target)
 
-        res = subprocess.run([str(exe), str(real_dir), str(dir_link), str(broken_link),
-                              str(reg_file), str(prof_dir), str(uid_target)], check=False, text=True)
-        sys.exit(res.returncode)
+            res = subprocess.run([str(exe), str(real_dir), str(dir_link), str(broken_link),
+                                  str(reg_file), str(prof_dir), str(uid_target)], check=False, text=True)
+            sys.exit(res.returncode)
 
 
 if __name__ == '__main__':
