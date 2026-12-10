@@ -265,6 +265,31 @@ int main(int argc, char **argv) {
         assert(k < 39);
     }
 
+    // Across volumes equal files have distinct identities. Only the changed slot may drive quicksave.
+    snprintf(p, sizeof p, "%s/album", uid_target); make_dirs(p);
+    snprintf(p, sizeof p, "%s/album/image", uid_target); write_bytes(p, "same");
+    int files = 0, unchanged = 0;
+    uint64_t written = 0;
+    assert(!copy_tree(save_root, work_root, NULL, 0, &files, &unchanged, &written));
+    files = unchanged = 0;
+    changed_slot[0] = 0;
+    assert(!copy_tree(work_root, new_root, save_root, 1, &files, &unchanged, &written));
+    assert(files == 3 && unchanged == files && !changed_slot[0] && same_tree(new_root, save_root));
+    assert(!remove_tree(new_root));
+    snprintf(p, sizeof p, "%s/slot_00/progress.sav", work_root); write_bytes(p, "changed");
+    files = unchanged = 0;
+    assert(!copy_tree(work_root, new_root, save_root, 1, &files, &unchanged, &written));
+    assert(files == 3 && unchanged == 2 && !strcmp(changed_slot, "slot_00"));
+
+    // A cleanup interrupted after retirement must never replay the remaining album over the slot.
+    char applied[1200];
+    snprintf(applied, sizeof applied, "%s/applied", tx_root);
+    assert(!move_dir(new_root, applied, MOVE_TRIES));
+    snprintf(p, sizeof p, "%s/slot_00", applied); assert(!remove_tree(p));
+    save_recover();
+    snprintf(p, sizeof p, "%s/slot_00/progress.sav", uid_target);
+    assert(exists(p) && !exists(applied));
+
     printf("save symlink test passed\n");
     return 0;
 }
