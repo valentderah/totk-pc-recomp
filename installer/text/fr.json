@@ -209,7 +209,7 @@
  "launcher.title": "Installation de TotK",
  "launcher.python_missing": "Les fichiers d'installation sont incomplets : le dossier python à côté de TotK-Setup.exe est manquant. Décompressez à nouveau toute l'archive et lancez TotK-Setup.exe depuis le dossier décompressé.",
  "lang.ja": "Japonais",
- "lang.auto": "Automatique (langue du système)",
+ "lang.auto": "Automatique",
  "lang.en-US": "Anglais (États-Unis)",
  "lang.en-GB": "Anglais (Royaume-Uni)",
  "lang.fr": "Français",

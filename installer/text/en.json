@@ -217,7 +217,7 @@
  "launcher.python_missing": "The setup files are incomplete: the python folder next to TotK-Setup.exe is missing. Unpack the whole archive again and start TotK-Setup.exe from the unpacked folder.",
 
  "lang.ja": "Japanese",
- "lang.auto": "Automatic (system locale)",
+ "lang.auto": "Automatic",
  "lang.en-US": "English (US)",
  "lang.en-GB": "English (UK)",
  "lang.fr": "French",

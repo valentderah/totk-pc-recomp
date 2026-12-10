@@ -217,7 +217,7 @@
  "launcher.python_missing": "Os arquivos de instalação estão incompletos: a pasta python ao lado do TotK-Setup.exe não existe. Extraia o arquivo compactado inteiro de novo e abra o TotK-Setup.exe a partir da pasta extraída.",
 
  "lang.ja": "Japonês",
- "lang.auto": "Automático (idioma do sistema)",
+ "lang.auto": "Automático",
  "lang.en-US": "Inglês (EUA)",
  "lang.en-GB": "Inglês (Reino Unido)",
  "lang.fr": "Francês",

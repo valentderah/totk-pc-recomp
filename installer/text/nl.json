@@ -209,7 +209,7 @@
  "launcher.title": "TotK-installatie",
  "launcher.python_missing": "De installatiebestanden zijn onvolledig: de map python naast TotK-Setup.exe ontbreekt. Pak het hele archief opnieuw uit en start TotK-Setup.exe vanuit de uitgepakte map.",
  "lang.ja": "Japans",
- "lang.auto": "Automatisch (systeemtaal)",
+ "lang.auto": "Automatisch",
  "lang.en-US": "Engels (VS)",
  "lang.en-GB": "Engels (VK)",
  "lang.fr": "Frans",

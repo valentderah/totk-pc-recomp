@@ -209,7 +209,7 @@
  "launcher.title": "TotK-Setup",
  "launcher.python_missing": "Die Setup-Dateien sind unvollständig: Der Ordner python neben TotK-Setup.exe fehlt. Entpacke das ganze Archiv erneut und starte TotK-Setup.exe aus dem entpackten Ordner.",
  "lang.ja": "Japanisch",
- "lang.auto": "Automatisch (Systemsprache)",
+ "lang.auto": "Automatisch",
  "lang.en-US": "Englisch (USA)",
  "lang.en-GB": "Englisch (UK)",
  "lang.fr": "Französisch",

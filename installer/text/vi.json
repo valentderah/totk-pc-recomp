@@ -209,7 +209,7 @@
  "launcher.title": "Cài đặt TotK",
  "launcher.python_missing": "Các tệp cài đặt không đầy đủ: thiếu thư mục python bên cạnh TotK-Setup.exe. Hãy giải nén lại toàn bộ tệp lưu trữ và khởi động TotK-Setup.exe từ thư mục đã giải nén.",
  "lang.ja": "Tiếng Nhật",
- "lang.auto": "Tự động (ngôn ngữ hệ thống)",
+ "lang.auto": "Tự động",
  "lang.en-US": "Tiếng Anh (Mỹ)",
  "lang.en-GB": "Tiếng Anh (Anh)",
  "lang.fr": "Tiếng Pháp",

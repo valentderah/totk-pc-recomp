@@ -217,7 +217,7 @@
  "launcher.python_missing": "安装文件不完整：TotK-Setup.exe 旁边缺少 python 文件夹。请重新解压整个压缩包，然后从解压出的文件夹中启动 TotK-Setup.exe。",
 
  "lang.ja": "日语",
- "lang.auto": "自动（系统区域设置）",
+ "lang.auto": "自动",
  "lang.en-US": "英语（美国）",
  "lang.en-GB": "英语（英国）",
  "lang.fr": "法语",

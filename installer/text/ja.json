@@ -209,7 +209,7 @@
  "launcher.title": "TotK セットアップ",
  "launcher.python_missing": "セットアップのファイルが不完全です。TotK-Setup.exe の隣にある python フォルダーがありません。アーカイブ全体をもう一度展開し、展開したフォルダーから TotK-Setup.exe を起動してください。",
  "lang.ja": "日本語",
- "lang.auto": "自動（システムの言語）",
+ "lang.auto": "自動",
  "lang.en-US": "英語 (米国)",
  "lang.en-GB": "英語 (英国)",
  "lang.fr": "フランス語",
