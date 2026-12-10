@@ -1680,6 +1680,24 @@ class FontsTest(unittest.TestCase):
         self.assertEqual(steps.Fonts().run(self.ctx), {})
         self.assertFalse((self.dest / 'shared-fonts').exists())
 
+    def test_automatic_extracts_supplied_firmware_fonts(self):
+        self.ctx.lang = self.ctx.options.lang = 'auto'
+        self.fake_tool()
+        step = steps.Fonts()
+        self.assertFalse(step.current(self.ctx, {}))
+        self.assertEqual(step.run(self.ctx), {'files': 6})
+        self.assertTrue(step.current(self.ctx, {}))
+        self.assertTrue(step.verify(self.ctx, {}))
+        (self.dest / steps.SHARED_FONTS / steps.SHARED_FONT_FILES[3]).unlink()
+        self.assertFalse(step.verify(self.ctx, {}))
+
+    def test_automatic_without_firmware_preserves_existing_fonts(self):
+        original = self.old_fonts()
+        self.ctx.lang = self.ctx.options.lang = 'auto'
+        self.ctx.options.firmware = None
+        self.assertEqual(steps.Fonts().run(self.ctx), {})
+        self.assertEqual(self.font_snapshot(), original)
+
     def test_noop_for_other_languages(self):
         self.ctx.lang, self.ctx.options.lang = 'en-US', 'en-US'
         self.fake_tool()

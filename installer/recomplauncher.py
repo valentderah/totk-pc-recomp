@@ -63,7 +63,7 @@ def wrong_input(error):
 def game_language(dest):
     """--lang for this run: the totk.ini choice, else None on an installed folder (the setup keeps the recorded one),
     else the system's."""
-    lang = ini.read_language(dest)
+    lang = ini.read_language(dest, automatic=True)
     if lang:
         return lang
     if (Path(dest) / 'totk-install.json').is_file():
