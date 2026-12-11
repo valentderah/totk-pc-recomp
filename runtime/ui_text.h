@@ -10,6 +10,9 @@ typedef enum {
     UI_SWKBD_OK,
     UI_SWKBD_CANCEL,
     UI_SWKBD_PAD_HINT,       // how a controller answers
+    UI_SWKBD_SDL_KEYS_HINT,  // the SDL window's key line; English only: its debug font draws ASCII (swkbd_sdl.c)
+    UI_SWKBD_SDL_PAD_HINT1,  // the SDL window's controller lines, formats over the pad's button labels (swkbd_sdl.c draw)
+    UI_SWKBD_SDL_PAD_HINT2,
 
     // Menu: window, tabs, bottom row. UI_MENU_FIRST..UI_MENU_LAST_ID carry English, Russian, Brazilian Portuguese,
     // Simplified Chinese, German, French, Spanish, Italian, Dutch, Japanese, Korean and Vietnamese texts.
@@ -42,6 +45,7 @@ typedef enum {
     UI_MENU_ASPECT, UI_MENU_ASPECT_DESC, UI_MENU_ASPECT_FIT, UI_MENU_ASPECT_STRETCH,
     UI_MENU_MOVIE_ASPECT, UI_MENU_MOVIE_ASPECT_DESC, UI_MENU_MOVIE_ASPECT_KEEP, UI_MENU_MOVIE_ASPECT_STRETCH,
     UI_MENU_FOV, UI_MENU_FOV_DESC,
+    UI_MENU_VERT_PLUS, UI_MENU_VERT_PLUS_DESC,
     UI_MENU_SHADOW_RES, UI_MENU_SHADOW_RES_DESC, UI_MENU_SHADOW_RES_GAME,
     UI_MENU_ANISO, UI_MENU_ANISO_DESC, UI_MENU_ANISO_GAME,
     UI_MENU_LOD_STEADY, UI_MENU_LOD_STEADY_DESC,
@@ -240,6 +244,7 @@ typedef enum {
     UI_MENU_REPLAY_ASYNC, UI_MENU_REPLAY_ASYNC_DESC,
     UI_MENU_REPLAY_WORKERS, UI_MENU_REPLAY_WORKERS_DESC, UI_MENU_REPLAY_WORKERS_NOW,
     UI_MENU_TIMER_1MS, UI_MENU_TIMER_1MS_DESC,
+    UI_MENU_SYNC_AHEAD, UI_MENU_SYNC_AHEAD_DESC, UI_MENU_HOST_CHECKPOINT, UI_MENU_HOST_CHECKPOINT_DESC,
     UI_MENU_PIPE_WAIT, UI_MENU_PIPE_WAIT_DESC, UI_MENU_PIPE_WAIT_DEFAULT, UI_MENU_PIPE_WAIT_DRAW,
     UI_MENU_PIPE_SKIP, UI_MENU_PIPE_SKIP_DESC, UI_MENU_PIPE_SKIP_STRICT, UI_MENU_PIPE_SKIP_ANY,
     UI_MENU_PIPE_SKIP_FULLSCREEN,
@@ -304,7 +309,15 @@ typedef enum {
     UI_MENU_CHEAT_CODE_DESC, UI_MENU_CHEAT_KEY_DESC /* "%s": the buttons */, UI_MENU_CHEAT_DATA_DESC,
     UI_MENU_CHEAT_MASTER, UI_MENU_CHEAT_MASTER_DESC, UI_MENU_CHEAT_RESTORE, UI_MENU_CHEAT_RESTORE_DESC,
     UI_MENU_CHEAT_REBUILD, UI_MENU_CHEAT_REBUILD_DESC, UI_MENU_CHEAT_UNSUPPORTED, UI_MENU_CHEAT_UNSUPPORTED_DESC,
-    UI_MENU_LAST_ID = UI_MENU_CHEAT_UNSUPPORTED_DESC,
+    // The loading window (loadwin_win.c): its stages, the failure, the counts and times under the bar ("%s of %s"
+    // with grouped numbers, "%d" seconds or minutes, "%d:%02d" elapsed), its buttons and the digit group separator
+    UI_LW_STAGE_START, UI_LW_STAGE_GPU, UI_LW_STAGE_FILES, UI_LW_STAGE_SHADERS, UI_LW_STAGE_PIPELINES, UI_LW_STAGE_GAME,
+    UI_LW_FAILED, UI_LW_FAILED_HINT, UI_LW_VERSION /* "v%s, game %s" */, UI_LW_COUNT, UI_LW_LEFT_ITEMS,
+    UI_LW_LEFT_SEC, UI_LW_LEFT_MIN, UI_LW_LEFT_FEW, UI_LW_ALSO, UI_LW_GAME_SEC, UI_LW_GAME_MIN, UI_LW_GAME_SOON,
+    UI_LW_ELAPSED, UI_LW_DETAILS, UI_LW_HIDE, UI_LW_COPY, UI_LW_COPIED, UI_LW_CLOSE, UI_LW_THOUSANDS,
+    UI_MENU_DRAW_DISTANCE, UI_MENU_DRAW_DISTANCE_DESC,
+    UI_MENU_DRAW_DISTANCE_SUBTLE, UI_MENU_DRAW_DISTANCE_BALANCED, UI_MENU_DRAW_DISTANCE_EXTENDED,
+    UI_MENU_LAST_ID = UI_MENU_DRAW_DISTANCE_EXTENDED,
     UI_TEXT_COUNT
 } UiTextId;
 
@@ -318,6 +331,9 @@ const char *ui_text(UiTextId id);
 // The same for an explicit catalog language ("en", "ja", "fr", "de", "it", "es", "nl", "pt", "ru", "zh-Hans",
 // "zh-Hant", "ko", "pt-BR"); an empty entry gives the English text.
 const char *ui_text_in(const char *lang, UiTextId id);
+// The catalog language the menu is drawn in (the row menu_text uses): the font builder merges that language's system
+// font first, so its glyphs win on the code points two system fonts share (ui/menu.cpp fonts_up).
+const char *menu_text_lang(void);
 // Calls visit(ctx, text) for every string the row of lang has its own text for (an id that falls back to English is not
 // visited): the font builder covers the glyphs of the text a language shows (ui/menu.cpp).
 void ui_text_visit(const char *lang, void (*visit)(void *ctx, const char *text), void *ctx);

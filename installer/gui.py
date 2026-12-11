@@ -312,13 +312,13 @@ class App:
 
     def fill_languages(self):
         code = self.selected_lang()
-        self.lang_box.configure(values=[self.lang_label(c) for c in ini.LANGUAGES])
+        self.lang_box.configure(values=[self.lang_label(c) for c in ini.LANGUAGE_CHOICES])
         self.vars['lang'].set(self.lang_label(code))
 
     def selected_lang(self):
         """The game language code behind the combobox text (kept when it is not one of the labels)."""
         shown = self.vars['lang'].get()
-        for code in ini.LANGUAGES:
+        for code in ini.LANGUAGE_CHOICES:
             for lang in UI_LANGUAGES:
                 if shown == Catalog(lang)('lang.' + code):
                     return code
@@ -577,8 +577,8 @@ class App:
         self.match_prefill(state)
         if state is not None:
             self.update_hint.configure(text=self.cat('ui.update_mode'))
-            recorded = ini.canonical_language(state.get('lang'))
-            if recorded in ini.LANGUAGES and not self.lang_touched:
+            recorded = ini.installed_language(form.dest.strip(), state)
+            if recorded in ini.LANGUAGE_CHOICES and not self.lang_touched:
                 self.vars['lang'].set(self.lang_label(recorded))
         else:
             self.update_hint.configure(text='')

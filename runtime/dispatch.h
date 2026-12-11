@@ -16,6 +16,10 @@ typedef struct RtModule {
     const uint64_t *addrs;    // <mod>_fn_addrs: guest function starts, strictly ascending
     const GuestFn *fns;       // <mod>_fn_ptrs: the lifted function for each start
     uint64_t count;           // <mod>_fn_count
+    // recomp/gen.py --plt-direct: (GOT slot, bound function) pairs of the module's bound PLT stubs, for the boot check
+    // of runtime/pltdirect.h (rt_plt_check); NULL and 0 for other lifts
+    const uint64_t *plt_bound;   // <mod>_plt_bound
+    uint64_t plt_bound_count;    // <mod>_plt_bound_count: pairs
 } RtModule;
 
 // The module glue that tools/build_game.py writes for each build (build/<version>/modules.c), from layout.json and
@@ -39,6 +43,10 @@ void rt_dispatch_init(const RtModule *mods, int count);
 // The host function for a guest address, or NULL when nothing is there. Does not run guest code.
 GuestFn rt_dispatch_lookup(uint64_t pc);
 int rt_dispatch_reroute(uint64_t a, GuestFn fn);   // plugin trace only (dispatch.c); 0 when it cannot
+
+// Log, per module lifted with recomp/gen.py --plt-direct, how many bound PLT stubs find their function in their GOT
+// slot, a host-function window slot, or another word (pltdirect.h). After ldr_load and rt_dispatch_init.
+void rt_plt_check(void);
 
 // "0x7000001234 (main+0x1234)" for a guest address inside a module, else the bare address. Returns buf.
 const char *rt_guest_name(uint64_t pc, char *buf, int size);

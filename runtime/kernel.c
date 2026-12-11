@@ -15,6 +15,7 @@
 #include "cfg.h"
 #include "host.h"
 #include "kernel.h"
+#include "prof.h"
 #include "platform/platform.h"
 
 #define R_OK 0u
@@ -67,6 +68,8 @@ struct RtThread {
     uint32_t wtag, wres;
     uint64_t wseq;             // registration order: equal priority wakes first come first
     RtThread *next;            // wait list
+    RtThread *lnext;           // lock waiter list (g_lockw), with TOTK_KWORK
+    int in_lockw;              // on g_lockw
     RtThread *all;             // every thread
     // virtual core
     int cur_core;              // core held while running guest code, -1 while blocked
@@ -207,7 +210,37 @@ static RtThread *cur(uint32_t svc) {
 }
 
 // ---- wait primitives (holding G)
+// TOTK_KWORK (default 0, read once by rt_kwork): the threads on g_wait whose wkind is W_LOCK are also on g_lockw, so
+// eff_prio and the lock hand-off walk only the lock waiters (under one in the 1.4.3 islands and fort scenes) instead of
+// every waiting thread (about 40). Invariant while the mode is not 0: in_lockw == (on g_wait and wkind == W_LOCK).
+// wkind becomes W_LOCK in block_inner and lock_acquire_for, which link; a thread leaves g_wait only by wait_unlink,
+// which unlinks. "ab" keeps the list in both blocks and walks it in the B blocks only.
+static RtThread *g_lockw;
+static int g_kw = -1;
+static int kw(void) {
+    if (g_kw < 0) g_kw = rt_kwork();
+    return g_kw;
+}
+
+static void lockw_link(RtThread *t) {
+    if (!kw() || t->in_lockw) return;
+    t->lnext = g_lockw;
+    g_lockw = t;
+    t->in_lockw = 1;
+}
+
+static void lockw_unlink(RtThread *t) {
+    for (RtThread **p = &g_lockw; *p; p = &(*p)->lnext)
+        if (*p == t) {
+            *p = t->lnext;
+            break;
+        }
+    t->lnext = NULL;
+    t->in_lockw = 0;
+}
+
 static void wait_unlink(RtThread *t) {
+    if (t->in_lockw) lockw_unlink(t);
     for (RtThread **p = &g_wait; *p; p = &(*p)->next)
         if (*p == t) {
             *p = t->next;
@@ -220,6 +253,13 @@ static void wait_unlink(RtThread *t) {
 // address.
 static RtThread *pick(int kind, uint64_t a) {
     RtThread *b = NULL;
+    if (kind == W_LOCK && RT_KNOB_ON(kw())) {   // the same set as below; the (prio, wseq) order makes the walk's order moot
+        for (RtThread *t = g_lockw; t; t = t->lnext) {
+            if (t->wkind != kind || t->waddr != a) continue;
+            if (!b || t->prio < b->prio || (t->prio == b->prio && t->wseq < b->wseq)) b = t;
+        }
+        return b;
+    }
     for (RtThread *t = g_wait; t; t = t->next) {
         if (t->wkind != kind || (kind == W_CONDVAR ? t->wkey : t->waddr) != a) continue;
         if (!b || t->prio < b->prio || (t->prio == b->prio && t->wseq < b->wseq)) b = t;
@@ -292,6 +332,7 @@ static uint32_t block_inner(RtThread *t, int kind, int64_t ns) {
     t->wseq = ++g_wseq;
     t->next = g_wait;
     g_wait = t;
+    if (kind == W_LOCK) lockw_link(t);
     if (ns == 0) {
         wait_unlink(t);
         t->wkind = W_NONE;
@@ -389,6 +430,13 @@ static int core_allowed(const RtThread *t, int c) { return (int)((t->mask >> c) 
 // inheritance and the preemption disable without interrupting owners.
 #define AP_FIRST_NS 250000ull   // the waiter spins this long before the first interruption (most waits end sooner)
 #define AP_GAP_NS 1000000ull    // and interrupts the same owner at most this often
+// TOTK_AP_FIRST_US replaces AP_FIRST_NS (10..1000 us). TOTK_HOST_CHECKPOINT (on by default): an owner with a pending preempt request
+// that returns from a host call or SVC to game code gives its core up there (kern_host_left), as at its next SVC or
+// indirect call, instead of running on until one or until a waiter interrupts it.
+static uint64_t g_ap_first_ns = AP_FIRST_NS;
+static int g_host_cp;
+static uint64_t g_hcp_taken;   // cores given up at a host call or SVC return (atomic)
+static int checkpoint(void);
 static int g_ap = -1, g_ap_int;   // g_ap_int: interrupt owners (TOTK_ASYNC_PREEMPT=2: inheritance and disable only)
 static int g_ap_log;              // redirects logged so far (AP_LOG_N)
 #define AP_LOG_N 40
@@ -401,6 +449,12 @@ static void ap_init(void) {
     const char *e = cfg_value("TOTK_ASYNC_PREEMPT");
     g_ap = strcmp(e, "0") != 0;
     g_ap_int = g_ap && strcmp(e, "2") != 0;
+    const char *f = cfg_get("TOTK_AP_FIRST_US");
+    if (f && *f) {
+        long long us = atoll(f);
+        g_ap_first_ns = (uint64_t)(us < 10 ? 10 : us > 1000 ? 1000 : us) * 1000;
+    }
+    g_host_cp = cfg_bool("TOTK_HOST_CHECKPOINT");
     if (g_ap) {
         RtModule m[16];
         int n = rt_linked_modules(m, 16);
@@ -425,8 +479,12 @@ static void ap_init(void) {
             kern_host_track = 1;
         }
     }
-    rt_log("kernel: asynchronous preemption of virtual cores %s, priority inheritance and preemption disable %s; lifted "
-           "code exe+%#llx-exe+%#llx", g_ap_int ? "on" : "off", g_ap ? "on (TOTK_ASYNC_PREEMPT=0 turns all off)" : "off",
+    if (g_ap && g_host_cp) kern_host_track = 1;
+    rt_log("kernel: asynchronous preemption of virtual cores %s (first after %llu us, TOTK_AP_FIRST_US), priority "
+           "inheritance and preemption disable %s; preempt requests honoured at host call returns %s "
+           "(TOTK_HOST_CHECKPOINT); lifted code exe+%#llx-exe+%#llx",
+           g_ap_int ? "on" : "off", (unsigned long long)(g_ap_first_ns / 1000),
+           g_ap ? "on (TOTK_ASYNC_PREEMPT=0 turns all off)" : "off", g_ap && g_host_cp ? "on" : "off",
            (unsigned long long)(g_gen_lo ? g_gen_lo - plat_exe_base() : 0),
            (unsigned long long)(g_gen_hi ? g_gen_hi - plat_exe_base() : 0));
 }
@@ -435,6 +493,13 @@ static void ap_init(void) {
 // owner is read from the mutex word, so it follows hand-offs). Holding G.
 static int eff_prio(const RtThread *o) {
     int p = o->prio;
+    if (RT_KNOB_ON(kw())) {   // TOTK_KWORK: the lock waiters alone; the minimum does not depend on the walk's order
+        for (const RtThread *w = g_lockw; w; w = w->lnext)
+            if (w->wkind == W_LOCK && w->prio < p && w->waddr &&
+                (__atomic_load_n((const uint32_t *)(uintptr_t)w->waddr, __ATOMIC_RELAXED) & ~WAITERS_BIT) == o->handle)
+                p = w->prio;
+        return p;
+    }
     for (const RtThread *w = g_wait; w; w = w->next)
         if (w->wkind == W_LOCK && w->prio < p && w->waddr &&
             (__atomic_load_n((const uint32_t *)(uintptr_t)w->waddr, __ATOMIC_RELAXED) & ~WAITERS_BIT) == o->handle)
@@ -733,6 +798,7 @@ int kern_core_diag_on(void) { return g_diag > 0; }
 void kern_host_left(void *thread) {
     RtThread *t = thread;
     if (g_diag > 0 && t->dg_kick && t->dg_host_kick && !t->dg_host_end) t->dg_host_end = kern_now_ns();
+    if (g_host_cp && g_ap > 0 && t == tcur && checkpoint()) __atomic_add_fetch(&g_hcp_taken, 1, __ATOMIC_RELAXED);
 }
 
 static int dg_in_host(const RtThread *o) { return __atomic_load_n(&o->host_depth, __ATOMIC_RELAXED) > 0; }
@@ -833,10 +899,10 @@ void kern_core_diag_frame(uint64_t frame, uint64_t interval_ns) {
         unlock();
         rt_log("kernel: frame %llu: asynchronous preemption: %llu interrupted, %llu cores given up there; refused: "
                "%llu in a host call, %llu outside game code, %llu preemption disabled, %llu failed; %llu waits ended "
-               "in the first spin; SVC 0x36 %llu",
+               "in the first spin; SVC 0x36 %llu; cores given up at host call returns %llu",
                (unsigned long long)frame, (unsigned long long)v[0], (unsigned long long)v[1], (unsigned long long)v[2],
                (unsigned long long)v[3], (unsigned long long)v[4], (unsigned long long)v[5], (unsigned long long)v[6],
-               (unsigned long long)v[7]);
+               (unsigned long long)v[7], (unsigned long long)__atomic_load_n(&g_hcp_taken, __ATOMIC_RELAXED));
     }
     if (g_diag <= 0) return;
     DgWindow w;
@@ -1026,7 +1092,7 @@ static void core_take(RtThread *t) {
     core_kick();
     if (g_diag > 0) t->dg_cls = dg_class0(t);
     if (g_ap_int && t->target && t->cur_core < 0) {   // most waits end within microseconds: spin before interrupting
-        uint64_t end = kern_now_ns() + AP_FIRST_NS;
+        uint64_t end = kern_now_ns() + g_ap_first_ns;
         unlock();
         while (__atomic_load_n(&t->cur_core, __ATOMIC_RELAXED) < 0 && kern_now_ns() < end) plat_pause();
         lock();
@@ -1138,9 +1204,10 @@ void rt_spin_gate(Cpu *c, uint64_t head) {
 
 // A pending preempt request, at an SVC or an indirect call. The core goes over only if a better thread still waits
 // for it, so core_put grants it to a waiter better than t; a stale request (that waiter got another core) is dropped.
-void kern_checkpoint(void) {
+// checkpoint: 1 if the core was given up (holding G inside).
+static int checkpoint(void) {
     RtThread *t = tcur;
-    if (!t || !__atomic_load_n(&t->preempt, __ATOMIC_RELAXED)) return;
+    if (!t || !__atomic_load_n(&t->preempt, __ATOMIC_RELAXED)) return 0;
     lock();
     if (g_diag > 0 && t->cur) {
         t->dg_pc = t->cur->pc;
@@ -1162,7 +1229,10 @@ void kern_checkpoint(void) {
         g_pre_stale++;
     }
     unlock();
+    return better;
 }
+
+void kern_checkpoint(void) { checkpoint(); }
 
 // kern_ap_stub, on the interrupted owner: where to jump back to, then the core given up as at a checkpoint.
 uint64_t kern_ap_rip(void) { return tcur->ap_rip; }
@@ -1266,6 +1336,77 @@ static void crit_frame(RtThread *self, uint64_t frame) {
     fclose(f);
     rt_log("crit: %u events, %u threads, frames %llu-%llu%s", g_crit_n, nt, (unsigned long long)g_crit_lo,
            (unsigned long long)g_crit_hi, g_crit_n >= CRIT_N ? " (buffer full: the last frames are incomplete)" : "");
+}
+
+// CPU time per perf window of the guest main thread and of the worker threads (every guest thread except main, the
+// render thread and the replay thread: prof_render_tid, set by perf_present, and prof_replay_tid), since the last call.
+// The render thread calls it from perf_present, so the static table needs no lock. The tids are copied under G and the
+// OS is asked outside it. Cycles (plat_thread_cycles) become ns with one calibration at the first call: the calling
+// thread spins 50 ms and its cycles are set against plat_now_ns, once: a clock that shows no progress (cyc_per_ns
+// stays 0) is not tried again, so the spin never repeats. A thread's first sight only starts its baseline; a thread
+// that exited between two calls leaves its last slice out. 0 in both when unknown.
+#define CHAIN_N 128
+void kern_chain_cpu(uint64_t *main_ns, uint64_t *workers_ns) {
+    static struct { uint32_t tid; uint64_t last; } tab[CHAIN_N];
+    static double cyc_per_ns;
+    static int calibrated;   // the 50 ms spin runs at most once, whatever it found
+    if (!cyc_per_ns && calibrated) {
+        *main_ns = *workers_ns = 0;
+        return;
+    }
+    if (!cyc_per_ns) {
+        calibrated = 1;
+        uint32_t self = plat_thread_id();
+        uint64_t c0 = plat_thread_cycles(self), t0 = plat_now_ns(), t1;
+        while ((t1 = plat_now_ns()) - t0 < 50000000ull) {}
+        uint64_t c1 = plat_thread_cycles(self);
+        cyc_per_ns = c1 > c0 && t1 > t0 ? (double)(c1 - c0) / (double)(t1 - t0) : 0;
+        if (!cyc_per_ns) {
+            *main_ns = *workers_ns = 0;
+            return;
+        }
+        rt_log("perf: thread cycle clock calibrated: %.3f cycles per ns", cyc_per_ns);
+    }
+    uint32_t tid[CHAIN_N];
+    int is_main[CHAIN_N], n = 0;
+    lock();
+    for (RtThread *t = g_all; t && n < CHAIN_N; t = t->all)
+        if (t->tid) tid[n] = t->tid, is_main[n++] = t->is_main;
+    unlock();
+    uint64_t m = 0, w = 0;
+    for (int i = 0; i < n; i++) {
+        int k = -1, free_slot = -1;
+        for (int j = 0; j < CHAIN_N; j++) {
+            if (tab[j].tid == tid[i]) k = j;
+            else if (!tab[j].tid && free_slot < 0) free_slot = j;
+        }
+        uint64_t c = plat_thread_cycles(tid[i]);
+        if (k < 0) {
+            if (free_slot >= 0) tab[free_slot].tid = tid[i], tab[free_slot].last = c;
+            continue;
+        }
+        uint64_t d = c > tab[k].last ? c - tab[k].last : 0;
+        tab[k].last = c;
+        if (is_main[i]) m += d;
+        else if (tid[i] != prof_render_tid && tid[i] != prof_replay_tid) w += d;
+    }
+    for (int j = 0; j < CHAIN_N; j++) {   // forget the threads that are gone
+        int live = 0;
+        for (int i = 0; i < n && !live; i++) live = tab[j].tid == tid[i];
+        if (tab[j].tid && !live) plat_thread_cycles_forget(tab[j].tid), tab[j].tid = 0;
+    }
+    *main_ns = (uint64_t)(m / cyc_per_ns), *workers_ns = (uint64_t)(w / cyc_per_ns);
+}
+
+// The sampling profiler (prof_win.c) labels a sampled thread as a guest thread with this list; it copies the tids under
+// G from its own thread, between samples, so it never holds G while another thread is suspended.
+int kern_guest_tids(uint32_t *tid, int max) {
+    int n = 0;
+    lock();
+    for (RtThread *t = g_all; t && n < max; t = t->all)
+        if (t->tid) tid[n++] = t->tid;
+    unlock();
+    return n;
 }
 
 void kern_sched_report(uint64_t frame) {
@@ -1409,11 +1550,15 @@ static void lock_handoff(uint64_t addr) {
         st32(addr, 0);
         return;
     }
-    for (RtThread *t = g_wait; t; t = t->next)
-        if (t != w && t->wkind == W_LOCK && t->waddr == addr) {
-            more = 1;
-            break;
-        }
+    if (RT_KNOB_ON(kw())) {
+        for (RtThread *t = g_lockw; t && !more; t = t->lnext) more = t != w && t->wkind == W_LOCK && t->waddr == addr;
+    } else {
+        for (RtThread *t = g_wait; t; t = t->next)
+            if (t != w && t->wkind == W_LOCK && t->waddr == addr) {
+                more = 1;
+                break;
+            }
+    }
     st32(addr, w->wtag | (more ? WAITERS_BIT : 0));
     wake(w, 0);
 }
@@ -1437,6 +1582,7 @@ static void lock_acquire_for(RtThread *t, uint64_t addr, uint32_t tag) {
     t->waddr = addr;
     t->wtag = tag;
     t->wseq = ++g_wseq;
+    lockw_link(t);   // t stays on g_wait, now as a lock waiter
 }
 
 // ---- threads
@@ -2186,6 +2332,25 @@ void kern_signal_system_event(uint64_t ev) {
         wh = se_find(ev);
     }
     kern_event_signal(wh);
+}
+
+// For a host thread that kept an event pointer the guest may have destroyed since (the amiibo menu and timer signal
+// the nfp events, which the game destroys and attaches again): signals ev only while it is bound, its state byte is
+// set and its kept writable handle still names an event, else drops the signal. Checked and signalled under G:
+// nn::os::DestroySystemEvent zeroes the state byte first and then closes the handles, each close under G, so a set
+// byte read under G means the handles are still open until the signal is done. kern_signal_system_event would stop
+// the game on a handle closed between its check and its signal.
+int kern_signal_bound_system_event(uint64_t ev) {
+    uint32_t wh = se_find(ev);
+    if (!wh) return 0;
+    lock();
+    Event *e = se_live(ev) ? h_peek(wh, O_EVENT_W) : NULL;
+    if (e) {
+        e->signaled = 1;
+        wake_sync_waiters();
+    }
+    unlock();
+    return e != NULL;
 }
 
 // ---- fibers

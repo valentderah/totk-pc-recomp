@@ -10,6 +10,7 @@
 
 #include "fs.h"
 #include "host.h"
+#include "input.h"
 #include "kernel.h"
 #include "vk.h"
 #include "platform/platform.h"
@@ -31,7 +32,11 @@ RtStats rt_stats(void) {
     return (RtStats){__atomic_load_n(&g_svcs, __ATOMIC_RELAXED), kern_threads_created(), hostfn_calls()};
 }
 
-static int readable(uint64_t a, uint64_t n) { return plat_mem_readable(a, n); }
+// With TOTK_HEAP_LAZY the heap by the layout (its pages may not be committed before first use), anything else by
+// the OS; without it the OS for everything, as before.
+static int readable(uint64_t a, uint64_t n) {
+    return mem_heap_lazy() ? mem_guest_readable(a, n) : plat_mem_readable(a, n);
+}
 
 void kern_backtrace(const Cpu *c) {
     char d[160];
@@ -228,9 +233,11 @@ static void svc_body(Cpu *c, uint32_t imm, uint64_t pc) {
                    // profile saved, logs flushed, exit code 0
         char at[160];
         rt_log("guest ExitProcess at %s; exiting", ldr_describe(pc, at, sizeof at));
+        fs_failed_summary();
         fs_save_flush();
         vk_pipeline_save();
         playtime_save();
+        input_record_save();
         prof_write();
         fflush(NULL);
         if (svc_test_exit_hook) return svc_test_exit_hook(0);

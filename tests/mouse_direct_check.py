@@ -505,7 +505,7 @@ int main(void) {
     puts("direct mouse: one turn rate, linear pitch, ability gains and the hold after a handoff passed");
     puts("direct mouse: a mouse shake followed side by side and released at rest, not a slow turn nor small swings passed");
 }
-#else
+#elif TEST_GAME_VERSION == 121
 // 1.2.1: the same hooks with that version's registers and stack slots (MouseLayout layout_121) and its load sites
 int main(void) {
     assert(hook && activity_hook && begin_hook && angles_hook && hand_hook && load_hook && !state_hook);
@@ -589,6 +589,202 @@ int main(void) {
     puts("direct mouse 1.2.1: camera input in s11, activity, orbit angles at sp+0x3c/0x40, Ultrahand in s9 passed");
     puts("direct mouse 1.2.1: aiming pitch store, horse turn, repeated stick reads, w8 yaw and dialogue loads passed");
 }
+#else
+// 1.1.0: the same hooks with that version's registers and stack slots (MouseLayout layout_110) and its load sites
+int main(void) {
+    assert(hook && activity_hook && begin_hook && angles_hook && hand_hook && load_hook && !state_hook);
+    (void)takes;
+    Cpu c, expected;
+    unsigned char target[0x500]={0}, camera[0x300]={0}, hand[0x300]={0};
+    uint64_t frame[0x20]={0};
+    memset(&c,0x5a,sizeof c);
+    assert(input_camera_context()==INPUT_CAM_UNCLASSIFIED);
+    // The camera input update keeps x in s11 (y in s10) and stores s11 at +0x420; s9 is not the update's
+    c.x[20]=(uintptr_t)target; c.x[21]=0; c.v[11]=c.v[10]=0; expected=c;
+    raw_x=100; raw_y=-50; ratio=0.5f; HOOK(&c);
+    assert(fabsf(scalar(c.v[11])-100*STICK_PER_COUNT/ratio)<1e-5f);
+    assert(fabsf(scalar(c.v[10])-PITCH_GAIN*50*STICK_PER_COUNT/ratio)<1e-5f);
+    float stored; memcpy(&stored,target+0x420,4); assert(stored==scalar(c.v[11]));
+    expected.v[11]=c.v[11]; expected.v[10]=c.v[10]; assert(!memcmp(&expected,&c,sizeof c));
+    // The activity hook: flags in w8, the displaced ldp d9, d8, [sp, #0x10]
+    uint64_t stack[4]={0,0,0x123456789abcdef0ull,0x456789abcdef0123ull}; c.sp=(uintptr_t)stack;
+    c.x[8]=0x28; activity_hook(&c); assert((uint32_t)c.x[8]==0x11 && c.v[9]==stack[2] && c.v[8]==stack[3]);
+    // The free orbit: the final pitch and yaw at [sp+0x3c] / [sp+0x40], the displaced ldr s13, [sp, #0x3c]
+    uint64_t input_address=(uintptr_t)target; memcpy(camera+0x20,&input_address,8);
+    c.x[20]=(uintptr_t)target; c.v[11]=c.v[10]=0; raw_x=100; raw_y=-50; HOOK(&c);
+    guest_float_store((uintptr_t)camera+0x108,30); guest_float_store((uintptr_t)camera+0x120,40);
+    guest_float_store((uintptr_t)frame+0x3c,30); guest_float_store((uintptr_t)frame+0x40,40);
+    c.x[0]=(uintptr_t)camera; begin_hook(&c);
+    assert(guest_float((uintptr_t)target+0x420)==0 && guest_float((uintptr_t)target+0x424)==0);
+    c.x[20]=(uintptr_t)camera; c.sp=(uintptr_t)frame; angles_hook(&c);
+    assert(fabsf(guest_float((uintptr_t)frame+0x3c)-(30-50*DEG_PER_COUNT))<0.0001f);
+    assert(fabsf(guest_float((uintptr_t)frame+0x40)-(40-100*DEG_PER_COUNT))<0.0001f);
+    assert(scalar(c.v[13])==guest_float((uintptr_t)frame+0x3c));
+    assert(input_camera_context()==INPUT_CAM_FREE_ROAM);
+    // Ultrahand: x in s9, y in s15, the displaced str w9, [sp, #0x10]
+    c.x[20]=(uintptr_t)target; c.v[11]=c.v[10]=0; raw_x=20; raw_y=10; HOOK(&c);
+    c.x[19]=(uintptr_t)hand; c.x[9]=0x12345678; c.v[9]=0; c.v[15]=0; hand_hook(&c);
+    assert(fabsf(scalar(c.v[9])-20*HAND_PER_COUNT/ratio)<1e-5f && fabsf(scalar(c.v[15])+10*HAND_PER_COUNT/ratio)<1e-5f);
+    uint32_t w9; memcpy(&w9,(unsigned char *)frame+0x10,4); assert(w9==0x12345678);
+    assert(input_camera_context()==INPUT_CAM_ULTRAHAND_OBJECT);
+    patched=0;
+    assert(input_camera_context()==INPUT_CAM_UNCLASSIFIED);
+    patched=1;
+    now+=149999999ull;
+    assert(input_camera_context()==INPUT_CAM_ULTRAHAND_OBJECT);
+    now++;
+    assert(input_camera_context()==INPUT_CAM_UNCLASSIFIED);
+    // Load sites
+    {
+        unsigned char input[0x500]={0}, cam[0x200]={0}; uint64_t lsp[0x10]={0}, fp[0x20]={0};
+        float pad_x=0.25f, pad_y=-0.5f;
+        #define LOAD(site,reg) (c.x[30]=MOD_MAIN_BASE+(site)+4, load_hook(&c), scalar(c.v[reg]))
+        #define SAMPLE(dx,dy) do { c.x[20]=(uintptr_t)input; c.x[21]=0; c.v[11]=0; c.v[10]=0; \
+            memcpy(&c.v[11],&pad_x,4); memcpy(&c.v[10],&pad_y,4); raw_x=(dx); raw_y=(dy); HOOK(&c); \
+            guest_float_store((uintptr_t)input+0x424,scalar(c.v[10])); } while(0)
+        c.x[19]=(uintptr_t)cam; c.sp=(uintptr_t)lsp; c.x[29]=(uintptr_t)(fp+0x10);
+        // Aiming: the pitch target the helper computed (+0x15c + turn) is stored with the degrees, and s0 holds it
+        SAMPLE(100,-50); c.x[22]=(uintptr_t)input;
+        assert(LOAD(0x1d41658,1)==pad_y);
+        float target_pitch=12; c.v[0]=0; memcpy(&c.v[0],&target_pitch,4);
+        c.x[30]=MOD_MAIN_BASE+0x1d41694+4; load_hook(&c);
+        assert(fabsf(scalar(c.v[0])-(12-50*DEG_PER_COUNT))<1e-5f && guest_float((uintptr_t)cam+0x154)==scalar(c.v[0]));
+        // with no stick load before it the store is the game's, bit for bit
+        float neg_zero=-0.0f; memcpy(&c.v[0],&neg_zero,4); c.x[30]=MOD_MAIN_BASE+0x1d41694+4; load_hook(&c);
+        float got=guest_float((uintptr_t)cam+0x154); assert(!memcmp(&got,&neg_zero,4));
+        assert(LOAD(0x1d418a4,1)==pad_x);
+        guest_float_store((uintptr_t)(fp+0x10)-0x48,40);
+        assert(fabsf(LOAD(0x1d418f0,1)-(40-100*DEG_PER_COUNT))<1e-5f);
+        assert(input_camera_context()==INPUT_CAM_AIM);
+        // The telescope transfers mouse movement into pitch, bounded by its own camera limits.
+        SAMPLE(0,-50); c.x[23]=(uintptr_t)input;
+        guest_float_store((uintptr_t)cam+0x160,0);
+        guest_float_store((uintptr_t)cam+0x1ac,-40); guest_float_store((uintptr_t)cam+0x1b0,40);
+        assert(LOAD(0x1d43198,9)==pad_y && fabsf(LOAD(0x1d43438,0)+50*DEG_PER_COUNT)<1e-5f);
+        assert(input_camera_context()==INPUT_CAM_SCOPE);
+        mode=0;   // gameplay tweaks also consume camera context when the mouse uses stick mode
+        now+=150000000ull;
+        c.x[21]=1; HOOK(&c);
+        assert(input_camera_context()==INPUT_CAM_MENU_WHEEL);
+        float stick_pitch=guest_float((uintptr_t)input+0x424);
+        assert(LOAD(0x1d43198,9)==stick_pitch);
+        assert(input_camera_context()==INPUT_CAM_SCOPE);
+        mode=1;
+        // CameraFinder: yaw at [x29-0x40]
+        SAMPLE(100,-50); c.x[21]=(uintptr_t)input;
+        guest_float_store((uintptr_t)cam+0x50,3); guest_float_store((uintptr_t)(fp+0x10)-0x40,9);
+        assert(LOAD(0x1d44cfc,13)==pad_y && fabsf(LOAD(0x1d44d20,1)-(3-50*DEG_PER_COUNT))<1e-5f);
+        assert(LOAD(0x1d44d84,13)==pad_x && fabsf(LOAD(0x1d44dac,1)-(9-100*DEG_PER_COUNT))<1e-5f);
+        assert(input_camera_context()==INPUT_CAM_SCOPE);
+        // Ability turning and Recall's offset mode share a context but send mouse counts to different outputs.
+        SAMPLE(100,-50); c.x[22]=(uintptr_t)input;
+        guest_float_store((uintptr_t)(fp+0x10)-0x58,7);
+        assert(LOAD(0x1d55638,15)==pad_x && fabsf(LOAD(0x1d55cf8,1)-(7-100*DEG_PER_COUNT))<1e-5f);
+        assert(input_camera_context()==INPUT_CAM_ABILITY);
+        uint32_t offset_mode=0x100; memcpy(input+0x15c,&offset_mode,4);
+        SAMPLE(100,-50); c.x[22]=(uintptr_t)input;
+        assert(LOAD(0x1d55638,15)==guest_float((uintptr_t)input+0x420));
+        assert(LOAD(0x1d55e8c,9)==guest_float((uintptr_t)input+0x420));
+        assert(input_camera_context()==INPUT_CAM_ABILITY);
+        float scale[2]={2,4}; c.x[0]=(uintptr_t)scale;
+        assert(LOAD(0x1d557b8,0)==4);
+        SAMPLE(100,-50); c.x[22]=(uintptr_t)input;
+        guest_float_store((uintptr_t)cam+0x1d8,0);
+        assert(LOAD(0x1d55e8c,9)==pad_x);
+        float offset=LOAD(0x1d55eb0,1);
+        float yaw=2*offset+atanf(offset*tanf(25*RECALL_PI/180)*16/9)*180/RECALL_PI;
+        assert(fabsf(yaw-100*DEG_PER_COUNT)<1e-3f);
+        offset_mode=0; memcpy(input+0x15c,&offset_mode,4);
+        // Both lock-on yaw reads get the same turn, then the per-step mouse delta is spent.
+        SAMPLE(100,-50); c.x[25]=(uintptr_t)input;
+        guest_float_store((uintptr_t)lsp+0x28,0.5f);
+        assert(LOAD(0x1d59af0,0)==guest_float((uintptr_t)input+0x420));
+        assert(input_camera_context()==INPUT_CAM_LOCK_ON);
+        assert(LOAD(0x1d59b18,1)==pad_x);
+        assert(fabsf(LOAD(0x1d59b3c,0)-(0.5f-100*DEG_PER_COUNT))<1e-5f);
+        assert(fabsf(LOAD(0x1d59b4c,9)-(0.5f-100*DEG_PER_COUNT))<1e-5f);
+        assert(LOAD(0x1d59b4c,9)==0.5f);
+        SAMPLE(100,-50); c.x[21]=(uintptr_t)input;
+        guest_float_store((uintptr_t)cam+0x198,2);
+        assert(LOAD(0x1d515a8,9)==pad_y && fabsf(LOAD(0x1d515f0,1)-(2-50*DEG_PER_COUNT))<1e-5f);
+        assert(input_camera_context()==INPUT_CAM_AIM);
+        // Horse yaw: the turn ([sp+0x18]) the helper adds to +0x68 gets the degrees
+        SAMPLE(100,-50); c.x[20]=(uintptr_t)input; guest_float_store((uintptr_t)lsp+0x18,0.5f);
+        assert(LOAD(0x1d4d8cc,8)==pad_x && fabsf(LOAD(0x1d4d900,0)-(0.5f-100*DEG_PER_COUNT))<1e-5f);
+        c.x[21]=(uintptr_t)input; guest_float_store((uintptr_t)cam+0x64,6);
+        assert(LOAD(0x1d4dab8,8)==pad_y && fabsf(LOAD(0x1d4db6c,1)-(6-50*DEG_PER_COUNT))<1e-5f);
+        assert(LOAD(0x1d4db6c,1)==6);
+        assert(input_camera_context()==INPUT_CAM_VEHICLE);
+        // HorseLockOnEmpty observes the stick without taking its motion.
+        SAMPLE(100,-50); c.x[26]=(uintptr_t)input;
+        assert(LOAD(0x1d4ea9c,11)==guest_float((uintptr_t)input+0x420));
+        assert(sample_watched==sample.generation && sample_watched_mode==MODE_HORSE_LOCKON);
+        assert(input_camera_context()==INPUT_CAM_VEHICLE);
+        // The climbing pitch load relies on the patched mov having computed x22 = x19 + 0x88.
+        SAMPLE(100,-50); c.x[24]=(uintptr_t)input; c.x[22]=(uintptr_t)cam+0x88;
+        guest_float_store((uintptr_t)cam+0x88,4); guest_float_store((uintptr_t)cam+0x90,5);
+        assert(LOAD(0x1d45f70,1)==pad_y && fabsf(LOAD(0x1d45f7c,1)-(4-50*DEG_PER_COUNT))<1e-5f);
+        assert(LOAD(0x1d45fcc,1)==pad_x && fabsf(LOAD(0x1d45fd4,1)-(5-100*DEG_PER_COUNT))<1e-5f);
+        assert(c.x[22]==(uintptr_t)cam+0x88 && input_camera_context()==INPUT_CAM_FREE_ROAM);
+        // Wakeboard reads each axis twice: the first reads give the same values and leave the degrees to the second
+        SAMPLE(100,-50); c.x[22]=(uintptr_t)input;
+        float total=guest_float((uintptr_t)input+0x424);
+        guest_float_store((uintptr_t)cam+0xd8,12); guest_float_store((uintptr_t)lsp+0x38,20);
+        assert(LOAD(0x1d5d8f8,0)==pad_x && LOAD(0x1d5d900,1)==total);
+        assert(LOAD(0x1d5d928,0)==total && LOAD(0x1d5d92c,1)==pad_x);
+        assert(fabsf(LOAD(0x1d5e01c,0)-(12-50*DEG_PER_COUNT))<1e-5f);
+        guest_float_store((uintptr_t)(fp+0x10)+0x1c,0.3f);
+        assert(fabsf(LOAD(0x1d5da7c,0)-0.3f*(pad_y*fabsf(pad_y))/(total*fabsf(total)))<1e-6f);
+        assert(LOAD(0x1d5da7c,0)==0.3f);
+        assert(fabsf(LOAD(0x1d5e0e0,12)-(20-100*DEG_PER_COUNT))<1e-5f);
+        assert(LOAD(0x1d5e0e0,12)==20);   // once
+        assert(input_camera_context()==INPUT_CAM_FREE_ROAM);
+        // Shield surfing keeps the full pitch stick for other parameters and removes its mouse share from the turn.
+        SAMPLE(100,-50); c.x[23]=(uintptr_t)input;
+        total=guest_float((uintptr_t)input+0x424);
+        guest_float_store((uintptr_t)cam+0xdc,12);
+        assert(LOAD(0x1d532c8,0)==pad_x && LOAD(0x1d532d0,1)==total);
+        assert(LOAD(0x1d532f8,0)==total && LOAD(0x1d532fc,1)==pad_x);
+        assert(fabsf(LOAD(0x1d53948,0)-(12-50*DEG_PER_COUNT))<1e-5f);
+        assert(fabsf(LOAD(0x1d53ad0,0)-0.3f*(pad_y*fabsf(pad_y))/(total*fabsf(total)))<1e-6f);
+        assert(LOAD(0x1d53ad0,0)==0.3f);
+        assert(fabsf(LOAD(0x1d53974,12)-(20-100*DEG_PER_COUNT))<1e-5f);
+        SAMPLE(0,0);
+        assert(LOAD(0x1d532f8,0)==pad_y && LOAD(0x1d532fc,1)==pad_x);
+        assert(LOAD(0x1d53948,0)==12 && LOAD(0x1d53974,12)==20);
+        assert(input_camera_context()==INPUT_CAM_FREE_ROAM);
+        // Waterfall climbing: the yaw is loaded into w8 as bits by ldr w8, [sp, #0x38]
+        SAMPLE(100,-50); c.x[22]=(uintptr_t)input; guest_float_store((uintptr_t)lsp+0x38,11);
+        assert(LOAD(0x1d5efd0,13)==pad_x);
+        c.x[30]=MOD_MAIN_BASE+0x1d5f178+4; c.x[8]=~0ull; load_hook(&c);
+        float w; uint32_t wb=(uint32_t)c.x[8]; memcpy(&w,&wb,4);
+        assert(c.x[8]>>32==0 && fabsf(w-(11-100*DEG_PER_COUNT))<1e-5f);
+        assert(LOAD(0x1d5f108,9)==guest_float((uintptr_t)input+0x424));
+        assert(sample_watched==sample.generation && sample_watched_mode==MODE_WATERFALL);
+        // Dialogue: the patched mov set x23 = x19 + 0x5c; the pitch load is ldr s1, [x23]
+        SAMPLE(100,-50); c.x[24]=(uintptr_t)input; c.x[23]=(uintptr_t)cam+0x5c; guest_float_store((uintptr_t)cam+0x5c,1);
+        assert(LOAD(0x1d475bc,11)==pad_y && fabsf(LOAD(0x1d475e4,1)-(1-50*DEG_PER_COUNT))<1e-5f);
+        assert(c.x[23]==(uintptr_t)cam+0x5c);
+        assert(input_camera_context()==INPUT_CAM_DISABLED);
+        SAMPLE(100,-50); c.x[25]=(uintptr_t)input; c.x[24]=(uintptr_t)cam+0x74;
+        guest_float_store((uintptr_t)cam+0x74,2);
+        assert(LOAD(0x1d4b470,9)==pad_y && fabsf(LOAD(0x1d4b498,1)-(2-50*DEG_PER_COUNT))<1e-5f);
+        assert(input_camera_context()==INPUT_CAM_DISABLED);
+        now+=149999999ull;
+        assert(input_camera_context()==INPUT_CAM_DISABLED);
+        c.x[20]=(uintptr_t)input; c.x[21]=0; HOOK(&c);
+        now++;
+        assert(input_camera_context()==INPUT_CAM_FREE_ROAM);   // the camera input is fresh, its classification expired
+        now+=150000000ull;
+        assert(input_camera_context()==INPUT_CAM_UNCLASSIFIED);
+        #undef LOAD
+        #undef SAMPLE
+    }
+    puts("direct mouse 1.1.0: camera input in s11, activity, orbit angles at sp+0x3c/0x40, Ultrahand in s9 at sp+0x10 passed");
+    puts("direct mouse 1.1.0: aiming pitch store, CameraFinder x29-0x40, horse turn, repeated stick reads, w8 yaw and dialogue loads passed");
+    puts("direct mouse 1.1.0: scope, ability/Recall, lock-on and climbing motion, camera contexts, expiry and patch-off passed");
+    puts("direct mouse 1.1.0: horse pitch and lock-on, waterfall height, wakeboard pitch share and shield surfing passed");
+}
 #endif
 '''
 
@@ -597,7 +793,18 @@ INPUT_HARNESS = r'''
 #include "input.c"
 GfxStats gfx_counters;
 InputMap input_map;
+int freecam_state(void) { return FREECAM_OFF; }
 // Other input entry points are linked by PE unwind metadata; reaching them is outside this script-only test.
+int input_pad_id(const char *name) { (void)name; abort(); }
+int motion_calibration_enabled(void) { abort(); }
+PlatThread *plat_thread_new(PlatThreadFn fn, void *arg, const char *name) {
+    (void)fn; (void)arg; (void)name; abort();
+}
+int plat_thread_spawn(PlatThreadFn fn,void *arg,const char *name,size_t stack) { (void)fn;(void)arg;(void)name;(void)stack;abort(); }
+int plat_thread_join_ns(PlatThread *t, uint64_t ns) { (void)t; (void)ns; abort(); }
+void plat_cond_wait(PlatCond *c, PlatMutex *m) { (void)c; (void)m; abort(); }
+void plat_cond_signal(PlatCond *c) { (void)c; abort(); }
+void rt_fatal(const char *fmt, ...) { (void)fmt; abort(); }
 void ikb_cursor_update(void) { abort(); }
 void ikb_menu_closed(void) { abort(); }
 int gameplay_tweaks_capture_needed(void) { return 0; }
@@ -608,15 +815,15 @@ void gameplay_tweaks_prepare_keys(uint8_t *d, uint64_t b) { (void)d; (void)b; }
 void gameplay_tweaks_apply(uint64_t f, int a, uint64_t *b, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
     (void)f; (void)a; (void)b; (void)lx; (void)ly; (void)rx; (void)ry;
 }
-int cfg_bool(const char *key) { (void)key; abort(); }
+int cfg_bool(const char *key) { (void)key; return 0; }
 int quicksave_on(void) { return 0; }
 void quicksave_keys(uint8_t *d, int act) { (void)d; (void)act; abort(); }
 void quicksave_request(int load) { (void)load; abort(); }
 int quicksave_poll(uint64_t *b, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) { (void)b;(void)lx;(void)ly;(void)rx;(void)ry; abort(); }
 int quicksave_busy(void) { return 0; }
-int input_menu_gate(int *h,int open,uint64_t *b,int32_t s[4]) { (void)h;(void)open;(void)b;(void)s;abort(); }
-int input_overlay_gate(int *h,uint64_t *b) { (void)h;(void)b;abort(); }
-int menu_is_open(void) { abort(); }
+int input_menu_gate(int *h,int open,uint64_t *b,int32_t s[4]) { (void)h;(void)open;(void)b;(void)s;return 0; }
+int input_overlay_gate(int *h,uint64_t *b) { (void)h;(void)b;return 0; }
+int menu_is_open(void) { return 0; }
 void menu_toggle(void) { abort(); }
 void menu_perf_cycle(void) { abort(); }
 const char *input_action_name(int action) { (void)action;abort(); }
@@ -630,12 +837,92 @@ void input_direct_mouse_row(int32_t dx,float sensitivity,uint64_t now,InputMouse
 void input_direct_mouse_radial(int32_t dx,int32_t dy,float sensitivity,float cursor[2],int32_t out[2]) {
     (void)dx;(void)dy;(void)sensitivity;radial_calls++;cursor[0]=1;out[0]=456;out[1]=789;
 }
-static const char *script_path;
+static const char *script_path, *record_path;
+// These dependencies belong to pad, gyro and free-camera paths. The merge fixture uses state=2 (keyboard only);
+// keep them fail-fast so accidentally entering a different path cannot turn this into a passing mock test.
+bool SDL_GamepadConnected(SDL_Gamepad *g) { (void)g; abort(); }
+Sint16 SDL_GetGamepadAxis(SDL_Gamepad *g, SDL_GamepadAxis a) { (void)g;(void)a;abort(); }
+bool SDL_GetGamepadButton(SDL_Gamepad *g, SDL_GamepadButton b) { (void)g;(void)b;abort(); }
+const char *SDL_GetGamepadName(SDL_Gamepad *g) { (void)g;abort(); }
+const char *SDL_GetGamepadSerial(SDL_Gamepad *g) { (void)g;abort(); }
+Uint16 SDL_GetGamepadVendor(SDL_Gamepad *g) { (void)g;abort(); }
+Uint16 SDL_GetGamepadProduct(SDL_Gamepad *g) { (void)g;abort(); }
+SDL_JoystickID SDL_GetGamepadID(SDL_Gamepad *g) { (void)g;abort(); }
+SDL_JoystickID *SDL_GetGamepads(int *count) { (void)count;abort(); }
+SDL_Gamepad *SDL_OpenGamepad(SDL_JoystickID id) { (void)id;abort(); }
+void SDL_CloseGamepad(SDL_Gamepad *g) { (void)g;abort(); }
+void SDL_UpdateGamepads(void) { abort(); }
+SDL_GUID SDL_GetGamepadGUIDForID(SDL_JoystickID id) { (void)id;abort(); }
+void SDL_GetJoystickGUIDInfo(SDL_GUID g, Uint16 *v, Uint16 *p, Uint16 *ver, Uint16 *crc) {
+    (void)g;(void)v;(void)p;(void)ver;(void)crc;abort();
+}
+SDL_GamepadButtonLabel SDL_GetGamepadButtonLabel(SDL_Gamepad *g, SDL_GamepadButton b) {
+    (void)g;(void)b;abort();
+}
+SDL_PropertiesID SDL_GetGamepadProperties(SDL_Gamepad *g) { (void)g;abort(); }
+bool SDL_GetBooleanProperty(SDL_PropertiesID p, const char *name, bool fallback) {
+    (void)p;(void)name;(void)fallback;abort();
+}
+bool SDL_GamepadHasSensor(SDL_Gamepad *g, SDL_SensorType t) { (void)g;(void)t;abort(); }
+bool SDL_SetGamepadSensorEnabled(SDL_Gamepad *g, SDL_SensorType t, bool on) { (void)g;(void)t;(void)on;abort(); }
+bool SDL_GetGamepadSensorData(SDL_Gamepad *g, SDL_SensorType t, float *data, int n) {
+    (void)g;(void)t;(void)data;(void)n;abort();
+}
+float SDL_GetGamepadSensorDataRate(SDL_Gamepad *g, SDL_SensorType t) { (void)g;(void)t;abort(); }
+void SDL_SetEventEnabled(Uint32 type, bool on) { (void)type;(void)on;abort(); }
+bool SDL_SetHint(const char *name, const char *value) { (void)name;(void)value;abort(); }
+bool SDL_SetHintWithPriority(const char *name, const char *value, SDL_HintPriority priority) {
+    (void)name;(void)value;(void)priority;abort();
+}
+bool SDL_Init(SDL_InitFlags flags) { (void)flags;abort(); }
+const char *SDL_GetError(void) { abort(); }
+void SDL_free(void *p) { (void)p;abort(); }
+SDL_JoystickID SDL_AttachVirtualJoystick(const SDL_VirtualJoystickDesc *d) { (void)d;abort(); }
+SDL_Joystick *SDL_OpenJoystick(SDL_JoystickID id) { (void)id;abort(); }
+bool SDL_SetJoystickVirtualAxis(SDL_Joystick *j, int axis, Sint16 value) { (void)j;(void)axis;(void)value;abort(); }
+bool SDL_RumbleGamepad(SDL_Gamepad *g, Uint16 low, Uint16 high, Uint32 ms) { (void)g;(void)low;(void)high;(void)ms;abort(); }
+bool SDL_RumbleGamepadTriggers(SDL_Gamepad *g, Uint16 low, Uint16 high, Uint32 ms) {
+    (void)g;(void)low;(void)high;(void)ms;abort();
+}
+double input_stick_percent(int32_t x, int32_t y) { (void)x;(void)y;abort(); }
+float input_pad_deadzone(int stick) { (void)stick;abort(); }
+void input_pad_stick(int32_t x,int32_t y,float dead,int32_t out[2]) { (void)x;(void)y;(void)dead;(void)out;abort(); }
+int input_pad_background_pick(const char *setting,int steam) { (void)setting;(void)steam;abort(); }
+int input_pad_layout_pick(const char *setting,int east) { (void)setting;(void)east;return PAD_LAYOUT_XBOX; }
+uint64_t input_map_pad_buttons(const uint8_t d[PAD_COUNT],int layout) { (void)d;(void)layout;abort(); }
+int input_key_id(const char *name) { (void)name;abort(); }
+const char *input_key_name(int key) { (void)key;abort(); }
+const char *cfg_value(const char *key) { return !strcmp(key,"TOTK_WALK_SCALE") ? "0.51" : "none"; }
+const CfgMeta *cfg_meta(const char *key) { (void)key;abort(); }
+MotionFusion *motion_global(void) { abort(); }
+int motion_calib_poll(MotionFusion *m,uint64_t ns) { (void)m;(void)ns;abort(); }
+void motion_bias_reset(MotionFusion *m) { (void)m;abort(); }
+void motion_bias_load(MotionFusion *m) { (void)m;abort(); }
+void motion_restart(MotionFusion *m) { (void)m;abort(); }
+void motion_feed(MotionFusion *m,const double a[3],const double g[3],uint64_t ns) {
+    (void)m;(void)a;(void)g;(void)ns;abort();
+}
+void motion_calibrate_start(MotionFusion *m,const char *pad,uint64_t ns) { (void)m;(void)pad;(void)ns;abort(); }
+uint64_t kern_now_ns(void) { abort(); }
+void plat_wait_ns(uint64_t ns) { (void)ns;abort(); }
+void plat_thread_priority(int priority) { (void)priority;abort(); }
+void menu_cursor_poll(uint64_t *b) { (void)b;abort(); }
+int ikb_escape(void) { abort(); }
+int menu_cursor_strip(void) { return 0; }
+int menu_cursor_camera(void) { return 0; }
+int menu_cursor_menu(void) { return 0; }
+int freecam_available(void) { return 0; }
+void freecam_cycle(void) { abort(); }
+void freecam_pad(const FreecamPad *p) { (void)p;abort(); }
+void freecam_speed_click(int faster) { (void)faster;abort(); }
+void freecam_mouse(double x,double y) { (void)x;(void)y;abort(); }
+static int capture_test;
 static uint64_t test_tick;
 static int64_t test_world=-1;
 const char *cfg_get(const char *key) {
     if (!strcmp(key,"TOTK_INPUT_SCRIPT")) return script_path;
-    if (!strcmp(key,"TOTK_INPUT")) return "none";
+    if (!strcmp(key,"TOTK_INPUT_RECORD")) return record_path;
+    if (!strcmp(key,"TOTK_INPUT")) return capture_test ? "auto" : "none";
     return NULL;
 }
 unsigned cfg_version(void) { return 0; }
@@ -646,7 +933,25 @@ void rt_log(const char *fmt, ...) { (void)fmt; }
 void plat_mutex_lock(PlatMutex *m) { (void)m; }
 void plat_mutex_unlock(PlatMutex *m) { (void)m; }
 int ikb_captured(void) { return live_mouse; }
-int ikb_foreground(void) { return 0; }
+static int live_foreground, live_click, capture_during_sample;
+static unsigned capture_generation=1;
+int ikb_foreground(void) { return live_foreground; }
+unsigned ikb_capture_generation(void) { return capture_generation; }
+int ikb_down(int key) {
+    if(key==KEY_MOUSE_L && capture_during_sample) { capture_generation++; capture_during_sample=0; }
+    return key==KEY_MOUSE_L && live_click;
+}
+int ikb_pointer(float *x,float *y) { (void)x;(void)y;return 0; }
+uint32_t ikb_mouse_travel(void) { return 0; }
+int32_t ikb_wheel_take(void) { return 0; }
+int menu_cursor_pointer(void) { return 0; }
+int menu_cursor_map(void) { return 0; }
+int menu_cursor_dialogue(void) { return 0; }
+int menu_cursor_shortcut(void) { return 0; }
+int input_direct_mouse_shake(void) { return 0; }
+uint64_t input_map_buttons(const uint8_t d[KEY_COUNT]) { return d[KEY_MOUSE_L] ? 1ull<<B_Y : 0; }
+int input_map_held(const uint8_t d[KEY_COUNT],int a) { (void)d;(void)a;return 0; }
+void input_map_stick(const uint8_t d[KEY_COUNT],int stick,int32_t out[2]) { (void)d;(void)stick;out[0]=out[1]=0; }
 void ikb_mouse_take(int32_t *x,int32_t *y) { *x=*y=0; }
 uint64_t plat_now_ns(void) { return 1000000000ull; }
 int main(int argc,char **argv) {
@@ -675,6 +980,51 @@ int main(int argc,char **argv) {
     mouse_camera(right,3); assert(row_calls==2 && right[0]==123 && !right[1]);
     live_mouse=0; mouse_camera(right,3);
     assert(!input_direct_mouse_selector_active() && !right[0] && !right[1]);
+    char record_name[2048]; snprintf(record_name,sizeof record_name,"%s.record",script_path);
+    record_path=record_name; rec_state=0;
+    test_tick=30; test_world=100000;
+    int32_t held_left[2]={32767,0},held_right[2]={0,-32767};
+    rec_apply(1,held_left,held_right);
+    test_tick=40; test_world=200000;
+    input_record_save();
+    assert(!rec && rec_state==-1);
+    input_record_save();   // a second shutdown path or atexit cannot duplicate segments
+    rec_apply(1,held_left,held_right); assert(!rec && rec_state==-1);
+    FILE *recorded=fopen(record_path,"r"); assert(recorded);
+    char recorded_text[1024]={0}; size_t recorded_n=fread(recorded_text,1,sizeof recorded_text-1,recorded);
+    fclose(recorded);
+    assert(strstr(recorded_text,"@100.0 A 100.0\n"));
+    assert(strstr(recorded_text,"@100.0 LSTICK 32767 0 100.0\n"));
+    assert(strstr(recorded_text,"@100.0 RSTICK 0 -32767 100.0\n"));
+    assert(recorded_n==strlen(recorded_text));
+    puts("input recording: held button and both sticks saved once at shutdown; late polls stay disabled");
+    // A backend reports a new capture even if the foreground/capture loss fell between polls.
+    state=2; capture_test=1; script_state=1; script_n=0; binds_seen=cfg_version();
+    live_foreground=1; live_mouse=1; live_click=0;
+    uint64_t merged=0; int32_t axes[4];
+    poll_merged(&merged,&axes[0],&axes[1],&axes[2],&axes[3]);
+    live_foreground=0; live_mouse=0;
+    poll_merged(&merged,&axes[0],&axes[1],&axes[2],&axes[3]);
+    live_foreground=1; live_mouse=1; live_click=1; capture_generation++;
+    poll_merged(&merged,&axes[0],&axes[1],&axes[2],&axes[3]);
+    assert(!merged);   // the activation click must not attack
+    poll_merged(&merged,&axes[0],&axes[1],&axes[2],&axes[3]); assert(!merged);
+    live_click=0; poll_merged(&merged,&axes[0],&axes[1],&axes[2],&axes[3]);
+    live_click=1; poll_merged(&merged,&axes[0],&axes[1],&axes[2],&axes[3]); assert(merged==(1ull<<B_Y));
+    live_click=0; poll_merged(&merged,&axes[0],&axes[1],&axes[2],&axes[3]);
+    // No poll at all during focus loss, as with paused background input.
+    capture_generation++; live_click=1;
+    poll_merged(&merged,&axes[0],&axes[1],&axes[2],&axes[3]); assert(!merged);
+    live_click=0; poll_merged(&merged,&axes[0],&axes[1],&axes[2],&axes[3]);
+    live_click=1; poll_merged(&merged,&axes[0],&axes[1],&axes[2],&axes[3]); assert(merged==(1ull<<B_Y));
+    live_click=0; poll_merged(&merged,&axes[0],&axes[1],&axes[2],&axes[3]);
+    capture_during_sample=1; live_click=1;
+    poll_merged(&merged,&axes[0],&axes[1],&axes[2],&axes[3]); assert(!merged);
+    poll_merged(&merged,&axes[0],&axes[1],&axes[2],&axes[3]); assert(!merged);
+    live_click=0; poll_merged(&merged,&axes[0],&axes[1],&axes[2],&axes[3]);
+    live_click=1; poll_merged(&merged,&axes[0],&axes[1],&axes[2],&axes[3]); assert(merged==(1ull<<B_Y));
+    puts("input: recapture during button sampling is deferred until a stable poll");
+    puts("input: activation clicks suppressed through background polls and focus changes between polls");
     puts("direct mouse: one-shot script replay, host-menu blocking and raw-count recording passed");
     puts("direct mouse: separate wheel/list routing, selector ownership and release passed");
 }
@@ -692,7 +1042,7 @@ def check_tables():
     """Each version's load-site table (runtime/mouse_direct.c) against its patch file: one bl to page +0xf80 a site, the
     same original word (a pre-indexed ldr s<t>, [x<n>, #imm]! is the plain ldr s<t>, [x<n>] after its patched mov)."""
     source = (ROOT / 'runtime' / 'mouse_direct.c').read_text()
-    for version, page in (('143', 0x3adf000), ('121', 0x472b000)):
+    for version, page in (('143', 0x3adf000), ('121', 0x472b000), ('110', 0x472d000)):
         block = re.search(r'load_sites_%s\[\] = \{(.*?)\n\};' % version, source, re.S)[1]
         table = {int(a, 16): int(w, 16) for a, w in re.findall(r'\{0x([0-9a-f]+), 0x([0-9a-f]+),', block)}
         assert len(table) == block.count('{0x'), f'v{version}: a site twice in the table'
@@ -723,7 +1073,7 @@ def main():
         source.write_text(HARNESS)
         exe = folder / ('check.exe' if os.name == 'nt' else 'check')
         link = [] if os.name == 'nt' else ['-lm']
-        for version in (143, 121):
+        for version in (143, 121, 110):
             subprocess.run([args.cc, '-O2', '-Wall', '-Wextra', f'-DTEST_GAME_VERSION={version}', '-I', str(folder),
                             '-I', str(ROOT/'runtime'), str(source), *link, '-o', str(exe)], check=True)
             subprocess.run([str(exe)], check=True)
@@ -735,7 +1085,9 @@ def main():
             subprocess.run([args.cc, '-O2', '-flto', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', *(['-fuse-ld=lld', '-Wl,--exclude-all-symbols'] if os.name == 'nt' else []),
                             '-I', str(ROOT/'runtime'), '-I', str(args.deps), '-I', str(args.deps/'vma'),
                             str(source), *link, '-o', str(exe)], check=True)
-            subprocess.run([str(exe), str(script)], check=True)
+            for encoding in ('utf-8', 'utf-8-sig'):
+                script.write_text('10 MOUSE 123 -45\n20 MOUSE 1000 0\n@100 MOUSE -100 50\n', encoding=encoding)
+                subprocess.run([str(exe), str(script)], check=True)
 
 if __name__ == '__main__':
     main()
