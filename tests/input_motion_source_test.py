@@ -90,7 +90,7 @@ class MotionSourceTest(unittest.TestCase):
         folder = Path(cls.temp.name)
         source = Path(os.environ.get('INPUT_MOTION_TEST_SOURCE', str(ROOT / 'runtime/input.c'))).read_text(encoding='utf-8')
         begin = source.index('static SDL_Gamepad *motion_source(void)')
-        end = source.index('// Under lock: (re)enable the sensors', begin)
+        end = source.index('\n}', begin) + 2
         harness = folder / 'motion_source.c'
         harness.write_text(FIXTURE + source[begin:end] + MAIN, encoding='utf-8')
         cls.exe = folder / ('motion-source.exe' if os.name == 'nt' else 'motion-source')
