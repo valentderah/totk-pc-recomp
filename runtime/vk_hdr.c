@@ -85,6 +85,7 @@ float vk_hdr_peak_nits(void) { return nits().peak; }
 
 // The present-time options, read again only when a setting changes (each lookup walks the environment and the table).
 typedef struct {
+    int linear;
     int fsr;          // TOTK_UPSCALER = fsr
     int pattern;      // TOTK_HDR_PATTERN: 1 near-black, 2 peak
     float dither;     // TOTK_HDR_DITHER_STRENGTH / 100 while TOTK_HDR_DITHER is on, else 0 (not clamped)
@@ -96,6 +97,8 @@ static PresentOpts present_opts(void) {
     unsigned version = cfg_version();
     if (seen == version) return o;
     seen = version;
+    const char *linear = cfg_get("TOTK_HDR_LINEAR");
+    o.linear = !linear || strcmp(linear, "0");
     o.fsr = !strcmp(cfg_value("TOTK_UPSCALER"), "fsr");
     const char *pattern = cfg_value("TOTK_HDR_PATTERN");
     o.pattern = pattern && !strcmp(pattern, "near-black") ? 1 : pattern && !strcmp(pattern, "peak") ? 2 : 0;
@@ -109,8 +112,7 @@ void vk_hdr_get_levels(float out[3]) {
 }
 
 int vk_hdr_linear_enabled(void) {
-    const char *value = cfg_get("TOTK_HDR_LINEAR");
-    return !value || strcmp(value, "0");
+    return present_opts().linear;
 }
 
 void vk_hdr_support(float out[4]) {

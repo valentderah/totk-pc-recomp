@@ -65,10 +65,15 @@ static void null_report(uint64_t addr) {
 }
 
 static void null_replay(uint64_t handle) {
+    if (nvn_endhand_checking) nvn_endhand_replay_check(handle);   // this copy, and through the recursion each called one
     for (const op_hdr *h = nvn_op_first(handle);; h = nvn_op_next(h)) {
         const void *a = nvn_op_payload(h);
         switch (h->op) {
         case OP_END: return;
+        case OP_CALL:   // TOTK_MAINCOPY's calls by reference
+            if (nvn_maincopy_checking) nvn_maincopy_replay_check(((const p_jump *)a)->target);
+            null_replay(((const p_jump *)a)->target);
+            break;
         case OP_SIGNAL_EVENT: {
             const p_signal_event *e = a;
             if (e->mode == NVN_EVENT_SIGNAL_MODE_ADD) __atomic_fetch_add(e->val, e->value, __ATOMIC_RELEASE);
