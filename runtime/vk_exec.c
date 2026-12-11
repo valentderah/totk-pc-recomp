@@ -1954,7 +1954,9 @@ int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t 
     if (n && chunked_on())
         for (int i = 0; i < n; i++) count_ops(nvn_op_first(handles[i]), 0, &cnt);
     SC.subs += n != 0;
-    if (cnt.draws && cnt.draws >= 2 * (uint32_t)SC.min_draws) {
+    // Chunked replay turns the uniform overlay off (vk_exec_draw.c op_update_ub), so an inline update inside a pass
+    // restarts the pass. When updates are dense next to draws, one stream records fewer passes than chunks would.
+    if (cnt.draws && cnt.draws >= 2 * (uint32_t)SC.min_draws && cnt.draws >= 10u * cnt.upd) {
         SC.per = (int)((cnt.draws * 4 + 4u * SC.chunks - 4) / (4u * SC.chunks - 3));   // the first chunk a quarter
         if (SC.per < SC.min_draws) SC.per = SC.min_draws;
         record_chunks(ex, handles, n, &cnt);
