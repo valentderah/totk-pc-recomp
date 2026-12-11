@@ -33,6 +33,11 @@ void plat_thread_detach(PlatThread *t);   // frees t; the thread runs on
 uint64_t plat_thread_affinity(PlatThread *t, uint64_t mask);
 uint32_t plat_cpu_count(void);            // logical processors of the machine (system info)
 uint32_t plat_cpu_usable(void);           // the ones this process may run on (its affinity mask): size thread pools by it
+// Cycles the thread with id tid has run (exact, no tick sampling; its unit is the OS's, so compare it only inside one run
+// and convert with a calibration). Keeps an OS handle per tid for the next call: one caller thread only. 0 unknown.
+// plat_thread_cycles_forget closes that handle when the thread is gone. Linux: the CPU time in ns.
+uint64_t plat_thread_cycles(uint32_t tid);
+void plat_thread_cycles_forget(uint32_t tid);
 uint64_t plat_thread_cpu_ns(uint32_t tid);  // CPU time of the thread with id tid (plat_thread_id) so far; 0 unknown
 // The logical processors the process may use (bit n = processor n, the first 64), into *all, and the lowest of each
 // physical core among them into *first; returns the number of physical cores, 0 when unknown.
@@ -230,7 +235,7 @@ _Noreturn void plat_reexec(void);
 
 // A crash goes to fn, which reports it and must end the process. The write-fault hook above runs first.
 // - A fault in this executable's own code (an access violation, an illegal instruction, a division by zero, a stack
-//   overflow) is reported as it happens.
+//   overflow) is reported as it happens, on Windows with the return addresses on the faulting thread's stack.
 // - A fault in another module (a GPU driver, a system library) is reported only when nothing handles it: on Windows
 //   from the unhandled-exception filter, with the return addresses on the faulting thread's stack in every module, so
 //   the report shows which driver code failed and which host call ran into it; on Linux from the signal handler,
@@ -246,7 +251,7 @@ typedef struct {
     int access;                // the data access that faulted: 0 read, 1 write, 8 execute; -1 when not an access
     uint64_t addr;             // its address when access >= 0
     int nframes;               // return addresses, innermost first: for abort and invalid parameter (rip is frames[0])
-    uintptr_t frames[32];      // and for a fault in another module; 0 for a fault in this one
+    uintptr_t frames[32];      // and, on Windows, for a fault; 0 for a fault on Linux
     const char *frame_module[32];   // the module of each frame: NULL for this executable, "" for none
     uintptr_t frame_offset[32];     // each frame's offset in its module
     int frames_left_out;       // frames in other modules past the limit the walk keeps, so this executable's still fit
@@ -259,6 +264,7 @@ typedef struct {
 #define PLAT_GPR_NAMES {"rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", \
                         "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"}
 void plat_crash_hook(void (*fn)(const PlatCrash *c));
+uintptr_t plat_code_start(uintptr_t pc);   // start of the function in this executable holding pc; 0 unknown (Linux)
 int plat_mem_read(uint64_t addr, void *out, size_t n);    // copies n bytes, 0 instead of faulting on unmapped memory
 int plat_screen_size(int *w, int *h);                    // the primary display's current mode in pixels; 0 unknown
 int plat_mem_readable(uint64_t addr, uint64_t n);         // every page of [addr, addr + n) can be read; no fault
