@@ -20,6 +20,7 @@
 #include <SDL3/SDL.h>
 
 #include "cfg.h"
+#include "deck_imu.h"
 #include "host.h"
 #include "input.h"
 #include "input_map.h"
@@ -34,7 +35,7 @@ enum { STICK_MAX = 32767, STICK_DIR = 16384, TRIGGER_ON = 16384, RESCAN_MS = 100
 
 static PlatMutex lock = PLAT_MUTEX_INIT;
 // The gamepad's SDL objects and every SDL gamepad call (pad, motion_extra, pad_hidden, next_scan, next_motion_scan,
-// sensor_pad, sensor_ok, pad_rumble). Taken before `lock`, never while holding it: a thread that holds `lock` never waits
+// sensor_pad, sensor_ok, deck_on, pad_rumble). Taken before `lock`, never while holding it: a thread that holds `lock` never waits
 // for SDL.
 static PlatMutex sdl_lock = PLAT_MUTEX_INIT;
 // 0 not started, 3 SDL starting on the gamepad thread (keyboard only until it is up), 1 running, 2 keyboard only (SDL
@@ -71,6 +72,7 @@ static int pad_hidden;               // the open gamepad is a controller Steam h
 static uint64_t next_motion_scan;
 static SDL_JoystickID sensor_pad;    // the gamepad whose sensors the motion thread set up, 0 none
 static int sensor_ok;                // ... and it has both sensors, enabled
+static int deck_on;                  // motion comes from deck_imu.c, not from an SDL gamepad (deck_source); under sdl_lock
 static int motion_want;              // the game started the six-axis sensor (or the menu calibrates): the gamepad thread
                                      // reads the sensors; under lock
 static char calib_pad_name[128];     // the controller the bias belongs to; empty when there is none
@@ -568,7 +570,7 @@ static void scan_pads(void) {
     if (pad) {
         plat_xchg32(&rumble_ready, 0);
         rumble_cancel();
-        SDL_CloseGamepad(pad); pad = NULL; sensor_pad = 0; sensor_ok = 0;
+        SDL_CloseGamepad(pad); pad = NULL; sensor_pad = 0; sensor_ok = 0; deck_on = 0;
         // Its bias and an attempt collecting from it go with it; the next pad gets its own in pad_bias_select.
         motion_bias_reset(motion_global());
         plat_mutex_lock(&lock);
@@ -1466,13 +1468,10 @@ static void pad_identity(SDL_Gamepad *src, char *dst, size_t cap) {
 // previous controller's bias and any attempt still collecting from it are dropped, then the bias saved in totk.ini is
 // taken when gyro_bias_pad names this controller. It is taken with gyro_calibration off too: the switch only decides
 // whether motion_feed subtracts it, so turning the switch on mid-run applies the saved bias.
-static void pad_bias_select(SDL_Gamepad *src) {
-    char id[128];
-    pad_identity(src, id, sizeof id);
+static void bias_select(const char *id, const char *name) {
     motion_bias_reset(motion_global());
     const char *saved = cfg_get("TOTK_GYRO_BIAS_PAD");
     int load = saved && !strcmp(saved, id);
-    const char *name = load ? SDL_GetGamepadName(src) : NULL;
     plat_mutex_lock(&lock);
     calib_pad_name[0] = 0;
     if (load) copy_name(calib_pad_name, sizeof calib_pad_name, name);
@@ -1481,6 +1480,13 @@ static void pad_bias_select(SDL_Gamepad *src) {
         motion_bias_load(motion_global());
         rt_log("input: gyro bias loaded from totk.ini for %s", name);
     }
+}
+
+static void pad_bias_select(SDL_Gamepad *src) {
+    char id[128], name[128];
+    pad_identity(src, id, sizeof id);
+    copy_name(name, sizeof name, SDL_GetGamepadName(src));
+    bias_select(id, name);
 }
 
 // Under sdl_lock: the gamepad the sensors are read from, NULL without one. The open pad when it has a gyro and an
@@ -1560,10 +1566,67 @@ int input_motion_enabled(void) {
     return on;
 }
 
+// ---- deck_gyro: the Steam Deck's own sensors past Steam Input and SDL (deck_imu.c, Linux, off by default)
+#define DECK_NAME "Steam Deck"
+#define DECK_ID "Steam Deck (hidraw)"   // gyro_bias_pad: raw readings, so a bias of their own
+#define DECK_HOLD_NS 3000000000ull      // without a sample this long SDL's sensors take over again
+
+// Live (cfg_version); the gamepad thread only.
+static int deck_gyro_enabled(void) {
+    static int on = -1;
+    static unsigned seen;
+    unsigned v = cfg_version();
+    if (on < 0 || v != seen) {
+        seen = v;
+        on = cfg_bool("TOTK_DECK_GYRO");
+    }
+    return on;
+}
+
+// Under sdl_lock: the buttons come from Steam's virtual gamepad and the controller behind it, whose ids SDL gives for
+// it, is the Deck's.
+static int deck_pad_in_use(void) {
+    if (!deck_imu_supported() || !steam_hidden_n || !pad || !SDL_GamepadConnected(pad) || !steam_virtual(pad)) return 0;
+    uint16_t v = SDL_GetGamepadVendor(pad), p = SDL_GetGamepadProduct(pad);
+    return v == 0x28de && (p == 0x1205 || p == 0x12fe);
+}
+
+// From the menu: takes sdl_lock like input_motion_calibrate.
+int input_deck_gyro_available(void) {
+    plat_mutex_lock(&sdl_lock);
+    int r = deck_pad_in_use();
+    plat_mutex_unlock(&sdl_lock);
+    return r;
+}
+
+// Under sdl_lock: whether this tick's motion comes from deck_imu.c. SDL's sensors stay the source until a sample has
+// arrived and take over again when none came for DECK_HOLD_NS. A shorter pause changes nothing: each change of source
+// starts the orientation over and selects the new source's bias.
+static int deck_source(int want, int samples, uint64_t now) {
+    static uint64_t last;
+    if (samples) last = now;
+    int on = want && (samples || (deck_on && now - last < DECK_HOLD_NS));
+    if (on == deck_on) return on;
+    deck_on = on;
+    sensor_pad = 0;   // sensors_ready sets the SDL source up again, with its bias, once it is back
+    sensor_ok = 0;
+    if (on) bias_select(DECK_ID, DECK_NAME);
+    else {
+        motion_bias_reset(motion_global());
+        plat_mutex_lock(&lock);
+        calib_pad_name[0] = 0;
+        plat_mutex_unlock(&lock);
+    }
+    motion_restart(motion_global());
+    rt_log("input: motion from %s", on ? "the Steam Deck's own controller (deck_gyro)"
+                                       : want ? "SDL again: no samples from the Steam Deck's controller" : "SDL again");
+    return on;
+}
+
 // The gamepad thread: starts SDL, then every PAD_POLL_NS reads the gamepad (scanning for one, opening and closing
 // controllers, SDL's device detection) and publishes it in pad_now, and every second pass (250 Hz) feeds the newest gyro
-// and accelerometer sample into the fusion. Without a gamepad with sensors, or with motion off (TOTK_MOTION=0, live),
-// nothing is fed and the six-axis sensor reads at rest. The game reads pad_now when it polls, so its input is at most
+// and accelerometer sample into the fusion, or every new sample of the Steam Deck's own controller (deck_source). Without a
+// gamepad with sensors, or with motion off (TOTK_MOTION=0, live), nothing is fed and the six-axis sensor reads at rest. The game reads pad_now when it polls, so its input is at most
 // one pass old.
 #define PAD_POLL_NS 2000000ull
 static void pad_main(void *arg) {
@@ -1576,15 +1639,29 @@ static void pad_main(void *arg) {
     plat_mutex_unlock(&sdl_lock);
     if (!ok) return;
     int motion = 0;
+    static DeckImu deck = {.fd = -1};
+    static DeckImuSample samples[DECK_IMU_BATCH];
+    uint64_t deck_fed = 0;
     for (unsigned n = 0;; n++) {
         PadState s = {0};
         float a[3], g[3];
-        int have = 0;
+        int have = 0, want = 0, nd = 0, from_deck = 0, tick = motion && !(n & 1);
+        if (tick && deck_imu_supported() && deck_gyro_enabled() && input_motion_enabled()) {
+            plat_mutex_lock(&sdl_lock);
+            want = deck_pad_in_use();
+            plat_mutex_unlock(&sdl_lock);
+        }
+        // Outside the locks: looking for the node reads sysfs, and neither the game's input polls nor the menu wait for it
+        if (tick) {
+            if (want) nd = deck_imu_poll(&deck, plat_now_ns(), samples, DECK_IMU_BATCH);
+            else deck_imu_close(&deck);
+        }
         plat_mutex_lock(&sdl_lock);
         int on = pad_sample(&s);
-        if (motion && !(n & 1)) {
+        if (tick) {
             SDL_Gamepad *src = motion_source();
-            have = src && sensors_ready(src) && SDL_GetGamepadSensorData(src, SDL_SENSOR_ACCEL, a, 3) &&
+            from_deck = deck_source(want, nd, plat_now_ns());
+            have = src && !from_deck && sensors_ready(src) && SDL_GetGamepadSensorData(src, SDL_SENSOR_ACCEL, a, 3) &&
                    SDL_GetGamepadSensorData(src, SDL_SENSOR_GYRO, g, 3);
         }
         plat_mutex_unlock(&sdl_lock);
@@ -1593,6 +1670,14 @@ static void pad_main(void *arg) {
         pad_now_on = on;
         motion = motion_want;
         plat_mutex_unlock(&lock);
+        if (from_deck && nd && input_motion_enabled()) {
+            // The samples of one pass share out the time since the last one that had any
+            uint64_t now = kern_now_ns(), since = now - deck_fed;
+            uint64_t step = deck_fed && now > deck_fed && since < 50000000 ? since / (unsigned)nd : DECK_IMU_PERIOD_NS;
+            for (int i = 0; i < nd; i++)
+                motion_feed(motion_global(), samples[i].acc, samples[i].gyro, now - (uint64_t)(nd - 1 - i) * step);
+            deck_fed = now;
+        }
         if (have && input_motion_enabled()) {
             double acc[3], gyro[3];
             input_motion_axes(a, g, acc, gyro);
@@ -1632,13 +1717,15 @@ void input_motion_calibrate(void) {
     else if (state != 1) why = "no SDL gamepad support";
     else if (!src) why = "no gamepad";
     // sensors_ready here, not at the gamepad thread's next look at a new pad: that look selects the pad's bias and
-    // would cancel the attempt that starts below.
-    else if (!sensors_ready(src)) why = "the gamepad has no gyro and accelerometer";
+    // would cancel the attempt that starts below. Not while the Deck's own controller is the source: it would select
+    // the SDL gamepad's bias.
+    else if (!deck_on && !sensors_ready(src)) why = "the gamepad has no gyro and accelerometer";
     if (why) rt_log("input: calibrate gyro ignored: %s", why);
     else {
         char id[128], name[128];
-        pad_identity(src, id, sizeof id);
-        copy_name(name, sizeof name, SDL_GetGamepadName(src));
+        if (deck_on) copy_name(id, sizeof id, DECK_ID);
+        else pad_identity(src, id, sizeof id);
+        copy_name(name, sizeof name, deck_on ? DECK_NAME : SDL_GetGamepadName(src));
         plat_mutex_lock(&lock);
         memcpy(calib_pad_name, name, sizeof calib_pad_name);
         plat_mutex_unlock(&lock);
