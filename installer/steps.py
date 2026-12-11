@@ -86,11 +86,25 @@ def file_sha256(path, progress=None):
     return h.hexdigest()
 
 
+class TextFile:
+    """A text file that fingerprint() reads with its line endings turned to LF, so a copy whose CRLF a checkout or an
+    archive tool added gives the same key (#1625). An LF file gives the key a plain Path gives."""
+
+    def __init__(self, path):
+        self.path = Path(path)
+
+
 def fingerprint(*parts):
     """SHA-256 over strings and the contents of files and directory trees (a missing path counts as missing)."""
     h = hashlib.sha256()
     for p in parts:
-        if isinstance(p, Path):
+        if isinstance(p, TextFile):
+            if p.path.is_file():
+                text = p.path.read_bytes().replace(b'\r\n', b'\n')
+                h.update(p.path.name.encode() + b'\0' + hashlib.sha256(text).digest())
+            else:
+                h.update(b'missing\0' + p.path.name.encode())
+        elif isinstance(p, Path):
             if p.is_dir():
                 for f in sorted(p.rglob('*')):
                     if f.is_file() and '__pycache__' not in f.parts:
@@ -110,6 +124,30 @@ def remove(path):
         shutil.rmtree(path)
     elif path.exists() or path.is_symlink():
         path.unlink()
+
+
+KIT_RETRY_SECONDS = 30   # how long the kit step retries a rename or delete a scanner or indexer blocks
+KIT_RETRY_PAUSE = 0.5
+
+
+def retrying(action, rep, what, seconds=None):
+    """Run action until it stops raising OSError, for at most `seconds` (KIT_RETRY_SECONDS). An antivirus scanner or the
+    search indexer opens files just written and holds them for a few seconds without FILE_SHARE_DELETE; renaming or
+    deleting a folder that contains one fails with a sharing or access error until it lets go. Each distinct failure
+    goes to the log with its OS error; the last one is raised when time runs out."""
+    deadline = time.monotonic() + (KIT_RETRY_SECONDS if seconds is None else seconds)
+    seen = None
+    while True:
+        try:
+            return action()
+        except OSError as e:
+            text = f'{what}: {e}'
+            if text != seen:
+                rep.log(f'kit: {text} (winerror {getattr(e, "winerror", None)}), retrying')
+                seen = text
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(KIT_RETRY_PAUSE)
 
 
 def replace_file(src, dst):
@@ -356,17 +394,27 @@ RENAMED_VERSIONS = {'1.1.1': '1.1.0'}
 
 
 def migrate_state(ctx):
-    """Read a recorded update by its current name. The extraction it recorded stays: its record gets the key of the
-    renamed expected file, and Extract.current and the full check of output another release kept
-    (runner.Context.verify_kept) still test the files against the expected hashes."""
+    """Bring a state an older setup wrote up to date; the extraction it recorded stays in both cases, and
+    Extract.current and the full check of output another release kept (runner.Context.verify_kept) still test the
+    files against the expected hashes.
+
+    - A recorded update is read by its current name, and the extraction's record gets the key of the renamed
+      expected file.
+    - An extraction recorded with the key over the expected file's raw bytes (before #1625) gets the LF key when the
+      file it was recorded from is this one: an install from a CRLF copy keeps its extraction."""
     old = ctx.state.get('version')
-    if old not in RENAMED_VERSIONS:
-        return
-    ctx.state['version'] = RENAMED_VERSIONS[old]
     record = ctx.state['steps'].get('extract')
-    if record:
-        record['key'] = Extract().key(ctx)
-    ctx.reporter.log(f'state: the update recorded as {old} is {ctx.state["version"]}')
+    if old in RENAMED_VERSIONS:
+        ctx.state['version'] = RENAMED_VERSIONS[old]
+        if record:
+            record['key'] = Extract().key(ctx)
+        ctx.reporter.log(f'state: the update recorded as {old} is {ctx.state["version"]}')
+    if record:   # an install made before 1.4.3 records no version and is 1.2.1 (game_version)
+        step = Extract()
+        key = step.key(ctx)
+        if record.get('key') != key and record.get('key') == step.legacy_key(ctx):
+            record['key'] = key
+            ctx.reporter.log('state: the extraction key now reads the expected file as LF text')
 
 
 def shader_list_text(layout):
@@ -890,8 +938,8 @@ class Kit(Step):
             return {}
         new, old = kit.with_name(layouts.KIT + '.new'), kit.with_name(layouts.KIT + '.old')
         try:
-            remove(new)   # what a cancelled or failed run left
-            remove(old)
+            retrying(lambda: remove(new), rep, f'delete {new}')   # what a cancelled or failed run left
+            retrying(lambda: remove(old), rep, f'delete {old}')
         except OSError as e:
             raise InstallError('kit.in_use', path=str(e.filename or old)) from None
         files = []
@@ -914,18 +962,25 @@ class Kit(Step):
             raise InstallError('kit.copy_failed', path=str(e.filename or new), detail=str(e)) from None
         # An open rebuild window, or a layout generator the game's settings menu started, holds files of the old kit:
         # then nothing is replaced, and the message asks to close the game and run the setup again
-        moved = False
+        # A scanner or indexer holding a file of build-kit.new blocks the rename for a few seconds, so each failed swap
+        # puts the old kit back and the swap is tried again for up to KIT_RETRY_SECONDS.
+        def swap():
+            moved = False
+            try:
+                if kit.exists():
+                    os.replace(kit, old)
+                    moved = True
+                os.replace(new, kit)
+            except OSError:
+                if moved and not kit.exists():
+                    retrying(lambda: os.replace(old, kit), rep, f'put back {kit}')   # the game keeps the kit it had
+                raise
         try:
-            if kit.exists():
-                os.replace(kit, old)
-                moved = True
-            os.replace(new, kit)
+            retrying(swap, rep, f'replace {kit}')
         except OSError:
-            if moved and not kit.exists():
-                os.replace(old, kit)   # the game keeps the kit it had
             raise InstallError('kit.in_use', path=str(kit)) from None
         try:
-            remove(old)
+            retrying(lambda: remove(old), rep, f'delete {old}', seconds=10)
         except OSError as e:
             rep.log(f'kit: the old kit stays until the next run: {e}')
         rep.log(f'kit: {len(files)} files, {total / GiB:.2f} GiB in {kit}')
@@ -1070,7 +1125,12 @@ class Extract(Step):
     id = 'extract'
 
     def key(self, ctx):
-        # The output is whatever matches the expected hashes, whichever files and tools produced it.
+        # The output is whatever matches the expected hashes, whichever files and tools produced it. The expected
+        # file is read as LF text: a release unpacked with CRLF must not discard an extraction made from LF (#1625).
+        return fingerprint('extract-1', TextFile(ctx.layout.expected(game_version(ctx))))
+
+    def legacy_key(self, ctx):
+        """The key before #1625, over the expected file's raw bytes: what an install from a CRLF copy recorded."""
         return fingerprint('extract-1', ctx.layout.expected(game_version(ctx)))
 
     def current(self, ctx, record):
@@ -1085,14 +1145,25 @@ class Extract(Step):
         romfs = ctx.dest / 'romfs'
         if extract.exefs_problems(ctx.dest / 'exefs', expected) or not extract.romfs_verified(romfs, expected):
             return False
-        st = (romfs / 'romfs.bin').stat()
-        return st.st_size == record.get('romfs_size') and st.st_mtime_ns == record.get('romfs_mtime_ns')
+        # Only the size decides here: a copy to another file system or OS keeps the bytes but not always the exact
+        # timestamp (#1625: 3.9 ms apart). A timestamp that differs makes unconfirmed() ask for the full hash instead.
+        return (romfs / 'romfs.bin').stat().st_size == record.get('romfs_size')
+
+    def unconfirmed(self, ctx, record):
+        try:
+            return (ctx.dest / 'romfs' / 'romfs.bin').stat().st_mtime_ns != record.get('romfs_mtime_ns')
+        except OSError:
+            return True   # verify() then reports the missing image as a failed check
 
     def verify(self, ctx, record):
         image = ctx.dest / 'romfs' / 'romfs.bin'
         rep = ctx.reporter
+        mtime = image.stat().st_mtime_ns
         digest = file_sha256(image, lambda d, t: rep.progress('check', 'verify_romfs', d, t, 'bytes'))
-        return digest == expected_update(ctx)['romfs']['sha256']
+        if digest != expected_update(ctx)['romfs']['sha256']:
+            return False
+        record['romfs_mtime_ns'] = mtime   # confirmed: the next run takes the cheap check again
+        return True
 
     def run(self, ctx):
         o, dest, rep = ctx.options, ctx.dest, ctx.reporter
@@ -1636,11 +1707,13 @@ class Prepare(Step):
 def bind_lines(dest):
     """The bind_ lines of the install's totk.ini (the Controls tab writes them), '' without the file."""
     try:
-        text = (dest / 'totk.ini').read_text(encoding='utf-8', errors='replace')
+        text = (dest / 'totk.ini').read_text(encoding='utf-8-sig', errors='replace')
     except OSError:
         return ''
-    return '\n'.join(s for s in (line.split('#')[0].split(';')[0].strip() for line in text.splitlines())
-                     if s.lower().startswith('bind_'))
+    # cfg.c accepts the TOTK_ prefix and quoted values. Keep the complete binding lines in the fingerprint and pass
+    # the ini to the generator even when its only binding uses that prefix.
+    return '\n'.join(line.strip() for line in text.splitlines()
+                     if re.match(r'^\s*(?:totk_)?bind_\w+\s*=', line, re.IGNORECASE))
 
 
 def pc_binds(dest):

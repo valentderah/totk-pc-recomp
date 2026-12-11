@@ -14,6 +14,7 @@
 #include "host.h"
 #include "loadwin.h"
 #include "platform/platform.h"
+#include "pltdirect.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -40,6 +41,16 @@ static uint64_t g_table_bytes, g_functions;
 
 static struct { uint64_t addr; GuestFn fn; } g_host[HOST_CAP];
 static uint64_t g_nhost;
+
+// TOTK_KWORK (rt_kwork): the host-function window (hostfn.c hostfn_register: RT_HOSTFN_BASE + 16 * i for slots
+// 0..n-1, every one registered to hostfn_entry) is found by a range check instead of host_lookup's hash. Guest calls to
+// the window take dispatch_slow about 0.6 million times a second in 1.4.3 play. bytes: the length of the run of
+// registered addresses from RT_HOSTFN_BASE that share one function, 0 with the switch off.
+static struct __attribute__((aligned(64))) {
+    uint64_t bytes;
+    GuestFn fn;
+    int mode;
+} W;
 
 void rt_fatal(const char *fmt, ...) {
     va_list ap;
@@ -175,6 +186,13 @@ void rt_dispatch_init(const RtModule *mods, int count) {
     D.anchor = anchor;
     D.lo = lo;
     D.slots = slots;
+    W.mode = rt_kwork();
+    GuestFn wf = W.mode ? host_lookup(RT_HOSTFN_BASE) : NULL;
+    uint64_t wn = 0;
+    if (wf)
+        while (wn < RT_HOSTFN_SIZE / 16 && host_lookup(RT_HOSTFN_BASE + 16 * wn) == wf) wn++;
+    W.fn = wf;
+    W.bytes = 16 * wn;
     __atomic_store_n(&g_ready, true, __ATOMIC_RELEASE);
 }
 
@@ -195,8 +213,22 @@ __attribute__((noinline, noreturn, cold)) static void dispatch_fail(Cpu *c) {
              rt_guest_name(c->x[30], lr, sizeof lr));
 }
 
+// TOTK_KWORK=ab: the window in the B blocks, the hash in the A blocks. Out of line, so the rt_ab call gives
+// dispatch_slow no stack frame.
+__attribute__((noinline)) static void dispatch_window_ab(Cpu *c) {
+    if (rt_ab()) __attribute__((musttail)) return W.fn(c);
+    GuestFn f = host_lookup(c->pc);
+    if (!f) dispatch_fail(c);
+    __attribute__((musttail)) return f(c);
+}
+
 // Host functions, and the fatal error. A separate tail call keeps the fast path below free of a stack frame.
 __attribute__((noinline)) static void dispatch_slow(Cpu *c) {
+    uint64_t k = c->pc - RT_HOSTFN_BASE;   // W: what host_lookup returns for these addresses
+    if (k < W.bytes && !(k & 15)) {
+        if (W.mode == 2) __attribute__((musttail)) return dispatch_window_ab(c);
+        __attribute__((musttail)) return W.fn(c);
+    }
     GuestFn f = g_ready ? host_lookup(c->pc) : NULL;
     if (!f) dispatch_fail(c);
     __attribute__((musttail)) return f(c);
@@ -221,9 +253,64 @@ void rt_dispatch(Cpu *c) {
     __attribute__((musttail)) return f(c);
 }
 
+// A PLT stub bound at lift time (pltdirect.h RT_PLT_DIRECT) loaded a GOT word that is neither its bound function nor
+// a host-function window slot: a GOT slot a plugin init or a cheat rewrote, or a symbol the generator resolved
+// otherwise than runtime/loader.c. Correct through rt_dispatch, only slower; the first few are logged with the GOT
+// slot (x16 after the stub's add) and the word, so a resolution gap of recomp/gen.py plt_bindings shows in any log.
+__attribute__((noinline, cold)) static void plt_miss_log(const Cpu *c) {
+    char got[64], to[64];
+    rt_log("plt-direct: a bound PLT stub loaded another address: GOT %s holds %s",
+           rt_guest_name(c->x[16], got, sizeof got), rt_guest_name(c->pc, to, sizeof to));
+}
+
+void rt_plt_miss(Cpu *c) {
+    static int logged;
+    if (__atomic_load_n(&logged, __ATOMIC_RELAXED) < 16 && __atomic_fetch_add(&logged, 1, __ATOMIC_RELAXED) < 16)
+        plt_miss_log(c);
+    __attribute__((musttail)) return rt_dispatch(c);
+}
+
+// The module ldr_load loaded for m (same name and base), or NULL: a mod plugin the loader left out, or no load at all
+// (a probe), so its GOT is not mapped.
+static const RtLoaded *loaded_as(const RtModule *m) {
+    for (int i = 0; i < ldr_count(); i++) {
+        const RtLoaded *l = ldr_module(i);
+        if (l->base == m->base && !strcmp(l->name, m->name)) return l;
+    }
+    return NULL;
+}
+
+void rt_plt_check(void) {
+    for (int i = 0; i < g_nmods; i++) {
+        const RtModule *m = g_mods[i];
+        const RtLoaded *l = m->plt_bound_count ? loaded_as(m) : NULL;
+        if (!l) continue;
+        uint64_t bound = 0, host = 0, other = 0;
+        for (uint64_t k = 0; k < m->plt_bound_count; k++) {
+            uint64_t slot = m->plt_bound[2 * k], fn = m->plt_bound[2 * k + 1], off = slot - l->base;
+            if ((slot & 7) || off >= l->size || l->size - off < 8) {
+                other++;
+                continue;
+            }
+            uint64_t v = LD64(slot);
+            if (v == fn) bound++;
+            else if (v - RT_PLT_HOSTFN_BASE < RT_PLT_HOSTFN_SLOTS) host++;
+            else if (other++ < 4) {
+                char a[64], b[64], c[64];
+                rt_log("plt-direct: %s: GOT %s holds %s, the lift bound %s", m->name, rt_guest_name(slot, a, sizeof a),
+                       rt_guest_name(v, b, sizeof b), rt_guest_name(fn, c, sizeof c));
+            }
+        }
+        rt_log("plt-direct: %s: %llu stubs bound at lift time; GOT holds the bound function %llu, a host function %llu, "
+               "another word %llu", m->name, (unsigned long long)m->plt_bound_count, (unsigned long long)bound,
+               (unsigned long long)host, (unsigned long long)other);
+    }
+}
+
 // The plugin trace (plugin_init.c, TOTK_PLUGIN_TRACE): the slot of the function start a runs fn from now on. Once per
 // traced function, before the game's code runs; the hot path stays as it is. 0 when a is no function start of the
-// table or fn lies out of the reach of a slot's 32-bit offset.
+// table or fn lies out of the reach of a slot's 32-bit offset. A PLT stub bound at lift time (pltdirect.h) reaches its
+// function without the slot, so its calls are not rerouted; the traced plugin seeds are reached through rt_dispatch.
 int rt_dispatch_reroute(uint64_t a, GuestFn fn) {
     uint64_t i = (a - D.lo) >> 2;
     if (!g_ready || (a & 3) || a < D.lo || i >= D.slots || !D.slot[i]) return 0;

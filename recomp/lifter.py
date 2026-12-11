@@ -10,7 +10,7 @@ import struct
 
 # Cpu struct offsets (must match runtime/cpu.h)
 OFF_X = 0
-OFF_SP = 256
+OFF_SP = 248   # runtime/cpu.h: sp is x[31]
 OFF_PC = 264
 OFF_NZCV = 272
 OFF_V = 512

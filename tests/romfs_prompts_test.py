@@ -178,8 +178,10 @@ def diamond_bflyt():
     original = bflyt(PANES)
     sections = [original[20:]]
     names = ['N_BtnA_00', 'N_BtnA_01', 'N_CompanionBtnA_00', 'N_BtnB_00', 'N_BtnX_00', 'N_BtnY_00',
-             'N_LoopA_03', 'P_CaptureX_00', 'P_CaptureY_00', 'W_BaseX_00', 'W_BaseY_00',
-             'T_GuideX_00', 'T_GuideY_00', 'T_GuideX_TW', 'T_GuideY_TW']
+             'N_LoopA_03', 'P_CaptureX_00', 'P_CaptureY_00', 'N_CaptureX_00', 'N_CaptureY_00',
+             'P_CaptureKeyX_00', 'P_CaptureKeyY_00', 'W_BaseX_00', 'W_BaseY_00',
+             'T_GuideX_00', 'T_GuideY_00', 'T_GuideX_TW', 'T_GuideY_TW',
+             'T_CaptureGuideX_00', 'T_CaptureGuideY_00', 'T_CaptureGuideX_TW', 'T_CaptureGuideY_TW']
     names += [f'P_Capture{k}_{n:02}' for k in 'ABXY' for n in (1, 2, 3)]
     bases = ['P_BaseA_00', 'P_BaseA_01', 'P_BaseB_00', 'P_BaseX_00', 'P_BaseY_00']
     for i, name in enumerate(names + bases):
@@ -191,6 +193,7 @@ def diamond_bflyt():
         struct.pack_into('<8f', section, 0x2c, i * 3, i * -2, 0, 0, 0, i * 10, 1, -1 if i % 2 else 1)
         if name in bases: struct.pack_into('<H', section, 0x64, bases.index(name))
         elif name.startswith('T_'):
+            section[0x5c] = (i + 1) % 3
             struct.pack_into('<H', section, 0x56, 4)
             struct.pack_into('<I', section, 0x64, 0x70)
             section[0x70:0x74] = b'G\0\0\0'
@@ -227,6 +230,19 @@ def pane_positions(data):
         if magic in (b'pan1', b'pic1', b'txt1'):
             name = data[pos + 12:pos + 36].split(b'\0')[0].decode()
             out[name] = struct.unpack_from('<2f', data, pos + 0x2c)
+        pos += size
+    return out
+
+
+def pane_transforms(data):
+    """Origin, translation/rotation/scale, and text alignment of each synthetic layout pane."""
+    pos, out = 20, {}
+    while pos < len(data):
+        magic, size = data[pos:pos + 4], struct.unpack_from('<I', data, pos + 4)[0]
+        if magic in (b'pan1', b'pic1', b'txt1'):
+            name = data[pos + 12:pos + 36].split(b'\0')[0].decode()
+            out[name] = (data[pos + 9], struct.unpack_from('<8f', data, pos + 0x2c),
+                         data[pos + 0x5c] if magic == b'txt1' else None)
         pos += size
     return out
 
@@ -524,6 +540,10 @@ class PromptsTest(unittest.TestCase):
             self.assertEqual(new['N_BtnB_00'], old['N_BtnA_00'])
             self.assertEqual(new['N_LoopA_03'], tuple(a + b - c for a, b, c in
                              zip(old['N_LoopA_03'], old['P_CaptureB_01'], old['P_CaptureA_01'])))
+            old_t, new_t = pane_transforms(before), pane_transforms(after)
+            for a, b in (('N_CaptureX_00', 'N_CaptureY_00'), ('P_CaptureKeyX_00', 'P_CaptureKeyY_00'),
+                         ('T_CaptureGuideX_00', 'T_CaptureGuideY_00'), ('T_CaptureGuideX_TW', 'T_CaptureGuideY_TW')):
+                self.assertEqual((new_t[a], new_t[b]), (old_t[b], old_t[a]))
 
     def test_nintendo_layout_diamonds_keep_the_switch_positions(self):
         for romfs, _, out, _ in self.each(('xbox', 'playstation')):
@@ -754,6 +774,31 @@ class PromptsTest(unittest.TestCase):
         self.assertEqual(y('bind_Y = key:mouse_l'), 'mouse_l')   # no key besides the mouse: the mouse button
         self.assertEqual(y('bind_Y = key:default'), 't')
         self.assertEqual(y('bind_Y = key:h, key:mouse_l', text=False), 'h')
+
+    def test_pc_bindings_follow_runtime_ini_syntax(self):
+        for line in ('bind_A = "key:f"', 'TOTK_BIND_A = key:f', '\ufeffbind_A = key:f',
+                     '  ToTk_BiNd_A = "pad:east, key:F"  '):
+            with self.subTest(line=line):
+                self.assertEqual(icons.pc_binds(line)['A'], 'f')
+        text = 'bind_A = key:q\nTOTK_BIND_A = "key:f"\nbind_A =\nbind_A = ""\n'
+        self.assertEqual(icons.pc_binds(text)['A'], 'f')
+        self.assertEqual(icons.pc_binds('bind_A = key:f\nTOTK_BIND_A = key:default\n')['A'], icons.PC_BINDS['A'])
+
+    def test_pc_prompt_output_matches_equivalent_ini_spellings(self):
+        romfs = self.romfs['v143']
+        base = self.base / 'ini-spellings'
+        base.mkdir()
+        outputs = []
+        for i, text in enumerate(('bind_A = key:f\n', '\ufeffTOTK_BIND_A = "key:f"\n')):
+            ini = base / f'binds-{i}.ini'
+            ini.write_text(text, encoding='utf-8')
+            out = base / f'out-{i}'
+            proc = romfs.run(out, '--prompts', 'pc', '--binds', str(ini))
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            outputs.append(out)
+            panes = pane_texts(sarc_files(romfs.read(out, romfs.common))['blyt/DoCommand_00.bflyt'])
+            self.assertEqual(panes['T_A_00'], 'F')
+        self.assertEqual((outputs[0] / 'manifest.tsv').read_bytes(), (outputs[1] / 'manifest.tsv').read_bytes())
 
     def test_same_input_same_output_and_the_older_flag(self):
         romfs = self.romfs['v121']

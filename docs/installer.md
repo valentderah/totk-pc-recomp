@@ -293,7 +293,9 @@ AppImage, unpacks it into its game folder (the AppImage too: it starts AppRun fr
 repository's root; the copy in the repository alone does nothing.
 
 - **Setup**: the launcher asks for the base game, the update, `prod.keys` and, optionally, the firmware folder, then runs
-  `recomplauncher.cmd` (Windows) or AppRun `--launcher-prepare` (Linux) with no window. Both run
+  `recomplauncher.cmd` (Windows) or AppRun `--launcher-prepare` (Linux) with no window. The launcher runs the first
+  name in `prepare.program` that its folder holds, so only the Windows zip ships `recomplauncher.cmd`: in the unpacked
+  AppImage it would win over AppRun and run under Proton. Both run
   `installer/recomplauncher.py`, which runs the command-line setup on `game/` inside the release folder and prints
   `progress <share> <text>` lines, the warnings and the error, and `wrong-input <input> <reason>` for a file the check
   refuses. The ticked options add `--dlss` and `--fsr` (NVIDIA or AMD GPUs on Windows, with their licenses shown).
