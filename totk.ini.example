@@ -15,6 +15,8 @@
 # at the cost of tearing. A monitor running with variable refresh (FreeSync, G-Sync) follows the frames instead, so
 # there any limit inside its range is even.
 # fps_limit = 60
+# Experimental: in Immediate mode, wait for the GPU blit before queuing the present. Read at start.
+# present_ready = 0
 # Older key, read only while fps_limit is unset: fps60 = 0 means a limit of 30.
 # fps60 = 1
 # Frame queue: the game starts a frame while the previous one waits for its display time, so a frame that runs long
