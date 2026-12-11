@@ -243,11 +243,13 @@ static int overlay_load(const char *dir, int optional, int prio) {
     double t0 = now_s();
     while (fgets(line, sizeof line, m)) {
         if (line[0] == '#' || line[0] == '\n' || line[0] == '\r') continue;
-        char name[4096], sha[65], orig[65], hex[65];
+        char name[4096], sha[65], orig[65], hex[65], setting[64] = {0};
         unsigned long long size = 0;
-        need(sscanf(line, "%4095[^\t]\t%llu\t%64[0-9a-f]\t%64[0-9a-f-]", name, &size, sha, orig) == 4 &&
+        need(sscanf(line, "%4095[^\t]\t%llu\t%64[0-9a-f]\t%64[0-9a-f-]\t%63s", name, &size, sha, orig, setting) >= 4 &&
              strlen(sha) == 64 && (strlen(orig) == 64 || !strcmp(orig, "-")), "overlay manifest line");
         need(romfs_path_valid_relative(name), "overlay path");
+        // Only the port's own patch rows carry settings. Player overlays keep their normal precedence.
+        if (prio == 0 && !strcmp(setting, "ai_turn_fix") && !cfg_bool("TOTK_AI_TURN_FIX")) continue;
         uint64_t i = lower(name);
         int known = i < file_count && !strcmp(entry_name(entry(i)), name), add = !strcmp(orig, "-");
         if (!known && !add)
@@ -1582,7 +1584,7 @@ static int layout_cached(const char *dir, const char *rel, const char *original_
     if (!m) return 0;
     int ok = 0;
     while (!ok && fgets(line, sizeof line, m)) {
-        char name[4096], sha[65], orig[65], hex[65];
+        char name[4096], sha[65], orig[65], hex[65], setting[64] = {0};
         unsigned long long size = 0;
         if (line[0] == '#' || sscanf(line, "%4095[^\t]\t%llu\t%64[0-9a-f]\t%64[0-9a-f]", name, &size, sha, orig) != 4 ||
             strcmp(name, rel) || strcmp(orig, original_sha) || !romfs_path_valid_relative(name) ||
