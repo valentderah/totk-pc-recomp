@@ -2803,6 +2803,18 @@ static VkPipeline compute_create(const GfxShader *cs, const Layout *l) {
     return pipe;
 }
 
+// A runtime-owned compute pipeline (vk_contact.c's AO passes) built through P.cache once it exists, so
+// pipeline-cache.bin keeps it for the next start; without the cache yet, a plain build. Any thread. It does not call
+// ensure_init: that takes vk_init's lock, which the device teardown holds while it waits for vk_contact.c's builder.
+VkPipeline vk_pipeline_compute_cached(VkDevice device, const VkComputePipelineCreateInfo *ci) {
+    VkPipeline pipe = VK_NULL_HANDLE;
+    cache_use_build();
+    VkPipelineCache cache = __atomic_load_n(&P.ready, __ATOMIC_ACQUIRE) ? P.cache : VK_NULL_HANDLE;
+    if (vkCreateComputePipelines(device, cache, 1, ci, NULL, &pipe) != VK_SUCCESS) pipe = VK_NULL_HANDLE;
+    plat_mutex_unlock_shared(&cache_use);
+    return pipe;
+}
+
 // The layout of a compute shader in *B; NULL with *why on failure. Caller holds P.lock.
 static Layout *compute_layout(const GfxShader *cs, Bindings *B, const char **why) {
     Layout *l = NULL;

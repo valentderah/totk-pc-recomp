@@ -70,6 +70,13 @@ typedef struct {
 // (vk_dlaa.c: vk_dlaa_plan, vk_dlaa_exec), or frame generation's copy of the picture before the HUD (vk_dlaa.c:
 // vk_dlaa_hud_plan, vk_dlaa_exec). The chunk that holds the op records it.
 enum { VK_JOB_CONTACT, VK_JOB_DLSS_MASK, VK_JOB_DLSS, VK_JOB_FG_HUD };
+enum { AO_SSAO, AO_HBAO_PLUS, AO_XEGTAO, AO_RTAO };
+typedef struct {
+    int mode;
+    uint32_t quality;
+    float strength, radius;
+} VkAoSettings;
+
 typedef struct VkExecJob {
     const void *op;                      // vk_exec.c: the op it precedes in a scanned submission
     uint32_t pos;                        // vk_exec.c: that op's position (VkExec.pos before it), what run_job matches:
@@ -82,12 +89,16 @@ typedef struct VkExecJob {
     VkExecTarget sun;                    // contact: the half-resolution lighting target whose alpha is sun visibility
                                          // (no img: none in this frame)
     float pc[16];                        // the march's push constants
+    int native_ao;                       // writes visibility to the blue channel of sun before lighting is consumed
+    float znear;                         // contact: the camera's near plane in metres; the game's linear depth target holds
+                                         // (z - znear) / (zfar - znear) with zfar = pc[2] (0: treated as z / zfar)
 } VkExecJob;
 
 // An OP_UPDATE_UB of the submission: [lo, hi) of guest memory takes data (vk_exec_draw.c ubo_ptr reads them).
 typedef struct { uint64_t lo, hi; const uint8_t *data; } VkExecUpd;
 
 struct VkExecDraw;   // vk_exec_draw.c: the memos and command buffer state of one recording context
+struct VkRtaoCapture;
 
 // The replay state and one recording context. NVN state is queue state and carries over from one submission to the
 // next, as in MacNativeGames' and LAS Recomp's replays. The "per command buffer" fields are reset by vk_exec_record.
@@ -99,6 +110,8 @@ typedef struct VkExec {
     uint64_t fence;                      // timeline value the submission signals (vk_completion_add)
     int recorded;                        // Vulkan commands recorded so far; every handler adds the ones it records
     int in_pass;                         // inside vkCmdBeginRendering
+    struct VkRtaoCapture *rtao_capture;   // the diagnostic readback for this render pass
+    int rtao_geometry;                   // the pass contributes to the current RTAO geometry buffer
     uint32_t dirty;                      // VK_EXEC_DIRTY_*
     // Pass marks (vk.h vk_pass_mark_begin): the open pass's record (NULL: none or marks off), vk_exec_frame.draws when
     // it began, and the passes and dispatches this submission marked so far.
@@ -108,6 +121,7 @@ typedef struct VkExec {
 
     // ---- render targets (OP_SET_RT) and the current pass
     p_set_rt rt;                         // last OP_SET_RT payload (a change ends the open pass); rt.n 0, no depth: none
+    VkAoSettings ao;                     // snapshotted for the frame and copied into each replay chunk
     int rt_resolved;                   // color[] and depth hold this command buffer's images for rt
     VkExecTarget color[8], depth;        // resolved targets
     uint32_t pass_w, pass_h, pass_layers;            // render area and layer count of the open (or next) pass
@@ -215,6 +229,16 @@ typedef struct VkExec {
     uint32_t pos;                        // ops of the submission up to and with it (the scan's too)
 } VkExec;
 
+VkAoSettings vk_ao_snapshot(void);
+int vk_contact_is_gbuffer(const VkExec *ex, const VkExecTarget **scene, const VkExecTarget **depth);
+void vk_rtao_new_frame(void);
+int vk_dlaa_scene_view(float view[12]);   // vk_dlaa.c: this frame's scene view matrix (3 rows of 4), 0: none
+void vk_rtao_begin_pass(VkExec *ex);
+int vk_rtao_capture_begin(VkExec *ex, VkViewport viewport, uint32_t vertices, uint32_t instances, int cutout);
+void vk_rtao_capture_end(VkExec *ex);
+void vk_rtao_capture_pass_end(VkExec *ex);
+int vk_rtao_render(VkExec *ex, const VkExecJob *job, VkImageView depth, VkImageView scene);
+
 #define VK_EXEC_STATE_BEGIN offsetof(VkExec, rt)
 #define VK_EXEC_STATE_END offsetof(VkExec, fr)
 
@@ -243,6 +267,7 @@ void vk_exec_inline_end(int reopen);
 // vk_exec_draw.c: forget what the command buffer being recorded has bound (pipeline, sets, dynamic state, vertex
 // buffers): the replay continues in a new one (vk_sync_split).
 void vk_exec_draw_new_cb(VkExec *ex);
+void vk_exec_draw_compute_dirty(VkExec *ex);   // an internal dispatch replaced the game's compute pipeline
 // TOTK_DRAWCUT (0, 1 default, ab): per-draw work the replay can do without; vk_exec_drawcut_begin reads the switch at
 // the start of each submission (vk_exec_record) into vk_drawcut, which the other threads only read.
 extern int vk_drawcut;
@@ -340,6 +365,9 @@ uint64_t vk_exec_xfer_written(const VkExec *ex, uint32_t op, const void *payload
 // vk_contact_plan is what they do in replay order (pass: the first; else the second), for the scan; 1: a march is due (j).
 void vk_contact_pass_begin(VkExec *ex);
 void vk_contact_flush(VkExec *ex);
+int vk_ao_native_target(const VkExec *ex);
+int vk_rtao_debug(void);
+int vk_rtgi_active(void);
 int vk_contact_plan(const VkExec *ex, int pass, VkExecJob *j);
 void vk_contact_exec(VkExec *ex, const VkExecJob *j);
 // vk_exec_xfer.c, samples-passed counting: a draw about to be recorded in the open pass (begins an occlusion query

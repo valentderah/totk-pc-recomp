@@ -56,6 +56,7 @@ void res_sizes(unsigned out[2], unsigned scene[2]);
 double frame_step_limit_hz(void);
 uint64_t gfx_presents_shown(void);   // gfx_present.c
 int gfx_frame_gen_live(void);        // vk_backend.c
+int vk_ao_needs_restart(void);       // vk_contact.c: a Vulkan AO mode chosen after a start with game SSAO
 extern const int rt_game_version;
 extern const char rt_port_version[];
 void cheats_frame(uint64_t frame);   // cheats.c
@@ -856,6 +857,22 @@ static void tab_screen(float scale) {
     opt_toggle("TOTK_LOD_STEADY", UI_MENU_LOD_STEADY, UI_MENU_LOD_STEADY_DESC);
     opt_slider("TOTK_PCSS", UI_MENU_PCSS, 0, 200, UI_MENU_PCSS_DESC, 10, "%.0f %%");
     opt_slider("TOTK_CONTACT_SHADOWS", UI_MENU_CONTACT_SHADOWS, 0, 100, UI_MENU_CONTACT_SHADOWS_DESC, 10, "%.0f %%");
+    static const UiTextId ao[] = {UI_MENU_AO_SSAO, UI_MENU_AO_HBAO_PLUS, UI_MENU_AO_XEGTAO, UI_MENU_AO_RTAO};
+    opt_choice("TOTK_AO_MODE", UI_MENU_AO, ao, cfg_bool("TOTK_RTAO_EXPERIMENTAL") ? 4 : 3, UI_MENU_AO_DESC,
+               vk_ao_needs_restart() ? menu_text(UI_MENU_AFTER_RESTART) : nullptr);
+    if (!strcmp(cfg_value("TOTK_AO_MODE"), "xegtao") || !strcmp(cfg_value("TOTK_AO_MODE"), "rtao")) {
+        static const UiTextId quality[] = {UI_MENU_AO_LOW, UI_MENU_AO_MEDIUM, UI_MENU_AO_HIGH, UI_MENU_AO_ULTRA};
+        bool rt = !strcmp(cfg_value("TOTK_AO_MODE"), "rtao");   // one setting: XeGTAO's samples or RTAO's rays
+        opt_choice("TOTK_AO_QUALITY", rt ? UI_MENU_RTAO_QUALITY : UI_MENU_AO_QUALITY, quality, 4,
+                   rt ? UI_MENU_RTAO_QUALITY_DESC : UI_MENU_AO_QUALITY_DESC);
+        if (rt) {   // ray-traced GI rides on RTAO's rays
+            opt_toggle("TOTK_RTGI", UI_MENU_RTGI, UI_MENU_RTGI_DESC);
+            if (cfg_bool("TOTK_RTGI"))
+                opt_slider("TOTK_RTGI_STRENGTH", UI_MENU_RTGI_STRENGTH, 0, 300, UI_MENU_RTGI_STRENGTH_DESC, 10, "%.0f %%");
+        }
+    }
+    opt_slider("TOTK_AO_STRENGTH", UI_MENU_AO_STRENGTH, 0, 300, UI_MENU_AO_STRENGTH_DESC, 5, "%.0f %%");
+    opt_slider("TOTK_AO_RADIUS", UI_MENU_AO_RADIUS, 25, 300, UI_MENU_AO_RADIUS_DESC, 5, "%.0f %%");
     const char *engine = row_scene_upscaler();
     if (strcmp(engine, "off")) {   // the mode serves both engines
         static const UiTextId dlss[] = {UI_MENU_DLSS_DLAA, UI_MENU_DLSS_QUALITY, UI_MENU_DLSS_BALANCED,

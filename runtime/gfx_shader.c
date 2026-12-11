@@ -82,6 +82,8 @@ struct GfxShader {
     uint64_t reflection_size;
     // Reflection (reflect(), once per shader before it enters the cache)
     int stage;                                             // GFX_STAGE_*
+    int captures_position;
+    int discards_fragments;
     GfxShaderRes *res[GFX_RES_KINDS];
     int nres[GFX_RES_KINDS];
     uint32_t in_mask, out_mask;                            // user Locations of Input / Output variables
@@ -592,7 +594,12 @@ static GfxShader *disk_load_from(const uint8_t key[32], const uint8_t *iid, int 
     s->reflection = (char *)res;
     s->reflection_size = res_size;
     reflect(s);
-    if (s->stage == GFX_STAGE_FS) vk_hdr_shader_swap(&s->spirv, &s->words);   // the in-memory copy; the cache keeps its own
+    if (s->stage == GFX_STAGE_FS) {
+        vk_ao_patch_shader(&s->spirv, &s->words);
+        vk_hdr_shader_swap(&s->spirv, &s->words);
+    } else if (s->stage == GFX_STAGE_VS) {
+        s->captures_position = vk_rtao_patch_capture_shader(&s->spirv, &s->words);
+    }   // the in-memory copy; the cache keeps its own
     return s;
 }
 
@@ -730,6 +737,7 @@ static void add_res(GfxShader *s, int kind, const char *o, const char *e) {
 // SPIR-V opcodes and enumerants used below (SPIR-V 1.6 specification, section 3).
 enum { OP_ENTRY_POINT = 15, OP_EXECUTION_MODE = 16, OP_TYPE_INT = 21, OP_TYPE_FLOAT = 22, OP_TYPE_VECTOR = 23,
        OP_TYPE_ARRAY = 28, OP_TYPE_POINTER = 32, OP_VARIABLE = 59, OP_DECORATE = 71,
+       OP_KILL = 252, OP_TERMINATE_INVOCATION = 4416, OP_DEMOTE_TO_HELPER_INVOCATION = 5380,
        DEC_BUILTIN = 11, DEC_LOCATION = 30, DEC_COMPONENT = 31, SC_INPUT = 1, SC_OUTPUT = 3, EM_LOCAL_SIZE = 17 };
 
 // Interface Locations and the compute workgroup size from the module. Ids beyond 2^20 are ignored (Ryujinx modules stay
@@ -750,6 +758,8 @@ static void reflect_spirv(GfxShader *s) {
         if (!len || i + len > n) break;
         const uint32_t *a = w + i + 1;
         uint32_t id = len > 1 ? a[0] : 0;
+        if (op == OP_KILL || op == OP_TERMINATE_INVOCATION || op == OP_DEMOTE_TO_HELPER_INVOCATION)
+            s->discards_fragments = 1;
         if (op == OP_EXECUTION_MODE && len >= 6 && a[1] == EM_LOCAL_SIZE) {
             s->local[0] = a[2], s->local[1] = a[3], s->local[2] = a[4];
         } else if (op == OP_DECORATE && len >= 4 && id < bound) {
@@ -1575,6 +1585,8 @@ uint64_t gfx_shader_async_done(void) { return (uint64_t)n_async; }
 void gfx_shader_counts(uint64_t *keys, uint64_t *translated) { *keys = (uint64_t)n_keys, *translated = (uint64_t)n_xlated; }
 
 const uint8_t *gfx_shader_key(const GfxShader *s) { return s->key; }
+int gfx_shader_captures_position(const GfxShader *s) { return s && s->captures_position; }
+int gfx_shader_discards_fragments(const GfxShader *s) { return s && s->discards_fragments; }
 
 const uint8_t *gfx_shader_input_id(const GfxShader *s) { return s->iid; }
 

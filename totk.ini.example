@@ -346,6 +346,33 @@
 # short way toward the sun through the depth buffer and darkens where something close blocks it, adding the small
 # shadows at feet, under stones and in grass that the shadow maps miss. Read at start.
 # contact_shadows = 0
+# Ambient occlusion modes: ssao (the game's effect), hbao_plus, and xegtao (with depth-aware filtering).
+# AO quality: low, medium, high or ultra. XeGTAO samples more directions; RTAO traces 4, 6, 8 or 12 rays per pixel.
+# Strength (0..300%) and radius (25..300%) scale the selected effect. Strength 0 disables it.
+# Requires a recognized game AO shader. Changes in the F1 menu apply live, except switching from ssao to a Vulkan
+# mode, which takes effect after a restart.
+# ao_mode = ssao
+# ao_quality = high
+# ao_strength = 100
+# ao_radius = 100
+
+# Enable the experimental RTAO mode at startup on Vulkan devices with ray queries and transform feedback.
+# Use ao_mode = rtao to select it. Frames without usable geometry use XeGTAO.
+# rtao_experimental = 0
+# With RTAO: percent of hits on cutout geometry (foliage, fences) that occlude; 0 leaves it out. Read at start.
+# rtao_cutout = 50
+# With RTAO: temporal history options as bits (1 nearby history, 2 neighbourhood start, 4 twenty frames). Read at start.
+# rtao_denoise = 2
+# With RTAO: ray-traced global illumination (RTGI), 0 or 1. The RTAO rays that hit a surface the screen shows bring
+# back its lit colour as one bounce of light, tinted by the receiving surface's albedo. Hits hidden from the screen
+# take the mean of those that were seen. Needs ao_mode = rtao. Takes effect at once.
+# rtgi = 0
+# RTGI strength in percent, 0 to 300. Takes effect at once.
+# rtgi_strength = 100
+# With RTGI: the albedo's G-buffer target, counted from 1 as the log lists them; 0 picks the sRGB 8-bit one.
+# rtgi_albedo = 0
+# With RTGI: 1 shows only the light it adds, 2 the albedo, 3 the bounce light before albedo. Read at start.
+# rtgi_debug = 0
 # Soft sun shadows (PCSS), percent of the default penumbra width (0 to 200; 0 = the game's own four-tap filter): sharp
 # where an object meets the ground and softer the further its shadow falls. The blur keeps its width on the ground
 # from one shadow cascade to the next, so it does not step up where a farther cascade begins. Done in the translated

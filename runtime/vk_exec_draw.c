@@ -40,7 +40,7 @@
 #define SUPPORT_BYTES 1488u   // Ryujinx SupportBuffer (std140): alpha_test, is_bgra[8], viewport_inverse, viewport_size, ...;
                               // 1408 pcss, 1424 shadow_spread, 1440 pcss_depth and 1456 pcss_scale (translator patches 0010,
                               // 0011, 0017), 1472 HDR (support_fill)
-#define SUP_IN 11             // support_in: viewport size, point size, then pcss_depth and pcss_scale per cascade
+#define SUP_IN 13             // support_in: viewport size, point size, then pcss_depth and pcss_scale per cascade
 #define NVN_STAGE_VS 0
 #define NVN_STAGE_FS 1
 #define NVN_STAGE_CS 5
@@ -811,6 +811,10 @@ static void cb_done(void *arg) {   // completion thread
     free(r->written), free(r->pools), free(r->chunks), free(r);
 }
 
+void vk_exec_draw_compute_dirty(VkExec *ex) {   // vk_rtao.c dispatched its own pipeline: bind the game's again
+    if (ex->draw) ex->draw->B.pipe[1] = VK_NULL_HANDLE;
+}
+
 // The context's counters into the shared summaries, once per recorded submission or chunk.
 void vk_exec_draw_flush(VkExec *ex) {
     if (!ex->draw) return;
@@ -1264,7 +1268,16 @@ VkImageView vk_exec_target_view(const VkTexImage *img, VkFormat format, VkImageV
                                     .viewType = type, .format = format, .subresourceRange = {aspect, level, 1, base, layers}};
         VkImageViewUsageCreateInfo use = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,
                                           .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT};
-        if (blocks) ci.pNext = &use;   // not the BC image's sampling and transfer usages
+        if (blocks) {
+            ci.pNext = &use;   // not the BC image's sampling and transfer usages
+        } else if ((img->usage & VK_IMAGE_USAGE_STORAGE_BIT) &&
+                   (format == VK_FORMAT_R8G8B8A8_SRGB || format == VK_FORMAT_B8G8R8A8_SRGB ||
+                    format == VK_FORMAT_A8B8G8R8_SRGB_PACK32)) {
+            // RGBA8 targets get storage usage for the native AO pass (vk_texture.c create_tex), and the view inherits
+            // it; no sRGB format supports storage, so an sRGB view of such an image must leave that usage out.
+            use.usage = img->usage & ~(VkImageUsageFlags)VK_IMAGE_USAGE_STORAGE_BIT;
+            ci.pNext = &use;
+        }
         if (vkCreateImageView(vk_ctx()->device, &ci, NULL, &view) != VK_SUCCESS)
             rt_fatal("vk: render target view (format %d) could not be created", (int)format);
         if (img->gone) {   // dropped since resolve_target (get_view)
@@ -3015,6 +3028,11 @@ static void support_in(const VkExec *ex, float in[SUP_IN]) {
     in[1] = ex->in_pass && ex->has_vp ? ex->vp[0][3] * k : (float)ex->pass_h;
     in[2] = ex->point_size > 0 ? ex->point_size : 1.0f;
     pcss_cascades(ex, in + 3);
+    // The game's SSAO: tagged for the native AO pass, off while RTAO with RTGI composites into the scene colour, else at
+    // its strength (also the fallback when a lighting target cannot take the native pass).
+    in[11] = vk_ao_native_target(ex) ? -1.0f / 255.0f
+             : ex->ao.mode == AO_RTAO && vk_rtgi_active() ? 0.0f : 0.25f * ex->ao.strength;
+    in[12] = ex->ao.mode == AO_SSAO ? ex->ao.radius : 1.0f;
 }
 
 // TOTK_PCSS (percent, 0 = off): the pcss field of the support buffer, which translator patch 0010 reads in every
@@ -3139,7 +3157,7 @@ static const float *shadow_spread_params(void) {
 static void support_fill(uint8_t *b, const float in[SUP_IN]) {
     float w = in[0], h = in[1], point_size = in[2];
     memset(b, 0, SUPPORT_BYTES);
-    float inv[4] = {w > 0 ? 2.0f / w : 0, h > 0 ? 2.0f / h : 0, 0, 0}, size[4] = {w, h, 0, 0};
+    float inv[4] = {w > 0 ? 2.0f / w : 0, h > 0 ? 2.0f / h : 0, 0, 0}, size[4] = {w, h, in[11], in[12]};
     memcpy(b + 144, inv, 16);
     memcpy(b + 160, size, 16);
     const float one = 1.0f;
@@ -6917,6 +6935,29 @@ static void bind_index(VkExec *ex, const void *data, uint64_t bytes, VkIndexType
     ex->recorded++;
 }
 
+static int capture_opaque_draw(VkExec *ex, int prim, uint32_t count, uint32_t instances) {
+    if (!vk_ctx()->rtao_capture && (ex->ao.mode != AO_RTAO || !ex->rtao_geometry)) return 0;
+    // Transform feedback writes every assembled triangle of a strip as three vertices, as for a list, and a restart
+    // index only ends the strip early, so a strip of n vertices needs at most n - 2 triangle slots; slots its
+    // restarts leave unwritten stay cleared and rtao_build.comp drops them (TotK's terrain and cliffs are strips).
+    if (prim == NVN_DRAW_PRIMITIVE_TRIANGLE_STRIP) {
+        count = count >= 3 ? 3 * (count - 2) : 0;
+        prim = NVN_DRAW_PRIMITIVE_TRIANGLES;
+    }
+    if (prim != NVN_DRAW_PRIMITIVE_TRIANGLES) return 0;
+    const VkPipeState *s = &ex->draw->B.st;
+    if (!gfx_shader_captures_position(s->vs) || !s->fs ||
+        !s->ds.dt || !s->ds.dw || s->raster_discard ||
+        s->depth_clamp || s->color.blend_en ||
+        s->poly.mode != NVN_POLYGON_MODE_FILL || s->poly.offset_en || ex->volume_bias)
+        return 0;
+    // A fragment shader that can discard, or the fixed-function alpha test, cuts holes the captured triangles do not
+    // carry (foliage cards, fences, dithered fades): vk_rtao.c keeps those triangles apart as partial occluders.
+    int cutout = gfx_shader_discards_fragments(s->fs) || s->color.alpha_func != NVN_ALPHA_FUNC_ALWAYS;
+    // prepare_draw already applied the game's render condition before we reserve any capture space.
+    return vk_rtao_capture_begin(ex, draw_viewport(ex), count, instances, cutout);
+}
+
 static void op_draw(VkExec *ex, const p_draw *d) {
     VkExecDraw *D = ex->draw;
     D->c0_binst = (uint32_t)d->base_instance;
@@ -6943,7 +6984,9 @@ static void op_draw(VkExec *ex, const p_draw *d) {
         free(ix);
         vkCmdDrawIndexed(ex->cb, n + 1, inst, 0, 0, (uint32_t)d->base_instance);
     } else {
+        int capture = capture_opaque_draw(ex, d->prim, n, inst);
         vkCmdDraw(ex->cb, n, inst, first, (uint32_t)d->base_instance);
+        if (capture) vk_rtao_capture_end(ex);
     }
     ex->recorded++;
 }
@@ -7000,8 +7043,10 @@ static void op_draw_idx(VkExec *ex, const p_draw_idx *d) {
         vk_mem_count(sp.cls, VK_MUSE_IB, bytes);
         VK_MEM_BOUND(sp);
     }
-    vkCmdDrawIndexed(ex->cb, (uint32_t)d->count, d->instances > 0 ? (uint32_t)d->instances : 1, 0, d->base_vertex,
-                     (uint32_t)d->base_instance);
+    uint32_t instances = d->instances > 0 ? (uint32_t)d->instances : 1;
+    int capture = capture_opaque_draw(ex, d->prim, (uint32_t)d->count, instances);
+    vkCmdDrawIndexed(ex->cb, (uint32_t)d->count, instances, 0, d->base_vertex, (uint32_t)d->base_instance);
+    if (capture) vk_rtao_capture_end(ex);
     ex->recorded++;
     if (d->itype != NVN_INDEX_TYPE_UNSIGNED_BYTE) mvobj_draw(ex, d, sp.buffer, sp.offset);
 }
