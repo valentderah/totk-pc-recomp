@@ -134,19 +134,15 @@ Every guest thread is a host thread. TotK assumes Horizon's scheduler: three app
   Without any matching layout the output falls back to 16:9. The `aspect` setting (`fit`, the default; `stretch`) decides what the present does
   when the window's shape differs from the output's: `fit` letterboxes, where a 16:9 game in a wider window used to be
   stretched.
-- HDR (`hdr = 1`, `vk_hdr.c`). The game tonemaps its scene into an r11g11b10f target, upscales it and draws the HUD
-  into another float target, and a last draw copies that into the 8-bit sRGB window texture it presents. With HDR on,
-  the tonemap's fragment shader (recognised by its constants and resource names, not a hash) runs as
-  `shaders/hdr_tonemap.frag`, which keeps highlights up to the display's peak; the present reads the float target the
-  window texture was copied from (any other last draw into it, such as a menu or a movie, leaves the window texture,
-  shown at the HUD's white); a compute pass turns the picture into PQ code values in Rec. 2020 for an HDR10
-  swapchain, which FSR 1 or the blit then scale; the in-game menu is drawn into an RGBA8 image and blended on at the
-  HUD's white. Without an HDR10 surface format (Windows with "Use HDR" off, a compositor without colour management)
-  the swapchain stays SDR. `TOTK_SHOTS` reads the window texture, so its pictures clip highlights in HDR. Frame
-  generation (`frame_gen = fsr3`, `vk_fg.cpp`) stays off with HDR output until it is tested on an HDR display
-  (`vk_fg_wanted`); its HDR path interpolates that float target instead of the window texture: the
-  FidelityFX SDK takes it as scRGB, the picture before the HUD is a copy of the same target taken before the HUD's
-  first draw, and the generated frame is an RGBA16F image the same compute pass encodes.
+- HDR (`hdr = 1`, `vk_hdr.c`). The game tone-maps the scene, scales it and composites the HUD into a float
+  target. Eligible scene and window textures use RGBA16F backing. If the window still uses 8-bit storage, the
+  renderer can read the last same-size float source. The final pass scales and composites the host menu in linear
+  light, maps highlights into the output colour volume, then encodes HDR10 PQ with output-space dither or scRGB
+  at 80 nits per unit. An SDR swapchain uses the original translated tonemap and game FSR shaders. Native HDR
+  capture reads the swapchain after those operations. Frame generation (`frame_gen = fsr3`, `vk_fg.cpp`) stays off
+  with HDR output until it is tested on an HDR display (`vk_fg_wanted`); its HDR path interpolates that float target
+  instead of the window texture: the FidelityFX SDK takes it as scRGB, the picture before the HUD is a copy of the same
+  target taken before the HUD's first draw, and the generated frame is an RGBA16F image the same compute pass encodes.
 - DLAA (`vk_dlaa.c`, `dlaa`, off by default). NVIDIA DLSS at the scene's own size, through the driver's NGX core loaded
   at run time (no SDK code compiled in). It runs on the R11G11B10F light target right before the bloom chain's first
   pass, so post effects and the HUD read the anti-aliased picture. The scene's draws get a sub-pixel Halton viewport
