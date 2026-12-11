@@ -123,6 +123,7 @@
  "warn.dlss_download_failed": "NVIDIA DLSS n'a pas pu être téléchargé depuis {url} : {detail}. Le jeu fonctionne sans ; la prochaine installation réessaiera.",
  "warn.fsr_kept": "Une bibliothèque FSR se trouve déjà dans le dossier d'installation ({path}) ; l'installation conserve les bibliothèques présentes.",
  "warn.fsr_download_failed": "AMD FSR 4 n'a pas pu être téléchargé depuis {url} : {detail}. Le jeu fonctionne sans ; la prochaine installation réessaiera.",
+ "ui.dark_mode": "Mode sombre",
  "ui.title": "Installation de TotK",
  "ui.rebuild_title": "Reconstruction du jeu pour vos mods",
  "ui.start_game": "Lancer le jeu",

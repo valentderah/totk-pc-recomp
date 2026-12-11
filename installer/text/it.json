@@ -123,6 +123,7 @@
  "warn.dlss_download_failed": "Impossibile scaricare NVIDIA DLSS da {url}: {detail}. Il gioco funziona senza; la prossima esecuzione dell'installazione riproverà.",
  "warn.fsr_kept": "Nella cartella di installazione c'è già una libreria FSR ({path}); l'installazione mantiene le librerie presenti.",
  "warn.fsr_download_failed": "Impossibile scaricare AMD FSR 4 da {url}: {detail}. Il gioco funziona senza; la prossima esecuzione dell'installazione riproverà.",
+ "ui.dark_mode": "Modalità scura",
  "ui.title": "Installazione di TotK",
  "ui.rebuild_title": "Ricostruzione del gioco per le tue mod",
  "ui.start_game": "Avvia il gioco",

@@ -123,6 +123,7 @@
  "warn.dlss_download_failed": "NVIDIA DLSS kon niet worden gedownload van {url}: {detail}. Het spel werkt zonder; de volgende installatieronde probeert het opnieuw.",
  "warn.fsr_kept": "Er staat al een FSR-bibliotheek in de installatiemap ({path}); de installatie laat de bibliotheken daar staan.",
  "warn.fsr_download_failed": "AMD FSR 4 kon niet worden gedownload van {url}: {detail}. Het spel werkt zonder; de volgende installatieronde probeert het opnieuw.",
+ "ui.dark_mode": "Donkere modus",
  "ui.title": "TotK-installatie",
  "ui.rebuild_title": "Spel opnieuw bouwen voor je mods",
  "ui.start_game": "Spel starten",

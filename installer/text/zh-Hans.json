@@ -129,6 +129,8 @@
  "warn.fsr_kept": "安装文件夹中已有 FSR 库（{path}）；安装程序将保留其中的库。",
  "warn.fsr_download_failed": "无法从 {url} 下载 AMD FSR 4：{detail}。游戏无需它也能运行；下次运行安装程序时会重试。",
 
+ "ui.dark_mode": "深色模式",
+
  "ui.title": "TotK 安装程序",
  "ui.rebuild_title": "正在为你的模组重新构建游戏",
  "ui.start_game": "启动游戏",

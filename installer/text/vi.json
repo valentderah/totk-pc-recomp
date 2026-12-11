@@ -123,6 +123,7 @@
  "warn.dlss_download_failed": "Không thể tải xuống NVIDIA DLSS từ {url}: {detail}. Trò chơi vẫn chạy mà không có DLSS; lần chạy trình cài đặt tiếp theo sẽ thử lại.",
  "warn.fsr_kept": "Thư mục cài đặt đã có một thư viện FSR ({path}); trình cài đặt giữ nguyên các thư viện đó.",
  "warn.fsr_download_failed": "Không thể tải xuống AMD FSR 4 từ {url}: {detail}. Trò chơi vẫn chạy mà không có nó; lần chạy trình cài đặt sau sẽ thử lại.",
+ "ui.dark_mode": "Chế độ tối",
  "ui.title": "Cài đặt TotK",
  "ui.rebuild_title": "Biên dịch lại trò chơi cho các mod của bạn",
  "ui.start_game": "Khởi động trò chơi",
