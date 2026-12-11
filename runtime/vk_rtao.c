@@ -1003,7 +1003,7 @@ int vk_rtao_render(VkExec *ex, const VkExecJob *job, VkImageView in, VkImageView
     if (world && !game_rtao.world_composites) {
         rt_log("vk: RTAO composited %u opaque and %u cutout triangles at %ux%u (%s)", frame->triangles, frame->cutout,
                frame->width, frame->height,
-               fp16 ? "RGBA16F" : "R11G11B10F");
+               job->native_ao ? "into the game's lighting target" : fp16 ? "over the RGBA16F scene" : "over the R11G11B10F scene");
     }
     frame->history_ok = temporal;
     if (temporal) {

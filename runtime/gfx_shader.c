@@ -83,6 +83,7 @@ struct GfxShader {
     // Reflection (reflect(), once per shader before it enters the cache)
     int stage;                                             // GFX_STAGE_*
     int captures_position;
+    int game_ssao;                                         // FS: the game's SSAO shader (vk_ao_patch_shader patched it)
     int discards_fragments;
     GfxShaderRes *res[GFX_RES_KINDS];
     int nres[GFX_RES_KINDS];
@@ -595,7 +596,7 @@ static GfxShader *disk_load_from(const uint8_t key[32], const uint8_t *iid, int 
     s->reflection_size = res_size;
     reflect(s);
     if (s->stage == GFX_STAGE_FS) {
-        vk_ao_patch_shader(&s->spirv, &s->words);
+        s->game_ssao = vk_ao_patch_shader(&s->spirv, &s->words);
         vk_hdr_shader_swap(&s->spirv, &s->words);
     } else if (s->stage == GFX_STAGE_VS) {
         s->captures_position = vk_rtao_patch_capture_shader(&s->spirv, &s->words);
@@ -1587,6 +1588,7 @@ void gfx_shader_counts(uint64_t *keys, uint64_t *translated) { *keys = (uint64_t
 const uint8_t *gfx_shader_key(const GfxShader *s) { return s->key; }
 int gfx_shader_captures_position(const GfxShader *s) { return s && s->captures_position; }
 int gfx_shader_discards_fragments(const GfxShader *s) { return s && s->discards_fragments; }
+int gfx_shader_is_game_ssao(const GfxShader *s) { return s && s->game_ssao; }
 
 const uint8_t *gfx_shader_input_id(const GfxShader *s) { return s->iid; }
 

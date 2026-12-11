@@ -107,7 +107,7 @@ static float ao_radius(void) {
 // The game's shadow pre-pass runs eight SSAO taps, then computes 1 - clamp(sum * 0.25, 0, 1).
 // Match that instruction chain and the eight tap biases before redirecting the AO multiplier and the radius loads
 // (fp_c1[34].y through fp_c1[36].x) to support_buffer.viewport_size.zw. The other outputs stay with the game shader.
-void vk_ao_patch_shader(uint32_t **spirv, uint64_t *words) {
+int vk_ao_patch_shader(uint32_t **spirv, uint64_t *words) {
     enum { OP_NAME = 5, OP_EXT_INST = 12, OP_ENTRY_POINT = 15, OP_TYPE_INT = 21, OP_TYPE_FLOAT = 22,
            OP_TYPE_VECTOR = 23, OP_TYPE_STRUCT = 30, OP_TYPE_POINTER = 32, OP_CONSTANT = 43,
            OP_FUNCTION = 54, OP_VARIABLE = 59, OP_LOAD = 61, OP_ACCESS_CHAIN = 65, OP_MEMBER_DECORATE = 72,
@@ -122,7 +122,7 @@ void vk_ao_patch_shader(uint32_t **spirv, uint64_t *words) {
     unsigned n_bias = 0, n_taps = 0;
     for (uint64_t i = 5; i < count;) {
         uint32_t op = w[i] & 0xffff, size = w[i] >> 16;
-        if (!size || i + size > count) return;
+        if (!size || i + size > count) return 0;
         if (op == OP_NAME && size == 4 && !memcmp(w + i + 2, "fp_c1", sizeof "fp_c1")) fp_c1 = w[i + 1];
         if (op == OP_NAME && size == 6 && !memcmp(w + i + 2, "support_buffer", sizeof "support_buffer")) support = w[i + 1];
         if (op == OP_ENTRY_POINT && size >= 4 && w[i + 1] == SPV_FRAGMENT) entry = w[i + 2];
@@ -139,7 +139,7 @@ void vk_ao_patch_shader(uint32_t **spirv, uint64_t *words) {
             }
         }
         if (op == OP_FUNCTION && !function) {
-            if (!fp_c1 || !bias || !quarter || !zero || !one || !entry || !support_ptr || !idx[2] || !idx[3]) return;
+            if (!fp_c1 || !bias || !quarter || !zero || !one || !entry || !support_ptr || !idx[2] || !idx[3]) return 0;
             function = i;
         }
         if (op == OP_VARIABLE && size >= 4 && w[i + 2] == support && w[i + 3] == SPV_UNIFORM) support_ptr = w[i + 1];
@@ -158,20 +158,20 @@ void vk_ao_patch_shader(uint32_t **spirv, uint64_t *words) {
             w[i + 5] == (8u << 16 | OP_EXT_INST) && w[i + 9] == GLSL_FCLAMP && w[i + 10] == w[i + 2] &&
             w[i + 11] == zero && w[i + 12] == one && w[i + 13] == (4u << 16 | OP_FNEGATE) && w[i + 16] == w[i + 7] &&
             w[i + 17] == (5u << 16 | OP_FADD) && w[i + 20] == w[i + 15] && w[i + 21] == one) {
-            if (scale) return;
+            if (scale) return 0;
             scale = i + 4;
         }
         if (!scale && op == OP_ACCESS_CHAIN && size == 7 && w[i + 3] == fp_c1 &&
             w[i + 4] == idx[0] && ((w[i + 5] == idx[34] && w[i + 6] != idx[0]) || w[i + 5] == idx[35] ||
                                   (w[i + 5] == idx[36] && w[i + 6] == idx[0]))) {
             if (n_taps == 16 || i + 11 > count || w[i + 7] != (4u << 16 | OP_LOAD) ||
-                w[i + 8] != float_type || w[i + 10] != w[i + 2]) return;
+                w[i + 8] != float_type || w[i + 10] != w[i + 2]) return 0;
             scalar_ptr = w[i + 1];
             taps[n_taps++] = i + 7;
         }
         i += size;
     }
-    if (!function || !inject || !scale || (n_taps != 8 && n_taps != 16) || inject >= taps[0]) return;
+    if (!function || !inject || !scale || (n_taps != 8 && n_taps != 16) || inject >= taps[0]) return 0;
     uint32_t support_type = 0, float4_type = 0, viewport_type = 0;
     for (uint64_t i = 5; i < function; i += w[i] >> 16) {
         uint32_t op = w[i] & 0xffff, size = w[i] >> 16;
@@ -186,7 +186,7 @@ void vk_ao_patch_shader(uint32_t **spirv, uint64_t *words) {
         if (op == OP_MEMBER_DECORATE && size == 5 && w[i + 1] == support_type && w[i + 2] == 3 &&
             w[i + 3] == SPV_OFFSET && w[i + 4] == 160) viewport_offset_ok = 1;
     }
-    if (!float4_type || viewport_type != float4_type || !viewport_offset_ok) return;
+    if (!float4_type || viewport_type != float4_type || !viewport_offset_ok) return 0;
 
     uint32_t next_id = w[3], strength_ptr = next_id++, strength_id = next_id++, radius_ptr = next_id++, radius_id = next_id++;
     uint32_t adjustment = next_id++, base = next_id++;
@@ -197,7 +197,7 @@ void vk_ao_patch_shader(uint32_t **spirv, uint64_t *words) {
                         7u << 16 | OP_EXT_INST, float_type, adjustment, w[scale + 4], 37, strength_id, zero, // GLSL FMin
                         5u << 16 | OP_FADD, float_type, base, one, adjustment};
     uint32_t *out = malloc((count + sizeof loads / sizeof *loads + n_taps * 5) * sizeof *out);
-    if (!out) return;
+    if (!out) return 0;
     memcpy(out, w, inject * sizeof *out);
     memcpy(out + inject, loads, sizeof loads);
     uint64_t dst = inject + sizeof loads / sizeof *loads;
@@ -220,6 +220,7 @@ void vk_ao_patch_shader(uint32_t **spirv, uint64_t *words) {
     *spirv = out;
     *words = dst;
     if (!__atomic_exchange_n(&stock_ao_patched, 1, __ATOMIC_RELAXED)) rt_log("vk: game SSAO shader supports live controls");
+    return 1;
 }
 
 int vk_contact_enabled(void) {
@@ -463,13 +464,46 @@ static int is_lighting(const VkExec *ex) {
            t->format == VK_FORMAT_R8G8B8A8_UNORM && ex->pass_w * 2 == C.scene.width && ex->pass_h * 2 == C.scene.height;
 }
 
-// The game shader writes visibility in blue only on the path that runs its eight taps.
-int vk_ao_native_target(const VkExec *ex) {
+// Why a draw's target cannot take the native AO pass: 0 it can, else the first condition that fails (ao_target_names).
+enum { AOT_NATIVE, AOT_SSAO, AOT_OFF, AOT_DEBUG, AOT_TARGETS, AOT_FORMAT, AOT_STORAGE, AOT_N };
+static const char *const ao_target_names[AOT_N] = {
+    "native", "game SSAO selected or a Vulkan mode not ready", "strength 0", "RTAO debug view", "not 8 colour targets",
+    "colour target 0 is not RGBA8 UNORM level 0", "colour target 0 has no storage usage (restart after choosing the mode)"};
+
+static int ao_target_check(const VkExec *ex) {
     const VkExecTarget *t = &ex->color[0];
-    return ex->ao.mode != AO_SSAO && ex->ao.strength > 0 &&
-           !(ex->ao.mode == AO_RTAO && vk_rtao_debug()) &&
-           ex->pass_ncolor == 8 && t->format == VK_FORMAT_R8G8B8A8_UNORM && t->img && !t->level &&
-           (t->img->usage & VK_IMAGE_USAGE_STORAGE_BIT);
+    if (ex->ao.mode == AO_SSAO) return AOT_SSAO;
+    if (!(ex->ao.strength > 0)) return AOT_OFF;
+    if (ex->ao.mode == AO_RTAO && vk_rtao_debug()) return AOT_DEBUG;
+    if (ex->pass_ncolor != 8) return AOT_TARGETS;
+    if (t->format != VK_FORMAT_R8G8B8A8_UNORM || !t->img || t->level) return AOT_FORMAT;
+    if (!(t->img->usage & VK_IMAGE_USAGE_STORAGE_BIT)) return AOT_STORAGE;
+    return AOT_NATIVE;
+}
+
+// The game shader writes visibility in blue only on the path that runs its eight taps.
+int vk_ao_native_target(const VkExec *ex) { return ao_target_check(ex) == AOT_NATIVE; }
+
+// Each draw of the game's SSAO shader (gfx_shader_is_game_ssao), from the replay: the log names the outcome whenever it
+// changes, and counts them every 3600 such draws. A Vulkan AO mode that looks like the game's SSAO shows here as draws
+// that kept the game's own AO, with the reason.
+static struct { int last; unsigned lines, n[AOT_N], total; } AOD = {.last = -1};
+
+void vk_ao_note_draw(const VkExec *ex) {
+    int r = ao_target_check(ex);
+    __atomic_add_fetch(&AOD.n[r], 1, __ATOMIC_RELAXED);
+    int prev = __atomic_exchange_n(&AOD.last, r, __ATOMIC_RELAXED);
+    if (prev != r && __atomic_add_fetch(&AOD.lines, 1, __ATOMIC_RELAXED) <= 64) {
+        const VkExecTarget *t = &ex->color[0];
+        rt_log("vk: game SSAO draw: %s (AO mode %s, %d colour targets, target 0 format %d %ux%u)", ao_target_names[r],
+               ao_names[ex->ao.mode], ex->pass_ncolor, (int)t->format, ex->pass_w, ex->pass_h);
+    }
+    if (__atomic_add_fetch(&AOD.total, 1, __ATOMIC_RELAXED) % 3600 == 0) {
+        unsigned n[AOT_N];
+        for (int k = 0; k < AOT_N; k++) n[k] = __atomic_load_n(&AOD.n[k], __ATOMIC_RELAXED);
+        rt_log("vk: game SSAO draws so far: %u native, %u game SSAO or not ready, %u off, %u debug, %u other targets",
+               n[AOT_NATIVE], n[AOT_SSAO], n[AOT_OFF], n[AOT_DEBUG], n[AOT_TARGETS] + n[AOT_FORMAT] + n[AOT_STORAGE]);
+    }
 }
 
 // The lighting composite: the remembered scene colour as the only target, with a D16 depth of its size.
@@ -607,6 +641,13 @@ void vk_contact_exec(VkExec *ex, const VkExecJob *j) {
     memcpy(pcv, j->pc, sizeof j->pc);
     pcv[16] = j->znear;
     if (!sun) pcv[3] = 0.0f;   // contact shadows need this frame's sun visibility; the AO below does not
+    if (j->native_ao && pcv[14] > 0.0f) {   // once per mode: the native pass reaches the game's lighting target
+        static unsigned logged;
+        unsigned bit = 1u << ex->ao.mode;
+        if (!(__atomic_fetch_or(&logged, bit, __ATOMIC_RELAXED) & bit))
+            rt_log("vk: %s writes its occlusion into the game's %ux%u lighting target (blue, where the game's SSAO runs)",
+                   ao_names[ex->ao.mode], j->sun.width, j->sun.height);
+    }
     if (vk_rtao_render(ex, j, in, out)) {   // RTAO wrote the occlusion: the pass below adds only contact shadows
         if (pcv[3] <= 0.0f) return;
         pcv[14] = 0.0f;

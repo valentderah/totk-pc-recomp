@@ -5902,6 +5902,7 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
         vk_exec_pass_begin(ex);
         ex->fr.barrier_undone++;
     }
+    if (gfx_shader_is_game_ssao(fs)) vk_ao_note_draw(ex);
     uint32_t fbl = feedback_prepare(ex, fs);
     uint8_t fb = (uint8_t)((fbl & 0xff ? 1 : 0) | (fbl & 0x100 ? 2 : 0)), dmw = (uint8_t)(nvn_depth_minus_w() != 0);
     // TOTK_BIND_INC: the pipeline memo's state is this draw's when pipe was not written since the memo's state was built

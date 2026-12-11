@@ -366,6 +366,7 @@ uint64_t vk_exec_xfer_written(const VkExec *ex, uint32_t op, const void *payload
 void vk_contact_pass_begin(VkExec *ex);
 void vk_contact_flush(VkExec *ex);
 int vk_ao_native_target(const VkExec *ex);
+void vk_ao_note_draw(const VkExec *ex);   // a draw of the game's SSAO shader: logs whether it takes the native AO pass
 int vk_rtao_debug(void);
 int vk_contact_plan(const VkExec *ex, int pass, VkExecJob *j);
 void vk_contact_exec(VkExec *ex, const VkExecJob *j);
