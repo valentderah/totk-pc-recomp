@@ -1358,6 +1358,8 @@ class ShapesTest(unittest.TestCase):
                                                              'pad_layout = nintendo\nprompts = xbox',
                                                              'pad_layout = xbox_prompts', 'prompts = nintendo')],
                          [None, 'pc', 'xbox-label', 'xbox', 'xbox', None])
+        self.assertEqual([screens.prompts_style(t) for t in ('prompts = live', 'prompts = LIVE', 'prompts = other')],
+                         ['live', 'live', None])
         self.assertEqual([screens.prompts_style(t) for t in ('prompts = playstation', 'prompts = PS',
                                                              'pad_layout = nintendo\nprompts = playstation',
                                                              'pad_layout = xbox\nprompts = playstation')],
@@ -1551,12 +1553,44 @@ class ShapesTest(unittest.TestCase):
         self.assertTrue(step.current(self.ctx, record))
         self.assertIn('romfs-patches-pc-3840x1080-hud16x9', record['folders'])
 
-    def test_pc_prompts_writes_only_the_16_9_folder(self):
+    def test_pc_prompts_writes_only_the_keyboard_folder_by_default(self):
+        # the live folder (about 100 MB) is not made for players who never pick Live: the game makes it in the
+        # background once they do; the key is the one a setup before live prompts wrote
         (self.dest / 'totk.ini').write_text('[input]\nbind_attack = key:f\n')
+        self.ctx.keys['extract'] = 'extract-key'
+        step = steps.PcPrompts()
+        tools = [self.ctx.layout.tools / n for n in ('make_romfs_patches.py', 'ultrawide_layout.py', 'button_icons.py')]
+        self.assertEqual(step.key(self.ctx), steps.fingerprint('pc-prompts-1', self.ctx.keys['extract'], *tools,
+                                                               steps.bind_lines(self.dest)))
+        self.assertEqual(step.run(self.ctx), {})
+        self.assertEqual([p.name for p in self.dest.iterdir() if p.is_dir()], ['romfs-patches-pc'])
+        self.assertEqual([c[c.index('--prompts') + 1] for c in self.calls], ['pc'])
+        self.assertTrue(step.current(self.ctx, {}))
+
+    def test_pc_prompts_writes_the_live_folder_when_live_is_picked(self):
+        (self.dest / 'totk.ini').write_text('[input]\nbind_attack = key:f\nprompts = live\n')
+        self.ctx.keys['extract'] = 'extract-key'
+        key = steps.PcPrompts().key(self.ctx)
+        self.assertEqual(steps.PcPrompts().run(self.ctx), {})
+        self.assertEqual(sorted(p.name for p in self.dest.iterdir() if p.is_dir()),
+                         ['romfs-patches-live', 'romfs-patches-pc'])
+        self.assertTrue(steps.PcPrompts().current(self.ctx, {}))
+        (self.dest / 'totk.ini').write_text('[input]\nbind_attack = key:f\n')   # Live picked off again: the old key
+        self.assertNotEqual(steps.PcPrompts().key(self.ctx), key)
+        self.assertEqual(len(self.calls), 2)
+        for call, style in zip(self.calls, ('pc', 'live')):   # both draw the keyboard from the bind_ lines
+            self.assertEqual(call[call.index('--prompts') + 1], style)
+            self.assertEqual(call[-2:], ['--binds', str(self.dest / 'totk.ini')])
+
+    def test_pc_prompts_draws_no_live_folder_before_1_4_3(self):
+        # live prompts hook 1.4.3's font cache only (runtime/ov_font.c): other updates read prompts = live as nintendo
+        steps.game_version = lambda ctx: '1.2.1'
         self.assertEqual(steps.PcPrompts().run(self.ctx), {})
         self.assertEqual([p.name for p in self.dest.iterdir() if p.is_dir()], ['romfs-patches-pc'])
-        self.assertEqual(len(self.calls), 1)
-        self.assertEqual(self.calls[0][-2:], ['--binds', str(self.dest / 'totk.ini')])
+        self.assertEqual([c[c.index('--prompts') + 1] for c in self.calls], ['pc'])
+        (self.dest / 'totk.ini').write_text('[input]\nprompts = live\n')
+        screens.displays = lambda: [(2560, 1080)]
+        self.assertIsNone(steps.Shapes().wanted(self.ctx)[1])
 
     def test_pc_prompts_pass_prefixed_and_bom_bindings_and_track_changes(self):
         self.ctx.keys['extract'] = 'e'

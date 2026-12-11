@@ -69,6 +69,7 @@ typedef struct InputMap {
 extern InputMap input_map;
 
 void input_map_reset(void);
+const InputMap *input_map_defaults(void);   // the default tables (docs/controls.md)
 // The script and totk.ini names, any case when parsed; NULL for an id without one. Actions: A B X Y LCLICK RCLICK L R ZL
 // ZR PLUS MINUS LEFT UP RIGHT DOWN, then LSTICK_LEFT LSTICK_UP LSTICK_RIGHT LSTICK_DOWN and the same for RSTICK (the
 // stick directions the keys drive), then SHAKE. Keys: a-z 0-9 space tab lshift ... (key_names in input_map.c). Pads: south east ...
@@ -103,9 +104,13 @@ int input_pad_background_pick(const char *setting, int under_steam);
 // button the pad layout presses (runtime/romfs.c overlay_init, tools/make_romfs_patches.py --prompts). PlayStation: the
 // face buttons as ○ × △ □, L1 R1 L2 R2, Options and Share, likewise on the button the pad layout presses. PC: the key or
 // mouse button the keyboard defaults press each button with, the mouse for the right stick.
-enum { PROMPTS_NINTENDO, PROMPTS_XBOX, PROMPTS_PLAYSTATION, PROMPTS_PC };
-// The prompts for a TOTK_PROMPTS value ("nintendo", "xbox", "playstation" or "pc", any case). Unset or empty: Xbox
-// while the pad layout setting is "xbox_prompts", else Nintendo.
+// Live: every style in one font (romfs-patches-live), the one of the device in use shown (ov_font.c).
+enum { PROMPTS_NINTENDO, PROMPTS_XBOX, PROMPTS_PLAYSTATION, PROMPTS_PC, PROMPTS_LIVE };
+// The prompts for a TOTK_PROMPTS value ("nintendo", "xbox", "playstation", "pc" or "live", any case). Unset or empty:
+// Xbox while the pad layout setting is "xbox_prompts", else live (the icons of the device in use, TOTK_BUTTON_ICONS).
+// prompts = live is offered and read as live only where runtime/ov_font.c set this (game 1.4.3)
+void input_prompts_set_live_ok(int ok);
+int input_prompts_live_ok(void);
 int input_prompts_pick(const char *prompts, const char *pad_layout);
 // The folder next to romfs-index.bin that holds those prompts for a TOTK_PAD_LAYOUT value, NULL for the game's own. The
 // Nintendo layout plays an Xbox pad by position, so its folder names the face buttons the other way round
