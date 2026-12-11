@@ -954,9 +954,12 @@ static void restbl_overlay(void) {
         char key[4200];
         restbl_key(o->name, key, sizeof key);
         int mc = ends_with(o->name, ".mc");
-        PlatFile *f = open_read(o->path);
-        uint64_t now = mc ? o->size : content_size(f, 0, o->size, o->name);
-        if (f) plat_file_close(f);
+        uint64_t now = o->size;
+        if (ends_with(o->name, ".zs")) {
+            PlatFile *f = open_read(o->path);
+            now = content_size(f, 0, o->size, o->name);
+            if (f) plat_file_close(f);
+        }
         uint32_t entry_size, want;
         if (o->index != ADDED) {
             if (!restbl_get(base, key, &entry_size)) continue;   // the game sizes it without the table (streamed)
