@@ -64,6 +64,7 @@ TESTS = {
     'run_game_test':            ('.venv', None, [], ''),
     'installer_test':           ('.venv-py314', None, [], ''),
     'ncz_test':                 ('.venv-py314', None, [], ''),
+    'zstd_ranges_check': ('.venv', 'cc', ['--cc', '<cc>'], 'checks host decoding against protected synthetic memory'),
     'romfs_prompts_test':       ('.venv-py314', None, [], ''),
     'hud_layout_test':          ('.venv-py314', None, [], ''),
     'release_linux_apprun_test': ('system', None, [], ''),
