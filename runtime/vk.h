@@ -187,7 +187,9 @@ void vk_hdr_release(void);   // before the device goes away
 // The support buffer's HDR parameters (vk_exec_draw.c support_fill, read by shaders/hdr_tonemap.frag).
 void vk_hdr_support(float out[4]);
 // vk_contact.c: screen-space contact shadows on the game's composed scene colour (TOTK_CONTACT_SHADOWS)
-int vk_contact_strength(void);   // percent, 0 = off
+int vk_contact_enabled(void);   // the scene colour images get storage usage (fixed at the first call)
+void vk_contact_prepare(void);   // at device creation: the passes' layouts; their pipelines build when a frame needs them
+int vk_ao_needs_restart(void);   // a Vulkan AO mode is chosen but the scene images were made without storage usage
 void vk_contact_release(void);   // before the device goes away
 void vk_present_flip(void);
 // 1 when a present submission whose blit may still run reads img (its fence not yet waited for and the timeline short
@@ -889,6 +891,7 @@ int vk_pipeline_async_on(void);   // 1 after vk_pipeline_async_enable: graphics 
 // No-op without vk_pipeline_async_enable, with TOTK_PIPE_PREBUILD=0 or with TOTK_GPU=null.
 void vk_pipeline_prewarm(void);
 VkPipeline vk_pipeline_compute(const GfxShader *cs, const VkPipeInfo **info);
+VkPipeline vk_pipeline_compute_cached(VkDevice device, const VkComputePipelineCreateInfo *ci);   // any thread
 // Records every dynamic state that VkPipeState determines, after binding a graphics pipeline: cull mode, front face,
 // topology, depth and stencil tests and ops, depth bias enable, rasterizer discard, vertex input, and, where the GPU
 // has them dynamic, depth clamp, polygon mode, blend enables, equations, write masks and alpha to coverage. The replay

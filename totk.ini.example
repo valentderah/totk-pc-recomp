@@ -346,6 +346,15 @@
 # short way toward the sun through the depth buffer and darkens where something close blocks it, adding the small
 # shadows at feet, under stones and in grass that the shadow maps miss. Read at start.
 # contact_shadows = 0
+# Ambient occlusion modes: ssao (the game's effect), hbao_plus, and xegtao (with depth-aware filtering).
+# XeGTAO quality: low, medium, high or ultra.
+# Strength (0..300%) and radius (25..300%) scale the selected effect. Strength 0 disables it.
+# Requires a recognized game AO shader. Changes in the F1 menu apply live, except switching from ssao to a Vulkan
+# mode, which takes effect after a restart.
+# ao_mode = ssao
+# ao_quality = high
+# ao_strength = 100
+# ao_radius = 100
 # Soft sun shadows (PCSS), percent of the default penumbra width (0 to 200; 0 = the game's own four-tap filter): sharp
 # where an object meets the ground and softer the further its shadow falls. The blur keeps its width on the ground
 # from one shadow cascade to the next, so it does not step up where a farther cascade begins. Done in the translated

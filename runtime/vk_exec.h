@@ -70,6 +70,13 @@ typedef struct {
 // (vk_dlaa.c: vk_dlaa_plan, vk_dlaa_exec), or frame generation's copy of the picture before the HUD (vk_dlaa.c:
 // vk_dlaa_hud_plan, vk_dlaa_exec). The chunk that holds the op records it.
 enum { VK_JOB_CONTACT, VK_JOB_DLSS_MASK, VK_JOB_DLSS, VK_JOB_FG_HUD };
+enum { AO_SSAO, AO_HBAO_PLUS, AO_XEGTAO };
+typedef struct {
+    int mode;
+    uint32_t quality;
+    float strength, radius;
+} VkAoSettings;
+
 typedef struct VkExecJob {
     const void *op;                      // vk_exec.c: the op it precedes in a scanned submission
     uint32_t pos;                        // vk_exec.c: that op's position (VkExec.pos before it), what run_job matches:
@@ -82,6 +89,8 @@ typedef struct VkExecJob {
     VkExecTarget sun;                    // contact: the half-resolution lighting target whose alpha is sun visibility
                                          // (no img: none in this frame)
     float pc[16];                        // the march's push constants
+    float znear;                         // contact: the camera's near plane in metres; the game's linear depth target holds
+                                         // (z - znear) / (zfar - znear) with zfar = pc[2] (0: treated as z / zfar)
 } VkExecJob;
 
 // An OP_UPDATE_UB of the submission: [lo, hi) of guest memory takes data (vk_exec_draw.c ubo_ptr reads them).
@@ -108,6 +117,7 @@ typedef struct VkExec {
 
     // ---- render targets (OP_SET_RT) and the current pass
     p_set_rt rt;                         // last OP_SET_RT payload (a change ends the open pass); rt.n 0, no depth: none
+    VkAoSettings ao;                     // snapshotted for the frame and copied into each replay chunk
     int rt_resolved;                   // color[] and depth hold this command buffer's images for rt
     VkExecTarget color[8], depth;        // resolved targets
     uint32_t pass_w, pass_h, pass_layers;            // render area and layer count of the open (or next) pass
@@ -214,6 +224,8 @@ typedef struct VkExec {
     uint32_t wpos_i, wpos_end;           // the next of them, and the end of the chunk's
     uint32_t pos;                        // ops of the submission up to and with it (the scan's too)
 } VkExec;
+
+VkAoSettings vk_ao_snapshot(void);
 
 #define VK_EXEC_STATE_BEGIN offsetof(VkExec, rt)
 #define VK_EXEC_STATE_END offsetof(VkExec, fr)
