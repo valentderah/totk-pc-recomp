@@ -155,9 +155,6 @@ static void frame_limit_live(void) {
     else rt_log("frame rate: limit at the monitor's refresh rate (60 until the window measures it)");
 }
 
-static _Atomic uint64_t cap_last_ns;   // the last frame_step_cap_ns answer, for other threads
-uint64_t frame_step_cap_last_ns(void) { return atomic_load_explicit(&cap_last_ns, memory_order_relaxed); }
-
 // A limit of 60 or 60/k fps on a monitor whose rate divided by a whole number is within 0.5% of it (59.94 Hz, 119.88
 // Hz) paces at that exact rate: at exactly 60 against 59.94 the pacer makes one frame more than the monitor shows every
 // 16.7 s, which mailbox drops and FIFO holds as a frame of latency until its queue is full. The rate is the one
@@ -188,9 +185,7 @@ uint64_t frame_step_cap_ns(void) {
     // while the last frame went out with a generated picture: a menu or a fade, which has none, keeps the whole limit.
     // The real-time step follows the game's presents (frame_step_present), so it is the drawn frames' interval.
     if (gfx_frame_gen_live()) hz = hz / 2 < LIMIT_MIN_HZ * 0.995 ? LIMIT_MIN_HZ : hz / 2;
-    uint64_t ns = (uint64_t)(1e9 / hz + 0.5);
-    atomic_store_explicit(&cap_last_ns, ns, memory_order_relaxed);
-    return ns;
+    return (uint64_t)(1e9 / hz + 0.5);
 }
 
 // The frame rate the limit gives, for the performance overlay: the setting, the monitor's rate for "display", 60 at

@@ -136,6 +136,13 @@ class LanguageTest(unittest.TestCase):
                 (dest / 'totk.ini').write_text('[language]\nlang = zh-CN\n')
                 self.assertEqual(rl.game_language(dest), 'zh-Hans')
 
+    def test_automatic_ini_is_preserved_for_a_first_install(self):
+        with tempfile.TemporaryDirectory() as d:
+            dest = Path(d)
+            (dest / 'totk.ini').write_text('[language]\nlocale = zh-TW\n')
+            with mock.patch.object(rl, 'windows_ui_language', return_value='de'):
+                self.assertEqual(rl.game_language(dest), 'auto')
+
     def test_unpicked_files_stay_off_the_command(self):
         args = SimpleNamespace(base=None, update=None, keys='k', firmware=None, dlss=False, fsr=True)
         with tempfile.TemporaryDirectory() as d, mock.patch.object(rl, 'game_language', return_value=None):
