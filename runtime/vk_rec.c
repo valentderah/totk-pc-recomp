@@ -9,6 +9,7 @@
 // @ a4b53a3, MIT, Copyright (c) 2026 Peiikai); the code is ours.
 #define VK_REC_IMPL
 #include <immintrin.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -57,7 +58,8 @@ static volatile uint64_t part_fence;   // the value of the part being recorded (
 static uint64_t r_sleeps;              // recorder: sleeps on wake_ev, read by rec_stats_log
 
 // Producer statistics, logged by rec_stats_log.
-static struct { _Alignas(64) uint64_t packets, words, drains, fallbacks, drain_ns, full_waits, parts, parts_on, submits, wakes; } RS_;
+static struct { _Alignas(64) uint64_t packets, words, drains, fallbacks, drain_ns, full_waits, parts, parts_on, submits, wakes,
+                 set_tpl; } RS_;
 
 enum {
     R_PAD, R_BeginQuery, R_BeginRendering, R_BindDescriptorSets, R_BindIndexBuffer, R_BindPipeline, R_BindVertexBuffers2,
@@ -69,7 +71,7 @@ enum {
     R_SetRasterizerDiscardEnable, R_SetScissorWithCount, R_SetStencilCompareMask, R_SetStencilOp, R_SetStencilReference,
     R_SetStencilTestEnable, R_SetStencilWriteMask, R_SetViewportWithCount, R_WriteTimestamp, R_WriteTimestamp2,
     R_PushTpl, R_Push, R_VertexInput, R_Bool, R_PolygonMode, R_BlendEnable, R_BlendEquation, R_WriteMask, R_EndCb,
-    R_PassMark, R_BeginCb, R_Submit,
+    R_PassMark, R_BeginCb, R_Submit, R_SetTpl,
 };
 
 static uint64_t now_ns(void) { return plat_now_ns(); }
@@ -77,6 +79,20 @@ static uint64_t now_ns(void) { return plat_now_ns(); }
 // ---- consumer
 
 static void exec_packet(uint32_t op, void *p);
+
+// Publishes how far the recorder got. The driver writes command buffer memory through write-combined mappings (RADV
+// does; AMD's Windows driver may), and x86 does not order write-combined stores with a later ordinary store: the
+// release store of tail is a plain MOV and can reach another core while the last commands still sit in this core's
+// write-combining buffers. A thread that sees tail reach its head (rec_drain) and then ends, records into or submits
+// the same command buffer (the fallback path, the upscalers after rec_drain, TOTK_REC_END=0) would hand the GPU the
+// old contents of that memory: "Illegal opcode in command stream" and a device lost at a random frame. SFENCE makes
+// every earlier store globally visible first. A locked instruction (a mutex, lock cmpxchg) drains the buffers too, so
+// handoffs through locks need nothing more. mkw-recomp runtime/gfx/vk/device/vk_rec.c publish_tail found this on RADV:
+// command buffers invalid at vkEndCommandBuffer turned valid ~110 us later; the game hung after 7 s without the fence.
+static inline void publish_tail(uint64_t t) {
+    _mm_sfence();
+    __atomic_store_n(&Q.tail, t, __ATOMIC_RELEASE);
+}
 
 static void rec_main(void *arg) {
     (void)arg;
@@ -120,9 +136,9 @@ static void rec_main(void *arg) {
             uint32_t op = (uint32_t)(w & 0xffff), n = (uint32_t)(w >> 32);
             if (op != R_PAD) exec_packet(op, &ring[t % RING_WORDS + 1]);
             t += n;
-            if ((k & 63) == 63) __atomic_store_n(&Q.tail, t, __ATOMIC_RELEASE);
+            if ((k & 63) == 63) publish_tail(t);
         }
-        __atomic_store_n(&Q.tail, t, __ATOMIC_RELEASE);
+        publish_tail(t);
     }
     return;
 }
@@ -346,6 +362,11 @@ VkResult rec_submit(const VkSubmitInfo2 *si) {
         (nx && !pid))
         rt_fatal("vk_rec: a submission of %u command buffers, %u waits and %u signals the recorder cannot carry",
                  si->commandBufferInfoCount, si->waitSemaphoreInfoCount, si->signalSemaphoreInfoCount);
+    // The recorder submits what this thread wrote into mapped memory the GPU reads (the uniform snapshot arena, the
+    // upscalers' constants): device-local memory seen through the BAR is write-combined, and the head store that hands
+    // the submission over is a plain MOV, which x86 may make visible before those stores (see publish_tail). Once per
+    // submission.
+    _mm_sfence();
     A_Submit *a = put(R_Submit, sizeof *a);
     memset(a, 0, sizeof *a);
     a->ncb = si->commandBufferInfoCount, a->nsig = si->signalSemaphoreInfoCount;
@@ -397,17 +418,22 @@ void rec_queue_wait(void) {
     __atomic_add_fetch(&RQ_.ns, now_ns() - t0, __ATOMIC_RELAXED);
 }
 
+static int set_tpl_check_text(char *buf, size_t size);
+
 void rec_stats_log(void) {
     if (!(rt_trace & RT_TRACE_PERF) || !RS_.parts) return;
+    char chk[320] = "";
+    if (set_tpl_check_text(chk + 2, sizeof chk - 2)) chk[0] = ';', chk[1] = ' ';
     rt_log("vk_rec: %llu of %llu parts recorded by the recorder: %llu packets (%.1f MiB), %llu drains (%llu for a call "
            "without a packet) waited %.2f ms in all, ring full %llu times, %llu submissions made by the recorder, "
-           "recorder slept %llu times and was woken %llu times, queue users waited for its submissions %llu times (%.2f ms)",
+           "recorder slept %llu times and was woken %llu times, queue users waited for its submissions %llu times (%.2f ms), "
+           "descriptor sets written by the recorder %llu (TOTK_REC_COPY: descriptor writes)%s",
            (unsigned long long)RS_.parts_on, (unsigned long long)RS_.parts, (unsigned long long)RS_.packets,
            RS_.words * 8 / 1048576.0, (unsigned long long)RS_.drains, (unsigned long long)RS_.fallbacks,
            RS_.drain_ns / 1e6, (unsigned long long)RS_.full_waits, (unsigned long long)RS_.submits,
            (unsigned long long)__atomic_exchange_n(&r_sleeps, 0, __ATOMIC_RELAXED), (unsigned long long)RS_.wakes,
            (unsigned long long)__atomic_exchange_n(&RQ_.n, 0, __ATOMIC_RELAXED),
-           __atomic_exchange_n(&RQ_.ns, 0, __ATOMIC_RELAXED) / 1e6);
+           __atomic_exchange_n(&RQ_.ns, 0, __ATOMIC_RELAXED) / 1e6, (unsigned long long)RS_.set_tpl, chk);
     memset(&RS_, 0, sizeof RS_);
 }
 
@@ -421,7 +447,8 @@ void rec_stats_log(void) {
 // first 64) and counted by kind, packet and case for rec_check_log; named deferrals that wait long enough are only
 // counted. Reads race the producer only in words below head, which stay put until the ring
 // wraps (16 MiB later).
-static const char *const kind_name[REC_KINDS] = {"image", "view", "buffer"};
+static const char *const kind_name[REC_KINDS] = {"image", "view", "buffer", "sampler", "texel buffer view",
+                                                 "descriptor pool"};
 static volatile int32_t chk_seen[2], chk_named, chk_logged, chk_hz[2][2][REC_KINDS][64];   // [destroy][made][kind][op]
 void rec_check_handle(int kind, uint64_t handle, int destroy, uint64_t tl, uint64_t gpu) {
     if (!rec_chk || !handle || kind < 0 || kind >= REC_KINDS || !__atomic_load_n(&rec_live, __ATOMIC_RELAXED)) return;
@@ -453,7 +480,10 @@ void rec_check_handle(int kind, uint64_t handle, int destroy, uint64_t tl, uint6
 
 void rec_check_log(void) {
     static volatile int32_t said;
-    if (!rec_chk || plat_xchg32(&said, 1)) return;
+    if (plat_xchg32(&said, 1)) return;
+    char chk[320];
+    if (set_tpl_check_text(chk, sizeof chk)) rt_log("vk_rec: over the run: %s", chk);
+    if (!rec_chk) return;
     int any = 0;
     for (int d = 0; d < 2; d++)
         for (int m = 0; m < 2; m++)
@@ -752,6 +782,96 @@ void rec_push_tpl(PFN_vkCmdPushDescriptorSetWithTemplateKHR fn, VkCommandBuffer 
     pub();
 }
 
+// chk: the producer's command buffer, the value of its part (rec_begin) and the set's owner, with TOTK_DESCWRITE=check
+// (set_tpl_check) or TOTK_REC_CHECK (its pool then is a word of the packet that rec_check_handle finds when cb_done
+// resets the pool); else NULL. The recorder confirms it records cb, so part is the value of the part it records.
+typedef struct { VkCommandBuffer cb; uint64_t part; RecSetOwner own; } A_SetTplChk;
+typedef struct { PFN_vkUpdateDescriptorSetWithTemplate fn; VkDevice dev; VkDescriptorSet set;
+                 VkDescriptorUpdateTemplate tpl; const void *data; const A_SetTplChk *chk; } A_SetTpl;
+void rec_set_tpl(PFN_vkUpdateDescriptorSetWithTemplate fn, VkCommandBuffer cb, VkDevice dev, VkDescriptorSet set,
+                 VkDescriptorUpdateTemplate tpl, const void *data, uint32_t bytes, const RecSetOwner *own) {
+    if (!OWNED(cb)) { fn(dev, set, tpl, data); return; }
+    int chk = own && (own->check || rec_chk);
+    A_SetTpl *a = put(R_SetTpl, sizeof *a + (chk ? sizeof(A_SetTplChk) : 0) + A8(bytes));
+    uint8_t *at = (uint8_t *)(a + 1);
+    *a = (A_SetTpl){fn, dev, set, tpl, NULL, NULL};
+    if (chk) {   // field by field: put() zeroed the room, so TOTK_REC_CHECK finds no stale words in the padding
+        A_SetTplChk *k = (A_SetTplChk *)at;
+        at += A8(sizeof *k);
+        if (!rec_chk) memset(k, 0, sizeof *k);
+        k->cb = cb, k->part = part_fence;
+        k->own.serial = own->serial, k->own.fence = own->fence, k->own.pool = own->pool, k->own.check = own->check;
+        a->chk = k;
+    }
+    a->data = tail_copy(&at, data, bytes);
+    RS_.set_tpl++;
+    pub();
+}
+
+// TOTK_DESCWRITE=check, on the recorder around each template write it makes: the conditions that make the delayed write
+// land in the set the producer allocated, before any GPU use of it and before its pool's reset. A violation is counted
+// by kind (rec_stats_log, rec_check_log) and the first 8 are logged with the set, its pool and their owners; the first
+// one about the pool also logs the descriptor pool journal. Each check is two lock-free probes of the journal's owner
+// table and a full fence, so every write is checked; nothing here allocates.
+enum { SC_CB, SC_PART, SC_POOL, SC_DONE, SC_DURING, SC_KINDS };
+static const char *const sc_name[SC_KINDS] = {
+    "the recorder records another command buffer than the producer's",
+    "the producer's part has another value than the set's CbRes",
+    "the journal does not give the pool to the set's CbRes before the write (reset, handed on or destroyed)",
+    "the GPU reached the CbRes value before the write",
+    "the pool's reset began or it changed hands during the write",
+};
+static struct { uint64_t n, unknown, v[SC_KINDS]; } SC;   // written by the recorder only
+static int32_t sc_logged, sc_journal;
+
+static void sc_bump(uint64_t *x) { __atomic_store_n(x, __atomic_load_n(x, __ATOMIC_RELAXED) + 1, __ATOMIC_RELAXED); }
+
+static void sc_violation(int kind, const A_SetTplChk *k, VkDescriptorSet set, uint64_t holder) {
+    sc_bump(&SC.v[kind]);
+    if (++sc_logged > 8) return;
+    rt_log("vk_rec: descwrite check (TOTK_REC_COPY=check): VIOLATION %d: %s; set %#llx, pool %#llx, CbRes %llu (value %llu), the journal's "
+           "holder CbRes %llu; recording command buffer %p, the producer's %p (part value %llu); GPU done %llu, "
+           "submitted %llu", sc_logged, sc_name[kind], (unsigned long long)(uintptr_t)set,
+           (unsigned long long)(uintptr_t)k->own.pool, (unsigned long long)k->own.serial,
+           (unsigned long long)k->own.fence, (unsigned long long)holder, (void *)r_cb, (void *)k->cb,
+           (unsigned long long)k->part, (unsigned long long)vk_sync_fence_done(), (unsigned long long)vk_sync_issued());
+    if ((kind == SC_POOL || kind == SC_DURING) && !sc_journal++) vk_exec_pool_journal_log();
+}
+
+// Before the write (after 0): every condition; returns the journal's answer for the pool (vk_exec_pool_held). After it
+// (after 1, held: the answer before): the pool still held, so no reset overlapped the write. cb_done marks a reset
+// before making it with a sequentially consistent store; the fence here orders the write before the second probe.
+static int set_tpl_check(const A_SetTplChk *k, VkDescriptorSet set, int after, int held) {
+    uint64_t holder = 0;
+    if (after) {
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        if (held == 1 && vk_exec_pool_held((uint64_t)(uintptr_t)k->own.pool, k->own.serial, &holder) != 1)
+            sc_violation(SC_DURING, k, set, holder);
+        return held;
+    }
+    sc_bump(&SC.n);
+    if (k->cb != r_cb) sc_violation(SC_CB, k, set, 0);
+    if (k->own.fence != k->part) sc_violation(SC_PART, k, set, 0);
+    held = vk_exec_pool_held((uint64_t)(uintptr_t)k->own.pool, k->own.serial, &holder);
+    if (held == 0) sc_violation(SC_POOL, k, set, holder);
+    else if (held < 0) sc_bump(&SC.unknown);
+    if (vk_sync_fence_done() >= k->own.fence) sc_violation(SC_DONE, k, set, holder);
+    return held;
+}
+
+// The check's counts so far (0 when it never ran), for rec_stats_log and rec_check_log.
+static int set_tpl_check_text(char *buf, size_t size) {
+    uint64_t n = __atomic_load_n(&SC.n, __ATOMIC_RELAXED), v[SC_KINDS], all = 0;
+    if (!n) return 0;
+    for (int i = 0; i < SC_KINDS; i++) all += v[i] = __atomic_load_n(&SC.v[i], __ATOMIC_RELAXED);
+    snprintf(buf, size, "descwrite check: %llu writes checked, %llu violations (command buffer %llu, part value %llu, "
+             "pool not held %llu, GPU done %llu, reset during the write %llu), %llu pools unknown to the journal",
+             (unsigned long long)n, (unsigned long long)all, (unsigned long long)v[SC_CB],
+             (unsigned long long)v[SC_PART], (unsigned long long)v[SC_POOL], (unsigned long long)v[SC_DONE],
+             (unsigned long long)v[SC_DURING], (unsigned long long)__atomic_load_n(&SC.unknown, __ATOMIC_RELAXED));
+    return 1;
+}
+
 typedef struct { PFN_vkCmdPushDescriptorSetKHR fn; VkPipelineBindPoint bp; VkPipelineLayout l; uint32_t set, n;
                  VkWriteDescriptorSet *w; } A_Push;
 void rec_push(PFN_vkCmdPushDescriptorSetKHR fn, VkCommandBuffer cb, VkPipelineBindPoint bp, VkPipelineLayout layout,
@@ -905,6 +1025,13 @@ static void exec_packet(uint32_t op, void *p) {
     case R_PipelineBarrier2: vkCmdPipelineBarrier2(cb, p); break;
     case R_BeginRendering: vkCmdBeginRendering(cb, p); break;
     case R_PushTpl: { A_PushTpl *a = p; a->fn(cb, a->tpl, a->l, a->set, a->data); break; }
+    case R_SetTpl: {
+        A_SetTpl *a = p;
+        int chk = a->chk && a->chk->own.check, held = chk ? set_tpl_check(a->chk, a->set, 0, 0) : 0;
+        a->fn(a->dev, a->set, a->tpl, a->data);
+        if (chk) set_tpl_check(a->chk, a->set, 1, held);
+        break;
+    }
     case R_Push: { A_Push *a = p; a->fn(cb, a->bp, a->l, a->set, a->n, a->w); break; }
     case R_VertexInput: { A_VertexInput *a = p; a->fn(cb, a->nb, a->b, a->na, a->v); break; }
     case R_Bool: { A_Bool *a = p; a->fn(cb, a->v); break; }

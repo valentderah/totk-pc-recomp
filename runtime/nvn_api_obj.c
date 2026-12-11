@@ -207,7 +207,18 @@ NVN_API(nvnTextureInitialize) {
     if (s->pkg_data) {
         if (!o->mem || nvn_gpu_only((uintptr_t)o->mem))
             rt_fatal("nvn: packaged texture data without CPU-visible storage");
-        memcpy(o->mem, s->pkg_data, (size_t)o->L.size);
+        // A game that streams a texture's bytes into its pool storage itself and passes that storage as the packaged
+        // data had each such texture copied onto itself here (xc2-recomp 059db08: 12,400 initializations, 3.8 GiB in
+        // 25 s on the render thread). Only another source needs the copy. The count of both kinds is logged at each
+        // power of two of packaged initializations.
+        static volatile int64_t n_pkg, n_self;
+        int self = (const void *)s->pkg_data == (const void *)o->mem;
+        if (self) plat_inc64(&n_self);
+        else memcpy(o->mem, s->pkg_data, (size_t)o->L.size);
+        int64_t n = plat_inc64(&n_pkg);
+        if (!(n & (n - 1)))
+            rt_log("nvn: packaged texture data: %lld initializations, %lld onto their own storage (copy skipped)",
+                   (long long)n, (long long)__atomic_load_n(&n_self, __ATOMIC_RELAXED));
         nvn_guest_written((uintptr_t)o->mem, o->L.size);
     }
     o->serial = nvn_new_serial();
@@ -719,6 +730,7 @@ NVN_API(nvnQueuePresentTexture) {
     uint64_t period = present_period(o), now = kern_now_ns();
     uint64_t slot = now + pace(&o->pace, now, period);
     nvn_sync_ahead_present();
+    nvn_inject_present();
     gfx_backend()->present(t, o->crop, slot);
     o->ticket[idx] = o->presents;
     o->avail[idx] = cfg_bool("TOTK_FRAME_QUEUE") ? slot : slot + period;

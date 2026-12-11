@@ -210,6 +210,9 @@ uint64_t plat_thread_cpu_ns(uint32_t tid) {
     return ns;
 }
 
+uint64_t plat_thread_cycles(uint32_t tid) { return plat_thread_cpu_ns(tid); }
+void plat_thread_cycles_forget(uint32_t tid) { (void)tid; }
+
 // ---- thread interruption: a signal handshake in place of Windows' SuspendThread / Get/SetThreadContext.
 // The caller moves the handle from IDLE to REQ and signals the thread. The thread's handler stores where it was and
 // moves REQ to STOPPED, then spins until the caller moves it on to GO (with the redirect in to), changes its own
@@ -1017,6 +1020,11 @@ void plat_mem_fault_reads(int on) { (void)on; }
 void plat_crash_hook(void (*fn)(const PlatCrash *c)) {
     crash_fn = fn;
     fault_install();
+}
+
+uintptr_t plat_code_start(uintptr_t pc) {
+    (void)pc;   // dladdr knows exported symbols only, which would name the wrong function
+    return 0;
 }
 
 void plat_reexec(void) {
