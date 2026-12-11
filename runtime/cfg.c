@@ -200,6 +200,7 @@ static const char *const known[] = {
     "GYRO_BIAS_Y",
     "GYRO_BIAS_Z",
     "GYRO_CALIBRATION",
+    "GYRO_ROLL_FREE",
     "HDR",
     "HDR_GAME_NITS",
     "HDR_HUE",
@@ -531,6 +532,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"MOTION", "input"},
     {"GYRO_CALIBRATION", "input"},
     {"GYRO_AUTO_BIAS", "input"},
+    {"GYRO_ROLL_FREE", "input"},
     {"RUMBLE_STRENGTH", "input"},
     {"RUMBLE_CURVE", "input"},
     {"RUMBLE_TRIGGERS", "input"},
@@ -751,6 +753,7 @@ static const CfgMeta metas[] = {
     {"MOTION", "1", "0|1", LIVE},
     {"GYRO_CALIBRATION", "1", "0|1", LIVE},
     {"GYRO_AUTO_BIAS", "0", "0|1", LIVE},
+    {"GYRO_ROLL_FREE", "0", "0|1", LIVE},
     {"RUMBLE_STRENGTH", "130", "0..300", LIVE},
     {"RUMBLE_CURVE", "0.6", "0.2..1.5", LIVE},
     // Written by the Calibrate gyro row (motion_fusion.c save_bias), not by hand; read by input.c pad_bias_select when a

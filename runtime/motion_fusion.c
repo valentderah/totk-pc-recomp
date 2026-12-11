@@ -15,8 +15,9 @@
 // too while gyro_auto_bias is on (drift_track). The newest MOTION_RING samples are kept; reads are newest first. A
 // restart (StartSixAxisSensor) drops the samples before it: reads return nothing until the first sample with a reading
 // (|a| over 0.5 G: a sensor just switched on reads zero until its first report), which starts a fresh frame, levelled
-// by that reading, and a fresh angle; sampling numbers go on. The feeding thread writes, guest threads read, both under
-// the instance's SRW lock.
+// by that reading, and a fresh angle; sampling numbers go on. With gyro_roll_free on, each sample is first turned into
+// the same motion of a controller that is not rolled (roll_free), so a handheld held with one grip lower aims as if
+// held level. The feeding thread writes, guest threads read, both under the instance's SRW lock.
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -59,6 +60,9 @@ enum { REST_WIN = 64 };
 #define DRIFT_SETTLE_S 1.5      // learning this long with the estimate within DRIFT_SETTLED of the window: settled
 #define DRIFT_SETTLED 0.01      // rad/s
 #define DRIFT_LIMIT 0.3         // rad/s per axis
+// roll_free: below this share of gravity in the controller's y-z plane (its x axis within 30 degrees of vertical, a
+// roll past 60 degrees) the de-rolled pitch is not measurable and the yaw rate is no longer scaled up by more than 4.
+#define ROLL_MIN_PLANE 0.25
 
 struct MotionFusion {
     PlatMutex lock;
@@ -87,6 +91,13 @@ struct MotionFusion {
     double rest_s, learn_s;
     double win_g[REST_WIN][3], win_a[REST_WIN][3];
     int win_n, win_i;
+    // roll_free: the switch the frame was built with (a change restarts the frame, whose down belongs to the other
+    // mode), the last up measured while the controller was not being accelerated (controller coordinates), and the
+    // pitch of the controller without its roll (0 lying face up, pi/2 standing on its bottom edge).
+    int roll_mode;
+    int roll_up_valid;
+    double roll_up[3];
+    double roll_pitch;
 };
 
 MotionFusion *motion_new(void) {
@@ -178,6 +189,60 @@ int motion_auto_bias_enabled(void) {
         on = cfg_bool("TOTK_GYRO_AUTO_BIAS");
     }
     return on;
+}
+
+// The roll-free switch (gyro_roll_free, live, default 0).
+int motion_roll_free_enabled(void) {
+    static int on = -1;
+    static unsigned seen;
+    unsigned v = cfg_version();
+    if (on < 0 || v != seen) {
+        seen = v;
+        on = cfg_bool("TOTK_GYRO_ROLL_FREE");
+    }
+    return on;
+}
+
+// m->lock held, a sample with a reading (|acc| over 0.5 G). The game splits the aim into pitch and yaw by the reported
+// down. On a rolled controller (a handheld held with one grip lower) its own x axis is no longer level, so a tilt of
+// the screen up or down, which turns about that axis, partly counts as a turn about the vertical: the aim moves
+// diagonally. This rewrites the sample as the motion of the same controller with no roll, which the fusion then
+// integrates as usual:
+// - pitch: the rate about the controller's x axis, unchanged, so a tilt of the screen is a tilt of the aim;
+// - yaw: the rate about the vertical with the x axis's part left out (gy uy + gz uz), divided by the share of gravity
+//   in the y-z plane (uy^2 + uz^2, cos^2 of the roll), so a turn about the vertical keeps its full rate at any roll;
+// - the controller's pose: pitched by roll_pitch about x and not rolled, the yaw about that pose's up; the acceleration
+//   points along its down with the measured magnitude, so the fusion's gravity pull keeps this pose rather than the
+//   real one, and a shake keeps its strength.
+// roll_pitch starts from the measured pitch of a fresh frame and follows the gyro's x rate, pulled toward the measured
+// pitch with the gains of integrate while the controller is not being accelerated. A controller held level gets its
+// own pose and the same pitch and yaw rates. A rotation about the screen's normal turns the aim only by its part about
+// the vertical (some of it on a reclined screen, none on an upright one), as it does with the switch off. fresh: the
+// sample starts a frame.
+static void roll_free(MotionFusion *m, const double acc[3], double gyro[3], double dt, int fresh, double acc_out[3]) {
+    double n = norm3(acc);
+    int steady = fabs(n - 1) < 0.15;
+    if (fresh || steady || !m->roll_up_valid) {   // under acceleration the last steady up stands in
+        for (int j = 0; j < 3; j++) m->roll_up[j] = -acc[j] / n;
+        m->roll_up_valid = 1;
+    }
+    const double *u = m->roll_up;
+    double plane = u[1] * u[1] + u[2] * u[2];
+    double level = atan2(u[1], u[2]);   // the pitch of the up with the roll taken out
+    if (fresh) m->roll_pitch = plane >= ROLL_MIN_PLANE ? level : M_PI / 2;
+    double yaw = (gyro[1] * u[1] + gyro[2] * u[2]) / (plane > ROLL_MIN_PLANE ? plane : ROLL_MIN_PLANE);
+    double pitch_rate = gyro[0], mid = m->roll_pitch + pitch_rate * dt * 0.5;
+    double p = m->roll_pitch + pitch_rate * dt;
+    if (!fresh && steady && plane >= ROLL_MIN_PLANE) {
+        double kp = fabs(n - 1) < 0.05 && norm3(gyro) < STILL_RATE ? STILL_GAIN : 0.5;
+        p += kp * dt * remainder(level - p, 2 * M_PI);
+    }
+    m->roll_pitch = remainder(p, 2 * M_PI);
+    gyro[1] = yaw * sin(mid);   // the yaw about the up of the pose (0, sin p, cos p), at the middle of the step
+    gyro[2] = yaw * cos(mid);
+    acc_out[0] = 0;
+    acc_out[1] = -n * sin(m->roll_pitch);
+    acc_out[2] = -n * cos(m->roll_pitch);
 }
 
 // m->lock held: forget the estimate and the rest window.
@@ -323,6 +388,7 @@ static int calib_sample(MotionFusion *m, const double g[3], double *spread) {
 void motion_feed(MotionFusion *m, const double acc[3], const double gyro_raw[3], uint64_t now) {
     // Read before the lock: a settings change takes cfg.c's lock.
     const int calib_on = motion_calibration_enabled(), auto_on = motion_auto_bias_enabled();
+    const int roll_on = motion_roll_free_enabled();
     double saved[3] = {0, 0, 0}, spread = 0, drift[3] = {0, 0, 0};
     char saved_pad[sizeof m->calib_pad] = "";
     int ended = 0, timed_out = 0, samples = 0, settled = 0;
@@ -363,18 +429,31 @@ void motion_feed(MotionFusion *m, const double acc[3], const double gyro_raw[3],
     } else if (reading && (settled = drift_track(m, acc, gyro, calib_on, dt)))
         memcpy(drift, m->drift, sizeof drift);
     for (int i = 0; i < 3; i++) gyro[i] -= m->drift[i];   // zero while the switch is off
+    if (roll_on != m->roll_mode) {   // the frame's down belongs to the other mode: start a fresh one
+        m->roll_mode = roll_on;
+        m->roll_up_valid = 0;
+        m->restart = 1;
+    }
     if (m->restart && !reading) goto unlock;   // no state yet; the logs below still run
+    // Calibration and the drift tracker above take the controller's own motion; the fusion and the game take the
+    // de-rolled one.
+    double acc_rf[3];
+    const double *a = acc;
+    if (roll_on) {
+        roll_free(m, acc, gyro, dt, m->restart, acc_rf);
+        a = acc_rf;
+    }
     if (m->restart) {
-        align_to(m->R, acc);
+        align_to(m->R, a);
         memset(m->angle, 0, sizeof m->angle);
         m->restart = 0;
-    } else integrate(m->R, gyro, acc, dt);
+    } else integrate(m->R, gyro, a, dt);
     MotionState *s = &m->ring[m->produced % MOTION_RING];
     *s = (MotionState){.delta_ns = (int64_t)(dt * 1e9), .sampling = (int64_t)m->produced + 1, .attributes = 1};
     for (int i = 0; i < 3; i++) {
         double rps = gyro[i] / (2 * M_PI);
         m->angle[i] += rps * dt;
-        s->acc[i] = (float)acc[i];
+        s->acc[i] = (float)a[i];
         s->gyro[i] = (float)rps;
         s->angle[i] = (float)m->angle[i];
         for (int j = 0; j < 3; j++) s->dir[i * 3 + j] = (float)m->R[j][i];   // direction i = controller axis i in the reference frame

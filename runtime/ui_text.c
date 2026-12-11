@@ -318,6 +318,10 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_GYRO_AUTO_BIAS_DESC] = "Learns the drift left in the gyro whenever the controller lies still on a "
                                     "table, and subtracts it. For a bow aim that slowly slides even after "
                                     "calibration. A controller held in the hand is not learned from. Experimental.",
+    [UI_MENU_GYRO_ROLL_FREE] = "Upright aim on a tilted handheld",
+    [UI_MENU_GYRO_ROLL_FREE_DESC] = "Tilting the screen up or down aims up or down even when the device is rolled, with "
+                                    "one grip held lower. Turning still turns the aim sideways. For handhelds; a "
+                                    "controller held level aims the same either way.",
     [UI_MENU_RUMBLE_STRENGTH] = "Vibration strength",
     [UI_MENU_RUMBLE_STRENGTH_DESC] = "How strong the controller vibrates.",
     [UI_MENU_RUMBLE_CURVE] = "Vibration curve",
@@ -1009,6 +1013,11 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_GYRO_AUTO_BIAS_DESC] = "Измеряет остаточный дрейф гироскопа, пока контроллер лежит на столе, и вычитает "
                                     "его. Для прицела лука, который медленно уплывает даже после калибровки. В руке "
                                     "контроллер не измеряется. Экспериментально.",
+    [UI_MENU_GYRO_ROLL_FREE] = "Ровный прицел при наклоне консоли",
+    [UI_MENU_GYRO_ROLL_FREE_DESC] = "Наклон экрана вверх или вниз двигает прицел только вверх или вниз, даже если "
+                                    "устройство повёрнуто вбок и одна рукоять ниже другой. Поворот по-прежнему ведёт "
+                                    "прицел в сторону. Для портативных устройств; ровно удерживаемый контроллер целится "
+                                    "так же.",
     [UI_MENU_RUMBLE_STRENGTH] = "Сила вибрации",
     [UI_MENU_RUMBLE_STRENGTH_DESC] = "Насколько сильно вибрирует контроллер.",
     [UI_MENU_RUMBLE_CURVE] = "Кривая вибрации",
@@ -1589,6 +1598,10 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_GYRO_AUTO_BIAS_DESC] = "Mede o desvio que resta no giroscópio sempre que o controle fica parado sobre a "
                                     "mesa e o subtrai. Para a mira do arco que desliza devagar mesmo após a "
                                     "calibração. Na mão, o controle não é medido. Experimental.",
+    [UI_MENU_GYRO_ROLL_FREE] = "Mira reta com o portátil inclinado",
+    [UI_MENU_GYRO_ROLL_FREE_DESC] = "Inclinar a tela para cima ou para baixo move a mira só para cima ou para baixo, mesmo "
+                                    "com o aparelho girado e uma empunhadura mais baixa. Girar o corpo ainda move a mira "
+                                    "para os lados. Para portáteis; um controle segurado reto mira do mesmo jeito.",
     [UI_MENU_RUMBLE_STRENGTH] = "Intensidade da vibração",
     [UI_MENU_RUMBLE_STRENGTH_DESC] = "Quão forte o controle vibra.",
     [UI_MENU_RUMBLE_CURVE] = "Curva da vibração",
@@ -2361,6 +2374,9 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_GYRO_AUTO_BIAS] = "静止时学习陀螺仪漂移",
     [UI_MENU_GYRO_AUTO_BIAS_DESC] = "手柄平放在桌上不动时测量陀螺仪的剩余漂移并将其减去。适用于校准后弓箭准星仍缓慢漂"
                                     "移的情况。手持时不会测量。实验性功能。",
+    [UI_MENU_GYRO_ROLL_FREE] = "掌机倾斜时保持准星端正",
+    [UI_MENU_GYRO_ROLL_FREE_DESC] = "即使设备向一侧倾斜（一侧握把较低），上下倾斜屏幕也只会让准星上下移动。左右转动仍"
+                                    "会左右移动准星。适用于掌机；水平握持的手柄效果不变。",
     [UI_MENU_RUMBLE_STRENGTH] = "振动强度",
     [UI_MENU_RUMBLE_STRENGTH_DESC] = "手柄振动的强弱。",
     [UI_MENU_RUMBLE_CURVE] = "振动曲线",
@@ -3288,6 +3304,11 @@ static const char *const text_de[UI_TEXT_COUNT] = {
                                     "einem Tisch liegt, und zieht sie ab. Für Bogenzielen, das auch nach der "
                                     "Kalibrierung langsam wegdriftet. Von einem Controller in der Hand wird nicht "
                                     "gelernt. Experimentell.",
+    [UI_MENU_GYRO_ROLL_FREE] = "Gerades Zielen bei geneigtem Handheld",
+    [UI_MENU_GYRO_ROLL_FREE_DESC] = "Das Kippen des Bildschirms nach oben oder unten bewegt das Ziel nur nach oben oder "
+                                    "unten, auch wenn das Gerät seitlich geneigt ist und ein Griff tiefer liegt. Drehen "
+                                    "bewegt das Ziel weiterhin zur Seite. Für Handhelds; ein gerade gehaltener Controller "
+                                    "zielt gleich.",
     [UI_MENU_RUMBLE_STRENGTH] = "Vibrationsstärke",
     [UI_MENU_RUMBLE_STRENGTH_DESC] = "Wie stark der Controller vibriert.",
     [UI_MENU_RUMBLE_CURVE] = "Vibrationskurve",
@@ -4240,6 +4261,11 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
                                     "immobile sur une table, et la soustrait. Pour une visée à l'arc qui glisse "
                                     "lentement même après le calibrage. Une manette tenue en main n'est pas prise en "
                                     "compte. Expérimental.",
+    [UI_MENU_GYRO_ROLL_FREE] = "Visée droite sur une console inclinée",
+    [UI_MENU_GYRO_ROLL_FREE_DESC] = "Incliner l'écran vers le haut ou le bas déplace la visée uniquement vers le haut ou "
+                                    "le bas, même si l'appareil penche sur le côté avec une poignée plus basse. Tourner "
+                                    "déplace toujours la visée sur le côté. Pour les consoles portables ; une manette "
+                                    "tenue droite vise de la même façon.",
     [UI_MENU_RUMBLE_STRENGTH] = "Intensité des vibrations",
     [UI_MENU_RUMBLE_STRENGTH_DESC] = "La force des vibrations de la manette.",
     [UI_MENU_RUMBLE_CURVE] = "Courbe des vibrations",
@@ -5204,6 +5230,10 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_MENU_GYRO_AUTO_BIAS_DESC] = "Aprende la deriva que queda en el giroscopio cada vez que el mando está quieto "
                                     "sobre una mesa, y la resta. Para una mira del arco que se desliza lentamente "
                                     "incluso tras calibrar. No aprende de un mando sostenido en la mano. Experimental.",
+    [UI_MENU_GYRO_ROLL_FREE] = "Mira recta con la portátil inclinada",
+    [UI_MENU_GYRO_ROLL_FREE_DESC] = "Inclinar la pantalla hacia arriba o abajo mueve la mira solo hacia arriba o abajo, "
+                                    "aunque el dispositivo esté girado con una empuñadura más baja. Girar sigue moviendo "
+                                    "la mira hacia los lados. Para portátiles; un mando sostenido recto apunta igual.",
     [UI_MENU_RUMBLE_STRENGTH] = "Intensidad de la vibración",
     [UI_MENU_RUMBLE_STRENGTH_DESC] = "Con qué fuerza vibra el mando.",
     [UI_MENU_RUMBLE_CURVE] = "Curva de vibración",
@@ -6156,6 +6186,11 @@ static const char *const text_it[UI_TEXT_COUNT] = {
                                     "su un tavolo, e la sottrae. Per una mira con l'arco che scivola lentamente anche "
                                     "dopo la calibrazione. Un controller tenuto in mano non viene usato per "
                                     "l'apprendimento. Sperimentale.",
+    [UI_MENU_GYRO_ROLL_FREE] = "Mira dritta con la console inclinata",
+    [UI_MENU_GYRO_ROLL_FREE_DESC] = "Inclinare lo schermo in alto o in basso sposta la mira solo in alto o in basso, anche "
+                                    "se il dispositivo è ruotato con un'impugnatura più bassa. Girarsi sposta ancora la "
+                                    "mira di lato. Per le console portatili; un controller tenuto dritto mira allo stesso "
+                                    "modo.",
     [UI_MENU_RUMBLE_STRENGTH] = "Intensità della vibrazione",
     [UI_MENU_RUMBLE_STRENGTH_DESC] = "Quanto forte vibra il controller.",
     [UI_MENU_RUMBLE_CURVE] = "Curva della vibrazione",
@@ -7107,6 +7142,10 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
     [UI_MENU_GYRO_AUTO_BIAS_DESC] = "Leert de drift die in de gyro overblijft wanneer de controller stil op een tafel "
                                     "ligt, en trekt die af. Voor een boogrichting die zelfs na kalibratie langzaam "
                                     "wegglijdt. Van een controller in de hand wordt niet geleerd. Experimenteel.",
+    [UI_MENU_GYRO_ROLL_FREE] = "Recht richten op een gekantelde handheld",
+    [UI_MENU_GYRO_ROLL_FREE_DESC] = "Het scherm omhoog of omlaag kantelen richt alleen omhoog of omlaag, ook als het "
+                                    "apparaat scheef wordt gehouden met één handgreep lager. Draaien beweegt het richtpunt "
+                                    "nog steeds opzij. Voor handhelds; een recht gehouden controller richt hetzelfde.",
     [UI_MENU_RUMBLE_STRENGTH] = "Trilsterkte",
     [UI_MENU_RUMBLE_STRENGTH_DESC] = "Hoe sterk de controller trilt.",
     [UI_MENU_RUMBLE_CURVE] = "Trilcurve",
@@ -7978,6 +8017,10 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_GYRO_AUTO_BIAS] = "静止時のジャイロドリフト学習",
     [UI_MENU_GYRO_AUTO_BIAS_DESC] = "コントローラーが机の上に静かに置かれているたびに、ジャイロに残ったドリフトを学習して差し引きます。キャリブレーション後も"
                                     "弓の狙いがゆっくりずれる場合に使います。手に持っているコントローラーからは学習しません。実験的な機能です。",
+    [UI_MENU_GYRO_ROLL_FREE] = "本体を傾けても照準をまっすぐに",
+    [UI_MENU_GYRO_ROLL_FREE_DESC] = "本体を左右に傾けて（片方のグリップを低くして）持っていても、画面を上下に傾けると"
+                                    "照準は上下にだけ動きます。体の向きを変えると照準は今まで通り左右に動きます。携帯"
+                                    "機向けです。水平に持ったコントローラーでは変わりません。",
     [UI_MENU_RUMBLE_STRENGTH] = "振動の強さ",
     [UI_MENU_RUMBLE_STRENGTH_DESC] = "コントローラーの振動の強さです。",
     [UI_MENU_RUMBLE_CURVE] = "振動カーブ",
@@ -8767,6 +8810,9 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_GYRO_AUTO_BIAS] = "정지 시 자이로 드리프트 학습",
     [UI_MENU_GYRO_AUTO_BIAS_DESC] = "컨트롤러가 책상 위에 가만히 놓여 있을 때마다 자이로에 남은 드리프트를 학습해 뺍니다. 보정 후에도 활 조준이 천천히 흘러갈 때 쓰세요. 손에 "
                                     "든 컨트롤러로는 학습하지 않습니다. 실험적 기능입니다.",
+    [UI_MENU_GYRO_ROLL_FREE] = "기기를 기울여도 조준을 똑바로",
+    [UI_MENU_GYRO_ROLL_FREE_DESC] = "기기를 옆으로 기울여 한쪽 그립이 낮아도 화면을 위아래로 기울이면 조준이 위아래로만 움직입니다. 몸을 돌리면 조준은 그대로 좌우로 움직입니다. 휴대용 "
+                                    "기기용이며, 수평으로 잡은 컨트롤러는 차이가 없습니다.",
     [UI_MENU_RUMBLE_STRENGTH] = "진동 세기",
     [UI_MENU_RUMBLE_STRENGTH_DESC] = "컨트롤러 진동의 세기입니다.",
     [UI_MENU_RUMBLE_CURVE] = "진동 곡선",
@@ -9541,6 +9587,10 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
     [UI_MENU_GYRO_AUTO_BIAS_DESC] = "Học độ trôi còn lại trong con quay mỗi khi tay cầm nằm yên trên bàn, rồi trừ nó đi. Dành "
                                     "cho cú ngắm cung từ từ trượt dù đã hiệu chỉnh. Tay cầm đang cầm trên tay thì không được "
                                     "học. Thử nghiệm.",
+    [UI_MENU_GYRO_ROLL_FREE] = "Ngắm thẳng khi máy cầm tay bị nghiêng",
+    [UI_MENU_GYRO_ROLL_FREE_DESC] = "Nghiêng màn hình lên hoặc xuống chỉ di chuyển tâm ngắm lên hoặc xuống, kể cả khi máy "
+                                    "bị xoay nghiêng với một bên tay cầm thấp hơn. Xoay người vẫn đưa tâm ngắm sang ngang. "
+                                    "Dành cho máy cầm tay; tay cầm giữ thẳng thì ngắm như cũ.",
     [UI_MENU_RUMBLE_STRENGTH] = "Cường độ rung",
     [UI_MENU_RUMBLE_STRENGTH_DESC] = "Tay cầm rung mạnh đến mức nào.",
     [UI_MENU_RUMBLE_CURVE] = "Đường cong rung",
