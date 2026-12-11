@@ -79,6 +79,7 @@ TESTS = {
     'frame_world_check':        ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the production world-clock player walk'),
     'ipc_probe_check':          ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the IPC probe helpers with forced kernel failures'),
     'sync_ahead_check':         ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the production sync-ahead wait selection'),
+    'audio_switch_test': ('.venv', 'cc', ['--cc', '<cc>'], 'checks audio-output switching with controlled SDL failures'),
     'loadwin_pace':             ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the loading window into a harness'),
     'pgo_test':                 ('.venv', None, [], ''),
     'patches_v110_check':       ('.venv', 'cc', [], 'compiles synthetic patch contracts for comparison with Unicorn'),
