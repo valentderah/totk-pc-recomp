@@ -73,7 +73,8 @@ static uint64_t fingerprint(const uint8_t *p, uint64_t n) {
 
 // The host dictionary for a guest ZSTD_DDict or raw dictionary bytes (guest == 0); NULL when its fields look wrong.
 static ZSTD_DDict *dict_for(uint64_t guest, uint64_t content, uint64_t size) {
-    if (!content || !size || size > MAX_DICT || content >= RT_ADDRESS_LIMIT || content + size > RT_ADDRESS_LIMIT)
+    if (!content || !size || size > MAX_DICT || content >= RT_ADDRESS_LIMIT || size > RT_ADDRESS_LIMIT - content ||
+        !mem_guest_readable(content, size))
         return NULL;
     uint64_t print = fingerprint(gp(content), size);
     ZSTD_DDict *dd = NULL;
@@ -110,21 +111,22 @@ static size_t host_decode(uint64_t dst, uint64_t cap, uint64_t src, uint64_t siz
                           uint64_t ddict, int *ok) {
     static __thread ZSTD_DCtx *dctx;
     *ok = 0;
-    if ((cap && !dst) || !src || src + size > RT_ADDRESS_LIMIT) return 0;   // dst: decode() checks a guest one
+    // Subtraction keeps a wrapped end address from passing the reservation bounds check.
+    // dst can be a host allocation in check mode; decode() checks the guest destination.
+    if ((cap && !dst) || !src || src >= RT_ADDRESS_LIMIT || size > RT_ADDRESS_LIMIT - src) return 0;
     ZSTD_DDict *dd = NULL;
     if (ddict) {
-        if (ddict >= RT_ADDRESS_LIMIT - 24) return 0;
+        if (ddict >= RT_ADDRESS_LIMIT || 24 > RT_ADDRESS_LIMIT - ddict || !mem_guest_readable(ddict, 24))
+            return 0;
         uint64_t f[3];   // ZSTD_DDict: dictBuffer, dictContent, dictSize
         memcpy(f, gp(ddict), sizeof f);
         if (!(dd = dict_for(ddict, f[1], f[2]))) {
             static int logged;
             if (logged < 4) {
-                uint64_t w[8];
-                memcpy(w, gp(ddict), sizeof w);
+                // Only the three fields above belong to the header we read; diagnostics must not read beyond it.
                 logged++;
-                rt_log("zstd: DDict %#llx not taken: %llx %llx %llx %llx %llx %llx %llx %llx", (unsigned long long)ddict,
-                       (unsigned long long)w[0], (unsigned long long)w[1], (unsigned long long)w[2], (unsigned long long)w[3],
-                       (unsigned long long)w[4], (unsigned long long)w[5], (unsigned long long)w[6], (unsigned long long)w[7]);
+                rt_log("zstd: DDict %#llx not taken: %llx %llx %llx", (unsigned long long)ddict,
+                       (unsigned long long)f[0], (unsigned long long)f[1], (unsigned long long)f[2]);
             }
             return 0;
         }
@@ -222,7 +224,8 @@ static void decode(Cpu *c, uint64_t dict, uint64_t dict_size, uint64_t ddict, ui
     }
     uint64_t t0 = kern_now_ns();
     int ok = 0;
-    size_t r = dst + cap > RT_ADDRESS_LIMIT ? 0 : tracked_decode(c, dst, cap, src, size, dict, dict_size, ddict, &ok);
+    size_t r = dst >= RT_ADDRESS_LIMIT || cap > RT_ADDRESS_LIMIT - dst ? 0
+        : tracked_decode(c, dst, cap, src, size, dict, dict_size, ddict, &ok);
     if (!ok || ZSTD_isError(r)) {   // the guest decoder decides (and writes its own error code)
         __atomic_add_fetch(&S.fallbacks, 1, __ATOMIC_RELAXED);
         static int logged;
