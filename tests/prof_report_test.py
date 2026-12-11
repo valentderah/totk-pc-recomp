@@ -59,6 +59,19 @@ class ProfReportTest(unittest.TestCase):
         self.assertIn('100.00%        10  sample_pair(int, int)', run.stdout)
         self.assertNotIn('runtime_helper', run.stdout)
 
+    def test_function_rows_add_the_ms_column_only_with_a_window(self):
+        self.write_map(symbol(0x1100, 'sample_add(int)'))
+        profile = self.folder / 'windowed.prof'
+        # 1 s over 1000 rounds and 10 frames: one sample is 0.1 ms per frame.
+        profile.write_text('totk-prof 1\nbase 140000000\nsamples 6\nticks 1000\nwindow_ns 1000000000\n'
+                           'window_tsc 3000000000\nwindow_frames 10\n'
+                           'module 140000000 4000 synthetic.exe\nrip 140001104 6\n', encoding='utf-8')
+        run = subprocess.run([sys.executable, str(ROOT / 'tools' / 'prof_report.py'),
+                              str(profile), str(self.map)], capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn('top 40 functions (% of samples, ms per frame)', run.stdout)
+        self.assertIn('100.00%    0.600         6  sample_add(int)', run.stdout)
+
 
 if __name__ == '__main__':
     unittest.main()
