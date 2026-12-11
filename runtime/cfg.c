@@ -40,6 +40,7 @@ static const char *const known[] = {
     "ABILITY_GUARD",
     "AB_ORDER",
     "ADDR_REPORT",
+    "AI_TURN_FIX",
     "AMIIBO_DIR",
     "ANISO",
     "ANV_VS_BARRIER",
@@ -455,6 +456,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"FRAME_GEN", "frame rate"},
     {"REALTIME", "frame rate"},
     {"CLOTH_REALTIME", "frame rate"},
+    {"AI_TURN_FIX", "frame rate"},
     {"HIGHFPS_FIX", "frame rate"},
     {"CLIMB_FIX", "frame rate"},
     {"AUDIO_DRAIN_FIX", "frame rate"},
@@ -732,6 +734,7 @@ static const CfgMeta metas[] = {
     {"CLOTH_REALTIME", "1", "0|1", RESTART},
     {"MODS_REBUILD", "auto", "auto|off", RESTART},
     {"MODS_WITHOUT_CODE", "0", "0|1", RESTART},   // 1: a mod is used without the code module it cannot run (mods.c)
+    {"AI_TURN_FIX", "1", "0|1", RESTART},   // romfs.c: 1.2.1 Colgera turn rate
     {"HIGHFPS_FIX", "1", "0|1", RESTART},
     {"CLIMB_FIX", "1", "0|1", RESTART},
     {"AUDIO_DRAIN_FIX", "1", "0|1", RESTART},

@@ -34,6 +34,10 @@
 # cloth_realtime = 1
 # Fix for physics that bounce at high frame rates.
 # highfps_fix = 1
+
+# Correct Colgera's turn rate above 30 FPS on game 1.2.1 (already corrected in 1.4.3).
+# Needs current installer-generated RomFS overlays. Restart after changing. 0 uses the original actor packs.
+# ai_turn_fix = 1
 # Climbing walls and ladders at full speed above 60 fps; 30 and 60 fps are unchanged. Needs realtime = 1.
 # climb_fix = 1
 # The game's audio thread takes every queued sound command list each 5 ms instead of one, so the queue does not stay
