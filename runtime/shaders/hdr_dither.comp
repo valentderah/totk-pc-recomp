@@ -1,0 +1,28 @@
+#version 450
+// Quantize after scaling and sharpening. Screen-space stochastic rounding trades false contours
+// for sub-code noise without changing average luminance or adding independent noise to each channel.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D src;
+layout(binding = 1, rgba16f) writeonly uniform image2D dst;
+layout(push_constant) uniform Params {
+    ivec2 offset;
+    ivec2 size;
+    float strength;
+} pc;
+
+void main() {
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(pixel, pc.size))) return;
+    vec2 uv = (vec2(pixel) + 0.5) / vec2(pc.size);
+    vec3 pq = clamp(textureLod(src, uv, 0.0).rgb, 0.0, 1.0);
+    uvec2 at = uvec2(pixel + pc.offset);
+    uint hash = at.x * 0x9e3779b9u + at.y * 0x85ebca6bu;
+    hash = (hash ^ (hash >> 16)) * 0x7feb352du;
+    hash = (hash ^ (hash >> 15)) * 0x846ca68bu;
+    hash ^= hash >> 16;
+    float noise = float(hash >> 8) / 16777216.0;
+    vec3 code = min(floor(pq * 1023.0 + mix(0.5, noise, pc.strength)), 1023.0);
+    // ST 2084's positive code for zero nits lies below the first 10-bit step. Keep black at code zero.
+    code = mix(code, vec3(0.0), lessThanEqual(pq, vec3(0.000001)));
+    imageStore(dst, pixel, vec4(code / 1023.0, 1.0));
+}
