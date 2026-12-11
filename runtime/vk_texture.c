@@ -445,6 +445,10 @@ static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init) {
     if (f.vk == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && (usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) && samples == 1 &&
         (ff & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) && w >= 640 && vk_contact_enabled())
         usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+    if (f.vk == VK_FORMAT_R8G8B8A8_UNORM && type == VK_IMAGE_TYPE_2D && layers == 1 && samples == 1 &&
+        w >= 320 && (usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) && (ff & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) &&
+        vk_contact_enabled())
+        usage |= VK_IMAGE_USAGE_STORAGE_BIT;
     VkImageCreateFlags flags = ds ? 0 : VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;   // format-reinterpreting views
     // Cube compatible only for cube targets: the replay makes cube views of nothing else (vk_exec_draw.c get_view checks
     // the image's own view type). The flag on every square array of 6+ layers changed how AMD's Windows driver lays such

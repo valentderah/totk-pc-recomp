@@ -44,7 +44,8 @@
 
 static const char *const ao_names[] = {"SSAO", "HBAO+", "XeGTAO", "RTAO"};
 static const char *const ao_qualities[] = {"low", "medium", "high", "ultra"};
-#define AO_PIPE_VARIANTS 5
+#define AO_PIPE_VARIANTS 6
+#define CONTACT_PIPE 5
 
 static struct {
     int read, tried, ok, strength, debug, logged;
@@ -66,6 +67,7 @@ static struct {
     VkSampler sampler;
     VkExecTarget scene, depth;         // the last G-buffer's scene colour and linear depth
     VkExecTarget sun;                  // this frame's half-resolution lighting target (is_lighting); no img: none seen
+    int native_pending;
     int pending;                       // the composite into scene ran; the march waits for the next pass
     uint64_t c4;
 } C;
@@ -183,10 +185,13 @@ void vk_ao_patch_shader(uint32_t **spirv, uint64_t *words) {
     if (!float4_type || viewport_type != float4_type || !viewport_offset_ok) return;
 
     uint32_t next_id = w[3], strength_ptr = next_id++, strength_id = next_id++, radius_ptr = next_id++, radius_id = next_id++;
+    uint32_t adjustment = next_id++, base = next_id++;
     uint32_t loads[] = {6u << 16 | OP_ACCESS_CHAIN, scalar_ptr, strength_ptr, support, idx[3], idx[2],
                         4u << 16 | OP_LOAD, float_type, strength_id, strength_ptr,
                         6u << 16 | OP_ACCESS_CHAIN, scalar_ptr, radius_ptr, support, idx[3], idx[3],
-                        4u << 16 | OP_LOAD, float_type, radius_id, radius_ptr};
+                        4u << 16 | OP_LOAD, float_type, radius_id, radius_ptr,
+                        7u << 16 | OP_EXT_INST, float_type, adjustment, w[scale + 4], 37, strength_id, zero, // GLSL FMin
+                        5u << 16 | OP_FADD, float_type, base, one, adjustment};
     uint32_t *out = malloc((count + sizeof loads / sizeof *loads + n_taps * 5) * sizeof *out);
     if (!out) return;
     memcpy(out, w, inject * sizeof *out);
@@ -202,7 +207,7 @@ void vk_ao_patch_shader(uint32_t **spirv, uint64_t *words) {
             i += 4;
             tap++;
         } else {
-            out[dst++] = i == scale ? strength_id : w[i];
+            out[dst++] = i == scale ? strength_id : i == scale + 17 ? base : w[i];
             i++;
         }
     }
@@ -258,7 +263,7 @@ VkAoSettings vk_ao_snapshot(void) {
     }
     unsigned variant = ao.mode == AO_XEGTAO || ao.mode == AO_RTAO ? 1 + ao.quality : 0, bit = 1u << variant;
     unsigned gen = __atomic_load_n(&C.ready_gen, __ATOMIC_ACQUIRE);
-    if (C.strength) request_pipeline(0);   // contact shadows
+    if (C.strength) request_pipeline(CONTACT_PIPE);   // contact shadows
     if (ao.mode != AO_SSAO) {
         static int warned, restart_logged;
         int fallback = 1;
@@ -328,13 +333,13 @@ static int init(VkCtx *c) {
 // On the builder thread: one variant, published through pipeline_ready (and ready_gen, which ends vk_ao_snapshot's
 // cached settings so the next frame switches over).
 static void build_pipeline(VkCtx *c, unsigned variant) {
-    int xegtao = variant != 0;
+    int xegtao = variant > 0 && variant < CONTACT_PIPE;
     uint32_t preset = xegtao ? variant - 1 : 0;
     unsigned bit = 1u << variant;
     uint64_t start = plat_now_ns();
     VkShaderModuleCreateInfo mi = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-        .codeSize = xegtao ? sizeof contact_shadow_xegtao_spv : sizeof contact_shadow_spv,
-        .pCode = xegtao ? contact_shadow_xegtao_spv : contact_shadow_spv};
+        .codeSize = xegtao ? sizeof contact_shadow_xegtao_spv : variant == CONTACT_PIPE ? sizeof contact_shadow_spv : sizeof contact_shadow_hbao_spv,
+        .pCode = xegtao ? contact_shadow_xegtao_spv : variant == CONTACT_PIPE ? contact_shadow_spv : contact_shadow_hbao_spv};
     VkSpecializationMapEntry quality = {.constantID = 0, .offset = 0, .size = sizeof preset};
     VkSpecializationInfo spec = {.mapEntryCount = 1, .pMapEntries = &quality,
                                  .dataSize = sizeof preset, .pData = &preset};
@@ -350,7 +355,7 @@ static void build_pipeline(VkCtx *c, unsigned variant) {
         pipe = vk_pipeline_compute_cached(c->device, &ci);
         vkDestroyShaderModule(c->device, m, NULL);
     }
-    const char *format = "R11G11B10F";
+    const char *format = variant == CONTACT_PIPE ? "R11G11B10F" : "RGBA8 native AO";
     if (!pipe) {
         __atomic_or_fetch(&C.pipeline_failed, bit, __ATOMIC_RELEASE);
         rt_log("vk: contact shadows and AO: the %s pipeline could not be created", format);
@@ -358,10 +363,10 @@ static void build_pipeline(VkCtx *c, unsigned variant) {
         C.pipe[variant] = pipe;
         __atomic_or_fetch(&C.pipeline_ready, bit, __ATOMIC_RELEASE);
         double ms = (plat_now_ns() - start) / 1e6;
-        if (!xegtao && C.strength)
+        if (variant == CONTACT_PIPE && C.strength)
             rt_log("vk: contact shadows %s, strength %d%%%s (pipeline %.1f ms)", format, C.strength,
                    C.debug == 2 ? " (debug view: sun visibility)" : C.debug ? " (debug view)" : "", ms);
-        if (C.replacement_supported && C.storage)
+        if (variant != CONTACT_PIPE && C.replacement_supported && C.storage)
             rt_log("vk: %s %s pipeline ready in %.1f ms%s%s", ao_names[xegtao ? AO_XEGTAO : AO_HBAO_PLUS], format, ms,
                    xegtao ? ", quality " : "", xegtao ? ao_qualities[preset] : "");
     }
@@ -454,16 +459,35 @@ static int is_lighting(const VkExec *ex) {
            t->format == VK_FORMAT_R8G8B8A8_UNORM && ex->pass_w * 2 == C.scene.width && ex->pass_h * 2 == C.scene.height;
 }
 
+// The game shader writes visibility in blue only on the path that runs its eight taps.
+int vk_ao_native_target(const VkExec *ex) {
+    const VkExecTarget *t = &ex->color[0];
+    return ex->ao.mode != AO_SSAO && ex->ao.strength > 0 &&
+           !(ex->ao.mode == AO_RTAO && vk_rtao_debug()) &&
+           ex->pass_ncolor == 8 && t->format == VK_FORMAT_R8G8B8A8_UNORM && t->img && !t->level &&
+           (t->img->usage & VK_IMAGE_USAGE_STORAGE_BIT);
+}
+
 // The lighting composite: the remembered scene colour as the only target, with a D16 depth of its size.
 static int is_composite(const VkExec *ex) {
     return C.scene.image && ex->pass_ncolor >= 1 && ex->color[0].image == C.scene.image && !ex->color[0].level &&
            ex->depth.format == VK_FORMAT_D16_UNORM && ex->pass_w == C.scene.width && ex->pass_h == C.scene.height;
 }
 
+static int contact_job(const VkExec *ex, int native, VkExecJob *j);
+
 int vk_contact_plan(const VkExec *ex, int pass, VkExecJob *j) {
     if (!C.strength && (ex->ao.mode == AO_SSAO || ex->ao.strength == 0.0f)) {
-        C.pending = 0;
+        C.pending = C.native_pending = 0;
         return 0;
+    }
+    // Finish the lighting attachment before any following pass or copy can sample it. The
+    // scan can revisit one pass for every draw; keep it armed while its attachment is bound.
+    int lighting = pass && is_lighting(ex);
+    int emit = 0;
+    if (C.native_pending && !(lighting && ex->color[0].image == C.sun.image)) {
+        C.native_pending = 0;
+        emit = contact_job(ex, 1, j);
     }
     if (pass) {
         const VkExecTarget *scene, *depth;
@@ -474,19 +498,24 @@ int vk_contact_plan(const VkExec *ex, int pass, VkExecJob *j) {
         if (vk_contact_is_gbuffer(ex, &scene, &depth)) {
             C.pending = 0;
             C.scene = *scene, C.depth = *depth, C.sun = (VkExecTarget){0};
-            return 0;
+            return emit;
         }
-        if (C.strength && is_lighting(ex)) {
+        if (lighting) {
             C.sun = ex->color[0];
-            return 0;
+            C.native_pending = C.c4 && vk_ao_native_target(ex);
+            return emit;
         }
         if (is_composite(ex)) {
-            C.pending = C.c4 != 0;
-            return 0;
+            C.pending = C.c4 && (C.strength || (ex->ao.mode == AO_RTAO && vk_rtao_debug()));
+            return emit;
         }
     }
-    if (!C.pending) return 0;
+    if (emit || !C.pending) return emit;
     C.pending = 0;
+    return contact_job(ex, 0, j);
+}
+
+static int contact_job(const VkExec *ex, int native, VkExecJob *j) {
     const float *u = (const float *)(uintptr_t)C.c4;
     float lx = -u[44 * 4 + 0], ly = -u[44 * 4 + 1], lz = -u[44 * 4 + 2], ll = sqrtf(lx * lx + ly * ly + lz * lz);
     float px = u[7 * 4 + 0], py = u[8 * 4 + 1], zfar = u[14 * 4 + 1];
@@ -499,8 +528,8 @@ int vk_contact_plan(const VkExec *ex, int pass, VkExecJob *j) {
           fabsf(from_proj - znear) <= 0.01f * znear))
         znear = 0.0f;
     int have_sun = isfinite(ll) && ll > 1e-6f;
-    float strength = have_sun ? (float)C.strength / 100.0f : 0.0f;
-    float ao_strength = ex->ao.mode != AO_SSAO && __atomic_load_n(&stock_ao_patched, __ATOMIC_RELAXED) ? ex->ao.strength : 0.0f;
+    float strength = !native && have_sun ? (float)C.strength / 100.0f : 0.0f;
+    float ao_strength = (native || (ex->ao.mode == AO_RTAO && vk_rtao_debug())) && ex->ao.mode != AO_SSAO && __atomic_load_n(&stock_ao_patched, __ATOMIC_RELAXED) ? ex->ao.strength : 0.0f;
     if (strength == 0.0f && ao_strength == 0.0f) return 0;
     if (have_sun) {
         lx /= ll, ly /= ll, lz /= ll;
@@ -508,7 +537,7 @@ int vk_contact_plan(const VkExec *ex, int pass, VkExecJob *j) {
         lx = ly = lz = 0.0f;
     }
     float w = (float)C.scene.width, h = (float)C.scene.height;
-    *j = (VkExecJob){.znear = znear, .scene = C.scene, .depth = C.depth, .sun = C.sun,
+    *j = (VkExecJob){.native_ao = native, .znear = znear, .scene = C.scene, .depth = C.depth, .sun = C.sun,
                      .pc = {px, py, zfar, strength,
                             lx, ly, lz, 0.6f,
                             w, h, 1.0f / w, 1.0f / h,
@@ -522,10 +551,12 @@ void vk_contact_exec(VkExec *ex, const VkExecJob *j) {
     if (!C.ok) return;
     VkImageView in = vk_exec_target_view(j->depth.img, VK_FORMAT_R32_SFLOAT, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT,
                                          0, 0, 1, 0);
-    VkImageView out = vk_exec_target_view(j->scene.img, j->scene.format, VK_IMAGE_VIEW_TYPE_2D,
+    const VkExecTarget *target = j->native_ao ? &j->sun : &j->scene;
+    if (!target->img) return;
+    VkImageView out = vk_exec_target_view(target->img, target->format, VK_IMAGE_VIEW_TYPE_2D,
                                           VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1, 0);
     if (!in || !out) return;
-    VkImageView sun = j->sun.img ? vk_exec_target_view(j->sun.img, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_VIEW_TYPE_2D,
+    VkImageView sun = !j->native_ao && j->sun.img ? vk_exec_target_view(j->sun.img, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_VIEW_TYPE_2D,
                                                        VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1, 0)
                                  : VK_NULL_HANDLE;
     // A full barrier that also takes the images in the feedback layout back to GENERAL (vk_exec.c barrier_to): the
@@ -540,7 +571,8 @@ void vk_contact_exec(VkExec *ex, const VkExecJob *j) {
         if (pcv[3] <= 0.0f) return;
         pcv[14] = 0.0f;
     }
-    unsigned variant = pcv[14] > 0.0f && (ex->ao.mode == AO_XEGTAO || ex->ao.mode == AO_RTAO) ? 1 + ex->ao.quality : 0;
+    if (!j->native_ao) pcv[14] = 0.0f;
+    unsigned variant = !j->native_ao ? CONTACT_PIPE : ex->ao.mode == AO_HBAO_PLUS ? 0 : 1 + ex->ao.quality;
     VkPipeline pipeline = contact_pipeline(variant);
     if (!pipeline) return;
     pcv[12] = pcv[3] > 0.0f ? (float)C.debug : 0.0f;
@@ -564,7 +596,7 @@ void vk_contact_exec(VkExec *ex, const VkExecJob *j) {
     rec_push(C.push, cb, VK_PIPELINE_BIND_POINT_COMPUTE, C.layout, 0, 3, w);
     vkCmdPushConstants(cb, C.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pcv, pcv);
     vkCmdDispatch(cb, (j->scene.width + 7) / 8, (j->scene.height + 7) / 8, 1);
-    vk_texture_storage_written(j->scene.img);   // the march wrote the scene colour: a fence write-back snapshot made before is stale
+    vk_texture_storage_written(target->img);   // the march wrote the scene colour: a fence write-back snapshot made before is stale
     mem_barrier(cb);   // and what follows sees the darkened colour
     ex->recorded += 6;
     vk_exec_draw_new_cb(ex);   // the game's bound compute pipeline and descriptors were replaced: bind them again
@@ -578,7 +610,7 @@ void vk_contact_pass_begin(VkExec *ex) {
 
 void vk_contact_flush(VkExec *ex) {
     VkExecJob j;
-    if (!ex->chunked && C.pending && vk_contact_plan(ex, 0, &j)) vk_contact_exec(ex, &j);
+    if (!ex->chunked && (C.pending || C.native_pending) && vk_contact_plan(ex, 0, &j)) vk_contact_exec(ex, &j);
 }
 
 void vk_contact_release(void) {

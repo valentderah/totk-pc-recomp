@@ -1257,7 +1257,16 @@ VkImageView vk_exec_target_view(const VkTexImage *img, VkFormat format, VkImageV
                                     .viewType = type, .format = format, .subresourceRange = {aspect, level, 1, base, layers}};
         VkImageViewUsageCreateInfo use = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,
                                           .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT};
-        if (blocks) ci.pNext = &use;   // not the BC image's sampling and transfer usages
+        if (blocks) {
+            ci.pNext = &use;   // not the BC image's sampling and transfer usages
+        } else if ((img->usage & VK_IMAGE_USAGE_STORAGE_BIT) &&
+                   (format == VK_FORMAT_R8G8B8A8_SRGB || format == VK_FORMAT_B8G8R8A8_SRGB ||
+                    format == VK_FORMAT_A8B8G8R8_SRGB_PACK32)) {
+            // RGBA8 targets get storage usage for the native AO pass (vk_texture.c create_tex), and the view inherits
+            // it; no sRGB format supports storage, so an sRGB view of such an image must leave that usage out.
+            use.usage = img->usage & ~(VkImageUsageFlags)VK_IMAGE_USAGE_STORAGE_BIT;
+            ci.pNext = &use;
+        }
         if (vkCreateImageView(vk_ctx()->device, &ci, NULL, &view) != VK_SUCCESS)
             rt_fatal("vk: render target view (format %d) could not be created", (int)format);
         if (img->gone) {   // dropped since resolve_target (get_view)
@@ -2845,7 +2854,7 @@ static void support_in(const VkExec *ex, float in[SUP_IN]) {
     in[1] = ex->in_pass && ex->has_vp ? ex->vp[0][3] * k : (float)ex->pass_h;
     in[2] = ex->point_size > 0 ? ex->point_size : 1.0f;
     pcss_cascades(ex, in + 3);
-    in[11] = ex->ao.mode == AO_SSAO ? 0.25f * ex->ao.strength : 0.0f;
+    in[11] = vk_ao_native_target(ex) ? -1.0f / 255.0f : 0.25f * ex->ao.strength;
     in[12] = ex->ao.mode == AO_SSAO ? ex->ao.radius : 1.0f;
 }
 

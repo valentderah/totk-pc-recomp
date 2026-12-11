@@ -6,7 +6,12 @@
 layout(local_size_x = 8, local_size_y = 8) in;
 
 layout(binding = 0) uniform sampler2D lin_depth;                // the game's linear depth: (z - near) / (far - near)
-layout(binding = 1, r11f_g11f_b10f) uniform image2D scene;       // the lit scene colour, darkened in place
+#ifdef NATIVE_AO
+layout(binding = 1, rgba8)
+#else
+layout(binding = 1, r11f_g11f_b10f)
+#endif
+ uniform image2D scene;       // the lit scene colour, darkened in place
 layout(binding = 2) uniform sampler2D sun_vis;                  // half-resolution lighting: alpha is sun visibility
 
 layout(push_constant) uniform Params {
@@ -262,6 +267,26 @@ void main() {
 #endif
     ivec2 px = ivec2(gl_GlobalInvocationID.xy);
     if (px.x >= int(pc.size.x) || px.y >= int(pc.size.y)) return;
+#ifdef NATIVE_AO
+    // One invocation owns each half-resolution lighting texel. XeGTAO's full tile barrier is above.
+    if (any(equal(px & 1, ivec2(0)))) return;
+    ivec2 dst = px / 2;
+    vec4 lighting = imageLoad(scene, dst);
+    if (round(lighting.b * 255.0) != 254.0) return;
+    float d = texelFetch(lin_depth, px, 0).x;
+    float visibility = 1.0;
+    float z = metres(d);
+    if (d > 0.0 && d < 0.999 && z <= 80.0) {
+#ifdef XE_GTAO
+        visibility -= min(1.0, pc.opt.z * xe);
+#else
+        vec3 p = view_pos((vec2(px) + 0.5) * pc.size.zw, z);
+        visibility = ambient_factor(px, p, normal_at(px, p));
+#endif
+    }
+    lighting.b = visibility;
+    imageStore(scene, dst, lighting);
+#else
     float d = texelFetch(lin_depth, px, 0).x;
     if (!(d > 0.0 && d < 0.999)) return;   // nothing drawn, or the sky
     float z = metres(d);
@@ -290,4 +315,5 @@ void main() {
     if (k >= 0.999) return;
     vec4 c = imageLoad(scene, px);
     imageStore(scene, px, vec4(c.rgb * k, c.a));
+#endif
 }
