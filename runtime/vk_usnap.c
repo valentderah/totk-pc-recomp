@@ -385,7 +385,7 @@ static uint64_t merge_col(Reg **reg, int *nreg, int *creg) {
     return total;
 }
 
-// The fast path (TOTK_USNAP_FAST, off by default; ab picks it per submission): the same regions as collect + sort_col +
+// The fast path (TOTK_USNAP_FAST, on by default; ab picks it per submission): the same regions as collect + sort_col +
 // wr_prune + merge_col with less work on the render thread, which runs it before the replay of every submission.
 // - The uniform bindings come from the walk nvn_submit_prepare already made over the submission's ops for deferred
 //   binds on the same thread (nvn_submit_ubo_binds), not from a second walk of the command stream; without that list

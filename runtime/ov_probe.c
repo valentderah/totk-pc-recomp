@@ -33,6 +33,7 @@ static Ov ovs[] = {
     // ov_system.c: nn::oe
     {"oe.Initialize", "_ZN2nn2oe10InitializeEv"},
     {"oe.GetDesiredLanguage", "_ZN2nn2oe18GetDesiredLanguageEv"},
+    {"settings.GetLanguageCode", "_ZN2nn8settings6detail15GetLanguageCodeEPNS0_12LanguageCodeE"},
     {"oe.SetPerformanceConfiguration", "_ZN2nn2oe27SetPerformanceConfigurationENS0_15PerformanceModeEi"},
     {"oe.SetCpuBoostMode", "_ZN2nn2oe15SetCpuBoostModeENS0_12CpuBoostModeE"},
     {"oe.GetOperationMode", "_ZN2nn2oe16GetOperationModeEv"},
@@ -254,33 +255,50 @@ static void set_live(const char *name, const char *value) {
 static void probe_oe(void) {
     char *keep_lang = cfg_get("TOTK_LANG") ? strdup(cfg_get("TOTK_LANG")) : NULL;
     char *keep_locale = cfg_get("TOTK_LOCALE") ? strdup(cfg_get("TOTK_LOCALE")) : NULL;
-    static const struct { const char *lang, *locale, *want; } cases[] = {
+    const char *br = RT_V143 ? "pt-BR" : "en-GB";   // the only Portuguese text, Brazil's, is in 1.4.3 only
+    const struct { const char *lang, *locale, *want; } cases[] = {
         {NULL, "en-US", "en-US"}, {NULL, "be-BY", "en-US"}, {NULL, "xx", "en-US"},     {NULL, "ja-JP", "ja"},
         {NULL, "fr-CA", "fr-CA"}, {NULL, "es-MX", "es-419"}, {NULL, "es_ES", "es"},     {NULL, "zh-Hant-TW", "zh-Hant"},
         {NULL, "zh-CN", "zh-Hans"}, {NULL, "en-GB", "en-GB"}, {NULL, "ru", "ru"},       {"ja", "fr-FR", "ja"},
         {"en-US", NULL, "en-US"}, {"zh-CN", NULL, "zh-Hans"}, {"zh-TW", NULL, "zh-Hant"},
-        {"zh-Hans", NULL, "zh-Hans"}, {"zh-Hant", NULL, "zh-Hant"}};
+        {"zh-Hans", NULL, "zh-Hans"}, {"zh-Hant", NULL, "zh-Hant"},
+        {NULL, "zh-Hans-TW", "zh-Hans"}, {NULL, "zh-Hans-HK", "zh-Hans"},
+        {NULL, "zh-Hans-MO", "zh-Hans"}, {NULL, "ZH_hAnS_tw", "zh-Hans"},
+        {NULL, "zh-Hant-CN", "zh-Hant"}, {NULL, "zh-TW", "zh-Hant"},
+        {NULL, "zh-HK", "zh-Hant"}, {NULL, "zh-MO", "zh-Hant"},
+        {NULL, "zh-CN-u-nu-hant", "zh-Hans"}, {NULL, "zh-TW-u-ca-gregory", "zh-Hant"},
+        {NULL, "en-GB-u-ca-gregory", "en-GB"}, {NULL, "fr-FR-u-ca-gregory", "fr"},
+        {NULL, "es-ES-u-nu-latn", "es"}, {NULL, "zh-CN-x-tw", "zh-Hans"},
+        {NULL, "zh-CN-x-hant", "zh-Hans"}, {"ja", "zh-Hans-TW", "ja"},
+        {NULL, "pt-BR", br}, {NULL, "pt_BR.UTF-8", br}, {NULL, "pt-PT", br}, {NULL, "pt", br}, {"pt-BR", NULL, br}};
     int bad = 0;
+    char *settings_code = guest_alloc(8);
     printf("oe: configured language (TOTK_LANG=%s) is %s\n", keep_lang ? keep_lang : "", lang());
     for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
-        set_env("TOTK_LANG", cases[i].lang);
-        set_env("TOTK_LOCALE", cases[i].locale);
+        // Clear the file-backed value too, so a player's lang in totk.ini cannot mask the locale under test.
+        set_live("TOTK_LANG", cases[i].lang);
+        set_live("TOTK_LOCALE", cases[i].locale);
         const char *got = lang();
         if (strcmp(got, cases[i].want)) {
             bad++;
             printf("  FAIL: language for TOTK_LANG=%s TOTK_LOCALE=%s is %s, not %s\n", cases[i].lang ? cases[i].lang : "",
                    cases[i].locale ? cases[i].locale : "", got, cases[i].want);
         }
+        memset(settings_code, 0xff, 8);
+        CHECK(CALL("settings.GetLanguageCode", U(settings_code)) == 0 &&
+                  !strncmp(settings_code, cases[i].want, 8),
+              "settings language for TOTK_LANG=%s TOTK_LOCALE=%s disagrees with %s",
+              cases[i].lang ? cases[i].lang : "", cases[i].locale ? cases[i].locale : "", cases[i].want);
     }
-    set_env("TOTK_LANG", NULL);
-    set_env("TOTK_LOCALE", NULL);
+    set_live("TOTK_LANG", NULL);
+    set_live("TOTK_LOCALE", NULL);
     char sys[16];
     snprintf(sys, sizeof sys, "%s", lang());
-    set_env("TOTK_LOCALE", "en-US");
+    set_live("TOTK_LOCALE", "en-US");
     char def[16];
     snprintf(def, sizeof def, "%s", lang());
-    set_env("TOTK_LANG", keep_lang);
-    set_env("TOTK_LOCALE", keep_locale);
+    set_live("TOTK_LANG", keep_lang);
+    set_live("TOTK_LOCALE", keep_locale);
     free(keep_lang);
     free(keep_locale);
     checks++;
@@ -345,22 +363,19 @@ static void probe_messages(void) {
            (unsigned long long)(waited / 1000000), late == 0x21 ? "ok" : "FAILED");
 }
 
-// A system event bound by an override: not signalled, then signalled through the kernel, then (auto-clear) cleared.
-static int event_works(uint64_t ev, int autoclear) {
+static int try_wait_event(uint64_t ev) {
     static uint64_t try_wait;
     if (!try_wait && !(try_wait = ldr_symbol(TRY_WAIT_SYSTEM_EVENT))) rt_fatal("probe-services: no %s", TRY_WAIT_SYSTEM_EVENT);
-    int before = (uint8_t)rt_call(gc, try_wait, 1, ev);
-    kern_signal_system_event(ev);
-    int after = (uint8_t)rt_call(gc, try_wait, 1, ev);
-    int again = (uint8_t)rt_call(gc, try_wait, 1, ev);
-    return !before && after && again == !autoclear;
+    return (uint8_t)rt_call(gc, try_wait, 1, ev);
 }
 
-// A manual-clear system event an override signalled when binding it: set, and still set on a second wait.
-static int event_set(uint64_t ev) {
-    static uint64_t try_wait;
-    if (!try_wait && !(try_wait = ldr_symbol(TRY_WAIT_SYSTEM_EVENT))) rt_fatal("probe-services: no %s", TRY_WAIT_SYSTEM_EVENT);
-    return (uint8_t)rt_call(gc, try_wait, 1, ev) && (uint8_t)rt_call(gc, try_wait, 1, ev);
+// A system event bound by an override: not signalled, then signalled through the kernel, then (auto-clear) cleared.
+static int event_works(uint64_t ev, int autoclear) {
+    int before = try_wait_event(ev);
+    kern_signal_system_event(ev);
+    int after = try_wait_event(ev);
+    int again = try_wait_event(ev);
+    return !before && after && again == !autoclear;
 }
 
 static void probe_applet(void) {
@@ -376,9 +391,9 @@ static void probe_applet(void) {
     CHECK((uint32_t)CALL("nfp.ListDevices", U(handles), U(&count), 4) == 0 && count == 1, "nfp ListDevices");
     uint64_t ev = U(guest_alloc(0x100));
     CHECK(CALL("nfp.AttachAvailabilityChangeEvent", ev) == 0, "AttachAvailabilityChangeEvent");
-    // The emulated reader is there from the start (amiibo.c), so the availability event is set when it is attached.
-    int nfp_event = event_set(ev);
-    CHECK(nfp_event, "the nfp availability event is not set for the emulated reader, or clears itself");
+    // The emulated reader is there from the start (amiibo.c), so the auto-clear availability event fires once when attached.
+    int nfp_event = try_wait_event(ev) && !try_wait_event(ev) && event_works(ev, 1);
+    CHECK(nfp_event, "the nfp availability event is not auto-clear signalled for the emulated reader");
     CHECK((uint32_t)CALL("nfp.GetDeviceState", U(handles)) == 0, "nfp device state");
     static const char *const none[] = {"nfp.Mount", "nfp.GetTagInfo", "nfp.GetModelInfo"};
     uint8_t out[0x100];
@@ -391,7 +406,7 @@ static void probe_applet(void) {
     uint64_t activate = U(guest_alloc(0x100)), deactivate = U(guest_alloc(0x100));
     CHECK(CALL("nfp.AttachActivateEvent", activate, U(handles)) == 0, "nfp AttachActivateEvent");
     CHECK(CALL("nfp.AttachDeactivateEvent", deactivate, U(handles)) == 0, "nfp AttachDeactivateEvent");
-    CHECK(event_works(activate, 0), "the nfp activate event is set without an amiibo on the reader");
+    CHECK(event_works(activate, 1), "the nfp activate event is set without an amiibo, or not auto-clear");
     CHECK((uint32_t)CALL("nfp.StartDetection", U(handles)) == 0, "nfp StartDetection");
     CHECK((uint32_t)CALL("nfp.StopDetection", U(handles)) == 0, "nfp StopDetection");
     // The game attaches again before each detection: DestroySystemEvent on the attached event, then Attach* on the
@@ -402,8 +417,8 @@ static void probe_applet(void) {
     rt_call(gc, destroy, 1, deactivate);
     CHECK(CALL("nfp.AttachActivateEvent", activate, U(handles)) == 0, "nfp AttachActivateEvent again");
     CHECK(CALL("nfp.AttachDeactivateEvent", deactivate, U(handles)) == 0, "nfp AttachDeactivateEvent again");
-    int reattached = event_works(activate, 0) && event_works(deactivate, 0);
-    CHECK(reattached, "the nfp events do not work after DestroySystemEvent and a second Attach");
+    int reattached = event_works(activate, 1) && event_works(deactivate, 1);
+    CHECK(reattached, "the nfp events do not work as auto-clear after DestroySystemEvent and a second Attach");
     CHECK((uint32_t)CALL("nfp.StartDetection", U(handles)) == 0, "nfp StartDetection again");
     // An amiibo's NTAG215 header: UID with its two check bytes, static lock 0F E0, capability container F1 10 FF EE.
     // The loader takes it and refuses the same file with a plain NDEF container (E1).
@@ -427,6 +442,28 @@ static void probe_applet(void) {
           ti[0], ti[1], ti[2], ti[3], ti[4], ti[5], ti[6]);
     CHECK(amiibo_ok && !memcmp(mi, want_model, 7), "amiibo ModelInfo %02x %02x %02x %02x %02x %02x %02x", mi[0], mi[1],
           mi[2], mi[3], mi[4], mi[5], mi[6]);
+    // Tag tap during detection signals activate once; removal signals deactivate once; tap before StartDetection fires on start.
+    CHECK(!try_wait_event(activate) && !try_wait_event(deactivate), "nfp tag events set before tap");
+    amiibo_tap_tag();
+    CHECK(try_wait_event(activate) && !try_wait_event(activate), "amiibo_tap_tag did not signal auto-clear activate once");
+    CHECK((uint32_t)CALL("nfp.Mount", U(handles), 1, 0) == 0, "nfp Mount after tap");
+    amiibo_remove_tag();
+    CHECK(try_wait_event(deactivate) && !try_wait_event(deactivate), "amiibo_remove_tag did not signal auto-clear deactivate once");
+    CHECK((uint32_t)CALL("nfp.StopDetection", U(handles)) == 0, "nfp StopDetection after remove");
+    amiibo_tap_tag();
+    CHECK(!try_wait_event(activate), "amiibo_tap_tag signalled activate while not detecting");
+    CHECK((uint32_t)CALL("nfp.StartDetection", U(handles)) == 0, "nfp StartDetection with waiting tag");
+    CHECK(try_wait_event(activate) && !try_wait_event(activate), "nfp StartDetection did not signal activate for waiting tag");
+    amiibo_remove_tag();
+    CHECK(try_wait_event(deactivate) && !try_wait_event(deactivate), "cleanup remove did not signal deactivate once");
+    // The game destroys the attached events before it attaches them again; a tap or removal from the menu in between
+    // drops its signal (kern_signal_bound_system_event) instead of signalling the closed handles.
+    rt_call(gc, destroy, 1, activate);
+    rt_call(gc, destroy, 1, deactivate);
+    amiibo_tap_tag();
+    amiibo_remove_tag();
+    CHECK(!kern_signal_bound_system_event(activate) && !kern_signal_bound_system_event(deactivate),
+          "a destroyed nfp event was signalled");
     dump[0x0C] = 0xE1;
     amiibo_ok = amiibo_ok && plat_file_write(dump_path, dump, sizeof dump) && !amiibo_load_file(dump_path);
     plat_fs_unlink(dump_path);
@@ -1093,6 +1130,28 @@ static void probe_menu_text(void) {
     CHECK(menu_text(UI_MENU_TITLE) == ui_text_in("ja", UI_MENU_TITLE), "menu_text ignores MENU_LANG=ja");
     cfg_set("TOTK_MENU_LANG", "de-DE");
     CHECK(menu_text(UI_MENU_TITLE) == ui_text_in("de", UI_MENU_TITLE), "menu_text ignores MENU_LANG=de-DE");
+    static const struct { const char *locale, *want; } portuguese_locales[] = {
+        {"pt-BR", "pt-BR"},
+        {"pt-Latn-BR", "pt-BR"},
+        {"PT_latn_br", "pt-BR"},
+        {"pt_BR.UTF-8", "pt-BR"},
+        {"pt-BR-u-ca-gregory", "pt-BR"},
+        {"pt-BR-x-pt", "pt-BR"},
+        {"pt-Latn", "pt"},
+        {"pt-PT-u-rg-brzzzz", "pt"},
+        {"pt-u-rg-BR", "pt"},
+        {"pt-x-BR", "pt"},
+        {"pt_BRazil", "pt"},
+        {"pt_Latn_PT.UTF-8", "pt"},
+    };
+    for (size_t i = 0; i < sizeof portuguese_locales / sizeof *portuguese_locales; i++) {
+        const char *locale = portuguese_locales[i].locale, *want = portuguese_locales[i].want;
+        CHECK(!strcmp(ui_text_lang(locale), want), "catalog for %s is not %s", locale, want);
+        set_live("TOTK_MENU_LANG", locale);
+        CHECK(!strcmp(menu_text(UI_MENU_TITLE), ui_text_in(want, UI_MENU_TITLE)),
+              "menu text for MENU_LANG=%s is not %s", locale, want);
+    }
+    set_live("TOTK_MENU_LANG", "");
     // Traditional Chinese (zh-TW, zh-HK) reads the Simplified Chinese menu
     cfg_set("TOTK_MENU_LANG", "zh-TW");
     CHECK(menu_text(UI_MENU_TITLE) == ui_text_in("zh-Hans", UI_MENU_TITLE), "zh-TW does not get the zh-Hans menu");

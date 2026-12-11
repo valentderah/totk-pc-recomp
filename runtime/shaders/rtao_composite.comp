@@ -33,12 +33,23 @@ float slope(ivec2 px, ivec2 axis, float z, ivec2 size) {
 void main() {
     ivec2 px = ivec2(gl_GlobalInvocationID.xy), size = ivec2(pc.size.xy);
     if (any(greaterThanEqual(px, size))) return;
+#ifdef NATIVE_AO
+    if (any(equal(px & 1, ivec2(0)))) return;
+    ivec2 dst = px / 2;
+    vec4 lighting = imageLoad(scene, dst);
+    if (round(lighting.b * 255.0) != 254.0) return;
+#endif
     float z = metres(texelFetch(linear_depth, px, 0).x);
     bool debug = pc.size.w != 0.0;
     const bool gi = pc.gi.x > 0.0;
     const int gi_debug = gi ? int(pc.gi.z) : 0;
     if (!(z > 0.05 && z < 80.0)) {
+#ifdef NATIVE_AO
+        lighting.b = 1.0;
+        imageStore(scene, dst, lighting);
+#else
         if (debug || gi_debug != 0) imageStore(scene, px, vec4(0, 0, 0, 1));
+#endif
         return;
     }
     ivec2 half_size = (size + 1) / 2;
@@ -97,6 +108,11 @@ void main() {
         imageStore(scene, px, vec4(vec3(obscurance), 1));
         return;
     }
+#ifdef NATIVE_AO
+    // Native AO runs only with RTGI off (vk_contact.c vk_ao_native_target): the bounce light needs the scene colour.
+    lighting.b = 1.0 - obscurance;
+    imageStore(scene, dst, lighting);
+#else
     // RTGI: what the occlusion takes away is the sky's and probes' ambient light along the blocked rays; what those rays
     // see instead is the lit surface they hit. A diffuse surface reflects albedo times that light. It scales with the
     // AO strength too, so that the blocked share and the light that replaces it stay in step.
@@ -115,4 +131,5 @@ void main() {
     if (obscurance == 0.0 && all(equal(add, vec3(0)))) return;
     vec4 color = imageLoad(scene, px);
     imageStore(scene, px, vec4(color.rgb * (1.0 - obscurance) + add, color.a));
+#endif
 }

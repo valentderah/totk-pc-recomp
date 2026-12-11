@@ -23,8 +23,10 @@ TARGET = 'vulkan1.1'
 TARGETS = {'rtao_probe': 'vulkan1.2', 'rtao_scene_probe': 'vulkan1.2', 'rtao_visibility': 'vulkan1.2'}
 STAGES = {'.comp': 'compute', '.vert': 'vertex', '.frag': 'fragment'}
 VARIANTS = {'contact_shadow': {
-    'contact_shadow_xegtao': ('XE_GTAO=1',),
-}, 'rtao_composite': {'rtao_composite_fp16': ('SCENE_FORMAT=rgba16f',)}}
+    'contact_shadow_xegtao': ('XE_GTAO=1', 'NATIVE_AO=1'),
+    'contact_shadow_hbao': ('NATIVE_AO=1',),
+}, 'rtao_composite': {'rtao_composite_fp16': ('SCENE_FORMAT=rgba16f',),
+                       'rtao_composite_native': ('SCENE_FORMAT=rgba8', 'NATIVE_AO=1')}}
 
 
 def source_hash(src):

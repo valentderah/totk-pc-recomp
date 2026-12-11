@@ -450,12 +450,13 @@ static VkResult scene_rays_create(VkCtx *c, SceneRays *rays, VkBuffer capture, u
                         rays->instances);
     if (r != VK_SUCCESS) return r;
 
-    // Game frames: the conversion (2 buffers), the rays (2 buffers, 2 images), two composites (2 buffers, 2 images each)
-    // and the temporal pass (8 buffers, 1 image). The bounce-light bindings are there whether or not RTGI is on.
-    VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, diagnostic ? 4 : 16},
-        {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 8},
-        {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2}};
-    VkDescriptorPoolCreateInfo pool = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = diagnostic ? 2 : 5,
+    // Game frames: the conversion (2 buffers), the rays (2 buffers, 2 images), three composites (2 buffers, 2 images
+    // each: scene colour, HDR scene colour, native AO) and the temporal pass (8 buffers, 1 image). The bounce-light
+    // bindings are there whether or not RTGI is on.
+    VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, diagnostic ? 4 : 18},
+        {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 10},
+        {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 3}};
+    VkDescriptorPoolCreateInfo pool = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = diagnostic ? 2 : 6,
                                       .poolSizeCount = diagnostic ? 2 : 4, .pPoolSizes = sizes};
     if ((r = vkCreateDescriptorPool(c->device, &pool, NULL, &rays->pool)) != VK_SUCCESS) return r;
     const VkDescriptorType convert[] = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER};
@@ -559,7 +560,7 @@ typedef struct {
 
 typedef struct {
     SceneRays rays;
-    SceneCompute composite[2];
+    SceneCompute composite[3];
     RtBuffer capture, occlusion;
     VkDeviceSize occlusion_bytes;
     // Temporal history (rtao_temporal.comp), one per slot: the next frame reads this one's. history: a vec4 per
@@ -639,6 +640,7 @@ void vk_rtao_release(VkCtx *c) {
         scene_rays_destroy(c, &frame->rays);
         scene_compute_destroy(c, &frame->composite[0]);
         scene_compute_destroy(c, &frame->composite[1]);
+        scene_compute_destroy(c, &frame->composite[2]);
         if (frame->capture.buffer) vmaDestroyBuffer(c->vma, frame->capture.buffer, frame->capture.allocation);
         if (frame->occlusion.buffer) vmaDestroyBuffer(c->vma, frame->occlusion.buffer, frame->occlusion.allocation);
         if (frame->history.buffer) vmaDestroyBuffer(c->vma, frame->history.buffer, frame->history.allocation);
@@ -707,6 +709,9 @@ static VkResult game_rtao_init(VkCtx *c) {
                                      sizeof rtao_composite_fp16_spv, sizeof(RtaoRenderParams));
             if (r != VK_SUCCESS) return r;
         }
+        r = scene_compute_create(c, pool, &frame->composite[2], composite, 5, rtao_composite_native_spv,
+                                 sizeof rtao_composite_native_spv, sizeof(RtaoRenderParams));
+        if (r != VK_SUCCESS) return r;
         const VkDescriptorType temporal[] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
                                              VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
                                              VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -1035,6 +1040,12 @@ static void record_temporal(VkCommandBuffer cb, RtaoFrame *frame, const RtaoFram
                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
 }
 
+int vk_rtao_debug(void) { return game_rtao.debug; }
+
+// RTGI adds light to the scene colour, so with it on, RTAO keeps compositing into the scene colour after the game's
+// lighting (vk_contact.c vk_ao_native_target) instead of writing the game's ambient occlusion channel.
+int vk_rtgi_active(void) { return game_rtao.gi > 0.0f; }
+
 int vk_rtao_render(VkExec *ex, const VkExecJob *job, VkImageView in, VkImageView out) {
     if (ex->ao.mode != AO_RTAO || job->pc[14] <= 0.0f) return 0;
     RtaoFrame *frame = game_rtao.active;
@@ -1046,7 +1057,7 @@ int vk_rtao_render(VkExec *ex, const VkExecJob *job, VkImageView in, VkImageView
         return 0;
     }
     unsigned fp16 = job->scene.format == VK_FORMAT_R16G16B16A16_SFLOAT;
-    SceneCompute *composite = &frame->composite[fp16];
+    SceneCompute *composite = &frame->composite[job->native_ao ? 2 : fp16];
     if (!composite->pipeline) {
         if (world) game_rtao.world_fallbacks++;
         return 0;
@@ -1153,7 +1164,7 @@ int vk_rtao_render(VkExec *ex, const VkExecJob *job, VkImageView in, VkImageView
         frame->timestamps_pending = 1;
         ex->recorded += 5;
     }
-    vk_texture_storage_written(job->scene.img);
+    vk_texture_storage_written(job->native_ao ? job->sun.img : job->scene.img);
     vk_exec_draw_compute_dirty(ex);
     ex->recorded += 20;
     frame->fence = ex->fence;

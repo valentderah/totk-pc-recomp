@@ -53,6 +53,7 @@ static const char *const known[] = {
     "ASPECT_PATCH",
     "ASSUME_FOCUS",
     "ASTC",
+    "ASTC_BAND",
     "ASTC_BC",
     "ASTC_TIME",
     "ASYNC_PREEMPT",
@@ -209,6 +210,7 @@ static const char *const known[] = {
     "HDR_UI_NITS",
     "HEAP_LAZY",
     "HIGHFPS_FIX",
+    "HORSE_SPUR_CHIME_FIX",
     "HOST_CHECKPOINT",
     "HUD_WIDTH",
     "INJECT_US",
@@ -244,6 +246,7 @@ static const char *const known[] = {
     "MENU_TEST_SET",
     "MINIMAL_LAYOUT",
     "MIRROR_GAP",
+    "MIRROR_LAZY",
     "MODS_DIR",
     "MODS_DISABLED",
     "MODS_NO_CODE",
@@ -303,6 +306,7 @@ static const char *const known[] = {
     "PLUGIN_TRACE",
     "POINTER_IMAGE",
     "POOL_FINI_MARKER",
+    "PRESENT_READY",
     "PREWARM_XLATE",
     "PROBE_MOVIE",
     "PROBE_MOVIE_BENCH",
@@ -381,6 +385,8 @@ static const char *const known[] = {
     "SHOTS_FULL",
     "SHUTTER_FIX",
     "SKIP_CS",
+    "SKIP_FS",
+    "SKIP_VS",
     "SPEED_PROBE",
     "SPIN",
     "SPIN_HANDOFF_US",
@@ -397,11 +403,14 @@ static const char *const known[] = {
     "TEST_OOM",
     "TEST_PAD",
     "TEST_PAD_RUMBLE_MS",
+    "TEST_PAD_STALL",
     "TEST_PREPARE_SHADERS",
+    "TEXCHK_PUSH",
     "TEX_ALIAS",
     "TEX_BLOCK_MIB",
     "TEX_HEAP_EXTRA_MB",
     "TEX_MEMO",
+    "TEX_RAW",
     "TEX_RELEASED_MIB",
     "TEX_VRAM_PRESSURE",
     "TIMER_1MS",
@@ -463,6 +472,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"AUDIO_DRAIN_FIX", "frame rate"},
     {"SHUTTER_FIX", "frame rate"},
     {"LIGHTNING_FIX", "frame rate"},
+    {"HORSE_SPUR_CHIME_FIX", "frame rate"},
     {"FULLSCREEN", "display"},
     {"WINDOW_SIZE", "display"},
     {"PERF_OVERLAY", "display"},
@@ -607,12 +617,15 @@ static const struct { const char *key, *section; } sections[] = {
     {"GPL", "performance"},
     {"ASTC", "performance"},
     {"MEMORY", "performance"},
+    {"MIRROR_LAZY", "performance"},
     {"TEX_ALIAS", "performance"},
     {"TEX_VRAM_PRESSURE", "performance"},
     {"TEX_RELEASED_MIB", "performance"},
+    {"TEX_RAW", "performance"},
     {"TEX_BLOCK_MIB", "performance"},
     {"VMA_BLOCK_MIB", "performance"},
     {"ASTC_BC", "performance"},
+    {"ASTC_BAND", "performance"},
     {"LOD_GUARD", "performance"},
     {"FIX_C0", "performance"},
     {"FIX_ZERO", "performance"},
@@ -623,7 +636,13 @@ static const struct { const char *key, *section; } sections[] = {
     {"MEMX", "performance"},
     {"BIND_INC", "performance"},
     {"BIND_FAST", "performance"},
+    {"DRAW_MEMO", "performance"},
+    {"USNAP_FAST", "performance"},
+    {"PIPE_KEEP", "performance"},
+    {"PROG_TRIM", "performance"},
+    {"REC_COPY", "performance"},
     {"TEX_MEMO", "performance"},
+    {"TEXCHK_PUSH", "performance"},
     {"VB_USED", "performance"},
     {"DESC_TEMPLATE", "performance"},
     {"SYNC_AHEAD", "performance"},
@@ -744,6 +763,7 @@ static const CfgMeta metas[] = {
     {"AUDIO_DRAIN_FIX", "1", "0|1", RESTART},
     {"SHUTTER_FIX", "1", "0|1", RESTART},
     {"LIGHTNING_FIX", "1", "0|1", RESTART},
+    {"HORSE_SPUR_CHIME_FIX", "1", "0|1", RESTART},
     {"LANG", "", "ja|en-US|fr|de|it|es|zh-CN|ko|nl|pt|ru|zh-TW|en-GB|fr-CA|es-419|zh-Hans|zh-Hant|pt-BR", RESTART},
     {"OPERATION_MODE", "docked", "docked|handheld", RESTART},
     {"ASSUME_FOCUS", "1", "0|1", LIVE},   // read on every focus change (ov_system.c)
@@ -844,12 +864,16 @@ static const CfgMeta metas[] = {
     // textures and memory
     {"ASTC", "auto", "auto|gpu|native|cpu", RESTART},
     {"MEMORY", "auto", "auto|import|mirror|verify", RESTART},
+    // vk_memory.c lazy granules: 1 copies only the 64 KiB granules of a mirror the replay uses; count and poison test it
+    {"MIRROR_LAZY", "0", "0|1|count|poison", RESTART},
     {"TEX_ALIAS", "1", "0|1", RESTART},
     {"TEX_VRAM_PRESSURE", "90", "0..100", RESTART},
     {"TEX_RELEASED_MIB", "256", "0..65536", RESTART},
+    {"TEX_RAW", "1", "0|1", RESTART},
     {"TEX_BLOCK_MIB", "64", "0..1024", RESTART},
     {"VMA_BLOCK_MIB", "64", "0..1024", RESTART},
     {"ASTC_BC", "", "0|1", RESTART},
+    {"ASTC_BAND", "1", "0|1", RESTART},
     {"ZSTD_NATIVE", "1", "0|1", RESTART},
     {"ZSTD_CHECK", "0", "0|1", RESTART},
     // crash guards: code patch sets (recomp/patches-v*.txt) over game reads that crash on stale data
@@ -866,9 +890,16 @@ static const CfgMeta metas[] = {
     {"SHADER_MEMO", "1", "0|1", RESTART},
     {"PIPE_MEMO", "1", "0|1", RESTART},
     {"MEMX", "1", "0|1|check", RESTART},
-    {"BIND_INC", "0", "0|1|check|ab", RESTART},
-    {"BIND_FAST", "0", "0|1|check|ab", RESTART},
+    // The group switches (GROUPS below): a member read takes its group's row when the group is unset (cfg_get)
+    {"BIND_INC", "1", "0|1|check|ab", RESTART},
+    {"BIND_FAST", "1", "0|1|check|ab", RESTART},
+    {"DRAW_MEMO", "1", "0|1|check|ab", RESTART},
+    {"USNAP_FAST", "1", "0|1|check|ab", RESTART},
+    {"PIPE_KEEP", "1", "0|1|check|ab", RESTART},
+    {"PROG_TRIM", "1", "0|1|check|ab", RESTART},
+    {"REC_COPY", "1", "0|1|check|ab", RESTART},
     {"TEX_MEMO", "1", "0|1", RESTART},
+    {"TEXCHK_PUSH", "1", "0|1|check|ab", RESTART},
     {"VB_USED", "1", "0|1", RESTART},
     {"DESC_TEMPLATE", "1", "0|1", RESTART},
     {"PUSH_SKIP", "1", "0|1", RESTART},
@@ -1032,7 +1063,10 @@ const char *cfg_device_profile(void) { return profile_of() ? "deck" : "desktop";
 // keeps reading each member under its own key (cfg_get("TOTK_SHADER_KEY"), rt_knob("SHADER_KEY")), and the code's
 // comments name the members by those keys; raw_get resolves a member key to its group's, so every member takes the
 // group's value and a member key set in the environment or totk.ini does nothing (the members are not in known[]). A
-// group that keeps a member's name (TOTK_USNAP_FAST, TOTK_BIND_FAST) is not listed for that member. One member reads
+// group that keeps a member's name (TOTK_USNAP_FAST, TOTK_BIND_FAST) is not listed for that member. A group neither
+// the environment nor totk.ini sets (or sets empty) takes its metas[] row's default: cfg_get answers the group key and
+// each member key with it, so a member's own fallback (rt_knob's def) never applies and one row turns a group on or
+// off by default. One member reads
 // the group's value differently: bind_dirty (vk_exec_draw.c bind_inc_base) runs its own check, which is bind_inc's
 // check, only under TOTK_BIND_INC=check, where TOTK_BIND_FAST 1 and check both mean check; elsewhere TOTK_BIND_FAST=check
 // runs bind_dirty on (1), so bind_fast's and slot_desc's checks have the sparse path to compare with.
@@ -1057,6 +1091,13 @@ static const char *group_of(const char *name) {
     for (size_t i = 0; i < sizeof GROUPS / sizeof *GROUPS; i++)
         if (!strcasecmp(GROUPS[i].member, name)) return GROUPS[i].group;
     return name;
+}
+
+// The group key (TOTK_DRAW_MEMO, ...) of a group key or a member key, else NULL.
+static const char *group_key(const char *name) {
+    for (size_t i = 0; i < sizeof GROUPS / sizeof *GROUPS; i++)
+        if (!strcasecmp(GROUPS[i].member, name) || !strcasecmp(GROUPS[i].group, name)) return GROUPS[i].group;
+    return NULL;
 }
 
 static const char *raw_get(const char *name) {
@@ -1166,7 +1207,13 @@ int cfg_screen_size(unsigned out[2]) {
 
 const char *cfg_get(const char *name) {
     const char *v = raw_get(name);
-    if (v || strncmp(name, PREFIX, PREFIX_LEN)) return v;
+    if (strncmp(name, PREFIX, PREFIX_LEN)) return v;
+    if (!v || !*v) {   // an unset group: its metas[] default, for every member (GROUPS)
+        const char *g = group_key(name);
+        const CfgMeta *m = g ? cfg_meta(g) : NULL;
+        if (m) return m->def;
+    }
+    if (v) return v;
     if (!profile_of())
         return screen_res[0] && !strcasecmp(name + PREFIX_LEN, "OUTPUT_RES") && shape_keeps_prompts() ? screen_res
                                                                                                          : NULL;
