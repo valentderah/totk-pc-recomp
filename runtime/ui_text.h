@@ -13,6 +13,10 @@ typedef enum {
     UI_SWKBD_SDL_KEYS_HINT,  // the SDL window's key line; English only: its debug font draws ASCII (swkbd_sdl.c)
     UI_SWKBD_SDL_PAD_HINT1,  // the SDL window's controller lines, formats over the pad's button labels (swkbd_sdl.c draw)
     UI_SWKBD_SDL_PAD_HINT2,
+    // The game's own menus (exit_buttons.c), in the game's language: the System tab's Exit to Desktop button and the
+    // question of its yes/no window
+    UI_GAME_EXIT, UI_GAME_EXIT_CONFIRM, UI_GAME_EXIT_CONFIRM_TITLE, UI_GAME_EXIT_YES,
+    UI_GAME_EXIT_CLOSING,
 
     // Menu: window, tabs, bottom row. UI_MENU_FIRST..UI_MENU_LAST_ID carry English, Russian, Brazilian Portuguese,
     // Simplified Chinese, German, French, Spanish, Italian, Dutch, Japanese, Korean and Vietnamese texts.
@@ -160,6 +164,7 @@ typedef enum {
     UI_MENU_MAP_CLICK, UI_MENU_MAP_CLICK_DESC,
     UI_MENU_DIALOGUE_CLICK, UI_MENU_DIALOGUE_CLICK_DESC,
     UI_MENU_POINTER_IMAGE, UI_MENU_POINTER_IMAGE_DESC,
+    UI_MENU_EXIT_BUTTONS, UI_MENU_EXIT_BUTTONS_DESC,
     UI_MENU_QUICKSAVE, UI_MENU_QUICKSAVE_DESC, UI_MENU_QUICKSAVE_KEY, UI_MENU_QUICKLOAD_KEY, UI_MENU_QUICKSAVE_KEY_DESC,
     UI_QS_SAVED, UI_QS_LOADING, UI_QS_NOT_NOW, UI_QS_NONE, UI_QS_FAILED, UI_QS_LOAD_FAILED,
     UI_MENU_MOUSE_SENS, UI_MENU_MOUSE_SENS_DESC,
