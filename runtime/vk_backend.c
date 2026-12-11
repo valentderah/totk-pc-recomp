@@ -53,12 +53,17 @@
 
 #define WEAK __attribute__((weak))
 
-typedef struct { VkImage image, gen; VkFormat format, gen_format; int w, h, has_crop, crop[4]; uint64_t frame, at, queued, value, pid; } PresentJob;   // pid: the frame's present ID (vk_reflex_frame); gen: its generated picture (vk_fg_present_gen)
+typedef struct { VkImage image, gen; VkFormat format, gen_format; int w, h, has_crop, crop[4]; uint64_t frame, at, queued, value, pid; double step; } PresentJob;   // pid: the frame's present ID (vk_reflex_frame); gen: its generated picture (vk_fg_present_gen)
 
 static PlatMutex pl = PLAT_MUTEX_INIT;
 static PlatCond pcv = PLAT_COND_INIT;   // job queued, job taken, job submitted
 static PresentJob job;
-static int pending, busy, present_thread;
+static int pending, present_thread;
+// Presents queued and presents whose blit was submitted, under pl. vk_present_drain waits for the count queued when it
+// was called: a wait for no present pending or being blitted starved while another thread keeps the slot filled (the next
+// present queued during each blit), and its callers are game threads (pool and texture teardown, texel writes).
+// Metroid Prime 4 Recomp fc1e5e1 saw the movie thread held 13 s in nvnTextureWriteTexels that way.
+static uint64_t p_queued, p_done;
 
 // Sleeps on a high-resolution timer to 1 ms before at, then yields until at: the timer alone wakes up to ~0.5 ms late.
 static void wait_until(uint64_t at) {
@@ -175,22 +180,110 @@ static void present_pair(const PresentJob *j, uint64_t gpu, uint64_t f) {
     if (fs_iv > 0 && t2 > at) fs_win.late += (t2 - at) / 1e6, fs_run.late += (t2 - at) / 1e6;
 }
 
+// ---- Present timing (TOTK_TRACE=perf): one line per PT_EVERY presents. Per present: the game's present call (queued),
+// the host present (flip), the GPU end of its blit (done: the newest timed part's end on the CPU clock, or the
+// completion thread's wake without GPU timestamps) and the step the game simulated the frame with. With an immediate
+// present a frame reaches the screen at max(flip, done): "shown". Motion is even when shown intervals are even and each
+// frame's step matches its shown interval; the real-time step follows the call intervals (frame_rate.c
+// frame_step_present). Depth: presents the GPU had not finished when the game called present.
+#define PT_N 512
+#define PT_EVERY 120
+typedef struct { uint64_t queued, flip, done; double step; } PtRec;
+static PtRec pt[PT_N];
+static uint64_t pt_seq;    // present thread: presents numbered from 1
+
+typedef struct { double v[PT_EVERY]; int n; } PtSet;
+static void pt_add(PtSet *s, double ms) { if (s->n < PT_EVERY) s->v[s->n++] = ms; }
+static int pt_cmp(const void *a, const void *b) { double x = *(const double *)a, y = *(const double *)b; return (x > y) - (x < y); }
+static void pt_stats(PtSet *s, double *mean, double *sd, double *p99, double *max) {
+    *mean = *sd = *p99 = *max = 0;
+    if (!s->n) return;
+    double sum = 0, sq = 0;
+    for (int i = 0; i < s->n; i++) sum += s->v[i];
+    *mean = sum / s->n;
+    for (int i = 0; i < s->n; i++) sq += (s->v[i] - *mean) * (s->v[i] - *mean);
+    *sd = sqrt(sq / s->n);
+    qsort(s->v, (size_t)s->n, sizeof s->v[0], pt_cmp);
+    *p99 = s->v[(int)(s->n * 0.99) < s->n ? (int)(s->n * 0.99) : s->n - 1];
+    *max = s->v[s->n - 1];
+}
+
+static uint64_t pt_shown(const PtRec *r) { return r->flip > r->done ? r->flip : r->done; }
+
+// Completion thread, once present n's blit is done. Reports presents n-PT_EVERY-1 .. n-2: their flips are long out.
+static void pt_done(void *arg) {
+    uint64_t n = (uint64_t)(uintptr_t)arg, gpu = vk_gpu_last_end_ns(), now = kern_now_ns();
+    __atomic_store_n(&pt[n % PT_N].done, gpu && gpu <= now && now - gpu < 50000000ull ? gpu : now, __ATOMIC_RELEASE);
+    if ((rt_trace & RT_TRACE_PRESENT) && n > 2) {   // the present before last: its host present is out by now
+        const PtRec *x = &pt[(n - 2) % PT_N], *w = &pt[(n - 3) % PT_N];
+        if (x->flip && x->done && w->flip && w->done)
+            rt_log("present shown: %llu shown %.3f ms, done %.3f ms, call %.3f ms, step %.3f ms",
+                   (unsigned long long)(n - 2), ((int64_t)(pt_shown(x) - pt_shown(w))) / 1e6, ((int64_t)(x->done - w->done)) / 1e6,
+                   ((int64_t)(x->queued - w->queued)) / 1e6, x->step * 1e3);
+    }
+    if (!(rt_trace & RT_TRACE_PERF) || n % PT_EVERY || n < PT_EVERY + 8) return;
+    static PtSet call, shown, done, diff, step;
+    call.n = shown.n = done.n = diff.n = step.n = 0;
+    double lat = 0, lat_max = 0, depth = 0;
+    int depth_max = 0, nlat = 0;
+    for (uint64_t k = n - PT_EVERY - 1; k <= n - 2; k++) {
+        PtRec a, b;
+        const PtRec *pa = &pt[(k - 1) % PT_N], *pb = &pt[k % PT_N];
+        a.queued = pa->queued, a.flip = __atomic_load_n(&pa->flip, __ATOMIC_ACQUIRE), a.done = __atomic_load_n(&pa->done, __ATOMIC_ACQUIRE), a.step = pa->step;
+        b.queued = pb->queued, b.flip = __atomic_load_n(&pb->flip, __ATOMIC_ACQUIRE), b.done = __atomic_load_n(&pb->done, __ATOMIC_ACQUIRE), b.step = pb->step;
+        if (!a.flip || !a.done || !b.flip || !b.done || b.queued <= a.queued) continue;
+        double c = (b.queued - a.queued) / 1e6, s = (double)((int64_t)(pt_shown(&b) - pt_shown(&a))) / 1e6,
+               d = (double)((int64_t)(b.done - a.done)) / 1e6;
+        if (c > 100 || s > 100) continue;   // a load or a menu's hitch
+        pt_add(&call, c), pt_add(&shown, s), pt_add(&done, d), pt_add(&step, b.step * 1e3);
+        pt_add(&diff, fabs(b.step * 1e3 - s));
+        double l = (double)((int64_t)(pt_shown(&b) - b.queued)) / 1e6;
+        lat += l, nlat++;
+        if (l > lat_max) lat_max = l;
+        int dq = 0;
+        for (uint64_t j = k >= 4 ? k - 4 : 0; j < k; j++) {
+            uint64_t dj = __atomic_load_n(&pt[j % PT_N].done, __ATOMIC_ACQUIRE);
+            if (dj > b.queued) dq++;
+        }
+        depth += dq;
+        if (dq > depth_max) depth_max = dq;
+    }
+    if (!call.n) return;
+    double m[5][4];
+    PtSet *sets[5] = {&call, &shown, &done, &step, &diff};
+    int cnt = call.n;
+    for (int i = 0; i < 5; i++) pt_stats(sets[i], &m[i][0], &m[i][1], &m[i][2], &m[i][3]);
+    rt_log("present timing: %d presents, mean/sd/p99/max ms: call %.2f/%.2f/%.2f/%.2f, shown %.2f/%.2f/%.2f/%.2f, gpu done "
+           "%.2f/%.2f/%.2f/%.2f, step %.2f/%.2f/%.2f/%.2f; |step - shown| mean %.2f p99 %.2f; call to shown %.2f max %.2f; "
+           "unfinished at the call %.2f max %d; world %.1f s",
+           cnt, m[0][0], m[0][1], m[0][2], m[0][3], m[1][0], m[1][1], m[1][2], m[1][3], m[2][0], m[2][1], m[2][2], m[2][3],
+           m[3][0], m[3][1], m[3][2], m[3][3], m[4][0], m[4][2], lat / (nlat ? nlat : 1), lat_max, depth / cnt, depth_max,
+           frame_step_world_us() / 1e6);
+}
+
 static void present_main(void *arg) {
     (void)arg;
     perf_core_thread(PCORE_PRESENT);
-    uint64_t last = 0, last_queued = 0;
+    uint64_t last = 0, last_queued = 0, last_at = 0;
+    // TOTK_PRESENT_READY (0 off, 1 on, ab): the host present goes out once the GPU finished the frame and its blit,
+    // and at least one frame-limit period after the previous one. With an immediate present the picture reaches the
+    // screen when the GPU executes the present, so a present made at the pacer's slot while the replay and the GPU are
+    // still on the frame shows it at their varying end, not on the slot grid; waiting for the frame first and spacing
+    // from the previous present keeps the shown times on the grid, the way a flip queue presents a finished frame at
+    // its slot (DXGI, Android Swappy).
+    int ready_mode = rt_knob("PRESENT_READY", "1");
     plat_mutex_lock(&pl);
     for (;;) {
         while (!pending) plat_cond_wait(&pcv, &pl);
         PresentJob j = job;
         pending = 0;
-        busy = 1;
         plat_cond_broadcast(&pcv);
         plat_mutex_unlock(&pl);
         if (flight_on) vk_thumbs_frame(j.frame);
         vk_reflex_present_frame(j.pid);   // the present of this blit, and the submission after it, are the frame's
         vk_reflex_submit_frame(j.pid);
-        // the frame's last submission, its interpolation included: no submission goes out while busy
+        // the frame's last submission, its interpolation included: no submission goes out before p_done counts this
+        // blit (vk_present_drain)
         uint64_t drawn = j.gen ? vk_sync_issued() : 0;
         int pair = j.gen && vk_present_blit_pair(j.gen, j.gen_format, j.image, j.format, j.w, j.h, j.has_crop ? j.crop : NULL);
         if (!j.gen) vk_present_blit(j.image, VK_IMAGE_LAYOUT_GENERAL, j.format, j.w, j.h, j.has_crop ? j.crop : NULL);
@@ -198,20 +291,38 @@ static void present_main(void *arg) {
         if (j.value && f != j.value)
             rt_fatal("vk: the present of frame %llu signalled %llu, queued as %llu", (unsigned long long)j.frame,
                      (unsigned long long)f, (unsigned long long)j.value);
+        uint64_t pn = 0;
+        if (rt_trace & (RT_TRACE_PERF | RT_TRACE_PRESENT)) {
+            pn = ++pt_seq;
+            PtRec *r = &pt[pn % PT_N];
+            __atomic_store_n(&r->flip, 0, __ATOMIC_RELAXED);
+            __atomic_store_n(&r->done, 0, __ATOMIC_RELAXED);
+            r->queued = j.queued, r->step = j.step;
+            vk_completion_add(f, pt_done, (void *)(uintptr_t)pn);
+        }
         plat_mutex_lock(&pl);
-        busy = 0;
+        p_done++;
         plat_cond_broadcast(&pcv);
         plat_mutex_unlock(&pl);
         uint64_t t0 = kern_now_ns();
         if (pair) {
             present_pair(&j, drawn, f);
         } else {
-            wait_until(j.at);
+            uint64_t at = j.at;
+            if (RT_KNOB_ON(ready_mode)) {
+                gpu_wait(f);
+                uint64_t now = kern_now_ns(), period = frame_step_cap_last_ns();
+                if (now > at) at = now;
+                if (last_at && period && at < last_at + period && last_at + period - at < period) at = last_at + period;
+            }
+            last_at = at;
+            wait_until(at);
             fs_last_gen = 0;   // (the next generated picture starts the spacing anew)
             fs_present(kern_now_ns(), FS_ALL);
         }
         uint64_t t1 = kern_now_ns();
         if (!pair) vk_present_flip();
+        if (pn) __atomic_store_n(&pt[pn % PT_N].flip, kern_now_ns(), __ATOMIC_RELEASE);
         // TOTK_TRACE=present: one line per present: the host present's interval, the interval of the game's present
         // calls (when the host present went out before back-edge pacing), the wait and how far past its target it went
         if (rt_trace & RT_TRACE_PRESENT)
@@ -230,7 +341,10 @@ static void present_main(void *arg) {
 void vk_present_drain(void) {
     uint64_t p0 = perf_begin();
     plat_mutex_lock(&pl);
-    while (pending || busy) plat_cond_wait(&pcv, &pl);
+    // The presents queued before this call; later ones go on the queue after whatever the caller submits next, as
+    // they would had they been queued after it returned.
+    uint64_t target = p_queued;
+    while (p_done < target) plat_cond_wait(&pcv, &pl);
     plat_mutex_unlock(&pl);
     perf_end(PERF_DRAIN, p0);
 }
@@ -238,14 +352,17 @@ void vk_present_drain(void) {
 // The present after the frame count: resolves the image and hands the blit to the present thread. queued: when the game
 // presented; value: the timeline value queued for this present (asynchronous replay), 0 for the next one (synchronous).
 static void present_image(const tex_t *t, const int crop[4], uint64_t at_ns, uint64_t queued, uint64_t frame,
-                          uint64_t value, uint64_t pid) {
+                          uint64_t value, uint64_t pid, double step) {
     static volatile int32_t n_skipped;
     vk_exec_frame_log(t, frame);
     vk_dlaa_frame();
     vk_mvsurvey_frame();
     vk_mvprev_frame();
     vk_mem_census(frame);
-    if (frame % 1800 == 0) vk_waits_log(frame, 0);
+    // One more `waits:` line when the world clock starts, so the windows after it hold play only, not the load.
+    static int32_t waits_world;
+    if (frame % 1800 == 0 || (!waits_world && frame_step_world_us() >= 0 && !plat_xchg32(&waits_world, 1)))
+        vk_waits_log(frame, 0);
     if (vk_dump_armed) vk_dump_present(frame);
     __atomic_store_n(&gfx_counters.validation_errors, (uint64_t)vk_validation_errors_total(), __ATOMIC_RELAXED);
     const VkTexImage *img = vk_texture_get(t);
@@ -260,7 +377,7 @@ static void present_image(const tex_t *t, const int crop[4], uint64_t at_ns, uin
         return;
     }
     PresentJob j = {.image = img->image, .format = img->format, .w = (int)img->width, .h = (int)img->height, .frame = frame,
-                    .at = at_ns, .queued = queued, .value = value, .pid = pid};
+                    .at = at_ns, .queued = queued, .value = value, .pid = pid, .step = step};
     vk_hdr_present_source(img, &j.image, &j.format);   // TOTK_HDR: the float picture the game copied into it, same size
     vk_fg_present_swap(&j.image, &j.format);   // TOTK_FG_TEST (frame generation checks): another picture in its place
     j.gen = vk_fg_present_gen(j.image, &j.gen_format);
@@ -279,6 +396,7 @@ static void present_image(const tex_t *t, const int crop[4], uint64_t at_ns, uin
     while (pending) plat_cond_wait(&pcv, &pl);   // one present in waiting at most
     job = j;
     pending = 1;
+    p_queued++;
     plat_cond_broadcast(&pcv);
     plat_mutex_unlock(&pl);
     if (rdoc_active()) { vk_present_drain(); rdoc_after_present(frame); }
@@ -289,6 +407,7 @@ enum { RI_SUBMIT, RI_PRESENT, RI_RELEASE, RI_POOL_FINI, RI_WRITE_TEXELS };
 typedef struct {
     int kind, n, has_crop, crop[4];
     uint64_t value, submit_no, at, queued, pid;   // pid: the game's frame when it queued the item (present ID)
+    double step;        // RI_PRESENT: the game step the frame was simulated with (frame_step_now_s)
     uint64_t *h;
     const tex_t *tex;   // RI_RELEASE: a copy the item owns (the game may reuse the object's memory)
     const pool_t *pool; // RI_POOL_FINI: the pool object's address, the record's key; never dereferenced
@@ -463,7 +582,7 @@ static void replay_main(void *arg) {
             vk_write_texels_queued(it.wt);
         } else {
             uint64_t frame = __atomic_add_fetch(&gfx_counters.frames, 1, __ATOMIC_RELAXED);
-            present_image(it.tex, it.has_crop ? it.crop : NULL, it.at, it.queued, frame, it.value, it.pid);
+            present_image(it.tex, it.has_crop ? it.crop : NULL, it.at, it.queued, frame, it.value, it.pid, it.step);
         }
         plat_mutex_lock(&rl);
         if (it.kind == RI_SUBMIT || it.kind == RI_PRESENT) r_value_done = it.value;
@@ -579,10 +698,13 @@ void gfx_exit_log(void) {
     vk_texture_eager_log();
     vk_mem_shadow_read_log();
     vk_mem_verify_log();
+    vk_waits_log(__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), 0);   // the last window
     vk_waits_log(__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), 1);
     vk_ahead_log_final();
     vk_ahead_log_guards();
     vk_counter_log();
+    vk_drawplan_check_log();
+    vk_usnap_exit_log();
     if (gfx_replay_async() && r_started && !plat_xchg32(&done, 1)) replay_log(game_frames, 1);
 }
 
@@ -594,7 +716,7 @@ static void vk_be_present(const tex_t *t, const int crop[4], uint64_t at_ns) {
     if (!gfx_replay_async()) {
         uint64_t frame = __atomic_add_fetch(&gfx_counters.frames, 1, __ATOMIC_RELAXED);
         perf_present(frame);   // before vk_exec_frame_log, which resets the frame's exec counts the flight recorder reads
-        present_image(t, crop, at_ns, kern_now_ns(), frame, 0, vk_reflex_frame());
+        present_image(t, crop, at_ns, kern_now_ns(), frame, 0, vk_reflex_frame(), frame_step_now_s());
         return;
     }
     // Frame bound: the replay thread handled the previous present before this one is queued.
@@ -610,7 +732,8 @@ static void vk_be_present(const tex_t *t, const int crop[4], uint64_t at_ns) {
     uint64_t frame = ++game_frames;
     perf_present(frame);
     if (frame % 1800 == 0) replay_log(frame, 0);
-    ReplayItem it = {.kind = RI_PRESENT, .tex = t, .at = at_ns, .queued = kern_now_ns(), .pid = vk_reflex_frame()};
+    ReplayItem it = {.kind = RI_PRESENT, .tex = t, .at = at_ns, .queued = kern_now_ns(), .pid = vk_reflex_frame(),
+                     .step = frame_step_now_s()};
     if (crop) {
         it.has_crop = 1;
         for (int i = 0; i < 4; i++) it.crop[i] = crop[i];

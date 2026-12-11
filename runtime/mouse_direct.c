@@ -51,9 +51,20 @@
 #define HAND_PER_COUNT 0.01f
 #define HAND_MAX 3.0f
 
+// Called by the camera hooks several times a step: the setting is looked up again only after a setting changed
+// (cfg_version), the patch set by name once; whether the set is on is read live (frame_rate.c may turn sets off).
 static int direct_mode(void) {
-    // cfg_value: unset is the settings table's default (direct), as the menu shows it
-    return !strcmp(cfg_value("TOTK_MOUSE_MODE"), "direct") && rt_patch_enabled(rt_patch_set("mouse_direct"));
+    static volatile unsigned seen;   // the cfg_version read, + 1 (0: never)
+    static volatile int direct, set = -1;
+    unsigned v = cfg_version();
+    if (__atomic_load_n(&seen, __ATOMIC_ACQUIRE) != v + 1) {
+        // cfg_value: unset is the settings table's default (direct), as the menu shows it
+        __atomic_store_n(&direct, !strcmp(cfg_value("TOTK_MOUSE_MODE"), "direct"), __ATOMIC_RELAXED);
+        __atomic_store_n(&seen, v + 1, __ATOMIC_RELEASE);
+    }
+    int s = __atomic_load_n(&set, __ATOMIC_RELAXED);
+    if (s < 0 && (s = rt_patch_set("mouse_direct")) >= 0) __atomic_store_n(&set, s, __ATOMIC_RELAXED);
+    return __atomic_load_n(&direct, __ATOMIC_RELAXED) && rt_patch_enabled(s);
 }
 
 static uint64_t last_update;

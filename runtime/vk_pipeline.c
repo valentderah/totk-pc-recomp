@@ -83,6 +83,7 @@ static struct {
     struct { uint64_t links, wlinks, dlinks, requeued, link_fail, defer, lib_n[4], lib_fail, swaps, slow, pre_used[4]; double link_ms, link_max, lib_ms[4], lib_max[4], dlink_ms, dlink_max; } g;
     int vs_outs_all;                   // TOTK_VS_OUTS: 0 union of paired fragment inputs, 1 (all) all 32 output locations
     int dyn_vi, dyn_clamp, dyn_poly, dyn_blend_en, dyn_blend_eq, dyn_wmask, dyn_a2c;
+    uint32_t spv_mark;                 // nonzero: the value of the constant make_module adds (spirv_mark)
     int f_logic_op, f_depth_clamp, f_fill_non_solid, f_dual_src;
     int pv_last;                       // provokingVertexLast enabled: NVN's default is the last vertex
     VkShaderStageFlags sg32_stages;    // stages that accept requiredSubgroupSize = 32 (0: not available)
@@ -186,6 +187,13 @@ static void cache_path_init(void) {
 }
 
 // Cache data whose header names another device or driver is dropped before Vulkan sees it.
+// The driver's serialized size of P.cache when it was last written to the file, or after the load: a save whose size
+// query returns no more than this is skipped, as LASRecomp's vk_pipeline_cache_save does. Without it every start
+// rewrote the whole file (66 MB on the 1.4.3 fairy save) once, since the prewarm's pipelines, all found in the loaded
+// cache, counted as new; and each autosave rewrote it for the few new pipelines (about 57 KB a save in one 97-save
+// session, 5.7 GB written). The caches only grow, so an equal size means nothing new.
+static size_t saved_size;
+
 static void cache_load(VkCtx *c) {
     cache_path_init();
     void *data = NULL;
@@ -215,6 +223,9 @@ static void cache_load(VkCtx *c) {
         if (vkCreatePipelineCache(c->device, &ci, NULL, &P.cache) != VK_SUCCESS) P.cache = VK_NULL_HANDLE;
     }
     free(data);
+    size_t now = 0;   // the driver's own size for the loaded data, which need not equal the file's
+    if (P.cache && ci.initialDataSize && vkGetPipelineCacheData(c->device, P.cache, &now, NULL) == VK_SUCCESS)
+        saved_size = now;
 }
 
 static void keys_open(void);
@@ -309,6 +320,18 @@ static int ensure_init(void) {
                dv && *dv      ? "TOTK_VK_DYN_VERTEX=0"
                : intel_legacy ? "Intel's older Windows driver draws nothing with it"
                               : "Intel's Windows driver for integrated GPUs draws black patches with it");
+    // AMD's own driver keeps the shaders it compiles in caches of its own, keyed by program path (Windows' D3DSCache
+    // folder for the exe, %LOCALAPPDATA%\AMD\VkCache), which outlive our pipeline cache, and finds them by the SPIR-V
+    // without the vertex input mode: a vertex shader compiled for dynamic vertex input is handed to a pipeline with
+    // fixed vertex input and the other way round, and the first frame after a change of TOTK_VK_DYN_VERTEX draws black
+    // or loses the device. Metroid Dread Recomp measured it on a Ryzen 9900X's Radeon iGPU
+    // (runtime/snxvk/src_new/nx/gpu/vk/pipeline.c spv_marked, vk_create_module): a copy of the folder at a new path
+    // drew right both ways, and one constant more in the SPIR-V body ended it where a changed header word did not. So
+    // with dynamic vertex input off on that driver every module gets one unused constant (spirv_mark), and neither
+    // mode's compiled shaders match the other's. The default mode stays unmarked, so the caches of players who never
+    // change it stay valid.
+    P.spv_mark = vk_caps.amd_prop && !P.dyn_vi && c->has_vertex_input_dynamic_state ? 0x544b0001u : 0;
+    if (P.spv_mark) rt_log("vk_pipeline: AMD's driver with dynamic vertex input off: shader modules marked for this mode");
     if (c->has_eds3) {
         P.dyn_clamp = e3.extendedDynamicState3DepthClampEnable && P.f_depth_clamp && PROC(set_clamp, "vkCmdSetDepthClampEnableEXT");
         P.dyn_poly = e3.extendedDynamicState3PolygonMode && PROC(set_poly, "vkCmdSetPolygonModeEXT");
@@ -360,7 +383,7 @@ static int ensure_init(void) {
     save_quiet = rt_knob("PIPE_SAVE_QUIET", "1") != 0;
     rt_log("vk_pipeline: cache autosave %s builds (TOTK_PIPE_CACHE_LOCK=%s), %s (TOTK_PIPE_SAVE_QUIET=%d)",
            cache_lock ? "holds back" : "runs beside", cl_auto ? "auto" : cl,
-           save_quiet ? "after 3 s without a new pipeline and 30 s since the last save, or after 120 s"
+           save_quiet ? "at exit, and after 3 s without a new pipeline and 30 min since the last save, or after 32 min"
                       : "every 20 s after new pipelines", save_quiet);
     rt_log("vk_pipeline: max push descriptors %u; dynamic vertex input %d, depth clamp %d, polygon mode %d, blend enable %d, "
            "blend equation %d, write mask %d, alpha to coverage %d; cache %s",
@@ -1043,6 +1066,35 @@ static void pin_subgroup32(VkPipelineShaderStageCreateInfo *st, VkPipelineShader
     st->pNext = rq;
 }
 
+// w with one unused OpConstant of value P.spv_mark (a new id, the bound grows by one) placed just before the first
+// OpFunction, where the global types, constants and variables end; its type is a 32-bit integer or float type the
+// module declares. NULL without a mark, without such a type or without a function. Every module of a game shader goes
+// through make_module, so all of them carry it: the full pipelines, the pipeline library stages, compute, and the
+// builds of the boot prewarm and --warm-shaders. Our own keys (pipeline-keys.bin, the shader cache) name the shader
+// input, not the module, so they hold for both modes; the driver's pipeline cache misses once per marked module.
+static uint32_t *spirv_mark(const uint32_t *w, uint64_t n, uint64_t *out_n) {
+    enum { OP_TYPE_INT = 21, OP_TYPE_FLOAT = 22, OP_CONSTANT = 43, OP_FUNCTION = 54 };
+    if (!P.spv_mark || n < 6) return NULL;
+    uint32_t type = 0;
+    uint64_t at = 0;   // the first OpFunction
+    for (uint64_t i = 5; i < n && !at;) {
+        uint32_t len = w[i] >> 16, op = w[i] & 0xffff;
+        if (!len || i + len > n) return NULL;
+        if (op == OP_FUNCTION) at = i;
+        else if (!type && len >= 3 && w[i + 2] == 32 && (op == OP_TYPE_INT || op == OP_TYPE_FLOAT)) type = w[i + 1];
+        i += len;
+    }
+    if (!type || !at) return NULL;
+    uint32_t *m = malloc((n + 4) * sizeof *m);
+    if (!m) return NULL;
+    memcpy(m, w, at * sizeof *m);
+    m[3] = w[3] + 1;
+    m[at] = 4u << 16 | OP_CONSTANT, m[at + 1] = type, m[at + 2] = w[3], m[at + 3] = P.spv_mark;
+    memcpy(m + at + 4, w + at, (n - at) * sizeof *m);
+    *out_n = n + 4;
+    return m;
+}
+
 static VkShaderModule make_module(const uint32_t *w, uint64_t words) {
     uint64_t fixed_n = 0;
     uint32_t *fixed = spirv_fixup(w, words, &fixed_n);
@@ -1050,6 +1102,9 @@ static VkShaderModule make_module(const uint32_t *w, uint64_t words) {
     uint64_t demoted_n = 0;
     uint32_t *demoted = spirv_demote(w, words, &demoted_n);
     if (demoted) free(fixed), fixed = demoted, w = demoted, words = demoted_n;
+    uint64_t marked_n = 0;
+    uint32_t *marked = spirv_mark(w, words, &marked_n);
+    if (marked) free(fixed), fixed = marked, w = marked, words = marked_n;
     VkShaderModuleCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = (size_t)words * 4, .pCode = w};
     VkShaderModule m = VK_NULL_HANDLE;
     VkResult r = vkCreateShaderModule(P.device, &ci, NULL, &m);
@@ -1115,6 +1170,7 @@ static int add_stage(Bindings *B, const GfxShader *s, uint32_t off) {
             uint32_t binding = r[i].binding + off, count = r[i].count ? r[i].count : 1;
             B->b[B->n] = (VkDescriptorSetLayoutBinding){binding, t, count, bit, NULL};
             B->pb[B->n] = (VkPipeBinding){(uint16_t)binding, (uint8_t)stage, (uint8_t)k, t, (uint16_t)count, bit, &r[i]};
+            B->pb[B->n].rc = r[i];
             B->n++;
         }
     }
@@ -1337,6 +1393,27 @@ static uint32_t vs_outs(const GfxShader *vs, const GfxShader *fs, GfxShaderIo io
 
 // ---- pipeline cache table
 
+void vk_pipe_set_ranges(const VkPipeInfo *info, uint32_t lo[2], uint32_t hi[2]) {
+    uint32_t n_sets = info->n_sets ? info->n_sets : 1;
+    lo[0] = lo[1] = hi[0] = hi[1] = 0;
+    for (uint32_t s = 0, i0 = 0; s < n_sets && s < 2; s++) {
+        uint32_t i1 = i0;
+        while (i1 < info->n_bindings && (n_sets == 1 || info->bindings[i1].set == s)) i1++;
+        lo[s] = i0, hi[s] = i1, i0 = i1;
+    }
+}
+
+uint32_t vk_pipe_tex_mask(const VkPipeInfo *info) {
+    uint32_t m = 0;
+    for (uint32_t i = 0; i < info->n_bindings && i < 32; i++) {
+        const VkPipeBinding *b = &info->bindings[i];
+        if (b->kind == GFX_RES_TEX && b->type != VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER &&
+            b->type != VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER)
+            m |= 1u << i;
+    }
+    return m;
+}
+
 static Pipe *pipe_find(const void *key, size_t size, uint64_t h) {
     for (Pipe *p = pipes[h % PIPE_BUCKETS]; p; p = p->next)
         if (p->hash == h && p->key_size == size && MX_EQ(p->key, key, size)) return p;
@@ -1360,6 +1437,8 @@ static Pipe *pipe_add(const void *key, size_t size, uint64_t h, VkPipeline pipel
     p->info.push1 = l ? l->push1 : 0;
     p->info.n_sets = l && l->set1 ? 2 : 1;
     if (l) p->info.tpl[0] = l->tpl[0], p->info.tpl[1] = l->tpl[1];
+    vk_pipe_set_ranges(&p->info, p->info.set_lo, p->info.set_hi);
+    p->info.tex_mask = vk_pipe_tex_mask(&p->info);
     p->lay = l;
     Pipe **head = &pipes[h % PIPE_BUCKETS];
     p->next = *head;
@@ -3453,7 +3532,41 @@ static _Thread_local struct {
     uint32_t streams;
 } DC;
 
-uint32_t vk_pipeline_set_dynamic_delta(VkCommandBuffer cb, const VkPipeState *s, int valid, uint32_t *cmds) {
+// A vertex input kept with a pipeline instance (vk.h vk_pipeline_set_dynamic_delta): the vertex shader it was built for,
+// the bindings it reads and the descriptions, packed (a: n_attr attributes, then n_bind bindings).
+struct VkVtxIn {
+    const GfxShader *vs;
+    uint32_t streams, n_attr, n_bind;
+    VkVertexInputAttributeDescription2EXT a[];
+};
+static uint64_t vi_used, vi_made, vi_checked, vi_differ;   // vi_check's counts (vk_pipeline_vi_log)
+
+static const VkVertexInputBindingDescription2EXT *vi_binds(const VkVtxIn *k) {
+    return (const VkVertexInputBindingDescription2EXT *)(const void *)(k->a + k->n_attr);
+}
+
+static VkVtxIn *vi_keep(const GfxShader *vs, const VtxInput *v, uint32_t streams) {
+    VkVtxIn *k = malloc(sizeof *k + sizeof v->a[0] * v->n_attr + sizeof v->b[0] * v->n_bind);
+    if (!k) rt_fatal("vk_pipeline: out of memory (vertex input)");
+    k->vs = vs, k->streams = streams, k->n_attr = v->n_attr, k->n_bind = v->n_bind;
+    memcpy(k->a, v->a, sizeof v->a[0] * v->n_attr);
+    memcpy((void *)vi_binds(k), v->b, sizeof v->b[0] * v->n_bind);
+    return k;
+}
+
+static int vi_same(const VkVtxIn *k, const VtxInput *v, uint32_t streams) {
+    return k->streams == streams && k->n_attr == v->n_attr && k->n_bind == v->n_bind &&
+           !memcmp(k->a, v->a, sizeof v->a[0] * v->n_attr) && !memcmp(vi_binds(k), v->b, sizeof v->b[0] * v->n_bind);
+}
+
+void vk_pipeline_vi_log(void) {
+    rt_log("vk_pipeline: vertex input kept with the pipeline instance (TOTK_PIPE_KEEP: vertex input): %llu recorded from a kept one, "
+           "%llu kept, %llu compared with a build, %llu differed", (unsigned long long)vi_used,
+           (unsigned long long)vi_made, (unsigned long long)vi_checked, (unsigned long long)vi_differ);
+}
+
+uint32_t vk_pipeline_set_dynamic_delta(VkCommandBuffer cb, const VkPipeState *s, int valid, VkVtxIn **vi, int vi_check,
+                                       uint32_t *cmds) {
     *cmds = 0;
     if (!ensure_init()) return VK_PIPE_ALL_BINDINGS;
     if (!valid) {   // a new command buffer, or one whose dynamic state someone else set: everything, as before
@@ -3487,12 +3600,30 @@ uint32_t vk_pipeline_set_dynamic_delta(VkCommandBuffer cb, const VkPipeState *s,
     // (vertex_input): a draw that keeps all three keeps it, and the bindings it reads.
     if (s->vs != DC.vs || MX_NE(s->vattr, DC.vattr, sizeof DC.vattr) || MX_NE(s->vstream, DC.vstream, sizeof DC.vstream)) {
         uint32_t streams = VK_PIPE_ALL_BINDINGS;
-        if (s->vs) {
-            VtxInput vi;
-            vertex_input(s, &vi);
-            if (P.dyn_vi) rec_vertex_input(P.set_vi, cb, vi.n_bind, vi.b, vi.n_attr, vi.a), k++;
+        // TOTK_PIPE_VI: the instance's kept description, the one vertex_input made from the same three inputs
+        const VkVtxIn *kept = vi && *vi && (*vi)->vs == s->vs ? *vi : NULL;
+        if (s->vs && kept && !vi_check) {
+            if (P.dyn_vi) rec_vertex_input(P.set_vi, cb, kept->n_bind, vi_binds(kept), kept->n_attr, kept->a), k++;
+            streams = kept->streams;
+            vi_used++;
+        } else if (s->vs) {
+            VtxInput b;
+            vertex_input(s, &b);
+            if (P.dyn_vi) rec_vertex_input(P.set_vi, cb, b.n_bind, b.b, b.n_attr, b.a), k++;
             streams = 0;
-            for (uint32_t i = 0; i < vi.n_bind; i++) streams |= 1u << vi.b[i].binding;
+            for (uint32_t i = 0; i < b.n_bind; i++) streams |= 1u << b.b[i].binding;
+            if (kept) {   // check
+                vi_checked++;
+                if (!vi_same(kept, &b, streams)) {
+                    if (vi_differ++ < 8)
+                        rt_log("vk_pipeline: TOTK_PIPE_KEEP=check (vertex input): the kept vertex input of vertex shader %p differs from "
+                               "a build (%u/%u attributes, %u/%u bindings)", (const void *)s->vs, kept->n_attr, b.n_attr,
+                               kept->n_bind, b.n_bind);
+                    free(*vi), *vi = vi_keep(s->vs, &b, streams);
+                }
+            } else if (vi) {
+                free(*vi), *vi = vi_keep(s->vs, &b, streams), vi_made++;
+            }
         }
         DC.vs = s->vs, DC.streams = streams;
         MX_CPY(DC.vattr, s->vattr, sizeof DC.vattr), MX_CPY(DC.vstream, s->vstream, sizeof DC.vstream);
@@ -3584,6 +3715,13 @@ static void cache_save(int wait) {
     for (int tries = 0; tries < 4 && !ok; tries++) {
         size_t need = 0;
         if (vkGetPipelineCacheData(P.device, P.cache, &need, NULL) != VK_SUCCESS || !need) break;
+        if (!tries && need <= saved_size) {   // nothing new since the last write or the load
+            if (locked) plat_mutex_unlock(&cache_use);
+            rt_log("vk_pipeline: cache %s skipped: %.1f MB, not grown since the last write", wait ? "save" : "autosave",
+                   (double)need / 1e6);
+            plat_mutex_unlock(&save_lock);
+            return;
+        }
         size = locked ? need : need + need / 16;
         free(data);
         if (!(data = malloc(size))) break;
@@ -3602,18 +3740,25 @@ static void cache_save(int wait) {
            locked ? "" : " (builds not held back)", ok ? "" : short_n ? ": the cache kept growing, not written" : ": failed");
     if (short_n) rt_log("vk_pipeline: cache copy came up short %d times (VK_INCOMPLETE)", short_n);
     if (ok && !plat_file_write_atomic(P.cache_path, data, size)) rt_log("vk_pipeline: cannot write %s", P.cache_path);
+    else if (ok) saved_size = size;
     free(data);
     plat_mutex_unlock(&save_lock);
 }
 
 void vk_pipeline_save(void) { cache_save(1); }
 
-// The game never shuts the device down (boot.c and the window end the process), so the cache is saved while it
-// runs, only after new pipelines were built. TOTK_PIPE_SAVE_QUIET=1 (default) saves in a quiet window: 3 s without a
-// new pipeline and 30 s since the last save (the first counts from the autosave thread's start, so it misses the
-// boot's builds), or 120 s since it whatever the builds do, as Savage Wind Recomp device.c pc_saver does; a save
-// during a burst of builds is the one a build meets. 0 saves every 20 s after new pipelines, as before. New pipeline
-// keys are appended every 2 s either way. The 500 ms poll is the resolution of "without a new pipeline".
+// The game never shuts the device down (boot.c and the window end the process), so the cache is saved at exit (the
+// window closed, the guest's ExitProcess) and, as a safety copy, while it runs. TOTK_PIPE_SAVE_QUIET=1 (default) saves
+// in a quiet window: 3 s without a new pipeline and SAVE_MIN_MS since the last save (the first counts from the autosave
+// thread's start), or SAVE_CAP_MS since it whatever the builds do; a save during a burst of builds is the one a build
+// meets. Every save writes the whole cache (vkGetPipelineCacheData has no delta), 56-66 MB on 1.4.3 and over 300 MB on
+// NVIDIA (#1708), while a session adds a few MB to it, so the running saves are rare. The cache file matters little
+// to the next start: the driver keeps its own disk cache of compiled pipelines, and on machine A (RX 9070) the start's
+// prewarm took 7.8 s without pipeline-cache.bin and 8.1 s with it. A crash loses at most those minutes of cache data,
+// not the pipelines: their keys are appended every 2 s and the next start's prewarm builds them again before play.
+// 0 saves every 20 s after new pipelines, as before. The 500 ms poll is the resolution of "without a new pipeline".
+#define SAVE_MIN_MS 1800000ull
+#define SAVE_CAP_MS 1920000ull
 static void autosave_once(void) {
     static uint64_t last_n, last_ms, last_keys, seen_n, last_new_ms;
     if (!P.ready) return;
@@ -3636,7 +3781,7 @@ static void autosave_once(void) {
     if (n != seen_n) seen_n = n, last_new_ms = now;
     if (n == last_n) return;
     uint64_t since = now - last_ms;
-    if (since < 120000 && (since < 30000 || now - last_new_ms < 3000)) return;
+    if (since < SAVE_CAP_MS && (since < SAVE_MIN_MS || now - last_new_ms < 3000)) return;
     last_n = n, last_ms = now;
     cache_save(0);
 }

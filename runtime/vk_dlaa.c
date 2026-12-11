@@ -137,10 +137,18 @@ static const char *engine_name(int e) {
     return e == UPSCALER_DLSS ? "DLSS" : e == UPSCALER_FSR3 ? "FSR 3.1" : e == UPSCALER_FSR4 ? "FSR 4" : "none";
 }
 
-// The engine picked at start while the settings still name it (the menu turns it off at once, as dlaa did).
+// The engine picked at start while the settings still name it (the menu turns it off at once, as dlaa did). Read at
+// each present and more (resolution.c, vk_mvprev.c), so the settings are looked up again only after one changed.
 int vk_upscaler_on(void) {
-    int e = vk_upscaler_engine();
-    return e && !strcmp(cfg_scene_upscaler(), engine_value(e));
+    static volatile unsigned seen;   // the cfg_version read, + 1 (0: never)
+    static volatile int on;
+    unsigned v = cfg_version();
+    if (__atomic_load_n(&seen, __ATOMIC_ACQUIRE) != v + 1) {
+        int e = vk_upscaler_engine();
+        __atomic_store_n(&on, e && !strcmp(cfg_scene_upscaler(), engine_value(e)), __ATOMIC_RELAXED);
+        __atomic_store_n(&seen, v + 1, __ATOMIC_RELEASE);
+    }
+    return __atomic_load_n(&on, __ATOMIC_RELAXED);
 }
 
 // NGX is brought up only when DLSS is the scene upscaler at start: its device extensions can only be asked for at
@@ -725,7 +733,7 @@ static int mv_pass(VkExec *ex, struct Size *e, VkImageView zv, float jx, float j
     VkCommandBuffer cb = ex->cb;
     uint32_t w = e->w, h = e->h;
     VkDescriptorBufferInfo cam;
-    if (!mv_init() || !D.cam_addr || !vk_usnap_find(D.cam_addr, CAM_BLOCK, UINT32_MAX, 4, &cam)) {
+    if (!mv_init() || !D.cam_addr || !vk_usnap_find(D.cam_addr, CAM_BLOCK, UINT32_MAX, 4, &cam, NULL)) {
         D.mv_none++;
         D.cam_prev_ok = 0;
         e->chars_ok = 0;
@@ -1403,7 +1411,7 @@ static void cam_unjitter(VkExec *ex) {
         VkDescriptorBufferInfo bi;
         float sx, sy;
         const float *b = (const float *)vk_usnap_bytes(blocks[i], 0xb0);
-        if (!b || !cam_offset(blocks[i], &sx, &sy) || !vk_usnap_find(blocks[i], 0xb0, UINT32_MAX, 4, &bi)) continue;
+        if (!b || !cam_offset(blocks[i], &sx, &sy) || !vk_usnap_find(blocks[i], 0xb0, UINT32_MAX, 4, &bi, NULL)) continue;
         if (!any) full_barrier(ex->cb);   // the scene's draws read the jittered rows until here
         any |= unj_put(ex->cb, b, sx, sy, bi.buffer, bi.offset);
     }
@@ -1668,7 +1676,7 @@ engine_done:
     vkCmdBlitImage(cb, mvdebug ? e->mv : maskdebug && mk ? mk->mask : e->out, VK_IMAGE_LAYOUT_GENERAL, dst->image, VK_IMAGE_LAYOUT_GENERAL, 1, &b,
                    VK_FILTER_NEAREST);
     full_barrier(cb);
-    if (dst != t) vk_dlaa_swap_img = t->img, vk_dlaa_swap_view = e->out_view;   // the scaling draw reads DLSS's picture
+    if (dst != t) vk_dlaa_swap_img = t->img, vk_dlaa_swap_view = e->out_view, vk_bind_epoch_bump();   // the scaling draw reads DLSS's picture
     ex->recorded += 4;
     vk_exec_draw_new_cb(ex);   // NGX bound pipelines and descriptor sets of its own: the next draw binds everything again
     D.jdepth = D.depth.image;   // the scene's own depth, not the motion depth's copy
@@ -2016,6 +2024,7 @@ static void hud_copy(VkExec *ex, const VkExecTarget *p) {
     vk_exec_barrier(ex);   // what drew the picture is done
     vk_fg_hudless(ex->cb, p->image, p->format, p->level, p->base_layer, p->width, p->height, D.fg_hdr);
     ex->recorded += 4;
+    vk_exec_draw_new_cb(ex);   // the copy's draw bound a pipeline, a descriptor and the viewport of its own
 }
 
 void vk_dlaa_hud(VkExec *ex) {
@@ -2106,11 +2115,16 @@ void vk_dlaa_pass(VkExec *ex) {
 // bias follows the mode and the upscaler going on or off; the engine is fixed for the run.
 static void dlss_mode(void) {
     static char mode[32];
+    static unsigned seen;   // the cfg_version read, + 1 (0: never); the present thread alone
     static float bias;   // what the material samplers have (vk_texture.c starts at 0)
-    const char *m = cfg_value("TOTK_DLSS");
-    if (strcmp(m, mode)) {
-        snprintf(mode, sizeof mode, "%s", m);
-        res_dlss_mode(m);
+    unsigned v = cfg_version();
+    if (seen != v + 1) {
+        seen = v + 1;
+        const char *m = cfg_value("TOTK_DLSS");
+        if (strcmp(m, mode)) {
+            snprintf(mode, sizeof mode, "%s", m);
+            res_dlss_mode(m);
+        }
     }
     float b = 0.0f;
     int e = vk_upscaler_engine();
@@ -2138,6 +2152,7 @@ static void preset_check(void) {
 
 void vk_dlaa_frame(void) {
     vk_dlaa_swap_img = NULL, vk_dlaa_swap_view = VK_NULL_HANDLE;
+    vk_bind_epoch_bump();
     dlss_mode();
     preset_check();
     // the engine is fixed for the run: D.fsr never changes while on. FSR 4 runs once AMD's libraries offered it for
@@ -2175,7 +2190,10 @@ void vk_dlaa_frame(void) {
         }
     }
     if (!track()) return;
-    D.fx_on = dl_active() && cfg_bool("TOTK_DLAA_EFFECTS_AFTER");   // DLSS's point alone
+    static unsigned fx_seen;   // the cfg_version read, + 1 (0: never)
+    static int fx_after;
+    if (fx_seen != cfg_version() + 1) fx_seen = cfg_version() + 1, fx_after = cfg_bool("TOTK_DLAA_EFFECTS_AFTER");
+    D.fx_on = dl_active() && fx_after;   // DLSS's point alone
     if (!D.done) D.frames_missed++;
     else D.fx_steady = D.fx_seen ? D.fx_steady + (D.fx_steady < FX_STEADY) : 0;
     D.fx_seen = D.fx_open = D.fx_bad = D.fx_comp = 0;
