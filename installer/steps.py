@@ -971,7 +971,8 @@ class Kit(Step):
                     os.replace(kit, old)
                     moved = True
                 os.replace(new, kit)
-            except OSError:
+            except BaseException:
+                # Ctrl+C/installer cancellation must put the installed tools back too, then propagate.
                 if moved and not kit.exists():
                     retrying(lambda: os.replace(old, kit), rep, f'put back {kit}')   # the game keeps the kit it had
                 raise
