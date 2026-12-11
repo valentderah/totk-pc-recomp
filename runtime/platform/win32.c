@@ -781,6 +781,13 @@ static void regs_of(const CONTEXT *x, PlatCrash *c) {
 }
 
 static LONG WINAPI crash_filter(EXCEPTION_POINTERS *ep);
+static void frames_of(const CONTEXT *at, PlatCrash *x);
+
+uintptr_t plat_code_start(uintptr_t pc) {
+    DWORD64 img;
+    RUNTIME_FUNCTION *fe = RtlLookupFunctionEntry(pc, &img, NULL);
+    return fe && (void *)(uintptr_t)img == GetModuleHandleW(NULL) ? (uintptr_t)img + fe->BeginAddress : 0;
+}
 
 static LONG CALLBACK crash_veh(EXCEPTION_POINTERS *ep) {
     DWORD code = ep->ExceptionRecord->ExceptionCode;
@@ -803,6 +810,8 @@ static LONG CALLBACK crash_veh(EXCEPTION_POINTERS *ep) {
     if (code == EXCEPTION_ACCESS_VIOLATION && ep->ExceptionRecord->NumberParameters >= 2)
         c.access = (int)ep->ExceptionRecord->ExceptionInformation[0], c.addr = ep->ExceptionRecord->ExceptionInformation[1];
     regs_of(ep->ContextRecord, &c);
+    // the host calls that led here; a stack overflow leaves too little stack for the walk's copy of the context
+    if (code != EXCEPTION_STACK_OVERFLOW) frames_of(ep->ContextRecord, &c);
     crash_fn(&c);
     return EXCEPTION_CONTINUE_SEARCH;
 }

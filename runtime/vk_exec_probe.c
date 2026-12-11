@@ -975,7 +975,7 @@ static int test_mirror(const GfxBackend *b, uint8_t *guest, int *bytes) {
     uint8_t *m = pool.mem;
     for (int i = 0; i < 4096; i++) m[i] = (uint8_t)(i * 13 + 1);
     memset(m + 0x1000, 0xEE, 0x5000);
-    CHECK(vk_mem_mirror_probe((uint64_t)(uintptr_t)m), "the pool got no VRAM mirror");
+    CHECK(vk_mem_mirror_probe((uint64_t)(uintptr_t)m, 0), "the pool got no VRAM mirror");
     static _Alignas(8) uint8_t stream[1024];
     uint64_t a = (uint64_t)(uintptr_t)m;
     // 1: B2B in the mirror after its first-use copy, and a fill; both written back.
@@ -1026,7 +1026,40 @@ static int test_mirror(const GfxBackend *b, uint8_t *guest, int *bytes) {
               (unsigned long long)up);
     b->pool_fini(&pool);
     *bytes = 4096 + 0x1000 + 4096 + 0x1000;
-    // 5: a pool refused its mirror for room is used in place: a fill lands in guest memory, submitted without a wait.
+    // 6 (lazy mirrors, TOTK_MIRROR_LAZY): a first use of one granule copies that granule, not the pool; a granule
+    // first used later starts from guest memory, with the CPU writes it took while the mirror skipped it.
+    if (vk_mem_mirror_lazy()) {
+        pool_t lp = {.magic = NVN_POOL_MAGIC, .flags = 0x22, .mem = guest + 0xD00000, .size = 0x100000,
+                     .game_mem = guest + 0xD00000};
+        CHECK(b->pool_init(&lp), "pool_init of a CPU-visible pool for the lazy mirror part");
+        uint8_t *l = lp.mem;
+        uint64_t la = (uint64_t)(uintptr_t)l;
+        for (int i = 0; i < 4096; i++) l[i] = (uint8_t)(i * 5 + 1);
+        memset(l + 0x30000, 0x21, 0x1000);
+        CHECK(vk_mem_mirror_probe(la, 0x1000), "the lazy pool got no VRAM mirror");
+        uint64_t lu0 = vk_mem_mirror_uploaded();
+        const p_copy_b2b c7 = {la, la + 0x2000, 4096};
+        p = put(stream, OP_BEGIN, NULL, 0);
+        p = put(p, OP_COPY_B2B, &c7, sizeof c7);
+        CHECK(xf_submit(b, stream, p), "fence_wait of the first lazy mirror submission timed out");
+        for (int i = 0; i < 4096; i++)
+            CHECK(l[0x2000 + i] == l[i], "lazy mirror B2B byte %d is %02x, expected %02x", i, l[0x2000 + i], l[i]);
+        memset(l + 0x30800, 0x42, 0x800);   // into granule 3, not used yet: its mirror bytes are not kept
+        const p_copy_b2b c8 = {la + 0x30000, la + 0x4000, 4096};
+        p = put(stream, OP_BEGIN, NULL, 0);
+        p = put(p, OP_COPY_B2B, &c8, sizeof c8);
+        CHECK(xf_submit(b, stream, p), "fence_wait of the lazy mirror submission reading granule 3 timed out");
+        for (int i = 0; i < 4096; i++)
+            CHECK(l[0x4000 + i] == (i < 0x800 ? 0x21 : 0x42), "byte %#x copied from a granule first used late is %02x",
+                  i, l[0x4000 + i]);
+        CHECK(xf_submit(b, stream, p), "fence_wait of the lazy mirror submission that counts the uploads timed out");
+        uint64_t lu = vk_mem_mirror_uploaded() - lu0;
+        CHECK(lu >= 0x20000 && lu < 0x40000, "two used granules uploaded %#llx bytes, 0x20000 to 0x40000 expected "
+              "(0x100000: the whole pool)", (unsigned long long)lu);
+        b->pool_fini(&lp);
+        *bytes += 4096 + 4096;
+    }
+    // 5:a pool refused its mirror for room is used in place: a fill lands in guest memory, submitted without a wait.
     // The retry pass gives it its mirror between submissions; a copy in the next submission reads the mirror, which
     // must start from guest memory after the fill (its whole-range copy runs after it in queue order).
     pool_t rp = {.magic = NVN_POOL_MAGIC, .flags = 0x22, .mem = guest + 0xD00000, .size = 0x100000,

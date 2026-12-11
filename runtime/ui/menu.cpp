@@ -1748,7 +1748,7 @@ static void perf_tick(uint64_t now, const MenuTarget *t) {
         if (d > g_perf_max_ns) g_perf_max_ns = d;
         if (g_perf_win_ns >= 500000000ull) {
             double drawn = g_perf_frames * 1e9 / g_perf_win_ns;
-            if (g_shown_fps > 0) snprintf(g_perf_text, sizeof g_perf_text, menu_text(UI_PERF_LINE_FPS_GEN), g_shown_fps, drawn);
+            if (g_shown_fps > 0) snprintf(g_perf_text, sizeof g_perf_text, menu_text(UI_PERF_LINE_FPS_GEN), drawn, g_shown_fps);
             else snprintf(g_perf_text, sizeof g_perf_text, menu_text(UI_PERF_LINE_FPS), drawn);
             g_perf_win_ns = g_perf_max_ns = 0;
             g_perf_frames = 0;

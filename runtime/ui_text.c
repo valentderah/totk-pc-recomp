@@ -3,6 +3,7 @@
 // The software keyboard has every language; the menu has every game language except Portugal's Portuguese and
 // Traditional Chinese (English, Russian, Brazilian Portuguese, Simplified Chinese, German, French, Spanish, Italian,
 // Dutch, Japanese, Korean), and Vietnamese.
+#include <ctype.h>
 #include <stdatomic.h>
 #include <string.h>
 
@@ -70,7 +71,7 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_PERF_OFF] = "Off", [UI_MENU_PERF_FPS] = "FPS", [UI_MENU_PERF_FULL] = "Full",
     // printf format of the overlay line in FPS mode: the frame rate
     [UI_PERF_LINE_FPS] = "%.0f fps",
-    [UI_PERF_LINE_FPS_GEN] = "FG: %.0f FPS: %.0f",
+    [UI_PERF_LINE_FPS_GEN] = "%.0f fps drawn, %.0f shown",
     [UI_MENU_GRAPHICS] = "Picture",
     [UI_MENU_OUTPUT_RES] = "Game resolution",
     [UI_MENU_OUTPUT_RES_DESC] = "The size the game draws its picture and interface in. Above 1920 x 1080 the game needs "
@@ -161,9 +162,11 @@ static const char *const text_en[UI_TEXT_COUNT] = {
                                   "away. Spreads the shadow map over more ground: raise Shadow resolution with it. "
                                   "Takes effect at the next start.",
     [UI_MENU_GRASS_RANGE] = "Grass range",
-    [UI_MENU_GRASS_RANGE_DESC] = "How far around the camera grass grows (the game's: 62.5 m). Higher keeps the "
-                                 "grass in meadows further out instead of growing it in just in front of you; lower "
-                                 "draws less of it. Takes effect at the next start.",
+    [UI_MENU_GRASS_RANGE_DESC] = "How far around the camera grass grows (the game's: 62.5 m). Higher keeps the grass "
+                                 "in meadows further out instead of growing it in just in front of you; lower draws "
+                                 "less of it. On game version 1.4.3 it also moves where grass blades pop in: blades "
+                                 "reach the square root of the setting as far (twice as far at 400 %), and high values "
+                                 "draw more far grass, which costs CPU and GPU time. Takes effect at the next start.",
     [UI_MENU_DLSS_PRESET] = "DLSS model",
     [UI_MENU_DLSS_PRESET_DESC] = "Which DLSS model runs. Automatic follows NVIDIA's advice per mode: K for DLAA, Quality "
                                  "and Balanced, M for Performance, L for Ultra Performance. J: slightly less ghosting "
@@ -752,7 +755,7 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
                                   "режимы.",
     [UI_MENU_PERF_OFF] = "Выкл.", [UI_MENU_PERF_FPS] = "FPS", [UI_MENU_PERF_FULL] = "Полный",
     [UI_PERF_LINE_FPS] = "%.0f к/с",
-    [UI_PERF_LINE_FPS_GEN] = "FG: %.0f FPS: %.0f",
+    [UI_PERF_LINE_FPS_GEN] = "%.0f к/с отрисовано, %.0f показано",
     [UI_MENU_GRAPHICS] = "Изображение",
     [UI_MENU_OUTPUT_RES] = "Разрешение игры",
     [UI_MENU_OUTPUT_RES_DESC] = "Размер, в котором игра рисует картинку и интерфейс. Выше 1920 × 1080 игре нужно больше "
@@ -845,8 +848,10 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
                                   "разрешение теней. Действует после перезапуска.",
     [UI_MENU_GRASS_RANGE] = "Дальность травы",
     [UI_MENU_GRASS_RANGE_DESC] = "Как далеко вокруг камеры растёт трава (в игре 62,5 м). Выше: трава на лугах видна "
-                                 "дальше и не вырастает прямо перед вами; ниже: травы меньше. Действует после "
-                                 "перезапуска.",
+                                 "дальше и не вырастает прямо перед вами; ниже: травы меньше. В версии игры 1.4.3 "
+                                 "настройка также отодвигает место, где появляются травинки: они видны на корень из "
+                                 "значения дальше (вдвое дальше при 400 %), а высокие значения рисуют больше дальней "
+                                 "травы и нагружают процессор и видеокарту. Действует после перезапуска.",
     [UI_MENU_DLSS_PRESET] = "Модель DLSS",
     [UI_MENU_DLSS_PRESET_DESC] = "Какая модель DLSS работает. «Автоматически» следует совету NVIDIA для каждого режима: K "
                                  "для DLAA, «Качества» и «Баланса», M для «Производительности», L для «Макс. "
@@ -1477,7 +1482,7 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
                                   "renderização. F10 alterna os modos.",
     [UI_MENU_PERF_OFF] = "Desligado", [UI_MENU_PERF_FPS] = "FPS", [UI_MENU_PERF_FULL] = "Completo",
     [UI_PERF_LINE_FPS] = "%.0f fps",
-    [UI_PERF_LINE_FPS_GEN] = "FG: %.0f FPS: %.0f",
+    [UI_PERF_LINE_FPS_GEN] = "%.0f fps desenhados, %.0f exibidos",
     [UI_MENU_GRAPHICS] = "Imagem",
     [UI_MENU_OUTPUT_RES] = "Resolução do jogo",
     [UI_MENU_OUTPUT_RES_DESC] = "O tamanho em que o jogo desenha a imagem e a interface. Acima de 1920 x 1080 o jogo "
@@ -1997,7 +2002,10 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_GRASS_RANGE] = "Alcance da grama",
     [UI_MENU_GRASS_RANGE_DESC] = "Até onde a grama cresce ao redor da câmera (62,5 m no jogo). Mais alto mantém a "
                                  "grama dos campos mais longe em vez de ela surgir logo à sua frente; mais baixo "
-                                 "desenha menos grama. Vale no próximo início.",
+                                 "desenha menos grama. Na versão 1.4.3 do jogo também afasta o ponto onde as folhas de "
+                                 "grama surgem: elas vão a raiz quadrada do valor mais longe (o dobro a 400 %), e "
+                                 "valores altos desenham mais grama distante, o que custa tempo de CPU e de GPU. Vale "
+                                 "no próximo início.",
     [UI_MENU_CONTACT_SHADOWS] = "Sombras de contato",
     [UI_MENU_CONTACT_SHADOWS_DESC] = "Pequenas sombras do sol que os mapas de sombra não pegam: nos pés, sob pedras, "
                                      "na grama e em dobras. Traçadas na tela depois da iluminação. Vale no próximo "
@@ -2211,7 +2219,7 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_PERF_FULL] = "完整",
 
     [UI_PERF_LINE_FPS] = "%.0f fps",
-    [UI_PERF_LINE_FPS_GEN] = "FG: %.0f FPS: %.0f",
+    [UI_PERF_LINE_FPS_GEN] = "绘制 %.0f fps，显示 %.0f",
 
     [UI_MENU_GRAPHICS] = "画面",
     [UI_MENU_OUTPUT_RES] = "游戏分辨率",
@@ -2799,7 +2807,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_SHADOW_RANGE] = "阴影级联范围",
     [UI_MENU_SHADOW_RANGE_DESC] = "把阴影变柔和的分界（游戏中为 20、40、80 和 160 米）推得更远。阴影贴图会覆盖更大的地面，请同时提高阴影分辨率。下次启动时生效。",
     [UI_MENU_GRASS_RANGE] = "草地范围",
-    [UI_MENU_GRASS_RANGE_DESC] = "镜头周围长草的距离（游戏中为 62.5 米）。调高后草地延伸得更远，不会在你面前才长出来；调低则少画一些草。下次启动时生效。",
+    [UI_MENU_GRASS_RANGE_DESC] = "镜头周围长草的距离（游戏中为 62.5 米）。调高后草地延伸得更远，不会在你面前才长出来；调低则少画一些草。在游戏 1.4.3 版本中，它还会推远草叶突然出现的位置：草叶可见距离为设定值的平方根倍（400% 时为两倍），"
+                                 "设定值较高时会绘制更多远处的草，占用更多 CPU 和 GPU 时间。下次启动时生效。",
     [UI_MENU_CONTACT_SHADOWS] = "接触阴影",
     [UI_MENU_CONTACT_SHADOWS_DESC] = "阴影贴图遗漏的细小太阳阴影：脚下、石头下、草丛和褶皱中。在光照之后于屏幕空间追踪。下次启动时生效。",
     [UI_MENU_PCSS] = "柔和阴影",
@@ -2953,7 +2962,7 @@ static const char *const text_de[UI_TEXT_COUNT] = {
     [UI_MENU_PERF_FPS] = "FPS",
     [UI_MENU_PERF_FULL] = "Voll",
     [UI_PERF_LINE_FPS] = "%.0f FPS",
-    [UI_PERF_LINE_FPS_GEN] = "FG: %.0f FPS: %.0f",
+    [UI_PERF_LINE_FPS_GEN] = "%.0f FPS gezeichnet, %.0f angezeigt",
     [UI_MENU_GRAPHICS] = "Bild",
     [UI_MENU_OUTPUT_RES] = "Spielauflösung",
     [UI_MENU_OUTPUT_RES_DESC] = "Die Größe, in der das Spiel Bild und Oberfläche zeichnet. Über 1920 x 1080 braucht "
@@ -3067,7 +3076,10 @@ static const char *const text_de[UI_TEXT_COUNT] = {
     [UI_MENU_GRASS_RANGE] = "Grasreichweite",
     [UI_MENU_GRASS_RANGE_DESC] = "Wie weit um die Kamera herum Gras wächst (im Spiel 62,5 m). Höher hält das Gras auf "
                                  "Wiesen weiter draußen, statt es erst direkt vor dir wachsen zu lassen; niedriger "
-                                 "zeichnet weniger davon. Wirkt beim nächsten Start.",
+                                 "zeichnet weniger davon. In Spielversion 1.4.3 verschiebt es auch die Stelle, an der "
+                                 "Grashalme auftauchen: Sie reichen um die Wurzel des Werts weiter (bei 400 % doppelt "
+                                 "so weit), und hohe Werte zeichnen mehr fernes Gras, was CPU- und GPU-Zeit kostet. "
+                                 "Wirkt beim nächsten Start.",
     [UI_MENU_DLSS_PRESET] = "DLSS-Modell",
     [UI_MENU_DLSS_PRESET_DESC] = "Welches DLSS-Modell läuft. Automatisch folgt der Empfehlung von NVIDIA je Modus: K "
                                  "für DLAA, Qualität und Ausgewogen, M für Leistung, L für Ultra-Leistung. J: etwas "
@@ -3891,7 +3903,7 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
     [UI_MENU_PERF_FPS] = "IPS",
     [UI_MENU_PERF_FULL] = "Complet",
     [UI_PERF_LINE_FPS] = "%.0f IPS",
-    [UI_PERF_LINE_FPS_GEN] = "FG: %.0f FPS: %.0f",
+    [UI_PERF_LINE_FPS_GEN] = "%.0f IPS dessinées, %.0f affichées",
     [UI_MENU_GRAPHICS] = "Image",
     [UI_MENU_OUTPUT_RES] = "Résolution du jeu",
     [UI_MENU_OUTPUT_RES_DESC] = "La taille dans laquelle le jeu dessine son image et son interface. Au-delà de 1920 x "
@@ -4008,7 +4020,10 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
     [UI_MENU_GRASS_RANGE] = "Portée de l'herbe",
     [UI_MENU_GRASS_RANGE_DESC] = "Jusqu'où l'herbe pousse autour de la caméra (dans le jeu : 62,5 m). Plus haut garde "
                                  "l'herbe des prairies plus loin au lieu de la faire pousser juste devant vous ; plus "
-                                 "bas en dessine moins. Prend effet au prochain démarrage.",
+                                 "bas en dessine moins. Dans la version 1.4.3 du jeu, il recule aussi l'endroit où les "
+                                 "brins d'herbe apparaissent : ils portent la racine carrée du réglage plus loin (deux "
+                                 "fois plus loin à 400 %), et les valeurs élevées dessinent plus d'herbe lointaine, ce "
+                                 "qui coûte du temps CPU et GPU. Prend effet au prochain démarrage.",
     [UI_MENU_DLSS_PRESET] = "Modèle DLSS",
     [UI_MENU_DLSS_PRESET_DESC] = "Le modèle DLSS utilisé. Automatique suit les conseils de NVIDIA pour chaque mode : "
                                  "K pour DLAA, Qualité et Équilibré, M pour Performance, L pour Ultra Performance. J "
@@ -4852,7 +4867,7 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_MENU_PERF_FPS] = "FPS",
     [UI_MENU_PERF_FULL] = "Completo",
     [UI_PERF_LINE_FPS] = "%.0f fps",
-    [UI_PERF_LINE_FPS_GEN] = "FG: %.0f FPS: %.0f",
+    [UI_PERF_LINE_FPS_GEN] = "%.0f fps dibujados, %.0f mostrados",
     [UI_MENU_GRAPHICS] = "Imagen",
     [UI_MENU_OUTPUT_RES] = "Resolución del juego",
     [UI_MENU_OUTPUT_RES_DESC] = "El tamaño en el que el juego dibuja su imagen e interfaz. Por encima de 1920 x 1080 "
@@ -4967,7 +4982,10 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_MENU_GRASS_RANGE] = "Alcance de hierba",
     [UI_MENU_GRASS_RANGE_DESC] = "Hasta qué distancia alrededor de la cámara crece la hierba (en el juego: 62,5 m). "
                                  "Más mantiene visible la hierba de los prados más lejos en lugar de hacerla crecer "
-                                 "justo delante de ti; menos dibuja menos hierba. Se aplica en el próximo inicio.",
+                                 "justo delante de ti; menos dibuja menos hierba. En la versión 1.4.3 del juego "
+                                 "también aleja el punto donde aparecen las briznas: llegan la raíz cuadrada del valor "
+                                 "más lejos (el doble a 400 %), y los valores altos dibujan más hierba lejana, lo que "
+                                 "cuesta tiempo de CPU y de GPU. Se aplica en el próximo inicio.",
     [UI_MENU_DLSS_PRESET] = "Modelo DLSS",
     [UI_MENU_DLSS_PRESET_DESC] = "Qué modelo de DLSS se usa. Automático sigue el consejo de NVIDIA para cada modo: K "
                                  "para DLAA, Calidad y Equilibrado, M para Rendimiento, L para Ultrarrendimiento. J: "
@@ -5796,7 +5814,7 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_PERF_FPS] = "FPS",
     [UI_MENU_PERF_FULL] = "Completo",
     [UI_PERF_LINE_FPS] = "%.0f fps",
-    [UI_PERF_LINE_FPS_GEN] = "FG: %.0f FPS: %.0f",
+    [UI_PERF_LINE_FPS_GEN] = "%.0f fps disegnati, %.0f mostrati",
     [UI_MENU_GRAPHICS] = "Immagine",
     [UI_MENU_OUTPUT_RES] = "Risoluzione del gioco",
     [UI_MENU_OUTPUT_RES_DESC] = "La dimensione in cui il gioco disegna immagine e interfaccia. Sopra 1920 x 1080 il "
@@ -5909,7 +5927,10 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_GRASS_RANGE] = "Distanza dell'erba",
     [UI_MENU_GRASS_RANGE_DESC] = "Fin dove cresce l'erba intorno alla telecamera (nel gioco: 62,5 m). Più alta "
                                  "mantiene visibile l'erba dei prati più lontano invece di farla spuntare appena "
-                                 "davanti a te; più bassa ne disegna meno. Ha effetto al prossimo avvio.",
+                                 "davanti a te; più bassa ne disegna meno. Nella versione 1.4.3 del gioco sposta anche "
+                                 "il punto in cui compaiono i fili d'erba: arrivano la radice quadrata del valore più "
+                                 "lontano (il doppio a 400 %), e valori alti disegnano più erba lontana, che costa "
+                                 "tempo di CPU e GPU. Ha effetto al prossimo avvio.",
     [UI_MENU_DLSS_PRESET] = "Modello DLSS",
     [UI_MENU_DLSS_PRESET_DESC] = "Quale modello DLSS viene usato. Automatico segue il consiglio di NVIDIA per ogni "
                                  "modalità: K per DLAA, Qualità e Bilanciata, M per Prestazioni, L per Ultra "
@@ -6742,7 +6763,7 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
     [UI_MENU_PERF_FPS] = "FPS",
     [UI_MENU_PERF_FULL] = "Volledig",
     [UI_PERF_LINE_FPS] = "%.0f fps",
-    [UI_PERF_LINE_FPS_GEN] = "FG: %.0f FPS: %.0f",
+    [UI_PERF_LINE_FPS_GEN] = "%.0f fps getekend, %.0f getoond",
     [UI_MENU_GRAPHICS] = "Beeld",
     [UI_MENU_OUTPUT_RES] = "Spelresolutie",
     [UI_MENU_OUTPUT_RES_DESC] = "De grootte waarin het spel zijn beeld en interface tekent. Boven 1920 x 1080 heeft "
@@ -6857,7 +6878,10 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
     [UI_MENU_GRASS_RANGE] = "Grasbereik",
     [UI_MENU_GRASS_RANGE_DESC] = "Hoe ver rond de camera gras groeit (in het spel: 62,5 m). Hoger houdt het gras in "
                                  "weiden verder weg zichtbaar in plaats van het pas vlak voor je te laten opgroeien; "
-                                 "lager tekent er minder van. Werkt bij de volgende start.",
+                                 "lager tekent er minder van. In spelversie 1.4.3 schuift het ook de plek op waar "
+                                 "grassprieten verschijnen: ze reiken de wortel van de waarde verder (twee keer zo ver "
+                                 "bij 400 %), en hoge waarden tekenen meer ver gras, wat CPU- en GPU-tijd kost. Werkt "
+                                 "bij de volgende start.",
     [UI_MENU_DLSS_PRESET] = "DLSS-model",
     [UI_MENU_DLSS_PRESET_DESC] = "Welk DLSS-model draait. Automatisch volgt het advies van NVIDIA per modus: K voor "
                                  "DLAA, Kwaliteit en Gebalanceerd, M voor Prestaties, L voor Ultraprestaties. J: iets "
@@ -7669,7 +7693,7 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_PERF_FPS] = "FPS",
     [UI_MENU_PERF_FULL] = "詳細",
     [UI_PERF_LINE_FPS] = "%.0f fps",
-    [UI_PERF_LINE_FPS_GEN] = "FG: %.0f FPS: %.0f",
+    [UI_PERF_LINE_FPS_GEN] = "描画 %.0f fps、表示 %.0f",
     [UI_MENU_GRAPHICS] = "画質",
     [UI_MENU_OUTPUT_RES] = "ゲーム解像度",
     [UI_MENU_OUTPUT_RES_DESC] = "ゲームが画面とインターフェースを描く大きさです。1920 x 1080 を超えると、ビデオメモリと GPU 時間がより多く必要になります。横長の比率 (21:9) "
@@ -7753,7 +7777,8 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
                                   "で、影の解像度も一緒に上げてください。次回の起動時に反映されます。",
     [UI_MENU_GRASS_RANGE] = "草の描画範囲",
     [UI_MENU_GRASS_RANGE_DESC] = "カメラの周りのどこまで草が生えるかです (ゲームでは 62.5 m)。高くすると草原の草がより遠くまで残り、目の前で生えてく"
-                                 "ることがなくなります。低くすると描かれる草が減ります。次回の起動時に反映されます。",
+                                 "ることがなくなります。低くすると描かれる草が減ります。ゲームのバージョン 1.4.3 では、草の葉が現れる位置も遠ざけます: "
+                                 "葉が見える距離は設定値の平方根倍になり (400% で 2 倍)、高い値では遠くの草が多く描かれ、CPU と GPU の負荷が増えます。次回の起動時に反映されます。",
     [UI_MENU_DLSS_PRESET] = "DLSS モデル",
     [UI_MENU_DLSS_PRESET_DESC] = "どの DLSS モデルを使うかです。「自動」はモードごとの NVIDIA の推奨に従います: DLAA、クオリティ、バランスでは K、パフォーマンスでは "
                                  "M、ウルトラパフォーマンスでは L。J: 動くキャラクターの後ろの残像がやや少なく、ちらつきがやや多くなります。K: "
@@ -8452,7 +8477,7 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_PERF_FPS] = "FPS",
     [UI_MENU_PERF_FULL] = "상세",
     [UI_PERF_LINE_FPS] = "%.0f fps",
-    [UI_PERF_LINE_FPS_GEN] = "FG: %.0f FPS: %.0f",
+    [UI_PERF_LINE_FPS_GEN] = "%.0f fps 렌더링, %.0f 표시",
     [UI_MENU_GRAPHICS] = "그래픽",
     [UI_MENU_OUTPUT_RES] = "게임 해상도",
     [UI_MENU_OUTPUT_RES_DESC] = "게임이 화면과 인터페이스를 그리는 크기입니다. 1920 x 1080을 넘으면 비디오 메모리와 GPU 시간이 더 필요합니다. 더 넓은 비율(21:9)은 "
@@ -8539,7 +8564,8 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
                                   "함께 올리세요. 다음 실행 시 적용됩니다.",
     [UI_MENU_GRASS_RANGE] = "풀 표시 거리",
     [UI_MENU_GRASS_RANGE_DESC] = "카메라 주변 어디까지 풀이 자라는지입니다(게임: 62.5 m). 높이면 초원의 풀이 바로 앞에서 자라나지 않고 더 멀리까지 보이며, 낮추면 풀을 덜 "
-                                 "그립니다. 다음 실행 시 적용됩니다.",
+                                 "그립니다. 게임 버전 1.4.3에서는 풀잎이 갑자기 나타나는 지점도 멀어집니다: 풀잎은 설정값의 제곱근 배만큼 멀리 보이며(400%에서 2배), "
+                                 "값이 높으면 먼 풀을 더 많이 그려 CPU와 GPU 시간이 더 듭니다. 다음 실행 시 적용됩니다.",
     [UI_MENU_DLSS_PRESET] = "DLSS 모델",
     [UI_MENU_DLSS_PRESET_DESC] = "어느 DLSS 모델을 실행할지입니다. '자동'은 모드별 NVIDIA 권장을 따릅니다: DLAA, 품질, 균형은 K, 성능은 M, 울트라 성능은 L. "
                                  "J: 움직이는 캐릭터 뒤의 잔상이 약간 적고 깜박임이 조금 많습니다. K: 모든 모드에서 가장 선명한 모델입니다. 즉시 적용됩니다.",
@@ -9220,7 +9246,7 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
                                   "chế độ.",
     [UI_MENU_PERF_OFF] = "Tắt", [UI_MENU_PERF_FPS] = "FPS", [UI_MENU_PERF_FULL] = "Đầy đủ",
     [UI_PERF_LINE_FPS] = "%.0f fps",
-    [UI_PERF_LINE_FPS_GEN] = "FG: %.0f FPS: %.0f",
+    [UI_PERF_LINE_FPS_GEN] = "%.0f fps drawn, %.0f shown",
     [UI_MENU_GRAPHICS] = "Hình ảnh",
     [UI_MENU_OUTPUT_RES] = "Độ phân giải game",
     [UI_MENU_OUTPUT_RES_DESC] = "Kích thước game dùng để vẽ hình ảnh và giao diện. Trên 1920 x 1080 game cần nhiều bộ nhớ "
@@ -9309,9 +9335,11 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
                                   "bóng trải trên vùng đất rộng hơn: hãy tăng Độ phân giải bóng cùng lúc. Có hiệu lực từ "
                                   "lần khởi động kế tiếp.",
     [UI_MENU_GRASS_RANGE] = "Tầm cỏ",
-    [UI_MENU_GRASS_RANGE_DESC] = "Cỏ mọc xa đến đâu quanh camera (của game: 62,5 m). Cao hơn thì cỏ ở đồng cỏ xa vẫn còn thay "
-                                 "vì chỉ mọc ngay trước mặt bạn; thấp hơn thì vẽ ít cỏ hơn. Có hiệu lực từ lần khởi động kế "
-                                 "tiếp.",
+    [UI_MENU_GRASS_RANGE_DESC] = "Cỏ mọc xa đến đâu quanh camera (của game: 62,5 m). Cao hơn thì cỏ ở đồng cỏ xa vẫn "
+                                 "còn thay vì chỉ mọc ngay trước mặt bạn; thấp hơn thì vẽ ít cỏ hơn. Ở phiên bản game "
+                                 "1.4.3, nó còn đẩy xa chỗ các ngọn cỏ hiện ra: ngọn cỏ vươn xa gấp căn bậc hai của "
+                                 "giá trị (gấp đôi ở 400 %), và giá trị cao vẽ nhiều cỏ ở xa hơn, tốn thêm thời gian "
+                                 "CPU và GPU. Có hiệu lực từ lần khởi động kế tiếp.",
     [UI_MENU_DLSS_PRESET] = "DLSS model",
     [UI_MENU_DLSS_PRESET_DESC] = "Model DLSS nào được chạy. Tự động theo khuyến nghị của NVIDIA cho từng chế độ: K cho DLAA, "
                                  "Chất lượng và Cân bằng, M cho Hiệu năng, L cho Siêu hiệu năng. J: bớt bóng mờ phía sau "
@@ -9862,6 +9890,28 @@ static const Row rows[] = {
     {"ko", text_ko}, {"pt-BR", text_pt_br}, {"vi", text_vi},
 };
 
+// The region precedes extensions/private use; an optional script is not a region.
+static int locale_region(const char *tag, const char *language, char region[4]) {
+    size_t n = strcspn(tag, "-_.@");
+    if (n != 2 || tolower((unsigned char)tag[0]) != language[0] ||
+        tolower((unsigned char)tag[1]) != language[1]) return 0;
+    region[0] = 0;
+    for (const char *p = tag + n; *p && *p != '.' && *p != '@';) {
+        p += strspn(p, "-_");
+        size_t k = strcspn(p, "-_.@");
+        if (k == 1) break;
+        if ((k == 2 && isalpha((unsigned char)p[0]) && isalpha((unsigned char)p[1])) ||
+            (k == 3 && isdigit((unsigned char)p[0]) && isdigit((unsigned char)p[1]) &&
+             isdigit((unsigned char)p[2]))) {
+            for (size_t i = 0; i < k; i++) region[i] = (char)tolower((unsigned char)p[i]);
+            region[k] = 0;
+            break;
+        }
+        p += k;
+    }
+    return 1;
+}
+
 const char *ui_text_lang(const char *code) {
     static const struct { const char *code, *lang; } map[] = {
         {"en-US", "en"}, {"en-GB", "en"}, {"fr-CA", "fr"}, {"es-419", "es"},
@@ -9869,6 +9919,8 @@ const char *ui_text_lang(const char *code) {
     };
     for (size_t i = 0; i < sizeof map / sizeof *map; i++)
         if (!strcmp(code, map[i].code)) return map[i].lang;
+    char region[4];
+    if (locale_region(code, "pt", region)) return !strcmp(region, "br") ? "pt-BR" : "pt";
     return code;
 }
 

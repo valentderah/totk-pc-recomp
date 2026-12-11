@@ -55,6 +55,9 @@
 # Games 1.2.1 and 1.4.3: above 30 fps a thunderstorm has the lightning of 30 fps, instead of more distant bolts and
 # lightning flashes the higher the frame rate. 0 = the game's own chances per frame, tuned for 30 fps.
 # lightning_fix = 1
+# Game 1.4.3: a horse spur that recovers plays its chime once above 30 fps, instead of several overlapping starts.
+# 0 = the game's own HUD code.
+# horse_spur_chime_fix = 1
 
 [performance]
 # The keys of this section and of [diagnostics] are for testing and troubleshooting, and take effect at the next start.
@@ -200,7 +203,18 @@
 # push_skip = 1
 # vb_used = 1
 # memx = 1
-# bind_inc = 0
+# bind_inc = 1
+# More of the same, each a group of cuts of render-thread work per draw (docs/settings.md, Graphics experiments): keep
+# shaders and feedback answers across draws (draw_memo), build the uniform snapshot from the submit's binds
+# (usnap_fast), keep the pipeline and its vertex input across depth, stencil and cull changes (pipe_keep), keep
+# shader pairs per program (prog_trim), rebuild only the bindings that changed (bind_fast, with bind_inc), move
+# descriptor writes and command copies off the render thread (rec_copy).
+# draw_memo = 1
+# usnap_fast = 1
+# pipe_keep = 1
+# prog_trim = 1
+# bind_fast = 1
+# rec_copy = 1
 # Submit GPU work in parts every N draws between passes so the GPU starts earlier (0 to 1000; 0 = off), each part at
 # least split_us microseconds long (0 to 20000).
 # split_draws = 64
@@ -330,7 +344,9 @@
 # How far around the camera grass grows, in percent of the game's (its near grass map covers 62.5 m), 50 to 400.
 # Higher keeps the grass in meadows further out instead of growing it in a short way in front of you, and draws more of
 # it; the grass map's textures grow with it, so its detail per metre stays the game's, and the grass heap grows by about
-# 9 MiB times (percent / 100)^2 - 1. Lower draws less grass. Read at start.
+# 9 MiB times (percent / 100)^2 - 1. Lower draws less grass. On game version 1.4.3 it also moves where grass blades
+# pop in: blades reach sqrt(percent / 100) times as far (twice as far at 400), and high values draw more far grass,
+# which costs CPU and GPU time. Read at start.
 # grass_range = 100
 # Steady detail under load: 1 skips the game's setup for lowering model and texture detail when the frame rate drops,
 # as the emulator mod "Disable LOD Quality Reduction" does (set steady); 0 (the default) leaves it. Leave it off on weak
