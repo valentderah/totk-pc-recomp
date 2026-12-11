@@ -65,6 +65,9 @@ void opt_text_str(const char *text, bool warn = false);
 // the "default" mark from the fallback's default, and a step onto the fallback's value unsets key again.
 bool opt_slider(const char *key, UiTextId label, float lo, float hi, UiTextId desc, float step = 1,
                 const char *fmt = "%g", const char *note = nullptr, const char *fallback = nullptr);
+bool opt_auto_nits(const char *key, UiTextId label, float manual_min, float hi, UiTextId desc, float step,
+                   float automatic);
+bool opt_slider_track(const char *key, UiTextId label, float lo, float hi, UiTextId desc, float step, const char *fmt);
 
 // Binding rows (remapping on the Controls tab): a label and three cells, each selectable on its own (left / right move between them).
 // opt_bind_header: the column titles above them. opt_bind_row: key is the setting's name without TOTK_ (BIND_A; the

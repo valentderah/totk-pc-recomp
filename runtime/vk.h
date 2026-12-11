@@ -157,8 +157,10 @@ int vk_present_blit_pair(VkImage gen, VkFormat gen_fmt, VkImage src, VkFormat fm
 // FSR 1 on the present (vk_fsr.c): records EASU (+ RCAS) of src's crop rectangle {x, y, w, h} into the rectangle out
 // {x, y, w, h} of dst, a swapchain image in TRANSFER_DST; src is in GENERAL and fmt its format. 0 = nothing recorded
 // (the setting says bilinear, no upscale is needed, or FSR is not available): the caller blits.
+VkImage vk_fsr_scale(VkCommandBuffer cb, unsigned slot, VkImage src, VkFormat fmt, int sw, int sh, const int crop[4],
+                     int dw, int dh, float max_channel, VkImageView *view);
 int vk_fsr_record(VkCommandBuffer cb, unsigned slot, VkImage src, VkFormat fmt, int sw, int sh, const int crop[4],
-                  VkImage dst, const int out[4]);
+                  VkImage dst, const int out[4], int hdr_output);
 void vk_fsr_release(void);   // before the device goes away
 void vk_reflex_submit_frame(uint64_t id);   // this thread's submissions belong to frame id (0: the game's current one)
 uint64_t vk_reflex_submit_id(void);
@@ -169,20 +171,30 @@ int vk_has_reflex(void);
 // scales that one instead, crop {0, 0, w, h}); VK_NULL_HANDLE = nothing recorded. src is in GENERAL, fmt its format.
 VkImage vk_color_record(VkCommandBuffer cb, unsigned slot, VkImage src, VkFormat fmt, const int crop[4]);
 void vk_color_release(void);   // before the device goes away
-// HDR output (vk_hdr.c). vk_hdr_wanted: TOTK_HDR, read once. vk_hdr_surface_format: the HDR10 surface format when wanted
-// and offered (1). vk_hdr_set_active: gfx_present.c says whether the swapchain is HDR10 (vk_hdr_active). vk_hdr_encode:
-// like vk_color_record, src's crop as PQ code values (RGBA16F, crop {0, 0, w, h}). vk_hdr_ui_target / vk_hdr_ui_compose:
-// the in-game menu's RGBA8 target, then blended onto the swapchain image. vk_hdr_to_srgb8: 10-bit PQ pixels to sRGB bytes.
+// HDR output (vk_hdr.c). vk_hdr_surface_format selects the output encoding when HDR is requested.
+// vk_hdr_encode converts the crop to PQ or linear scRGB values in RGBA16F for scaling and display.
 int vk_hdr_wanted(void);
+enum { VK_HDR_SDR, VK_HDR_HDR10, VK_HDR_SCRGB };
 void vk_hdr_off(void);   // probes that read back 8-bit swapchain pixels: SDR whatever the setting
 int vk_hdr_surface_format(const VkSurfaceFormatKHR *f, uint32_t n, VkSurfaceFormatKHR *out);
 void vk_hdr_metadata(VkSwapchainKHR sc, int new_sc);
 void vk_hdr_set_active(int on);
 int vk_hdr_active(void);
+int vk_hdr_is_pq(void);
+float vk_hdr_peak_nits(void);
+void vk_hdr_set_display_levels(float peak, float white);
+void vk_hdr_get_levels(float out[3]);
+int vk_hdr_linear_enabled(void);
+VkImage vk_hdr_present_linear(VkCommandBuffer cb, unsigned slot, VkImage src, VkFormat fmt, int sw, int sh,
+                              const int crop[4], int width, int height, const int picture[4], int encoding,
+                              VkFormat output_format, int menu, int *scaled);
 VkImage vk_hdr_encode(VkCommandBuffer cb, unsigned slot, VkImage src, VkFormat fmt, const int crop[4]);
+// Final HDR10 rounding at rect's output size. A null view selects the image returned by vk_hdr_encode.
+VkImage vk_hdr_dither(VkCommandBuffer cb, VkImage src, VkImageView view, const int rect[4]);
 VkImageView vk_hdr_ui_target(VkCommandBuffer cb, uint32_t w, uint32_t h);
 void vk_hdr_ui_compose(VkCommandBuffer cb, VkImageView dst_view, VkFormat fmt, uint32_t w, uint32_t h);
-void vk_hdr_to_srgb8(const uint8_t *in, uint8_t *out, size_t px, int a2r);
+int vk_hdr_save_capture(const char *base, const uint8_t *pixels, uint32_t width, uint32_t height, VkFormat format);
+void vk_hdr_to_srgb8(const uint8_t *in, uint8_t *out, size_t px, VkFormat format);
 void vk_hdr_release(void);   // before the device goes away
 // The support buffer's HDR parameters (vk_exec_draw.c support_fill, read by shaders/hdr_tonemap.frag).
 void vk_hdr_support(float out[4]);
@@ -599,6 +611,7 @@ typedef struct {
     uint8_t alpha_one;             // X format: sample alpha as 1 through the view swizzle
     uint8_t chan[4];               // TexVkFormat.chan: component order of a stand-in format, applied by the view swizzle
     uint8_t mirrored, gpu_owned;
+    uint8_t hdr_fp16;              // VK_HDR_BACKING_*: the guest format of an RGBA16F-backed texture
     uint8_t bound;                 // aliases physical-pool memory (physical and virtual pools)
     uint8_t block_views;           // BC image that renders through uncompressed views of its blocks (BLOCK_TEXEL_VIEW_
                                    // COMPATIBLE + EXTENDED_USAGE: only those views may use COLOR_ATTACHMENT)
@@ -613,6 +626,7 @@ typedef struct {
                                    // record live until the submission being recorded is done, and nothing may be cached
                                    // by its image handle, which the driver can hand out again after that
 } VkTexImage;
+enum { VK_HDR_BACKING_NONE, VK_HDR_BACKING_SCENE, VK_HDR_BACKING_DISPLAY };
 // The window texture the backend presents (vk_backend.c): *image and *format become the float picture the game copied
 // into it, when the last draw into it was that copy and the swapchain is HDR10.
 void vk_hdr_present_source(const VkTexImage *win, VkImage *image, VkFormat *format);

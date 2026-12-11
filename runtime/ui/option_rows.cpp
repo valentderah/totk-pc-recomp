@@ -108,7 +108,9 @@ struct RowView {
     bool is_default;     // the value is the setting's default: the "default" mark, the value not highlighted
     bool arrows;         // a stepper: < value >, the arrows click too
     const char *note;    // under the value instead of the "default" mark; NULL for none
+    float *slider = NULL;  // optional normalized value, updated while the pointer drags the track
 };
+enum { ROW_SLIDER_DRAG = 5 };
 
 // One row: draws it, handles A / click and left / right while selected. Returns 2 (A / click), -1 / +1 (left / right),
 // 3 / 4 (move up / down, movable rows only) or 0; always 0 for a row the environment fixes (greyed out, still selectable
@@ -171,6 +173,25 @@ static int row_text(const char *key, const char *label, const char *desc, const 
     float ty = p.y + fs * 0.25f, ny = p.y + fs * 1.3f;   // the label line and the note line under it
     float right = p.x + w - pad;                         // the value's right edge
     float value_left = right;
+    if (v.slider) {
+        const float x0 = p.x + w * 0.48f, x1 = fmaxf(x0 + 1, right - fs * 4.5f);
+        const float cy = ty + fs * 0.55f, mx = ImGui::GetIO().MousePos.x;
+        static ImGuiID drag_id;
+        ImGuiID id = ImGui::GetItemID();
+        bool active = ImGui::IsItemActive(), released = ImGui::IsMouseReleased(ImGuiMouseButton_Left);
+        bool over_track = mx >= x0 - fs * 0.3f && mx <= x1 + fs * 0.3f;
+        if (!off && over_track && ImGui::IsItemActivated() && ImGui::IsMouseDown(ImGuiMouseButton_Left))
+            drag_id = id;
+        if (!off && ((drag_id == id && (active || released)) || (clicked && released && over_track))) {
+            *v.slider = fminf(1, fmaxf(0, (mx - x0) / (x1 - x0)));
+            step = ROW_SLIDER_DRAG;
+        }
+        if (drag_id == id && !active) drag_id = 0;
+        float thumb = x0 + *v.slider * (x1 - x0);
+        dl->AddLine(ImVec2(x0, cy), ImVec2(x1, cy), kDim, 2 * g_scale);
+        dl->AddLine(ImVec2(x0, cy), ImVec2(thumb, cy), off ? kGrey : kGold, 2 * g_scale);
+        dl->AddCircleFilled(ImVec2(thumb, cy), fs * 0.18f, off ? kGrey : kGold);
+    }
     if (v.arrows && v.value[0]) {   // < value >, drawn (the font has no arrow glyphs); a click on one steps
         float aw = fs * 0.42f, gap = fs * 0.55f, cy = ty + fs * 0.52f;
         float rx = right - aw, lx = rx - gap - ImGui::CalcTextSize(v.value).x - gap - aw;
@@ -203,7 +224,8 @@ static int row_text(const char *key, const char *label, const char *desc, const 
         float vx = right - ImGui::CalcTextSize(v.value).x;
         dl->AddText(ImVec2(vx, ty), off ? kGrey : v.is_default ? IM_COL32(205, 205, 195, 255) : IM_COL32(255, 255, 255, 255),
                     v.value);
-        if (!v.arrows && !movable) value_left = vx;
+        if (v.slider) value_left = p.x + w * 0.48f;
+        else if (!v.arrows && !movable) value_left = vx;
     }
     if (v.note || v.is_default) {   // under the value, right-aligned with it
         const char *t = v.note ? v.note : menu_text(UI_MENU_DEFAULT_MARK);
@@ -348,8 +370,8 @@ bool opt_choice(const char *key, UiTextId label, const UiTextId *names, int n, U
     return opt_choice_list(key, label, values, shown, n, desc, -1, note);
 }
 
-bool opt_slider(const char *key, UiTextId label, float lo, float hi, UiTextId desc, float step, const char *fmt,
-                const char *note, const char *fallback) {
+static bool slider_row(const char *key, UiTextId label, float lo, float hi, UiTextId desc, float step, const char *fmt,
+                       const char *note, const char *fallback, bool track, float manual_min = 0, float automatic = 0) {
     const char *set = cfg_get(key);
     const char *src = fallback && !(set && *set) ? fallback : key;   // unset: show the value in effect, the fallback's
     const CfgMeta *m = cfg_meta(src);
@@ -358,12 +380,16 @@ bool opt_slider(const char *key, UiTextId label, float lo, float hi, UiTextId de
     if (fallback && m && !m->def[0]) m = cfg_meta(fallback);
     double v = cfg_double(src), def = m && m->def[0] ? strtod(m->def, NULL) : lo;
     char shown[48];
-    snprintf(shown, sizeof shown, fmt, v);
-    RowView rv = {shown, fabs(v - def) < step * 0.01, true, note};
+    if (manual_min > 0 && v <= 0) snprintf(shown, sizeof shown, "%s %.0f", menu_text(UI_MENU_AUTO), automatic);
+    else snprintf(shown, sizeof shown, fmt, v > 0 ? fmax(v, manual_min) : v);
+    float fraction = track ? (float)((fmin(hi, fmax(lo, v)) - lo) / (hi - lo)) : 0;
+    RowView rv = {shown, fabs(v - def) < step * 0.01, !track, note, track ? &fraction : NULL};
     int s = row(key, label, desc, rv);
     if (!s) return false;
     int steps = g_held && (hi - lo) > 40 * step ? 10 : 1;   // held: ten steps at a time over a long range
-    double n = round(v / step) * step + (s == 2 ? step : s * step * steps);
+    double n = s == ROW_SLIDER_DRAG ? lo + round(fraction * (hi - lo) / step) * step
+                      : round(v / step) * step + (s == 2 ? step : s * step * steps);
+    if (manual_min > 0 && n > 0 && n < manual_min) n = s < 0 ? 0 : manual_min;
     if (s == 2 && n > hi + step * 0.01) n = lo;   // A / click past the top goes round; left / right stop at the ends
     n = n < lo ? lo : n > hi ? hi : n;
     if (fabs(n - v) < step * 0.01) return false;
@@ -373,6 +399,20 @@ bool opt_slider(const char *key, UiTextId label, float lo, float hi, UiTextId de
     // Landing on the fallback's value unsets the key (its line leaves totk.ini), so the row follows the fallback again.
     apply(key, fallback && fabs(n - cfg_double(fallback)) < step * 0.01 ? "" : out);
     return true;
+}
+
+bool opt_slider(const char *key, UiTextId label, float lo, float hi, UiTextId desc, float step, const char *fmt,
+                const char *note, const char *fallback) {
+    return slider_row(key, label, lo, hi, desc, step, fmt, note, fallback, false);
+}
+
+bool opt_slider_track(const char *key, UiTextId label, float lo, float hi, UiTextId desc, float step, const char *fmt) {
+    return slider_row(key, label, lo, hi, desc, step, fmt, NULL, NULL, true);
+}
+
+bool opt_auto_nits(const char *key, UiTextId label, float manual_min, float hi, UiTextId desc, float step,
+                   float automatic) {
+    return slider_row(key, label, 0, hi, desc, step, "%.0f", NULL, NULL, true, manual_min, automatic);
 }
 
 // ---- binding rows (the remapping rows of the Controls tab): a label and three cells, each its own nav item

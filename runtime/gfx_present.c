@@ -140,7 +140,7 @@ double gfx_window_refresh_hz(void) { return plat_cas32(&g_rate_mhz, 0, 0) / 1000
 static PlatRMutex g_pl;
 static VkSwapchainKHR g_sc;
 static VkFormat g_sc_fmt;
-static int g_sc_hdr;                        // HDR10 (TOTK_HDR, vk_hdr.c): PQ code values in Rec. 2020
+static int g_sc_hdr;                        // VK_HDR_* from vk_hdr_surface_format
 static VkExtent2D g_sc_ext;
 static int g_scaler;                        // the last present: 0 the game image 1:1, 1 scaled by the blit, 2 by FSR
 static uint32_t g_sc_n;
@@ -311,11 +311,15 @@ static uint64_t g_last_pid;                     // the last present ID presented
 static int g_reflex_mode = -1;   // 0=off, 1=on, 2=boost
 static uint32_t g_reflex_min_us = 1;
 
-static int reflex_mode_from_cfg(void) {
+static int reflex_mode_from_cfg(void) {   // called every present: the setting is read again only when one changes
+    static unsigned seen = ~0u;
+    static int mode;
+    unsigned version = cfg_version();
+    if (version == seen) return mode;
     const char *v = cfg_value("TOTK_REFLEX");
-    if (!v || !strcmp(v, "off") || !strcmp(v, "0")) return 0;
-    if (!strcmp(v, "boost") || !strcmp(v, "2")) return 2;
-    return 1;
+    mode = !v || !strcmp(v, "off") || !strcmp(v, "0") ? 0 : !strcmp(v, "boost") || !strcmp(v, "2") ? 2 : 1;
+    seen = version;
+    return mode;
 }
 
 static void reflex_apply_locked(void) {
@@ -622,7 +626,19 @@ static int build_swapchain(void) {
     if (!nf) return 0;
     // UNORM: the blit writes the bytes the game wrote (no sRGB encode). TOTK_HDR: HDR10 when the surface offers it.
     VkSurfaceFormatKHR sf = fmts[0];
-    int hdr = vk_hdr_surface_format(fmts, nf, &sf), found = hdr;
+    int hdr = VK_HDR_SDR;
+    if (vk_hdr_wanted()) {
+        // Windows drivers can advertise HDR surface formats even while the monitor is in SDR mode.
+        static int logged_monitor_sdr;
+        if (wsys_monitor_hdr() != 0) {
+            logged_monitor_sdr = 0;
+            hdr = vk_hdr_surface_format(fmts, nf, &sf);
+        } else if (!logged_monitor_sdr) {
+            rt_log("hdr: the window's monitor is in SDR mode, so the swapchain stays SDR");
+            logged_monitor_sdr = 1;
+        }
+    }
+    int found = hdr;
     for (uint32_t i = 0; i < nf && !found; i++)
         if (fmts[i].format == VK_FORMAT_B8G8R8A8_UNORM && fmts[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) { sf = fmts[i]; found = 1; }
     for (uint32_t i = 0; i < nf && !found; i++)
@@ -667,8 +683,15 @@ static int build_swapchain(void) {
     present_mode_created(ci.presentMode);
     g_sc_fmt = sf.format;
     g_sc_hdr = hdr;
+    if (hdr) {
+        float peak, white;
+        wsys_hdr_levels(&peak, &white);
+        vk_hdr_set_display_levels(peak, white);
+    } else {
+        vk_hdr_set_display_levels(0, 0);
+    }
     vk_hdr_set_active(hdr);
-    if (hdr) vk_hdr_metadata(g_sc, 1);
+    if (hdr == VK_HDR_HDR10) vk_hdr_metadata(g_sc, 1);
     g_sc_ext = ext;
     g_sc_n = MAX_IMAGES;
     vkGetSwapchainImagesKHR(c->device, g_sc, &g_sc_n, g_sc_img);
@@ -717,7 +740,7 @@ static void sync_barrier(VkCommandBuffer cb, VkImage img, VkImageLayout from, Vk
 
 static int ensure_capture_buffer(void) {
     VkCtx *c = vk_ctx();
-    VkDeviceSize need = (VkDeviceSize)g_sc_ext.width * g_sc_ext.height * 4;
+    VkDeviceSize need = (VkDeviceSize)g_sc_ext.width * g_sc_ext.height * (g_sc_hdr == VK_HDR_SCRGB ? 8 : 4);
     if (g_cap_buf && g_cap_size == need) return 1;
     free_capture();
     VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = need, .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
@@ -864,7 +887,7 @@ static void save_capture(const char *path) {
     uint8_t *px = malloc(n);
     if (!px) return;
     int bgra = g_sc_fmt == VK_FORMAT_B8G8R8A8_UNORM || g_sc_fmt == VK_FORMAT_B8G8R8A8_SRGB;
-    if (g_sc_hdr) vk_hdr_to_srgb8(g_cap_ptr, px, n / 4, g_sc_fmt == VK_FORMAT_A2R10G10B10_UNORM_PACK32);
+    if (g_sc_hdr) vk_hdr_to_srgb8(g_cap_ptr, px, n / 4, g_sc_fmt);
     else for (size_t i = 0; i < n; i += 4) {
         px[i] = g_cap_ptr[i + (bgra ? 2 : 0)];
         px[i + 1] = g_cap_ptr[i + 1];
@@ -904,6 +927,39 @@ void gfx_fit_rect(int cw, int ch, int dw, int dh, int out[4]) {
 static volatile int32_t g_hold;
 void gfx_present_hold(int on) { plat_xchg32(&g_hold, on != 0); }
 
+static void present_blit(VkCommandBuffer cb, VkImage src, VkImage dst, const int from[4], const int to[4],
+                         int general, int hdr10) {
+    VkImage dithered = hdr10 ? vk_hdr_dither(cb, src, VK_NULL_HANDLE, to) : VK_NULL_HANDLE;
+    const int whole[4] = {0, 0, to[2], to[3]};
+    if (dithered) {
+        src = dithered;
+        from = whole;
+    } else if (general) {
+        sync_barrier(cb, src, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                     VK_ACCESS_2_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+    }
+    VkImageBlit region = {
+        .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+        .srcOffsets = {{from[0], from[1], 0}, {from[0] + from[2], from[1] + from[3], 1}},
+        .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+        .dstOffsets = {{to[0], to[1], 0}, {to[0] + to[2], to[1] + to[3], 1}}};
+    vkCmdBlitImage(cb, src, general ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst,
+                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region, dithered ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
+    if (general && !dithered)
+        sync_barrier(cb, src, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT, 0,
+                     VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0);
+}
+
+static void draw_overlay(VkCommandBuffer cb, VkImageView view, VkAttachmentLoadOp load) {
+    VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = view,
+        .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, .loadOp = load, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
+    VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, g_sc_ext},
+                          .layerCount = 1, .colorAttachmentCount = 1, .pColorAttachments = &ca};
+    vkCmdBeginRendering(cb, &ri);
+    menu_overlay_draw(cb);
+    vkCmdEndRendering(cb);
+}
+
 // pair: 0 a present of its own; 1 frame generation's generated picture, the first of a pair; 2 the game's frame after
 // it, which leaves the first blit's present waiting in front of its own and draws the menu as that blit laid it out.
 // Returns 1 when the blit was submitted.
@@ -942,7 +998,7 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) goto out;     // lost, not ready: skip the frame
     if (r == VK_SUBOPTIMAL_KHR) plat_xchg32(&g_dirty, 1);
     vkResetFences(c->device, 1, &g_fence[slot]);
-    if (g_sc_hdr) vk_hdr_metadata(g_sc, 0);   // a changed peak or white goes to the display
+    if (g_sc_hdr == VK_HDR_HDR10) vk_hdr_metadata(g_sc, 0);   // a changed peak or white goes to the display
     if (g_th_pending[slot]) {   // that fence has signalled: the thumbnail its submission wrote is complete
         g_th_tag[g_th_pending[slot] % (uint64_t)g_th_n] = g_th_pending[slot];
         g_th_pending[slot] = 0;
@@ -968,7 +1024,22 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
                   menu_overlay_frame(__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), &mt, &menu_shot);
         g_overlay_on = overlay;
     }
-    int cap = (g_capture || menu_shot) && ensure_capture_buffer();
+    static const char *hdr_capture;
+    static double hdr_capture_at;
+    static int hdr_capture_ready, hdr_capture_done;
+    if (!hdr_capture_ready) {
+        hdr_capture_ready = 1;
+        hdr_capture = cfg_get("TOTK_HDR_CAPTURE");
+        const char *at = cfg_get("TOTK_HDR_CAPTURE_AT");
+        if (at) {
+            char *end;
+            double seconds = strtod(at, &end);
+            if (end != at && !*end && seconds >= 0 && seconds <= 86400) hdr_capture_at = seconds;
+        }
+    }
+    int save_hdr = g_sc_hdr && pair != 1 && hdr_capture && *hdr_capture && !hdr_capture_done &&
+                   (double)frame_step_world_us() >= hdr_capture_at * 1e6;
+    int cap = (g_capture || menu_shot || save_hdr) && ensure_capture_buffer();
     int thumb = pair != 1 && g_th_n && ensure_thumbs();   // the flight recorder keeps the game's frames
 
     VkCommandBuffer cb = g_cb[slot];
@@ -988,61 +1059,55 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
         for (int i = 0; i < 4; i++) g_pic[i] = (float)to[i] / (float)(i & 1 ? g_sc_ext.height : g_sc_ext.width);
         __atomic_store_n(&g_pic_ok, 1, __ATOMIC_RELEASE);
     }
-    if (to[2] != (int)g_sc_ext.width || to[3] != (int)g_sc_ext.height) {   // black bars beside or above and below it
-        VkClearColorValue black = {.float32 = {0, 0, 0, 1}};
-        VkImageSubresourceRange all = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        vkCmdClearColorImage(cb, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &all);
-        sync_barrier(cb, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                     VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
-                     VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    VkImageView menu_view = overlay && g_sc_hdr ? vk_hdr_ui_target(cb, g_sc_ext.width, g_sc_ext.height) : VK_NULL_HANDLE;
+    if (overlay && g_sc_hdr && !menu_view) overlay = 0;
+    if (menu_view) draw_overlay(cb, menu_view, VK_ATTACHMENT_LOAD_OP_CLEAR);
+
+    // A float-backed window stays linear if the monitor switches to SDR before the game recreates the textures.
+    int encode_sdr = !g_sc_hdr && fmt == VK_FORMAT_R16G16B16A16_SFLOAT && vk_hdr_wanted();
+    int scaled = 0;
+    VkImage linear = general && ((g_sc_hdr && vk_hdr_linear_enabled()) || encode_sdr)
+        ? vk_hdr_present_linear(cb, slot, src, fmt, w, h, rect, (int)g_sc_ext.width, (int)g_sc_ext.height, to,
+                                g_sc_hdr, g_sc_fmt, menu_view != VK_NULL_HANDLE, &scaled)
+        : VK_NULL_HANDLE;
+    if (linear) {
+        const int whole[4] = {0, 0, (int)g_sc_ext.width, (int)g_sc_ext.height};
+        present_blit(cb, linear, dst, whole, whole, 1, 0);
+        g_scaler = scaled ? 2 : cw != to[2] || ch != to[3];
+    } else {
+        if (to[2] != (int)g_sc_ext.width || to[3] != (int)g_sc_ext.height) {   // black bars beside or above and below it
+            VkClearColorValue black = {.float32 = {0, 0, 0, 1}};
+            VkImageSubresourceRange all = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            vkCmdClearColorImage(cb, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &all);
+            sync_barrier(cb, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                         VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                         VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        }
+        // Colour adjustment (TOTK_COLOR_*, vk_color.c), or on an HDR10 swapchain the PQ encode (vk_hdr.c; the adjustment is
+        // for SDR): a copy of the crop takes the game image's place below
+        VkImage graded = !general ? VK_NULL_HANDLE : g_sc_hdr ? vk_hdr_encode(cb, slot, src, fmt, rect)
+                                                             : vk_color_record(cb, slot, src, fmt, rect);
+        const int grect[4] = {0, 0, cw, ch};
+        VkImage psrc = graded ? graded : src;
+        VkFormat pfmt = graded ? VK_FORMAT_R16G16B16A16_SFLOAT : fmt;
+        const int *prect = graded ? grect : rect;
+        // FSR (TOTK_UPSCALER) when the picture's rectangle is larger than the crop; else the bilinear blit
+        int hdr_output = graded ? g_sc_hdr : VK_HDR_SDR;
+        int fsr = general && vk_fsr_record(cb, slot, psrc, pfmt, graded ? cw : w, graded ? ch : h, prect, dst, to, hdr_output);
+        g_scaler = fsr ? 2 : cw != to[2] || ch != to[3];
+        if (!fsr) present_blit(cb, psrc, dst, prect, to, general, hdr_output == VK_HDR_HDR10);
     }
-    // Colour adjustment (TOTK_COLOR_*, vk_color.c), or on an HDR10 swapchain the PQ encode (vk_hdr.c; the adjustment is
-    // for SDR): a copy of the crop takes the game image's place below
-    VkImage graded = !general ? VK_NULL_HANDLE : g_sc_hdr ? vk_hdr_encode(cb, slot, src, fmt, rect)
-                                                         : vk_color_record(cb, slot, src, fmt, rect);
-    const int grect[4] = {0, 0, cw, ch};
-    VkImage psrc = graded ? graded : src;
-    VkFormat pfmt = graded ? VK_FORMAT_R16G16B16A16_SFLOAT : fmt;
-    const int *prect = graded ? grect : rect;
-    // FSR (TOTK_UPSCALER) when the picture's rectangle is larger than the crop; else the bilinear blit
-    int fsr = general && vk_fsr_record(cb, slot, psrc, pfmt, graded ? cw : w, graded ? ch : h, prect, dst, to);
-    g_scaler = fsr ? 2 : cw != to[2] || ch != to[3];
-    if (!fsr) {
-        if (general)   // a GENERAL source (vk_texture.c images): earlier submissions' writes become visible to the blit here
-            sync_barrier(cb, psrc, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
-                         VK_ACCESS_2_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
-        VkImageBlit region = {
-            .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
-            .srcOffsets = {{prect[0], prect[1], 0}, {prect[0] + cw, prect[1] + ch, 1}},
-            .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstOffsets = {{to[0], to[1], 0}, {to[0] + to[2], to[1] + to[3], 1}}};
-        vkCmdBlitImage(cb, psrc, general ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst,
-                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region, VK_FILTER_LINEAR);
-        if (general)   // later submissions that write the source wait for the blit's read
-            sync_barrier(cb, psrc, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT, 0,
-                         VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0);
-    }
-    // last: the image's layout, and the stage and access of its last write, as each step leaves it
+    // Last layout, stage and access after each step that writes to the swapchain.
     VkImageLayout last = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     VkPipelineStageFlags2 last_stage = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
     VkAccessFlags2 last_write = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-    // HDR10: the menu goes into vk_hdr.c's RGBA8 image, which is then blended onto the swapchain image at the HUD's white
-    VkImageView menu_view = overlay && g_sc_hdr ? vk_hdr_ui_target(cb, g_sc_ext.width, g_sc_ext.height) : VK_NULL_HANDLE;
-    if (overlay && g_sc_hdr && !menu_view) overlay = 0;
-    if (overlay) {
+    // Linear HDR already composited the menu. SDR draws over its swapchain, as does the HDR fallback.
+    if (overlay && (!linear || !g_sc_hdr)) {
         sync_barrier(cb, dst, last, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, last_stage, last_write,
                      VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                      VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
-        VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
-                                        .imageView = menu_view ? menu_view : g_sc_view[idx],
-                                        .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                                        .loadOp = menu_view ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD,
-                                        .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
-        VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, g_sc_ext}, .layerCount = 1,
-                              .colorAttachmentCount = 1, .pColorAttachments = &ca};
-        vkCmdBeginRendering(cb, &ri);
-        menu_overlay_draw(cb);
-        vkCmdEndRendering(cb);
         if (menu_view) vk_hdr_ui_compose(cb, g_sc_view[idx], g_sc_fmt, g_sc_ext.width, g_sc_ext.height);
+        else draw_overlay(cb, g_sc_view[idx], VK_ATTACHMENT_LOAD_OP_LOAD);
         last = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         last_stage = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
         last_write = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
@@ -1097,13 +1162,18 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
         rt_log("gfx: present submit failed (%d)", (int)r);
     }
     g_frame++;
-    if (cap) {
-        vkWaitForFences(c->device, 1, &g_fence[slot], VK_TRUE, 5000000000ull);
-        vmaInvalidateAllocation(c->vma, g_cap_alloc, 0, VK_WHOLE_SIZE);
+    if (cap && r == VK_SUCCESS &&
+        vkWaitForFences(c->device, 1, &g_fence[slot], VK_TRUE, 5000000000ull) == VK_SUCCESS &&
+        vmaInvalidateAllocation(c->vma, g_cap_alloc, 0, VK_WHOLE_SIZE) == VK_SUCCESS) {
         g_cap_w = (int)g_sc_ext.width;
         g_cap_h = (int)g_sc_ext.height;
         g_cap_valid = 1;
         if (menu_shot) save_capture(menu_shot);
+        if (save_hdr && r == VK_SUCCESS) {
+            hdr_capture_done = 1;
+            if (!vk_hdr_save_capture(hdr_capture, g_cap_ptr, (uint32_t)g_cap_w, (uint32_t)g_cap_h, g_sc_fmt))
+                rt_log("hdr: capture failed for %s", hdr_capture);
+        }
     }
 out:
     plat_rmutex_unlock(&g_pl);
@@ -1199,6 +1269,9 @@ void gfx_window_release_vk(void) {
         if (g_sc) vkDestroySwapchainKHR(c->device, g_sc, NULL);
         if (g_surface) vkDestroySurfaceKHR(c->instance, g_surface, NULL);
         g_sc = VK_NULL_HANDLE; g_surface = VK_NULL_HANDLE; g_pool = VK_NULL_HANDLE; g_sc_n = 0;
+        g_sc_hdr = VK_HDR_SDR;
+        vk_hdr_set_active(VK_HDR_SDR);
+        vk_hdr_set_display_levels(0, 0);
         g_started = 0;     // the window and its thread stay; the next gfx_window_start makes a new surface
     }
     plat_rmutex_unlock(&g_pl);

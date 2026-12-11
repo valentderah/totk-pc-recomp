@@ -211,6 +211,34 @@ Many rows below are developer tools that only act together with another setting 
 | `wb_exact` (default `1`) | `0` decides write-back of GPU-written textures by page only. | A target that shares a page with data the CPU writes can go unwritten, so a name label next to the reticle can blink. | Caution |
 | `wb_merge` (default `1`) | `0` copies GPU-written ranges back as plain copies instead of writing word by word the words that changed; with `shadow = 1` it also leaves ranges the GPU has yet to write back out of the copy into the shadow. | In mirror memory mode, and with `shadow = 1`, the GPU's copy can overwrite words the CPU wrote, which breaks effects such as falling rain and waterfall splashes. | Caution |
 
+## HDR gradient precision
+
+| Setting | Effect |
+|---|---|
+| `hdr_format` (default `auto`) | HDR output preference. Auto prefers HDR10 with scRGB available as a fallback. Choose `scrgb` to prefer a floating-point linear signal and bypass the 10-bit PQ step. Takes effect after restart. |
+| `hdr_scene_fp16` (default `1`) | On an active HDR10 swapchain, eligible GPU-only R11G11B10F render targets use RGBA16F. The blue channel goes from 5 to 10 mantissa bits before tone mapping. Requires Vulkan format support and uses up to twice the storage for those targets. The contact-shadow pass supports both formats. The game's storage-image targets retain their declared format. Set to `0` to compare with the packed scene. Takes effect after restart. |
+| `hdr_dither` (default `1`) | Stochastically rounds the HDR10 picture to adjacent PQ codes after scaling or sharpening. The screen-space pattern is stable between frames. Set to `0` to compare with ordinary rounding. Applies immediately. |
+| `hdr_dither_strength` (default `100`) | Sets the amount of HDR10 output dithering in percent. Zero uses ordinary rounding. Applies immediately. |
+| `hdr_highlight_boost` (default `100`) | Scales the HDR extension above game white, from 0 to 200 percent. Applies immediately. |
+| `hdr_color_expansion` (default `0`) | Moves highly saturated HDR colours toward Display P3, from 0 to 100 percent. Applies immediately. |
+
+F1 → Screen shows the picture controls for the active output. A peak of 0 uses the active monitor's reported peak
+on Windows, with a 1000-nit fallback. Game or HUD brightness at 0 uses Windows SDR white, with a 203-nit fallback.
+Manual values apply live. The Game and HUD controls can each override the automatic white independently.
+
+Use Calibration pattern in F1 → Screen, or set `hdr_pattern` to `near-black` or `peak`. Choose Off to return to the game.
+The near-black patches from left to right are 0, 0.02, 0.05, 0.1, 0.2, 0.5, 1 and 2 nits. The peak patches
+are 25%, 50%, 75%, 90%, 100%, 110%, 125% and 150% of the selected peak, capped at 10,000 nits. They bypass
+the game's tone curve so the display's own clipping and black level are visible.
+
+`TOTK_HDR_CAPTURE=<path prefix>` exports one HDR swapchain frame during gameplay. Set
+`TOTK_HDR_CAPTURE_AT=<world seconds>` to choose the first eligible frame at or after that time.
+The PFM contains linear Rec.709 RGB in absolute nits. The false-colour PNG shows luminance up to Game brightness
+in grey, up to four times Game brightness from yellow to red, and above that in magenta. The log includes
+mean luminance, peak luminance, and the fraction above Game brightness. The parent directory must exist.
+
+`TOTK_HDR_LINEAR=0` selects the previous HDR present path and skips float window promotion for comparisons.
+
 ## Motion vectors and DLSS
 
 | Setting | What it does | Effect of changing it | Safety |
