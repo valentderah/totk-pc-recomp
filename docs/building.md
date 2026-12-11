@@ -79,7 +79,8 @@ of them.
    .venv-py314\Scripts\python tools\extract.py
    ```
 
-   `--skip-base-romfs` leaves out the base game's 17 GB RomFS image (`extracted0omfs`): no build step reads it, and
+   `--skip-base-romfs` leaves out the base game's 17 GB RomFS image (`extracted0
+omfs`): no build step reads it, and
    the update merge verifies what it takes from the base game file. Only a build of 1.0.0 itself needs it.
 
 4. Shader translator (no game files; again after a change to its sources, and `tools\make_release.py` stops on an older
@@ -97,6 +98,12 @@ of them.
    .venv-py314\Scripts\python tools\make_romfs_patches.py --version <ver>
    .venv\Scripts\python tools\build_game.py --version <ver>
    ```
+
+   Two speedups are on by default and keep the results bit for bit: `gen.py` binds each PLT stub of a game module to
+   the function its symbol resolves to, so a call through the PLT skips `rt_dispatch` while the GOT holds that
+   function (`runtime/pltdirect.h`; at boot `rt_plt_check` logs a `plt-direct:` line per module), and `build_game.py`
+   compiles the generated code with `RT_FPFORM`, cheaper exact forms of the FP result check and FPCR tests
+   (`runtime/simd_fp.h`). `gen.py --no-plt-direct` and `build_game.py --no-fpform` turn them off for A/B builds.
 
    `--cpu v2` targets x86-64-v2 (SSE4.2, no AVX2/FMA) for older CPUs; the default `v3` needs AVX2. The v2 build links
    `runtime/fma.c`, a correctly rounded software fma the FP lowering needs, and runs slower. Inline assembly,
@@ -274,7 +281,9 @@ change passes these, all run with `.venv`:
 | `tests\diff\atomic.py` | exclusive load/store sequences and ARMv8.1 atomics | no |
 | `tests\diff\func.py` | whole functions as the generator emits them, loops, jump tables and calls included (calls go to a stub that checks the registers at the call) | yes |
 | `tests\flags_check.py` | the function-local flag helpers of `runtime\cpu.h` against its packed ones | no |
-| `tests\excl_mt.py` | the exclusive monitor helpers under contention and ABA, on several threads | no |
+| `tests\fpslim_check.py` | the scalar and vector FP ops of `runtime\simd_fp.h` against those of an earlier commit (`--base`, read from git), bit for bit under every FPCR.FZ/DN/RMode | no |
+| `tests\fpform_check.py` | the `RT_FPFORM` forms of the FP helpers (on in every `build_game.py` build) against the plain ones (`--no-fpform`), bit for bit, under every FPCR.FZ/DN/RMode, at -O1 and -O2; the s2d form relies on the CPU reading a denormal as zero under MXCSR.DAZ, so run it once on each CPU family | no |
+| `tests\excl_mt.py` | the exclusive monitor helpers under contention and a value change by another thread, on several threads; ABA (X->Y->X) is reported as the known limit of the compare-and-swap monitor, not checked | no |
 | `tests\jumptables_check.py` | `recomp/jumptables.py` against a Unicorn oracle; must report 0 disagreements, on 1.4.3 too | yes |
 
 A `--cpu v2` build passes the same differential tests with `--cflags=-march=x86-64-v2`; they compile `runtime/fma.c`

@@ -56,11 +56,20 @@ static void vk_ahead_frame_lag(uint64_t asked, uint64_t lagged, int behind) {
     lag_calls++, lag_asked = asked, lag_value = lagged, lag_behind = behind;
 }
 static void vk_ahead_frame_done(int ok) { assert(lag_calls == 1); done_calls++, done_ok = ok; }
+// vk_exec_xfer.c vk_counter_frame: the frame wait with the switch on bounds the timestamps the game reads
+static int counter_frames;
+static void vk_counter_frame(void) { counter_frames++; }
 static int mirror;
 static int vk_mem_shadow_on(void) { return shadow; }
 static int vk_mem_mirror_on(void) { return mirror; }
 static uint64_t nvn_fence_last(void) { return last; }
 static void rt_log(const char *format, ...) { (void)format; }
+static const char *cfg_get(const char *name) { (void)name; return NULL; }
+static int rt_knob(const char *name, const char *def) { (void)name; return atoi(def); }
+static int rt_ab(void) { return 0; }
+#define RT_KNOB_ON(mode) ((mode) == 2 ? rt_ab() : (mode))
+static uint64_t kern_now_ns(void) { return 0; }
+static void plat_pause(void) {}
 // The patch table: set qstamp exists on 1.4.3 only and starts as TOTK_SYNC_AHEAD says (runtime/patches.c).
 static int qstamp_on;
 static int rt_patch_set(const char *name) { return !strcmp(name, "qstamp") && rt_game_version == 143 ? 20 : -1; }
@@ -116,11 +125,13 @@ int main(int argc, char **argv) {
         relaxed_cases += relaxed; polls += timeout == 0; other_waits += lr != site;
         if (relaxed) target = late;
         replay_calls = shadow_calls = sync_calls = wait_calls = oneshot_calls = 0;
-        entry_calls = lag_calls = done_calls = 0;
+        entry_calls = lag_calls = done_calls = counter_frames = 0;
         synced = waited = waited_timeout = replay_value = UINT64_MAX;
         pa_guard = 0;
         Cpu cpu = {0}; cpu.x[0] = (uintptr_t)&sync; cpu.x[1] = timeout; cpu.x[30] = lr;
         nvnSyncWait(&cpu);
+        // once per fenced frame wait with the switch on, at either exit; never for a poll, another wait or check mode
+        assert(counter_frames == (on && sync.fenced && timeout && lr == site));
         assert(replay_calls == relaxed && shadow_calls == relaxed);
         assert(oneshot_calls == oneshot_asked);
         if (oneshot_asked) assert(oneshot_lo == 20 && oneshot_hi == sync.fence);

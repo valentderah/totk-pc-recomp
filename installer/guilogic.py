@@ -42,7 +42,8 @@ LANG_ZH_HANT = (0x0404, 0x0c04, 0x1404)
 PRIMARY_LANGS = {0x04: 'zh-Hans', 0x19: 'ru', 0x07: 'de', 0x0c: 'fr', 0x0a: 'es', 0x10: 'it', 0x13: 'nl', 0x11: 'ja',
                  0x12: 'ko', 0x2a: 'vi'}
 # window language -> the game language the form starts with (default_game_language)
-GAME_LANGUAGE_FOR_UI = {'ru': 'ru', 'de': 'de', 'fr': 'fr', 'es': 'es', 'it': 'it', 'nl': 'nl', 'ja': 'ja'}
+GAME_LANGUAGE_FOR_UI = {'ru': 'ru', 'pt-BR': 'pt-BR', 'de': 'de', 'fr': 'fr', 'es': 'es', 'it': 'it', 'nl': 'nl',
+                        'ja': 'ja'}
 
 
 def load_texts(lang):
@@ -107,8 +108,16 @@ def ui_language_for_locale(loc):
     pt_BR, Traditional Chinese for zh_TW, zh_HK, zh_MO and zh_Hant, Simplified Chinese for other Chinese, else
     English."""
     loc = loc.lower().replace('-', '_')
-    if loc.startswith('pt_br'):
-        return 'pt-BR'
+    parts = loc.split('.')[0].split('@')[0].split('_')
+    if parts[0] == 'pt':
+        region = ''
+        for part in parts[1:]:
+            if len(part) == 1:   # extensions/private use do not select the region
+                break
+            if (len(part) == 2 and part.isalpha()) or (len(part) == 3 and part.isdigit()):
+                region = part
+                break
+        return 'pt-BR' if region == 'br' else 'en'
     lang = loc.split('_')[0].split('.')[0]
     parts = loc.split('.')[0].split('@')[0].split('_')
     if parts[0] == 'zh':
@@ -140,7 +149,8 @@ def default_game_language(ui):
     """The game language the form starts with: the window's own when the game has it. A Chinese or Korean window
     still starts with English: that game text needs the Switch shared fonts (ini.NEED_SHARED_FONTS), which the setup
     extracts only from a firmware folder, and the game stops when they are missing; the player can still pick it.
-    The game has no Brazilian Portuguese, so that window starts with English too."""
+    A Brazilian Portuguese window starts with pt-BR: 1.4.3 has that text, and on an older build, which lacks it, the
+    game reads pt-BR as en-US (runtime/ov_system.c ov_language)."""
     return GAME_LANGUAGE_FOR_UI.get(ui, 'en-US')
 
 
@@ -204,7 +214,7 @@ class Form:
                     found.append(f'ui.need_{name}')
                 elif not Path(value).is_file():
                     found.append(f'ui.missing_{name}')
-            if self.lang not in ini.LANGUAGES:
+            if self.lang not in ini.LANGUAGE_CHOICES:
                 found.append('ui.need_lang')
         else:
             for name in ('base', 'update', 'keys'):

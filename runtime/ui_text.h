@@ -315,7 +315,9 @@ typedef enum {
     UI_LW_FAILED, UI_LW_FAILED_HINT, UI_LW_VERSION /* "v%s, game %s" */, UI_LW_COUNT, UI_LW_LEFT_ITEMS,
     UI_LW_LEFT_SEC, UI_LW_LEFT_MIN, UI_LW_LEFT_FEW, UI_LW_ALSO, UI_LW_GAME_SEC, UI_LW_GAME_MIN, UI_LW_GAME_SOON,
     UI_LW_ELAPSED, UI_LW_DETAILS, UI_LW_HIDE, UI_LW_COPY, UI_LW_COPIED, UI_LW_CLOSE, UI_LW_THOUSANDS,
-    UI_MENU_LAST_ID = UI_LW_THOUSANDS,
+    UI_MENU_DRAW_DISTANCE, UI_MENU_DRAW_DISTANCE_DESC,
+    UI_MENU_DRAW_DISTANCE_SUBTLE, UI_MENU_DRAW_DISTANCE_BALANCED, UI_MENU_DRAW_DISTANCE_EXTENDED,
+    UI_MENU_LAST_ID = UI_MENU_DRAW_DISTANCE_EXTENDED,
     UI_TEXT_COUNT
 } UiTextId;
 
@@ -329,6 +331,9 @@ const char *ui_text(UiTextId id);
 // The same for an explicit catalog language ("en", "ja", "fr", "de", "it", "es", "nl", "pt", "ru", "zh-Hans",
 // "zh-Hant", "ko", "pt-BR"); an empty entry gives the English text.
 const char *ui_text_in(const char *lang, UiTextId id);
+// The catalog language the menu is drawn in (the row menu_text uses): the font builder merges that language's system
+// font first, so its glyphs win on the code points two system fonts share (ui/menu.cpp fonts_up).
+const char *menu_text_lang(void);
 // Calls visit(ctx, text) for every string the row of lang has its own text for (an id that falls back to English is not
 // visited): the font builder covers the glyphs of the text a language shows (ui/menu.cpp).
 void ui_text_visit(const char *lang, void (*visit)(void *ctx, const char *text), void *ctx);
@@ -349,6 +354,3 @@ int ui_text_game_langs(int game_version, UiGameLang *out, int max);
 // "zh-Hant", "de", "fr", "es", "it", "nl", "ja", "ko", "vi"); unset, the system UI language when the catalog has menu
 // text for it, else English. Follows a live change of the setting.
 const char *menu_text(UiTextId id);
-// The catalog language menu_text reads now ("en", "zh-Hant", ...): the font atlas puts that language's CJK font first
-// (ui/menu.cpp fonts_up).
-const char *menu_text_lang(void);

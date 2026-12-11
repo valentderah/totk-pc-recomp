@@ -162,9 +162,19 @@ static const char *const text_en[UI_TEXT_COUNT] = {
                                   "away. Spreads the shadow map over more ground: raise Shadow resolution with it. "
                                   "Takes effect at the next start.",
     [UI_MENU_GRASS_RANGE] = "Grass range",
-    [UI_MENU_GRASS_RANGE_DESC] = "How far around the camera grass grows (the game's: 62.5 m). Higher keeps the "
-                                 "grass in meadows further out instead of growing it in just in front of you; lower "
-                                 "draws less of it. Takes effect at the next start.",
+    [UI_MENU_GRASS_RANGE_DESC] = "How far around the camera grass grows (the game's: 62.5 m). Higher keeps the grass "
+                                 "in meadows further out instead of growing it in just in front of you; lower draws "
+                                 "less of it. On game version 1.4.3 it also moves where grass blades pop in: blades "
+                                 "reach the square root of the setting as far (twice as far at 400 %), and high values "
+                                 "draw more far grass, which costs CPU and GPU time. Takes effect at the next start.",
+    [UI_MENU_DRAW_DISTANCE] = "Draw distance",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "How far the game keeps static scenery (terrain props, trees, rocks, ruins, caves) alive. "
+                                   "Higher scales the display and load radii (1.20x, 1.35x, 1.50x) and widens the LOD middle "
+                                   "band (50 -> 60, 70, 80 m). Display radius capped at 1000 m; load radius at least 20 m "
+                                   "beyond display and capped at 1050 m. Takes effect at the next start.",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "Subtle (1.20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "Balanced (1.35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "Extended (1.50x)",
     [UI_MENU_DLSS_PRESET] = "DLSS model",
     [UI_MENU_DLSS_PRESET_DESC] = "Which DLSS model runs. Automatic follows NVIDIA's advice per mode: K for DLAA, Quality "
                                  "and Balanced, M for Performance, L for Ultra Performance. J: slightly less ghosting "
@@ -844,8 +854,18 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
                                   "разрешение теней. Действует после перезапуска.",
     [UI_MENU_GRASS_RANGE] = "Дальность травы",
     [UI_MENU_GRASS_RANGE_DESC] = "Как далеко вокруг камеры растёт трава (в игре 62,5 м). Выше: трава на лугах видна "
-                                 "дальше и не вырастает прямо перед вами; ниже: травы меньше. Действует после "
-                                 "перезапуска.",
+                                 "дальше и не вырастает прямо перед вами; ниже: травы меньше. В версии игры 1.4.3 "
+                                 "настройка также отодвигает место, где появляются травинки: они видны на корень из "
+                                 "значения дальше (вдвое дальше при 400 %), а высокие значения рисуют больше дальней "
+                                 "травы и нагружают процессор и видеокарту. Действует после перезапуска.",
+    [UI_MENU_DRAW_DISTANCE] = "Дальность отрисовки",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "Как далеко игра сохраняет статичную сцену (объекты ландшафта, деревья, камни, руины, пещеры). "
+                                   "Выше: масштабирует радиусы отображения и загрузки (1,20x, 1,35x, 1,50x) и расширяет "
+                                   "средний LOD-диапазон (50 -> 60, 70, 80 м). Радиус отображения ограничен 1000 м; "
+                                   "радиус загрузки как минимум 20 м за отображением и ограничен 1050 м. Действует после перезапуска.",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "Тонкий (1,20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "Сбалансированный (1,35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "Расширенный (1,50x)",
     [UI_MENU_DLSS_PRESET] = "Модель DLSS",
     [UI_MENU_DLSS_PRESET_DESC] = "Какая модель DLSS работает. «Автоматически» следует совету NVIDIA для каждого режима: K "
                                  "для DLAA, «Качества» и «Баланса», M для «Производительности», L для «Макс. "
@@ -1992,7 +2012,19 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_GRASS_RANGE] = "Alcance da grama",
     [UI_MENU_GRASS_RANGE_DESC] = "Até onde a grama cresce ao redor da câmera (62,5 m no jogo). Mais alto mantém a "
                                  "grama dos campos mais longe em vez de ela surgir logo à sua frente; mais baixo "
-                                 "desenha menos grama. Vale no próximo início.",
+                                 "desenha menos grama. Na versão 1.4.3 do jogo também afasta o ponto onde as folhas de "
+                                 "grama surgem: elas vão a raiz quadrada do valor mais longe (o dobro a 400 %), e "
+                                 "valores altos desenham mais grama distante, o que custa tempo de CPU e de GPU. Vale "
+                                 "no próximo início.",
+    [UI_MENU_DRAW_DISTANCE] = "Alcance de renderização",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "Até onde objetos estáticos do cenário (árvores, rochas, ruínas e cavernas) "
+                                   "permanecem visíveis. Níveis mais altos aumentam a distância de exibição e "
+                                   "carregamento (1,20x, 1,35x, 1,50x) e ampliam a faixa de LOD médio (de 50 para 60, "
+                                   "70 ou 80 m), com limite de 1000 m para exibição e 1050 m para carregamento. Vale "
+                                   "no próximo início.",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "Sutil (1,20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "Equilibrado (1,35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "Estendido (1,50x)",
     [UI_MENU_CONTACT_SHADOWS] = "Sombras de contato",
     [UI_MENU_CONTACT_SHADOWS_DESC] = "Pequenas sombras do sol que os mapas de sombra não pegam: nos pés, sob pedras, "
                                      "na grama e em dobras. Traçadas na tela depois da iluminação. Vale no próximo "
@@ -2792,7 +2824,13 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_SHADOW_RANGE] = "阴影级联范围",
     [UI_MENU_SHADOW_RANGE_DESC] = "把阴影变柔和的分界（游戏中为 20、40、80 和 160 米）推得更远。阴影贴图会覆盖更大的地面，请同时提高阴影分辨率。下次启动时生效。",
     [UI_MENU_GRASS_RANGE] = "草地范围",
-    [UI_MENU_GRASS_RANGE_DESC] = "镜头周围长草的距离（游戏中为 62.5 米）。调高后草地延伸得更远，不会在你面前才长出来；调低则少画一些草。下次启动时生效。",
+    [UI_MENU_GRASS_RANGE_DESC] = "镜头周围长草的距离（游戏中为 62.5 米）。调高后草地延伸得更远，不会在你面前才长出来；调低则少画一些草。在游戏 1.4.3 版本中，它还会推远草叶突然出现的位置：草叶可见距离为设定值的平方根倍（400% 时为两倍），"
+                                 "设定值较高时会绘制更多远处的草，占用更多 CPU 和 GPU 时间。下次启动时生效。",
+    [UI_MENU_DRAW_DISTANCE] = "绘制距离",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "游戏保留静态场景（地形道具、树木、岩石、废墟、洞穴）的距离。调高后缩放显示与加载半径（1.20x、1.35x、1.50x）并扩展中间 LOD 带（50 -> 60、70、80 米）。显示半径上限 1000 米；加载半径至少比显示半径多 20 米且上限 1050 米。下次启动时生效。",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "微弱 (1.20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "平衡 (1.35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "扩展 (1.50x)",
     [UI_MENU_CONTACT_SHADOWS] = "接触阴影",
     [UI_MENU_CONTACT_SHADOWS_DESC] = "阴影贴图遗漏的细小太阳阴影：脚下、石头下、草丛和褶皱中。在光照之后于屏幕空间追踪。下次启动时生效。",
     [UI_MENU_PCSS] = "柔和阴影",
@@ -2902,6 +2940,11 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
 };
 
 static const char *const text_zh_hant[UI_TEXT_COUNT] = {
+    [UI_MENU_DRAW_DISTANCE] = "繪製距離",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "遊戲保留靜態場景（地形物件、樹木、岩石、遺跡、洞穴）的距離。較高的設定會放大顯示和載入半徑（1.20、1.35、1.50 倍），並擴大 LOD 的中距離範圍（50 公尺提高至 60、70、80 公尺）。顯示半徑上限為 1000 公尺；載入半徑至少多出 20 公尺，上限為 1050 公尺。下次啟動時生效。",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "小幅（1.20 倍）",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "平衡（1.35 倍）",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "延伸（1.50 倍）",
     SWKBD("文字輸入", "請輸入名字", "馬兒", "確定", "取消", "手把：A 確定，B 取消"),
 
     [UI_MENU_VERT_PLUS] = "保持 16:9 寬度",
@@ -3829,7 +3872,18 @@ static const char *const text_de[UI_TEXT_COUNT] = {
     [UI_MENU_GRASS_RANGE] = "Grasreichweite",
     [UI_MENU_GRASS_RANGE_DESC] = "Wie weit um die Kamera herum Gras wächst (im Spiel 62,5 m). Höher hält das Gras auf "
                                  "Wiesen weiter draußen, statt es erst direkt vor dir wachsen zu lassen; niedriger "
-                                 "zeichnet weniger davon. Wirkt beim nächsten Start.",
+                                 "zeichnet weniger davon. In Spielversion 1.4.3 verschiebt es auch die Stelle, an der "
+                                 "Grashalme auftauchen: Sie reichen um die Wurzel des Werts weiter (bei 400 % doppelt "
+                                 "so weit), und hohe Werte zeichnen mehr fernes Gras, was CPU- und GPU-Zeit kostet. "
+                                 "Wirkt beim nächsten Start.",
+    [UI_MENU_DRAW_DISTANCE] = "Zeichendistanz",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "Wie weit das Spiel statische Szenerie (Geländeobjekte, Bäume, Felsen, Ruinen, Höhlen) "
+                                   "lädt. Höher skaliert Anzeige- und Laderadius (1,20x, 1,35x, 1,50x) und verbreitert "
+                                   "das mittlere LOD-Band (50 -> 60, 70, 80 m). Anzeigeradius max. 1000 m; Laderadius "
+                                   "mind. 20 m über Anzeigeradius und max. 1050 m. Wirkt beim nächsten Start.",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "Subtil (1,20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "Ausgewogen (1,35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "Erweitert (1,50x)",
     [UI_MENU_DLSS_PRESET] = "DLSS-Modell",
     [UI_MENU_DLSS_PRESET_DESC] = "Welches DLSS-Modell läuft. Automatisch folgt der Empfehlung von NVIDIA je Modus: K "
                                  "für DLAA, Qualität und Ausgewogen, M für Leistung, L für Ultra-Leistung. J: etwas "
@@ -4577,6 +4631,33 @@ static const char *const text_de[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_CODE_OVERRIDDEN] = "%u seiner Codepatch-Stellen werden von %s überschrieben, das weiter oben in der "
                                      "Liste steht.",
     [UI_MENU_MODS_OVERRIDES_CODE] = "Er überschreibt %u Codepatch-Stellen von %s, das weiter unten in der Liste steht.",
+    // The loading window (loadwin_win.c)
+    [UI_LW_STAGE_START] = "Wird vorbereitet",
+    [UI_LW_STAGE_GPU] = "Grafik wird gestartet",
+    [UI_LW_STAGE_FILES] = "Spieldateien werden vorbereitet",
+    [UI_LW_STAGE_SHADERS] = "Shader werden geladen",
+    [UI_LW_STAGE_PIPELINES] = "Pipelines werden erstellt",
+    [UI_LW_STAGE_GAME] = "Spiel wird gestartet",
+    [UI_LW_FAILED] = "Das Spiel wurde beendet",
+    [UI_LW_FAILED_HINT] = "Das Protokoll unten nennt den Grund. Kopiere es für einen Fehlerbericht und schließe dann dieses "
+                          "Fenster.",
+    [UI_LW_VERSION] = "v%s · Spiel %s",
+    [UI_LW_COUNT] = "%s von %s",
+    [UI_LW_LEFT_ITEMS] = "noch %s",
+    [UI_LW_LEFT_SEC] = "noch etwa %d s",
+    [UI_LW_LEFT_MIN] = "noch etwa %d min",
+    [UI_LW_LEFT_FEW] = "noch wenige Sekunden",
+    [UI_LW_ALSO] = "Außerdem: %s",
+    [UI_LW_GAME_SEC] = "Das Spiel startet in etwa %d s",
+    [UI_LW_GAME_MIN] = "Das Spiel startet in etwa %d min",
+    [UI_LW_GAME_SOON] = "Das Spiel startet gleich",
+    [UI_LW_ELAPSED] = "Vergangen %d:%02d",
+    [UI_LW_DETAILS] = "Details",
+    [UI_LW_HIDE] = "Details ausblenden",
+    [UI_LW_COPY] = "Protokoll kopieren",
+    [UI_LW_COPIED] = "Kopiert",
+    [UI_LW_CLOSE] = "Schließen und Spiel beenden",
+    [UI_LW_THOUSANDS] = ".",
 };
 
 // French
@@ -4741,7 +4822,18 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
     [UI_MENU_GRASS_RANGE] = "Portée de l'herbe",
     [UI_MENU_GRASS_RANGE_DESC] = "Jusqu'où l'herbe pousse autour de la caméra (dans le jeu : 62,5 m). Plus haut garde "
                                  "l'herbe des prairies plus loin au lieu de la faire pousser juste devant vous ; plus "
-                                 "bas en dessine moins. Prend effet au prochain démarrage.",
+                                 "bas en dessine moins. Dans la version 1.4.3 du jeu, il recule aussi l'endroit où les "
+                                 "brins d'herbe apparaissent : ils portent la racine carrée du réglage plus loin (deux "
+                                 "fois plus loin à 400 %), et les valeurs élevées dessinent plus d'herbe lointaine, ce "
+                                 "qui coûte du temps CPU et GPU. Prend effet au prochain démarrage.",
+    [UI_MENU_DRAW_DISTANCE] = "Distance de rendu",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "Jusqu'où le jeu garde le décor statique (objets de terrain, arbres, rochers, ruines, grottes). "
+                                   "Plus haut met à l'échelle les rayons d'affichage et de chargement (1,20x, 1,35x, 1,50x) et "
+                                   "élargit la bande LOD moyenne (50 -> 60, 70, 80 m). Rayon d'affichage max 1000 m ; rayon "
+                                   "de chargement au moins 20 m au-delà et max 1050 m. Prend effet au prochain démarrage.",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "Subtil (1,20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "Équilibré (1,35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "Étendu (1,50x)",
     [UI_MENU_DLSS_PRESET] = "Modèle DLSS",
     [UI_MENU_DLSS_PRESET_DESC] = "Le modèle DLSS utilisé. Automatique suit les conseils de NVIDIA pour chaque mode : "
                                  "K pour DLAA, Qualité et Équilibré, M pour Performance, L pour Ultra Performance. J "
@@ -5509,6 +5601,33 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
                                      "placé plus haut dans la liste.",
     [UI_MENU_MODS_OVERRIDES_CODE] = "Il remplace %u emplacements de correctifs de code de %s, placé plus bas dans la "
                                     "liste.",
+    // The loading window (loadwin_win.c)
+    [UI_LW_STAGE_START] = "Préparation",
+    [UI_LW_STAGE_GPU] = "Démarrage du rendu graphique",
+    [UI_LW_STAGE_FILES] = "Préparation des fichiers du jeu",
+    [UI_LW_STAGE_SHADERS] = "Chargement des shaders",
+    [UI_LW_STAGE_PIPELINES] = "Création des pipelines",
+    [UI_LW_STAGE_GAME] = "Démarrage du jeu",
+    [UI_LW_FAILED] = "Le jeu s'est arrêté",
+    [UI_LW_FAILED_HINT] = "Le journal ci-dessous en donne la raison. Copiez-le pour un rapport de bug, puis fermez cette "
+                          "fenêtre.",
+    [UI_LW_VERSION] = "v%s · jeu %s",
+    [UI_LW_COUNT] = "%s sur %s",
+    [UI_LW_LEFT_ITEMS] = "encore %s",
+    [UI_LW_LEFT_SEC] = "encore environ %d s",
+    [UI_LW_LEFT_MIN] = "encore environ %d min",
+    [UI_LW_LEFT_FEW] = "encore quelques secondes",
+    [UI_LW_ALSO] = "Aussi : %s",
+    [UI_LW_GAME_SEC] = "Le jeu démarre dans environ %d s",
+    [UI_LW_GAME_MIN] = "Le jeu démarre dans environ %d min",
+    [UI_LW_GAME_SOON] = "Le jeu démarre d'un instant à l'autre",
+    [UI_LW_ELAPSED] = "Écoulé %d:%02d",
+    [UI_LW_DETAILS] = "Détails",
+    [UI_LW_HIDE] = "Masquer les détails",
+    [UI_LW_COPY] = "Copier le journal",
+    [UI_LW_COPIED] = "Copié",
+    [UI_LW_CLOSE] = "Fermer et quitter le jeu",
+    [UI_LW_THOUSANDS] = " ",
 };
 
 // Spanish
@@ -5671,7 +5790,18 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_MENU_GRASS_RANGE] = "Alcance de hierba",
     [UI_MENU_GRASS_RANGE_DESC] = "Hasta qué distancia alrededor de la cámara crece la hierba (en el juego: 62,5 m). "
                                  "Más mantiene visible la hierba de los prados más lejos en lugar de hacerla crecer "
-                                 "justo delante de ti; menos dibuja menos hierba. Se aplica en el próximo inicio.",
+                                 "justo delante de ti; menos dibuja menos hierba. En la versión 1.4.3 del juego "
+                                 "también aleja el punto donde aparecen las briznas: llegan la raíz cuadrada del valor "
+                                 "más lejos (el doble a 400 %), y los valores altos dibujan más hierba lejana, lo que "
+                                 "cuesta tiempo de CPU y de GPU. Se aplica en el próximo inicio.",
+    [UI_MENU_DRAW_DISTANCE] = "Distancia de dibujo",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "Hasta dónde el juego mantiene el escenario estático (objetos de terreno, árboles, rocas, ruinas, cuevas). "
+                                   "Más alto escala los radios de visualización y carga (1,20x, 1,35x, 1,50x) y ensancha la "
+                                   "banda LOD media (50 -> 60, 70, 80 m). Radio de visualización máx. 1000 m; radio de "
+                                   "carga al menos 20 m más y máx. 1050 m. Se aplica en el próximo inicio.",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "Sutil (1,20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "Equilibrado (1,35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "Extendida (1,50x)",
     [UI_MENU_DLSS_PRESET] = "Modelo DLSS",
     [UI_MENU_DLSS_PRESET_DESC] = "Qué modelo de DLSS se usa. Automático sigue el consejo de NVIDIA para cada modo: K "
                                  "para DLAA, Calidad y Equilibrado, M para Rendimiento, L para Ultrarrendimiento. J: "
@@ -6424,6 +6554,33 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_CODE_OVERRIDDEN] = "%u de sus puntos de parche de código quedan anulados por %s, que está más "
                                      "arriba en la lista.",
     [UI_MENU_MODS_OVERRIDES_CODE] = "Anula %u puntos de parche de código de %s, que está más abajo en la lista.",
+    // The loading window (loadwin_win.c)
+    [UI_LW_STAGE_START] = "Preparando",
+    [UI_LW_STAGE_GPU] = "Iniciando los gráficos",
+    [UI_LW_STAGE_FILES] = "Preparando los archivos del juego",
+    [UI_LW_STAGE_SHADERS] = "Cargando shaders",
+    [UI_LW_STAGE_PIPELINES] = "Creando pipelines",
+    [UI_LW_STAGE_GAME] = "Iniciando el juego",
+    [UI_LW_FAILED] = "El juego se ha detenido",
+    [UI_LW_FAILED_HINT] = "El registro de abajo indica el motivo. Cópialo para un informe de errores y luego cierra esta "
+                          "ventana.",
+    [UI_LW_VERSION] = "v%s · juego %s",
+    [UI_LW_COUNT] = "%s de %s",
+    [UI_LW_LEFT_ITEMS] = "quedan %s",
+    [UI_LW_LEFT_SEC] = "quedan unos %d s",
+    [UI_LW_LEFT_MIN] = "quedan unos %d min",
+    [UI_LW_LEFT_FEW] = "quedan unos segundos",
+    [UI_LW_ALSO] = "Además: %s",
+    [UI_LW_GAME_SEC] = "El juego empieza en unos %d s",
+    [UI_LW_GAME_MIN] = "El juego empieza en unos %d min",
+    [UI_LW_GAME_SOON] = "El juego empieza en cualquier momento",
+    [UI_LW_ELAPSED] = "Transcurrido %d:%02d",
+    [UI_LW_DETAILS] = "Detalles",
+    [UI_LW_HIDE] = "Ocultar detalles",
+    [UI_LW_COPY] = "Copiar registro",
+    [UI_LW_COPIED] = "Copiado",
+    [UI_LW_CLOSE] = "Cerrar y salir del juego",
+    [UI_LW_THOUSANDS] = ".",
 };
 
 // Italian
@@ -6584,7 +6741,18 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_GRASS_RANGE] = "Distanza dell'erba",
     [UI_MENU_GRASS_RANGE_DESC] = "Fin dove cresce l'erba intorno alla telecamera (nel gioco: 62,5 m). Più alta "
                                  "mantiene visibile l'erba dei prati più lontano invece di farla spuntare appena "
-                                 "davanti a te; più bassa ne disegna meno. Ha effetto al prossimo avvio.",
+                                 "davanti a te; più bassa ne disegna meno. Nella versione 1.4.3 del gioco sposta anche "
+                                 "il punto in cui compaiono i fili d'erba: arrivano la radice quadrata del valore più "
+                                 "lontano (il doppio a 400 %), e valori alti disegnano più erba lontana, che costa "
+                                 "tempo di CPU e GPU. Ha effetto al prossimo avvio.",
+    [UI_MENU_DRAW_DISTANCE] = "Distanza di disegno",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "Fino a dove il gioco mantiene lo scenario statico (oggetti del terreno, alberi, rocce, rovine, grotte). "
+                                   "Più alto scala i raggi di visualizzazione e caricamento (1,20x, 1,35x, 1,50x) e allarga la "
+                                   "banda LOD centrale (50 -> 60, 70, 80 m). Raggio di visualizzazione max 1000 m; raggio "
+                                   "di caricamento almeno 20 m oltre e max 1050 m. Ha effetto al prossimo avvio.",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "Sottile (1,20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "Bilanciato (1,35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "Estesa (1,50x)",
     [UI_MENU_DLSS_PRESET] = "Modello DLSS",
     [UI_MENU_DLSS_PRESET_DESC] = "Quale modello DLSS viene usato. Automatico segue il consiglio di NVIDIA per ogni "
                                  "modalità: K per DLAA, Qualità e Bilanciata, M per Prestazioni, L per Ultra "
@@ -7341,6 +7509,33 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_CODE_OVERRIDDEN] = "%u dei suoi punti di patch del codice sono sostituiti da %s, che è più in alto "
                                      "nell'elenco.",
     [UI_MENU_MODS_OVERRIDES_CODE] = "Sostituisce %u punti di patch del codice di %s, che è più in basso nell'elenco.",
+    // The loading window (loadwin_win.c)
+    [UI_LW_STAGE_START] = "Preparazione",
+    [UI_LW_STAGE_GPU] = "Avvio della grafica",
+    [UI_LW_STAGE_FILES] = "Preparazione dei file di gioco",
+    [UI_LW_STAGE_SHADERS] = "Caricamento degli shader",
+    [UI_LW_STAGE_PIPELINES] = "Creazione delle pipeline",
+    [UI_LW_STAGE_GAME] = "Avvio del gioco",
+    [UI_LW_FAILED] = "Il gioco si è fermato",
+    [UI_LW_FAILED_HINT] = "Il registro qui sotto ne indica il motivo. Copialo per una segnalazione di bug, poi chiudi questa "
+                          "finestra.",
+    [UI_LW_VERSION] = "v%s · gioco %s",
+    [UI_LW_COUNT] = "%s di %s",
+    [UI_LW_LEFT_ITEMS] = "ne mancano %s",
+    [UI_LW_LEFT_SEC] = "mancano circa %d s",
+    [UI_LW_LEFT_MIN] = "mancano circa %d min",
+    [UI_LW_LEFT_FEW] = "mancano pochi secondi",
+    [UI_LW_ALSO] = "Inoltre: %s",
+    [UI_LW_GAME_SEC] = "Il gioco parte tra circa %d s",
+    [UI_LW_GAME_MIN] = "Il gioco parte tra circa %d min",
+    [UI_LW_GAME_SOON] = "Il gioco parte a momenti",
+    [UI_LW_ELAPSED] = "Trascorso %d:%02d",
+    [UI_LW_DETAILS] = "Dettagli",
+    [UI_LW_HIDE] = "Nascondi dettagli",
+    [UI_LW_COPY] = "Copia registro",
+    [UI_LW_COPIED] = "Copiato",
+    [UI_LW_CLOSE] = "Chiudi ed esci dal gioco",
+    [UI_LW_THOUSANDS] = ".",
 };
 
 // Dutch
@@ -7503,7 +7698,18 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
     [UI_MENU_GRASS_RANGE] = "Grasbereik",
     [UI_MENU_GRASS_RANGE_DESC] = "Hoe ver rond de camera gras groeit (in het spel: 62,5 m). Hoger houdt het gras in "
                                  "weiden verder weg zichtbaar in plaats van het pas vlak voor je te laten opgroeien; "
-                                 "lager tekent er minder van. Werkt bij de volgende start.",
+                                 "lager tekent er minder van. In spelversie 1.4.3 schuift het ook de plek op waar "
+                                 "grassprieten verschijnen: ze reiken de wortel van de waarde verder (twee keer zo ver "
+                                 "bij 400 %), en hoge waarden tekenen meer ver gras, wat CPU- en GPU-tijd kost. Werkt "
+                                 "bij de volgende start.",
+    [UI_MENU_DRAW_DISTANCE] = "Tekenafstand",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "Hoe ver het spel statische decor (terreinobjecten, bomen, rotsen, ruïnes, grotten) laadt. "
+                                   "Hoger schaalt de weergave- en laadradius (1,20x, 1,35x, 1,50x) en verbreeft de "
+                                   "middelste LOD-band (50 -> 60, 70, 80 m). Weergaveradius max 1000 m; laadradius "
+                                   "min. 20 m erbij en max 1050 m. Werkt bij de volgende start.",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "Subtiel (1,20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "Gebalanceerd (1,35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "Uitgebreid (1,50x)",
     [UI_MENU_DLSS_PRESET] = "DLSS-model",
     [UI_MENU_DLSS_PRESET_DESC] = "Welk DLSS-model draait. Automatisch volgt het advies van NVIDIA per modus: K voor "
                                  "DLAA, Kwaliteit en Gebalanceerd, M voor Prestaties, L voor Ultraprestaties. J: iets "
@@ -8241,6 +8447,32 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_CODE_OVERRIDDEN] = "%u van zijn codepatchplaatsen worden overschreven door %s, dat hoger in de "
                                      "lijst staat.",
     [UI_MENU_MODS_OVERRIDES_CODE] = "Hij overschrijft %u codepatchplaatsen van %s, dat lager in de lijst staat.",
+    // The loading window (loadwin_win.c)
+    [UI_LW_STAGE_START] = "Voorbereiden",
+    [UI_LW_STAGE_GPU] = "Graphics starten",
+    [UI_LW_STAGE_FILES] = "Spelbestanden voorbereiden",
+    [UI_LW_STAGE_SHADERS] = "Shaders laden",
+    [UI_LW_STAGE_PIPELINES] = "Pipelines bouwen",
+    [UI_LW_STAGE_GAME] = "Spel starten",
+    [UI_LW_FAILED] = "Het spel is gestopt",
+    [UI_LW_FAILED_HINT] = "Het logboek hieronder zegt waarom. Kopieer het voor een foutmelding en sluit dan dit venster.",
+    [UI_LW_VERSION] = "v%s · spel %s",
+    [UI_LW_COUNT] = "%s van %s",
+    [UI_LW_LEFT_ITEMS] = "nog %s",
+    [UI_LW_LEFT_SEC] = "nog ongeveer %d s",
+    [UI_LW_LEFT_MIN] = "nog ongeveer %d min",
+    [UI_LW_LEFT_FEW] = "nog een paar seconden",
+    [UI_LW_ALSO] = "Ook: %s",
+    [UI_LW_GAME_SEC] = "Het spel start over ongeveer %d s",
+    [UI_LW_GAME_MIN] = "Het spel start over ongeveer %d min",
+    [UI_LW_GAME_SOON] = "Het spel start zo",
+    [UI_LW_ELAPSED] = "Verstreken %d:%02d",
+    [UI_LW_DETAILS] = "Details",
+    [UI_LW_HIDE] = "Details verbergen",
+    [UI_LW_COPY] = "Logboek kopiëren",
+    [UI_LW_COPIED] = "Gekopieerd",
+    [UI_LW_CLOSE] = "Sluiten en spel afsluiten",
+    [UI_LW_THOUSANDS] = ".",
 };
 
 // Japanese
@@ -8371,7 +8603,13 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
                                   "で、影の解像度も一緒に上げてください。次回の起動時に反映されます。",
     [UI_MENU_GRASS_RANGE] = "草の描画範囲",
     [UI_MENU_GRASS_RANGE_DESC] = "カメラの周りのどこまで草が生えるかです (ゲームでは 62.5 m)。高くすると草原の草がより遠くまで残り、目の前で生えてく"
-                                 "ることがなくなります。低くすると描かれる草が減ります。次回の起動時に反映されます。",
+                                 "ることがなくなります。低くすると描かれる草が減ります。ゲームのバージョン 1.4.3 では、草の葉が現れる位置も遠ざけます: "
+                                 "葉が見える距離は設定値の平方根倍になり (400% で 2 倍)、高い値では遠くの草が多く描かれ、CPU と GPU の負荷が増えます。次回の起動時に反映されます。",
+    [UI_MENU_DRAW_DISTANCE] = "描画距離",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "ゲームが静的な風景 (地形オブジェクト、木、岩、遺跡、洞窟) をどこまで保持するかです。高くすると表示半径と読み込み半径をスケール (1.20x、1.35x、1.50x) し、中間 LOD バンドを拡張 (50 -> 60、70、80 m) します。表示半径は最大 1000 m。読み込み半径は表示半径より最低 20 m 必要で、最大 1050 m です。次回の起動時に反映されます。",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "控えめ (1.20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "バランス (1.35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "拡張 (1.50x)",
     [UI_MENU_DLSS_PRESET] = "DLSS モデル",
     [UI_MENU_DLSS_PRESET_DESC] = "どの DLSS モデルを使うかです。「自動」はモードごとの NVIDIA の推奨に従います: DLAA、クオリティ、バランスでは K、パフォーマンスでは "
                                  "M、ウルトラパフォーマンスでは L。J: 動くキャラクターの後ろの残像がやや少なく、ちらつきがやや多くなります。K: "
@@ -8996,6 +9234,32 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_OVERRIDES_DATA] = "ゲームデータの変更のうち %u バイトが、リストでより下にある %s のものを置き換えます。",
     [UI_MENU_MODS_CODE_OVERRIDDEN] = "コードパッチ箇所のうち %u 個は、リストでより上にある %s のものが優先されます。",
     [UI_MENU_MODS_OVERRIDES_CODE] = "%u 個のコードパッチ箇所で、リストでより下にある %s より優先されます。",
+    // The loading window (loadwin_win.c)
+    [UI_LW_STAGE_START] = "準備中",
+    [UI_LW_STAGE_GPU] = "グラフィックスを起動中",
+    [UI_LW_STAGE_FILES] = "ゲームファイルを準備中",
+    [UI_LW_STAGE_SHADERS] = "シェーダーを読み込み中",
+    [UI_LW_STAGE_PIPELINES] = "パイプラインを作成中",
+    [UI_LW_STAGE_GAME] = "ゲームを起動中",
+    [UI_LW_FAILED] = "ゲームが停止しました",
+    [UI_LW_FAILED_HINT] = "理由は下のログに書かれています。バグ報告用にコピーしてから、このウィンドウを閉じてください。",
+    [UI_LW_VERSION] = "v%s · ゲーム %s",
+    [UI_LW_COUNT] = "%s / %s",
+    [UI_LW_LEFT_ITEMS] = "残り %s",
+    [UI_LW_LEFT_SEC] = "残り約 %d 秒",
+    [UI_LW_LEFT_MIN] = "残り約 %d 分",
+    [UI_LW_LEFT_FEW] = "残り数秒",
+    [UI_LW_ALSO] = "ほかに: %s",
+    [UI_LW_GAME_SEC] = "約 %d 秒でゲームが始まります",
+    [UI_LW_GAME_MIN] = "約 %d 分でゲームが始まります",
+    [UI_LW_GAME_SOON] = "まもなくゲームが始まります",
+    [UI_LW_ELAPSED] = "経過 %d:%02d",
+    [UI_LW_DETAILS] = "詳細",
+    [UI_LW_HIDE] = "詳細を隠す",
+    [UI_LW_COPY] = "ログをコピー",
+    [UI_LW_COPIED] = "コピーしました",
+    [UI_LW_CLOSE] = "閉じてゲームを終了",
+    [UI_LW_THOUSANDS] = ",",
 };
 
 // Korean
@@ -9129,7 +9393,13 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
                                   "함께 올리세요. 다음 실행 시 적용됩니다.",
     [UI_MENU_GRASS_RANGE] = "풀 표시 거리",
     [UI_MENU_GRASS_RANGE_DESC] = "카메라 주변 어디까지 풀이 자라는지입니다(게임: 62.5 m). 높이면 초원의 풀이 바로 앞에서 자라나지 않고 더 멀리까지 보이며, 낮추면 풀을 덜 "
-                                 "그립니다. 다음 실행 시 적용됩니다.",
+                                 "그립니다. 게임 버전 1.4.3에서는 풀잎이 갑자기 나타나는 지점도 멀어집니다: 풀잎은 설정값의 제곱근 배만큼 멀리 보이며(400%에서 2배), "
+                                 "값이 높으면 먼 풀을 더 많이 그려 CPU와 GPU 시간이 더 듭니다. 다음 실행 시 적용됩니다.",
+    [UI_MENU_DRAW_DISTANCE] = "그리기 거리",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "게임이 정적 배경(지형 오브젝트, 나무, 바위, 유적, 동굴)을 어디까지 유지하는지입니다. 높이면 표시/로드 반경을 스케일(1.20x, 1.35x, 1.50x)하고 중간 LOD 대역을 확장(50 -> 60, 70, 80 m)합니다. 표시 반경 최대 1000 m; 로드 반경은 표시 반경보다 최소 20 m 더, 최대 1050 m. 다음 실행 시 적용됩니다.",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "은은함 (1.20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "균형 (1.35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "확장 (1.50x)",
     [UI_MENU_DLSS_PRESET] = "DLSS 모델",
     [UI_MENU_DLSS_PRESET_DESC] = "어느 DLSS 모델을 실행할지입니다. '자동'은 모드별 NVIDIA 권장을 따릅니다: DLAA, 품질, 균형은 K, 성능은 M, 울트라 성능은 L. "
                                  "J: 움직이는 캐릭터 뒤의 잔상이 약간 적고 깜박임이 조금 많습니다. K: 모든 모드에서 가장 선명한 모델입니다. 즉시 적용됩니다.",
@@ -9752,6 +10022,32 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_OVERRIDES_DATA] = "게임 데이터 변경 %u바이트가 목록에서 더 아래에 있는 %s의 변경을 대체합니다.",
     [UI_MENU_MODS_CODE_OVERRIDDEN] = "코드 패치 위치 %u곳은 목록에서 더 위에 있는 %s의 패치가 우선합니다.",
     [UI_MENU_MODS_OVERRIDES_CODE] = "코드 패치 위치 %u곳에서 목록에서 더 아래에 있는 %s의 패치보다 우선합니다.",
+    // The loading window (loadwin_win.c)
+    [UI_LW_STAGE_START] = "준비 중",
+    [UI_LW_STAGE_GPU] = "그래픽 시작 중",
+    [UI_LW_STAGE_FILES] = "게임 파일 준비 중",
+    [UI_LW_STAGE_SHADERS] = "셰이더 불러오는 중",
+    [UI_LW_STAGE_PIPELINES] = "파이프라인 만드는 중",
+    [UI_LW_STAGE_GAME] = "게임 시작 중",
+    [UI_LW_FAILED] = "게임이 멈췄습니다",
+    [UI_LW_FAILED_HINT] = "아래 로그에 이유가 나와 있습니다. 버그 보고용으로 복사한 뒤 이 창을 닫으세요.",
+    [UI_LW_VERSION] = "v%s · 게임 %s",
+    [UI_LW_COUNT] = "%s / %s",
+    [UI_LW_LEFT_ITEMS] = "%s 남음",
+    [UI_LW_LEFT_SEC] = "약 %d초 남음",
+    [UI_LW_LEFT_MIN] = "약 %d분 남음",
+    [UI_LW_LEFT_FEW] = "몇 초 남음",
+    [UI_LW_ALSO] = "그 밖에: %s",
+    [UI_LW_GAME_SEC] = "약 %d초 후 게임이 시작됩니다",
+    [UI_LW_GAME_MIN] = "약 %d분 후 게임이 시작됩니다",
+    [UI_LW_GAME_SOON] = "곧 게임이 시작됩니다",
+    [UI_LW_ELAPSED] = "경과 %d:%02d",
+    [UI_LW_DETAILS] = "자세히",
+    [UI_LW_HIDE] = "자세히 숨기기",
+    [UI_LW_COPY] = "로그 복사",
+    [UI_LW_COPIED] = "복사됨",
+    [UI_LW_CLOSE] = "닫고 게임 종료",
+    [UI_LW_THOUSANDS] = ",",
 };
 
 // Vietnamese: the software keyboard and the whole menu, so the menu and the overlay read Vietnamese when the menu
@@ -9871,9 +10167,16 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
                                   "bóng trải trên vùng đất rộng hơn: hãy tăng Độ phân giải bóng cùng lúc. Có hiệu lực từ "
                                   "lần khởi động kế tiếp.",
     [UI_MENU_GRASS_RANGE] = "Tầm cỏ",
-    [UI_MENU_GRASS_RANGE_DESC] = "Cỏ mọc xa đến đâu quanh camera (của game: 62,5 m). Cao hơn thì cỏ ở đồng cỏ xa vẫn còn thay "
-                                 "vì chỉ mọc ngay trước mặt bạn; thấp hơn thì vẽ ít cỏ hơn. Có hiệu lực từ lần khởi động kế "
-                                 "tiếp.",
+    [UI_MENU_GRASS_RANGE_DESC] = "Cỏ mọc xa đến đâu quanh camera (của game: 62,5 m). Cao hơn thì cỏ ở đồng cỏ xa vẫn "
+                                 "còn thay vì chỉ mọc ngay trước mặt bạn; thấp hơn thì vẽ ít cỏ hơn. Ở phiên bản game "
+                                 "1.4.3, nó còn đẩy xa chỗ các ngọn cỏ hiện ra: ngọn cỏ vươn xa gấp căn bậc hai của "
+                                 "giá trị (gấp đôi ở 400 %), và giá trị cao vẽ nhiều cỏ ở xa hơn, tốn thêm thời gian "
+                                 "CPU và GPU. Có hiệu lực từ lần khởi động kế tiếp.",
+    [UI_MENU_DRAW_DISTANCE] = "Khoảng cách vẽ",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "Game giữ cảnh vật tĩnh (đối tượng địa hình, cây, đá, tàn tích, hang động) đến đâu. Cao hơn thì tỷ lệ bán kính hiển thị và tải (1,20x, 1,35x, 1,50x) và mở rộng dải LOD giữa (50 -> 60, 70, 80 m). Bán kính hiển thị tối đa 1000 m; bán kính tải ít nhất 20 m hơn hiển thị và tối đa 1050 m. Có hiệu lực từ lần khởi động kế tiếp.",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "Nhẹ (1,20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "Cân bằng (1,35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "Mở rộng (1,50x)",
     [UI_MENU_DLSS_PRESET] = "DLSS model",
     [UI_MENU_DLSS_PRESET_DESC] = "Model DLSS nào được chạy. Tự động theo khuyến nghị của NVIDIA cho từng chế độ: K cho DLAA, "
                                  "Chất lượng và Cân bằng, M cho Hiệu năng, L cho Siêu hiệu năng. J: bớt bóng mờ phía sau "
@@ -10384,6 +10687,32 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_OVERRIDES_DATA] = "%u byte thay đổi dữ liệu game của nó thay của %s, mod thấp hơn trong danh sách.",
     [UI_MENU_MODS_CODE_OVERRIDDEN] = "%u vị trí vá mã của nó bị %s ghi đè, mod cao hơn trong danh sách.",
     [UI_MENU_MODS_OVERRIDES_CODE] = "Nó ghi đè %u vị trí vá mã của %s, mod thấp hơn trong danh sách.",
+    // The loading window (loadwin_win.c)
+    [UI_LW_STAGE_START] = "Đang chuẩn bị",
+    [UI_LW_STAGE_GPU] = "Đang khởi động đồ họa",
+    [UI_LW_STAGE_FILES] = "Đang chuẩn bị tệp game",
+    [UI_LW_STAGE_SHADERS] = "Đang tải shader",
+    [UI_LW_STAGE_PIPELINES] = "Đang tạo pipeline",
+    [UI_LW_STAGE_GAME] = "Đang khởi động game",
+    [UI_LW_FAILED] = "Game đã dừng",
+    [UI_LW_FAILED_HINT] = "Nhật ký bên dưới cho biết lý do. Hãy sao chép nó để báo lỗi, rồi đóng cửa sổ này.",
+    [UI_LW_VERSION] = "v%s · game %s",
+    [UI_LW_COUNT] = "%s / %s",
+    [UI_LW_LEFT_ITEMS] = "còn %s",
+    [UI_LW_LEFT_SEC] = "còn khoảng %d giây",
+    [UI_LW_LEFT_MIN] = "còn khoảng %d phút",
+    [UI_LW_LEFT_FEW] = "còn vài giây",
+    [UI_LW_ALSO] = "Ngoài ra: %s",
+    [UI_LW_GAME_SEC] = "Game bắt đầu sau khoảng %d giây",
+    [UI_LW_GAME_MIN] = "Game bắt đầu sau khoảng %d phút",
+    [UI_LW_GAME_SOON] = "Game sắp bắt đầu",
+    [UI_LW_ELAPSED] = "Đã trôi qua %d:%02d",
+    [UI_LW_DETAILS] = "Chi tiết",
+    [UI_LW_HIDE] = "Ẩn chi tiết",
+    [UI_LW_COPY] = "Sao chép nhật ký",
+    [UI_LW_COPIED] = "Đã sao chép",
+    [UI_LW_CLOSE] = "Đóng và thoát game",
+    [UI_LW_THOUSANDS] = ".",
 };
 
 #define SWKBD_ONLY(name, ...) static const char *const name[UI_TEXT_COUNT] = {SWKBD(__VA_ARGS__)}
@@ -10395,6 +10724,28 @@ static const Row rows[] = {
     {"ko", text_ko}, {"pt-BR", text_pt_br}, {"vi", text_vi},
 };
 
+// The region precedes extensions/private use; an optional script is not a region.
+static int locale_region(const char *tag, const char *language, char region[4]) {
+    size_t n = strcspn(tag, "-_.@");
+    if (n != 2 || tolower((unsigned char)tag[0]) != language[0] ||
+        tolower((unsigned char)tag[1]) != language[1]) return 0;
+    region[0] = 0;
+    for (const char *p = tag + n; *p && *p != '.' && *p != '@';) {
+        p += strspn(p, "-_");
+        size_t k = strcspn(p, "-_.@");
+        if (k == 1) break;
+        if ((k == 2 && isalpha((unsigned char)p[0]) && isalpha((unsigned char)p[1])) ||
+            (k == 3 && isdigit((unsigned char)p[0]) && isdigit((unsigned char)p[1]) &&
+             isdigit((unsigned char)p[2]))) {
+            for (size_t i = 0; i < k; i++) region[i] = (char)tolower((unsigned char)p[i]);
+            region[k] = 0;
+            break;
+        }
+        p += k;
+    }
+    return 1;
+}
+
 const char *ui_text_lang(const char *code) {
     static const struct { const char *code, *lang; } map[] = {
         {"en-US", "en"}, {"en-GB", "en"}, {"fr-CA", "fr"}, {"es-419", "es"},
@@ -10402,6 +10753,8 @@ const char *ui_text_lang(const char *code) {
     };
     for (size_t i = 0; i < sizeof map / sizeof *map; i++)
         if (!strcmp(code, map[i].code)) return map[i].lang;
+    char region[4];
+    if (locale_region(code, "pt", region)) return !strcmp(region, "br") ? "pt-BR" : "pt";
     return code;
 }
 
