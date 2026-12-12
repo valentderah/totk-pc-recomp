@@ -46,7 +46,8 @@ GAME_LANGUAGE_FOR_UI = {'ru': 'ru', 'pt-BR': 'pt-BR', 'de': 'de', 'fr': 'fr', 'e
 DRIVER_PAGES = (('NVIDIA', 'https://www.nvidia.com/en-us/drivers/'),
                 ('AMD', 'https://www.amd.com/en/support/download/drivers.html'),
                 ('Intel', 'https://www.intel.com/content/www/us/en/download-center/home.html'))
-DRIVER_ERRORS = frozenset({'check.vulkan_missing', 'check.vulkan_no_device', 'check.vulkan_too_old'})
+DRIVER_ERRORS = frozenset({'check.vulkan_missing', 'check.vulkan_no_device', 'check.vulkan_too_old',
+                           'check.vulkan_crash', 'check.gpu_requirements'})
 
 
 def driver_help(error):

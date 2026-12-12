@@ -576,7 +576,7 @@ class App:
         self.finish_notice.pack(fill='x', pady=(dpi.px(8), 0))
         # A check that stopped on the graphics driver (guilogic.driver_help): one button per vendor opens its driver
         # page in the browser. Packed by refresh_finish only for those errors.
-        self.driver_frame = ttk.LabelFrame(f)
+        self.driver_frame = ttk.LabelFrame(content)
         self.bind_text(self.driver_frame, 'text', 'ui.graphics_drivers')
         for vendor, url in DRIVER_PAGES:
             ttk.Button(self.driver_frame, text=vendor, command=lambda u=url: webbrowser.open(u)).pack(
@@ -844,7 +844,7 @@ class App:
                 text += '\n\n' + self.cat('ui.log_file', path=m.log_path)
         self.finish_text.configure(text=text)
         if result == 'failed' and driver_help(m.error):
-            self.driver_frame.pack(fill='x', pady=(dpi.px(8), 0))
+            self.driver_frame.pack(before=self.finish_steps, fill='x', pady=(0, dpi.px(8)))
         else:
             self.driver_frame.pack_forget()
         for w in self.finish_steps.winfo_children():

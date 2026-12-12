@@ -283,9 +283,11 @@ class FormTest(unittest.TestCase):
 class DriverHelpTest(unittest.TestCase):
     def test_driver_errors_offer_the_vendor_pages(self):
         from installer import guilogic
-        for id in ('check.vulkan_missing', 'check.vulkan_no_device', 'check.vulkan_too_old'):
+        for id in ('check.vulkan_missing', 'check.vulkan_no_device', 'check.vulkan_too_old',
+                   'check.vulkan_crash', 'check.gpu_requirements'):
             self.assertTrue(guilogic.driver_help((id, {}, 'check')), id)
-        for error in (None, ('check.disk_space', {}, 'check'), ('compile.failed', {}, 'compile')):
+        for error in (None, ('check.disk_space', {}, 'check'), ('compile.failed', {}, 'compile'),
+                      ('check.vulkan_layer_crash', {}, 'check'), ('check.vulkan_layers_crash', {}, 'check')):
             self.assertFalse(guilogic.driver_help(error), error)
 
     def test_every_page_is_a_vendor_https_page(self):
@@ -725,6 +727,48 @@ class SmallScreenTest(unittest.TestCase):
         area = self.app.scroll_areas['form']
         self.assertFalse(area.scrollbar.winfo_manager())
         self.assertEqual(area.canvas.yview(), (0.0, 1.0))
+
+    @unittest.mock.patch('installer.gui.webbrowser.open')
+    def test_driver_pages_follow_the_error_and_open_only_on_click(self, launch):
+        app = self.app
+        app.model.result = 'failed'
+        app.model.error = ('check.vulkan_crash', {'code': '0xC0000005'}, 'check')
+        app.refresh_finish()
+        app.show('finish')
+        self.root.update()
+        launch.assert_not_called()
+        buttons = app.driver_frame.winfo_children()
+        self.assertEqual(len(buttons), len(gui.DRIVER_PAGES))
+        for button, (vendor, url) in zip(buttons, gui.DRIVER_PAGES):
+            self.assertEqual(button.cget('text'), vendor)
+            self.assertTrue(button.winfo_ismapped())
+            button.invoke()
+            launch.assert_called_once_with(url)
+            launch.reset_mock()
+        app.model.error = ('check.vulkan_layer_crash',
+                           {'code': '0xC0000005', 'layers': 'overlay', 'disable': 'overlay'}, 'check')
+        app.refresh_finish()
+        self.root.update()
+        self.assertFalse(app.driver_frame.winfo_ismapped())
+        launch.assert_not_called()
+
+    def test_driver_buttons_are_reachable_after_long_device_details(self):
+        app = self.app
+        app.model.result = 'failed'
+        app.model.error = ('check.vulkan_too_old', {'devices': 'Old graphics card (1.2)\n' * 40}, 'check')
+        app.refresh_finish()
+        app.show('finish')
+        self.root.update()
+        area = app.scroll_areas['finish']
+        button = app.driver_frame.winfo_children()[-1]
+        self.assertTrue(area.contains(button))
+        # Deliver the same event even on desktops where the test cannot take keyboard focus.
+        button.event_generate('<FocusIn>')
+        self.root.update()
+        top = app.driver_frame.winfo_y() + button.winfo_y()
+        visible = area.canvas.canvasy(0)
+        self.assertGreaterEqual(top, visible)
+        self.assertLessEqual(top + button.winfo_height(), visible + area.canvas.winfo_height() + 1)
 
     def test_progress_and_finish_actions_stay_visible_with_long_content(self):
         self.app.phase_label.configure(text='Long progress detail\n' * 40)
