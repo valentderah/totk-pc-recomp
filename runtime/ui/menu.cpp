@@ -803,20 +803,50 @@ static const char *present_note(void) {
 // ---- the tabs
 // Colour adjustment (vk_color.c): a profile writes the four values (STS78721's presets, issue #136); moving one of them
 // makes the profile Custom.
+static const UiTextId color_names[] = {UI_MENU_COLOR_DEFAULT, UI_MENU_COLOR_VIVID, UI_MENU_COLOR_CLARITY,
+                                       UI_MENU_COLOR_CUSTOM};
+static const char *const color_keys[] = {"TOTK_COLOR_BRIGHTNESS", "TOTK_COLOR_CONTRAST",
+                                         "TOTK_COLOR_SATURATION", "TOTK_COLOR_GAMMA"};
+static const char *const color_profiles[] = {"default", "vivid", "clarity", "custom"};
+static const char *custom_color[4];   // cfg_set retains old strings for readers, valid for this session
+
+static void apply_color(int profile) {
+    static const char *const presets[][4] = {
+        {"0", "100", "100", "1"}, {"0", "115", "135", "0.95"}, {"2", "110", "115", "1"}};
+    if (profile == 3 && !custom_color[0]) return;
+    for (int i = 0; i < 4; i++)
+        cfg_set(color_keys[i], profile == 3 ? custom_color[i] : presets[profile][i]);
+    cfg_save();
+}
+
+static std::atomic<unsigned> color_steps{0};
+extern "C" void menu_cycle_color(void) { color_steps.fetch_add(1); }
+
+// Apply on the present thread with the other settings changes. Remember a custom mix before
+// leaving it so a full trip through the profiles restores the exact four slider values.
+static void color_tick(void) {
+    if (!color_steps.load(std::memory_order_relaxed)) return;
+    unsigned steps = color_steps.exchange(0);
+    if (!steps || cfg_from_env("TOTK_COLOR_PRESET")) return;
+    for (auto key : color_keys) if (cfg_from_env(key)) return;
+    const char *cur = cfg_value("TOTK_COLOR_PRESET");
+    unsigned profile = 0;
+    while (profile < 4 && strcasecmp(cur, color_profiles[profile])) profile++;
+    if (profile == 3)
+        for (int i = 0; i < 4; i++) custom_color[i] = cfg_value(color_keys[i]);
+    unsigned count = custom_color[0] ? 4 : 3;
+    profile = ((profile < count ? profile : count - 1) + steps) % count;
+    cfg_set("TOTK_COLOR_PRESET", color_profiles[profile]);
+    apply_color(profile);
+    menu_toast(color_names[profile], 1500);
+}
+
 static void rows_color(void) {
-    static const struct { const char *name, *b, *c, *s, *g; } presets[] = {
-        {"default", "0", "100", "100", "1"}, {"vivid", "0", "115", "135", "0.95"}, {"clarity", "2", "110", "115", "1"}};
-    static const UiTextId names[] = {UI_MENU_COLOR_DEFAULT, UI_MENU_COLOR_VIVID, UI_MENU_COLOR_CLARITY,
-                                     UI_MENU_COLOR_CUSTOM};
     opt_group(UI_MENU_COLOR);
-    if (opt_choice("TOTK_COLOR_PRESET", UI_MENU_COLOR_PRESET, names, 4, UI_MENU_COLOR_PRESET_DESC)) {
+    if (opt_choice("TOTK_COLOR_PRESET", UI_MENU_COLOR_PRESET, color_names, 4, UI_MENU_COLOR_PRESET_DESC)) {
         const char *p = cfg_value("TOTK_COLOR_PRESET");
-        for (const auto &e : presets)
-            if (!strcmp(p, e.name)) {
-                cfg_set("TOTK_COLOR_BRIGHTNESS", e.b), cfg_set("TOTK_COLOR_CONTRAST", e.c);
-                cfg_set("TOTK_COLOR_SATURATION", e.s), cfg_set("TOTK_COLOR_GAMMA", e.g);
-                cfg_save();
-            }
+        for (int i = 0; i < 4; i++)
+            if (!strcmp(p, color_profiles[i])) apply_color(i);
     }
     bool moved = opt_slider("TOTK_COLOR_BRIGHTNESS", UI_MENU_COLOR_BRIGHTNESS, -30, 30, UI_MENU_COLOR_BRIGHTNESS_DESC, 1,
                             "%+.0f %%");
@@ -1194,6 +1224,9 @@ static void tab_controls(float scale) {
     opt_toggle("TOTK_POINTER_IMAGE", UI_MENU_POINTER_IMAGE, UI_MENU_POINTER_IMAGE_DESC);
     opt_toggle("TOTK_QUICKSAVE", UI_MENU_QUICKSAVE, UI_MENU_QUICKSAVE_DESC);
     row_quicksave_keys();
+    static char color_note[192];
+    binds_key_row("TOTK_COLOR_PRESET_KEY", UI_MENU_COLOR_PRESET_KEY, UI_MENU_COLOR_PRESET_KEY_DESC,
+                  key_taken("TOTK_COLOR_PRESET_KEY", color_note, sizeof color_note));
     row_walk_key();
     opt_slider("TOTK_WALK_SCALE", UI_MENU_WALK_SCALE, 0.2f, 0.9f, UI_MENU_WALK_SCALE_DESC, 0.01f, "%.2f");
     rows_freecam();
@@ -2005,6 +2038,7 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
     if (!g_test.parsed) test_parse();
     if (g_test.next_set < g_test.n_sets && frame >= g_test.sets[g_test.next_set].frame) test_apply_sets(frame);
     if (g_perf_save.exchange(0)) cfg_save();
+    color_tick();
     perf_tick(plat_now_ns(), t);
     amiibo_tick();
     bool open = g_open.load(std::memory_order_relaxed);
