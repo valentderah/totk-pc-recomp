@@ -781,6 +781,13 @@ static void regs_of(const CONTEXT *x, PlatCrash *c) {
 }
 
 static LONG WINAPI crash_filter(EXCEPTION_POINTERS *ep);
+static void frames_of(const CONTEXT *at, PlatCrash *x);
+
+uintptr_t plat_code_start(uintptr_t pc) {
+    DWORD64 img;
+    RUNTIME_FUNCTION *fe = RtlLookupFunctionEntry(pc, &img, NULL);
+    return fe && (void *)(uintptr_t)img == GetModuleHandleW(NULL) ? (uintptr_t)img + fe->BeginAddress : 0;
+}
 
 static LONG CALLBACK crash_veh(EXCEPTION_POINTERS *ep) {
     DWORD code = ep->ExceptionRecord->ExceptionCode;
@@ -803,6 +810,8 @@ static LONG CALLBACK crash_veh(EXCEPTION_POINTERS *ep) {
     if (code == EXCEPTION_ACCESS_VIOLATION && ep->ExceptionRecord->NumberParameters >= 2)
         c.access = (int)ep->ExceptionRecord->ExceptionInformation[0], c.addr = ep->ExceptionRecord->ExceptionInformation[1];
     regs_of(ep->ContextRecord, &c);
+    // the host calls that led here; a stack overflow leaves too little stack for the walk's copy of the context
+    if (code != EXCEPTION_STACK_OVERFLOW) frames_of(ep->ContextRecord, &c);
     crash_fn(&c);
     return EXCEPTION_CONTINUE_SEARCH;
 }
@@ -1253,6 +1262,40 @@ int plat_fs_kind(const char *path) {
     if (h == INVALID_HANDLE_VALUE) return PLAT_FS_LINK;
     FindClose(h);
     return fs_kind_of(&fd);
+}
+
+// Resolve junctions without holding a directory handle across a save rename. Keep the named
+// mutex handle for the life of the process; its existence, not thread ownership, reserves the path.
+int plat_lock_save(const char *path, const char *parent) {
+    wchar_t w[WPATH], full[WPATH], key[64];
+    const char *leaf = NULL;
+    if (!widen(path, w, WPATH)) return -1;
+    DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    HANDLE dir = CreateFileW(w, 0, share, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (dir == INVALID_HANDLE_VALUE) {
+        DWORD err = GetLastError();
+        if (err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND) return -1;
+        leaf = strrchr(path, '/');
+        if (!leaf || !widen(parent, w, WPATH)) return -1;
+        dir = CreateFileW(w, 0, share, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+        if (dir == INVALID_HANDLE_VALUE) return -1;
+    }
+    DWORD n = GetFinalPathNameByHandleW(dir, full, WPATH, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    CloseHandle(dir);
+    if (!n || n >= WPATH) return -1;
+    if (leaf) {
+        if (!widen(leaf, full + n, WPATH - n)) return -1;
+        full[n] = L'\\';
+    }
+    CharUpperBuffW(full, (DWORD)wcslen(full));
+    uint64_t hash = 14695981039346656037ull;
+    for (const wchar_t *p = full; *p; p++) hash = (hash ^ *p) * 1099511628211ull;
+    swprintf(key, 64, L"Local\\totk-save-%016llx", (unsigned long long)hash);
+    HANDLE token = CreateMutexW(NULL, FALSE, key);
+    if (!token) return -1;
+    if (GetLastError() != ERROR_ALREADY_EXISTS) return 1;
+    CloseHandle(token);
+    return 0;
 }
 
 int plat_fs_is_dir(const char *path) {

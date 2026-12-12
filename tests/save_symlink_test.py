@@ -30,6 +30,8 @@ static void sync_dir_of(const char *path) { (void)path; }
 #include <fcntl.h>
 #include <linux/fs.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/syscall.h>
@@ -174,7 +176,17 @@ int main(int argc, char **argv) {
     // Subdirectory inside a linked parent directory succeeds with make_dir.
     char sub[1100];
     snprintf(sub, sizeof sub, "%s/sub_inside_link", dir_link);
+    // A first launch locks the absent UID by its parent. A later launch via the real
+    // path must see that lock even after the directory is created and replaced.
+    assert(plat_lock_save(sub, dir_link) == 1);
     assert(make_dir(sub) == 1);
+    char direct[1100];
+    snprintf(direct, sizeof direct, "%s/sub_inside_link", real_dir);
+    assert(plat_lock_save(direct, real_dir) == 0);
+    assert(!plat_fs_rmdir(direct) && make_dir(direct));
+    assert(plat_lock_save(direct, real_dir) == 0);
+    assert(plat_lock_save(real_dir, argv[7]) == 1);
+    assert(plat_lock_save(dir_link, argv[7]) == 0);
     assert(plat_fs_is_dir(sub) == 1);
 
     // Exercise swap_in() and save_recover() with save_root = <prof>/save/<uid> as a link.

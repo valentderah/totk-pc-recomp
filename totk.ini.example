@@ -15,6 +15,8 @@
 # at the cost of tearing. A monitor running with variable refresh (FreeSync, G-Sync) follows the frames instead, so
 # there any limit inside its range is even.
 # fps_limit = 60
+# Experimental: in Immediate mode, wait for the GPU blit before queuing the present. Read at start.
+# present_ready = 0
 # Older key, read only while fps_limit is unset: fps60 = 0 means a limit of 30.
 # fps60 = 1
 # Frame queue: the game starts a frame while the previous one waits for its display time, so a frame that runs long
@@ -32,6 +34,10 @@
 # cloth_realtime = 1
 # Fix for physics that bounce at high frame rates.
 # highfps_fix = 1
+
+# Correct Colgera's turn rate above 30 FPS on game 1.2.1 (already corrected in 1.4.3).
+# Needs current installer-generated RomFS overlays. Restart after changing. 0 uses the original actor packs.
+# ai_turn_fix = 1
 # Climbing walls and ladders at full speed above 60 fps; 30 and 60 fps are unchanged. Needs realtime = 1.
 # climb_fix = 1
 # The game's audio thread takes every queued sound command list each 5 ms instead of one, so the queue does not stay
@@ -45,6 +51,9 @@
 # Games 1.2.1 and 1.4.3: above 30 fps a thunderstorm has the lightning of 30 fps, instead of more distant bolts and
 # lightning flashes the higher the frame rate. 0 = the game's own chances per frame, tuned for 30 fps.
 # lightning_fix = 1
+# Game 1.4.3: a horse spur that recovers plays its chime once above 30 fps, instead of several overlapping starts.
+# 0 = the game's own HUD code.
+# horse_spur_chime_fix = 1
 
 [performance]
 # The keys of this section and of [diagnostics] are for testing and troubleshooting, and take effect at the next start.
@@ -190,7 +199,18 @@
 # push_skip = 1
 # vb_used = 1
 # memx = 1
-# bind_inc = 0
+# bind_inc = 1
+# More of the same, each a group of cuts of render-thread work per draw (docs/settings.md, Graphics experiments): keep
+# shaders and feedback answers across draws (draw_memo), build the uniform snapshot from the submit's binds
+# (usnap_fast), keep the pipeline and its vertex input across depth, stencil and cull changes (pipe_keep), keep
+# shader pairs per program (prog_trim), rebuild only the bindings that changed (bind_fast, with bind_inc), move
+# descriptor writes and command copies off the render thread (rec_copy).
+# draw_memo = 1
+# usnap_fast = 1
+# pipe_keep = 1
+# prog_trim = 1
+# bind_fast = 1
+# rec_copy = 1
 # Submit GPU work in parts every N draws between passes so the GPU starts earlier (0 to 1000; 0 = off), each part at
 # least split_us microseconds long (0 to 20000).
 # split_draws = 64
@@ -324,6 +344,12 @@
 # pop in: blades reach sqrt(percent / 100) times as far (twice as far at 400), and high values draw more far grass,
 # which costs CPU and GPU time. Read at start.
 # grass_range = 100
+# Draw distance for static scenery (terrain props, trees, rocks, ruins, caves): scales the display and load radii
+# (1.20x, 1.35x, 1.50x) and widens the LOD middle band (50 -> 60, 70, 80 m). Display radius capped at 1000 m;
+# load radius at least 20 m beyond display and capped at 1050 m. To avoid Panic Blood Moons with high grass range
+# the actor heap grows by 32 MiB (subtle/balanced) or 64 MiB (extended). Game versions 1.1.0, 1.2.1 and 1.4.3.
+# Read at start.
+# draw_distance = off
 # Steady detail under load: 1 skips the game's setup for lowering model and texture detail when the frame rate drops,
 # as the emulator mod "Disable LOD Quality Reduction" does (set steady); 0 (the default) leaves it. Leave it off on weak
 # PCs, where that drop keeps the frame rate up. Game versions 1.1.0, 1.2.1 and 1.4.3. Read at start.

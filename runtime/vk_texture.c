@@ -1074,14 +1074,65 @@ static void upload_cpu(Tex *e) {
 // 0 when not handled, before anything is recorded: the CPU path takes the texture.
 #define DESWZ_CHUNK (32ull << 20)
 
-// Uploads by path since the last perf summary (TOTK_TRACE=perf): 0 GPU, else why the CPU took it.
+// Uploads by path since the last perf summary (TOTK_TRACE=perf): the GPU paths (gpu, linear from pool), else why the CPU
+// took it.
 enum { UP_GPU, UP_MODE, UP_LINEAR, UP_RGB, UP_ASTC_CPU, UP_BPB, UP_NOT_LIVE, UP_GEOM, UP_LIMITS, UP_SCRATCH, UP_AHEAD,
-       UP_WHY };
+       UP_LINEAR_POOL, UP_LINEAR_FMT, UP_LINEAR_NOT_LIVE, UP_WHY };
 static const char *const up_why_name[UP_WHY] = {"gpu", "cpu mode", "linear", "rgb", "astc on cpu", "bytes per block",
                                                 "not an imported pool", "layout", "device limits", "scratch",
-                                                "frame ahead"};
+                                                "frame ahead", "linear from pool", "linear on cpu: format",
+                                                "linear on cpu: not a live aligned pool"};
 static uint64_t up_n[UP_WHY], up_bytes[UP_WHY], up_ns[UP_WHY];
-static int up_why;   // upload_gpu's reason for returning 0 (texture lock held)
+static int up_why;   // upload_gpu's path, or its reason for returning 0 (texture lock held)
+
+// TOTK_TEX_RAW (default 1): a linear texture is copied into its image on the GPU straight from the pool's buffer
+// (upload_linear), so the replay thread makes no row copy of it; on the fort town's load second that cut its linear
+// uploads from 16.9 to 1.2 ms. 0: on the CPU (upload_cpu), as before.
+static int tex_raw = -1;
+
+static int tex_raw_on(void) {
+    if (tex_raw < 0) {
+        tex_raw = cfg_bool("TOTK_TEX_RAW");
+        rt_log("vk: linear textures copied on the GPU from the pool: %s (TOTK_TEX_RAW)", tex_raw ? "on" : "off");
+    }
+    return tex_raw;
+}
+
+// A linear (pitch) texture, TOTK_TEX_RAW on: one copy of its rows into level 0, layer 0, as upload_cpu's linear case
+// makes it (nvn_deswizzle's linear move). The copy reads the pool's buffer when the batch runs, under the conditions
+// upload_gpu's pool reads have (an imported pool over guest memory, the offset a multiple of the texel block and of 4).
+// 0 when not handled, before anything is recorded; up_why says why.
+static int upload_linear(Tex *e) {
+    const tex_t *t = &e->t;
+    const nvn_texdesc *d = &t->d;
+    int bw, bh, bpb = nvn_fmt_bpb(d->format, &bw, &bh);
+    uint32_t stride = nvn_tex_linear_stride(d), w = d->width, h = e->pub.type == VK_IMAGE_TYPE_1D ? 1 : d->height;
+    uint64_t row = bpb ? (uint64_t)(w + bw - 1) / bw * bpb : 0, rows = d->target == 0 ? 1 : (h + bh - 1) / bh;
+    up_why = UP_LINEAR_FMT;
+    if (e->f.expand_rgb || e->f.astc_bw || !bpb || d->samples > 1 ||
+        (d->target != 0 && d->target != 1 && d->target != 7) || !row || stride < row || stride % bpb)
+        return 0;
+    uint64_t need = (rows - 1) * stride + row;
+    if (need > t->L.size) return 0;
+    VkMemSpan sp;
+    up_why = UP_LINEAR_NOT_LIVE;
+    if (!vk_mem_resolve(e->pub.addr, need, &sp) || !vk_mem_span_live(&sp) || sp.avail < need || sp.offset % 4 ||
+        sp.offset % (uint32_t)bpb)
+        return 0;
+    VkCommandBuffer cb = vk_upload_begin();
+    VkBufferImageCopy rg = {.bufferOffset = sp.offset, .bufferRowLength = stride / (uint32_t)bpb * (uint32_t)bw,
+                            .bufferImageHeight = (uint32_t)rows * (uint32_t)bh,
+                            .imageSubresource = {e->pub.aspect, 0, 0, 1}, .imageExtent = {w, h, 1}};
+    // Earlier GPU writes into the pool before the read; the image's earlier uses before its copy.
+    barrier(cb, ALL_RW, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    vkCmdCopyBufferToImage(cb, sp.buffer, e->pub.image, VK_IMAGE_LAYOUT_GENERAL, 1, &rg);
+    barrier(cb, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, ALL_RW);
+    vk_upload_end();
+    if (vk_upload_held() > UPLOAD_HELD_MAX) vk_upload_flush(0);
+    if (vk_ahead_on) vk_ahead_read(e->pub.addr, need, AH_DESWZ, 0);   // the batch reads the pool when it runs
+    up_why = UP_LINEAR_POOL;
+    return 1;
+}
 
 static int upload_gpu(Tex *e) {
     static volatile int32_t n_scratch_fail, n_undecoded, n_bad;
@@ -1090,11 +1141,14 @@ static int upload_gpu(Tex *e) {
     const nvn_texdesc *d = &t->d;
     int mode = vk_deswz_mode();
     up_why = mode == VK_DESWZ_CPU ? UP_MODE : nvn_tex_is_linear(d) ? UP_LINEAR : e->f.expand_rgb ? UP_RGB : UP_GPU;
-    if (up_why) return 0;
     // TOTK_SYNC_AHEAD=1 in place (vk_ahead.h): the batch reads the pool when the GPU runs it, which can be after the
     // game was told the frame is done and writes the storage again. A texture the CPU rewrote after its last upload is
-    // one the game writes while the game runs: deswizzled on the CPU now, from the bytes of this frame.
-    if (vk_ahead_g.deswz && e->uploaded) return up_why = UP_AHEAD, 0;
+    // one the game writes while the game runs: deswizzled (or, linear, copied) on the CPU now, from the bytes of this
+    // frame.
+    int ahead = vk_ahead_g.deswz && e->uploaded;
+    if (up_why == UP_LINEAR && !ahead && tex_raw_on()) return upload_linear(e);
+    if (up_why) return 0;
+    if (ahead) return up_why = UP_AHEAD, 0;
     int astc = e->f.astc_bw != 0, agpu = astc && vk_astc_gpu();
     if (astc && (!agpu || vk_astc_mode() == VK_ASTC_CHECK)) return up_why = UP_ASTC_CPU, 0;   // or ASTC's check mode
     int bw, bh, bpb = nvn_fmt_bpb(d->format, &bw, &bh);
@@ -1250,8 +1304,14 @@ static int upload_gpu(Tex *e) {
     if (vk_upload_held() > UPLOAD_HELD_MAX) vk_upload_flush(0);
     free(dr), free(rg), free(ar);
     if (vk_ahead_on) vk_ahead_read(e->pub.addr, t->L.size, AH_DESWZ, 0);   // the batch reads the pool when it runs
+    up_why = UP_GPU;
     return 1;
 }
+
+// Uploads made by this thread (vk_texture_uploads_here): TOTK_TEXCHK_PUSH=check tells whether a storage check it ran
+// uploaded.
+static _Thread_local uint32_t tex_uploads_here;
+uint32_t vk_texture_uploads_here(void) { return tex_uploads_here; }
 
 // Copies the whole storage into the image (every level and layer the image has): on the GPU where it can
 // (upload_gpu), else on the CPU.
@@ -1261,8 +1321,8 @@ static void upload(Tex *e) {
     int bw, bh;
     if (!nvn_fmt_bpb(d->format, &bw, &bh) || !t->mem) return;
     uint64_t p0 = perf_begin(), u0 = kern_now_ns();
-    int why = UP_GPU;
-    if (!upload_gpu(e)) why = up_why, upload_cpu(e);
+    if (!upload_gpu(e)) upload_cpu(e);
+    int why = up_why;
     uint64_t dt = kern_now_ns() - u0;
     up_n[why]++, up_bytes[why] += t->L.size, up_ns[why] += dt;
     if (e->uploaded) {
@@ -1281,6 +1341,7 @@ static void upload(Tex *e) {
     e->wt_n = 0;
     e->uploaded = 1;
     e->n_up++;
+    tex_uploads_here++;
     perf_end(PERF_TEX, p0);
 }
 
@@ -1918,6 +1979,13 @@ int vk_texture_slot_moves(int id) {
     return __atomic_load_n(&arev[v & 0xffff], __ATOMIC_ACQUIRE) == __atomic_load_n(&submit_epoch, __ATOMIC_RELAXED);
 }
 
+int vk_texture_push_base(const VkTexImage *img, uint32_t *wg, uint64_t *addr, uint64_t *size) {
+    const Tex *e = (const Tex *)img;   // pub is the first member
+    *wg = e->wgen, *addr = e->pub.addr, *size = e->t.L.size;
+    if (!e->pub.mirrored || e->pub.gpu_owned) return VK_TEXCHK_NONE;   // make_fresh and make_fresh_snap return at once
+    return e->uploaded ? VK_TEXCHK_REGIONS : VK_TEXCHK_PULL;
+}
+
 int vk_texture_slot_checked(int id) {
     const uint32_t *e = __atomic_load_n(&sepoch, __ATOMIC_ACQUIRE);
     return e && id >= 0 && id < (1 << 20) &&
@@ -1991,12 +2059,12 @@ static int region_of(const tex_t *t, const view_t *v, const NVNcopyRegion *r, ui
 // Pool bytes <-> caller rows of the region alone (nvn_texels_box). MacNativeGames' nvn_mtl.m goes through a
 // linear copy of the whole level; for a small region of a large texture that cost tens of milliseconds while the guest
 // thread held its virtual core and the caller the texture lock (monsters2 replay, frames 765-790).
-static int storage_texels(const tex_t *t, const Region *g, const NVNcopyRegion *r, uint8_t *mem, int write) {
+static int storage_texels(const tex_t *t, const Region *g, const NVNcopyRegion *r, uint8_t *mem, int write, int fast_write) {
     for (int z = 0; z < g->nz; z++) {
         unsigned layer = g->is3d ? 0 : g->layer0 + (unsigned)r->zoffset + (unsigned)z;
         uint32_t slice = g->is3d ? (uint32_t)(r->zoffset + z) : 0;
         if (nvn_texels_box(&t->d, g->level, layer, (uint32_t)g->x0, (uint32_t)g->y0, slice, (uint32_t)g->wb,
-                           (uint32_t)g->hb, t->mem, mem + (size_t)z * g->img, g->row, !write))
+                           (uint32_t)g->hb, t->mem, mem + (size_t)z * g->img, g->row, !write, fast_write))
             return 0;
     }
     return 1;
@@ -2240,7 +2308,7 @@ void vk_read_texels(const tex_t *t, const view_t *v, const NVNcopyRegion *r, uin
     lock();
     Tex *e = entry_of(t);
     int ok = 0;
-    if (e && e->pub.mirrored && !e->pub.gpu_owned) ok = storage_texels(t, &g, r, dst, 0);
+    if (e && e->pub.mirrored && !e->pub.gpu_owned) ok = storage_texels(t, &g, r, dst, 0, 0);
     else if (e) {
         make_fresh(e);
         ok = image_texels(e, &g, r, dst, 0);
@@ -2262,7 +2330,7 @@ void vk_write_texels(const tex_t *t, const view_t *v, const NVNcopyRegion *r, co
     lock();
     Tex *e = entry_of(t);
     if (e && e->pub.mirrored) {
-        if (!storage_texels(t, &g, r, (uint8_t *)src, 1))
+        if (!storage_texels(t, &g, r, (uint8_t *)src, 1, 0))
             log_limited(&n_bad, "WriteTexels: region outside level %u of texture %#llx", g.level, (unsigned long long)e->pub.addr);
         vk_guest_written((uintptr_t)t->mem, t->L.size);
         if (e->pub.gpu_owned) image_texels(e, &g, r, (uint8_t *)src, 1);
@@ -2293,7 +2361,7 @@ VkTexWrite *vk_write_texels_begin(const tex_t *t, const view_t *v, const NVNcopy
     lock();
     Tex *e = entry_of(t);
     if (e && e->pub.mirrored) {
-        if (!storage_texels(t, &g, r, (uint8_t *)src, 1))
+        if (!storage_texels(t, &g, r, (uint8_t *)src, 1, 0))
             log_limited(&n_bad, "WriteTexels: region outside level %u of texture %#llx", g.level, (unsigned long long)e->pub.addr);
         vk_guest_written((uintptr_t)t->mem, t->L.size);
     }
@@ -2511,6 +2579,8 @@ void vk_texture_eager_log(void) {
 }
 
 static void write_back_n(Tex **v, int n) {
+    static int fast = -1;   // Both callers hold the texture lock.
+    if (fast < 0) fast = cfg_bool("TOTK_WB_FAST");
     int np = 0, cap = 0, nrec = 0;
     WbPart *p = NULL;
     for (int i = 0; i < n; i++) {
@@ -2560,6 +2630,15 @@ static void write_back_n(Tex **v, int n) {
     }
     for (int i = 0; i < np; i++) {
         WbPart *q = &p[i];
+        // A tightly packed staging copy already has the rows storage_texels
+        // needs. Keep the staging buffer alive until the last row is copied.
+        if (fast && !q->has_chk && !q->ep.t.ib && q->ep.g.row == q->ep.g.wb && q->ep.g.img == q->ep.t.slice) {
+            TexRead *t = &q->ep.t;
+            vmaInvalidateAllocation(vk_ctx()->vma, t->sa, 0, VK_WHOLE_SIZE);
+            storage_texels(&q->e->t, &q->ep.g, &q->ep.r, (uint8_t *)t->stg, 1, fast);
+            if (!q->snap) vmaDestroyBuffer(vk_ctx()->vma, t->sb, t->sa);
+            continue;
+        }
         size_t bytes = q->ep.g.img * (size_t)q->ep.g.nz;
         uint8_t *buf = malloc(bytes);
         if (!buf) {   // waits for memory with the texture lock held, after the release that needs no submit
@@ -2581,7 +2660,7 @@ static void write_back_n(Tex **v, int n) {
             }
             vmaDestroyBuffer(vk_ctx()->vma, q->chk.sb, q->chk.sa);
         }
-        storage_texels(&q->e->t, &q->ep.g, &q->ep.r, buf, 1);
+        storage_texels(&q->e->t, &q->ep.g, &q->ep.r, buf, 1, fast);
         free(buf);
     }
     free(p);

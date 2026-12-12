@@ -757,6 +757,10 @@ static void storage_init(void *param) {
     make_dirs(p);
     need(snprintf(save_root, sizeof save_root, "%s/save/%016llx%016llx", profile, (unsigned long long)uid[1],
                   (unsigned long long)uid[0]) < (int)sizeof save_root, "save path");
+    // Two different profiles may share a save directory. Reserve it before recovery can replace anything.
+    int held = plat_lock_save(save_root, p);
+    if (!held) rt_fatal("fs: save directory already in use by another TotK process: %s", save_root);
+    if (held < 0) rt_log("fs: cannot lock %s; continuing without shared save protection", save_root);
     need(snprintf(tx_root, sizeof tx_root, "%s/save-tx", profile) < (int)sizeof tx_root, "save path");
     snprintf(work_root, sizeof work_root, "%s/work", tx_root);
     snprintf(backup_root, sizeof backup_root, "%s/save-backup", profile);

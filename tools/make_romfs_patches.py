@@ -11,6 +11,17 @@ captured at once (upstream checked weapon, shield, material and ability wheel at
 The game-over flow fix of the same upstream script is 1.0.0 only (1.1.0, 1.2.1 and 1.4.3 run DmF_SY_GameOver.110) and is
 left out.
 
+1.2.1 only, Colgera's turn module scales its turn by the frame rate twice (AI_FIXES): QueryPhysicsCctCalcDirRotateToTarget
+multiplies its RotateAngularSpeed (rad/s) by the frame's seconds, and the module feeds it a speed already multiplied
+by QueryGenericGetTotalStepRate (the 30 Hz ratio, 0.5 at 60 fps), so above 30 fps Colgera turns slower. 1.4.3 drops
+that multiply; the same input is rewired here as 1.4.3 has it, in each pack that carries the module:
+- Colgera (issue #1789), AI/DungeonBossRito.MoveControlCct.module.ainb: RotateAngularSpeed of node 2 reads the module
+  parameter CurRotSpeed instead of node 77 (CurRotSpeed * step rate). At 60 fps Colgera turned at half speed, flew
+  circles twice as wide and in phase 2 never came close enough to start its tornado attack.
+The manifest tags these rows with ai_turn_fix, so runtime/romfs.c overlay_load can omit them when
+ai_turn_fix = 0 without rebuilding the other overlays. --ai-turn-fix 0 omits them at generation too.
+A member whose contents differ from the 1.2.1 one stops the run, as a missing quick-menu member does.
+
 --aspect <w>x<h> (a game resolution of another shape than 16:9, such as 3440x1440 or 1280x800) also lays the UI out
 for that shape (tools/ultrawide_layout.py): menus keep their 16:9 proportions in the middle, full-screen backgrounds
 cover the screen and the HUD moves to the screen's corners (wider) or its top and bottom edges (narrower). totk.exe
@@ -106,6 +117,8 @@ ap.add_argument('--prompts', choices=('xbox', 'xbox-label', 'playstation', 'play
                      'auto, pc for the keyboard and mouse')
 ap.add_argument('--binds', type=Path, help='--prompts pc: a totk.ini whose bind_ lines the key icons follow')
 ap.add_argument('--xbox-prompts', dest='prompts', action='store_const', const='xbox', help='the same as --prompts xbox')
+ap.add_argument('--ai-turn-fix', choices=('0', '1'), default='1',
+                help='1 (default): include the 1.2.1 Colgera turn-rate fix; 0: omit it')
 ap.add_argument('--reuse', type=Path,
                 help='an overlay folder made before: its files with the same contents are linked, not compressed again')
 ap.add_argument('--background', action='store_true',
@@ -319,9 +332,11 @@ DIAMOND_PARTNER = {'A': 'B', 'B': 'A', 'X': 'Y', 'Y': 'X'}
 DIAMOND_MOVES = [('N_BtnA_00', 'N_BtnB_00'), ('N_BtnA_01', 'N_BtnB_00'), ('N_CompanionBtnA_00', 'N_BtnB_00'),
                  ('N_BtnB_00', 'N_BtnA_00'), ('N_BtnX_00', 'N_BtnY_00'), ('N_BtnY_00', 'N_BtnX_00')]
 DIAMOND_MOVES += [(f'P_Capture{k}_{n:02}', f'P_Capture{DIAMOND_PARTNER[k]}_{n:02}') for k in 'ABXY' for n in (1, 2, 3)]
-# X and Y trade the side their bar reaches to: the flash, the bar (Y's mirrored) and the text (Y's right-aligned)
-DIAMOND_MIRROR = [('P_CaptureX_00', 'P_CaptureY_00'), ('W_BaseX_00', 'W_BaseY_00'), ('T_GuideX_00', 'T_GuideY_00'),
-                  ('T_GuideX_TW', 'T_GuideY_TW')]
+# X and Y trade the side their bar reaches to: the flash, its capture source, the bar (Y's mirrored) and the text (Y's right-aligned)
+DIAMOND_MIRROR = [('P_CaptureX_00', 'P_CaptureY_00'), ('N_CaptureX_00', 'N_CaptureY_00'),
+                  ('P_CaptureKeyX_00', 'P_CaptureKeyY_00'), ('W_BaseX_00', 'W_BaseY_00'),
+                  ('T_GuideX_00', 'T_GuideY_00'), ('T_GuideX_TW', 'T_GuideY_TW'),
+                  ('T_CaptureGuideX_00', 'T_CaptureGuideY_00'), ('T_CaptureGuideX_TW', 'T_CaptureGuideY_TW')]
 # the base image: its texture (by its material) and its rotation and scale
 DIAMOND_BASES = [('P_BaseA_00', 'P_BaseB_00'), ('P_BaseA_01', 'P_BaseB_00'), ('P_BaseB_00', 'P_BaseA_00'),
                  ('P_BaseX_00', 'P_BaseY_00'), ('P_BaseY_00', 'P_BaseX_00')]
@@ -437,6 +452,16 @@ LAYOUT_MSG = 'LayoutMsg/DoCommand_00.msbt'
 # MacNativeGames make_button_icons.py does), likewise the newest version in the RomFS.
 RESTBL = max((p for p in files if p.startswith('System/Resource/ResourceSizeTable.') and p.endswith('.rsizetable.zs')),
              key=lambda p: int((re.search(r'\.(\d+)\.', p) or [0, 0])[1]), default=None)
+# (packs, member, SHA-256 of the member, [(offset in the member, old bytes, new bytes)]); see the top of this file. AINB
+# 0x407: a float input entry is name, source node (i16), source output (i16), flags (0x80000000 | n: module parameter
+# n), default; a link0 entry starts with the node it names; a precondition entry is the query node's ordinal (u16).
+AI_FIXES = {'v121': [
+    (('Pack/Actor/Enemy_DungeonBoss_Rito.pack.zs', 'Pack/Actor/Enemy_DungeonBoss_Rito_Uncleared.pack.zs',
+      'Pack/Actor/Enemy_DungeonBoss_Rito_Underground.pack.zs', 'Pack/Actor/DungeonBoss_Rito_EventStarter.pack.zs'),
+     'AI/DungeonBossRito.MoveControlCct.module.ainb',
+     '2066ed41d4d64970122a453daa8bd80481ab5b7084c028ca2e22a7d7634fd81a',
+     [(0x62a4, '4d00000000000000', 'ffff000001000080')]),   # node 2 RotateAngularSpeed: node 77 -> CurRotSpeed
+]}.get(args.version, []) if not args.archive and args.ai_turn_fix == '1' else []   # --archive makes the Common archive alone
 by_position = args.prompts == 'xbox'   # the face buttons' prompts swapped to the labels (pad_layout = nintendo)
 pc = args.prompts == 'pc'
 ps = args.prompts in ('playstation', 'playstation-xbox')
@@ -464,7 +489,8 @@ with (args.romfs / 'romfs.bin').open('rb') as image:
         d = zstd.ZstdDict(pack[lo:hi])
         dictionaries[d.dict_id] = d
     prompt_files = (FONTS + (MALS if letter_panes else []) + [RESTBL]) if args.prompts else []
-    originals = {path: read(path) for path in [ARCHIVE] + prompt_files}
+    ai_packs = [pack for packs, *_ in AI_FIXES for pack in packs]
+    originals = {path: read(path) for path in [ARCHIVE] + prompt_files + ai_packs}
 if args.archive:   # a mod's copy (runtime/romfs.c layout_overlay); its frame may carry no dictionary or content size
     originals[ARCHIVE] = args.archive.read_bytes()
 raw = originals[ARCHIVE]
@@ -578,6 +604,23 @@ if args.prompts:
         outputs[RESTBL] = icons.grow_restbl(unpack(RESTBL), grown)
     prompts = dict(style=args.prompts, textures=KEY_TEXTURES if by_position else [], letters=letters,
                    diamond=len(diamond), messages=messages, hud=hud, icons=len(drawn), fonts=FONTS, grown=grown)
+ai_fixed = {}   # pack -> member edited (AI_FIXES)
+for packs, member, sha, edits in AI_FIXES:
+    for path in packs:
+        raw = originals[path]
+        pack = zstd.decompress(raw, zstd_dict=dictionaries[zstd.get_frame_info(raw).dictionary_id])
+        lo, hi = sarc_members(pack).get(member) or (None, None)
+        if lo is None: raise SystemExit(f'no {member} in {path}')
+        body = bytearray(pack[lo:hi])
+        if hashlib.sha256(body).hexdigest() != sha:
+            raise SystemExit(f'{path}: {member} is not the 1.2.1 one (SHA-256 {hashlib.sha256(body).hexdigest()})')
+        for at, old, new in edits:
+            old, new = bytes.fromhex(old), bytes.fromhex(new)
+            assert body[at:at + len(old)] == old, (path, member, hex(at))
+            body[at:at + len(new)] = new
+        outputs[path] = sarc_replace(pack, {member: bytes(body)})
+        assert len(outputs[path]) == len(pack), path   # same size: the resource size table holds
+        ai_fixed[path] = member
 
 def reusable(path, contents, dictionary):
     """The --reuse folder's copy of path when it holds these contents under the same dictionary, else None. The level 19
@@ -652,8 +695,10 @@ try:
             assert zstd.get_frame_info(data).dictionary_id == zstd.get_frame_info(raw).dictionary_id
             target.write_bytes(data)
         sizes[path] = len(data)
-        lines.append('\t'.join([path, str(len(data)), hashlib.sha256(data).hexdigest(), hashlib.sha256(raw).hexdigest()]))
-    (part / 'manifest.tsv').write_text('# path\tsize\tsha256\toriginal_sha256 (tools/make_romfs_patches.py)\n'
+        fields = [path, str(len(data)), hashlib.sha256(data).hexdigest(), hashlib.sha256(raw).hexdigest()]
+        if path in ai_fixed: fields.append('ai_turn_fix')
+        lines.append('\t'.join(fields))
+    (part / 'manifest.tsv').write_text('# path\tsize\tsha256\toriginal_sha256[\tsetting] (tools/make_romfs_patches.py)\n'
                                        + ''.join(line + '\n' for line in lines))
     published = publish(part, args.out, sizes, args.background)
 except BaseException:
@@ -661,5 +706,5 @@ except BaseException:
     raise
 print(json.dumps(dict(status='pass', path=ARCHIVE, members=patched, changed_bytes=len(diff),
                       ultrawide_layout=dict(aspect=args.aspect, hud=args.hud, members=len(layout)) if args.aspect else None,
-                      prompts=prompts, reused=reused, **({} if published else {'kept': str(args.out)}),
+                      prompts=prompts, ai_fixes=ai_fixed, reused=reused, **({} if published else {'kept': str(args.out)}),
                       **({'archive': str(args.archive), 'skipped': skipped} if args.archive else {}))))
