@@ -1125,6 +1125,35 @@ static void draw_distance_overlay(int actor_grown) {
     free(dic);
 }
 
+// The open world's and the caves' palette packs with TOTK_CLARITY's fog and bloom (clarity.c). The base is an overlay
+// that replaces a pack (a mod's palette stays), else the RomFS original; the dictionary is the RomFS's own.
+#define ENVPAL "Pack/EnvPalette.pack.zs"
+#define CAVEPAL "Pack/CavePalette.pack.zs"
+static void clarity_overlay(void) {
+    static const char keeps[] = "the fog and bloom keep the game's values";
+    const char *value = cfg_get("TOTK_CLARITY");
+    if (!clarity_preset()) {
+        if (value && *value && strcmp(value, "off"))
+            rt_log("clarity: TOTK_CLARITY=%s is not off, subtle, balanced or crystal; the game's fog and bloom stay", value);
+        return;
+    }
+    Overlay *dic_base;
+    size_t dn;
+    void *dic = read_served("Pack/ZsDic.pack.zs", &dic_base, &dn, keeps);
+    if (!dic) return;
+    const struct { const char *rel; int cave; } packs[] = {{ENVPAL, 0}, {CAVEPAL, 1}};
+    for (size_t i = 0; i < sizeof packs / sizeof *packs; i++) {
+        Overlay *base;
+        size_t n;
+        void *in = read_served(packs[i].rel, &base, &n, keeps), *out = NULL;
+        size_t out_n = 0;
+        int ok = in && clarity_pack_build(packs[i].rel, packs[i].cave, in, n, dic, dn, &out, &out_n);
+        free(in);
+        if (ok) serve_generated(packs[i].rel, base, out, out_n, "clarity", "clearer fog and bloom", keeps);
+    }
+    free(dic);
+}
+
 // The button prompts' folders (input_prompts_folder) and whether each had a manifest next to romfs-index.bin at start;
 // the one the settings asked for at start, the one overlay_init loaded (NULL: the game's own prompts) and why the first
 // did not load (ROMFS_PROMPTS_*). The menu compares them with the settings in effect (ui/menu.cpp prompts_note).
@@ -1358,6 +1387,7 @@ static void overlay_init(void) {
     int actor_grown = heapdef_overlay();
     camera_overlay();
     draw_distance_overlay(actor_grown);
+    clarity_overlay();
     added_init();
     if (noverlay) qsort(overlays, noverlay, sizeof *overlays, overlay_order);
     for (size_t k = 1; k < noverlay; k++)   // overlay_contest left one per file; the generated ones replace in place

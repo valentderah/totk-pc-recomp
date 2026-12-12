@@ -313,6 +313,13 @@ int cam_pack_build(const void *in, size_t n, const void *zsdic, size_t zsdic_n, 
                                                            // Pack/Actor/PlayerCamera.pack.zs with the camera speeds
                                                            // multiplied, malloc'd; 0 = factor 1 or cannot (logged)
 void cam_pack_served(void);                                // romfs.c serves the multiplied pack
+// ---- clarity (clarity.c): TOTK_CLARITY
+int clarity_preset(void);                                  // 0 off, 1 subtle, 2 balanced, 3 crystal
+int clarity_pack_build(const char *rel, int cave, const void *in, size_t n, const void *zsdic, size_t zsdic_n,
+                       void **out, size_t *out_n);         // a palette pack with clearer fog and gentler bloom,
+                                                           // malloc'd; 0 = off or cannot (logged)
+int clarity_patch_table(void *data, size_t n, int preset, int cave);   // a BYML v7 palette table; --probe-clarity
+int clarity_get_f32(const void *data, size_t n, const char *path, float *v);   // a float field of that table; probe
 // ---- game resolution (resolution.c): TOTK_OUTPUT_RES, TOTK_RENDER_SCALE
 uint64_t res_grass_heap_extra_kib(void);                   // TOTK_GRASS_RANGE: added to the HeapDef grass heap; 0 = none
 uint64_t res_grass_heap_extra_bytes(void);                 // the same, added to the application pool, 2 MiB steps
@@ -433,6 +440,7 @@ int plugins_start(Cpu *c, const RtLoaded *sdk);            // plugin_init.c: fro
 // modules, registers its host functions, then seals (hostfn_seal, or implicitly at the first rt_call). Return the
 // process exit code.
 int probe_cfg(void);                                       // cfg_probe.c
+int probe_clarity(void);                                   // clarity_probe.c
 int probe_dpi(void);                                       // dpi_probe_win.c (Windows only)
 int probe_mods(void);                                      // mods_probe.c
 void discord_init(void);                                   // discord_rpc.c: the Rich Presence thread, game runs only
