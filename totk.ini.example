@@ -358,6 +358,12 @@
 # short way toward the sun through the depth buffer and darkens where something close blocks it, adding the small
 # shadows at feet, under stones and in grass that the shadow maps miss. Read at start.
 # contact_shadows = 0
+# A steady depth buffer for ReShade (Windows, a ReShade with full add-on support): 1 makes the game hand ReShade its
+# own depth, made from the scene every frame, so depth effects such as MXAO or DisplayDepth stop flickering when ReShade
+# picks another of the game's depth buffers (menus, the ability wheel). Turn off ReShade's "Generic Depth" add-on in its
+# Add-ons tab, and keep ReShade's depth settings at their defaults (reversed, not upside down, far plane 1000): the
+# depth reads in metres up to 1 km. 0 (the default) leaves ReShade to find a depth buffer itself. Read at start.
+# reshade_depth = 0
 # Soft sun shadows (PCSS), percent of the default penumbra width (0 to 200; 0 = the game's own four-tap filter): sharp
 # where an object meets the ground and softer the further its shadow falls. The blur keeps its width on the ground
 # from one shadow cascade to the next, so it does not step up where a farther cascade begins. Done in the translated
