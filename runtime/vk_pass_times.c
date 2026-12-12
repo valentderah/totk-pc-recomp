@@ -9,18 +9,19 @@
 // thread for one callback per submission. That callback reads the timestamps of every snapshot whose submission the
 // GPU has finished, and while the world clock is in [lo, hi) adds each to a table keyed by what the pass is: its size,
 // layers, attachment formats and the shaders of its first draw (a dispatch: its group counts and compute shader). When
-// the clock passes hi it logs the table once, the costliest kinds first, and the marks stop. Diagnostic only: off by
-// default, and every cost here (two query commands per mark, a snapshot copy, the table) exists only while it is on.
+// the clock passes hi it logs the table once, the costliest kinds first, and the marks stop; a session that ends inside
+// the window logs what it has at exit (vk_pass_times_exit_log). Diagnostic only: off by default, and every cost here (a query reset
+// and two timestamps per mark, a snapshot copy, the table) exists only while it is on.
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "cfg.h"
-#include "gfx.h"
 #include "host.h"
 #include "nvn_api.h"
 #include "vk.h"
+#include "platform/platform.h"
 
 #define SNAPS VK_PASS_MARKS   // one snapshot per mark slot: a mark's queries are 2 * (id & (SNAPS - 1)) and +1
 #define KINDS 1024            // distinct pass kinds; more fall into one "other" row
@@ -39,7 +40,8 @@ typedef struct {
     uint8_t kind, ncolor;
     uint32_t w, h, d;                   // render area and layers; a dispatch: group counts (0 0 0: indirect)
     VkFormat color[8], depth;
-    uint64_t sh[2];                     // vertex and fragment shader ids of the first draw; a dispatch: compute, 0
+    uint64_t sh[2];                     // vk_shader_id8 of the first draw's vertex and fragment shaders; a dispatch:
+                                        // its compute shader, 0
 } Key;
 
 typedef struct {
@@ -62,15 +64,11 @@ static uint32_t last_end;               // highest mark id whose snapshot was wr
 static uint64_t queued_fence;           // highest submission a read callback was queued for (atomic)
 static uint32_t rd = 1;                 // completion thread: lowest id not read yet
 static uint64_t lost, frames0, frames1, gap_ns, other_kinds;
+static int64_t win_last_us;             // completion thread: world clock of the last read inside the window
 static int win_open, reported;
-
-static uint64_t shader_id8(const GfxShader *s) {
-    if (!s) return 0;
-    const uint8_t *iid = gfx_shader_input_id(s);
-    uint64_t v = 0;
-    for (int i = 0; i < 8; i++) v = v << 8 | iid[i];
-    return v;
-}
+// Held by read_done and by the exit report, the only other thread that touches the table: the game exits
+// (vk_backend.c gfx_exit_log) while the completion thread still runs. Taken once per submission, only while on.
+static PlatMutex lk = PLAT_MUTEX_INIT;
 
 void vk_pass_times_init(VkCtx *c) {
     const char *e = cfg_get("TOTK_PASS_TIMES");
@@ -110,13 +108,6 @@ void vk_pass_times_init(VkCtx *c) {
     win_lo_us = (int64_t)(lo * 1e6), win_hi_us = (int64_t)(hi * 1e6);
     __atomic_store_n(&vk_pass_times_on, 1, __ATOMIC_RELEASE);
     rt_log("vk: pass times on for world seconds %g-%g (TOTK_PASS_TIMES)", lo, hi);
-}
-
-void vk_pass_times_release(void) {
-    VkCtx *c = vk_ctx();
-    __atomic_store_n(&vk_pass_times_on, 0, __ATOMIC_RELEASE);
-    if (pool && c) vkDestroyQueryPool(c->device, pool, NULL);
-    pool = VK_NULL_HANDLE;
 }
 
 // The thread that makes cb's commands (the recorder for its parts, else the replay thread).
@@ -174,7 +165,8 @@ static int by_ns(const void *a, const void *b) {
     return x->ns < y->ns ? 1 : x->ns > y->ns ? -1 : 0;
 }
 
-static void report(void) {
+// partial: the session ended inside the window; the line then names the world second it reached.
+static void report(int partial) {
     Row **sorted = malloc((KINDS + 1) * sizeof *sorted);
     if (!sorted) return;
     int n = 0;
@@ -189,11 +181,13 @@ static void report(void) {
     qsort(sorted, (size_t)n, sizeof *sorted, by_ns);
     double f = frames1 > frames0 ? (double)(frames1 - frames0) : 1;
     uint64_t total = pass_ns + disp_ns;
-    rt_log("vk: pass times, world seconds %g-%g: %.0f frames, %llu marks; GPU time a frame inside marks %.3f ms "
+    rt_log("vk: pass times, world seconds %g-%g%s: %.0f frames, %llu marks; GPU time a frame inside marks %.3f ms "
            "(passes %.3f, dispatches %.3f), between marks of one submission %.3f ms; %d kinds, %llu lost, %llu in "
            "the other row",
-           win_lo_us / 1e6, win_hi_us / 1e6, f, (unsigned long long)marks, total / 1e6 / f, pass_ns / 1e6 / f,
-           disp_ns / 1e6 / f, gap_ns / 1e6 / f, n, (unsigned long long)lost, (unsigned long long)other_kinds);
+           win_lo_us / 1e6, (partial ? win_last_us : win_hi_us) / 1e6,
+           partial ? " (the session ended inside the window)" : "", f, (unsigned long long)marks, total / 1e6 / f,
+           pass_ns / 1e6 / f, disp_ns / 1e6 / f, gap_ns / 1e6 / f, n, (unsigned long long)lost,
+           (unsigned long long)other_kinds);
     for (int i = 0; i < n && i < TOP_ROWS; i++) {
         const Row *r = sorted[i];
         char d[256];
@@ -211,10 +205,11 @@ static void read_done(void *arg) {
     uint64_t fence = (uint64_t)(uintptr_t)arg;
     VkCtx *c = vk_ctx();
     int64_t w = frame_step_world_us();
+    plat_mutex_lock(&lk);
     int in = !reported && w >= win_lo_us && w < win_hi_us;
     uint64_t frames = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
     if (in && !win_open) win_open = 1, frames0 = frames;
-    if (in) frames1 = frames;
+    if (in) frames1 = frames, win_last_us = w;
     uint32_t top = __atomic_load_n(&last_end, __ATOMIC_ACQUIRE);
     if (top - rd >= SNAPS && top >= rd) {   // the replay ran a whole ring ahead: those marks are gone
         lost += top - SNAPS + 1 - rd;
@@ -259,8 +254,32 @@ static void read_done(void *arg) {
     if (!reported && win_open && w >= win_hi_us) {
         reported = 1;
         __atomic_store_n(&vk_pass_times_on, 0, __ATOMIC_RELEASE);
-        report();
+        report(0);
     }
+    plat_mutex_unlock(&lk);
+}
+
+void vk_pass_times_exit_log(void) {
+    if (!rows) return;
+    plat_mutex_lock(&lk);
+    if (win_open && !reported) {
+        reported = 1;
+        __atomic_store_n(&vk_pass_times_on, 0, __ATOMIC_RELEASE);
+        report(1);
+    }
+    plat_mutex_unlock(&lk);
+}
+
+// vk_crumbs_release, from vk_device.c destroy_all. A path that replays passes and then destroys the device stops the
+// completion thread first (vk_backend.c vk_backend_shutdown: vk_sync_shutdown runs the callbacks of every submitted
+// value, then joins it), so no read_done runs during or after this.
+void vk_pass_times_release(void) {
+    VkCtx *c = vk_ctx();
+    __atomic_store_n(&vk_pass_times_on, 0, __ATOMIC_RELEASE);
+    if (pool && c) vkDestroyQueryPool(c->device, pool, NULL);
+    pool = VK_NULL_HANDLE;
+    free(snaps), free(read_id), free(rows);
+    snaps = NULL, read_id = NULL, rows = NULL;
 }
 
 // Replay thread (or a chunk's recording thread), after the end of mark m was recorded.
@@ -279,8 +298,8 @@ void vk_pass_times_end(const VkPassMark *m) {
         for (int i = 0; i < m->ncolor && i < 8; i++) s->k.color[i] = m->color[i];
         s->k.depth = m->depth;
     }
-    s->k.sh[0] = shader_id8(m->first[0]);
-    s->k.sh[1] = m->kind == VK_MARK_PASS ? shader_id8(m->first[1]) : 0;
+    s->k.sh[0] = vk_shader_id8(m->first[0]);
+    s->k.sh[1] = m->kind == VK_MARK_PASS ? vk_shader_id8(m->first[1]) : 0;
     __atomic_store_n(&s->id, m->id, __ATOMIC_RELEASE);
     uint32_t prev = __atomic_load_n(&last_end, __ATOMIC_RELAXED);
     while (m->id > prev && !__atomic_compare_exchange_n(&last_end, &prev, m->id, 1, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {

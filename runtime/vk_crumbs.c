@@ -153,7 +153,7 @@ const VkPassMark *vk_pass_mark_record(uint32_t id) {
 }
 
 // The first 8 bytes of the shader's input id (gfx_shader.c), the start of its stored input's name <cache>/in/<id>.in.
-static unsigned long long shader_id(const GfxShader *s) {
+unsigned long long vk_shader_id8(const GfxShader *s) {
     if (!s) return 0;
     const uint8_t *iid = gfx_shader_input_id(s);
     unsigned long long v = 0;
@@ -173,7 +173,8 @@ static void describe_mark(uint32_t id, char *o, size_t size) {
     }
     if (m->kind == VK_MARK_DISPATCH) {
         snprintf(o, size, "dispatch %u of submission %llu: %ux%ux%u groups%s, cs %016llx", m->step,
-                 (unsigned long long)m->fence, m->w, m->h, m->d, m->w ? "" : " (indirect)", shader_id(m->first[0]));
+                 (unsigned long long)m->fence, m->w, m->h, m->d, m->w ? "" : " (indirect)",
+                 vk_shader_id8(m->first[0]));
         return;
     }
     size_t n = (size_t)snprintf(o, size, "pass %u of submission %llu: %ux%u, %u layer%s, colour formats", m->step,
@@ -184,13 +185,14 @@ static void describe_mark(uint32_t id, char *o, size_t size) {
     if (n < size) n += (size_t)snprintf(o + n, size - n, ", depth format %d", (int)m->depth);
     if (n >= size) return;
     if (m->draws == UINT32_MAX)
-        snprintf(o + n, size - n, ", still recording; first draw vs %016llx fs %016llx", shader_id(m->first[0]),
-                 shader_id(m->first[1]));
+        snprintf(o + n, size - n, ", still recording; first draw vs %016llx fs %016llx", vk_shader_id8(m->first[0]),
+                 vk_shader_id8(m->first[1]));
     else if (!m->draws)
         snprintf(o + n, size - n, ", no draws");
     else
         snprintf(o + n, size - n, ", %u draws; first vs %016llx fs %016llx, last vs %016llx fs %016llx", m->draws,
-                 shader_id(m->first[0]), shader_id(m->first[1]), shader_id(m->last[0]), shader_id(m->last[1]));
+                 vk_shader_id8(m->first[0]), vk_shader_id8(m->first[1]), vk_shader_id8(m->last[0]),
+                 vk_shader_id8(m->last[1]));
 }
 
 void vk_pass_marks_format(const char *source, uint32_t started, uint32_t finished, char *o, size_t size) {
