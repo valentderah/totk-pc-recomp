@@ -7,6 +7,9 @@
 //     CallCommands inlining a recording;
 //   - the null back end's CPU-visible side effects (event write and add, counter report, buffer copy, uniform update,
 //     in stream order across handles) landing in guest memory at submit, and not before;
+//   - TOTK_MAINCOPY's calls by reference, in its check mode: retirement while called, replay through the call, a copy of
+//     a copy holding a call, nesting past the limit, one copy called twice, recordings dropped by BeginRecording or
+//     Initialize, an asynchronous replay clone with a deferred bind, a changed called copy found; freed counts balance;
 //   - the proc table: every name of nvn_procs.inc resolves to its own synthetic address, an unknown name to NULL;
 //   - named fatal stubs stop with their name, each in a child process (this executable again, TOTK_PROBE_NVN_CHILD).
 // The 40 layout goldens themselves are run by --probe-nvn-tex against nvn_tex.c; here four of them go through the procs.
@@ -873,6 +876,391 @@ static void probe_null_effects(void) {
     n_objects += 2;
 }
 
+// ---- TOTK_MAINCOPY: calls by reference, run in its check mode (every called copy hashed at the call and verified at
+// submit and in the replay; a mismatch counts)
+static nvn_maincopy_counts mc_now(void) {
+    nvn_maincopy_counts m;
+    nvn_maincopy_stats(&m);
+    return m;
+}
+
+// The OP_CALL records at the top level of a copy: how many, and how many name target.
+static int mc_calls(uint64_t h, uint64_t target, int *naming) {
+    int n = 0;
+    *naming = 0;
+    for (const op_hdr *o = nvn_op_first(h); o->op != OP_END; o = nvn_op_next(o))
+        if (o->op == OP_CALL) n++, *naming += ((const p_jump *)nvn_op_payload(o))->target == target;
+    return n;
+}
+
+// A call by reference is one OP_CALL naming the called copy. The copy outlives the reuse of its control memory while a
+// copy or a recording in progress calls it, the null back end replays through the call, and the copy is freed with the
+// last caller.
+static void probe_call_by_ref(void) {
+    enum { OFF = 0x600 };
+    static uint8_t d[320];   // an UpdateUniformBuffer payload over nvn_api_cmd.c CALL_MIN_BYTES
+    for (int i = 0; i < (int)sizeof d; i++) d[i] = (uint8_t)(i * 7 + 1);
+    uint8_t *ctl_a = mem_kernel_alloc(0x1000, 16), *ctl_b = mem_kernel_alloc(0x1000, 16);
+    uint64_t base = U(pmem);
+    nvn_maincopy_force(1, 1);
+    nvn_maincopy_counts m0 = mc_now(), m;
+
+    begin(&cmd, ctl_a, 0x3c000);
+    CALL(nvnCommandBufferUpdateUniformBuffer, U(&cmd), base + OFF, 0x200, 0, sizeof d, U(d));
+    uint64_t ha = CALL(nvnCommandBufferEndRecording, U(&cmd));
+    begin(&cmd2, ctl_b, 0x3e000);
+    CALL(nvnCommandBufferBarrier, U(&cmd2), 1);
+    uint64_t used0 = CALL(nvnCommandBufferGetCommandMemoryUsed, U(&cmd2));
+    CALL(nvnCommandBufferCallCommands, U(&cmd2), 1, U(&ha));
+    uint64_t used = CALL(nvnCommandBufferGetCommandMemoryUsed, U(&cmd2));
+    uint64_t hb = CALL(nvnCommandBufferEndRecording, U(&cmd2));
+    m = mc_now();
+    const op_hdr *o = nvn_op_next(nvn_op_first(hb)), *call_op = nvn_op_next(o);
+    CHECK(m.ref_calls == m0.ref_calls + 1 && o->op == OP_BARRIER && call_op->op == OP_CALL &&
+              ((const p_jump *)nvn_op_payload(call_op))->target == ha && nvn_op_next(call_op)->op == OP_END,
+          "a call by reference is one OP_CALL naming the called handle");
+    CHECK(used == used0, "a call by reference takes no command memory: %llu bytes, %llu before it", (unsigned long long)used,
+          (unsigned long long)used0);
+
+    memset(pmem + OFF, 0, sizeof d);
+    CALL(nvnCommandBufferAddControlMemory, U(&cmd), U(ctl_a), 0x1000);   // retires ha
+    m = mc_now();
+    CHECK(!nvn_handle_live(ha) && nvn_handle_live(hb) && m.freed == m0.freed,
+          "a retired handle's copy stays while a copy calls it (freed %llu of %llu)", (unsigned long long)m.freed,
+          (unsigned long long)m0.freed);
+    CALL(nvnQueueSubmitCommands, U(&queue), 1, U(&hb));
+    CHECK(!memcmp(pmem + OFF, d, sizeof d), "the replay follows the call into the retired handle's records");
+    CALL(nvnCommandBufferAddControlMemory, U(&cmd2), U(ctl_b), 0x1000);   // retires hb, the last caller of ha
+    m = mc_now();
+    CHECK(m.freed == m0.freed + 2, "the caller's copy and the copy it called are freed together (%llu of %llu)",
+          (unsigned long long)m.freed, (unsigned long long)m0.freed + 2);
+
+    // a recording dropped before EndRecording gives its refs back
+    CALL(nvnCommandBufferBeginRecording, U(&cmd));
+    CALL(nvnCommandBufferUpdateUniformBuffer, U(&cmd), base + OFF, 0x200, 0, sizeof d, U(d));
+    ha = CALL(nvnCommandBufferEndRecording, U(&cmd));
+    CALL(nvnCommandBufferBeginRecording, U(&cmd2));
+    CALL(nvnCommandBufferCallCommands, U(&cmd2), 1, U(&ha));
+    CALL(nvnCommandBufferFinalize, U(&cmd2));
+    CALL(nvnCommandBufferAddControlMemory, U(&cmd), U(ctl_a), 0x1000);   // retires ha, which nothing calls any more
+    m = mc_now();
+    CHECK(m.freed == m0.freed + 3, "a call in a finalized recording keeps nothing (%llu of %llu)",
+          (unsigned long long)m.freed, (unsigned long long)m0.freed + 3);
+    CALL(nvnCommandBufferFinalize, U(&cmd));
+}
+
+// The cases the risk study left unprobed. mc_made counts the copies each case makes: every case ends with all of them
+// freed (freed counts balance), and no check-mode mismatch.
+static uint8_t mc_data[320];   // an UpdateUniformBuffer payload over nvn_api_cmd.c CALL_MIN_BYTES
+static uint64_t mc_made;
+
+static void mc_setup(NVNcommandBuffer *c, uint8_t *ctl, uint64_t cmd_off) {
+    CHECK((uint8_t)CALL(nvnCommandBufferInitialize, U(c), U(&dev)) == 1, "CommandBufferInitialize");
+    CALL(nvnCommandBufferAddCommandMemory, U(c), U(&pool), cmd_off, 0x4000);
+    CALL(nvnCommandBufferAddControlMemory, U(c), U(ctl), 0x1000);
+}
+
+static uint64_t mc_end(NVNcommandBuffer *c) {
+    mc_made++;
+    return CALL(nvnCommandBufferEndRecording, U(c));
+}
+
+// A copy that goes by reference: a 320-byte uniform update at pool offset off and, with ev_add, an event add of 1.
+static uint64_t mc_record(NVNcommandBuffer *c, uint64_t off, int ev_add) {
+    CALL(nvnCommandBufferBeginRecording, U(c));
+    CALL(nvnCommandBufferUpdateUniformBuffer, U(c), U(pmem) + off, 0x200, 0, sizeof mc_data, U(mc_data));
+    if (ev_add)
+        CALL(nvnCommandBufferSignalEvent, U(c), U(&ev), NVN_EVENT_SIGNAL_MODE_ADD, NVN_EVENT_SIGNAL_LOCATION_BOTTOM, 0, 1);
+    return mc_end(c);
+}
+
+static void mc_balance(const nvn_maincopy_counts *m0, const char *what) {
+    nvn_maincopy_counts m = mc_now();
+    CHECK(m.freed - m0->freed == mc_made && m.mismatches == m0->mismatches,
+          "%s: %llu copies freed of %llu made, %llu check mismatches", what, (unsigned long long)(m.freed - m0->freed),
+          (unsigned long long)mc_made, (unsigned long long)(m.mismatches - m0->mismatches));
+}
+
+static void probe_call_cases(void) {
+    enum { OFF = 0x2000, STEP = 0x200 };   // pool offsets of the cases' updates, past probe_call_by_ref's
+    for (int i = 0; i < (int)sizeof mc_data; i++) mc_data[i] = (uint8_t)(i * 13 + 5);
+    uint8_t *ctl_a = mem_kernel_alloc(0x1000, 16), *ctl_b = mem_kernel_alloc(0x1000, 16);
+    uint8_t *ctl_c = mem_kernel_alloc(0x1000, 16), *ctl_x = mem_kernel_alloc(0x1000, 16);
+    volatile uint32_t *ev_val = (volatile uint32_t *)pmem;
+    nvn_maincopy_force(1, 1);
+    mc_setup(&cmd, ctl_a, 0x3a000);
+    mc_setup(&cmd2, ctl_b, 0x3c000);
+    nvn_maincopy_counts m0, m;
+    int n, naming;
+
+    // 1. CopyCommands of a copy that holds an OP_CALL: the record goes over naming the same copy, with a ref of its own
+    m0 = mc_now(), mc_made = 0;
+    memset(pmem + OFF, 0, sizeof mc_data);
+    uint64_t ha = mc_record(&cmd, OFF, 0);
+    CALL(nvnCommandBufferBeginRecording, U(&cmd2));
+    CALL(nvnCommandBufferCallCommands, U(&cmd2), 1, U(&ha));
+    uint64_t hb = mc_end(&cmd2);
+    CALL(nvnCommandBufferAddControlMemory, U(&cmd2), U(ctl_c), 0x1000);
+    CALL(nvnCommandBufferBeginRecording, U(&cmd2));
+    CALL(nvnCommandBufferCopyCommands, U(&cmd2), 1, U(&hb));
+    uint64_t hc = mc_end(&cmd2);
+    n = mc_calls(hc, ha, &naming);
+    CHECK(n == 1 && naming == 1 && nvn_op_next(nvn_op_first(hc))->op == OP_CALL,
+          "CopyCommands of a copy holding a call copies the OP_CALL record (%d calls, %d naming the called copy)", n,
+          naming);
+    CALL(nvnCommandBufferAddControlMemory, U(&cmd), U(ctl_a), 0x1000);    // retires ha
+    CALL(nvnCommandBufferAddControlMemory, U(&cmd2), U(ctl_b), 0x1000);   // retires hb, one of ha's two callers
+    m = mc_now();
+    CHECK(m.freed == m0.freed + 1 && !nvn_handle_live(hb) && nvn_handle_live(hc),
+          "the copy of a copy keeps the called copy after the first caller is freed (freed %llu)",
+          (unsigned long long)(m.freed - m0.freed));
+    CALL(nvnQueueSubmitCommands, U(&queue), 1, U(&hc));
+    CHECK(!memcmp(pmem + OFF, mc_data, sizeof mc_data), "the copy of a copy replays through the call");
+    CALL(nvnCommandBufferAddControlMemory, U(&cmd2), U(ctl_c), 0x1000);   // retires hc, the last caller
+    mc_balance(&m0, "CopyCommands of a copy holding a call");
+
+    // 2. Nesting: levels 1 to 4 call the level below by reference; level 5 would nest 5 deep, so it inlines level 4,
+    // whose body brings level 4's call of level 3 along
+    m0 = mc_now(), mc_made = 0;
+    CALL(nvnCommandBufferAddControlMemory, U(&cmd2), U(ctl_b), 0x1000);
+    uint64_t hl[6];
+    hl[0] = mc_record(&cmd, OFF, 0);
+    for (int i = 1; i < 6; i++) {
+        CALL(nvnCommandBufferBeginRecording, U(&cmd));
+        CALL(nvnCommandBufferUpdateUniformBuffer, U(&cmd), U(pmem) + OFF + (uint64_t)i * STEP, 0x200, 0, sizeof mc_data,
+             U(mc_data));
+        CALL(nvnCommandBufferCallCommands, U(&cmd), 1, U(&hl[i - 1]));
+        hl[i] = mc_end(&cmd);
+    }
+    m = mc_now();
+    int to4, to3;
+    n = mc_calls(hl[5], hl[4], &to4);
+    mc_calls(hl[5], hl[3], &to3);
+    CHECK(m.ref_calls == m0.ref_calls + 4 && n == 1 && !to4 && to3 == 1,
+          "a call 5 deep is inlined: %llu calls by reference (expected 4), level 5 holds %d calls, %d naming level 4, %d "
+          "level 3", (unsigned long long)(m.ref_calls - m0.ref_calls), n, to4, to3);
+    memset(pmem + OFF, 0, 6 * STEP);
+    CALL(nvnQueueSubmitCommands, U(&queue), 1, U(&hl[5]));
+    int levels = 0;
+    for (int i = 0; i < 6; i++) levels += !memcmp(pmem + OFF + (size_t)i * STEP, mc_data, sizeof mc_data);
+    CHECK(levels == 6, "the replay goes through all 5 levels: %d of 6 updates landed", levels);
+    CALL(nvnCommandBufferAddControlMemory, U(&cmd), U(ctl_a), 0x1000);   // retires all six
+    mc_balance(&m0, "nesting past the limit");
+
+    // 3. One copy called twice by one caller: two records, two refs, replayed twice, one repeat in the submission
+    m0 = mc_now(), mc_made = 0;
+    ha = mc_record(&cmd, OFF, 1);
+    CALL(nvnCommandBufferBeginRecording, U(&cmd2));
+    CALL(nvnCommandBufferCallCommands, U(&cmd2), 1, U(&ha));
+    CALL(nvnCommandBufferBarrier, U(&cmd2), 1);
+    CALL(nvnCommandBufferCallCommands, U(&cmd2), 1, U(&ha));
+    hb = mc_end(&cmd2);
+    n = mc_calls(hb, ha, &naming);
+    *ev_val = 0;
+    CALL(nvnCommandBufferAddControlMemory, U(&cmd), U(ctl_a), 0x1000);   // retires ha: hb's two records keep it
+    CALL(nvnQueueSubmitCommands, U(&queue), 1, U(&hb));
+    m = mc_now();
+    CHECK(n == 2 && naming == 2 && *ev_val == 2 && m.repeats == m0.repeats + 1,
+          "a copy called twice: %d records naming it, replayed %u times, %llu repeats counted (expected 1)", naming,
+          *ev_val, (unsigned long long)(m.repeats - m0.repeats));
+    CALL(nvnCommandBufferAddControlMemory, U(&cmd2), U(ctl_b), 0x1000);   // retires hb
+    mc_balance(&m0, "a copy called twice by one caller");
+
+    // 4. BeginRecording while recording drops the first recording's call; Initialize over a recording command buffer
+    // gives its call's ref back too
+    m0 = mc_now(), mc_made = 0;
+    ha = mc_record(&cmd, OFF, 0);
+    CALL(nvnCommandBufferBeginRecording, U(&cmd2));
+    CALL(nvnCommandBufferCallCommands, U(&cmd2), 1, U(&ha));
+    CALL(nvnCommandBufferBeginRecording, U(&cmd2));   // logs the second Begin, drops the call
+    CALL(nvnCommandBufferCallCommands, U(&cmd2), 1, U(&ha));
+    hb = mc_end(&cmd2);
+    n = mc_calls(hb, ha, &naming);
+    CHECK(n == 1 && naming == 1, "BeginRecording while recording: the new recording holds %d calls", n);
+    CALL(nvnCommandBufferAddControlMemory, U(&cmd), U(ctl_a), 0x1000);
+    m = mc_now();
+    CHECK(m.freed == m0.freed, "the called copy stays for the new recording's call (freed %llu)",
+          (unsigned long long)(m.freed - m0.freed));
+    CALL(nvnCommandBufferAddControlMemory, U(&cmd2), U(ctl_b), 0x1000);
+    mc_balance(&m0, "BeginRecording while recording");
+    m0 = mc_now(), mc_made = 0;
+    ha = mc_record(&cmd, OFF, 0);
+    CALL(nvnCommandBufferBeginRecording, U(&cmd2));
+    CALL(nvnCommandBufferCallCommands, U(&cmd2), 1, U(&ha));
+    mc_setup(&cmd2, ctl_b, 0x3c000);   // Initialize over the recording (logged); its buffer is dropped, not freed
+    CALL(nvnCommandBufferAddControlMemory, U(&cmd), U(ctl_a), 0x1000);
+    mc_balance(&m0, "Initialize over a recording command buffer");
+
+    // 5. Asynchronous replay: a caller with a deferred bind, submitted again while the replay still reads it, gets a
+    // clone; the clone resolves its own bind and holds its own ref on the called copy
+    m0 = mc_now(), mc_made = 0;
+    static uint64_t th[2] = {0x300005, 0x400006};
+    ha = mc_record(&cmd, OFF, 1);
+    CALL(nvnCommandBufferBeginRecording, U(&cmd2));
+    CALL(nvnCommandBufferBindTexturesDeferred, U(&cmd2), NVN_SHADER_STAGE_FRAGMENT, 0, 2, U(th));
+    CALL(nvnCommandBufferCallCommands, U(&cmd2), 1, U(&ha));
+    hb = mc_end(&cmd2);
+    nvn_probe_hold_replay(1);
+    uint64_t out1 = 0, out2 = 0;
+    nvn_submit_prepare_async(&hb, &out1, 1);
+    th[0] = 0x300007;
+    nvn_submit_prepare_async(&hb, &out2, 1);
+    const p_bind_handles *b1 = nvn_op_payload(nvn_op_next(nvn_op_first(hb)));
+    const p_bind_handles *b2 = out2 ? nvn_op_payload(nvn_op_next(nvn_op_first(out2))) : b1;
+    n = out2 && out2 != hb ? mc_calls(out2, ha, &naming) : (naming = 0);
+    CHECK(out1 == hb && out2 != hb && b1->h[0] == 0x300005 && b2->h[0] == 0x300007 && n == 1 && naming == 1,
+          "a submission while the replay reads the caller gets a clone with its own bind (%#llx, the caller %#llx) "
+          "and the call (%d records naming the called copy)", (unsigned long long)b2->h[0],
+          (unsigned long long)b1->h[0], naming);
+    *ev_val = 0;
+    gfx_backend()->submit(&out1, 1);
+    gfx_backend()->submit(&out2, 1);
+    CHECK(*ev_val == 2, "the caller and its clone both replay through the call (%u)", *ev_val);
+    CALL(nvnCommandBufferAddControlMemory, U(&cmd), U(ctl_a), 0x1000);
+    CALL(nvnCommandBufferAddControlMemory, U(&cmd2), U(ctl_b), 0x1000);
+    m = mc_now();
+    CHECK(m.freed == m0.freed, "while the replay reads them the caller, its clone and the called copy stay (freed %llu)",
+          (unsigned long long)(m.freed - m0.freed));
+    nvn_probe_hold_replay(0);
+    CALL(nvnCommandBufferAddControlMemory, U(&cmd2), U(ctl_x), 0x1000);   // a release sweeps the replayed copies
+    mc_made++;   // the clone
+    mc_balance(&m0, "asynchronous replay clone with a deferred bind and a call");
+
+    // 6. The check mode finds a called copy whose records changed: at submit and in the replay
+    m0 = mc_now(), mc_made = 0;
+    CALL(nvnCommandBufferAddControlMemory, U(&cmd2), U(ctl_b), 0x1000);
+    ha = mc_record(&cmd, OFF, 0);
+    CALL(nvnCommandBufferBeginRecording, U(&cmd2));
+    CALL(nvnCommandBufferCallCommands, U(&cmd2), 1, U(&ha));
+    hb = mc_end(&cmd2);
+    p_update_ub *u = (p_update_ub *)(uintptr_t)nvn_op_payload(nvn_op_next(nvn_op_first(ha)));
+    u->data[7] ^= 0x40;
+    CALL(nvnQueueSubmitCommands, U(&queue), 1, U(&hb));
+    m = mc_now();
+    uint64_t found = m.mismatches - m0.mismatches;
+    u->data[7] ^= 0x40;
+    CALL(nvnQueueSubmitCommands, U(&queue), 1, U(&hb));
+    m = mc_now();
+    CHECK(found == 2 && m.mismatches == m0.mismatches + 2,
+          "a changed called copy is found at submit and in the replay (%llu mismatches, expected 2), and not once "
+          "restored (%llu)", (unsigned long long)found, (unsigned long long)(m.mismatches - m0.mismatches - found));
+    CALL(nvnCommandBufferAddControlMemory, U(&cmd), U(ctl_a), 0x1000);
+    CALL(nvnCommandBufferAddControlMemory, U(&cmd2), U(ctl_b), 0x1000);
+    m = mc_now();
+    CHECK(m.freed - m0.freed == mc_made, "the check case's copies are freed: %llu of %llu",
+          (unsigned long long)(m.freed - m0.freed), (unsigned long long)mc_made);
+
+    CALL(nvnCommandBufferFinalize, U(&cmd2));
+    CALL(nvnCommandBufferFinalize, U(&cmd));
+    nvn_maincopy_force(0, 0);
+}
+
+// ---- TOTK_ENDHAND: EndRecording hands a recording buffer its records fill over as the copy, run in its check mode (each
+// handed-over copy hashed at EndRecording and compared at every call, submit, replay and free; a mismatch counts)
+static nvn_endhand_counts eh_now(void) {
+    nvn_endhand_counts e;
+    nvn_endhand_stats(&e);
+    return e;
+}
+
+static const cmd_t *eh_obj(const NVNcommandBuffer *c) { return (const cmd_t *)(const void *)c; }
+
+// Barriers until the records fill three quarters of the command buffer's recording buffer: enough to go over.
+static void eh_fill(NVNcommandBuffer *c) {
+    const cmd_t *o = eh_obj(c);
+    while ((size_t)(o->cur - o->seg) < (size_t)(o->end - o->seg) / 4 * 3) CALL(nvnCommandBufferBarrier, U(c), 1);
+}
+
+// The handle of a recording handed over lies just past the copy's prefix at the start of the old buffer.
+static int eh_in(uint64_t handle, const uint8_t *buf) { return handle > U(buf) && handle - U(buf) <= 256; }
+
+static void probe_end_hand(void) {
+    static NVNcommandBuffer twin;
+    uint8_t *ctl_a = mem_kernel_alloc(0x1000, 16), *ctl_b = mem_kernel_alloc(0x1000, 16);
+    nvn_endhand_force(1, 1);
+    mc_setup(&cmd, ctl_a, 0x3a000);
+    mc_setup(&cmd2, ctl_b, 0x3c000);
+    nvn_endhand_counts e0 = eh_now(), e;
+
+    // 1. A recording that fills its buffer goes over: the handle lies in the old buffer, the command buffer goes on in
+    // another one
+    CALL(nvnCommandBufferBeginRecording, U(&cmd));
+    eh_fill(&cmd);
+    const uint8_t *seg0 = eh_obj(&cmd)->seg;
+    uint64_t ha = CALL(nvnCommandBufferEndRecording, U(&cmd));
+    e = eh_now();
+    CHECK(e.handed == e0.handed + 1 && e.live == e0.live + 1 && eh_in(ha, seg0) && eh_obj(&cmd)->seg != seg0 &&
+              nvn_handle_live(ha),
+          "a full recording buffer goes over as the copy (%llu handed over, the handle %s the old buffer)",
+          (unsigned long long)(e.handed - e0.handed), eh_in(ha, seg0) ? "in" : "not in");
+
+    // 2. A small recording is copied, and the command buffer keeps its buffer
+    const uint8_t *seg1 = eh_obj(&cmd)->seg;
+    uint64_t hb = mc_record(&cmd, 0x2000, 0);
+    e = eh_now();
+    CHECK(e.copied == e0.copied + 1 && e.handed == e0.handed + 1 && eh_obj(&cmd)->seg == seg1 && !eh_in(hb, seg1),
+          "a small recording is copied and the buffer stays (%llu copied)", (unsigned long long)(e.copied - e0.copied));
+
+    // 3. The handed-over copy replays, is copied by CopyCommands and passes the check each time
+    CALL(nvnQueueSubmitCommands, U(&queue), 1, U(&ha));
+    CALL(nvnCommandBufferBeginRecording, U(&cmd2));
+    CALL(nvnCommandBufferCopyCommands, U(&cmd2), 1, U(&ha));
+    uint64_t hc = CALL(nvnCommandBufferEndRecording, U(&cmd2));
+    e = eh_now();
+    CHECK(e.checks >= e0.checks + 3 && e.mismatches == e0.mismatches && nvn_handle_bytes(hc) == nvn_handle_bytes(ha),
+          "a handed-over copy is verified at submit, in the replay and at CopyCommands (%llu checks, %llu mismatches)",
+          (unsigned long long)(e.checks - e0.checks), (unsigned long long)(e.mismatches - e0.mismatches));
+
+    // 4. A copy of the command buffer object holds the buffer its original then hands over: at its BeginRecording it
+    // finds the copy's prefix instead of its tag, leaves the buffer alone and records into another one
+    memcpy(&twin, &cmd, sizeof twin);
+    const uint8_t *shared = eh_obj(&cmd)->seg;
+    CALL(nvnCommandBufferBeginRecording, U(&cmd));
+    eh_fill(&cmd);
+    uint64_t hd = CALL(nvnCommandBufferEndRecording, U(&cmd));
+    CALL(nvnCommandBufferBeginRecording, U(&twin));   // logs the lost buffer
+    CALL(nvnCommandBufferBarrier, U(&twin), 1);
+    uint64_t he = CALL(nvnCommandBufferEndRecording, U(&twin));
+    CALL(nvnQueueSubmitCommands, U(&queue), 1, U(&hd));
+    e = eh_now();
+    CHECK(eh_in(hd, shared) && e.lost == e0.lost + 1 && eh_obj(&twin)->seg != shared && !eh_in(he, shared) &&
+              e.mismatches == e0.mismatches,
+          "a copied command buffer object leaves the handed-over buffer alone (%llu lost, %llu mismatches)",
+          (unsigned long long)(e.lost - e0.lost), (unsigned long long)(e.mismatches - e0.mismatches));
+    CALL(nvnCommandBufferFinalize, U(&twin));
+
+    // 5. Adding the control memory again frees the handed-over copies; their blocks pass the check at the free
+    CALL(nvnCommandBufferAddControlMemory, U(&cmd), U(ctl_a), 0x1000);    // ha, hb, hd, and the object copy's he
+    CALL(nvnCommandBufferAddControlMemory, U(&cmd2), U(ctl_b), 0x1000);   // hc
+    e = eh_now();
+    CHECK(e.live == e0.live && e.mismatches == e0.mismatches && !nvn_handle_live(ha) && !nvn_handle_live(hd),
+          "the handed-over copies are freed with their control memory (%llu still live)",
+          (unsigned long long)(e.live - e0.live));
+
+    // 6. The check finds a handed-over copy whose records changed: at submit and in the replay
+    CALL(nvnCommandBufferBeginRecording, U(&cmd));
+    eh_fill(&cmd);
+    uint64_t hf = CALL(nvnCommandBufferEndRecording, U(&cmd));
+    p_barrier *b = (p_barrier *)(uintptr_t)nvn_op_payload(nvn_op_next(nvn_op_first(hf)));
+    e0 = eh_now();
+    b->bits ^= 0x40;
+    CALL(nvnQueueSubmitCommands, U(&queue), 1, U(&hf));
+    e = eh_now();
+    uint64_t found = e.mismatches - e0.mismatches;
+    b->bits ^= 0x40;
+    CALL(nvnQueueSubmitCommands, U(&queue), 1, U(&hf));
+    CALL(nvnCommandBufferAddControlMemory, U(&cmd), U(ctl_a), 0x1000);
+    e = eh_now();
+    CHECK(found == 2 && e.mismatches == e0.mismatches + 2 && e.live == e0.live - 1,
+          "a changed handed-over copy is found at submit and in the replay (%llu mismatches, expected 2), and not once "
+          "restored or freed (%llu)", (unsigned long long)found,
+          (unsigned long long)(e.mismatches - e0.mismatches - found));
+
+    CALL(nvnCommandBufferFinalize, U(&cmd2));
+    CALL(nvnCommandBufferFinalize, U(&cmd));
+    nvn_endhand_force(0, 0);
+}
+
 static void probe_main(Cpu *unused) {
     (void)unused;
     probe_device_and_pools();
@@ -882,6 +1270,9 @@ static void probe_main(Cpu *unused) {
     probe_sync_events();
     probe_commands();
     probe_null_effects();
+    probe_call_by_ref();
+    probe_call_cases();
+    probe_end_hand();
     CALL(nvnQueueFinalize, U(&queue));
     CALL(nvnDeviceFinalize, U(&dev));
 }

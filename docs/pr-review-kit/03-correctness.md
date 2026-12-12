@@ -14,7 +14,7 @@
 | `tests\diff\atomic.py` | exclusive load/store and ARMv8.1 atomics |
 | `tests\diff\func.py` | whole functions as the generator emits them: loops, jump tables, calls |
 | `tests\flags_check.py` | the function-local flag helpers against the packed ones |
-| `tests\excl_mt.py` | the exclusive monitor under contention and ABA, on several threads |
+| `tests\excl_mt.py` | the exclusive monitor under contention and a value change by another thread; ABA is reported, not checked |
 | `tests\jumptables_check.py` | `recomp/jumptables.py` against Unicorn: 0 disagreements on 1.2.1 and 1.4.3 |
 
 - A `--cpu v2` build (no AVX2) passes the same tests with `--cflags=-march=x86-64-v2`. Players without AVX exist.

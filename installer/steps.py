@@ -86,11 +86,25 @@ def file_sha256(path, progress=None):
     return h.hexdigest()
 
 
+class TextFile:
+    """A text file that fingerprint() reads with its line endings turned to LF, so a copy whose CRLF a checkout or an
+    archive tool added gives the same key (#1625). An LF file gives the key a plain Path gives."""
+
+    def __init__(self, path):
+        self.path = Path(path)
+
+
 def fingerprint(*parts):
     """SHA-256 over strings and the contents of files and directory trees (a missing path counts as missing)."""
     h = hashlib.sha256()
     for p in parts:
-        if isinstance(p, Path):
+        if isinstance(p, TextFile):
+            if p.path.is_file():
+                text = p.path.read_bytes().replace(b'\r\n', b'\n')
+                h.update(p.path.name.encode() + b'\0' + hashlib.sha256(text).digest())
+            else:
+                h.update(b'missing\0' + p.path.name.encode())
+        elif isinstance(p, Path):
             if p.is_dir():
                 for f in sorted(p.rglob('*')):
                     if f.is_file() and '__pycache__' not in f.parts:
@@ -110,6 +124,30 @@ def remove(path):
         shutil.rmtree(path)
     elif path.exists() or path.is_symlink():
         path.unlink()
+
+
+KIT_RETRY_SECONDS = 30   # how long the kit step retries a rename or delete a scanner or indexer blocks
+KIT_RETRY_PAUSE = 0.5
+
+
+def retrying(action, rep, what, seconds=None):
+    """Run action until it stops raising OSError, for at most `seconds` (KIT_RETRY_SECONDS). An antivirus scanner or the
+    search indexer opens files just written and holds them for a few seconds without FILE_SHARE_DELETE; renaming or
+    deleting a folder that contains one fails with a sharing or access error until it lets go. Each distinct failure
+    goes to the log with its OS error; the last one is raised when time runs out."""
+    deadline = time.monotonic() + (KIT_RETRY_SECONDS if seconds is None else seconds)
+    seen = None
+    while True:
+        try:
+            return action()
+        except OSError as e:
+            text = f'{what}: {e}'
+            if text != seen:
+                rep.log(f'kit: {text} (winerror {getattr(e, "winerror", None)}), retrying')
+                seen = text
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(KIT_RETRY_PAUSE)
 
 
 def replace_file(src, dst):
@@ -356,17 +394,27 @@ RENAMED_VERSIONS = {'1.1.1': '1.1.0'}
 
 
 def migrate_state(ctx):
-    """Read a recorded update by its current name. The extraction it recorded stays: its record gets the key of the
-    renamed expected file, and Extract.current and the full check of output another release kept
-    (runner.Context.verify_kept) still test the files against the expected hashes."""
+    """Bring a state an older setup wrote up to date; the extraction it recorded stays in both cases, and
+    Extract.current and the full check of output another release kept (runner.Context.verify_kept) still test the
+    files against the expected hashes.
+
+    - A recorded update is read by its current name, and the extraction's record gets the key of the renamed
+      expected file.
+    - An extraction recorded with the key over the expected file's raw bytes (before #1625) gets the LF key when the
+      file it was recorded from is this one: an install from a CRLF copy keeps its extraction."""
     old = ctx.state.get('version')
-    if old not in RENAMED_VERSIONS:
-        return
-    ctx.state['version'] = RENAMED_VERSIONS[old]
     record = ctx.state['steps'].get('extract')
-    if record:
-        record['key'] = Extract().key(ctx)
-    ctx.reporter.log(f'state: the update recorded as {old} is {ctx.state["version"]}')
+    if old in RENAMED_VERSIONS:
+        ctx.state['version'] = RENAMED_VERSIONS[old]
+        if record:
+            record['key'] = Extract().key(ctx)
+        ctx.reporter.log(f'state: the update recorded as {old} is {ctx.state["version"]}')
+    if record:   # an install made before 1.4.3 records no version and is 1.2.1 (game_version)
+        step = Extract()
+        key = step.key(ctx)
+        if record.get('key') != key and record.get('key') == step.legacy_key(ctx):
+            record['key'] = key
+            ctx.reporter.log('state: the extraction key now reads the expected file as LF text')
 
 
 def shader_list_text(layout):
@@ -412,14 +460,18 @@ def size_of(paths):
 # The Switch system shared fonts (runtime/ov_system.c): TotK falls back to them for Chinese, Korean and Traditional
 # Chinese text. tools/vendor/macnativegames/extract_shared_fonts.py writes these names.
 SHARED_FONTS = 'shared-fonts'
+FONT_LANGUAGES = (*ini.NEED_SHARED_FONTS, 'auto')   # Automatic can resolve to Chinese or Korean.
 SHARED_FONT_FILES = ('0-standard.bfttf', '1-chinese-simplified.bfttf', '2-chinese-simplified-extension.bfttf',
                      '3-chinese-traditional.bfttf', '4-korean.bfttf', '5-nintendo-extension.bfttf')
 FONTS_NEED = 32 << 20     # the six BFTTF files and their manifest
 
 
 def requested_lang(ctx):
-    """The language this run uses: --lang, else the one recorded for the install (Check canonicalizes it)."""
-    return ini.canonical_language(getattr(ctx.options, 'lang', None) or ctx.state.get('lang'))
+    """An explicit choice wins. On resume/update the player may have changed the game language."""
+    lang = getattr(ctx.options, 'lang', None)
+    if lang or ctx.mode == 'install':
+        return ini.canonical_language(lang)
+    return ini.installed_language(ctx.dest, ctx.state)
 
 
 def firmware_dir(value):
@@ -507,23 +559,26 @@ class Check(Step):
             raise InstallError('check.release_incomplete', paths=missing[:5])
         if dest.exists() and not dest.is_dir():
             raise InstallError('check.dest_not_folder', path=str(dest))
-        own = (ctx.temp, *ctx.temp.parents)   # a temp folder inside the install folder (installer/cli.py) is ours
+        # A temp folder inside the install folder (installer/cli.py) is ours. A totk.ini alone is the player's settings
+        # (RecompLauncher writes its settings there before the first setup run): Cleanup's ini.write keeps its lines.
+        own = (ctx.temp, *ctx.temp.parents, dest / 'totk.ini')
         if ctx.mode == 'install' and dest.is_dir() and any(p not in own for p in dest.iterdir()):
             raise InstallError('check.dest_not_empty', path=str(dest))
         lang = requested_lang(ctx)
         if not lang:
             raise InstallError('check.lang_missing')
-        if lang not in ini.LANGUAGES:
-            raise InstallError('check.lang_unknown', lang=lang, known=', '.join(ini.LANGUAGES))
+        if lang not in ini.LANGUAGE_CHOICES:
+            raise InstallError('check.lang_unknown', lang=lang, known=', '.join(ini.LANGUAGE_CHOICES))
         firmware = firmware_dir(getattr(ctx.options, 'firmware', None))
         if firmware is not None:
             if not firmware.is_dir():
                 raise InstallError('check.firmware_missing', path=str(firmware))
             if not firmware_has_ncas(firmware):
                 raise InstallError('check.firmware_empty', path=str(firmware))
-        if lang in ini.NEED_SHARED_FONTS:
+        if lang in FONT_LANGUAGES:
             if firmware is None:
-                rep.warning('warn.lang_needs_fonts', lang=lang)
+                if lang in ini.NEED_SHARED_FONTS:
+                    rep.warning('warn.lang_needs_fonts', lang=lang)
             elif not shared_fonts_ready(dest):
                 keys = getattr(ctx.options, 'keys', None)
                 if not keys or not Path(keys).is_file():
@@ -888,8 +943,8 @@ class Kit(Step):
             return {}
         new, old = kit.with_name(layouts.KIT + '.new'), kit.with_name(layouts.KIT + '.old')
         try:
-            remove(new)   # what a cancelled or failed run left
-            remove(old)
+            retrying(lambda: remove(new), rep, f'delete {new}')   # what a cancelled or failed run left
+            retrying(lambda: remove(old), rep, f'delete {old}')
         except OSError as e:
             raise InstallError('kit.in_use', path=str(e.filename or old)) from None
         files = []
@@ -912,18 +967,26 @@ class Kit(Step):
             raise InstallError('kit.copy_failed', path=str(e.filename or new), detail=str(e)) from None
         # An open rebuild window, or a layout generator the game's settings menu started, holds files of the old kit:
         # then nothing is replaced, and the message asks to close the game and run the setup again
-        moved = False
+        # A scanner or indexer holding a file of build-kit.new blocks the rename for a few seconds, so each failed swap
+        # puts the old kit back and the swap is tried again for up to KIT_RETRY_SECONDS.
+        def swap():
+            moved = False
+            try:
+                if kit.exists():
+                    os.replace(kit, old)
+                    moved = True
+                os.replace(new, kit)
+            except BaseException:
+                # Ctrl+C/installer cancellation must put the installed tools back too, then propagate.
+                if moved and not kit.exists():
+                    retrying(lambda: os.replace(old, kit), rep, f'put back {kit}')   # the game keeps the kit it had
+                raise
         try:
-            if kit.exists():
-                os.replace(kit, old)
-                moved = True
-            os.replace(new, kit)
+            retrying(swap, rep, f'replace {kit}')
         except OSError:
-            if moved and not kit.exists():
-                os.replace(old, kit)   # the game keeps the kit it had
             raise InstallError('kit.in_use', path=str(kit)) from None
         try:
-            remove(old)
+            retrying(lambda: remove(old), rep, f'delete {old}', seconds=10)
         except OSError as e:
             rep.log(f'kit: the old kit stays until the next run: {e}')
         rep.log(f'kit: {len(files)} files, {total / GiB:.2f} GiB in {kit}')
@@ -976,7 +1039,7 @@ class Fonts(Step):
 
     def key(self, ctx):
         lang = requested_lang(ctx)
-        if lang not in ini.NEED_SHARED_FONTS:
+        if lang not in FONT_LANGUAGES:
             return fingerprint('fonts-1', 'not-needed')
         firmware = firmware_dir(getattr(ctx.options, 'firmware', None))
         if firmware is None:
@@ -984,19 +1047,32 @@ class Fonts(Step):
         return fingerprint('fonts-1', lang, str(firmware), firmware_stamp(firmware))
 
     def current(self, ctx, record):
-        if requested_lang(ctx) not in ini.NEED_SHARED_FONTS or not getattr(ctx.options, 'firmware', None):
+        target = ctx.dest / SHARED_FONTS
+        if not target.exists() and target.with_name(SHARED_FONTS + '.old').exists():
+            return False
+        if requested_lang(ctx) not in FONT_LANGUAGES or not getattr(ctx.options, 'firmware', None):
             return True
         return shared_fonts_ready(ctx.dest)
 
     def verify(self, ctx, record):
         # An update run may omit --firmware; the installed set still has to be there for these languages.
-        if requested_lang(ctx) in ini.NEED_SHARED_FONTS:
+        if requested_lang(ctx) in FONT_LANGUAGES:
+            if requested_lang(ctx) == 'auto' and not getattr(ctx.options, 'firmware', None):
+                return True
             return shared_fonts_ready(ctx.dest)
         return True
 
     def run(self, ctx):
+        target = ctx.dest / SHARED_FONTS
+        new, old = target.with_name(SHARED_FONTS + '.new'), target.with_name(SHARED_FONTS + '.old')
+        # Recover a run stopped between the two renames, even when this run needs no extraction.
+        try:
+            if not target.exists() and old.exists():
+                os.replace(old, target)
+        except OSError as e:
+            raise InstallError('fonts.copy_failed', path=str(target), detail=str(e)) from None
         lang = getattr(ctx, 'lang', None) or requested_lang(ctx)
-        if lang not in ini.NEED_SHARED_FONTS:
+        if lang not in FONT_LANGUAGES:
             return {}
         firmware = firmware_dir(getattr(ctx.options, 'firmware', None))
         if firmware is None:
@@ -1020,12 +1096,34 @@ class Fonts(Step):
         if missing or not (out / 'manifest.json').is_file():
             raise InstallError('fonts.incomplete', files=', '.join(missing) or 'manifest.json')
         ctx.reporter.progress('fonts', 'copy', force=True)
+
+        def clean(path):
+            try:
+                remove(path)
+            except OSError as e:
+                ctx.reporter.log(f'fonts: could not remove {path}: {e}')
+
         try:
             ctx.dest.mkdir(parents=True, exist_ok=True)
-            remove(ctx.dest / SHARED_FONTS)
-            shutil.move(str(out), str(ctx.dest / SHARED_FONTS))
-        except OSError as e:
-            raise InstallError('fonts.copy_failed', path=str(ctx.dest / SHARED_FONTS), detail=str(e)) from None
+            remove(new)
+            # Stage on the destination's volume: the extraction may have used a different --temp drive.
+            shutil.copytree(out, new)
+            remove(old)   # target is present whenever an earlier backup needed recovery
+            if target.exists():
+                os.replace(target, old)
+            os.replace(new, target)
+        except (OSError, KeyboardInterrupt) as e:
+            if not target.exists() and old.exists():
+                try:
+                    os.replace(old, target)
+                except OSError as rollback_error:
+                    ctx.reporter.log(f'fonts: the previous set remains in {old}: {rollback_error}')
+            clean(new)
+            if isinstance(e, KeyboardInterrupt):
+                raise
+            raise InstallError('fonts.copy_failed', path=str(target), detail=str(e)) from None
+        clean(old)
+        clean(out)
         return {'files': len(SHARED_FONT_FILES)}
 
 
@@ -1035,7 +1133,12 @@ class Extract(Step):
     id = 'extract'
 
     def key(self, ctx):
-        # The output is whatever matches the expected hashes, whichever files and tools produced it.
+        # The output is whatever matches the expected hashes, whichever files and tools produced it. The expected
+        # file is read as LF text: a release unpacked with CRLF must not discard an extraction made from LF (#1625).
+        return fingerprint('extract-1', TextFile(ctx.layout.expected(game_version(ctx))))
+
+    def legacy_key(self, ctx):
+        """The key before #1625, over the expected file's raw bytes: what an install from a CRLF copy recorded."""
         return fingerprint('extract-1', ctx.layout.expected(game_version(ctx)))
 
     def current(self, ctx, record):
@@ -1050,14 +1153,25 @@ class Extract(Step):
         romfs = ctx.dest / 'romfs'
         if extract.exefs_problems(ctx.dest / 'exefs', expected) or not extract.romfs_verified(romfs, expected):
             return False
-        st = (romfs / 'romfs.bin').stat()
-        return st.st_size == record.get('romfs_size') and st.st_mtime_ns == record.get('romfs_mtime_ns')
+        # Only the size decides here: a copy to another file system or OS keeps the bytes but not always the exact
+        # timestamp (#1625: 3.9 ms apart). A timestamp that differs makes unconfirmed() ask for the full hash instead.
+        return (romfs / 'romfs.bin').stat().st_size == record.get('romfs_size')
+
+    def unconfirmed(self, ctx, record):
+        try:
+            return (ctx.dest / 'romfs' / 'romfs.bin').stat().st_mtime_ns != record.get('romfs_mtime_ns')
+        except OSError:
+            return True   # verify() then reports the missing image as a failed check
 
     def verify(self, ctx, record):
         image = ctx.dest / 'romfs' / 'romfs.bin'
         rep = ctx.reporter
+        mtime = image.stat().st_mtime_ns
         digest = file_sha256(image, lambda d, t: rep.progress('check', 'verify_romfs', d, t, 'bytes'))
-        return digest == expected_update(ctx)['romfs']['sha256']
+        if digest != expected_update(ctx)['romfs']['sha256']:
+            return False
+        record['romfs_mtime_ns'] = mtime   # confirmed: the next run takes the cheap check again
+        return True
 
     def run(self, ctx):
         o, dest, rep = ctx.options, ctx.dest, ctx.reporter
@@ -1601,11 +1715,13 @@ class Prepare(Step):
 def bind_lines(dest):
     """The bind_ lines of the install's totk.ini (the Controls tab writes them), '' without the file."""
     try:
-        text = (dest / 'totk.ini').read_text(encoding='utf-8', errors='replace')
+        text = (dest / 'totk.ini').read_text(encoding='utf-8-sig', errors='replace')
     except OSError:
         return ''
-    return '\n'.join(s for s in (line.split('#')[0].split(';')[0].strip() for line in text.splitlines())
-                     if s.lower().startswith('bind_'))
+    # cfg.c accepts the TOTK_ prefix and quoted values. Keep the complete binding lines in the fingerprint and pass
+    # the ini to the generator even when its only binding uses that prefix.
+    return '\n'.join(line.strip() for line in text.splitlines()
+                     if re.match(r'^\s*(?:totk_)?bind_\w+\s*=', line, re.IGNORECASE))
 
 
 def pc_binds(dest):
@@ -1799,7 +1915,14 @@ class Dlss(Step):
     def current(self, ctx, record):
         if record.get('failed'):
             return False
-        return not record.get('installed') or (ctx.dest / DLSS_DLL).is_file()
+        # The host check runs before planning: a portable install may now have an RTX GPU or be on Windows.
+        if record.get('skipped') == 'no_rtx':
+            return os.name != 'nt' or not nvidia_rtx(getattr(ctx, 'host', None))
+        if record.get('skipped') == 'not_windows':
+            return os.name != 'nt'
+        if record.get('installed') or record.get('kept'):
+            return (ctx.dest / DLSS_DLL).is_file()
+        return True
 
     def run(self, ctx):
         if not getattr(ctx.options, 'dlss', False):
@@ -1873,6 +1996,11 @@ class Fsr(Step):
     def current(self, ctx, record):
         if record.get('failed'):
             return False
+        if record.get('kept'):
+            present = [(ctx.dest / name, sha) for name, _, sha in FSR_FILES if (ctx.dest / name).is_file()]
+            # Older runs kept an interrupted install's matching half as if it belonged to the player.
+            # A differing library still belongs to the player; only a missing pinned member needs repair.
+            return any(file_sha256(path) != sha for path, sha in present) or len(present) == len(FSR_FILES)
         return not record.get('installed') or all((ctx.dest / name).is_file() for name, _, _ in FSR_FILES)
 
     def run(self, ctx):
@@ -1882,18 +2010,20 @@ class Fsr(Step):
             return {'skipped': 'not_windows'}
         rep = ctx.reporter
         present = [ctx.dest / name for name, _, _ in FSR_FILES if (ctx.dest / name).is_file()]
-        if present:
-            if all((ctx.dest / name).is_file() and file_sha256(ctx.dest / name) == sha for name, _, sha in FSR_FILES):
-                return {'installed': FSR_VERSION}
-            # A set the player put there (or half of one): kept as it is, the loader and its effect belong together
+        if any(path.is_file() and file_sha256(path) != sha for name, _, sha in FSR_FILES
+               for path in (ctx.dest / name,)):
+            # Never mix the pinned SDK with a library from another version, even if only one is present.
             rep.warning('warn.fsr_kept', path=str(present[0]))
             return {'kept': True}
-        total, done = sum(size for _, size, _ in FSR_FILES), 0
+        missing = [(name, size, sha) for name, size, sha in FSR_FILES if not (ctx.dest / name).is_file()]
+        if not missing:
+            return {'installed': FSR_VERSION}
+        total, done = sum(size for _, size, _ in missing), 0
         rep.progress('fsr', 'download', 0, total, 'bytes', force=True)
         rep.log(f'fsr: {FSR_BASE} (license {FSR_LICENSE})')
-        parts = []
+        parts, published = [], []
         try:
-            for name, size, sha in FSR_FILES:
+            for name, size, sha in missing:
                 url, part = FSR_BASE + name, ctx.temp / (name + '.part')
                 parts.append(part)
                 part.parent.mkdir(parents=True, exist_ok=True)
@@ -1907,15 +2037,23 @@ class Fsr(Step):
                 if got != size or h.hexdigest() != sha:
                     raise OSError(f'{name}: {got} bytes, SHA-256 {h.hexdigest()[:16]}, not the expected file')
                 done += size
-            # both downloaded and checked: only then into the install folder, so it never holds half a set
-            for (name, _, _), part in zip(FSR_FILES, parts):
-                replace_file(part, ctx.dest / name)
+            # Check all missing members before publishing. A killed run may leave a matching subset, which the
+            # next run completes without replacing its existing files.
+            for (name, _, _), part in zip(missing, parts):
+                target = ctx.dest / name
+                replace_file(part, target)
+                published.append(target)
                 remove(part)
         # urllib's errors, timeouts and a bad file; a connection cut mid-file raises http.client.IncompleteRead,
         # which is not an OSError
-        except (OSError, http.client.HTTPException) as e:
-            for part in parts:
-                remove(part)
+        except (OSError, http.client.HTTPException, KeyboardInterrupt) as e:
+            for path in [*published, *parts]:
+                try:
+                    remove(path)
+                except OSError as cleanup_error:
+                    rep.log(f'fsr: could not remove incomplete install file {path}: {cleanup_error}')
+            if isinstance(e, KeyboardInterrupt):
+                raise
             rep.warning('warn.fsr_download_failed', url=FSR_BASE, detail=str(e)[:300])
             return {'failed': True}
         return {'installed': FSR_VERSION}

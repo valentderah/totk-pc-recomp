@@ -43,7 +43,18 @@ The install folder (`main.c` `portable_paths()` reads this layout; it stays port
 
 ## Updating the port
 
-The player runs a newer installer on the same folder. It reads `totk-install.json`, keeps `romfs/`, `exefs/`,
+The menu checks GitHub Releases once at startup through the kit's Python or the Linux AppImage
+(`runtime/ui/updates.cpp`, `installer/updates.py`). A failed automatic check stays quiet. The default channel is
+Stable. Selecting Preview in Menu → Updates includes release candidates and records the choice in
+`build-cache/update-channel`. No package is downloaded until the player selects Update.
+
+The worker checks the selected tag again, verifies the asset size and SHA-256 against the GitHub release metadata,
+then starts the downloaded Setup with `--self-update DIR --wait-pid PID`. Setup waits for the game to exit before
+updating that folder. It asks for missing inputs if needed and relaunches the game on success. Windows stages Setup
+in `build-cache/update-setup`. Linux alternates two AppImage paths in `build-cache` to keep the current rebuild
+command usable while the new image downloads.
+
+The player can also run a newer installer on the same folder manually. It reads `totk-install.json`, keeps `romfs/`, `exefs/`,
 `shared-fonts/`, `profile/` and `totk.ini` after checking their hashes, replaces `build-kit/` with its own files,
 rebuilds `totk.exe` and re-prepares the shaders. The setup is an installer and updater: nothing after the install needs
 its folder. An install made by a setup before the build kit kept its temp folder in that setup's folder
@@ -257,7 +268,8 @@ Xft against the sniper sysroot so Russian text uses system TrueType fonts. The s
 ```
 AppRun                starts python/bin/python3 -m installer.gui (no bytecode written into the read-only mount)
 totk-setup.desktop, totk-setup.png
-installer/, recomp/, tools/, data/, licenses/, THIRD_PARTY_NOTICES.md, totk.ini.example, VERSION   as on Windows
+installer/, recomp/, tools/, data/, licenses/, THIRD_PARTY_NOTICES.md, totk.ini.example, VERSION   as on Windows,
+                      the execution profiles in data/ included (make_release_linux.py --no-pgo leaves them out)
 python/               python-build-standalone 3.14 (with tkinter) + the installer's packages; a .pth puts the folder,
                       tools/ and recomp/ on sys.path
 llvm/                 LLVM 23 (clang, lld, llvm-ar) and llvm/sysroot: the files of the Steam Runtime 3 "sniper" SDK the
@@ -279,10 +291,41 @@ bin/                  totk_xlate, hactool, ninja, libSDL3.so.0
   same reason: RADV fills its default folder in `~/.cache` up to 1 GB.
 - The window follows `LANG` for English or Russian, cancels through SIGTERM to the CLI's process group (the CLI handles
   it as Ctrl+Break on Windows) and opens the finished folder with `xdg-open`.
+- After a successful graphical install, the setup writes `totk.desktop` to the user's XDG applications directory
+  and, if selected, to the desktop reported by `xdg-user-dir DESKTOP`. Some desktops require the user to allow
+  launching the desktop file. Rebuilding for mods leaves both entries alone.
 - Requirements beyond Windows': Linux 6.7 or later (the write watch, `docs/building.md`) and glibc 2.34.
 - Building the release needs one game version extracted and lifted (`tools/extract.py`, `recomp/gen.py`, either
   version): the runtime library includes the generated `layout.h`, whose shared part (`MOD_COUNT`, `MOD_MAIN_BASE`)
   is the same for both. `tools/make_release.py` takes `generated/v121`, else `generated/v143`.
+
+## RecompLauncher
+
+[RecompLauncher](https://recomplauncher.com) installs the release for the player: it downloads the Windows zip or the
+AppImage, unpacks it into its game folder (the AppImage too: it starts AppRun from the unpacked folder) and reads
+`recomplauncher.json` at its top. `tools/make_release.py` and `tools/make_release_linux.py` copy that file from the
+repository's root; the copy in the repository alone does nothing.
+
+- **Setup**: the launcher asks for the base game, the update, `prod.keys` and, optionally, the firmware folder, then runs
+  `recomplauncher.cmd` (Windows) or AppRun `--launcher-prepare` (Linux) with no window. The launcher runs the first
+  name in `prepare.program` that its folder holds, so only the Windows zip ships `recomplauncher.cmd`: in the unpacked
+  AppImage it would win over AppRun and run under Proton. Both run
+  `installer/recomplauncher.py`, which runs the command-line setup on `game/` inside the release folder and prints
+  `progress <share> <text>` lines, the warnings and the error, and `wrong-input <input> <reason>` for a file the check
+  refuses. The ticked options add `--dlss` and `--fsr` (NVIDIA or AMD GPUs on Windows, with their licenses shown).
+- **Updates**: a new release unpacks over the folder and runs the setup again. `game/` is not a release file, so it
+  stays; the setup's keys skip what is current, as an update from the window does. Without the game files picked again
+  it works unless the new release has to extract again.
+- **Language**: the launcher's Language setting writes `lang` into `game/totk.ini`; each setup run passes that language
+  on, so the setup keeps it. Before the first install the system's language is used, as in the window. A first install
+  accepts a `game/` that holds only `totk.ini` (the check's empty-folder rule).
+- **Play**: the launcher starts the program the release ships, as its guide asks: `TotK-Setup.exe --play`
+  (`installer/launcher/launcher.c`) or AppRun `--play`, which start `game/totk.exe` (`game/totk`) in its folder with
+  the rest of the command line and exit with its exit code (2 when the game is not built). Its settings edit
+  `game/totk.ini`; it backs up `game/profile/` and opens `game/logs/` and `game/mods/`. `folders.game` names `game/`,
+  so with `keeps_copy` an update rebuilds from what the setup kept there without asking for the game files again.
+- `tests/recomplauncher_test.py` checks the file against the setup (paths, input ids, arguments, ini keys, languages)
+  and the event translation. The launcher's schema is at https://recomplauncher.com/schema/recomplauncher.json.
 
 ## Constraints
 

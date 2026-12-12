@@ -148,7 +148,11 @@ static int pane_hit(uint64_t pane, const Pt *p) {
 
 // ---- screens and nodes
 typedef struct { uint64_t control, node, screen; } Focus;
+static void main_range(void) {
+    if (!main_lo) main_lo = MOD_MAIN_BASE, main_hi = MOD_MAIN_BASE + MAIN_SIZE;
+}
 static uint64_t screen_mgr(void) {
+    main_range();
     uint64_t slot = MOD_MAIN_BASE + SCREEN_MGR_V143, sm = rd64(slot);
     return game_object(sm, SM_BOX_MGR + 8) ? sm : 0;
 }
@@ -180,15 +184,34 @@ static void layout_name(uint64_t scr, char *out, size_t n) {
 // 1.4.3 constructor keeps). The map has no focus box, so it is found here: the Purah Pad's frame (AppMenuOverlay_00)
 // with AppMap_00 and the menu's background AppMenuBG_00 open. The Scope opens the frame over AppMap_00 without that
 // background (Weeping of the Empire's engine/runtime/totk_menu_cursor.cpp census tells them apart the same way).
-// The dialogue window (DIALOGUE_SCREEN) has no focus box either: the scan remembers its screen for dialogue_shown.
+// The dialogue window (DIALOGUE_SCREEN) has no focus box either: the scan remembers its screen for dialogue_shown, and
+// the ability wheel's and the D-pad strips' screens for menu_cursor_shortcut.
 // A D-pad strip has no focus box either while it is held open: *strip is ShortCut_00 being open. *camera is the
 // Purah Pad's camera (the ability wheel's camera): the frame and its pointer CameraPointer_00 open without AppMap_00,
 // which the Scope has with them.
 // TOTK_MENU_CURSOR_LOG=1 logs the open screens whenever the set changes.
 enum { SM_COUNT = 0x8, SM_SCREENS = 0x10 };
 #define DIALOGUE_SCREEN "MessageDialog_00"   // the box a character's lines and the game's messages are shown in
+
+// The settings read at every pad read, looked up again only after a setting changed (cfg_version): MS_CURSOR
+// TOTK_MENU_CURSOR, MS_DIALOGUE TOTK_DIALOGUE_CLICK (both off with TOTK_INPUT=none), MS_LOG TOTK_MENU_CURSOR_LOG=1.
+// The bits sit under the cfg_version read + 1, so one load gives both.
+enum { MS_CURSOR = 1, MS_DIALOGUE = 2, MS_LOG = 4 };
+static int settings(void) {
+    static uint64_t packed;   // (cfg_version + 1) << 8 | MS_* bits; 0: never read
+    unsigned v = cfg_version();
+    uint64_t p = __atomic_load_n(&packed, __ATOMIC_ACQUIRE);
+    if (p >> 8 == (uint64_t)v + 1) return (int)(p & 0xff);
+    const char *mc = cfg_get("TOTK_MENU_CURSOR"), *in = cfg_get("TOTK_INPUT"), *lg = cfg_get("TOTK_MENU_CURSOR_LOG");
+    int none = in && !strcmp(in, "none");
+    int b = (!(mc && !strcmp(mc, "0")) && !none ? MS_CURSOR : 0) |
+            (cfg_bool("TOTK_DIALOGUE_CLICK") && !none ? MS_DIALOGUE : 0) | (lg && !strcmp(lg, "1") ? MS_LOG : 0);
+    __atomic_store_n(&packed, ((uint64_t)v + 1) << 8 | (unsigned)b, __ATOMIC_RELEASE);
+    return b;
+}
+
 #define DIALOGUE_GAP_MS 500                  // how long after the box closed a click is still the dialogue's
-static uint64_t dialogue_scr;                // game thread only
+static volatile uint64_t dialogue_scr, wheel_scr, strip_scr;
 static int map_open(int *strip, int *camera) {
     uint64_t sm = screen_mgr();
     if (!sm) return 0;
@@ -196,8 +219,7 @@ static int map_open(int *strip, int *camera) {
     uint64_t arr = rd64(sm + SM_SCREENS);
     *strip = *camera = 0;
     if (n <= 0 || n > 1024 || !ok_at(arr, 8ull * (uint64_t)n)) return 0;
-    const char *e = cfg_get("TOTK_MENU_CURSOR_LOG");
-    int verbose = e && !strcmp(e, "1"), pad = 0, map = 0, bg = 0, pointer = 0;
+    int verbose = (settings() & MS_LOG) != 0, pad = 0, map = 0, bg = 0, pointer = 0;
     char list[1024];
     size_t len = 0;
     uint64_t h = 1469598103934665603ull;
@@ -209,9 +231,10 @@ static int map_open(int *strip, int *camera) {
         pad |= !strcmp(nm, "AppMenuOverlay_00");
         map |= !strcmp(nm, "AppMap_00");
         bg |= !strcmp(nm, "AppMenuBG_00");
-        if (!strcmp(nm, DIALOGUE_SCREEN)) dialogue_scr = scr;
+        if (!strcmp(nm, DIALOGUE_SCREEN)) __atomic_store_n(&dialogue_scr, scr, __ATOMIC_RELAXED);
         pointer |= !strcmp(nm, "CameraPointer_00");
-        *strip |= !strcmp(nm, "ShortCut_00");
+        if (!strcmp(nm, "ShortCutMainItem_00")) __atomic_store_n(&wheel_scr, scr, __ATOMIC_RELAXED);
+        if (!strcmp(nm, "ShortCut_00")) { *strip = 1; __atomic_store_n(&strip_scr, scr, __ATOMIC_RELAXED); }
         if (!verbose) continue;
         for (const char *c = nm; *c; c++) h = (h ^ (uint8_t)*c) * 1099511628211ull;
         if (len < sizeof list - 64) len += (size_t)snprintf(list + len, sizeof list - len, "%s%s", len ? " " : "", nm);
@@ -222,18 +245,38 @@ static int map_open(int *strip, int *camera) {
     *camera = pad && pointer && !map && !bg;
     return pad && map && bg;
 }
-// The dialogue window is open. Read at every pad read from the screen the last scan found open, so a click follows the
-// box without the scan's 100 ms: the game keeps its screens, so the one found once is the one that opens the next time.
-// A screen that is no longer that layout (a reload built the screens again) is forgotten until a scan finds it.
-static int dialogue_shown(void) {
-    uint64_t scr = dialogue_scr;
+// The screen is still in the screen manager's array. A screen the game destroyed (a load builds the screens again)
+// leaves the array, but its freed memory in the heap stays readable and can still read as an open screen of its
+// layout, so a pointer kept from an earlier scan is trusted only while the array holds it. n pointer compares.
+static int screen_listed(uint64_t scr) {
+    uint64_t sm = screen_mgr();
+    if (!sm) return 0;
+    int32_t n = (int32_t)rd32(sm + SM_COUNT);
+    uint64_t arr = rd64(sm + SM_SCREENS);
+    if (n <= 0 || n > 1024 || !ok_at(arr, 8ull * (uint64_t)n)) return 0;
+    for (int32_t i = 0; i < n; i++)
+        if (rd64(arr + 8ull * (uint64_t)i) == scr) return 1;
+    return 0;
+}
+// A cached screen is currently open. Read at every pad read from the screen the last scan found open, so a click or
+// shortcut check follows the screen without waiting for the 100 ms scan: the game keeps its screens, so the one found
+// once is the one that opens the next time. A screen that left the screen manager or is no longer that layout (a load
+// rebuilt the screens) is forgotten until a scan finds it again.
+static int screen_cached_open(const char *layout, volatile uint64_t *cache) {
+    uint64_t scr = __atomic_load_n(cache, __ATOMIC_RELAXED);
     if (!scr) return 0;
-    if (!game_object(scr, SCR_REQUEST + 1)) { dialogue_scr = 0; return 0; }
+    if (!game_object(scr, SCR_REQUEST + 1) || !screen_listed(scr)) {
+        __atomic_store_n(cache, 0, __ATOMIC_RELAXED);
+        return 0;
+    }
     if (rd8(scr + SCR_STATE) != SCR_OPENED) return 0;
     char nm[48];
     layout_name(scr, nm, sizeof nm);
-    if (strcmp(nm, DIALOGUE_SCREEN)) { dialogue_scr = 0; return 0; }
+    if (strcmp(nm, layout)) { __atomic_store_n(cache, 0, __ATOMIC_RELAXED); return 0; }
     return 1;
+}
+static int dialogue_shown(void) {
+    return screen_cached_open(DIALOGUE_SCREEN, &dialogue_scr);
 }
 static void layout_size(uint64_t scr, float *lw, float *lh) {
     *lw = 1920, *lh = 1080;
@@ -331,17 +374,9 @@ int menu_cursor_menu(void) { return __atomic_load_n(&g_menu, __ATOMIC_RELAXED); 
 int menu_cursor_strip(void) { return __atomic_load_n(&g_strip, __ATOMIC_RELAXED); }
 int menu_cursor_camera(void) { return __atomic_load_n(&g_camera, __ATOMIC_RELAXED); }
 
-static int enabled(void) {
-    if (!RT_V143) return 0;
-    const char *v = cfg_get("TOTK_MENU_CURSOR"), *in = cfg_get("TOTK_INPUT");
-    return !(v && !strcmp(v, "0")) && !(in && !strcmp(in, "none"));
-}
+static int enabled(void) { return RT_V143 && (settings() & MS_CURSOR); }
 // The left click in dialogue: its own setting, on with the menu cursor off too
-static int dialogue_enabled(void) {
-    if (!RT_V143) return 0;
-    const char *in = cfg_get("TOTK_INPUT");
-    return cfg_bool("TOTK_DIALOGUE_CLICK") && !(in && !strcmp(in, "none"));
-}
+static int dialogue_enabled(void) { return RT_V143 && (settings() & MS_DIALOGUE); }
 
 static void set_pointer(int on) {
     if (plat_xchg32(&g_pointer, on) == on) return;
@@ -360,8 +395,7 @@ static int picture_pos(float *px, float *py) {
 static void log_screen(const Focus *f, const char *nm, int n, float lw, float lh, const Xf *t, int stale) {
     static uint64_t last;
     static int lines;
-    const char *e = cfg_get("TOTK_MENU_CURSOR_LOG");
-    int verbose = e && !strcmp(e, "1");
+    int verbose = (settings() & MS_LOG) != 0;
     if (f->screen == last || (!verbose && lines >= 6)) return;
     last = f->screen, lines++;
     rt_log("menu_cursor: screen %s (layout %gx%g, %d nodes, %s hit panes, draw transform %s)", nm, lw, lh, n,
@@ -406,9 +440,8 @@ void menu_cursor_poll(uint64_t *buttons) {
     if (!talk) dialogue_seen = 0;
     if (box) {
         static int gap_lines;
-        const char *e = cfg_get("TOTK_MENU_CURSOR_LOG");
         uint64_t gap = dialogue_seen ? now - dialogue_seen : 0;
-        if (gap > 30 && gap < 5000 && gap_lines < 100 && e && !strcmp(e, "1"))
+        if (gap > 30 && gap < 5000 && gap_lines < 100 && (settings() & MS_LOG))
             gap_lines++, rt_log("menu_cursor: the dialogue box was closed for %llu ms", (unsigned long long)gap);
         dialogue_seen = now;
     }
@@ -499,21 +532,52 @@ void menu_cursor_poll(uint64_t *buttons) {
     }
 }
 
-// The L ability wheel or a D-pad strip (materials, weapons, shields, bows) has the focus: 1 / 0, -1 with the menu
-// cursor off (the screens are not read). input.c asks while L or the D-pad is held, before it gives the mouse to their
-// selectors: L also soothes the horse and turns menu tabs, the D-pad does other things too.
+// The open screens once, for an open ability wheel or D-pad strip: each one found is cached for screen_cached_open.
+// 1: one of them is open.
+static int scan_shortcut_screens(void) {
+    uint64_t sm = screen_mgr();
+    if (!sm) return 0;
+    int32_t n = (int32_t)rd32(sm + SM_COUNT);
+    uint64_t arr = rd64(sm + SM_SCREENS);
+    if (n <= 0 || n > 1024 || !ok_at(arr, 8ull * (uint64_t)n)) return 0;
+    int found = 0;
+    for (int32_t i = 0; i < n; i++) {
+        uint64_t scr = rd64(arr + 8ull * (uint64_t)i);
+        if (!game_object(scr, SCR_REQUEST + 1) || rd8(scr + SCR_STATE) != SCR_OPENED) continue;
+        char nm[48];
+        layout_name(scr, nm, sizeof nm);
+        if (!strcmp(nm, "ShortCutMainItem_00")) { __atomic_store_n(&wheel_scr, scr, __ATOMIC_RELAXED); found = 1; }
+        else if (!strcmp(nm, "ShortCut_00")) { __atomic_store_n(&strip_scr, scr, __ATOMIC_RELAXED); found = 1; }
+    }
+    return found;
+}
+// The L ability wheel or a D-pad strip (materials, weapons, shields, bows) is open: 1 / 0, -1 with the menu cursor off
+// (the screens are not read). input.c asks while L or the D-pad is held, before it gives the mouse to their selectors:
+// L also soothes the horse and turns menu tabs, the D-pad does other things too.
 int menu_cursor_shortcut(void) {
     if (!enabled()) return -1;
     Focus f = focus_now();
     char nm[48] = "";
     if (f.screen) layout_name(f.screen, nm, sizeof nm);
-    return f.screen && (!strcmp(nm, "ShortCutMainItem_00") || !strcmp(nm, "ShortCut_00"));
+    if (f.screen && (!strcmp(nm, "ShortCutMainItem_00") || !strcmp(nm, "ShortCut_00"))) return 1;
+    // On 1.4.3 the wheel (ShortCutMainItem_00) and the strips (ShortCut_00) open without the focus box, so their
+    // screens are read directly: the cached ones first, and while one of the two was never found (or was forgotten),
+    // a scan of the open screens at most every 20 ms, so the first open after a load is seen without waiting for
+    // menu_cursor_poll's 100 ms scan.
+    if (screen_cached_open("ShortCutMainItem_00", &wheel_scr) || screen_cached_open("ShortCut_00", &strip_scr))
+        return 1;
+    if (!__atomic_load_n(&wheel_scr, __ATOMIC_RELAXED) || !__atomic_load_n(&strip_scr, __ATOMIC_RELAXED)) {
+        static volatile uint64_t scan_at;
+        uint64_t now = plat_now_ms(), prev = __atomic_load_n(&scan_at, __ATOMIC_RELAXED);
+        if (!prev || now - prev >= 20) {
+            __atomic_store_n(&scan_at, now, __ATOMIC_RELAXED);
+            if (scan_shortcut_screens()) return 1;
+        }
+    }
+    return 0;
 }
 
 // ---- The game's menus for quicksave.c, on the game thread: the same reads and focus writes as above, by name
-static void main_range(void) {
-    if (!main_lo) main_lo = MOD_MAIN_BASE, main_hi = MOD_MAIN_BASE + MAIN_SIZE;
-}
 // nn::ui2d::Pane: its name (+0xb0, 24 characters) and its children, an intrusive list whose links (+0x8 in each
 // child) start at +0x20
 enum { PANE_CHILDREN = 0x20, PANE_LINK = 0x8, PANE_NAME = 0xb0, PANE_NAME_MAX = 24 };

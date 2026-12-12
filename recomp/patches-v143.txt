@@ -128,6 +128,50 @@ set fov      TOTK_FOV_PATCH      0
 site fov    main 628c3c bd413e60 f81f0fea @page:x10 bd413e60 bd403d48 1e280800 f84107ea   # ldr s0, [x19, #0x13c] (camera update)
 site fov    main b4342c bd4066c0 f81f0fea @page:x10 bd4066c0 bd403d48 1e280800 f84107ea   # ldr s0, [x22, #0x64] (camera setup)
 
+# The full map's icon groups (place and location names, caves, dungeons, Koroks, Zonai reliefs) are drawn only where a
+# record's offset from the map's centre, scaled by the zoom, lies within +-960 x +-540: the half size of the 1920x1080
+# layout, as immediates (movz of the float bits) in seven view tests that the map's per-frame update calls
+# (main+0x91ae10 and main+0x731220). With the map as wide or tall as the screen (tools/ultrawide_layout.py) the groups
+# past the middle 16:9 were missing (#1560). runtime/resolution.c res_init writes the screen's half size in the same
+# layout units to page +152..+167 (-w, w, -h, h) and switches the set on for an output of another shape than 16:9. Each
+# replacement loads the bound into the register the movz wrote: adrp to it, then a zero-extending ldr of the same width.
+set mapview  TOTK_MAP_VIEW_PATCH 0
+# main+0x7359c8: the map icon records at +0xb38
+site mapview main 735b00 52b88e0a @page:x10 b940994a   # mov w10, #-960.0 -> ldr w10, [x10, #152]
+site mapview main 735b1c 52a88e0a @page:x10 b9409d4a   # mov w10, #960.0 -> ldr w10, [x10, #156]
+site mapview main 735b28 52b880ea @page:x10 b940a14a   # mov w10, #-540.0 -> ldr w10, [x10, #160]
+site mapview main 735b34 52a880ea @page:x10 b940a54a   # mov w10, #540.0 -> ldr w10, [x10, #164]
+# main+0x7362c0: caves (N_CaveRoot_00)
+site mapview main 736310 52b88e08 @page:x8 b9409908   # mov w8, #-960.0 -> ldr w8, [x8, #152]
+site mapview main 736328 52a88e08 @page:x8 b9409d08   # mov w8, #960.0 -> ldr w8, [x8, #156]
+site mapview main 736334 52b880e8 @page:x8 b940a108   # mov w8, #-540.0 -> ldr w8, [x8, #160]
+site mapview main 736340 52a880e8 @page:x8 b940a508   # mov w8, #540.0 -> ldr w8, [x8, #164]
+# main+0x20f6f10: dungeons (N_DungeonRoot_00)
+site mapview main 20f6f64 52b88e08 @page:x8 b9409908   # mov w8, #-960.0 -> ldr w8, [x8, #152]
+site mapview main 20f6f7c 52a88e08 @page:x8 b9409d08   # mov w8, #960.0 -> ldr w8, [x8, #156]
+site mapview main 20f6f88 52b880e8 @page:x8 b940a108   # mov w8, #-540.0 -> ldr w8, [x8, #160]
+site mapview main 20f6f94 52a880e8 @page:x8 b940a508   # mov w8, #540.0 -> ldr w8, [x8, #164]
+# main+0x20f9d90: place names (N_MapNameRoot_00)
+site mapview main 20f9de4 52b88e08 @page:x8 b9409908   # mov w8, #-960.0 -> ldr w8, [x8, #152]
+site mapview main 20f9df8 52a88e08 @page:x8 b9409d08   # mov w8, #960.0 -> ldr w8, [x8, #156]
+site mapview main 20f9e04 52b880e8 @page:x8 b940a108   # mov w8, #-540.0 -> ldr w8, [x8, #160]
+site mapview main 20f9e10 52a880e8 @page:x8 b940a508   # mov w8, #540.0 -> ldr w8, [x8, #164]
+# main+0x20fa2b4: location names (N_LocationNameRoot_00)
+site mapview main 20fa308 52b88e08 @page:x8 b9409908   # mov w8, #-960.0 -> ldr w8, [x8, #152]
+site mapview main 20fa31c 52a88e08 @page:x8 b9409d08   # mov w8, #960.0 -> ldr w8, [x8, #156]
+site mapview main 20fa328 52b880e8 @page:x8 b940a108   # mov w8, #-540.0 -> ldr w8, [x8, #160]
+site mapview main 20fa334 52a880e8 @page:x8 b940a508   # mov w8, #540.0 -> ldr w8, [x8, #164]
+# main+0x20fc6c8: Koroks (N_KorokRoot_00)
+site mapview main 20fc760 52b88e08 @page:x8 b9409908   # mov w8, #-960.0 -> ldr w8, [x8, #152]
+site mapview main 20fc778 52a88e08 @page:x8 b9409d08   # mov w8, #960.0 -> ldr w8, [x8, #156]
+site mapview main 20fc784 52b880e8 @page:x8 b940a108   # mov w8, #-540.0 -> ldr w8, [x8, #160]
+site mapview main 20fc790 52a880e8 @page:x8 b940a508   # mov w8, #540.0 -> ldr w8, [x8, #164]
+# main+0x20ff0a4: Zonai reliefs (N_ZonauReliefRoot_00)
+site mapview main 20ff13c 52b88e08 @page:x8 b9409908   # mov w8, #-960.0 -> ldr w8, [x8, #152]
+site mapview main 20ff154 52a88e08 @page:x8 b9409d08   # mov w8, #960.0 -> ldr w8, [x8, #156]
+site mapview main 20ff160 52b880e8 @page:x8 b940a108   # mov w8, #-540.0 -> ldr w8, [x8, #160]
+site mapview main 20ff16c 52a880e8 @page:x8 b940a508   # mov w8, #540.0 -> ldr w8, [x8, #164]
+
 # The camera input update, after its stick dead zone, unit-radius clamp and StickExponent. The host callback
 # performs the displaced store and adds raw mouse counts to s9/s10 (runtime/mouse_direct.c camera_input).
 # Its address is page +0xfd0; the page is main+0x3adf000 on this verified build.
@@ -1146,6 +1190,44 @@ site grass  main a38ef4 52801002 @page:x2 b9408c42   # mov w2, #0x80      -> ldr
 site grass  main 2063454 52a84f48 @page:x8 b9408108  # mov w8, #62.5      -> ldr w8, [page+128]
 site grass  main 2063460 52a83f48 @page:x8 b9409108  # mov w8, #31.25     -> ldr w8, [page+144]
 
+# Grass distance. Blade patch selection (main+0xe6a184 and its cell builders) and the far grass fade rings
+# (main+0x1f08c58 and main+0xe797xx; the vertex shader fades by clamp(x - y/d)) all divide their distances by the
+# view's LOD factor f = [view+0x4c], clamped to at least 0.2454. Each site multiplies f by page +168 where the grass
+# code loads it (push x10 or x11 and q16; the original ldr; ldr s16, [page+168]; fmul; pop), so every grass distance
+# grows by 1 / [page+168]. runtime/resolution.c res_grass_range writes sqrt(100 / grass_range) there: 400 % doubles
+# the distances (the first far layer fades out at about 58-97 m instead of 31-51 m), 200 % gives 1.41x, 50 % 0.71x.
+# At 21:9 f is about 0.6, so even the halved factor stays above the clamp. Far grass draws roughly triple at 400 %.
+site grass  main e6a388 bd404d00 f81f0fea 3c9f0ff0 bd404d00 @page:x10 bd40a950 1e300800 3cc107f0 f84107ea
+site grass  main e6c43c bd404d00 f81f0fea 3c9f0ff0 bd404d00 @page:x10 bd40a950 1e300800 3cc107f0 f84107ea
+site grass  main e6ea8c bd404d00 f81f0fea 3c9f0ff0 bd404d00 @page:x10 bd40a950 1e300800 3cc107f0 f84107ea
+site grass  main e7109c bd404d00 f81f0fea 3c9f0ff0 bd404d00 @page:x10 bd40a950 1e300800 3cc107f0 f84107ea
+site grass  main e73748 bd404d41 f81f0feb 3c9f0ff0 bd404d41 @page:x11 bd40a970 1e300821 3cc107f0 f84107eb
+site grass  main e73fe0 bd404d41 f81f0feb 3c9f0ff0 bd404d41 @page:x11 bd40a970 1e300821 3cc107f0 f84107eb
+site grass  main e7577c bd404d40 f81f0feb 3c9f0ff0 bd404d40 @page:x11 bd40a970 1e300800 3cc107f0 f84107eb
+site grass  main e75aa8 bd404d08 f81f0fea 3c9f0ff0 bd404d08 @page:x10 bd40a950 1e300908 3cc107f0 f84107ea
+site grass  main e75d24 bd404d44 f81f0feb 3c9f0ff0 bd404d44 @page:x11 bd40a970 1e300884 3cc107f0 f84107eb
+site grass  main e77284 bd404d23 f81f0fea 3c9f0ff0 bd404d23 @page:x10 bd40a950 1e300863 3cc107f0 f84107ea
+site grass  main e77988 bd404d40 f81f0feb 3c9f0ff0 bd404d40 @page:x11 bd40a970 1e300800 3cc107f0 f84107eb
+site grass  main e797a0 bd404d00 f81f0fea 3c9f0ff0 bd404d00 @page:x10 bd40a950 1e300800 3cc107f0 f84107ea
+site grass  main 1f06158 bd404d01 f81f0fea 3c9f0ff0 bd404d01 @page:x10 bd40a950 1e300821 3cc107f0 f84107ea
+site grass  main 1f062ec bd404d40 f81f0feb 3c9f0ff0 bd404d40 @page:x11 bd40a970 1e300800 3cc107f0 f84107eb
+site grass  main 1f06dec bd404d01 f81f0fea 3c9f0ff0 bd404d01 @page:x10 bd40a950 1e300821 3cc107f0 f84107ea
+site grass  main 1f06f84 bd404d40 f81f0feb 3c9f0ff0 bd404d40 @page:x11 bd40a970 1e300800 3cc107f0 f84107eb
+site grass  main 1f0788c bd404d00 f81f0fea 3c9f0ff0 bd404d00 @page:x10 bd40a950 1e300800 3cc107f0 f84107ea
+site grass  main 1f07d54 bd404d40 f81f0feb 3c9f0ff0 bd404d40 @page:x11 bd40a970 1e300800 3cc107f0 f84107eb
+site grass  main 1f085fc bd404d01 f81f0fea 3c9f0ff0 bd404d01 @page:x10 bd40a950 1e300821 3cc107f0 f84107ea
+site grass  main 1f086b8 bd404d01 f81f0fea 3c9f0ff0 bd404d01 @page:x10 bd40a950 1e300821 3cc107f0 f84107ea
+site grass  main 1f08784 bd404d01 f81f0fea 3c9f0ff0 bd404d01 @page:x10 bd40a950 1e300821 3cc107f0 f84107ea
+site grass  main 1f08850 bd404d01 f81f0fea 3c9f0ff0 bd404d01 @page:x10 bd40a950 1e300821 3cc107f0 f84107ea
+site grass  main 1f08cb0 bd404d05 f81f0fea 3c9f0ff0 bd404d05 @page:x10 bd40a950 1e3008a5 3cc107f0 f84107ea
+# The first far grass ring reaches further still. The far grass uniform builder (main+0xe77284 above) reads each
+# ring's fade values from a table at main+0x3a20b70 (0x40 per ring, x22 the ring): fade-in at +0x2c, fade-out at
+# +0x34 (ring 0: 30.8 and 50.8, ring 1: 96 and 120); the uniform's distances grow as these shrink. The site multiplies
+# the fade-out pair by the float at page +172 + 4 * ring; res_grass_range puts sqrt(100 / grass_range) there for
+# ring 0 and 1 for the rest, so ring 0 moves out linearly with grass_range (4x at 400 %), inside the far grass map,
+# and ring 1 keeps sqrt. The fade-in stays, so no gap opens between the blades and ring 0.
+site grass  main e772a0 2d468101 f81f0fea 3c9f0ff0 2d468101 @page:x10 9102b14a bc767950 1e300821 1e300800 3cc107f0 f84107ea
+
 
 # Optional reference with an invalid value (#1005). main+0x1bd0138 reads an optional reference at object +0x6b0 (null or
 # a holder whose first word is the target, bit 0 a tag) and checks it only for null: ldr x8, [x19, #0x6b0]; cbz x8;
@@ -1279,3 +1361,19 @@ site lightning main 62b3d8 bd4ccd09 bd4ccd09 f001a52a f943e54a f940654a bd403942
 site lightning main 62b51c bd4ccd01 bd4ccd01 f001a52a f943e54a f940654a bd403942 1e2e1003 1e237842 1e220821   # ldr s1, [x8, #0xccc] (0.01)
 #   each: the game's load; adrp x10, main+0x3ad2000; ldr x10, [x10, #0x7c8]; ldr x10, [x10, #0xc8];
 #   ldr s3 (s2), [x10, #0x38] (ratio); fmov s4 (s3), #1.0; fminnm (ratio, 1.0); fmul (chance * ratio)
+
+# Horse spur recovery chime (issue #939). The horse gauge HUD update (main+0x215012c) walks the spur icons each frame
+# and, for an icon whose spur is back, calls Play(1.0, 0) (vtable +0xc8, main+0xaa83f4) on its Recover animation until
+# that reaches its last frame. The animation advances on its own (UpdateFrame, vtable +0x18, main+0x105d2f4: frame +=
+# speed * step); Play stores the speed (+0x50) and, with the animation's sound flag, sends "_play" with the integer
+# frame to the HUD's sound link (main+0xaa84b8). Frame 0 starts Sys_spur_revival, so every update before the frame
+# reaches 1 starts it again: once at 30 fps, four times at 120 fps, and twice at 30 fps when a measured step is below
+# 1. The site skips Play while frame (s9, loaded at 0x2150228) < speed: the speed is 0 after a reset (StopAtStart,
+# vtable +0xe0) and 1 after the first Play, so the first Play of a recovery runs, the later ones from frame 1 on run as
+# before, and only the repeats below frame 1 go. Each icon has its own animation, so two icons recovering at once
+# still chime once each. x9 and s0 are free: 0x2150290 sets s0 before the call and 0x2150264 sets w9; the skip goes
+# to 0x21502a4 (mov w22, wzr), as Play's return does. 0 runs the game's load.
+set spurchime TOTK_HORSE_SPUR_CHIME_FIX 1
+site spurchime main 215028c f9400d00 f9400d00 bd405000 1e203920 1e260009 37f800c9
+#   ldr x0, [x8, #0x18] (Recover); ldr s0, [x0, #0x50] (speed); fsub s0, s9, s0; fmov w9, s0;
+#   tbnz w9, #31, 0x21502a4 (frame < speed: skip Play)

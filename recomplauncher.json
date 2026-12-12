@@ -1,0 +1,208 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "TotK Recomp",
+  "repo": "valentderah/totk-pc-recomp",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Tears of the Kingdom base game (version 1.0.0), dumped from your own console: XCI or NSP (NSZ and XCZ work too)",
+      "role": "game",
+      "formats": [{ "type": "file", "extensions": ["xci", "nsp", "xcz", "nsz"] }]
+    },
+    {
+      "id": "update",
+      "label": "Its update 1.4.3, 1.2.1 or 1.1.0 as NSP or NSZ (1.4.3 is the one most players use)",
+      "role": "update",
+      "formats": [{ "type": "file", "extensions": ["nsp", "nsz"] }]
+    },
+    {
+      "id": "keys",
+      "label": "Your console's prod.keys",
+      "role": "key",
+      "shared": "switch.prod-keys"
+    },
+    {
+      "id": "firmware",
+      "label": "Your console's firmware folder (Contents/registered), only for Chinese or Korean game text",
+      "help": "The game's Chinese and Korean text needs the Switch system fonts; the setup takes them from the firmware. Skip it for every other language.",
+      "role": "other",
+      "optional": true,
+      "formats": [{ "type": "folder" }]
+    }
+  ],
+  "prepare": {
+    "program": ["TotK-Setup-x86_64.AppImage", "recomplauncher.cmd"],
+    "args": ["--launcher-prepare", "--base={input:game}", "--update={input:update}", "--keys={input:keys}",
+             "--firmware={input:firmware}"],
+    "label": "Building the game from your copy: 15 to 40 minutes the first time, a few minutes after an update",
+    "done": ["{install}/game/build-cache/rebuild.txt"],
+    "keeps_copy": true,
+    "options": [
+      {
+        "id": "dlss",
+        "label": "Download NVIDIA DLSS (for the DLSS and DLAA upscaler)",
+        "gpu": "nvidia",
+        "os": ["windows"],
+        "args": ["--dlss"],
+        "license": { "name": "NVIDIA RTX SDKs license", "url": "https://github.com/NVIDIA/DLSS/blob/main/LICENSE.txt" },
+        "default": true
+      },
+      {
+        "id": "fsr",
+        "label": "Download AMD FSR 4 (for the FSR 4 upscaler on Radeon cards that support it)",
+        "gpu": "amd",
+        "os": ["windows"],
+        "args": ["--fsr"],
+        "license": { "name": "AMD FidelityFX SDK license", "url": "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/v2.4.0/docs/license.md" },
+        "default": true
+      }
+    ]
+  },
+  "start": {
+    "program": ["TotK-Setup.exe", "TotK-Setup-x86_64.AppImage"],
+    "args": ["--play"]
+  },
+  "config": [
+    { "id": "main", "format": "ini", "file": [{ "path": "{install}/game/totk.ini" }] }
+  ],
+  "settings": [
+    {
+      "id": "language", "label": "Game language",
+      "help": "Chinese and Korean text needs the firmware folder in the game files.",
+      "choices": [
+        { "label": "English (US)", "set": { "language/lang": "en-US" } },
+        { "label": "English (UK)", "set": { "language/lang": "en-GB" } },
+        { "label": "Français", "set": { "language/lang": "fr" } },
+        { "label": "Français (Canada)", "set": { "language/lang": "fr-CA" } },
+        { "label": "Deutsch", "set": { "language/lang": "de" } },
+        { "label": "Italiano", "set": { "language/lang": "it" } },
+        { "label": "Español", "set": { "language/lang": "es" } },
+        { "label": "Español (Latinoamérica)", "set": { "language/lang": "es-419" } },
+        { "label": "Nederlands", "set": { "language/lang": "nl" } },
+        { "label": "Português", "set": { "language/lang": "pt" } },
+        { "label": "Português (Brasil)", "set": { "language/lang": "pt-BR" } },
+        { "label": "Русский", "set": { "language/lang": "ru" } },
+        { "label": "日本語", "set": { "language/lang": "ja" } },
+        { "label": "한국어", "set": { "language/lang": "ko" } },
+        { "label": "简体中文", "set": { "language/lang": "zh-Hans" } },
+        { "label": "繁體中文", "set": { "language/lang": "zh-Hant" } }
+      ],
+      "defaults": { "language/lang": "en-US" }
+    },
+    {
+      "id": "fullscreen", "label": "Window",
+      "help": "Fullscreen is borderless. F11 switches it in the game.",
+      "choices": [
+        { "label": "Windowed", "set": { "display/fullscreen": "0" } },
+        { "label": "Fullscreen", "set": { "display/fullscreen": "1" } }
+      ],
+      "defaults": { "display/fullscreen": "0" }
+    },
+    {
+      "id": "fps_limit", "label": "Frame rate limit",
+      "help": "The game was made for 30. Above 60 is experimental. Match display uses the monitor's refresh rate, at most 240.",
+      "choices": [
+        { "label": "30", "set": { "frame rate/fps_limit": "30" } },
+        { "label": "40", "set": { "frame rate/fps_limit": "40" } },
+        { "label": "60", "set": { "frame rate/fps_limit": "60" } },
+        { "label": "90", "set": { "frame rate/fps_limit": "90" } },
+        { "label": "120", "set": { "frame rate/fps_limit": "120" } },
+        { "label": "144", "set": { "frame rate/fps_limit": "144" } },
+        { "label": "Match display", "set": { "frame rate/fps_limit": "display" } }
+      ],
+      "defaults": { "frame rate/fps_limit": "60" }
+    },
+    {
+      "id": "vk_present", "label": "V-Sync",
+      "help": "Fast shows the newest frame at each refresh, without tearing. On waits for the display. Off shows every frame at once and may tear.",
+      "choices": [
+        { "label": "Fast", "set": { "display/vk_present": "mailbox" } },
+        { "label": "On", "set": { "display/vk_present": "fifo" } },
+        { "label": "Off", "set": { "display/vk_present": "immediate" } }
+      ],
+      "defaults": { "display/vk_present": "mailbox" }
+    },
+    {
+      "id": "render_scale", "label": "Render scale",
+      "help": "The 3D scene's size against the game resolution. Game's own is 5/6 of it. Above 100% is sharper and slower.",
+      "choices": [
+        { "label": "Game's own", "set": { "display/render_scale": "game" } },
+        { "label": "50%", "set": { "display/render_scale": "50" } },
+        { "label": "75%", "set": { "display/render_scale": "75" } },
+        { "label": "100%", "set": { "display/render_scale": "100" } },
+        { "label": "150%", "set": { "display/render_scale": "150" } },
+        { "label": "200%", "set": { "display/render_scale": "200" } }
+      ],
+      "defaults": { "display/render_scale": "game" }
+    },
+    {
+      "id": "scene_upscaler", "label": "Upscaler",
+      "help": "DLSS needs an NVIDIA RTX card, FSR 4 a Radeon card that supports it (both downloaded by the setup). FSR 3 runs on any card.",
+      "choices": [
+        { "label": "Off", "set": { "display/scene_upscaler": "off" } },
+        { "label": "NVIDIA DLSS", "set": { "display/scene_upscaler": "dlss" } },
+        { "label": "AMD FSR 3", "set": { "display/scene_upscaler": "fsr3" } },
+        { "label": "AMD FSR 4", "set": { "display/scene_upscaler": "fsr4" } }
+      ],
+      "defaults": { "display/scene_upscaler": "off" }
+    },
+    {
+      "id": "upscaler_mode", "label": "Upscaler mode",
+      "help": "Native anti-aliases at full size. The others draw the scene smaller and scale it up: faster on a weak card.",
+      "choices": [
+        { "label": "Native (DLAA)", "set": { "display/dlss": "dlaa" } },
+        { "label": "Quality", "set": { "display/dlss": "quality" } },
+        { "label": "Balanced", "set": { "display/dlss": "balanced" } },
+        { "label": "Performance", "set": { "display/dlss": "performance" } },
+        { "label": "Ultra performance", "set": { "display/dlss": "ultra_performance" } }
+      ],
+      "defaults": { "display/dlss": "dlaa" }
+    },
+    {
+      "id": "hdr", "label": "HDR",
+      "help": "Needs HDR turned on in Windows for the monitor.",
+      "choices": [
+        { "label": "Off", "set": { "display/hdr": "0" } },
+        { "label": "On", "set": { "display/hdr": "1" } }
+      ],
+      "defaults": { "display/hdr": "0" }
+    },
+    {
+      "id": "prompts", "label": "Button prompts",
+      "choices": [
+        { "label": "Nintendo", "set": { "input/prompts": "nintendo" } },
+        { "label": "Xbox", "set": { "input/prompts": "xbox" } },
+        { "label": "PlayStation", "set": { "input/prompts": "playstation" } },
+        { "label": "Keyboard and mouse", "set": { "input/prompts": "pc" } }
+      ],
+      "defaults": { "input/prompts": "nintendo" }
+    },
+    {
+      "id": "perf_overlay", "label": "Show FPS",
+      "help": "F10 cycles it in the game.",
+      "choices": [
+        { "label": "Off", "set": { "display/perf_overlay": "off" } },
+        { "label": "FPS", "set": { "display/perf_overlay": "fps" } },
+        { "label": "Full", "set": { "display/perf_overlay": "full" } }
+      ],
+      "defaults": { "display/perf_overlay": "off" }
+    }
+  ],
+  "saves": ["{install}/game/profile"],
+  "folders": {
+    "game": [{ "path": "{install}/game" }],
+    "saves": [{ "path": "{install}/game/profile" }],
+    "logs": [{ "path": "{install}/game/logs" }],
+    "mods": [{ "path": "{install}/game/mods" }]
+  },
+  "actions": [
+    { "id": "saves", "label": "Saves", "help": "Your save slots.", "open": "saves" },
+    { "id": "logs", "label": "Logs", "help": "totk.log, which goes with a bug report.", "open": "logs" },
+    { "id": "mods", "label": "Mods", "help": "One folder per mod.", "open": "mods" }
+  ],
+  "system": {
+    "windows": { "version": "10", "graphics": { "vulkan": "1.3" } },
+    "linux": { "glibc": "2.34", "graphics": { "vulkan": "1.3" } }
+  }
+}
