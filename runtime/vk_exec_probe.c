@@ -1133,6 +1133,9 @@ int probe_vkexec(void) {
     const GfxBackend *b = &gfx_vulkan_backend;
     CHECK(vk_exec_tfr_check(), "a target noted into a full set of the target history did not take that set's oldest way");
     printf("probe-vkexec: target history part passed (a new target replaces the oldest way of its own set)\n");
+    CHECK(vk_pass_times_check(), "TOTK_PASS_TIMES: the window parse, the kind table or the overrun count is wrong");
+    printf("probe-vkexec: pass times part passed (window parse, kinds past the table in the other row of their sort, "
+           "pass and dispatch totals, marks lost to an overrun counted once)\n");
     uint64_t heap = 0;
     CHECK(mem_set_heap_size(16ull << 20, &heap) == 0 && heap, "SetHeapSize 16 MiB");
     // Out-of-memory waits (oom.c): the first two staging buffers, the first texture image and the first draw-data chunk
