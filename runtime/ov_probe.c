@@ -951,6 +951,8 @@ static void probe_swkbd(void) {
         {0, 2, 0, 0, 0, 1, 0, NULL, "\xe5\xb0\x8f\xe9\xa9\xac" "Ab", "\xe5\xb0\x8f\xe9\xa9\xac" "Ab", 0},   // UTF-8 out
         {0, 2, 3, 0, 0, 0, 0, NULL, "\xe5\xb0\x8f\xe9\xa9\xac\xf0\x9f\x90\xb4", "\xe5\xb0\x8f\xe9\xa9\xac", 0},   // no half pair
         {0, 1, 0, 0, 0, 0, 0, NULL, "a1b2c3", "123", 0},                       // number pad
+        {0, 1, 3, 0, 0, 0, 0, NULL, "1\xf0\x9f\x90\xb4" "23", "123", 0},    // a pair is not a digit
+        {0, 2, 3, 0, 0, 1, 0, NULL, "A\xf0\x9f\x90\xb4", "A\xf0\x9f\x90\xb4", 0},   // fits exactly
         {0, 2, 9, 3, 0, 0, 0, NULL, "ab", "", SWKBD_CANCELED},                  // shorter than the minimum
         {2, 8, 9, 0, 0x2c, 0, 1, NULL, "ok", def, 0},                          // the window, OK pressed
         {2, 8, 9, 0, 0x2c, 0, 1, NULL, "cancel", "", SWKBD_CANCELED},          // the window, Cancel pressed
