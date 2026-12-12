@@ -757,6 +757,9 @@ void res_fov_live(void) {
     pct = pct < FOV_MIN ? FOV_MIN : pct > FOV_MAX ? FOV_MAX : pct;
     int vp = vert_plus_k != 1 && cfg_bool("TOTK_VERT_PLUS");
     if (pct == shown && vp == shown_vp) return;
+    // Graphics probes can present without loading the game. Leave the change pending until the patch page exists.
+    uint8_t *page = rt_patch_page();
+    if (set >= 0 && !page) return;
     shown = pct, shown_vp = vp;
     if (set < 0) {
         if (pct != 100 || vp)
@@ -764,7 +767,7 @@ void res_fov_live(void) {
         return;
     }
     float k = pct / 100.0f * (vp ? vert_plus_k : 1);
-    memcpy((uint8_t *)rt_patch_page() + 60, &k, sizeof k);   // before the switch: a site that sees it on reads k
+    memcpy(page + 60, &k, sizeof k);   // before the switch: a site that sees it on reads k
     rt_patch_switch(set, k != 1);
     if (vp)
         rt_log("resolution: field of view %d%% of the game's, times %.4f for Vert+ (the 16:9 width at this narrower "
