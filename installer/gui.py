@@ -445,6 +445,11 @@ class App:
         fsr = ttk.Checkbutton(content, variable=self.fsr_var)
         self.bind_text(fsr, 'text', 'ui.fsr')
         fsr.pack(anchor='w', pady=(dpi.px(4), 0))
+        if os.name == 'nt' or sys.platform == 'linux':
+            self.desktop_var = tk.BooleanVar(value=True)
+            desktop = ttk.Checkbutton(content, variable=self.desktop_var)
+            self.bind_text(desktop, 'text', 'ui.desktop_shortcut')
+            desktop.pack(anchor='w', pady=(dpi.px(4), 0))
         # The explanations stay out of the way until asked for: a link opens them under it
         self.details_toggle = ttk.Label(content, style='Link.TLabel', cursor='hand2', takefocus=True)
         self.bind_text(self.details_toggle, 'text', 'ui.more_details')
@@ -662,6 +667,12 @@ class App:
         self.refresh_run()
         self.refresh_finish()
         self.show('finish')
+        if (os.name == 'nt' or sys.platform == 'linux') and not self.rebuild and not self.closing and self.model.result == 'ok':
+            from .shortcuts import create_shortcuts
+            errors = create_shortcuts(Path(self.model.dest), start_menu=True, desktop=self.desktop_var.get())
+            if errors:
+                messagebox.showwarning(self.cat('ui.title'), self.cat('ui.shortcut_warning') + '\n\n' + '\n'.join(errors),
+                                       parent=self.root)
         if self.closing:
             self.root.destroy()
 

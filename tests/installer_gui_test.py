@@ -601,6 +601,23 @@ class SmallScreenTest(unittest.TestCase):
         bottom = self.app.start_button.winfo_rooty() + self.app.start_button.winfo_height()
         self.assertLessEqual(bottom, self.root.winfo_rooty() + self.root.winfo_height())
 
+    @unittest.skipUnless(os.name == 'nt' or sys.platform == 'linux', 'Windows or Linux shortcuts')
+    @unittest.mock.patch('installer.shortcuts.create_shortcuts', return_value=[])
+    def test_shortcuts_after_install(self, create):
+        app = self.app
+        self.assertTrue(app.desktop_var.get())
+        for result, desktop in [('failed', True), ('cancelled', True), ('ok', False), ('ok', True)]:
+            create.reset_mock()
+            app.desktop_var.set(desktop)
+            app.model.dest = self.tmp.name
+            app.model.result = result
+            app.process = SimpleNamespace(lines=queue.Queue(), poll=lambda: 0 if result == 'ok' else 1)
+            app.poll()
+            if result == 'ok':
+                create.assert_called_once_with(Path(self.tmp.name), start_menu=True, desktop=desktop)
+            else:
+                create.assert_not_called()
+
     def test_form_fits_a_small_screen_with_large_fonts(self):
         self.assert_start_visible()
         self.app.toggle_details()

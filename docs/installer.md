@@ -280,6 +280,9 @@ bin/                  totk_xlate, hactool, ninja, libSDL3.so.0
   same reason: RADV fills its default folder in `~/.cache` up to 1 GB.
 - The window follows `LANG` for English or Russian, cancels through SIGTERM to the CLI's process group (the CLI handles
   it as Ctrl+Break on Windows) and opens the finished folder with `xdg-open`.
+- After a successful graphical install, the setup writes `totk.desktop` to the user's XDG applications directory
+  and, if selected, to the desktop reported by `xdg-user-dir DESKTOP`. Some desktops require the user to allow
+  launching the desktop file. Rebuilding for mods leaves both entries alone.
 - Requirements beyond Windows': Linux 6.7 or later (the write watch, `docs/building.md`) and glibc 2.34.
 - Building the release needs one game version extracted and lifted (`tools/extract.py`, `recomp/gen.py`, either
   version): the runtime library includes the generated `layout.h`, whose shared part (`MOD_COUNT`, `MOD_MAIN_BASE`)
