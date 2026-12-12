@@ -162,6 +162,7 @@ static VmaAllocation g_cap_alloc;
 static uint8_t *g_cap_ptr;
 static VkDeviceSize g_cap_size;
 static int g_cap_w, g_cap_h, g_cap_valid;
+static int g_cap_pending = -1;   // after a failed wait, this slot still owns the shared readback buffer
 // vk_present_blit submitted the blits of swapchain images g_flip_idx[0 .. g_flip_n), oldest first; vk_present_flip
 // presents the oldest. Two only with frame generation's pair (vk_present_blit_pair): the generated picture, then the
 // game's frame.
@@ -586,6 +587,7 @@ static void free_capture(void) {
     g_cap_buf = VK_NULL_HANDLE;
     g_cap_ptr = NULL;
     g_cap_size = 0;
+    g_cap_pending = -1;
     g_cap_valid = 0;
 }
 
@@ -914,6 +916,7 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
     gfx_window_start();
     VkCtx *c = vk_ctx();
     plat_rmutex_lock(&g_pl);
+    g_cap_valid = 0;   // even a skipped present retires the preceding probe frame
     if (pair != 2) flip_locked();
     if (plat_cas32(&g_hold, 0, 0)) goto out;
     if (!g_sc || plat_cas32(&g_dirty, 0, 0)) {
@@ -931,6 +934,7 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
         vk_device_fault_report(fr);
         rt_fatal("gfx: present fence wait failed (%d; device lost?)", (int)fr);
     }
+    if (g_cap_pending == (int)slot) g_cap_pending = -1;
     __atomic_store_n(&g_src[slot].busy, 0, __ATOMIC_RELEASE);
     uint32_t idx = 0;
     VkResult r = vkAcquireNextImageKHR(c->device, g_sc, 1000000000ull, g_acquire[slot], VK_NULL_HANDLE, &idx);
@@ -969,7 +973,7 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
                   menu_overlay_frame(__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), &mt, &menu_shot);
         g_overlay_on = overlay;
     }
-    int cap = (g_capture || menu_shot) && ensure_capture_buffer();
+    int cap = (g_capture || menu_shot) && g_cap_pending < 0 && ensure_capture_buffer();
     int thumb = pair != 1 && g_th_n && ensure_thumbs();   // the flight recorder keeps the game's frames
 
     VkCommandBuffer cb = g_cb[slot];
@@ -1098,9 +1102,20 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
         rt_log("gfx: present submit failed (%d)", (int)r);
     }
     g_frame++;
-    if (cap) {
-        vkWaitForFences(c->device, 1, &g_fence[slot], VK_TRUE, 5000000000ull);
-        vmaInvalidateAllocation(c->vma, g_cap_alloc, 0, VK_WHOLE_SIZE);
+    if (cap && done) {
+        fr = vkWaitForFences(c->device, 1, &g_fence[slot], VK_TRUE, 5000000000ull);
+        if (fr != VK_SUCCESS) {
+            g_cap_pending = (int)slot;
+            vk_device_fault_report(fr);
+            rt_log("gfx: capture fence wait failed (%d), skipping readback", (int)fr);
+            goto out;
+        }
+        fr = vmaInvalidateAllocation(c->vma, g_cap_alloc, 0, VK_WHOLE_SIZE);
+        if (fr != VK_SUCCESS) {
+            vk_device_fault_report(fr);
+            rt_log("gfx: capture buffer invalidation failed (%d), skipping readback", (int)fr);
+            goto out;
+        }
         g_cap_w = (int)g_sc_ext.width;
         g_cap_h = (int)g_sc_ext.height;
         g_cap_valid = 1;
