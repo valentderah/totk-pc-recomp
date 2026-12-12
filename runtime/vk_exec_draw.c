@@ -37,10 +37,10 @@
 #define MAX_DESC 1024
 #define CHUNK_BYTES (4u << 20)
 #define ZERO_BYTES 65536u
-#define SUPPORT_BYTES 1488u   // Ryujinx SupportBuffer (std140): alpha_test, is_bgra[8], viewport_inverse, viewport_size, ...;
+#define SUPPORT_BYTES (1472u + VK_HDR_SUPPORT_FLOATS * sizeof(float))   // Ryujinx SupportBuffer (std140): alpha_test, is_bgra[8], viewport_inverse, viewport_size, ...;
                               // 1408 pcss, 1424 shadow_spread, 1440 pcss_depth and 1456 pcss_scale (translator patches 0010,
                               // 0011, 0017), 1472 HDR (support_fill)
-#define SUP_IN 11             // support_in: viewport size, point size, then pcss_depth and pcss_scale per cascade
+#define SUP_IN 12             // viewport size, point size, PCSS factors per cascade, HDR config version
 #define NVN_STAGE_VS 0
 #define NVN_STAGE_FS 1
 #define NVN_STAGE_CS 5
@@ -3015,6 +3015,9 @@ static void support_in(const VkExec *ex, float in[SUP_IN]) {
     in[1] = ex->in_pass && ex->has_vp ? ex->vp[0][3] * k : (float)ex->pass_h;
     in[2] = ex->point_size > 0 ? ex->point_size : 1.0f;
     pcss_cascades(ex, in + 3);
+    // Include the HDR settings version in the descriptor signature for live updates.
+    uint32_t hdr_version = vk_hdr_wanted() ? cfg_version() : 0;
+    memcpy(in + 11, &hdr_version, sizeof hdr_version);
 }
 
 // TOTK_PCSS (percent, 0 = off): the pcss field of the support buffer, which translator patch 0010 reads in every
@@ -3149,9 +3152,9 @@ static void support_fill(uint8_t *b, const float in[SUP_IN]) {
     memcpy(b + 1440, in + 3, 32);   // pcss_depth and pcss_scale (translator patch 0017): soft shadows per cascade
     for (int i = 0; i < 73; i++) memcpy(b + 192 + 16 * i, &one, 4);   // render scale 1: the host renders at guest size
     if (vk_hdr_wanted()) {   // read by the HDR tonemap only (shaders/hdr_tonemap.frag), which declares it past the translator's
-        float hdr[4];
+        float hdr[VK_HDR_SUPPORT_FLOATS];
         vk_hdr_support(hdr);
-        memcpy(b + 1472, hdr, 16);
+        memcpy(b + 1472, hdr, sizeof hdr);
     }
 }
 
@@ -3592,7 +3595,7 @@ static int bind_sig(const VkExec *ex, const VkPipeInfo *info) {
     for (int i = 0; i < ex->nfbl && i < 9; i++) PUT((uintptr_t)ex->fbl_img[i]);
     D->RS.hsup = n;
     if (l->sup) {
-        float in[SUP_IN + 1] = {0};
+        float in[SUP_IN];
         support_in(ex, in);
         for (int i = 0; i < SUP_IN; i += 2) {
             uint64_t a;
