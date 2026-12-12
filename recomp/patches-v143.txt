@@ -1377,3 +1377,9 @@ set spurchime TOTK_HORSE_SPUR_CHIME_FIX 1
 site spurchime main 215028c f9400d00 f9400d00 bd405000 1e203920 1e260009 37f800c9
 #   ldr x0, [x8, #0x18] (Recover); ldr s0, [x0, #0x50] (speed); fsub s0, s9, s0; fmov w9, s0;
 #   tbnz w9, #31, 0x21502a4 (frame < speed: skip Play)
+
+# Short press to crouch and hold to latch sprint. Native Cancel remains independent.
+set sticksprint TOTK_STICK_SPRINT 0
+site sticksprint main f2400c f940166a @call:main+3adfd00 f940166a
+site sticksprint main 277f6f4 97d132d1 f9401c08 f9400108 aa081108 9ac12508 12000100 1000003e # native key query with Cancel or Dash
+site sticksprint main 590cb0 36280068 aa081108 36280068 # test Cancel or Dash in a temporary only

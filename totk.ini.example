@@ -479,6 +479,8 @@
 # audio_device = default
 
 [input]
+# Tap the left stick to crouch. Hold it for 250 ms at full travel to latch sprint until the stick slows or Cancel is pressed.
+# stick_sprint = 0
 # Gamepad motion controls (0 = off) and vibration (0 = off).
 # motion = 1
 # Gyro bias calibration (1 = on): the Controls tab's "Calibrate gyro" row measures the controller's resting drift over
