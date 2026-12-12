@@ -119,9 +119,21 @@ def install(folder, tag, asset, pid, result):
         else:
             # The installed game's rebuild command keeps using its AppImage. Preserve that file
             # until the new setup has written its own rebuild command, even if setup is cancelled.
-            setup = cache / 'update-1.AppImage'
-            if os.environ.get('APPIMAGE') == str(setup):
-                setup = cache / 'update-2.AppImage'
+            # Only reuse a directory created for these downloads. Older files directly in
+            # build-cache have no ownership marker and may be a player's own Setup.
+            images = cache / 'update-appimages'
+            marker = images / '.totk-download'
+            try:
+                images.mkdir()
+            except FileExistsError:
+                if images.is_symlink() or marker.is_symlink() or not marker.is_file():
+                    raise ValueError('unrecognized AppImage download directory')
+            else:
+                marker.touch(exist_ok=False)
+            setup = images / 'update-1.AppImage'
+            active = os.environ.get('APPIMAGE')
+            if active and Path(active).resolve() == setup.resolve():
+                setup = images / 'update-2.AppImage'
             package.chmod(0o755)
             package.replace(setup)
             for name in ('APPIMAGE', 'APPDIR', 'ARGV0', 'PYTHONPATH', 'TCL_LIBRARY', 'TK_LIBRARY'):

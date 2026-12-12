@@ -51,8 +51,9 @@ Stable. Selecting Preview in Menu → Updates includes release candidates and re
 The worker checks the selected tag again, verifies the asset size and SHA-256 against the GitHub release metadata,
 then starts the downloaded Setup with `--self-update DIR --wait-pid PID`. Setup waits for the game to exit before
 updating that folder. It asks for missing inputs if needed and relaunches the game on success. Windows stages Setup
-in `build-cache/update-setup`. Linux alternates two AppImage paths in `build-cache` to keep the current rebuild
-command usable while the new image downloads.
+in `build-cache/update-setup`. Linux alternates two AppImage paths in `build-cache/update-appimages`
+to keep the current rebuild command usable while the new image downloads. Setup leaves older AppImages directly
+in `build-cache` alone and reuses the download directory only if it has the `.totk-download` marker.
 
 The player can also run a newer installer on the same folder manually. It reads `totk-install.json`, keeps `romfs/`, `exefs/`,
 `shared-fonts/`, `profile/` and `totk.ini` after checking their hashes, replaces `build-kit/` with its own files,
