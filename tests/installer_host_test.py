@@ -69,11 +69,36 @@ class HostTest(unittest.TestCase):
             with self.assertRaisesRegex(steps.InstallError, 'check.gpu_requirements'):
                 self.check([gpu])
 
+    def test_failed_queries_do_not_claim_missing_hardware_features(self):
+        gpu = dict(self.gpu, extension_query_ok=False, missing_extensions=['VK_KHR_swapchain'],
+                   feature_query_ok=False, missing_features=['shaderInt64'])
+        with self.assertRaises(steps.InstallError) as caught:
+            self.check([gpu])
+        details = caught.exception.params['devices']
+        self.assertIn('vkEnumerateDeviceExtensionProperties', details)
+        self.assertIn('vkGetPhysicalDeviceFeatures2', details)
+        self.assertNotIn('shaderInt64', details)
+        self.assertNotIn('VK_KHR_swapchain', details)
+
+    def test_incomplete_query_reports_do_not_pass(self):
+        for field in ('missing_extensions', 'missing_features'):
+            for value in (None, '', {}):
+                with self.subTest(field=field, value=value):
+                    with self.assertRaisesRegex(steps.InstallError, 'check.gpu_requirements'):
+                        self.check([dict(self.gpu, **{field: value})])
+            gpu = self.gpu.copy()
+            del gpu[field]
+            with self.assertRaisesRegex(steps.InstallError, 'check.gpu_requirements'):
+                self.check([gpu])
+
     def test_requirements_cannot_be_combined_across_devices(self):
         old = dict(self.gpu, name='old GPU', api=[1, 2, 0])
         missing = dict(self.gpu, missing_features=['depthClipControl'])
-        with self.assertRaisesRegex(steps.InstallError, 'check.gpu_requirements'):
+        with self.assertRaises(steps.InstallError) as caught:
             self.check([old, missing])
+        self.assertEqual(caught.exception.id, 'check.gpu_requirements')
+        self.assertIn('old GPU (Vulkan 1.2): Vulkan 1.3', caught.exception.params['devices'])
+        self.assertIn('depthClipControl', caught.exception.params['devices'])
 
     def test_existing_cpu_loader_and_version_errors_are_preserved(self):
         cases = (([self.gpu], {'x86_64_v2': False}, 'check.cpu_too_old'),

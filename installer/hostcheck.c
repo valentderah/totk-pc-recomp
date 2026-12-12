@@ -98,8 +98,14 @@ int main(void) {
         props(devs[i], &p);
         printf("%s{\"name\": ", i ? ", " : "");
         json_string(p.deviceName);
-        printf(", \"api\": [%u, %u, %u], \"type\": %d, \"missing_extensions\": [", VK_API_VERSION_MAJOR(p.apiVersion),
+        printf(", \"api\": [%u, %u, %u], \"type\": %d", VK_API_VERSION_MAJOR(p.apiVersion),
                VK_API_VERSION_MINOR(p.apiVersion), VK_API_VERSION_PATCH(p.apiVersion), (int)p.deviceType);
+        // Like pick_device, skip feature queries on adapters below the minimum API version.
+        if (p.apiVersion < VK_API_VERSION_1_3) {
+            putchar('}');
+            continue;
+        }
+        printf(", \"missing_extensions\": [");
         // runtime/vk_device.c k_required_ext (tests/installer_host_test.py compares the two lists).
         // VK_EXT_external_memory_host is optional there: without it the game runs on shadow storage.
         const char *required[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME,
@@ -112,11 +118,10 @@ int main(void) {
             er = ep ? extensions(devs[i], NULL, &count, ep) : VK_ERROR_OUT_OF_HOST_MEMORY;
         }
         int comma = 0;
-        for (unsigned j = 0; j < sizeof required / sizeof *required; j++) {
+        for (unsigned j = 0; er == VK_SUCCESS && j < sizeof required / sizeof *required; j++) {
             int found = 0;
-            if (er == VK_SUCCESS)
-                for (uint32_t k = 0; k < count; k++)
-                    if (!strcmp(ep[k].extensionName, required[j])) found = 1;
+            for (uint32_t k = 0; k < count; k++)
+                if (!strcmp(ep[k].extensionName, required[j])) found = 1;
             if (!found) {
                 if (comma++) putchar(',');
                 json_string(required[j]);
@@ -141,7 +146,7 @@ int main(void) {
             {"samplerAnisotropy", f2.features.samplerAnisotropy}, {"independentBlend", f2.features.independentBlend},
             {"geometryShader", f2.features.geometryShader}, {"textureCompressionBC", f2.features.textureCompressionBC}};
         comma = 0;
-        for (unsigned j = 0; j < sizeof required_features / sizeof *required_features; j++) {
+        for (unsigned j = 0; features && j < sizeof required_features / sizeof *required_features; j++) {
             if (!required_features[j].supported) {
                 if (comma++) printf(", ");
                 json_string(required_features[j].name);
