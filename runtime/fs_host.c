@@ -111,8 +111,9 @@ int fs_save_busy(void) {
 
 // ---- host directories
 static int make_dir(const char *p) {
+    if (plat_fs_is_dir(p)) return 1;
     int e = plat_fs_mkdir(p);
-    return !e || (e == PLAT_FS_EXISTS && plat_fs_kind(p) == PLAT_FS_DIR);
+    return !e || (e == PLAT_FS_EXISTS && plat_fs_is_dir(p));
 }
 
 // p and every missing parent.
@@ -218,7 +219,7 @@ static PlatMutex tx_lock = PLAT_MUTEX_INIT;   // taken before lock, never inside
 static int save_mounts;                  // M_SAVE mounts: the working copy exists while this is above 0
 
 // Probe hook: Commit stops at its tx_crash_at-th step (from 1) and leaves the disk as a process killed there would.
-static int tx_crash_at, tx_step, tx_dead;
+static int tx_crash_at, tx_step, tx_dead, probe_inplace;
 static int crashed(void) {
     if (tx_crash_at && ++tx_step == tx_crash_at) tx_dead = 1;
     return tx_dead;
@@ -227,11 +228,12 @@ static int crashed(void) {
 static int exists(const char *p) { return plat_fs_kind(p) != PLAT_FS_MISSING; }
 
 // Rename a directory, durably; retried every 50 ms, tries times in all, while another process (a virus scanner, the
-// indexer) holds a file in it. 0 on success.
+// indexer) holds a file in it. 0 on success, -2 when source and destination are on different filesystems, -1 otherwise.
 static int move_dir(const char *from, const char *to, int tries) {
     for (int i = 0; i < tries; i++) {
         int e = plat_fs_rename(from, to, 1);
         if (!e) return 0;
+        if (e == PLAT_FS_XDEV) return -2;
         if (e != PLAT_FS_BUSY) return -1;
         plat_sleep_ms(50);
     }
@@ -299,10 +301,10 @@ static void note_changed(const char *dst) {
 
 // Copy the tree src to dst, which must not exist; links are skipped. durable: every file is flushed, and every
 // directory as far as the file system allows. base (or NULL): the committed save; a file whose bytes equal base's file
-// at the same path becomes a hard link to it instead of a copy (*nlinked), as committed files are never written in
+// at the same path becomes a hard link to it instead of a copy (*nunchanged counts equal files even if the link falls back to copying), as committed files are never written in
 // place (the game writes the working copy). A save commit then writes the 3-4 files of the slot the game saved instead
 // of all 82 (300-380 ms of flushes on the game thread). 0 on success.
-static int copy_tree(const char *src, const char *dst, const char *base, int durable, int *nfiles, int *nlinked,
+static int copy_tree(const char *src, const char *dst, const char *base, int durable, int *nfiles, int *nunchanged,
                      uint64_t *bytes) {
     if (plat_fs_mkdir(dst)) return -1;
     Listing l;
@@ -313,10 +315,12 @@ static int copy_tree(const char *src, const char *dst, const char *base, int dur
         char *s = join(src, l.e[i].name), *d = join(dst, l.e[i].name);
         char *b = base ? join(base, l.e[i].name) : NULL;
         if (b && !exists(b)) free(b), b = NULL;
-        if (l.e[i].kind == PLAT_FS_DIR) bad = copy_tree(s, d, b, durable, nfiles, nlinked, bytes);
+        if (l.e[i].kind == PLAT_FS_DIR) bad = copy_tree(s, d, b, durable, nfiles, nunchanged, bytes);
         else {
-            if (b && same_file(s, b) && !plat_fs_link(b, d)) bad = 0, ++*nlinked;
-            else bad = copy_file(s, d, durable, bytes), note_changed(d);
+            int equal = b && same_file(s, b);
+            if (!equal || plat_fs_link(b, d)) bad = copy_file(s, d, durable, bytes);
+            if (equal) ++*nunchanged;   // equal copies count even across volumes
+            else note_changed(d);
             *nfiles += !bad;
             if (!bad && durable && crashed()) bad = -1;
         }
@@ -344,7 +348,7 @@ static int same_inode(const char *a, const char *b) {
     return same;
 }
 
-// Whether tree a holds the names and kinds of tree b and each file of it as a hard link: what copy_tree makes from a
+// Whether tree a holds the names and kinds of tree b and each file has identical contents: what copy_tree makes from a
 // working copy whose every file equals base's.
 static int same_tree(const char *a, const char *b) {
     Listing la, lb;
@@ -358,7 +362,7 @@ static int same_tree(const char *a, const char *b) {
         same = !strcmp(la.e[i].name, lb.e[i].name) && la.e[i].kind == lb.e[i].kind && la.e[i].kind != PLAT_FS_LINK;
         if (!same) break;
         char *pa = join(a, la.e[i].name), *pb = join(b, lb.e[i].name);
-        same = la.e[i].kind == PLAT_FS_DIR ? same_tree(pa, pb) : same_inode(pa, pb);
+        same = la.e[i].kind == PLAT_FS_DIR ? same_tree(pa, pb) : (same_inode(pa, pb) || same_file(pa, pb));
         free(pa);
         free(pb);
     }
@@ -425,10 +429,104 @@ static const char *newest_save(void) { return *ready_root ? ready_root : save_ro
 // ready_root stays the newest save. (3) is tried for 200 ms only: the commit is safe in ready_root, the next Commit
 // or start tries again, and the game's next change to its save data waits for this one.
 #define SWAP_TRIES 4
+static int unlink_retry(const char *p) {
+    for (int i = 0; i < SWAP_TRIES; i++) {
+        int e = plat_fs_unlink(p);
+        if (!e || e == PLAT_FS_NOT_FOUND) return 0;
+        if (e != PLAT_FS_BUSY) return -1;
+        plat_sleep_ms(50);
+    }
+    return -1;
+}
+static const Listed *find_listed(const Listing *l, const char *name) {
+    for (int i = 0; i < l->n; i++)
+        if (l->e[i].kind != PLAT_FS_LINK && !strcmp(l->e[i].name, name)) return &l->e[i];
+    return NULL;
+}
+// Sync dst's contents in place to match src without removing or unlinking dst itself (used when save_root is a
+// symlink/junction or on a different filesystem from save-tx). 0 on success.
+static int sync_tree(const char *src, const char *dst, int durable) {
+    Listing sl, dl;
+    if (list_dir(src, &sl)) return -1;
+    if (list_dir(dst, &dl)) { listing_free(sl.e, sl.n); return -1; }
+    int bad = 0;
+    for (int i = 0; i < dl.n && !bad; i++) {
+        const Listed *keep = find_listed(&sl, dl.e[i].name);
+        if (keep && keep->kind == dl.e[i].kind) continue;
+        char *d = join(dst, dl.e[i].name);
+        bad = dl.e[i].kind == PLAT_FS_DIR ? remove_tree_retry(d) : unlink_retry(d);
+        free(d);
+    }
+    uint64_t bytes = 0;
+    for (int i = 0; i < sl.n && !bad; i++) {
+        if (sl.e[i].kind == PLAT_FS_LINK) continue;
+        char *s = join(src, sl.e[i].name), *d = join(dst, sl.e[i].name);
+        if (sl.e[i].kind == PLAT_FS_DIR) {
+            if (!make_dir(d) || sync_tree(s, d, durable)) bad = -1;
+        } else if (plat_fs_kind(d) != PLAT_FS_FILE || !same_file(s, d)) {
+            int k = plat_fs_kind(d);
+            if (k != PLAT_FS_MISSING) bad = k == PLAT_FS_DIR ? remove_tree_retry(d) : unlink_retry(d);
+            if (!bad && plat_fs_link(s, d)) bad = copy_file(s, d, durable, &bytes);
+            if (!bad && durable && crashed()) bad = -1;
+        }
+        free(s);
+        free(d);
+    }
+    listing_free(sl.e, sl.n);
+    listing_free(dl.e, dl.n);
+    if (!bad && durable) plat_fs_sync_dir(dst);
+    return bad;
+}
+// An applied directory is garbage, but its presence also records that the previous sync finished.
+static int finish_applied(const char *applied, const char *marker) {
+    if (!exists(applied)) return 0;
+    if (exists(marker)) {
+        rotate_backup();
+        if (exists(old_root) || move_dir(marker, old_root, MOVE_TRIES)) return -1;
+        rotate_backup();
+    }
+    return remove_tree_retry(applied);
+}
+// The marker is itself the complete pre-sync backup. Publish it by rename before touching the target.
+static int swap_in_inplace(void) {
+    char marker[1200], staging[1200], applied[1200];
+    snprintf(marker, sizeof marker, "%s/inplace", tx_root);
+    snprintf(staging, sizeof staging, "%s/backup-staging", tx_root);
+    snprintf(applied, sizeof applied, "%s/applied", tx_root);
+    if (finish_applied(applied, marker)) return -1;
+    if (!exists(marker)) {
+        if (remove_tree_retry(staging)) return -1;
+        int n = 0, equal = 0;
+        uint64_t bytes = 0;
+        if (exists(save_root)) {
+            if (copy_tree(save_root, staging, NULL, 1, &n, &equal, &bytes)) return -1;
+        } else if (plat_fs_mkdir(staging)) return -1;
+        if (move_dir(staging, marker, MOVE_TRIES)) return -1;
+    }
+    if (crashed()) return -1;
+    if (!make_dir(save_root) || sync_tree(ready_root, save_root, 1)) {
+        char why[512];
+        plat_fs_busy_reason(save_root, why, sizeof why);
+        rt_log("fs: save commit: the committed save cannot be updated (%s); the commit waits in %s and the next "
+               "Commit or start retries", *why ? why : "a file in it is in use", ready_root);
+        return -1;
+    }
+    if (crashed()) return -1;
+    // Retire the complete staging tree atomically. Recovery only considers ready-* names.
+    if (move_dir(ready_root, applied, MOVE_TRIES)) return -1;
+    *ready_root = 0;
+    if (crashed()) return -1;
+    return finish_applied(applied, marker);
+}
 static int swap_in(void) {
     if (!*ready_root) return 0;
     rotate_backup();   // an old left by a failed (5): (3) needs its name
-    if (exists(save_root) && move_dir(save_root, old_root, SWAP_TRIES)) {
+    char marker[1200];
+    snprintf(marker, sizeof marker, "%s/inplace", tx_root);
+    if (probe_inplace || exists(marker) || plat_fs_kind(save_root) == PLAT_FS_LINK) return swap_in_inplace();
+    int mv = exists(save_root) ? move_dir(save_root, old_root, SWAP_TRIES) : 0;
+    if (mv == -2) return swap_in_inplace();
+    if (mv) {
         char why[512];
         plat_fs_busy_reason(save_root, why, sizeof why);
         rt_log("fs: save commit: the committed save cannot be replaced (%s); the commit waits in %s and the next "
@@ -436,7 +534,9 @@ static int swap_in(void) {
         return -1;
     }
     if (crashed()) return -1;
-    if (move_dir(ready_root, save_root, MOVE_TRIES)) {
+    mv = move_dir(ready_root, save_root, MOVE_TRIES);
+    if (mv == -2) return swap_in_inplace();
+    if (mv) {
         rt_log("fs: save commit: cannot move the finished commit to the committed save; it waits in %s", ready_root);
         move_dir(old_root, save_root, MOVE_TRIES);   // else save/<uid> stays absent and the next start rolls forward
         return -1;
@@ -490,6 +590,11 @@ static void save_recover(void) {
         did = "rolled back an interrupted commit";
     } else if (exists(old_root))
         did = "moved the save an interrupted commit replaced to save-backup";
+    char marker[1200], applied[1200];
+    snprintf(marker, sizeof marker, "%s/inplace", tx_root);
+    snprintf(applied, sizeof applied, "%s/applied", tx_root);
+    if (finish_applied(applied, marker))
+        rt_log("fs: cleanup of a completed in-place commit will be retried");
     rotate_backup();
     if (*ready_root)
         did = swap_in() ? "a finished commit still waits in save-tx; the game loads it from there"
@@ -558,7 +663,7 @@ static uint32_t save_commit_locked(void) {
     if (crashed()) return FS_R_INVALID_ARGUMENT;
     int waits = swap_in();
     if (tx_dead) return FS_R_INVALID_ARGUMENT;
-    rt_log("fs commit save: %d files, %d changed (%.1f MiB written), %d unchanged linked, in %.0f ms%s", nfiles,
+    rt_log("fs commit save: %d files, %d changed (%.1f MiB written), %d unchanged, in %.0f ms%s", nfiles,
            nfiles - linked, bytes / 1048576.0, linked, (plat_now_ns() - t0) / 1e6, waits ? "; waits in save-tx" : "");
     return 0;
 }
@@ -652,6 +757,10 @@ static void storage_init(void *param) {
     make_dirs(p);
     need(snprintf(save_root, sizeof save_root, "%s/save/%016llx%016llx", profile, (unsigned long long)uid[1],
                   (unsigned long long)uid[0]) < (int)sizeof save_root, "save path");
+    // Two different profiles may share a save directory. Reserve it before recovery can replace anything.
+    int held = plat_lock_save(save_root, p);
+    if (!held) rt_fatal("fs: save directory already in use by another TotK process: %s", save_root);
+    if (held < 0) rt_log("fs: cannot lock %s; continuing without shared save protection", save_root);
     need(snprintf(tx_root, sizeof tx_root, "%s/save-tx", profile) < (int)sizeof tx_root, "save path");
     snprintf(work_root, sizeof work_root, "%s/work", tx_root);
     snprintf(backup_root, sizeof backup_root, "%s/save-backup", profile);
@@ -2283,8 +2392,8 @@ static int tx_read(const char *path) {
 }
 
 // The same, read from the committed save on disk.
-static int tx_read_committed(const char *name) {
-    char *p = join(save_root, name);
+static int tx_read_disk(const char *dir, const char *name) {
+    char *p = join(dir, name);
     PlatFile *f = plat_file_open(p);
     free(p);
     if (!f) return -1;
@@ -2292,6 +2401,8 @@ static int tx_read_committed(const char *name) {
     plat_file_close(f);
     return tx_byte(ok);
 }
+
+static int tx_read_committed(const char *name) { return tx_read_disk(save_root, name); }
 
 // Hard links of a file of the committed save on disk; 0 when absent.
 static int tx_links_committed(const char *name) {
@@ -2335,29 +2446,46 @@ static void probe_save_tx(const uint64_t *uid) {
     // a crash at step k of a Commit, k = 1, 2, ... until a Commit completes: the next start sees all of the old
     // generation or all of the new one
     int committed = 3, gen = 4, steps = 0, olds = 0, news = 0, mixed = 0;
-    for (int k = 1; k < 64; k++) {
-        int next = ++gen, ok = tx_write(a, next) && tx_write(b, next);
-        tx_crash_at = k;
-        uint32_t r = tx_commit();
-        int died = tx_dead;
-        tx_crash_at = 0;
-        if (!died) {
-            steps = k - 1;
-            CHECK(ok && r == 0 && tx_read_committed("tx_a.sav") == next && tx_read_committed("tx_b.sav") == next,
-                  "Commit after the crash points");
-            committed = next;
-            break;
+    for (int mode = 0; mode < 2; mode++) {
+        probe_inplace = mode;
+        char previous[64][48], cutoff[48] = "";
+        int previous_count = backup_names(previous);
+        if (previous_count) snprintf(cutoff, sizeof cutoff, "%s", previous[previous_count - 1]);
+        for (int k = 1; k < 64; k++) {
+            int next = ++gen, ok = tx_write(a, next) && tx_write(b, next);
+            tx_crash_at = k;
+            uint32_t r = tx_commit();
+            int died = tx_dead;
+            tx_crash_at = 0;
+            if (!died) {
+                steps += k - 1;
+                CHECK(ok && r == 0 && tx_read_committed("tx_a.sav") == next && tx_read_committed("tx_b.sav") == next,
+                      "Commit after the crash points");
+                committed = next;
+                break;
+            }
+            probe_restart(uid);
+            char names[64][48];
+            int count = backup_names(names);
+            for (int i = 0; i < count; i++) {
+                if (strcmp(names[i], cutoff) <= 0) continue;
+                char *folder = join(backup_root, names[i]);
+                int first = tx_read_disk(folder, "tx_a.sav"), second = tx_read_disk(folder, "tx_b.sav");
+                CHECK(first > 0 && first == second, "mixed backup %s after crash step %d", names[i], k);
+                free(folder);
+            }
+            int va = tx_read(a), vb = tx_read(b);
+            if (va == committed && vb == committed) olds++;
+            else if (va == next && vb == next) news++, committed = next;
+            else mixed++;
+            CHECK(ok && va == vb && va == committed && tx_read_committed("tx_a.sav") == va &&
+                  tx_read_committed("tx_b.sav") == vb, "crash at commit step %d: tx_a %d, tx_b %d (old %d, new %d)", k,
+                  va, vb, committed, next);
+            CHECK(!exists(new_root) && !exists(old_root) && !*ready_root, "crash at commit step %d: staging left after "
+                  "recovery", k);
         }
-        probe_restart(uid);
-        int va = tx_read(a), vb = tx_read(b);
-        if (va == committed && vb == committed) olds++;
-        else if (va == next && vb == next) news++, committed = next;
-        else mixed++;
-        CHECK(ok && (va == vb) && (va == committed), "crash at commit step %d: tx_a %d, tx_b %d (old %d, new %d)", k,
-              va, vb, committed, next);
-        CHECK(!exists(new_root) && !exists(old_root) && !*ready_root, "crash at commit step %d: staging left after "
-              "recovery", k);
     }
+    probe_inplace = 0;
     CHECK(steps >= 4 && olds && news && !mixed, "crash points: %d (%d old, %d new, %d mixed)", steps, olds, news,
           mixed);
     int backups = count_dirs(backup_root);

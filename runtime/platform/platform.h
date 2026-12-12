@@ -347,10 +347,14 @@ const void *plat_file_map(PlatFile *f);                   // a read-only view of
 
 // ---- the host file system under the game's save data (fs_host.c). Calls that can fail return PLAT_FS_OK (0) or the
 // reason; other processes may open the same files meanwhile.
-enum { PLAT_FS_OK, PLAT_FS_NOT_FOUND, PLAT_FS_EXISTS, PLAT_FS_NOT_EMPTY, PLAT_FS_BUSY, PLAT_FS_ERROR };
+enum { PLAT_FS_OK, PLAT_FS_NOT_FOUND, PLAT_FS_EXISTS, PLAT_FS_NOT_EMPTY, PLAT_FS_BUSY, PLAT_FS_XDEV, PLAT_FS_ERROR };
 enum { PLAT_FS_MISSING = -1, PLAT_FS_FILE, PLAT_FS_DIR, PLAT_FS_LINK };   // plat_fs_kind; LINK: a symbolic link or
                                                                          // reparse point, never followed
 int plat_fs_kind(const char *path);
+// Reserve the resolved save location until process exit, even across directory replacements.
+// 1 acquired, 0 already in use, -1 if unavailable. The parent exists before recovery, the UID may not.
+int plat_lock_save(const char *path, const char *parent);
+int plat_fs_is_dir(const char *path);                     // follows links: 1 when path resolves to a directory
 int plat_fs_os_error(void);   // the OS error code (GetLastError, errno) of this thread's last failed plat_fs_* call
 int plat_fs_mkdir(const char *path);                      // PLAT_FS_EXISTS when something is there
 int plat_fs_rmdir(const char *path);                      // an empty directory (a read-only one too), or a link to one

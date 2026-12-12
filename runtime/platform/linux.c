@@ -1118,6 +1118,7 @@ static int fs_err(int e) {
     case EEXIST: return PLAT_FS_EXISTS;
     case ENOTEMPTY: return PLAT_FS_NOT_EMPTY;
     case EBUSY: case ETXTBSY: return PLAT_FS_BUSY;
+    case EXDEV: return PLAT_FS_XDEV;
     default: return PLAT_FS_ERROR;
     }
 }
@@ -1126,6 +1127,33 @@ int plat_fs_kind(const char *path) {
     struct stat st;
     if (lstat(path, &st)) return PLAT_FS_MISSING;
     return S_ISLNK(st.st_mode) ? PLAT_FS_LINK : S_ISDIR(st.st_mode) ? PLAT_FS_DIR : PLAT_FS_FILE;
+}
+
+// A directory inode changes on commit. Bind an abstract local socket to the path instead,
+// so no lock file enters a save, backup or the player's external directory.
+int plat_lock_save(const char *path, const char *parent) {
+    char full[PATH_MAX];
+    if (!realpath(path, full)) {
+        if (errno != ENOENT || !realpath(parent, full)) return -1;
+        const char *leaf = strrchr(path, '/');
+        if (!leaf || strlen(full) + strlen(leaf) >= sizeof full) return -1;
+        strcat(full, leaf);
+    }
+    uint64_t hash = 14695981039346656037ull;
+    for (const unsigned char *p = (const unsigned char *)full; *p; p++) hash = (hash ^ *p) * 1099511628211ull;
+    struct sockaddr_un addr = {.sun_family = AF_UNIX};
+    int n = snprintf(addr.sun_path + 1, sizeof addr.sun_path - 1, "totk-save-%016llx", (unsigned long long)hash);
+    int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+    if (!bind(fd, (struct sockaddr *)&addr, offsetof(struct sockaddr_un, sun_path) + 1 + n)) return 1;
+    int busy = errno == EADDRINUSE;
+    close(fd);
+    return busy ? 0 : -1;
+}
+
+int plat_fs_is_dir(const char *path) {
+    struct stat st;
+    return !stat(path, &st) && S_ISDIR(st.st_mode);
 }
 
 int plat_fs_mkdir(const char *path) { return mkdir(path, 0755) ? fs_err(errno) : PLAT_FS_OK; }

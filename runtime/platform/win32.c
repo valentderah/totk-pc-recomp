@@ -1235,6 +1235,7 @@ static int fs_err(DWORD e) {
     case ERROR_FILE_EXISTS: case ERROR_ALREADY_EXISTS: return PLAT_FS_EXISTS;
     case ERROR_DIR_NOT_EMPTY: return PLAT_FS_NOT_EMPTY;
     case ERROR_ACCESS_DENIED: case ERROR_SHARING_VIOLATION: return PLAT_FS_BUSY;
+    case ERROR_NOT_SAME_DEVICE: return PLAT_FS_XDEV;
     default: return PLAT_FS_ERROR;
     }
 }
@@ -1261,6 +1262,55 @@ int plat_fs_kind(const char *path) {
     if (h == INVALID_HANDLE_VALUE) return PLAT_FS_LINK;
     FindClose(h);
     return fs_kind_of(&fd);
+}
+
+// Resolve junctions without holding a directory handle across a save rename. Keep the named
+// mutex handle for the life of the process; its existence, not thread ownership, reserves the path.
+int plat_lock_save(const char *path, const char *parent) {
+    wchar_t w[WPATH], full[WPATH], key[64];
+    const char *leaf = NULL;
+    if (!widen(path, w, WPATH)) return -1;
+    DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    HANDLE dir = CreateFileW(w, 0, share, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (dir == INVALID_HANDLE_VALUE) {
+        DWORD err = GetLastError();
+        if (err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND) return -1;
+        leaf = strrchr(path, '/');
+        if (!leaf || !widen(parent, w, WPATH)) return -1;
+        dir = CreateFileW(w, 0, share, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+        if (dir == INVALID_HANDLE_VALUE) return -1;
+    }
+    DWORD n = GetFinalPathNameByHandleW(dir, full, WPATH, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    CloseHandle(dir);
+    if (!n || n >= WPATH) return -1;
+    if (leaf) {
+        if (!widen(leaf, full + n, WPATH - n)) return -1;
+        full[n] = L'\\';
+    }
+    CharUpperBuffW(full, (DWORD)wcslen(full));
+    uint64_t hash = 14695981039346656037ull;
+    for (const wchar_t *p = full; *p; p++) hash = (hash ^ *p) * 1099511628211ull;
+    swprintf(key, 64, L"Local\\totk-save-%016llx", (unsigned long long)hash);
+    HANDLE token = CreateMutexW(NULL, FALSE, key);
+    if (!token) return -1;
+    if (GetLastError() != ERROR_ALREADY_EXISTS) return 1;
+    CloseHandle(token);
+    return 0;
+}
+
+int plat_fs_is_dir(const char *path) {
+    wchar_t w[WPATH];
+    if (!widen(path, w, WPATH)) return 0;
+    DWORD a = GetFileAttributesW(w);
+    if (a == INVALID_FILE_ATTRIBUTES) return 0;
+    if (!(a & FILE_ATTRIBUTE_REPARSE_POINT)) return (a & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    HANDLE h = CreateFileW(w, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                           FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    BY_HANDLE_FILE_INFORMATION bi;
+    int is_dir = GetFileInformationByHandle(h, &bi) && (bi.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    CloseHandle(h);
+    return is_dir;
 }
 
 int plat_fs_mkdir(const char *path) {
