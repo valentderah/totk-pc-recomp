@@ -147,6 +147,7 @@ extern int vk_pass_times_on;        // marks are timed now (atomic): from vk_pas
 void vk_pass_times_init(VkCtx *c);  // vk_crumbs_init: reads TOTK_PASS_TIMES, makes the query pool
 void vk_pass_times_release(void);   // vk_crumbs_release
 void vk_pass_times_exit_log(void);  // gfx_exit_log: a window the session ended inside, as far as it got
+int vk_pass_times_check(void);      // --probe-vkexec: window parse, kind table and overrun count; 1 when they hold
 // The recorder thread's side of a mark (vk_pass_mark_cmd): the query reset and the timestamp, by the driver's entry
 // points. The replay side, after the end of mark m was recorded: its snapshot and the read once its submission is done.
 void vk_pass_times_cmd(VkCommandBuffer cb, uint32_t id, int end);
