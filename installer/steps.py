@@ -460,14 +460,18 @@ def size_of(paths):
 # The Switch system shared fonts (runtime/ov_system.c): TotK falls back to them for Chinese, Korean and Traditional
 # Chinese text. tools/vendor/macnativegames/extract_shared_fonts.py writes these names.
 SHARED_FONTS = 'shared-fonts'
+FONT_LANGUAGES = (*ini.NEED_SHARED_FONTS, 'auto')   # Automatic can resolve to Chinese or Korean.
 SHARED_FONT_FILES = ('0-standard.bfttf', '1-chinese-simplified.bfttf', '2-chinese-simplified-extension.bfttf',
                      '3-chinese-traditional.bfttf', '4-korean.bfttf', '5-nintendo-extension.bfttf')
 FONTS_NEED = 32 << 20     # the six BFTTF files and their manifest
 
 
 def requested_lang(ctx):
-    """The language this run uses: --lang, else the one recorded for the install (Check canonicalizes it)."""
-    return ini.canonical_language(getattr(ctx.options, 'lang', None) or ctx.state.get('lang'))
+    """An explicit choice wins. On resume/update the player may have changed the game language."""
+    lang = getattr(ctx.options, 'lang', None)
+    if lang or ctx.mode == 'install':
+        return ini.canonical_language(lang)
+    return ini.installed_language(ctx.dest, ctx.state)
 
 
 def firmware_dir(value):
@@ -563,17 +567,18 @@ class Check(Step):
         lang = requested_lang(ctx)
         if not lang:
             raise InstallError('check.lang_missing')
-        if lang not in ini.LANGUAGES:
-            raise InstallError('check.lang_unknown', lang=lang, known=', '.join(ini.LANGUAGES))
+        if lang not in ini.LANGUAGE_CHOICES:
+            raise InstallError('check.lang_unknown', lang=lang, known=', '.join(ini.LANGUAGE_CHOICES))
         firmware = firmware_dir(getattr(ctx.options, 'firmware', None))
         if firmware is not None:
             if not firmware.is_dir():
                 raise InstallError('check.firmware_missing', path=str(firmware))
             if not firmware_has_ncas(firmware):
                 raise InstallError('check.firmware_empty', path=str(firmware))
-        if lang in ini.NEED_SHARED_FONTS:
+        if lang in FONT_LANGUAGES:
             if firmware is None:
-                rep.warning('warn.lang_needs_fonts', lang=lang)
+                if lang in ini.NEED_SHARED_FONTS:
+                    rep.warning('warn.lang_needs_fonts', lang=lang)
             elif not shared_fonts_ready(dest):
                 keys = getattr(ctx.options, 'keys', None)
                 if not keys or not Path(keys).is_file():
@@ -971,7 +976,8 @@ class Kit(Step):
                     os.replace(kit, old)
                     moved = True
                 os.replace(new, kit)
-            except OSError:
+            except BaseException:
+                # Ctrl+C/installer cancellation must put the installed tools back too, then propagate.
                 if moved and not kit.exists():
                     retrying(lambda: os.replace(old, kit), rep, f'put back {kit}')   # the game keeps the kit it had
                 raise
@@ -1033,7 +1039,7 @@ class Fonts(Step):
 
     def key(self, ctx):
         lang = requested_lang(ctx)
-        if lang not in ini.NEED_SHARED_FONTS:
+        if lang not in FONT_LANGUAGES:
             return fingerprint('fonts-1', 'not-needed')
         firmware = firmware_dir(getattr(ctx.options, 'firmware', None))
         if firmware is None:
@@ -1044,13 +1050,15 @@ class Fonts(Step):
         target = ctx.dest / SHARED_FONTS
         if not target.exists() and target.with_name(SHARED_FONTS + '.old').exists():
             return False
-        if requested_lang(ctx) not in ini.NEED_SHARED_FONTS or not getattr(ctx.options, 'firmware', None):
+        if requested_lang(ctx) not in FONT_LANGUAGES or not getattr(ctx.options, 'firmware', None):
             return True
         return shared_fonts_ready(ctx.dest)
 
     def verify(self, ctx, record):
         # An update run may omit --firmware; the installed set still has to be there for these languages.
-        if requested_lang(ctx) in ini.NEED_SHARED_FONTS:
+        if requested_lang(ctx) in FONT_LANGUAGES:
+            if requested_lang(ctx) == 'auto' and not getattr(ctx.options, 'firmware', None):
+                return True
             return shared_fonts_ready(ctx.dest)
         return True
 
@@ -1064,7 +1072,7 @@ class Fonts(Step):
         except OSError as e:
             raise InstallError('fonts.copy_failed', path=str(target), detail=str(e)) from None
         lang = getattr(ctx, 'lang', None) or requested_lang(ctx)
-        if lang not in ini.NEED_SHARED_FONTS:
+        if lang not in FONT_LANGUAGES:
             return {}
         firmware = firmware_dir(getattr(ctx.options, 'firmware', None))
         if firmware is None:

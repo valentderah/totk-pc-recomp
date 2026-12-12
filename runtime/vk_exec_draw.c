@@ -1923,7 +1923,7 @@ static int bind_range(VkExec *ex, uint64_t addr, uint64_t size, uint64_t align, 
         return 1;
     }
     if (sp.offset % align == 0) {
-        VK_MEM_USE(sp);
+        VK_MEM_USE(sp, n);
         VK_AHEAD_READ(sp, addr, n, use);
         if (written) ub_written(ex, addr, n);
         *out = (VkDescriptorBufferInfo){sp.buffer, sp.offset, n};
@@ -2818,7 +2818,7 @@ static Twin *twin_update(VkExec *ex, const VkTexImage *img) {
             TwinBuf *old = malloc(sizeof *old);
             if (!old) rt_fatal("vk: out of memory (depth twin)");
             *old = (TwinBuf){twin_buf, twin_buf_mem};
-            vk_completion_add(vk_sync_issued() + 1, twin_buf_free, old);
+            vk_completion_add_free(vk_sync_issued() + 1, twin_buf_free, old);
         }
         twin_buf = nb, twin_buf_mem = nm, twin_buf_cap = want;
     }
@@ -2833,7 +2833,7 @@ static Twin *twin_update(VkExec *ex, const VkTexImage *img) {
             Twin *old = malloc(sizeof *old);
             if (!old) rt_fatal("vk: out of memory (depth twin)");
             *old = *t;
-            vk_completion_add(vk_sync_issued() + 1, twin_free, old);
+            vk_completion_add_free(vk_sync_issued() + 1, twin_free, old);
         }
         *t = (Twin){.src = img->image, .w = img->width, .h = img->height, .layers = layers, .fmt = df};
         VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = df,
@@ -4739,8 +4739,9 @@ static void bind_vertex_buffers(VkExec *ex) {
             } else {
                 VkMemSpan sp;
                 if (r->address && vk_mem_resolve(r->address, 1, &sp)) {
-                    VK_MEM_USE(sp);
-                    nb = sp.buffer, no = sp.offset, nsz = r->size && r->size < sp.avail ? r->size : sp.avail;
+                    nsz = r->size && r->size < sp.avail ? r->size : sp.avail;
+                    VK_MEM_USE(sp, nsz);
+                    nb = sp.buffer, no = sp.offset;
                     VK_AHEAD_READ(sp, r->address, nsz, VK_MUSE_VB);
                     ncls = sp.cls, npool = sp.pool;
                 }
@@ -5764,6 +5765,8 @@ static void pk_st_check(const VkExec *ex, const VkPipeState *m, const VkPipeStat
     PK.st_short += (uint64_t)(sh != full), PK.st_patch += (uint64_t)pd;
 }
 
+static int draw_skipped(const GfxShader *vs, const GfxShader *fs);   // TOTK_SKIP_VS, TOTK_SKIP_FS: defined beside cs_skipped
+
 // Pass, shaders, pipeline, fixed state and resources for a draw. 0: the draw is skipped.
 static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     VkExecDraw *D = ex->draw;
@@ -5877,6 +5880,7 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
         if (fs_wait) fs = shader_for(ex, NVN_STAGE_FS, &has_fs, NULL, 1);
     }
     if (!vs || (has_fs && !fs)) return 0;
+    if (draw_skipped(vs, fs)) return perf_count(PERF_CNT_SHADER_SKIP), 0;   // TOTK_SKIP_VS, TOTK_SKIP_FS
     if (vk_dlaa_skip_draw(ex, fs)) return 0;   // the game's FXAA off, or its scaling replaced by DLSS (vk_dlaa.c)
     if (ex->pass_merged && merge_guard(ex, vs, fs)) {   // barrier_merge: the full barrier the merged Barrier skipped
         vk_exec_pass_end(ex);
@@ -6342,8 +6346,9 @@ static uint32_t mo_vertex_buffers(VkExec *ex) {
         const NVNbufferRange *r = &ex->vbuf[b];
         VkMemSpan sp;
         if (!r->address || !vk_mem_resolve(r->address, 1, &sp)) continue;
-        VK_MEM_USE(sp);
-        v->b[b] = sp.buffer, v->o[b] = sp.offset, v->sz[b] = r->size && r->size < sp.avail ? r->size : sp.avail;
+        v->sz[b] = r->size && r->size < sp.avail ? r->size : sp.avail;
+        VK_MEM_USE(sp, v->sz[b]);
+        v->b[b] = sp.buffer, v->o[b] = sp.offset;
         VK_AHEAD_READ(sp, r->address, v->sz[b], VK_MUSE_VB);
     }
     memcpy(MQ.vin, ex->vbuf, sizeof MQ.vin);
@@ -6988,7 +6993,7 @@ static void op_draw_idx(VkExec *ex, const p_draw_idx *d) {
     } else if (sp.offset % isize[d->itype]) {
         return warn_once(W_INDEX, "index buffer %#llx is not aligned to its index size: draw skipped", (unsigned long long)d->ibuf);
     } else {
-        VK_MEM_USE(sp);
+        VK_MEM_USE(sp, bytes);
         VK_AHEAD_READ(sp, d->ibuf, bytes, VK_MUSE_IB);
         vkCmdBindIndexBuffer(ex->cb, sp.buffer, sp.offset, d->itype == NVN_INDEX_TYPE_UNSIGNED_SHORT ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
         ex->recorded++;
@@ -7016,8 +7021,8 @@ static void op_draw_idx_ind(VkExec *ex, const p_draw_idx_ind *d) {
         return warn_once(W_INDEX, "index buffer %#llx is not backed or not aligned: indirect draws skipped", (unsigned long long)d->ibuf);
     if (!prepare_draw(ex, d->prim, 0x7fffffff, restart_for(ex, d->prim, d->itype))) return;
     ex->fr.draws++;
-    VK_MEM_USE(ip);
-    VK_MEM_USE(ib);
+    VK_MEM_USE(ip, sizeof(VkDrawIndexedIndirectCommand));
+    VK_MEM_USE(ib, ib.avail);   // the index count is the GPU's: the rest of the pool
     VK_AHEAD_READ(ip, d->ind, sizeof(VkDrawIndexedIndirectCommand), VK_MUSE_IND);
     VK_AHEAD_READ(ib, d->ibuf, ib.avail < 0x10000 ? ib.avail : 0x10000, VK_MUSE_IB);   // the count is the GPU's: 64 KiB
     vkCmdBindIndexBuffer(ex->cb, ib.buffer, ib.offset, d->itype == NVN_INDEX_TYPE_UNSIGNED_SHORT ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
@@ -7030,20 +7035,29 @@ static void op_draw_idx_ind(VkExec *ex, const p_draw_idx_ind *d) {
 
 // ---- dispatch and uniform buffer updates
 
-// skip_cs (TOTK_SKIP_CS): compute shaders whose dispatches are left out, named by the id the pass marks print for a
-// dispatch ("cs 75be3722f62cb67e": the first 8 bytes of the shader's input id, vk_crumbs.c shader_id). Up to
-// SKIP_CS_MAX ids of 1 to 16 hex digits, separated by commas or spaces; an id shorter than 16 digits matches every
-// shader whose id starts with it. When the pass marks put a GPU hang in one dispatch, as on Intel GPUs on game 1.2.1
-// after the startup logo (#1402), this takes that dispatch out: the device survives if the shader was the cause, at the
-// cost of whatever the shader would have written. A bisecting tool and a stopgap, not a fix.
-#define SKIP_CS_MAX 16
-static struct { unsigned long long id, mask; } skip_cs[SKIP_CS_MAX];
-static int n_skip_cs;
-static PlatOnce skip_cs_once = PLAT_ONCE_INIT;
+// TOTK_SKIP_CS, TOTK_SKIP_VS, TOTK_SKIP_FS: shaders whose dispatches or draws are left out, named by the id the pass
+// marks print ("cs 75be3722f62cb67e", "first vs ... fs ...": the first 8 bytes of the shader's input id, vk_crumbs.c
+// shader_id). Each takes up to SKIP_MAX ids of 1 to 16 hex digits, separated by commas or spaces; an id shorter than 16
+// digits matches every shader whose id starts with it. When the pass marks put a GPU hang in one dispatch or pass, as
+// on Intel GPUs on game 1.2.1 after the startup logo (#1402), this takes that shader's work out: the device survives
+// if the shader was the cause, at the cost of whatever the shader would have written. A bisecting tool and a stopgap,
+// not a fix. Each list is read once; an unset one costs a dispatch or draw one load and a branch.
+#define SKIP_MAX 16
+typedef struct {
+    struct { unsigned long long id, mask; } e[SKIP_MAX];
+    int n;
+    uint32_t logged;   // bit i: entry i's first skip was logged
+    const char *key, *stage, *what;
+} SkipList;
+enum { SKIP_CS, SKIP_VS, SKIP_FS, SKIP_N };
+static SkipList skips[SKIP_N] = {{.key = "TOTK_SKIP_CS", .stage = "cs", .what = "dispatches of compute shaders"},
+                                 {.key = "TOTK_SKIP_VS", .stage = "vs", .what = "draws of vertex shaders"},
+                                 {.key = "TOTK_SKIP_FS", .stage = "fs", .what = "draws of fragment shaders"}};
+static int skip_draws = -1;   // TOTK_SKIP_VS or TOTK_SKIP_FS names an id; -1: not read yet
+static PlatOnce skip_once = PLAT_ONCE_INIT;
 
-static void skip_cs_read(void *arg) {
-    (void)arg;
-    const char *v = cfg_get("TOTK_SKIP_CS");
+static void skip_list_read(SkipList *l) {
+    const char *v = cfg_get(l->key);
     if (!v) return;
     for (const char *p = v; *p;) {
         while (*p == ',' || *p == ' ' || *p == '\t') p++;
@@ -7064,38 +7078,60 @@ static void skip_cs_read(void *arg) {
         if (digits <= 0) {
             int len = 0;
             while (entry[len] && entry[len] != ',' && entry[len] != ' ' && entry[len] != '\t') len++;
-            rt_log("vk: skip_cs: \"%.*s\" is not 1 to 16 hex digits; ignored", len, entry);
+            rt_log("vk: skip_%s: \"%.*s\" is not 1 to 16 hex digits; ignored", l->stage, len, entry);
             continue;
         }
-        if (n_skip_cs == SKIP_CS_MAX) {
-            rt_log("vk: skip_cs: more than %d ids; the rest are ignored", SKIP_CS_MAX);
+        if (l->n == SKIP_MAX) {
+            rt_log("vk: skip_%s: more than %d ids; the rest are ignored", l->stage, SKIP_MAX);
             break;
         }
         int shift = 4 * (16 - digits);   // 0..60: digits is 1..16
-        skip_cs[n_skip_cs].id = id << shift;
-        skip_cs[n_skip_cs].mask = ~0ull << shift;
-        n_skip_cs++;
+        l->e[l->n].id = id << shift;
+        l->e[l->n].mask = ~0ull << shift;
+        l->n++;
     }
-    for (int i = 0; i < n_skip_cs; i++)
-        rt_log("vk: skip_cs: dispatches of compute shaders whose id starts with %0*llx are skipped (TOTK_SKIP_CS)",
-               16 - __builtin_ctzll(skip_cs[i].mask) / 4, skip_cs[i].id >> __builtin_ctzll(skip_cs[i].mask));
+    for (int i = 0; i < l->n; i++)
+        rt_log("vk: skip_%s: %s whose id starts with %0*llx are skipped (%s)", l->stage, l->what,
+               16 - __builtin_ctzll(l->e[i].mask) / 4, l->e[i].id >> __builtin_ctzll(l->e[i].mask), l->key);
 }
 
-// 1 when skip_cs names cs; logs the first skipped dispatch of each listed id.
-static int cs_skipped(const GfxShader *cs) {
-    plat_once(&skip_cs_once, skip_cs_read, NULL);
-    if (!n_skip_cs) return 0;
-    const uint8_t *iid = gfx_shader_input_id(cs);
+static void skips_read(void *arg) {
+    (void)arg;
+    for (int i = 0; i < SKIP_N; i++) skip_list_read(&skips[i]);
+    __atomic_store_n(&skip_draws, skips[SKIP_VS].n || skips[SKIP_FS].n, __ATOMIC_RELEASE);
+}
+
+// 1 when list k names s; logs the first skip of each listed id.
+static int skip_match(int k, const GfxShader *s) {
+    SkipList *l = &skips[k];
+    if (!l->n || !s) return 0;
+    const uint8_t *iid = gfx_shader_input_id(s);
     unsigned long long v = 0;
     for (int i = 0; i < 8; i++) v = v << 8 | iid[i];
-    static uint32_t logged;   // bit i: entry i was logged
-    for (int i = 0; i < n_skip_cs; i++) {
-        if ((v & skip_cs[i].mask) != skip_cs[i].id) continue;
-        if (!(__atomic_fetch_or(&logged, 1u << i, __ATOMIC_RELAXED) & 1u << i))
-            rt_log("vk: skip_cs: skipped a dispatch of cs %016llx (TOTK_SKIP_CS); later ones are not logged", v);
+    for (int i = 0; i < l->n; i++) {
+        if ((v & l->e[i].mask) != l->e[i].id) continue;
+        if (!(__atomic_fetch_or(&l->logged, 1u << i, __ATOMIC_RELAXED) & 1u << i))
+            rt_log("vk: skip_%s: skipped a %s of %s %016llx (%s); later ones are not logged", l->stage,
+                   k == SKIP_CS ? "dispatch" : "draw", l->stage, v, l->key);
         return 1;
     }
     return 0;
+}
+
+static int cs_skipped(const GfxShader *cs) {
+    plat_once(&skip_once, skips_read, NULL);
+    return skip_match(SKIP_CS, cs);
+}
+
+// prepare_draw: 1 when TOTK_SKIP_VS or TOTK_SKIP_FS names the draw's vertex or fragment shader.
+static int draw_skipped(const GfxShader *vs, const GfxShader *fs) {
+    int on = __atomic_load_n(&skip_draws, __ATOMIC_ACQUIRE);
+    if (__builtin_expect(!on, 1)) return 0;
+    if (on < 0) {
+        plat_once(&skip_once, skips_read, NULL);
+        if (!__atomic_load_n(&skip_draws, __ATOMIC_ACQUIRE)) return 0;
+    }
+    return skip_match(SKIP_VS, vs) || skip_match(SKIP_FS, fs);
 }
 
 static void op_dispatch(VkExec *ex, const p_dispatch *d) {
@@ -7141,7 +7177,7 @@ static void op_dispatch_ind(VkExec *ex, const p_dispatch_ind *d) {
     VkPipeline p = vk_pipeline_compute(cs, &info);
     if (!p || !info) return warn_once(W_PIPELINE, "a compute pipeline could not be created: dispatches with it are skipped");
     vk_exec_barrier(ex);
-    VK_MEM_USE(ip);
+    VK_MEM_USE(ip, sizeof(VkDispatchIndirectCommand));
     VK_AHEAD_READ(ip, d->ind, sizeof(VkDispatchIndirectCommand), VK_MUSE_IND);
     bind_pipeline(ex, VK_PIPELINE_BIND_POINT_COMPUTE, p);
     D->c0_dim[0] = D->c0_dim[1] = D->c0_dim[2] = 0;
@@ -7516,7 +7552,7 @@ static void op_update_ub(VkExec *ex, const p_update_ub *u) {
         if (here && OV.n < OV_N && OV.np < OV_N && !ov_foreign_hits(u->dst, u->dst + u->size)) {
             uint8_t *d = scratch(ex, u->size, &b, &o);
             MX_CPY(d, u->data, u->size);
-            VK_MEM_PICK(sp);
+            VK_MEM_PICK(sp, u->size);
             VK_AHEAD_READ(sp, u->dst, u->size, VK_MUSE_GPU_WRITE);
             ov_add(u->dst, u->dst + u->size, b, o, &sp);
             vk_mem_gpu_wrote(&sp, u->size);
@@ -7534,7 +7570,7 @@ static void op_update_ub(VkExec *ex, const p_update_ub *u) {
     }
     vk_exec_barrier(ex);   // earlier draws finished with the old contents; overlaid updates' copies go first
     MX_CPY(scratch(ex, u->size, &b, &o), u->data, u->size);
-    VK_MEM_PICK(sp);
+    VK_MEM_PICK(sp, u->size);
     VK_AHEAD_READ(sp, u->dst, u->size, VK_MUSE_GPU_WRITE);
     VkBufferCopy cp = {o, sp.offset, u->size};
     vkCmdCopyBuffer(ex->cb, b, sp.buffer, 1, &cp);

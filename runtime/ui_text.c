@@ -58,6 +58,19 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_AFTER_RESTART] = "after restart", [UI_MENU_SET_BY_ENV] = "set by environment variable",
     [UI_MENU_SAVE_FAILED] = "could not save settings",
     [UI_MENU_VERSION] = "TotK Recomp %s, game %s",
+    [UI_MENU_UPDATES] = "Updates",
+    [UI_MENU_UPDATE_DESC] = "Check for a new version of TotK Recomp and choose a release channel.",
+    [UI_MENU_UPDATE_CHECK] = "Check for updates",
+    [UI_MENU_UPDATE_STABLE] = "Stable",
+    [UI_MENU_UPDATE_PREVIEW] = "Preview",
+    [UI_MENU_UPDATE_CHECKING] = "Checking for updates...",
+    [UI_MENU_UPDATE_CURRENT] = "You're up to date.",
+    [UI_MENU_UPDATE_AVAILABLE] = "Update available: %s",
+    [UI_MENU_UPDATE_FAILED] = "Update failed. Check your connection and try again.",
+    [UI_MENU_UPDATE_INSTALL] = "Update",
+    [UI_MENU_UPDATE_WARNING] = "Save your game first. The game will close when the download finishes.",
+    [UI_MENU_UPDATE_DOWNLOAD] = "Downloading...",
+    [UI_MENU_UPDATE_NOTES] = "What's new",
 
     [UI_MENU_FULLSCREEN] = "Fullscreen", [UI_MENU_FULLSCREEN_DESC] = "Fills the screen with the game; F11 toggles it.",
     [UI_MENU_WINDOW_SIZE] = "Window size", [UI_MENU_WINDOW_SIZE_DESC] = "Size of the game window when not fullscreen.",
@@ -169,6 +182,14 @@ static const char *const text_en[UI_TEXT_COUNT] = {
                                  "less of it. On game version 1.4.3 it also moves where grass blades pop in: blades "
                                  "reach the square root of the setting as far (twice as far at 400 %), and high values "
                                  "draw more far grass, which costs CPU and GPU time. Takes effect at the next start.",
+    [UI_MENU_DRAW_DISTANCE] = "Draw distance",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "How far the game keeps static scenery (terrain props, trees, rocks, ruins, caves) alive. "
+                                   "Higher scales the display and load radii (1.20x, 1.35x, 1.50x) and widens the LOD middle "
+                                   "band (50 -> 60, 70, 80 m). Display radius capped at 1000 m; load radius at least 20 m "
+                                   "beyond display and capped at 1050 m. Takes effect at the next start.",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "Subtle (1.20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "Balanced (1.35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "Extended (1.50x)",
     [UI_MENU_DLSS_PRESET] = "DLSS model",
     [UI_MENU_DLSS_PRESET_DESC] = "Which DLSS model runs. Automatic follows NVIDIA's advice per mode: K for DLAA, Quality "
                                  "and Balanced, M for Performance, L for Ultra Performance. J: slightly less ghosting "
@@ -741,6 +762,19 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_AFTER_RESTART] = "после перезапуска", [UI_MENU_SET_BY_ENV] = "задано переменной окружения",
     [UI_MENU_SAVE_FAILED] = "не удалось сохранить настройки",
     [UI_MENU_VERSION] = "TotK Recomp %s, игра %s",
+    [UI_MENU_UPDATES] = "Обновления",
+    [UI_MENU_UPDATE_DESC] = "Проверить обновления TotK Recomp и выбрать канал релизов.",
+    [UI_MENU_UPDATE_CHECK] = "Проверить обновления",
+    [UI_MENU_UPDATE_STABLE] = "Стабильный",
+    [UI_MENU_UPDATE_PREVIEW] = "Предварительный",
+    [UI_MENU_UPDATE_CHECKING] = "Проверка обновлений...",
+    [UI_MENU_UPDATE_CURRENT] = "Установлена последняя версия.",
+    [UI_MENU_UPDATE_AVAILABLE] = "Доступно обновление: %s",
+    [UI_MENU_UPDATE_FAILED] = "Ошибка обновления. Проверьте подключение и повторите попытку.",
+    [UI_MENU_UPDATE_INSTALL] = "Обновить",
+    [UI_MENU_UPDATE_WARNING] = "Сохраните игру. После загрузки обновления игра закроется.",
+    [UI_MENU_UPDATE_DOWNLOAD] = "Загрузка...",
+    [UI_MENU_UPDATE_NOTES] = "Что нового",
 
     [UI_MENU_FULLSCREEN] = "Полный экран", [UI_MENU_FULLSCREEN_DESC] = "Игра на весь экран; F11 переключает режим.",
     [UI_MENU_WINDOW_SIZE] = "Размер окна", [UI_MENU_WINDOW_SIZE_DESC] = "Размер окна игры вне полноэкранного режима.",
@@ -854,6 +888,14 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
                                  "настройка также отодвигает место, где появляются травинки: они видны на корень из "
                                  "значения дальше (вдвое дальше при 400 %), а высокие значения рисуют больше дальней "
                                  "травы и нагружают процессор и видеокарту. Действует после перезапуска.",
+    [UI_MENU_DRAW_DISTANCE] = "Дальность отрисовки",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "Как далеко игра сохраняет статичную сцену (объекты ландшафта, деревья, камни, руины, пещеры). "
+                                   "Выше: масштабирует радиусы отображения и загрузки (1,20x, 1,35x, 1,50x) и расширяет "
+                                   "средний LOD-диапазон (50 -> 60, 70, 80 м). Радиус отображения ограничен 1000 м; "
+                                   "радиус загрузки как минимум 20 м за отображением и ограничен 1050 м. Действует после перезапуска.",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "Тонкий (1,20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "Сбалансированный (1,35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "Расширенный (1,50x)",
     [UI_MENU_DLSS_PRESET] = "Модель DLSS",
     [UI_MENU_DLSS_PRESET_DESC] = "Какая модель DLSS работает. «Автоматически» следует совету NVIDIA для каждого режима: K "
                                  "для DLAA, «Качества» и «Баланса», M для «Производительности», L для «Макс. "
@@ -1468,6 +1510,19 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_AFTER_RESTART] = "após reiniciar", [UI_MENU_SET_BY_ENV] = "definido por variável de ambiente",
     [UI_MENU_SAVE_FAILED] = "não foi possível salvar as configurações",
     [UI_MENU_VERSION] = "TotK Recomp %s, jogo %s",
+    [UI_MENU_UPDATES] = "Atualizações",
+    [UI_MENU_UPDATE_DESC] = "Verifique se há uma nova versão do TotK Recomp e escolha um canal.",
+    [UI_MENU_UPDATE_CHECK] = "Verificar atualizações",
+    [UI_MENU_UPDATE_STABLE] = "Estável",
+    [UI_MENU_UPDATE_PREVIEW] = "Prévia",
+    [UI_MENU_UPDATE_CHECKING] = "Verificando atualizações...",
+    [UI_MENU_UPDATE_CURRENT] = "Você tem a versão mais recente.",
+    [UI_MENU_UPDATE_AVAILABLE] = "Atualização disponível: %s",
+    [UI_MENU_UPDATE_FAILED] = "Falha na atualização. Verifique a conexão e tente novamente.",
+    [UI_MENU_UPDATE_INSTALL] = "Atualizar",
+    [UI_MENU_UPDATE_WARNING] = "Salve o jogo antes de continuar. O jogo fechará após o download.",
+    [UI_MENU_UPDATE_DOWNLOAD] = "Baixando...",
+    [UI_MENU_UPDATE_NOTES] = "Novidades",
 
     [UI_MENU_FULLSCREEN] = "Tela cheia", [UI_MENU_FULLSCREEN_DESC] = "O jogo ocupa a tela inteira; F11 alterna.",
     [UI_MENU_WINDOW_SIZE] = "Tamanho da janela",
@@ -2006,6 +2061,15 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
                                  "grama surgem: elas vão a raiz quadrada do valor mais longe (o dobro a 400 %), e "
                                  "valores altos desenham mais grama distante, o que custa tempo de CPU e de GPU. Vale "
                                  "no próximo início.",
+    [UI_MENU_DRAW_DISTANCE] = "Alcance de renderização",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "Até onde objetos estáticos do cenário (árvores, rochas, ruínas e cavernas) "
+                                   "permanecem visíveis. Níveis mais altos aumentam a distância de exibição e "
+                                   "carregamento (1,20x, 1,35x, 1,50x) e ampliam a faixa de LOD médio (de 50 para 60, "
+                                   "70 ou 80 m), com limite de 1000 m para exibição e 1050 m para carregamento. Vale "
+                                   "no próximo início.",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "Sutil (1,20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "Equilibrado (1,35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "Estendido (1,50x)",
     [UI_MENU_CONTACT_SHADOWS] = "Sombras de contato",
     [UI_MENU_CONTACT_SHADOWS_DESC] = "Pequenas sombras do sol que os mapas de sombra não pegam: nos pés, sob pedras, "
                                      "na grama e em dobras. Traçadas na tela depois da iluminação. Vale no próximo "
@@ -2198,6 +2262,19 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_SET_BY_ENV] = "由环境变量设定",
     [UI_MENU_SAVE_FAILED] = "无法保存设置",
     [UI_MENU_VERSION] = "TotK Recomp %s，游戏 %s",
+    [UI_MENU_UPDATES] = "更新",
+    [UI_MENU_UPDATE_DESC] = "检查 TotK Recomp 是否有新版本并选择更新通道。",
+    [UI_MENU_UPDATE_CHECK] = "检查更新",
+    [UI_MENU_UPDATE_STABLE] = "稳定版",
+    [UI_MENU_UPDATE_PREVIEW] = "预览版",
+    [UI_MENU_UPDATE_CHECKING] = "正在检查更新...",
+    [UI_MENU_UPDATE_CURRENT] = "已是最新版本。",
+    [UI_MENU_UPDATE_AVAILABLE] = "发现新版本：%s",
+    [UI_MENU_UPDATE_FAILED] = "更新失败。请检查网络连接后重试。",
+    [UI_MENU_UPDATE_INSTALL] = "更新",
+    [UI_MENU_UPDATE_WARNING] = "请先保存游戏。下载完成后游戏将关闭。",
+    [UI_MENU_UPDATE_DOWNLOAD] = "正在下载...",
+    [UI_MENU_UPDATE_NOTES] = "更新内容",
     [UI_MENU_FULLSCREEN] = "全屏",
     [UI_MENU_FULLSCREEN_DESC] = "游戏铺满屏幕；按 F11 切换。",
     [UI_MENU_WINDOW_SIZE] = "窗口大小",
@@ -2809,6 +2886,11 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_GRASS_RANGE] = "草地范围",
     [UI_MENU_GRASS_RANGE_DESC] = "镜头周围长草的距离（游戏中为 62.5 米）。调高后草地延伸得更远，不会在你面前才长出来；调低则少画一些草。在游戏 1.4.3 版本中，它还会推远草叶突然出现的位置：草叶可见距离为设定值的平方根倍（400% 时为两倍），"
                                  "设定值较高时会绘制更多远处的草，占用更多 CPU 和 GPU 时间。下次启动时生效。",
+    [UI_MENU_DRAW_DISTANCE] = "绘制距离",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "游戏保留静态场景（地形道具、树木、岩石、废墟、洞穴）的距离。调高后缩放显示与加载半径（1.20x、1.35x、1.50x）并扩展中间 LOD 带（50 -> 60、70、80 米）。显示半径上限 1000 米；加载半径至少比显示半径多 20 米且上限 1050 米。下次启动时生效。",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "微弱 (1.20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "平衡 (1.35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "扩展 (1.50x)",
     [UI_MENU_CONTACT_SHADOWS] = "接触阴影",
     [UI_MENU_CONTACT_SHADOWS_DESC] = "阴影贴图遗漏的细小太阳阴影：脚下、石头下、草丛和褶皱中。在光照之后于屏幕空间追踪。下次启动时生效。",
     [UI_MENU_PCSS] = "柔和阴影",
@@ -2942,6 +3024,19 @@ static const char *const text_de[UI_TEXT_COUNT] = {
     [UI_MENU_SET_BY_ENV] = "durch Umgebungsvariable gesetzt",
     [UI_MENU_SAVE_FAILED] = "Einstellungen konnten nicht gespeichert werden",
     [UI_MENU_VERSION] = "TotK Recomp %s, Spiel %s",
+    [UI_MENU_UPDATES] = "Updates",
+    [UI_MENU_UPDATE_DESC] = "Nach einer neuen Version von TotK Recomp suchen und den Update-Kanal wählen.",
+    [UI_MENU_UPDATE_CHECK] = "Nach Updates suchen",
+    [UI_MENU_UPDATE_STABLE] = "Stabil",
+    [UI_MENU_UPDATE_PREVIEW] = "Vorschau",
+    [UI_MENU_UPDATE_CHECKING] = "Suche nach Updates...",
+    [UI_MENU_UPDATE_CURRENT] = "Die Version ist aktuell.",
+    [UI_MENU_UPDATE_AVAILABLE] = "Update verfügbar: %s",
+    [UI_MENU_UPDATE_FAILED] = "Update fehlgeschlagen. Prüfe die Verbindung und versuche es erneut.",
+    [UI_MENU_UPDATE_INSTALL] = "Aktualisieren",
+    [UI_MENU_UPDATE_WARNING] = "Speichere zuerst deinen Spielstand. Nach dem Download wird das Spiel geschlossen.",
+    [UI_MENU_UPDATE_DOWNLOAD] = "Download läuft...",
+    [UI_MENU_UPDATE_NOTES] = "Neuerungen",
     [UI_MENU_FULLSCREEN] = "Vollbild",
     [UI_MENU_FULLSCREEN_DESC] = "Das Spiel füllt den Bildschirm; F11 schaltet um.",
     [UI_MENU_WINDOW_SIZE] = "Fenstergröße",
@@ -3082,6 +3177,14 @@ static const char *const text_de[UI_TEXT_COUNT] = {
                                  "Grashalme auftauchen: Sie reichen um die Wurzel des Werts weiter (bei 400 % doppelt "
                                  "so weit), und hohe Werte zeichnen mehr fernes Gras, was CPU- und GPU-Zeit kostet. "
                                  "Wirkt beim nächsten Start.",
+    [UI_MENU_DRAW_DISTANCE] = "Zeichendistanz",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "Wie weit das Spiel statische Szenerie (Geländeobjekte, Bäume, Felsen, Ruinen, Höhlen) "
+                                   "lädt. Höher skaliert Anzeige- und Laderadius (1,20x, 1,35x, 1,50x) und verbreitert "
+                                   "das mittlere LOD-Band (50 -> 60, 70, 80 m). Anzeigeradius max. 1000 m; Laderadius "
+                                   "mind. 20 m über Anzeigeradius und max. 1050 m. Wirkt beim nächsten Start.",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "Subtil (1,20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "Ausgewogen (1,35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "Erweitert (1,50x)",
     [UI_MENU_DLSS_PRESET] = "DLSS-Modell",
     [UI_MENU_DLSS_PRESET_DESC] = "Welches DLSS-Modell läuft. Automatisch folgt der Empfehlung von NVIDIA je Modus: K "
                                  "für DLAA, Qualität und Ausgewogen, M für Leistung, L für Ultra-Leistung. J: etwas "
@@ -3883,6 +3986,19 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
     [UI_MENU_SET_BY_ENV] = "fixé par une variable d'environnement",
     [UI_MENU_SAVE_FAILED] = "impossible d'enregistrer les paramètres",
     [UI_MENU_VERSION] = "TotK Recomp %s, jeu %s",
+    [UI_MENU_UPDATES] = "Mises à jour",
+    [UI_MENU_UPDATE_DESC] = "Rechercher une nouvelle version de TotK Recomp et choisir un canal de mise à jour.",
+    [UI_MENU_UPDATE_CHECK] = "Vérifier les mises à jour",
+    [UI_MENU_UPDATE_STABLE] = "Stable",
+    [UI_MENU_UPDATE_PREVIEW] = "Aperçu",
+    [UI_MENU_UPDATE_CHECKING] = "Recherche de mises à jour...",
+    [UI_MENU_UPDATE_CURRENT] = "Votre version est à jour.",
+    [UI_MENU_UPDATE_AVAILABLE] = "Mise à jour disponible : %s",
+    [UI_MENU_UPDATE_FAILED] = "Échec de la mise à jour. Vérifiez votre connexion et réessayez.",
+    [UI_MENU_UPDATE_INSTALL] = "Mettre à jour",
+    [UI_MENU_UPDATE_WARNING] = "Sauvegardez votre partie. Le jeu se fermera à la fin du téléchargement.",
+    [UI_MENU_UPDATE_DOWNLOAD] = "Téléchargement...",
+    [UI_MENU_UPDATE_NOTES] = "Nouveautés",
     [UI_MENU_FULLSCREEN] = "Plein écran",
     [UI_MENU_FULLSCREEN_DESC] = "Le jeu remplit l'écran ; F11 bascule.",
     [UI_MENU_WINDOW_SIZE] = "Taille de la fenêtre",
@@ -4026,6 +4142,14 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
                                  "brins d'herbe apparaissent : ils portent la racine carrée du réglage plus loin (deux "
                                  "fois plus loin à 400 %), et les valeurs élevées dessinent plus d'herbe lointaine, ce "
                                  "qui coûte du temps CPU et GPU. Prend effet au prochain démarrage.",
+    [UI_MENU_DRAW_DISTANCE] = "Distance de rendu",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "Jusqu'où le jeu garde le décor statique (objets de terrain, arbres, rochers, ruines, grottes). "
+                                   "Plus haut met à l'échelle les rayons d'affichage et de chargement (1,20x, 1,35x, 1,50x) et "
+                                   "élargit la bande LOD moyenne (50 -> 60, 70, 80 m). Rayon d'affichage max 1000 m ; rayon "
+                                   "de chargement au moins 20 m au-delà et max 1050 m. Prend effet au prochain démarrage.",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "Subtil (1,20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "Équilibré (1,35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "Étendu (1,50x)",
     [UI_MENU_DLSS_PRESET] = "Modèle DLSS",
     [UI_MENU_DLSS_PRESET_DESC] = "Le modèle DLSS utilisé. Automatique suit les conseils de NVIDIA pour chaque mode : "
                                  "K pour DLAA, Qualité et Équilibré, M pour Performance, L pour Ultra Performance. J "
@@ -4847,6 +4971,19 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_MENU_SET_BY_ENV] = "fijado por una variable de entorno",
     [UI_MENU_SAVE_FAILED] = "no se pudieron guardar los ajustes",
     [UI_MENU_VERSION] = "TotK Recomp %s, juego %s",
+    [UI_MENU_UPDATES] = "Actualizaciones",
+    [UI_MENU_UPDATE_DESC] = "Busca una nueva versión de TotK Recomp y elige un canal de actualizaciones.",
+    [UI_MENU_UPDATE_CHECK] = "Buscar actualizaciones",
+    [UI_MENU_UPDATE_STABLE] = "Estable",
+    [UI_MENU_UPDATE_PREVIEW] = "Preliminar",
+    [UI_MENU_UPDATE_CHECKING] = "Buscando actualizaciones...",
+    [UI_MENU_UPDATE_CURRENT] = "Tienes la última versión.",
+    [UI_MENU_UPDATE_AVAILABLE] = "Actualización disponible: %s",
+    [UI_MENU_UPDATE_FAILED] = "Error de actualización. Comprueba la conexión e inténtalo de nuevo.",
+    [UI_MENU_UPDATE_INSTALL] = "Actualizar",
+    [UI_MENU_UPDATE_WARNING] = "Guarda la partida antes de continuar. El juego se cerrará cuando termine la descarga.",
+    [UI_MENU_UPDATE_DOWNLOAD] = "Descargando...",
+    [UI_MENU_UPDATE_NOTES] = "Novedades",
     [UI_MENU_FULLSCREEN] = "Pantalla completa",
     [UI_MENU_FULLSCREEN_DESC] = "El juego ocupa toda la pantalla; F11 la alterna.",
     [UI_MENU_WINDOW_SIZE] = "Tamaño de la ventana",
@@ -4988,6 +5125,14 @@ static const char *const text_es[UI_TEXT_COUNT] = {
                                  "también aleja el punto donde aparecen las briznas: llegan la raíz cuadrada del valor "
                                  "más lejos (el doble a 400 %), y los valores altos dibujan más hierba lejana, lo que "
                                  "cuesta tiempo de CPU y de GPU. Se aplica en el próximo inicio.",
+    [UI_MENU_DRAW_DISTANCE] = "Distancia de dibujo",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "Hasta dónde el juego mantiene el escenario estático (objetos de terreno, árboles, rocas, ruinas, cuevas). "
+                                   "Más alto escala los radios de visualización y carga (1,20x, 1,35x, 1,50x) y ensancha la "
+                                   "banda LOD media (50 -> 60, 70, 80 m). Radio de visualización máx. 1000 m; radio de "
+                                   "carga al menos 20 m más y máx. 1050 m. Se aplica en el próximo inicio.",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "Sutil (1,20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "Equilibrado (1,35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "Extendida (1,50x)",
     [UI_MENU_DLSS_PRESET] = "Modelo DLSS",
     [UI_MENU_DLSS_PRESET_DESC] = "Qué modelo de DLSS se usa. Automático sigue el consejo de NVIDIA para cada modo: K "
                                  "para DLAA, Calidad y Equilibrado, M para Rendimiento, L para Ultrarrendimiento. J: "
@@ -5794,6 +5939,19 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_SET_BY_ENV] = "impostato da una variabile d'ambiente",
     [UI_MENU_SAVE_FAILED] = "impossibile salvare le impostazioni",
     [UI_MENU_VERSION] = "TotK Recomp %s, gioco %s",
+    [UI_MENU_UPDATES] = "Aggiornamenti",
+    [UI_MENU_UPDATE_DESC] = "Cerca una nuova versione di TotK Recomp e scegli un canale di aggiornamento.",
+    [UI_MENU_UPDATE_CHECK] = "Cerca aggiornamenti",
+    [UI_MENU_UPDATE_STABLE] = "Stabile",
+    [UI_MENU_UPDATE_PREVIEW] = "Anteprima",
+    [UI_MENU_UPDATE_CHECKING] = "Ricerca aggiornamenti...",
+    [UI_MENU_UPDATE_CURRENT] = "Hai la versione più recente.",
+    [UI_MENU_UPDATE_AVAILABLE] = "Aggiornamento disponibile: %s",
+    [UI_MENU_UPDATE_FAILED] = "Aggiornamento non riuscito. Controlla la connessione e riprova.",
+    [UI_MENU_UPDATE_INSTALL] = "Aggiorna",
+    [UI_MENU_UPDATE_WARNING] = "Salva la partita prima di continuare. Il gioco si chiuderà al termine del download.",
+    [UI_MENU_UPDATE_DOWNLOAD] = "Download in corso...",
+    [UI_MENU_UPDATE_NOTES] = "Novità",
     [UI_MENU_FULLSCREEN] = "Schermo intero",
     [UI_MENU_FULLSCREEN_DESC] = "Il gioco riempie lo schermo; F11 lo attiva e disattiva.",
     [UI_MENU_WINDOW_SIZE] = "Dimensione finestra",
@@ -5933,6 +6091,14 @@ static const char *const text_it[UI_TEXT_COUNT] = {
                                  "il punto in cui compaiono i fili d'erba: arrivano la radice quadrata del valore più "
                                  "lontano (il doppio a 400 %), e valori alti disegnano più erba lontana, che costa "
                                  "tempo di CPU e GPU. Ha effetto al prossimo avvio.",
+    [UI_MENU_DRAW_DISTANCE] = "Distanza di disegno",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "Fino a dove il gioco mantiene lo scenario statico (oggetti del terreno, alberi, rocce, rovine, grotte). "
+                                   "Più alto scala i raggi di visualizzazione e caricamento (1,20x, 1,35x, 1,50x) e allarga la "
+                                   "banda LOD centrale (50 -> 60, 70, 80 m). Raggio di visualizzazione max 1000 m; raggio "
+                                   "di caricamento almeno 20 m oltre e max 1050 m. Ha effetto al prossimo avvio.",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "Sottile (1,20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "Bilanciato (1,35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "Estesa (1,50x)",
     [UI_MENU_DLSS_PRESET] = "Modello DLSS",
     [UI_MENU_DLSS_PRESET_DESC] = "Quale modello DLSS viene usato. Automatico segue il consiglio di NVIDIA per ogni "
                                  "modalità: K per DLAA, Qualità e Bilanciata, M per Prestazioni, L per Ultra "
@@ -6743,6 +6909,19 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
     [UI_MENU_SET_BY_ENV] = "ingesteld door omgevingsvariabele",
     [UI_MENU_SAVE_FAILED] = "instellingen konden niet worden opgeslagen",
     [UI_MENU_VERSION] = "TotK Recomp %s, spel %s",
+    [UI_MENU_UPDATES] = "Updates",
+    [UI_MENU_UPDATE_DESC] = "Zoek naar een nieuwe versie van TotK Recomp en kies een updatekanaal.",
+    [UI_MENU_UPDATE_CHECK] = "Zoeken naar updates",
+    [UI_MENU_UPDATE_STABLE] = "Stabiel",
+    [UI_MENU_UPDATE_PREVIEW] = "Preview",
+    [UI_MENU_UPDATE_CHECKING] = "Zoeken naar updates...",
+    [UI_MENU_UPDATE_CURRENT] = "Je hebt de nieuwste versie.",
+    [UI_MENU_UPDATE_AVAILABLE] = "Update beschikbaar: %s",
+    [UI_MENU_UPDATE_FAILED] = "Update mislukt. Controleer je verbinding en probeer het opnieuw.",
+    [UI_MENU_UPDATE_INSTALL] = "Bijwerken",
+    [UI_MENU_UPDATE_WARNING] = "Sla eerst je spel op. Het spel sluit zodra de download klaar is.",
+    [UI_MENU_UPDATE_DOWNLOAD] = "Downloaden...",
+    [UI_MENU_UPDATE_NOTES] = "Wat is er nieuw",
     [UI_MENU_FULLSCREEN] = "Volledig scherm",
     [UI_MENU_FULLSCREEN_DESC] = "Het spel vult het scherm; F11 schakelt het om.",
     [UI_MENU_WINDOW_SIZE] = "Venstergrootte",
@@ -6884,6 +7063,14 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
                                  "grassprieten verschijnen: ze reiken de wortel van de waarde verder (twee keer zo ver "
                                  "bij 400 %), en hoge waarden tekenen meer ver gras, wat CPU- en GPU-tijd kost. Werkt "
                                  "bij de volgende start.",
+    [UI_MENU_DRAW_DISTANCE] = "Tekenafstand",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "Hoe ver het spel statische decor (terreinobjecten, bomen, rotsen, ruïnes, grotten) laadt. "
+                                   "Hoger schaalt de weergave- en laadradius (1,20x, 1,35x, 1,50x) en verbreeft de "
+                                   "middelste LOD-band (50 -> 60, 70, 80 m). Weergaveradius max 1000 m; laadradius "
+                                   "min. 20 m erbij en max 1050 m. Werkt bij de volgende start.",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "Subtiel (1,20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "Gebalanceerd (1,35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "Uitgebreid (1,50x)",
     [UI_MENU_DLSS_PRESET] = "DLSS-model",
     [UI_MENU_DLSS_PRESET_DESC] = "Welk DLSS-model draait. Automatisch volgt het advies van NVIDIA per modus: K voor "
                                  "DLAA, Kwaliteit en Gebalanceerd, M voor Prestaties, L voor Ultraprestaties. J: iets "
@@ -7674,6 +7861,19 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_SET_BY_ENV] = "環境変数で固定",
     [UI_MENU_SAVE_FAILED] = "設定を保存できませんでした",
     [UI_MENU_VERSION] = "TotK Recomp %s、ゲーム %s",
+    [UI_MENU_UPDATES] = "アップデート",
+    [UI_MENU_UPDATE_DESC] = "TotK Recomp の新しいバージョンを確認し、更新チャンネルを選択します。",
+    [UI_MENU_UPDATE_CHECK] = "更新を確認",
+    [UI_MENU_UPDATE_STABLE] = "安定版",
+    [UI_MENU_UPDATE_PREVIEW] = "プレビュー版",
+    [UI_MENU_UPDATE_CHECKING] = "更新を確認中...",
+    [UI_MENU_UPDATE_CURRENT] = "最新バージョンです。",
+    [UI_MENU_UPDATE_AVAILABLE] = "更新があります：%s",
+    [UI_MENU_UPDATE_FAILED] = "更新に失敗しました。接続を確認してもう一度お試しください。",
+    [UI_MENU_UPDATE_INSTALL] = "更新する",
+    [UI_MENU_UPDATE_WARNING] = "先にセーブしてください。ダウンロードが完了するとゲームが終了します。",
+    [UI_MENU_UPDATE_DOWNLOAD] = "ダウンロード中...",
+    [UI_MENU_UPDATE_NOTES] = "更新内容",
     [UI_MENU_FULLSCREEN] = "フルスクリーン",
     [UI_MENU_FULLSCREEN_DESC] = "ゲームで画面全体を使います。F11 で切り替えます。",
     [UI_MENU_WINDOW_SIZE] = "ウィンドウサイズ",
@@ -7781,6 +7981,11 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_GRASS_RANGE_DESC] = "カメラの周りのどこまで草が生えるかです (ゲームでは 62.5 m)。高くすると草原の草がより遠くまで残り、目の前で生えてく"
                                  "ることがなくなります。低くすると描かれる草が減ります。ゲームのバージョン 1.4.3 では、草の葉が現れる位置も遠ざけます: "
                                  "葉が見える距離は設定値の平方根倍になり (400% で 2 倍)、高い値では遠くの草が多く描かれ、CPU と GPU の負荷が増えます。次回の起動時に反映されます。",
+    [UI_MENU_DRAW_DISTANCE] = "描画距離",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "ゲームが静的な風景 (地形オブジェクト、木、岩、遺跡、洞窟) をどこまで保持するかです。高くすると表示半径と読み込み半径をスケール (1.20x、1.35x、1.50x) し、中間 LOD バンドを拡張 (50 -> 60、70、80 m) します。表示半径は最大 1000 m。読み込み半径は表示半径より最低 20 m 必要で、最大 1050 m です。次回の起動時に反映されます。",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "控えめ (1.20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "バランス (1.35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "拡張 (1.50x)",
     [UI_MENU_DLSS_PRESET] = "DLSS モデル",
     [UI_MENU_DLSS_PRESET_DESC] = "どの DLSS モデルを使うかです。「自動」はモードごとの NVIDIA の推奨に従います: DLAA、クオリティ、バランスでは K、パフォーマンスでは "
                                  "M、ウルトラパフォーマンスでは L。J: 動くキャラクターの後ろの残像がやや少なく、ちらつきがやや多くなります。K: "
@@ -8458,6 +8663,19 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_SET_BY_ENV] = "환경 변수로 고정됨",
     [UI_MENU_SAVE_FAILED] = "설정을 저장할 수 없습니다",
     [UI_MENU_VERSION] = "TotK Recomp %s, 게임 %s",
+    [UI_MENU_UPDATES] = "업데이트",
+    [UI_MENU_UPDATE_DESC] = "TotK Recomp의 새 버전을 확인하고 업데이트 채널을 선택합니다.",
+    [UI_MENU_UPDATE_CHECK] = "업데이트 확인",
+    [UI_MENU_UPDATE_STABLE] = "안정 버전",
+    [UI_MENU_UPDATE_PREVIEW] = "미리 보기",
+    [UI_MENU_UPDATE_CHECKING] = "업데이트 확인 중...",
+    [UI_MENU_UPDATE_CURRENT] = "최신 버전입니다.",
+    [UI_MENU_UPDATE_AVAILABLE] = "업데이트 가능: %s",
+    [UI_MENU_UPDATE_FAILED] = "업데이트 실패. 연결을 확인하고 다시 시도하세요.",
+    [UI_MENU_UPDATE_INSTALL] = "업데이트",
+    [UI_MENU_UPDATE_WARNING] = "먼저 게임을 저장하세요. 다운로드가 완료되면 게임이 종료됩니다.",
+    [UI_MENU_UPDATE_DOWNLOAD] = "다운로드 중...",
+    [UI_MENU_UPDATE_NOTES] = "변경 사항",
     [UI_MENU_FULLSCREEN] = "전체 화면",
     [UI_MENU_FULLSCREEN_DESC] = "게임이 화면 전체를 사용합니다. F11로 전환합니다.",
     [UI_MENU_WINDOW_SIZE] = "창 크기",
@@ -8568,6 +8786,11 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_GRASS_RANGE_DESC] = "카메라 주변 어디까지 풀이 자라는지입니다(게임: 62.5 m). 높이면 초원의 풀이 바로 앞에서 자라나지 않고 더 멀리까지 보이며, 낮추면 풀을 덜 "
                                  "그립니다. 게임 버전 1.4.3에서는 풀잎이 갑자기 나타나는 지점도 멀어집니다: 풀잎은 설정값의 제곱근 배만큼 멀리 보이며(400%에서 2배), "
                                  "값이 높으면 먼 풀을 더 많이 그려 CPU와 GPU 시간이 더 듭니다. 다음 실행 시 적용됩니다.",
+    [UI_MENU_DRAW_DISTANCE] = "그리기 거리",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "게임이 정적 배경(지형 오브젝트, 나무, 바위, 유적, 동굴)을 어디까지 유지하는지입니다. 높이면 표시/로드 반경을 스케일(1.20x, 1.35x, 1.50x)하고 중간 LOD 대역을 확장(50 -> 60, 70, 80 m)합니다. 표시 반경 최대 1000 m; 로드 반경은 표시 반경보다 최소 20 m 더, 최대 1050 m. 다음 실행 시 적용됩니다.",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "은은함 (1.20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "균형 (1.35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "확장 (1.50x)",
     [UI_MENU_DLSS_PRESET] = "DLSS 모델",
     [UI_MENU_DLSS_PRESET_DESC] = "어느 DLSS 모델을 실행할지입니다. '자동'은 모드별 NVIDIA 권장을 따릅니다: DLAA, 품질, 균형은 K, 성능은 M, 울트라 성능은 L. "
                                  "J: 움직이는 캐릭터 뒤의 잔상이 약간 적고 깜박임이 조금 많습니다. K: 모든 모드에서 가장 선명한 모델입니다. 즉시 적용됩니다.",
@@ -9233,6 +9456,19 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
     [UI_MENU_AFTER_RESTART] = "sau khi khởi động lại", [UI_MENU_SET_BY_ENV] = "đặt bởi biến môi trường",
     [UI_MENU_SAVE_FAILED] = "không lưu được cài đặt",
     [UI_MENU_VERSION] = "TotK Recomp %s, game %s",
+    [UI_MENU_UPDATES] = "Cập nhật",
+    [UI_MENU_UPDATE_DESC] = "Kiểm tra phiên bản mới của TotK Recomp và chọn kênh cập nhật.",
+    [UI_MENU_UPDATE_CHECK] = "Kiểm tra cập nhật",
+    [UI_MENU_UPDATE_STABLE] = "Ổn định",
+    [UI_MENU_UPDATE_PREVIEW] = "Xem trước",
+    [UI_MENU_UPDATE_CHECKING] = "Đang kiểm tra cập nhật...",
+    [UI_MENU_UPDATE_CURRENT] = "Bạn đang dùng phiên bản mới nhất.",
+    [UI_MENU_UPDATE_AVAILABLE] = "Có bản cập nhật: %s",
+    [UI_MENU_UPDATE_FAILED] = "Cập nhật thất bại. Kiểm tra kết nối và thử lại.",
+    [UI_MENU_UPDATE_INSTALL] = "Cập nhật",
+    [UI_MENU_UPDATE_WARNING] = "Hãy lưu trò chơi trước. Trò chơi sẽ đóng khi tải xuống xong.",
+    [UI_MENU_UPDATE_DOWNLOAD] = "Đang tải xuống...",
+    [UI_MENU_UPDATE_NOTES] = "Có gì mới",
 
     [UI_MENU_FULLSCREEN] = "Toàn màn hình", [UI_MENU_FULLSCREEN_DESC] = "Game chiếm toàn màn hình; F11 để bật hoặc tắt.",
     [UI_MENU_WINDOW_SIZE] = "Kích thước cửa sổ", [UI_MENU_WINDOW_SIZE_DESC] = "Kích thước cửa sổ game khi không ở toàn màn hình.",
@@ -9342,6 +9578,11 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
                                  "1.4.3, nó còn đẩy xa chỗ các ngọn cỏ hiện ra: ngọn cỏ vươn xa gấp căn bậc hai của "
                                  "giá trị (gấp đôi ở 400 %), và giá trị cao vẽ nhiều cỏ ở xa hơn, tốn thêm thời gian "
                                  "CPU và GPU. Có hiệu lực từ lần khởi động kế tiếp.",
+    [UI_MENU_DRAW_DISTANCE] = "Khoảng cách vẽ",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "Game giữ cảnh vật tĩnh (đối tượng địa hình, cây, đá, tàn tích, hang động) đến đâu. Cao hơn thì tỷ lệ bán kính hiển thị và tải (1,20x, 1,35x, 1,50x) và mở rộng dải LOD giữa (50 -> 60, 70, 80 m). Bán kính hiển thị tối đa 1000 m; bán kính tải ít nhất 20 m hơn hiển thị và tối đa 1050 m. Có hiệu lực từ lần khởi động kế tiếp.",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "Nhẹ (1,20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "Cân bằng (1,35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "Mở rộng (1,50x)",
     [UI_MENU_DLSS_PRESET] = "DLSS model",
     [UI_MENU_DLSS_PRESET_DESC] = "Model DLSS nào được chạy. Tự động theo khuyến nghị của NVIDIA cho từng chế độ: K cho DLAA, "
                                  "Chất lượng và Cân bằng, M cho Hiệu năng, L cho Siêu hiệu năng. J: bớt bóng mờ phía sau "

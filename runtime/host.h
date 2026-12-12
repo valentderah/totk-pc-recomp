@@ -121,6 +121,7 @@ GuestFn hostfn_observer(const char *name);                 // NULL if none
 void hostfn_add_override(const char *name, GuestFn fn);    // an override outside the linker table (probes); before
                                                            // ldr_load
 const char *hostfn_name(uint64_t addr);                    // name registered at a synthetic address, NULL if none
+const char *hostfn_name_of_code(uintptr_t fn);             // name of the host function starting at fn, NULL if none
 void hostfn_seal(void);                                    // build the dispatch table (rt_dispatch_init over every
                                                            // linked module); idempotent; registration ends here
 uint64_t hostfn_calls(void);                               // host-function calls counted so far, all threads: only
@@ -316,6 +317,15 @@ void cam_pack_served(void);                                // romfs.c serves the
 uint64_t res_grass_heap_extra_kib(void);                   // TOTK_GRASS_RANGE: added to the HeapDef grass heap; 0 = none
 uint64_t res_grass_heap_extra_bytes(void);                 // the same, added to the application pool, 2 MiB steps
 uint32_t res_grass_cut_px(void);                          // TOTK_GRASS_RANGE: grown grass cut map side; 0 = 128
+// ---- draw distance (draw_distance.c): TOTK_DRAW_DISTANCE
+uint64_t draw_distance_actor_heap_extra_kib(void);         // added to ActorInstanceHeap and Actor; 0 = off
+uint64_t draw_distance_actor_heap_extra_bytes(void);       // the same, added to the application pool, 2 MiB steps
+int draw_distance_pack_build(const char *rel, int is_actor, const void *in, size_t n,
+                             const void *zsdic, size_t zsdic_n, void **out, size_t *out_n);
+                                                            // builds the patched pack (actor or LOD), malloc'd
+int draw_distance_patch_actor_table(void *data, size_t n, int preset); // --probe-draw-distance
+int draw_distance_patch_lod_pack(void *data, size_t n, int preset);   // --probe-draw-distance
+int probe_draw_distance(void);                             // --probe-draw-distance
 uint64_t res_heap_extra_bytes(void);                       // added to the application pool (mem_init), 2 MiB steps
 uint64_t res_heap_extra_kib(void);                         // added to the HeapDef texture heap and its parent; 0 = none
 uint64_t res_tex_heap_extra_bytes(void);                   // TOTK_TEX_HEAP_EXTRA_MB: added to the application pool and
@@ -324,7 +334,7 @@ int res_heapdef_tex_grown(const void *in, size_t n);       // the HeapDef table 
                                                            // shipped size (an HD texture pack's)
 int res_heapdef_plain(const void *in, size_t n);           // a readable HeapDef table whose TextureHeap is not
                                                            // grown (a content mod's)
-int res_heapdef_build(const void *in, size_t n, void **out, size_t *out_n);   // the HeapDef table (.byml.zs) with
+int res_heapdef_build(const void *in, size_t n, void **out, size_t *out_n, int *actor_grown);   // the HeapDef table (.byml.zs) with
                                                            // the grown heaps, malloc'd; 0 = cannot (logged)
 void res_heapdef_served(void);                             // romfs.c serves the grown table
 void res_init(void);                                       // after rt_patches_init: the patch page and the sets
@@ -380,6 +390,7 @@ uint64_t frame_step_cap_ns(void);                          // with the real-time
 double frame_step_limit_hz(void);                         // the frame rate the limit gives (overlay); 0 unknown
 int64_t frame_step_world_us(void);                         // game time since the loaded save's first frame, -1 before
                                                            // (TOTK_FPS_LIMIT, live)
+double frame_step_now_s(void);                             // the step the game reads now (s): the one the frame being presented ran with
 uint64_t frame_step_ticks(void);                           // game time since the first present in 60 Hz ticks (input scripts)
 // In-launch A/B measurement: TOTK_AB=<seconds> splits the world clock (frame_step_world_us) into blocks of that much
 // game time in the order A B B A (repeated), or B A A B with TOTK_AB_ORDER=baab; rt_ab() is 1 in the B blocks, 0 in A
