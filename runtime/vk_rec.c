@@ -80,6 +80,20 @@ static uint64_t now_ns(void) { return plat_now_ns(); }
 
 static void exec_packet(uint32_t op, void *p);
 
+// Publishes how far the recorder got. The driver writes command buffer memory through write-combined mappings (RADV
+// does; AMD's Windows driver may), and x86 does not order write-combined stores with a later ordinary store: the
+// release store of tail is a plain MOV and can reach another core while the last commands still sit in this core's
+// write-combining buffers. A thread that sees tail reach its head (rec_drain) and then ends, records into or submits
+// the same command buffer (the fallback path, the upscalers after rec_drain, TOTK_REC_END=0) would hand the GPU the
+// old contents of that memory: "Illegal opcode in command stream" and a device lost at a random frame. SFENCE makes
+// every earlier store globally visible first. A locked instruction (a mutex, lock cmpxchg) drains the buffers too, so
+// handoffs through locks need nothing more. mkw-recomp runtime/gfx/vk/device/vk_rec.c publish_tail found this on RADV:
+// command buffers invalid at vkEndCommandBuffer turned valid ~110 us later; the game hung after 7 s without the fence.
+static inline void publish_tail(uint64_t t) {
+    _mm_sfence();
+    __atomic_store_n(&Q.tail, t, __ATOMIC_RELEASE);
+}
+
 static void rec_main(void *arg) {
     (void)arg;
     plat_thread_priority(rec_prio);
@@ -122,9 +136,9 @@ static void rec_main(void *arg) {
             uint32_t op = (uint32_t)(w & 0xffff), n = (uint32_t)(w >> 32);
             if (op != R_PAD) exec_packet(op, &ring[t % RING_WORDS + 1]);
             t += n;
-            if ((k & 63) == 63) __atomic_store_n(&Q.tail, t, __ATOMIC_RELEASE);
+            if ((k & 63) == 63) publish_tail(t);
         }
-        __atomic_store_n(&Q.tail, t, __ATOMIC_RELEASE);
+        publish_tail(t);
     }
     return;
 }
@@ -348,6 +362,11 @@ VkResult rec_submit(const VkSubmitInfo2 *si) {
         (nx && !pid))
         rt_fatal("vk_rec: a submission of %u command buffers, %u waits and %u signals the recorder cannot carry",
                  si->commandBufferInfoCount, si->waitSemaphoreInfoCount, si->signalSemaphoreInfoCount);
+    // The recorder submits what this thread wrote into mapped memory the GPU reads (the uniform snapshot arena, the
+    // upscalers' constants): device-local memory seen through the BAR is write-combined, and the head store that hands
+    // the submission over is a plain MOV, which x86 may make visible before those stores (see publish_tail). Once per
+    // submission.
+    _mm_sfence();
     A_Submit *a = put(R_Submit, sizeof *a);
     memset(a, 0, sizeof *a);
     a->ncb = si->commandBufferInfoCount, a->nsig = si->signalSemaphoreInfoCount;

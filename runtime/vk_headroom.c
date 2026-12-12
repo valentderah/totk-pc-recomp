@@ -85,8 +85,13 @@ static void drop_anchor(const VkCtx *c, VmaAllocation *anchor) {
 static void top_up(const VkCtx *c, uint32_t type, VmaPool pool, VkDeviceSize block, VmaAllocation *anchor) {
     // Device-local types only: textures and mirrors grow there. Host memory types are woken by the staging pool's own
     // blocks (vk_memory.c vk_staging), while their default pool held 4 MiB: on the RX 9070 the spare blocks of types 1
-    // and 3 held 512 MiB of commit for nothing.
-    if (!(c->mem_props.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) ||
+    // and 3 held 512 MiB of commit for nothing. Device-local types the host can map (resizable BAR: the uniform
+    // snapshot arenas of vk_usnap.c, mapped buffers) are skipped too: xc2-recomp saw every write-watch reset of the
+    // process cost about six times as much from the second 256 MiB block of such a type on (15 to 90 us a query, RTX
+    // 4070 Laptop; mechanism not known), and #1636 (RX 6800) shows write-watch time 0.05 -> 17 ms a frame at the same
+    // query count. Those types grow in arena steps, so a block allocated there on the render thread is rare.
+    VkMemoryPropertyFlags f = c->mem_props.memoryTypes[type].propertyFlags;
+    if (!(f & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) || (f & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) ||
         plat_now_ms() < __atomic_load_n(&H.hold_until, __ATOMIC_RELAXED) || !room(c, type, block)) {
         drop_anchor(c, anchor);
         return;
