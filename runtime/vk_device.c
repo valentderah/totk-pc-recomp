@@ -102,6 +102,7 @@ static int layer_present(const char *name) {
     uint32_t n = 0;
     vkEnumerateInstanceLayerProperties(&n, NULL);
     VkLayerProperties *l = calloc(n ? n : 1, sizeof *l);
+    if (!l) return 0;
     vkEnumerateInstanceLayerProperties(&n, l);
     int found = 0;
     for (uint32_t i = 0; i < n; i++) if (!strcmp(l[i].layerName, name)) found = 1;
@@ -381,6 +382,7 @@ static int create_device(void) {
     // VK_KHR_present_id), as before Anti-Lag came in, so a GPU without Reflex still gets nothing new from them. auto:
     // Reflex, or AMD Anti-Lag 2 (VK_AMD_anti_lag: RADV and AMD's Windows driver) on a GPU without Reflex. Only one of
     // the two runs. off (the default) enables neither extension.
+    vk_caps_driver(g_vk.phys);
     const char *rv = cfg_value("TOTK_REFLEX");
     if (strcmp(rv, "off") != 0 && strcmp(rv, "0") != 0) {
         int want_antilag = !strcmp(rv, "auto");
@@ -395,6 +397,10 @@ static int create_device(void) {
             CHAIN(al, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ANTI_LAG_FEATURES_AMD);
         } else if (want_antilag) {
             rt_log("Low latency: neither VK_NV_low_latency2 nor VK_AMD_anti_lag is available");
+            // Some RADV packages expose the extension only through an opt-in implicit layer.
+            if (vk_caps.amd && vk_caps.mesa && layer_present("VK_LAYER_MESA_anti_lag") &&
+                !cfg_from_env("ENABLE_LAYER_MESA_ANTI_LAG") && !cfg_from_env("DISABLE_LAYER_MESA_ANTI_LAG"))
+                rt_log("Anti-Lag: VK_LAYER_MESA_anti_lag is installed. Try launching with ENABLE_LAYER_MESA_ANTI_LAG=1");
         } else {
             rt_log("Reflex: VK_NV_low_latency2 not available");
         }
@@ -412,7 +418,6 @@ static int create_device(void) {
     // The driver fills the chain with what it supports; the same chain then enables all of it (robustBufferAccess
     // stays on: guest shaders index constant buffers freely and out-of-range reads must stay harmless).
     vkGetPhysicalDeviceFeatures2(g_vk.phys, &c->f2);
-    vk_caps_driver(g_vk.phys);
     vk_caps_features(&c->f2.features);
     if (gpl_link) {
         VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT gp = {
