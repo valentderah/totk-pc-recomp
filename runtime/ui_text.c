@@ -119,6 +119,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_SHARPNESS] = "FSR sharpness",
     [UI_MENU_SHARPNESS_DESC] = "Sharpening after FSR scaling; 0 turns it off.",
     [UI_MENU_COLOR] = "Colour",
+    [UI_MENU_COLOR_PRESET_KEY] = "Colour profile key",
+    [UI_MENU_COLOR_PRESET_KEY_DESC] = "Cycle through colour profiles. A custom mix stays in the cycle for this session.",
     [UI_MENU_COLOR_PRESET] = "Colour profile",
     [UI_MENU_COLOR_PRESET_DESC] = "Sets the four values below. Vivid: more contrast and saturation, shadows opened a "
                                   "little (made for OLED screens). Clarity: a little more contrast, saturation and "
@@ -809,6 +811,8 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_SHARPNESS] = "Резкость FSR",
     [UI_MENU_SHARPNESS_DESC] = "Повышение резкости после масштабирования FSR; 0 выключает его.",
     [UI_MENU_COLOR] = "Цвет",
+    [UI_MENU_COLOR_PRESET_KEY] = "Клавиша цветового профиля",
+    [UI_MENU_COLOR_PRESET_KEY_DESC] = "Переключает цветовые профили по кругу. Свои настройки входят в цикл до конца сеанса.",
     [UI_MENU_COLOR_PRESET] = "Цветовой профиль",
     [UI_MENU_COLOR_PRESET_DESC] = "Задаёт четыре значения ниже. «Яркий»: больше контраста и насыщенности, тени немного "
                                   "светлее (для OLED-экранов). «Чёткость»: немного больше контраста, насыщенности и "
@@ -1856,6 +1860,8 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
                                 "de quadros cai, como faz o mod de emulador Disable LOD Quality Reduction. Só nas "
                                 "versões 1.1.0, 1.2.1 e 1.4.3 do jogo. Deixe desligado em PCs fracos: lá essa redução mantém a taxa de quadros.",
     [UI_MENU_COLOR] = "Cor",
+    [UI_MENU_COLOR_PRESET_KEY] = "Tecla de perfil de cor",
+    [UI_MENU_COLOR_PRESET_KEY_DESC] = "Alterna entre perfis de cor. O perfil personalizado fica no ciclo durante esta sessão.",
     [UI_MENU_COLOR_PRESET] = "Perfil de cor",
     [UI_MENU_COLOR_PRESET_DESC] = "Define os quatro valores abaixo. Vívido: mais contraste e saturação, sombras um "
                                   "pouco mais abertas (feito para telas OLED). Clareza: um pouco mais de contraste, "
@@ -2281,6 +2287,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_SHARPNESS] = "FSR 锐度",
     [UI_MENU_SHARPNESS_DESC] = "FSR 缩放后的锐化强度；0 为关闭。",
     [UI_MENU_COLOR] = "色彩",
+    [UI_MENU_COLOR_PRESET_KEY] = "色彩配置切换键",
+    [UI_MENU_COLOR_PRESET_KEY_DESC] = "循环切换色彩配置。自定义配置会保留在本次游戏的循环中。",
     [UI_MENU_COLOR_PRESET] = "色彩配置",
     [UI_MENU_COLOR_PRESET_DESC] = "同时设置下面四项。鲜艳：对比度和饱和度更高，暗部略微提亮（为 OLED 屏幕调校）。"
                                   "清晰：对比度、饱和度和亮度都略高。改动任一项后，配置变为自定义。"
@@ -3046,6 +3054,8 @@ static const char *const text_de[UI_TEXT_COUNT] = {
     [UI_MENU_SHARPNESS] = "FSR-Schärfe",
     [UI_MENU_SHARPNESS_DESC] = "Nachschärfen nach der FSR-Skalierung; 0 schaltet es aus.",
     [UI_MENU_COLOR] = "Farbe",
+    [UI_MENU_COLOR_PRESET_KEY] = "Farbprofil-Taste",
+    [UI_MENU_COLOR_PRESET_KEY_DESC] = "Wechselt durch die Farbprofile. Eigene Werte bleiben für diese Sitzung in der Auswahl.",
     [UI_MENU_COLOR_PRESET] = "Farbprofil",
     [UI_MENU_COLOR_PRESET_DESC] = "Setzt die vier Werte darunter. Lebendig: mehr Kontrast und Sättigung, Schatten "
                                   "etwas aufgehellt (für OLED-Bildschirme). Klarheit: etwas mehr Kontrast, Sättigung "
@@ -3994,6 +4004,8 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
     [UI_MENU_SHARPNESS] = "Netteté FSR",
     [UI_MENU_SHARPNESS_DESC] = "Accentuation après la mise à l'échelle FSR ; 0 la désactive.",
     [UI_MENU_COLOR] = "Couleur",
+    [UI_MENU_COLOR_PRESET_KEY] = "Touche de profil de couleur",
+    [UI_MENU_COLOR_PRESET_KEY_DESC] = "Parcourt les profils de couleur. Le profil personnalisé reste dans le cycle pendant cette session.",
     [UI_MENU_COLOR_PRESET] = "Profil de couleur",
     [UI_MENU_COLOR_PRESET_DESC] = "Règle les quatre valeurs ci-dessous. Vif : plus de contraste et de saturation, "
                                   "ombres un peu éclaircies (pour les écrans OLED). Clarté : un peu plus de "
@@ -4963,6 +4975,8 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_MENU_SHARPNESS] = "Nitidez de FSR",
     [UI_MENU_SHARPNESS_DESC] = "Enfoque tras el escalado FSR; 0 lo desactiva.",
     [UI_MENU_COLOR] = "Color",
+    [UI_MENU_COLOR_PRESET_KEY] = "Tecla de perfil de color",
+    [UI_MENU_COLOR_PRESET_KEY_DESC] = "Alterna entre perfiles de color. El perfil personalizado se incluye durante esta sesión.",
     [UI_MENU_COLOR_PRESET] = "Perfil de color",
     [UI_MENU_COLOR_PRESET_DESC] = "Fija los cuatro valores de abajo. Vivo: más contraste y saturación, sombras algo "
                                   "más abiertas (pensado para pantallas OLED). Claridad: algo más de contraste, "
@@ -5916,6 +5930,8 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_SHARPNESS] = "Nitidezza FSR",
     [UI_MENU_SHARPNESS_DESC] = "Nitidezza dopo il ridimensionamento FSR; 0 la disattiva.",
     [UI_MENU_COLOR] = "Colore",
+    [UI_MENU_COLOR_PRESET_KEY] = "Tasto profilo colore",
+    [UI_MENU_COLOR_PRESET_KEY_DESC] = "Scorre i profili colore. Il profilo personalizzato resta nel ciclo per questa sessione.",
     [UI_MENU_COLOR_PRESET] = "Profilo colore",
     [UI_MENU_COLOR_PRESET_DESC] = "Imposta i quattro valori qui sotto. Vivido: più contrasto e saturazione, ombre un "
                                   "po' più aperte (pensato per schermi OLED). Nitidezza: un po' più di contrasto, "
@@ -6872,6 +6888,8 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
     [UI_MENU_SHARPNESS] = "FSR-scherpte",
     [UI_MENU_SHARPNESS_DESC] = "Verscherpen na FSR-schaling; 0 zet het uit.",
     [UI_MENU_COLOR] = "Kleur",
+    [UI_MENU_COLOR_PRESET_KEY] = "Kleurprofieltoets",
+    [UI_MENU_COLOR_PRESET_KEY_DESC] = "Wissel van kleurprofiel. Je eigen instellingen blijven tijdens deze sessie in de reeks.",
     [UI_MENU_COLOR_PRESET] = "Kleurprofiel",
     [UI_MENU_COLOR_PRESET_DESC] = "Stelt de vier waarden hieronder in. Levendig: meer contrast en verzadiging, "
                                   "schaduwen iets lichter (voor OLED-schermen). Helderheid: iets meer contrast, "
@@ -7791,6 +7809,8 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_SHARPNESS] = "FSR シャープネス",
     [UI_MENU_SHARPNESS_DESC] = "FSR で拡大した後のシャープ化です。0 でオフになります。",
     [UI_MENU_COLOR] = "色",
+    [UI_MENU_COLOR_PRESET_KEY] = "カラープロファイル切替キー",
+    [UI_MENU_COLOR_PRESET_KEY_DESC] = "カラープロファイルを順に切り替えます。ゲームを終了するまでカスタム設定も選べます。",
     [UI_MENU_COLOR_PRESET] = "カラープロファイル",
     [UI_MENU_COLOR_PRESET_DESC] = "下の 4 つの値をまとめて設定します。ビビッド: コントラストと彩度を上げ、暗部を少し明るくします (OLED 画面向け)。クリア: "
                                   "コントラスト、彩度、明るさを少し上げます。値を動かすとプロファイルは「カスタム」になります。HUD は映像と一緒に変わりますが、このメニューは変わりません。",
@@ -8578,6 +8598,8 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_SHARPNESS] = "FSR 선명도",
     [UI_MENU_SHARPNESS_DESC] = "FSR로 확대한 뒤의 선명화입니다. 0이면 꺼집니다.",
     [UI_MENU_COLOR] = "색상",
+    [UI_MENU_COLOR_PRESET_KEY] = "색상 프로필 전환 키",
+    [UI_MENU_COLOR_PRESET_KEY_DESC] = "색상 프로필을 순서대로 전환합니다. 게임을 종료할 때까지 사용자 설정도 포함됩니다.",
     [UI_MENU_COLOR_PRESET] = "색상 프로필",
     [UI_MENU_COLOR_PRESET_DESC] = "아래 네 값을 한 번에 설정합니다. 비비드: 대비와 채도를 높이고 어두운 부분을 조금 밝게 합니다(OLED 화면용). 클리어: 대비, 채도, 밝기를 "
                                   "조금 높입니다. 값을 움직이면 프로필이 '사용자 지정'으로 바뀝니다. HUD는 영상과 함께 바뀌지만 이 메뉴는 바뀌지 않습니다.",
@@ -9351,6 +9373,8 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
     [UI_MENU_SHARPNESS] = "Độ sắc nét FSR",
     [UI_MENU_SHARPNESS_DESC] = "Làm nét sau khi FSR phóng to; 0 là tắt.",
     [UI_MENU_COLOR] = "Màu sắc",
+    [UI_MENU_COLOR_PRESET_KEY] = "Phím đổi hồ sơ màu",
+    [UI_MENU_COLOR_PRESET_KEY_DESC] = "Chuyển lần lượt giữa các hồ sơ màu. Hồ sơ tùy chỉnh được giữ trong vòng chuyển của phiên này.",
     [UI_MENU_COLOR_PRESET] = "Hồ sơ màu",
     [UI_MENU_COLOR_PRESET_DESC] = "Đặt bốn giá trị bên dưới. Sống động: tương phản và độ bão hòa cao hơn, vùng tối được mở "
                                   "nhẹ (dành cho màn hình OLED). Rõ nét: tăng nhẹ tương phản, độ bão hòa và độ sáng. Kéo "

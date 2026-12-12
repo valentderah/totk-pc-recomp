@@ -103,6 +103,7 @@ At a game resolution of another shape than 16:9 the game loads `romfs-patches-<s
 | F1 or Esc | Minus and Plus together | open or close the settings menu; the game gets no input while it is open |
 | F10 | L3 + R3 (both stick clicks) | performance overlay: off, frame rate, full panel |
 | F11 | | borderless fullscreen on or off, saved to `totk.ini` |
+| Unbound | | Set **Colour profile key** in Controls or `color_preset_key = f9` in `totk.ini`. Each press cycles Default, Vivid and Clarity. A Custom mix joins the cycle for this session. Only the active profile and its slider values are saved for the next launch. Delete clears the binding. |
 | F6, F7 | | with `quicksave = 1`: quick save and quick load, as in Half-Life, with no menu; `quicksave_key` and `quickload_key` choose other keys ([Quick save](#quick-save)) |
 
 The Minus+Plus combo never reaches the game. In the menu the arrow keys, the D-pad or the left stick move, Enter or A selects, Q and E or L and R switch tabs, Esc or B goes back (Switch button names, as in the table above).

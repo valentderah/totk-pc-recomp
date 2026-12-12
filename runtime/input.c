@@ -986,6 +986,23 @@ static int freecam_key(void) {
     return key;
 }
 
+// Under the input lock. Track presses even during text entry and binding capture so closing
+// either with the key held does not change the picture. Quick save and load get first use.
+static void color_preset_key(uint8_t *down, int act) {
+    static unsigned seen;
+    static int read, key, held;
+    unsigned v = cfg_version();
+    if (!read || seen != v) {
+        const char *s = cfg_value("TOTK_COLOR_PRESET_KEY");
+        key = !*s || !strcasecmp(s, "none") ? KEY_NONE : input_key_id(s);
+        read = 1, seen = v;
+    }
+    int pressed = key != KEY_NONE && down[key];
+    if (pressed && !held && act) menu_cycle_color();
+    held = pressed;
+    if (pressed) down[key] = 0;
+}
+
 static float trigger_unit(int16_t v) {   // 0..1 past a 5 % dead zone
     float t = v / 32767.0f;
     return t < 0.05f ? 0 : (t - 0.05f) / 0.95f;
@@ -1129,6 +1146,7 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
             // The quick save and quick load keys are quicksave's while it is on (quicksave.c): they reach no binding
             // then, and do nothing while the settings menu or a text entry is open
             if (quicksave_on()) quicksave_keys(down, !g_menu && !g_block);
+            color_preset_key(down, !g_menu && !g_block);
             if (cap && !g_menu && !g_block) gameplay_tweaks_prepare_keys(down, b);
             else gameplay_tweaks_reset();
             b |= input_map_buttons(down);

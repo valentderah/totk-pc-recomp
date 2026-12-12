@@ -100,6 +100,7 @@ static const char *const known[] = {
     "COLOR_CONTRAST",
     "COLOR_GAMMA",
     "COLOR_PRESET",
+    "COLOR_PRESET_KEY",
     "COLOR_SATURATION",
     "CONSOLE",
     "CONTACT_DEBUG",
@@ -552,6 +553,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"DIALOGUE_CLICK", "input"},
     {"POINTER_IMAGE", "input"},
     {"QUICKSAVE", "input"},
+    {"COLOR_PRESET_KEY", "input"},
     {"QUICKSAVE_KEY", "input"},
     {"QUICKLOAD_KEY", "input"},
     {"MOUSE_MODE", "input"},
@@ -779,6 +781,7 @@ static const CfgMeta metas[] = {
     {"POINTER_IMAGE", "0", "0|1", LIVE},    // input_win.c / input_sdl.c: the game window's own pointer (cursor_art.c)
     {"QUICKSAVE", "0", "0|1", LIVE},        // quicksave.c: one key saves (an autosave), another loads it
     // Half-Life's keys; a key name or none
+    {"COLOR_PRESET_KEY", "none", NULL, LIVE},
     {"QUICKSAVE_KEY", "f6", NULL, LIVE},
     {"QUICKLOAD_KEY", "f7", NULL, LIVE},
     {"WALK_KEY", "none", NULL, LIVE},
