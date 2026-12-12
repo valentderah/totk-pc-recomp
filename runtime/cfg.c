@@ -170,6 +170,7 @@ static const char *const known[] = {
     "FREECAM_PATCH",
     "FREEZE_IDLE",
     "FREE_CORES",
+    "FREE_SPRINT",
     "FSR3_DEBUG",
     "FSR3_VIEW",
     "FSR4_DEBUG",
@@ -514,6 +515,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"GRASS_RANGE", "display"},
     {"CONTACT_SHADOWS", "display"},
     {"PCSS", "display"},
+    {"FREE_SPRINT", "mods"},
     {"MODS_DIR", "mods"},
     {"MODS_ORDER", "mods"},
     {"MODS_DISABLED", "mods"},
@@ -734,6 +736,7 @@ static const CfgMeta metas[] = {
     {"FRAME_GEN", "off", "off|fsr3", LIVE},   // the generator; vk_fg.cpp vk_fg_engine maps it
     {"REALTIME", "1", "0|1", RESTART},
     {"CLOTH_REALTIME", "1", "0|1", RESTART},
+    {"FREE_SPRINT", "0", "0|1", LIVE},
     {"MODS_REBUILD", "auto", "auto|off", RESTART},
     {"MODS_WITHOUT_CODE", "0", "0|1", RESTART},   // 1: a mod is used without the code module it cannot run (mods.c)
     {"AI_TURN_FIX", "1", "0|1", RESTART},   // romfs.c: 1.2.1 Colgera turn rate

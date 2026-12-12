@@ -298,6 +298,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_RES] = "Resolution patch",
     [UI_MENU_MODS_RES_DESC] = "The port's own patch for resolutions above 1080p. Set it with Game resolution on the "
                               "Screen tab.",
+    [UI_MENU_FREE_SPRINT] = "Sprint without stamina cost",
+    [UI_MENU_FREE_SPRINT_DESC] = "Sprinting and dash jumps use no stamina. Climbing, swimming and gliding keep their normal costs.",
     [UI_MENU_MODS_QUICKMENU] = "Quick menu fix",
     [UI_MENU_MODS_QUICKMENU_DESC] = "The port's fix for the black background of the weapon, shield and material menus "
                                     "at 60 FPS.",
@@ -1003,6 +1005,8 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_RES] = "Патч разрешения",
     [UI_MENU_MODS_RES_DESC] = "Собственный патч порта для разрешений выше 1080p. Настраивается «Разрешением игры» на "
                               "вкладке «Экран».",
+    [UI_MENU_FREE_SPRINT] = "Спринт без расхода выносливости",
+    [UI_MENU_FREE_SPRINT_DESC] = "Спринт и прыжки с разбега не тратят выносливость. Затраты при лазании, плавании и планировании обычные.",
     [UI_MENU_MODS_QUICKMENU] = "Исправление быстрого меню",
     [UI_MENU_MODS_QUICKMENU_DESC] = "Исправление порта: чёрный фон меню оружия, щитов и материалов при 60 FPS.",
 
@@ -1495,6 +1499,8 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_RES] = "Patch de resolução",
     [UI_MENU_MODS_RES_DESC] = "O patch do próprio port para resoluções acima de 1080p. Ajuste em Resolução do jogo na aba "
                               "Tela.",
+    [UI_MENU_FREE_SPRINT] = "Correr sem gastar vigor",
+    [UI_MENU_FREE_SPRINT_DESC] = "Correr e saltar em corrida não gastam vigor. Escalar, nadar e planar mantêm o custo normal.",
     [UI_MENU_MODS_QUICKMENU] = "Correção do menu rápido",
     [UI_MENU_MODS_QUICKMENU_DESC] = "A correção do port para o fundo preto dos menus de armas, escudos e materiais a 60 "
                                     "FPS.",
@@ -2242,6 +2248,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_FPS60_DESC] = "移植版自带的 60 帧补丁。在“游戏”页的帧率上限中设置。",
     [UI_MENU_MODS_RES] = "分辨率补丁",
     [UI_MENU_MODS_RES_DESC] = "移植版自带的 1080p 以上分辨率补丁。在“显示”页的游戏分辨率中设置。",
+    [UI_MENU_FREE_SPRINT] = "冲刺不消耗精力",
+    [UI_MENU_FREE_SPRINT_DESC] = "冲刺和冲刺跳跃不消耗精力。攀爬、游泳和滑翔的精力消耗保持正常。",
     [UI_MENU_MODS_QUICKMENU] = "快捷菜单修复",
     [UI_MENU_MODS_QUICKMENU_DESC] = "移植版对 60 FPS 下武器、盾牌和材料快捷菜单黑色背景的修复。",
     [UI_MENU_CONTINUE] = "继续",
@@ -3313,6 +3321,8 @@ static const char *const text_de[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_RES] = "Auflösungspatch",
     [UI_MENU_MODS_RES_DESC] = "Der eigene Patch des Ports für Auflösungen über 1080p. Einstellbar über die "
                               "Spielauflösung im Tab Bild.",
+    [UI_MENU_FREE_SPRINT] = "Sprint ohne Ausdauerverbrauch",
+    [UI_MENU_FREE_SPRINT_DESC] = "Sprinten und Sprünge aus dem Sprint verbrauchen keine Ausdauer. Klettern, Schwimmen und Gleiten kosten wie gewohnt Ausdauer.",
     [UI_MENU_MODS_QUICKMENU] = "Schnellmenü-Korrektur",
     [UI_MENU_MODS_QUICKMENU_DESC] = "Die Korrektur des Ports für den schwarzen Hintergrund der Waffen-, Schild- und "
                                     "Materialmenüs bei 60 FPS.",
@@ -4277,6 +4287,8 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_RES] = "Correctif de résolution",
     [UI_MENU_MODS_RES_DESC] = "Le correctif du portage pour les résolutions au-delà de 1080p. Réglez-le avec la "
                               "résolution du jeu dans l'onglet Écran.",
+    [UI_MENU_FREE_SPRINT] = "Sprinter sans dépenser d’endurance",
+    [UI_MENU_FREE_SPRINT_DESC] = "Le sprint et les sauts en sprint ne consomment pas d’endurance. L’escalade, la nage et le vol plané gardent leur coût habituel.",
     [UI_MENU_MODS_QUICKMENU] = "Correction du menu rapide",
     [UI_MENU_MODS_QUICKMENU_DESC] = "La correction du portage pour le fond noir des menus d'armes, de boucliers et de "
                                     "matériaux à 60 IPS.",
@@ -5257,6 +5269,8 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_RES] = "Parche de resolución",
     [UI_MENU_MODS_RES_DESC] = "El parche propio del port para resoluciones por encima de 1080p. Se ajusta con la "
                               "resolución del juego en la pestaña Pantalla.",
+    [UI_MENU_FREE_SPRINT] = "Correr sin gastar aguante",
+    [UI_MENU_FREE_SPRINT_DESC] = "Esprintar y saltar en carrera no gasta aguante. Trepar, nadar y planear mantienen su coste.",
     [UI_MENU_MODS_QUICKMENU] = "Corrección del menú rápido",
     [UI_MENU_MODS_QUICKMENU_DESC] = "La corrección del port para el fondo negro de los menús de armas, escudos y "
                                     "materiales a 60 FPS.",
@@ -6220,6 +6234,8 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_RES] = "Patch risoluzione",
     [UI_MENU_MODS_RES_DESC] = "La patch del port per risoluzioni sopra 1080p. Si imposta con la risoluzione del gioco "
                               "nella scheda Schermo.",
+    [UI_MENU_FREE_SPRINT] = "Scatto senza consumo di vigore",
+    [UI_MENU_FREE_SPRINT_DESC] = "Scatti e salti in corsa non consumano vigore. Arrampicata, nuoto e planata mantengono il costo normale.",
     [UI_MENU_MODS_QUICKMENU] = "Correzione menu rapido",
     [UI_MENU_MODS_QUICKMENU_DESC] = "La correzione del port per lo sfondo nero dei menu di armi, scudi e materiali a "
                                     "60 FPS.",
@@ -7185,6 +7201,8 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_RES] = "Resolutiepatch",
     [UI_MENU_MODS_RES_DESC] = "De eigen patch van de port voor resoluties boven 1080p. Stel hem in met de "
                               "spelresolutie op het tabblad Scherm.",
+    [UI_MENU_FREE_SPRINT] = "Sprinten zonder uithoudingsvermogen te verbruiken",
+    [UI_MENU_FREE_SPRINT_DESC] = "Sprinten en springen tijdens het sprinten kosten geen uithoudingsvermogen. Klimmen, zwemmen en zweven kosten evenveel als normaal.",
     [UI_MENU_MODS_QUICKMENU] = "Correctie snelmenu",
     [UI_MENU_MODS_QUICKMENU_DESC] = "De correctie van de port voor de zwarte achtergrond van de wapen-, schild- en "
                                     "materiaalmenu's bij 60 FPS.",
@@ -8075,6 +8093,8 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_FPS60_DESC] = "60 fps 用の移植版独自のパッチです。「ゲーム」タブのフレームレート上限で設定します。",
     [UI_MENU_MODS_RES] = "解像度パッチ",
     [UI_MENU_MODS_RES_DESC] = "1080p を超える解像度用の移植版独自のパッチです。「画面」タブのゲーム解像度で設定します。",
+    [UI_MENU_FREE_SPRINT] = "ダッシュでがんばりゲージを消費しない",
+    [UI_MENU_FREE_SPRINT_DESC] = "ダッシュとダッシュジャンプではがんばりゲージを消費しません。登る・泳ぐ・滑空する際の消費量は通常どおりです。",
     [UI_MENU_MODS_QUICKMENU] = "クイックメニューの修正",
     [UI_MENU_MODS_QUICKMENU_DESC] = "60 FPS で武器、盾、素材のメニューの背景が黒くなる問題に対する移植版の修正です。",
     [UI_MENU_VOLUME] = "音量",
@@ -8878,6 +8898,8 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_FPS60_DESC] = "60 fps용 포트 자체 패치입니다. '게임' 탭의 프레임 속도 제한으로 설정합니다.",
     [UI_MENU_MODS_RES] = "해상도 패치",
     [UI_MENU_MODS_RES_DESC] = "1080p를 넘는 해상도용 포트 자체 패치입니다. '화면' 탭의 게임 해상도로 설정합니다.",
+    [UI_MENU_FREE_SPRINT] = "스태미나 소모 없이 대시",
+    [UI_MENU_FREE_SPRINT_DESC] = "대시와 대시 점프 시 스태미나가 소모되지 않습니다. 등반, 수영, 활강의 소모량은 평소와 같습니다.",
     [UI_MENU_MODS_QUICKMENU] = "빠른 메뉴 수정",
     [UI_MENU_MODS_QUICKMENU_DESC] = "60 FPS에서 무기, 방패, 소재 메뉴의 배경이 검게 되는 문제에 대한 포트의 수정입니다.",
     [UI_MENU_VOLUME] = "음량",
@@ -9666,6 +9688,8 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
                                 "tab Trò chơi.",
     [UI_MENU_MODS_RES] = "Bản vá độ phân giải",
     [UI_MENU_MODS_RES_DESC] = "Bản vá riêng của bản port cho độ phân giải trên 1080p. Đặt cùng Độ phân giải game ở tab Màn hình.",
+    [UI_MENU_FREE_SPRINT] = "Chạy nước rút không tốn thể lực",
+    [UI_MENU_FREE_SPRINT_DESC] = "Chạy nước rút và nhảy khi chạy nước rút không tốn thể lực. Leo trèo, bơi và lượn vẫn tiêu hao như thường.",
     [UI_MENU_MODS_QUICKMENU] = "Sửa menu nhanh",
     [UI_MENU_MODS_QUICKMENU_DESC] = "Bản sửa của bản port cho nền đen của các menu vũ khí, khiên và nguyên liệu ở 60 FPS.",
 
