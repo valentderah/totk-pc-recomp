@@ -38,6 +38,7 @@ extern "C" {
 #include "amiibo.h"
 #include "cheats.h"
 #include "cfg.h"
+#include "frame_rate.h"
 #include "fs.h"
 #include "input.h"
 #include "input_map.h"
@@ -760,24 +761,19 @@ static void row_game_lang(void) {
     opt_choice_list("TOTK_LANG", UI_MENU_GAME_LANG, vals, names, n + 1, UI_MENU_GAME_LANG_DESC, cur);
 }
 
-// The frame limit (frame_rate.c): unset, the older fps60 = 0 still means 30. The monitor choice shows the rate it gives.
+// The slot below the lowest numeric cap uses the monitor's refresh rate.
 static void row_fps_limit() {
-    // 40 and 45: the Steam Deck's screen runs at 40 to 60 Hz (the OLED to 90); 40 divides 40 and 120 Hz evenly
-    static const char *const vals[] = {"30", "40", "45", "60", "90", "120", "144", "display"};
-    static const UiTextId ids[] = {UI_MENU_FPS_30, UI_MENU_FPS_40,  UI_MENU_FPS_45,  UI_MENU_FPS_60,
-                                   UI_MENU_FPS_90, UI_MENU_FPS_120, UI_MENU_FPS_144, UI_MENU_FPS_DISPLAY};
-    enum { N = sizeof vals / sizeof *vals };
-    const char *names[N];
-    for (int i = 0; i < N; i++) names[i] = menu_text(ids[i]);
-    static char display[64];
+    char display[64];
     double hz = gfx_window_refresh_hz();
+    const char *monitor = menu_text(UI_MENU_FPS_DISPLAY);
     if (hz > 0) {
         snprintf(display, sizeof display, menu_text(UI_MENU_FPS_DISPLAY_HZ), hz);
-        names[N - 1] = display;
+        monitor = display;
     }
-    const char *set = cfg_get("TOTK_FPS_LIMIT"), *old = cfg_get("TOTK_FPS60");
-    int cur = (!set || !*set) && old && !strcmp(old, "0") ? 0 : -1;
-    opt_choice_list("TOTK_FPS_LIMIT", UI_MENU_FPS_LIMIT, vals, names, N, UI_MENU_FPS_LIMIT_DESC, cur);
+    constexpr int monitor_slot = LIMIT_MIN_HZ - 1;
+    int fps = frame_limit_setting();
+    opt_slider_track_choice("TOTK_FPS_LIMIT", UI_MENU_FPS_LIMIT, monitor_slot, LIMIT_MAX_HZ,
+                            UI_MENU_FPS_LIMIT_DESC, fps ? fps : monitor_slot, "display", monitor, menu_text(UI_MENU_OV_FPS));
 }
 
 // The menu's name of a TOTK_VK_PRESENT mode (gfx_window_present_mode); NULL for another.
