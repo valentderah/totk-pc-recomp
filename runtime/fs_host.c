@@ -703,7 +703,7 @@ int fs_save_copy_slot(const char *slot, const char *dst) {
     char *src = join(newest_save(), slot);
     int n = 0, linked = 0;
     uint64_t bytes = 0;
-    int bad = !plat_fs_is_dir(src) || remove_tree(dst) || copy_tree(src, dst, NULL, 1, &n, &linked, &bytes);
+    int bad = plat_fs_kind(src) != PLAT_FS_DIR || remove_tree(dst) || copy_tree(src, dst, NULL, 1, &n, &linked, &bytes);
     plat_mutex_unlock(&tx_lock);
     free(src);
     return bad ? -1 : 0;

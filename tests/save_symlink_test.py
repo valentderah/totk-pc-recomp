@@ -126,6 +126,11 @@ static char *join(const char *dir, const char *name) {
 FS_DIR_SLICE
 FS_TX_SLICE
 
+static void save_wait_commit(void) {}
+void plat_mutex_lock(PlatMutex *m) { (void)m; }
+void plat_mutex_unlock(PlatMutex *m) { (void)m; }
+FS_SLOT_SLICE
+
 static void write_bytes(const char *path, const char *data) {
     plat_fs_unlink(path);
     int err = 0;
@@ -147,7 +152,7 @@ static void read_bytes(const char *path, char *buf, size_t cap) {
 }
 
 int main(int argc, char **argv) {
-    assert(argc == 7);
+    assert(argc == 8);
     const char *real_dir = argv[1];
     const char *dir_link = argv[2];
     const char *broken_link = argv[3];
@@ -290,6 +295,17 @@ int main(int argc, char **argv) {
     snprintf(p, sizeof p, "%s/slot_00/progress.sav", uid_target);
     assert(exists(p) && !exists(applied));
 
+    // A normal slot below a linked save root is readable. A link in place of the slot itself
+    // must not replace a good quicksave with the contents of an unrelated directory.
+    char dst[1200], copied[1300];
+    snprintf(dst, sizeof dst, "%s/quick", prof_dir);
+    assert(!fs_save_copy_slot("slot_00", dst));
+    snprintf(copied, sizeof copied, "%s/progress.sav", dst);
+    assert(exists(copied));
+    snprintf(save_root, sizeof save_root, "%s", argv[7]);
+    assert(fs_save_copy_slot("dir_link", dst) != 0);
+    assert(exists(copied));
+
     printf("save symlink test passed\n");
     return 0;
 }
@@ -319,7 +335,8 @@ def extract_sources():
     else:
         l_src = (ROOT / 'runtime/platform/linux.c').read_text(encoding='utf-8')
         plat_slice = between(l_src, 'static int fd_of(PlatFile *f)', 'int plat_temp_dir(char *out')
-    return plat_slice, fs_dir, fs_tx_combined
+    slot = between(fs_src, 'static int slot_name_ok(', 'static uint32_t commit_run(')
+    return plat_slice, fs_dir, fs_tx_combined, slot
 
 
 def make_dir_link(link_path: Path, target_path: Path):
@@ -338,11 +355,12 @@ def main():
     if not shutil.which(cc) and not Path(cc).exists():
         sys.exit(f'compiler not found: {args.cc}')
 
-    plat_slice, fs_dir, fs_tx = extract_sources()
+    plat_slice, fs_dir, fs_tx, slot = extract_sources()
     src = (
         HARNESS.replace('PLAT_SLICE', plat_slice)
         .replace('FS_DIR_SLICE', fs_dir)
         .replace('FS_TX_SLICE', fs_tx)
+        .replace('FS_SLOT_SLICE', slot)
     )
 
     with tempfile.TemporaryDirectory(prefix='totk-save-symlink-') as td:
@@ -376,7 +394,7 @@ def main():
             make_dir_link(uid_link, uid_target)
 
             res = subprocess.run([str(exe), str(real_dir), str(dir_link), str(broken_link),
-                                  str(reg_file), str(prof_dir), str(uid_target)], check=False, text=True)
+                                  str(reg_file), str(prof_dir), str(uid_target), str(td_path)], check=False, text=True)
             sys.exit(res.returncode)
 
 
