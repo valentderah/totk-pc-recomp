@@ -418,6 +418,8 @@
 # (VK_NV_low_latency2); boost also keeps NVIDIA GPU clocks high in CPU-bound scenes. auto enables Reflex, or AMD
 # Anti-Lag 2 (VK_AMD_anti_lag: Mesa RADV, AMD's Windows driver) on a GPU without Reflex. On a GPU with neither the
 # setting does nothing. Frames are held to the frame limit the pacer uses. Read at start.
+# If RADV exposes Anti-Lag only through the optional VK_LAYER_MESA_anti_lag layer, launch the game with
+# ENABLE_LAYER_MESA_ANTI_LAG=1 in the environment. Drivers that expose the extension directly need no variable.
 # reflex = off
 # The game's own FXAA after the post effects; with DLAA on it is not needed. Changes while the game runs take effect at
 # once.
