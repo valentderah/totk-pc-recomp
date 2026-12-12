@@ -52,6 +52,7 @@ TESTS = {
     'flags_check':              ('.venv', 'cc', [], 'compiles the CPU flag helpers with clang'),
     'fpform_check':             ('.venv', 'cc', [], 'compiles the FP helpers in both forms with clang'),
     'excl_mt':                  ('.venv', 'cc', [], 'compiles the threaded exclusive-monitor harness with clang'),
+    'profile_lock_check': ('.venv', 'cc', ['--cc', '<cc>'], 'checks profile exclusion across real OS processes'),
     'check_isa_test':           ('.venv', None, [], ''),
     'build_command_test':       ('.venv', 'ninja', [], 'checks command arguments through Ninja'),
     'compile_budget_test':      ('.venv', None, [], ''),
