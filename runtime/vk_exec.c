@@ -779,6 +779,9 @@ void vk_exec_pass_begin(VkExec *ex) {
     VkRenderingAttachmentInfo ca[8], da = {0}, sa = {0};
     uint32_t dummies = 0;   // null_attach: empty slots below this get a dummy (the pipelines' colorAttachmentCount)
     VkImageView dummy = VK_NULL_HANDLE;
+    VkImageView hud_alpha = vk_dlaa_hud_alpha(ex);
+    if (hud_alpha != ex->hud_alpha) ex->pipe_gen++;
+    ex->hud_alpha = hud_alpha;
     if (vk_caps.null_attach)
         for (uint32_t i = 0; i < ex->pass_ncolor; i++)
             if (ex->color[i].image) dummies = i + 1;
@@ -808,6 +811,11 @@ void vk_exec_pass_begin(VkExec *ex) {
         if (d->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) da = a;
         if (d->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) sa = a;
     }
+    if (hud_alpha) {
+        ca[1] = (VkRenderingAttachmentInfo){.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+                                           .imageView = hud_alpha, .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
+                                           .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
+    }
     // The start mark goes between the barrier and vkCmdBeginRendering, its end right after vkCmdEndRendering
     // (vk_exec_pass_end): outside the pass, and without breaking it.
     VkPassMark *m = ex->mark = vk_pass_mark_begin(ex->cb, VK_MARK_PASS, ex->fence);
@@ -823,7 +831,7 @@ void vk_exec_pass_begin(VkExec *ex) {
         ex->mark_draws0 = ex->fr.draws;
     }
     VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, {ex->pass_w, ex->pass_h}},
-                          .layerCount = ex->pass_layers, .colorAttachmentCount = ex->pass_ncolor,
+                          .layerCount = ex->pass_layers, .colorAttachmentCount = ex->pass_ncolor + (hud_alpha != VK_NULL_HANDLE),
                           .pColorAttachments = ca,
                           .pDepthAttachment = ex->pass_depth ? &da : NULL,
                           .pStencilAttachment = ex->pass_stencil ? &sa : NULL};

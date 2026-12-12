@@ -39,6 +39,8 @@ void vk_dlaa_frame(void);
 extern int vk_dlaa_fg_on;
 void vk_dlaa_hud(VkExec *ex);
 int vk_dlaa_hud_plan(const VkExec *ex, VkExecJob *j);
+VkImageView vk_dlaa_hud_alpha(const VkExec *ex);
+void vk_dlaa_hud_alpha_invalidate(void);
 void vk_dlaa_sub_end(VkExec *ex);
 // vk_exec_draw.c, each draw before its fixed state is recorded: notes the scene camera block (vk_dlaa_draw), and moves
 // the viewport of the scene's draws by the frame's jitter (vk_dlaa_viewport, when the viewport is recorded).

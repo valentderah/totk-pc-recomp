@@ -31,6 +31,7 @@
 #include "vk_exec.h"
 #include "vk_ffx.h"
 #include "vk_fg.h"
+#include "vk_dlssg.h"
 #include "vk_fsr3.h"
 #include "vk_rec.h"
 #include "dlaa_mv_spv.h"
@@ -382,6 +383,9 @@ static struct {
     int fg_hdr;                  // the swapchain was HDR10 then: the float picture is interpolated, not the window texture
     float cam_dr[2];             // the viewport depth range of the draw cam_addr was noted at
     int fg_mv_ok;                // the SDK prepared from the frame's motion image (fg_motion, fg_prepare)
+    int sl_ok;                   // DLSS frame generation tagged this frame's inputs (dlssg_tag): its HUD-less copy may go
+    VkImageView hud_alpha;
+    VkImage hud_alpha_target;
     int fsr;                     // the AMD FSR engine (UPSCALER_FSR3 or UPSCALER_FSR4, picked at start), 0: DLSS
     // The scene depth as it is before the first pass into the lit scene (depth_snapshot, "motion depth")
     VkImage zc;
@@ -1261,7 +1265,7 @@ void vk_dlaa_game_present(void) {
     // frame generation stops while a menu's background (the map, the pause menu; AppMap_00 is open all through play:
     // the minimap) or a loading or event fade is up (the game's screens, read on its thread);
     // the frame after it starts without history
-    if (!vk_fg_active()) return;
+    if (!vk_fg_active() && !vk_dlssg_live()) return;
     static const char *const ui[] = {"AppMenuBG_00", "LoadingFade_00", "EventFade_00"};
     static int last = -1;
     int m = 0;
@@ -1270,6 +1274,7 @@ void vk_dlaa_game_present(void) {
                           m & 4 ? "event fade" : "", m ? "" : "none (frame generation may run)");
     last = m;
     vk_fg_menu(m != 0);
+    vk_dlssg_menu(m != 0);
 }
 
 // The game's thread, after a 64-byte memcpy: lr is the copy's return address into the game, dst where it copied to, off
@@ -1531,6 +1536,9 @@ static void fg_prepare(VkExec *ex, const struct Size *e, const VkExecTarget *z, 
 }
 
 // dst: the target DLSS's picture goes to, NULL for the light target itself (DLAA in place).
+static void dlssg_tag(VkExec *ex, const VkExecTarget *z, VkImageView zv, struct Size *e, uint32_t w, uint32_t h,
+                      int reset, float jx, float jy);
+
 static void evaluate(VkExec *ex, const VkExecTarget *dst) {
     const VkExecTarget *t = &D.color, *z;
     VkExecTarget zt;
@@ -1575,12 +1583,13 @@ static void evaluate(VkExec *ex, const VkExecTarget *dst) {
     VkImageView cv = vk_exec_target_view(t->img, t->format, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, t->level,
                                          t->base_layer, 1, 0);
     struct Snap *mk = !D.fsr && D.mv_samp ? mask_pass(cb, cv, w, h) : NULL;   // a bias mask is DLSS's only
-    if (D.fg) fg_prepare(ex, e, z, &cam, jx, jy, D.reset || cut || !rows);
+    if (D.fg && !vk_dlssg_available()) fg_prepare(ex, e, z, &cam, jx, jy, D.reset || cut || !rows);   // DLSS-G tags below
     int timed = T.on > 0 && T.used[T.slot];   // mv_pass began this frame's slot
     if (timed) times_mark(cb, T_DL0);
     uint64_t c0 = timed ? kern_now_ns() : 0;
     rec_drain();   // NGX and FSR record into the command buffer themselves: the recorder thread must have made every call
     if (timed) T.cpu_drain += kern_now_ns() - c0;
+    dlssg_tag(ex, z, zv, e, w, h, D.reset, jx, jy);   // DLSS frame generation's inputs, before DLSS reads them
     if (D.fsr) {
         if (!fsr_evaluate(ex, e, t, z, ow, oh, jx, jy, timed, &cam)) return;
         goto engine_done;
@@ -1933,6 +1942,24 @@ int vk_dlaa_plan(const VkExec *ex, VkExecJob *j) {
 // rule's state (hud, hud_wait, fin, hud_t, win) is the submitting thread's alone, scan or sequential replay, so a
 // frame may mix chunked submissions and others; what a record leaves for a later point (fg_mv_ok, fg_pic's image) is
 // read only by later records and after the chunks are done.
+// DLSS frame generation (vk_dlssg.cpp): the frame's constants and its depth and motion vectors, at the scene's end
+// in either path (fg_motion with DLSS off, evaluate with DLSS on: jitter jx, jy in render pixels). The recorder is
+// drained first: Streamline records its copies into cb itself.
+static void dlssg_tag(VkExec *ex, const VkExecTarget *z, VkImageView zv, struct Size *e, uint32_t w, uint32_t h,
+                      int reset, float jx, float jy) {
+    if (!vk_dlssg_available()) return;
+    const float *cam = D.cam_addr ? (const float *)vk_usnap_bytes(D.cam_addr, 11 * 16) : NULL;
+    if (!cam) return;
+    unsigned o[2], sc[2];
+    res_sizes(o, sc);
+    VkFgScene s = {.depth = z->image, .mv = e->mv, .w = w, .h = h, .ow = o[0], .oh = o[1]};
+    int cut = vk_fg_camera(cam, nvn_depth_minus_w(), D.cam_dr, &s);
+    s.reset = reset || cut;
+    rec_drain();
+    D.sl_ok = vk_dlssg_tag(ex->cb, vk_reflex_submit_id(), &s, zv, e->mv_view, cam, nvn_depth_minus_w(), jx, jy);
+    vk_exec_draw_new_cb(ex);
+}
+
 static void fg_motion(VkExec *ex) {
     const VkExecTarget *t = &D.color, *z = &D.depth;
     uint32_t w = t->width, h = t->height;
@@ -1969,6 +1996,13 @@ static void fg_motion(VkExec *ex) {
     }
     vk_fg_mark(cb, FG_T_MV1);
     s.reset = !have || cut;
+    if (vk_dlssg_available()) {   // DLSS-G in place of FSR 3: its own constants and tags, nothing to generate here
+        dlssg_tag(ex, z, zv, e, w, h, s.reset, 0.0f, 0.0f);
+        D.fg_mv_ok = 0;
+        ex->recorded += 4;
+        vk_exec_draw_new_cb(ex);
+        return;
+    }
     D.fg_mv_ok = vk_fg_prepare(cb, &s);
     ex->recorded += 6;
     vk_exec_draw_new_cb(ex);   // the passes bound pipelines and descriptors of their own: the next draw binds everything again
@@ -1997,7 +2031,10 @@ static int hud_rule(const VkExec *ex, int prepared, const VkExecTarget *lit, VkE
     res_sizes(o, sc);
     if (c->width != o[0] || c->height != o[1]) return 0;
     if (D.hud) {   // after the picture: the copy into the window texture
-        if (rgba8(c->format)) D.win = *c, D.fin = 1;
+        if (rgba8(c->format)) {
+            D.win = *c, D.fin = 1;
+            if (D.hud_alpha) vk_dlssg_ui_alpha_finish(vk_reflex_submit_id());   // DLSS-G: the HUD's opacity is drawn
+        }
         return 0;
     }
     // a scene of another width than the output reaches it through the game's scaling draw: a smaller one (an upscaler's
@@ -2020,19 +2057,43 @@ static int hud_rule(const VkExec *ex, int prepared, const VkExecTarget *lit, VkE
     return 1;
 }
 
-static void hud_copy(VkExec *ex, const VkExecTarget *p) {
+// 1 when DLSS frame generation took the copy (its HUD opacity may then be drawn, vk_dlaa_hud).
+static int hud_copy(VkExec *ex, const VkExecTarget *p) {
     vk_exec_barrier(ex);   // what drew the picture is done
-    vk_fg_hudless(ex->cb, p->image, p->format, p->level, p->base_layer, p->width, p->height, D.fg_hdr);
+    int sl = 0;
+    if (D.sl_ok)   // DLSS frame generation: the copy for the present thread, which makes it like the back buffer
+        sl = vk_dlssg_hudless_capture(ex->cb, vk_reflex_submit_id(), p->image, p->format, p->level, p->base_layer,
+                                      p->width, p->height);
+    else
+        vk_fg_hudless(ex->cb, p->image, p->format, p->level, p->base_layer, p->width, p->height, D.fg_hdr);
     ex->recorded += 4;
     vk_exec_draw_new_cb(ex);   // the copy's draw bound a pipeline, a descriptor and the viewport of its own
+    return sl;
+}
+
+// DLSS frame generation's HUD opacity: the HUD's draws into the target the picture was taken before (vk_dlaa_hud) also
+// write their alpha into D.hud_alpha (vk_pipeline.c spirv_hud_alpha), until the copy into the window texture.
+VkImageView vk_dlaa_hud_alpha(const VkExec *ex) {
+    return !ex->chunked && D.sl_ok && !D.fin && ex->pass_ncolor == 1 && !ex->depth.image &&
+           ex->color[0].image == D.hud_alpha_target && !ex->color[0].level && !ex->color[0].base_layer &&
+           ex->pass_layers == 1 && ex->pass_samples <= 1 ? D.hud_alpha : VK_NULL_HANDLE;
+}
+
+void vk_dlaa_hud_alpha_invalidate(void) {
+    D.hud_alpha = VK_NULL_HANDLE;
 }
 
 void vk_dlaa_hud(VkExec *ex) {
     VkExecTarget p;
-    if (ex->chunked || !hud_rule(ex, D.fg_mv_ok, &D.color, &p)) return;
+    if (ex->chunked || !hud_rule(ex, D.fg_mv_ok || D.sl_ok, &D.color, &p)) return;
     uint64_t c0 = kern_now_ns();
+    VkImage hud = ex->color[0].image;
+    int layered = ex->pass_layers != 1 || ex->color[0].base_layer;
     vk_exec_pass_end(ex);
-    hud_copy(ex, &p);
+    if (hud_copy(ex, &p) && !D.fin && !layered) {
+        D.hud_alpha = vk_dlssg_ui_alpha_begin(ex->cb, vk_reflex_submit_id(), p.width, p.height);
+        D.hud_alpha_target = hud;
+    }
     ex->dirty = VK_EXEC_DIRTY_ALL;
     vk_exec_pass_begin(ex);
     vk_fg_cpu(kern_now_ns() - c0);
@@ -2047,7 +2108,7 @@ int vk_dlaa_hud_plan(const VkExec *ex, VkExecJob *j) {
 }
 
 void vk_dlaa_sub_end(VkExec *ex) {
-    if (!D.fin || D.gen) return;
+    if (!D.fin || D.gen || D.sl_ok) return;   // DLSS-G generates in Streamline's present
     D.gen = 1;
     uint64_t c0 = kern_now_ns();
     if (D.fin_scan) target_now(&D.win);
@@ -2081,7 +2142,7 @@ void vk_dlaa_sub_end(VkExec *ex) {
 void vk_dlaa_exec(VkExec *ex, const VkExecJob *j) {
     VkExecTarget t = j->scene;
     if (j->kind == VK_JOB_FG_HUD) {
-        if (!D.fg_mv_ok) return;
+        if (!D.fg_mv_ok && !D.sl_ok) return;
         uint64_t c0 = kern_now_ns();
         target_now(&t);
         D.fg_pic = t;   // vk_dlaa_sub_end compares the image the copy was taken from
@@ -2169,7 +2230,13 @@ void vk_dlaa_frame(void) {
         static int said;
         if (!said) said = 1, rt_log("fg: frame generation off while DLSS runs");
     }
-    D.bloom = D.hud = D.hud_wait = D.fin = D.fin_scan = D.gen = D.fg_mv_ok = 0;
+    // DLSS frame generation reads the scene's end: with DLSS on its point does (evaluate), with it off the scene is
+    // followed as for FSR 3's (fg_motion). Either way the scene is followed to the HUD's first draw (vk_dlaa_hud) for
+    // the HUD-less picture.
+    if (vk_dlssg_available()) fg = 1;
+    vk_dlssg_frame();
+    D.bloom = D.hud = D.hud_wait = D.fin = D.fin_scan = D.gen = D.fg_mv_ok = D.sl_ok = 0;
+    vk_dlaa_hud_alpha_invalidate();
     if (on != D.on || fg != D.fg) {
         if (on != D.on)
             rt_log("dlaa: %s%s%s", on ? "on" : "off", on && fsr ? " with " : "",

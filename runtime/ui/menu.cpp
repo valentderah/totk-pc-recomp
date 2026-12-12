@@ -47,6 +47,7 @@ extern "C" {
 #include "sysinfo.h"
 #include "ui/menu.h"
 #include "ui_text.h"
+#include "vk_dlssg.h"
 // host.h and vk.h pull in cpu.h, which is C only: the functions the menu needs from them, as declared there.
 void rt_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void vk_queue_lock(void);
@@ -910,8 +911,18 @@ static void row_play_time(void) {
 static void tab_game(float scale) {
     opt_begin("##game", scale);
     row_fps_limit();
-    static const UiTextId frame_gen[] = {UI_MENU_FRAME_GEN_OFF, UI_MENU_FRAME_GEN_FSR3};
-    opt_choice("TOTK_FRAME_GEN", UI_MENU_FRAME_GEN, frame_gen, 2, UI_MENU_FRAME_GEN_DESC);
+    static const UiTextId frame_gen[] = {UI_MENU_FRAME_GEN_OFF, UI_MENU_FRAME_GEN_FSR3, UI_MENU_FRAME_GEN_DLSSG};
+    opt_choice("TOTK_FRAME_GEN", UI_MENU_FRAME_GEN, frame_gen, 3, UI_MENU_FRAME_GEN_DESC);
+#ifdef _WIN32
+    if (!strcmp(cfg_value("TOTK_FRAME_GEN"), "dlssg")) {
+        static const char *const values[] = {"2", "3", "4", "5", "6"};
+        static const char *const names[] = {"2x", "3x", "4x", "5x", "6x"};
+        constexpr unsigned count = sizeof values / sizeof values[0];
+        unsigned max = vk_dlssg_max_multiplier();
+        unsigned n = max >= 2 && max - 1 < count ? max - 1 : count;
+        opt_choice_list("TOTK_DLSSG_FRAMES", UI_MENU_DLSSG_MULTIPLIER, values, names, n, UI_MENU_DLSSG_MULTIPLIER_DESC);
+    }
+#endif
     opt_toggle("TOTK_FRAME_QUEUE", UI_MENU_FRAME_QUEUE, UI_MENU_FRAME_QUEUE_DESC);
     row_game_lang();
     static const UiTextId mode[] = {UI_MENU_MODE_DOCKED, UI_MENU_MODE_HANDHELD};
@@ -1669,15 +1680,16 @@ static uint64_t g_perf_last_ns, g_perf_win_ns, g_perf_max_ns;
 static int g_perf_frames;
 static char g_perf_text[96];
 
-// Frame generation shows more pictures than the game draws (vk_backend.c present_pair): the presents a second over the
-// last half second while it runs, else 0. The overlay's frame counts stay the frames the game drew. (PR #1089's
+// Frame generation shows more pictures than the game draws (FSR 3: vk_backend.c present_pair; DLSS-G: the pictures
+// Streamline reports, vk_dlssg.cpp vk_dlssg_before_present): the pictures a second over the last half second while it
+// runs, else 0. The overlay's frame counts stay the frames the game drew. (PR #1089's
 // shown_tick, by xellow78-lgtm.)
 static double g_shown_fps;
 
 static void shown_tick(uint64_t now) {
     static uint64_t t0, n0;
     uint64_t n = gfx_presents_shown();
-    int live = gfx_frame_gen_live();
+    int live = gfx_frame_gen_live() || vk_dlssg_generating();   // FSR 3 (the port presents the pictures) or DLSS-G
     if (!live || !t0 || now - t0 > 2000000000ull) {
         t0 = now, n0 = n;
         if (!live) g_shown_fps = 0;

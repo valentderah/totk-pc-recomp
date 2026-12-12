@@ -126,6 +126,9 @@ static const char *const known[] = {
     "DLAA_SURVEY",
     "DLAA_TIMES",
     "DLSS",
+    "DLSSG_FPS",
+    "DLSSG_FRAMES",
+    "DLSSG_VERBOSE",
     "DLSS_CHAR_MASK",
     "DLSS_FIXED_EXPOSURE",
     "DLSS_PRESET",
@@ -454,6 +457,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"FPS60", "frame rate"},
     {"FRAME_QUEUE", "frame rate"},
     {"FRAME_GEN", "frame rate"},
+    {"DLSSG_FRAMES", "frame rate"},
     {"REALTIME", "frame rate"},
     {"CLOTH_REALTIME", "frame rate"},
     {"AI_TURN_FIX", "frame rate"},
@@ -729,7 +733,10 @@ static const CfgMeta metas[] = {
     {"FPS_LIMIT", "60", "30|40|45|60|90|120|144|display", LIVE},
     {"FPS60", "1", "0|1", LIVE},
     {"FRAME_QUEUE", "0", "0|1", LIVE},
-    {"FRAME_GEN", "off", "off|fsr3", LIVE},   // the generator; vk_fg.cpp vk_fg_engine maps it
+    {"FRAME_GEN", "off", "off|fsr3|dlssg", LIVE},   // the generator; vk_fg.cpp vk_fg_engine maps it (dlssg: vk_dlssg.cpp, at start)
+    {"DLSSG_FRAMES", "2", "2|3|4|5|6", RESTART},   // DLSS-G's multiplier
+    {"DLSSG_FPS", "0", "0..500", RESTART},
+    {"DLSSG_VERBOSE", "0", "0|1", RESTART},   // Streamline's log
     {"REALTIME", "1", "0|1", RESTART},
     {"CLOTH_REALTIME", "1", "0|1", RESTART},
     {"MODS_REBUILD", "auto", "auto|off", RESTART},
