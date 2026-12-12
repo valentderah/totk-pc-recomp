@@ -269,6 +269,14 @@ int main(void) {
     run(&g_cheats[g_n - 1], 0);
     assert(u64(heap + 0x128) == 0);
 
+    int before = g_n;
+    load("[first]\rC1030A10\r\r[second]\r\nC2100C00");
+    assert(g_n == before + 2);
+    assert(!strcmp(g_cheats[before].info.name, "first") && g_cheats[before].n == 1);
+    assert(g_cheats[before].words[0] == 0xC1030A10);
+    assert(!strcmp(g_cheats[before + 1].info.name, "second") && g_cheats[before + 1].n == 1);
+    assert(g_cheats[before + 1].words[0] == 0xC2100C00);
+
     puts("cheats_vm_check: runtime/cheats.c ok");
     return 0;
 }
