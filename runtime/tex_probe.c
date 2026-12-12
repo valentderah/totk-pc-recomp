@@ -128,9 +128,10 @@ static int check_box(const nvn_texdesc *d, unsigned lv, unsigned layer) {
     uint8_t *store = malloc(L.size), *want = malloc(L.size), *lin = malloc((size_t)rb * rows * sl);
     for (uint64_t i = 0; i < L.size; i++) store[i] = rnd8();
     uint32_t cols = rb / bpb;
-    for (int k = 0; k < 8; k++) {
+    for (int k = 0; k <= 8; k++) {
         uint32_t bx = rnd8() % cols, bn = 1 + rnd8() % (cols - bx), y = rnd8() % rows, h = 1 + rnd8() % (rows - y);
         uint32_t z = sl > 1 ? rnd8() % sl : 0, x = bx * bpb, wb = bn * bpb;
+        if (k == 8) x = y = 0, wb = rb, h = rows;   // whole slice with padded rows
         size_t pitch = wb + 8;
         uint8_t *box = malloc(pitch * h), *ref = malloc(pitch * h);
         // read
@@ -174,6 +175,8 @@ static int test_box(void) {
         for (unsigned lv = 0; lv < 2; lv++)
             if (check_box(&d2, lv, 0) || check_box(&da, lv, 2) || check_box(&d3, lv, 0)) return 1;
     }
+    nvn_texdesc rgba = {.target = 1, .format = 0x25, .width = 1024, .height = 1024, .depth = 1, .levels = 1};
+    if (check_box(&rgba, 0, 0)) return 1;
     return 0;
 }
 

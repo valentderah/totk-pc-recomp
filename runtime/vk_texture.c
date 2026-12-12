@@ -2628,6 +2628,15 @@ static void write_back_n(Tex **v, int n) {
     }
     for (int i = 0; i < np; i++) {
         WbPart *q = &p[i];
+        // A tightly packed staging copy already has the rows storage_texels
+        // needs. Keep the staging buffer alive until the last row is copied.
+        if (!q->has_chk && !q->ep.t.ib && q->ep.g.row == q->ep.g.wb && q->ep.g.img == q->ep.t.slice) {
+            TexRead *t = &q->ep.t;
+            vmaInvalidateAllocation(vk_ctx()->vma, t->sa, 0, VK_WHOLE_SIZE);
+            storage_texels(&q->e->t, &q->ep.g, &q->ep.r, (uint8_t *)t->stg, 1);
+            if (!q->snap) vmaDestroyBuffer(vk_ctx()->vma, t->sb, t->sa);
+            continue;
+        }
         size_t bytes = q->ep.g.img * (size_t)q->ep.g.nz;
         uint8_t *buf = malloc(bytes);
         if (!buf) {   // waits for memory with the texture lock held, after the release that needs no submit
