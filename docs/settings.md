@@ -14,6 +14,14 @@ Many rows below are developer tools that only act together with another setting 
 
 `tests/settings_doc_check.py` fails when a name in `known[]` (`runtime/cfg.c`) is described neither here nor in `totk.ini.example`, or when a default here differs from the code.
 
+## Ambient occlusion
+
+In F1 → Screen → Graphics, **SSAO (Game)** uses the original game effect at 100% strength and radius. **HBAO+ (Vulkan)** uses a native approximation with 32 radial depth samples and four detail samples. **XeGTAO** evaluates visibility from the game's full-resolution linear depth and uses a depth-aware spatial filter. The Vulkan modes replace SSAO when the game's shadow pre-pass is recognized and the device supports packed scene storage images.
+
+`ao_quality` sets the XeGTAO preset (`low`, `medium`, `high`, or `ultra`) with 4, 8, 18, or 54 depth samples per pixel before filtering, and RTAO's ray count (see below). The menu labels the row **XeGTAO quality** or **RTAO quality** to match the selected mode. High is the default. `ao_strength` scales the effect from 0% to 300%. Set it to 0% to disable ambient occlusion. `ao_radius` scales the search distance from 25% to 300%. The 100% radius is the game's own in SSAO and a one-metre base radius in the Vulkan modes. Strength, radius and quality changes, and switches between the Vulkan modes or back to SSAO, apply live. Switching from SSAO to a Vulkan mode takes effect after a restart (the menu row says so): the scene colour images get the storage usage the Vulkan modes write through only when a Vulkan mode or contact shadows are on at start, since that usage can turn off colour compression on some GPUs. Each Vulkan AO pipeline is built on a background thread through the pipeline cache the first time it is needed, so nothing is built at startup with SSAO; game SSAO stays on for the few frames until it is ready.
+
+Set `rtao_experimental = 1` before startup to make **RTAO (Experimental)** available in the ambient occlusion menu. RTAO traces short rays at half resolution (4, 6, 8 or 12 per pixel for low, medium, high and ultra `ao_quality`) and filters the result with scene depth. While DLSS or frame generation is on, it also blends each pixel with up to ten earlier frames, reprojected through the game's camera. It captures a bounded subset of opaque triangle-list draws. It uses the same live strength and radius settings as the other modes and falls back to XeGTAO when the capture or Vulkan features are unavailable.
+
 ## HUD placement
 
 | Setting | What it does | Effect of changing it | Safety |
@@ -24,6 +32,10 @@ Many rows below are developer tools that only act together with another setting 
 
 | Setting | What it does | Effect of changing it | Safety |
 | --- | --- | --- | --- |
+| `rtao_capture` (default `0`) | `1` runs the bounded geometry and depth diagnostic. | Copies captured vertices and depth for up to four G-buffer passes. | Caution |
+| `rtao_cutout` (default `50`) | Percent of a ray that each layer of cutout geometry (draws whose fragment shader can discard or that use the alpha test: foliage, fences, dithered fades) blocks where the depth buffer does not show it; `0` leaves that geometry out of the capture. Read at start. | The holes the game cuts are not traced, so thin foliage can over- or under-occlude. | Caution |
+| `rtao_debug` (default `0`) | `1` shows the ray-traced occlusion mask while RTAO is selected; `2` shows each pixel's unfiltered hits on opaque geometry in red and on cutout geometry in green; `3` shows how many frames of temporal history each pixel holds (black: none, white: ten). Read at start. | Replaces the opaque scene color with the mask for inspection. | Caution |
+| `rtao_denoise` (default `2`) | Bits for RTAO's temporal history: `1` borrows nearby history when reprojection misses, `2` starts a pixel without history from its neighbourhood's mean, `4` keeps twenty frames instead of ten. Read at start. | Changes how fast grass and foliage settle after motion. | Caution |
 | `astc_time` | `1` times the GPU dispatches of each ASTC texture decode and logs the time per block footprint and the largest call. | Adds GPU timestamp queries around every decode; if the queue has no timestamps or no `hostQueryReset`, the log says the decodes are not timed and nothing is measured. | Caution |
 | `bind_stats` | `1` counts bindings and descriptors per draw of each stage and how much of the bound state changes between draws; with `trace = perf` also the merged uniform copies per submission (sizes, sources, repeats). | Adds per-draw bookkeeping to the render thread and extra log output; frames get slower. | Caution |
 | `bind_why` (default `0`) | `1` with `bind_inc` on counts every descriptor a graphics draw keeps or the first reason it is built again, by kind, and how often whole descriptor sets are reused; logs them every 300 frames. Off by default. | Adds per-descriptor bookkeeping to the render thread and log lines; no effect while `bind_inc` is off. | Caution |

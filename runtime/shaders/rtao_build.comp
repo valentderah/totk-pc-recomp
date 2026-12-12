@@ -1,0 +1,35 @@
+#version 450
+
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) readonly buffer Capture { vec4 clip[]; } captured;
+layout(std430, binding = 1) writeonly buffer Geometry { vec4 position[]; } geometry;
+// triangles: opaque slots from 0; cutout slots from cutout_base (vk_rtao.c SceneBuildParams).
+layout(push_constant) uniform Params { vec4 proj; uint triangles; uint cutout; uint cutout_base; } pc;
+
+bool valid(vec4 p) {
+    return !any(isnan(p)) && !any(isinf(p)) && p.w > 0.0;
+}
+
+vec4 view_position(vec4 p) {
+    return vec4((p.xy + pc.proj.zw * p.w) / pc.proj.xy, -p.w, 0);
+}
+
+void main() {
+    uint triangle = gl_GlobalInvocationID.x;
+    if (triangle >= pc.triangles + pc.cutout) return;
+    if (triangle >= pc.triangles) triangle = pc.cutout_base + (triangle - pc.triangles);
+    uint first = 3u * triangle;
+    vec4 a = captured.clip[first], b = captured.clip[first + 1], c = captured.clip[first + 2];
+    // Missing slots, triangles crossing the eye plane, and triangles wholly beyond 100 m are inactive: ray origins stop
+    // at 80 m (rtao_visibility.comp) and rays at a few metres, so those can never be hit. The first vertex's NaN marks
+    // them for the BLAS, whose build then skips them.
+    if (valid(a) && valid(b) && valid(c) && min(a.w, min(b.w, c.w)) < 100.0) {
+        geometry.position[first] = view_position(a);
+        geometry.position[first + 1] = view_position(b);
+        geometry.position[first + 2] = view_position(c);
+    } else {
+        geometry.position[first] = vec4(uintBitsToFloat(0x7fc00000u), 0, 0, 0);
+        geometry.position[first + 1] = vec4(0);
+        geometry.position[first + 2] = vec4(0);
+    }
+}
