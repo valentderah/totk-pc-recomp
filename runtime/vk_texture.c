@@ -688,7 +688,8 @@ static void destroy_tex(Tex *e) {
     uint64_t pf;
     if (vk_present_reads(e->pub.image, &pf)) {
         static uint64_t n;   // (under the texture lock) logged the 1st, 2nd, 4th, 8th... time
-        if (!(++n & (n - 1)))
+        n++;
+        if (!(n & (n - 1)))
             rt_log("vk: texture %#llx freed while the present of frame %llu may still read its image (%llu times)",
                    (unsigned long long)e->key.addr, (unsigned long long)pf, (unsigned long long)n);
     }
