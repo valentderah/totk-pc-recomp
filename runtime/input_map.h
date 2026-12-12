@@ -52,7 +52,8 @@ enum {
 // north X. Xbox: south A, east B, west X, north Y, as an Xbox pad labels them (cross A, circle B on a PlayStation pad).
 enum { PAD_LAYOUT_NINTENDO, PAD_LAYOUT_XBOX, PAD_LAYOUT_COUNT };
 
-enum { INPUT_BINDING_MAX = 96, INPUT_PAD_BINDING_MAX = 48 };
+// A full action's 96 key and 48 pad entries serialize to less than 2401 bytes with the current names.
+enum { INPUT_BINDING_MAX = 96, INPUT_PAD_BINDING_MAX = 48, INPUT_BINDING_TEXT_MAX = 4096 };
 
 typedef struct { uint8_t key; uint8_t action; } Binding;
 typedef struct { uint8_t pad; uint8_t action; } PadBinding;
@@ -90,6 +91,12 @@ void input_map_configure(void);
 // layout with the Xbox prompts, maps the buttons as "nintendo". Anything else ("auto", NULL) picks Nintendo when the
 // pad's east button is labelled A (a Switch Pro Controller, a GuliKit) and Xbox otherwise.
 int input_pad_layout_pick(const char *setting, int east_labelled_a);
+
+// Whether SDL passes gamepad presses and stick movements to the game while its window has no focus (TOTK_PAD_BACKGROUND,
+// input.c start): "1" on, "0" off. Anything else ("auto", NULL) is on unless Steam started the game: then the focus
+// goes to Steam's overlay and menus (the Quick Access menu in SteamOS's Game Mode), whose gamepad it is while they are
+// open (#1462); elsewhere the gamepad keeps playing while another window has the focus (#971).
+int input_pad_background_pick(const char *setting, int under_steam);
 
 // Button prompts (TOTK_PROMPTS): the controller whose buttons the game's prompts show. Nintendo: the game's own. Xbox:
 // LB RB LT RT, Menu, View and a d-pad cross for the other buttons, and the face buttons named by the label of the
@@ -137,8 +144,8 @@ double input_stick_percent(int32_t x, int32_t y);
 // action's keys (table order) / its gamepad buttons in layout, at most max; returns how many.
 int input_map_keys_of(const InputMap *m, int action, uint8_t *out, int max);
 int input_map_pads_of(const InputMap *m, int action, int layout, uint8_t *out, int max);
-// Key slot (0 or 1) of action becomes key; KEY_NONE clears the slot. A key another action has moves here: returns that
-// action, -1 when none lost it.
+// Key slot (0 or 1) of action becomes key; KEY_NONE clears the slot. The key moves here from every other action that
+// has it. Returns the last action that lost it, -1 when none.
 int input_map_set_key(InputMap *m, int action, int slot, int key);
 // action's gamepad button in layout becomes pad; PAD_NONE clears it. The action that had pad takes action's old button
 // (a swap): returns it, -1 when none. A remapped button is physical, so the face buttons (A B X Y) and the changed actions

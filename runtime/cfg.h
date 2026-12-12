@@ -23,8 +23,9 @@ unsigned cfg_version(void);
 int cfg_from_env(const char *name);
 // 1 when the player set name (the environment or totk.ini), 0 when cfg_get gives a device profile's default or NULL.
 int cfg_is_set(const char *name);
-// The folder size of w x h's shape (cfg.c SHAPED: the closest aspect ratio within 1%, the first of equal ones), the
-// one romfs-patches-<w>x<h> the setup writes for it. 0 for 16:9 and for a shape without a UI layout.
+// The folder size of w x h's shape (cfg.c SHAPED: the closest aspect ratio within 1%, the first of equal ones; an
+// unlisted shape from 4:3 to 32:9 keeps w x h), the one romfs-patches-<w>x<h> the setup writes for it. 0 for 16:9 and
+// for a shape without a UI layout (portrait, narrower than 4:3, wider than 32:9).
 int cfg_shape_size(unsigned w, unsigned h, unsigned out[2]);
 // The size output_res defaults to on this display (its shape, cfg.c screen_default) while the player set no
 // output_res, also when the default stays 1920x1080 because that shape lacks the prompts' folder. The generator the game
@@ -64,7 +65,8 @@ const CfgMeta *cfg_meta_at(int i);
 // prefix, like cfg_get; a name without a row is a bug (rt_fatal). A row with an empty default has no fixed value: its
 // consumer reads cfg_get and keeps its own "unset" branch. An empty value counts as unset.
 const char *cfg_value(const char *name);
-// cfg_value parsed. A set value that does not parse (int: whole string; double: strtod) gives the default's number.
+// cfg_value parsed. Invalid or non-finite values, and integers outside int's range, give the default's number.
+// Finite doubles retain their value, including underflow to zero; consumers apply each setting's range.
 // cfg_bool: "0" is false, anything else true.
 int cfg_int(const char *name);
 double cfg_double(const char *name);

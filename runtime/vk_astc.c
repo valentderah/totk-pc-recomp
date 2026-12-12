@@ -14,6 +14,12 @@
 // blocks go from staging to a device-local scratch buffer, its dispatches write RGBA8 texels behind them, and a
 // buffer-to-image copy puts them into the image; the next chunk reuses the scratch after a barrier. The scratch
 // buffer is freed once the batch completes (vk_defer_buffer).
+//
+// TOTK_ASTC_BAND = 1 (default): a chunk's scratch (blocks, texels and BC3 blocks) stays within BAND_SCRATCH, and a
+// region larger than that is decoded in bands of whole block rows, one after the other, so the scratch comes from the
+// upload scratch pool (vk_memory.c vk_scratch_buffer, buffers up to half its 64 MiB block). A 3000x3000 ASTC 8x8
+// texture needs 43.9 MiB of scratch in one piece: the default pool made a fresh device allocation for it, 18-27 ms of
+// the render thread on an integrated GPU. 0: chunks of up to 32 MiB of texels and one region in one piece, as before.
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -429,9 +435,90 @@ static VkDeviceSize region_bc(const VkAstcRegion *r) { return region_in(r, 4, 4)
 
 typedef struct { uint32_t in_base, out_base, width, height, bx, bslice; } BcPush;   // bc3_encode.comp Params
 
+// TOTK_ASTC_BAND: scratch bytes of a chunk at most (one band of a large region); 20 MiB plus the alignment of the
+// texels and BC3 blocks stays under the scratch pool's 32 MiB limit with room for the deswizzle's scratch beside it.
+#define BAND_SCRATCH (20ull << 20)
+
+static VkDeviceSize region_scratch(const VkAstcRegion *r, uint32_t bw, uint32_t bh, int bc) {
+    return region_in(r, bw, bh) + region_out(r) + (bc ? region_bc(r) : 0);
+}
+
+static int band_on(void) {
+    static int on = -1;
+    int v = __atomic_load_n(&on, __ATOMIC_RELAXED);
+    if (v < 0) __atomic_store_n(&on, v = cfg_bool("TOTK_ASTC_BAND"), __ATOMIC_RELAXED);
+    return v;
+}
+
+// How split_bands cuts r: *per slices and *rows texel rows a part; the number of parts (1: r stays whole).
+static uint32_t band_shape(const VkAstcRegion *r, uint32_t bw, uint32_t bh, int bc, uint32_t *per, uint32_t *rows) {
+    *per = r->slices, *rows = r->h;
+    if (region_scratch(r, bw, bh, bc) <= BAND_SCRATCH) return 1;   // also a region without texels
+    VkAstcRegion one = *r;
+    one.slices = 1;
+    if (region_scratch(&one, bw, bh, bc) <= BAND_SCRATCH) {   // groups of whole slices
+        *per = (uint32_t)(BAND_SCRATCH / region_scratch(&one, bw, bh, bc));
+        return (r->slices + *per - 1) / *per;
+    }
+    uint32_t step = bh;   // bands of block rows in each slice
+    while (bc && step % 4) step += bh;
+    one.h = step;
+    VkDeviceSize m = BAND_SCRATCH / region_scratch(&one, bw, bh, bc);
+    *per = 1, *rows = (uint32_t)(m ? m : 1) * step;
+    return r->slices * ((r->h + *rows - 1) / *rows);
+}
+
+// The regions of rg with every region over BAND_SCRATCH split: into groups of whole slices, and a slice that is still
+// larger into bands of whole block rows (a multiple of 4 rows with bc, so each band's BC3 blocks are the whole region's).
+// A part decodes to the same texels as its place in the whole region: it starts on a block row, its blocks are the
+// region's blocks from there (src), and only the last band can end inside a block, where the region did. The parts
+// keep the region's order and their texels follow one another as the region's did (the readback layout). NULL when
+// no region needs it; else the new array (*pn regions), freed by the caller.
+static VkAstcRegion *split_bands(const VkAstcRegion *rg, int n, uint32_t bw, uint32_t bh, int bc, int *pn) {
+    size_t total = 0;
+    uint32_t per, rows;
+    for (int i = 0; i < n; i++) total += band_shape(&rg[i], bw, bh, bc, &per, &rows);
+    if (total == (size_t)n) return NULL;
+    VkAstcRegion *o = malloc(total * sizeof *o);
+    if (!o) rt_fatal("vk: out of memory (ASTC bands)");
+    int no = 0;
+    for (int i = 0; i < n; i++) {
+        const VkAstcRegion *r = &rg[i];
+        if (band_shape(r, bw, bh, bc, &per, &rows) == 1) {
+            o[no++] = *r;
+            continue;
+        }
+        uint32_t bx = (r->w + bw - 1) / bw, by = (r->h + bh - 1) / bh;
+        for (uint32_t s0 = 0; s0 < r->slices; s0 += per)
+            for (uint32_t y0 = 0; y0 < r->h; y0 += rows) {
+                VkAstcRegion *p = &o[no++];
+                *p = *r;
+                p->slices = r->slices - s0 < per ? r->slices - s0 : per;
+                p->h = r->h - y0 < rows ? r->h - y0 : rows;
+                p->offset.y += (int32_t)y0, p->offset.z += (int32_t)s0;
+                p->src += ((VkDeviceSize)s0 * by + y0 / bh) * bx * 16;
+            }
+    }
+    *pn = no;
+    return o;
+}
+
+// The end of the chunk that starts at region i0: at least one region; with bands, scratch of at most BAND_SCRATCH,
+// else texels of at most CHUNK_OUT.
+static int chunk_end(const VkAstcRegion *rg, int n, int i0, uint32_t bw, uint32_t bh, int bc, int band) {
+    VkDeviceSize out = 0, scr = 0;
+    int i1 = i0;
+    for (; i1 < n; i1++) {
+        VkDeviceSize o = region_out(&rg[i1]), k = region_scratch(&rg[i1], bw, bh, bc);
+        if (i1 > i0 && (band ? scr + k > BAND_SCRATCH : out + o > CHUNK_OUT)) break;
+        out += o, scr += k;
+    }
+    return i1;
+}
+
 int vk_astc_record(VkCommandBuffer cb, VkBuffer src, VkDeviceSize src_size, const VkAstcRegion *rg, int n, uint32_t bw,
                    uint32_t bh, int srgb, int bc, VkImage img, VkImageAspectFlags aspect, VkBuffer readback) {
-    static volatile int32_t n_fail, n_unaligned;
+    static volatile int32_t n_fail, n_unaligned, n_banded;
     (void)src_size;
     VkCtx *c = vk_ctx();
     if (!c || !vk_astc_gpu() || bw < 4 || bh < 4 || bw > 12 || bh > 12) return 0;
@@ -449,17 +536,28 @@ int vk_astc_record(VkCommandBuffer cb, VkBuffer src, VkDeviceSize src_size, cons
                 return 0;
             }
     }
+    const VkAstcRegion *rg0 = rg;   // the caller's regions, for the timing and the region count
+    int n0 = n, band = band_on();
+    VkAstcRegion *banded = band ? split_bands(rg, n, bw, bh, bc, &n) : NULL;
+    if (banded) {
+        if (plat_inc32(&n_banded) <= 16)
+            rt_log("vk: ASTC: %d regions (the first %ux%u, %u slices) decoded as %d parts of at most %llu MiB of scratch "
+                   "(TOTK_ASTC_BAND)", n0, rg0[0].w, rg0[0].h, rg0[0].slices, n,
+                   (unsigned long long)(BAND_SCRATCH >> 20));
+        rg = banded;
+    }
     // chunks of consecutive regions; scratch = the largest chunk's blocks, then its texels, then (bc) its BC3 blocks
-    VkDeviceSize out_total = 0, cap_in = 0, cap_out = 0, cap_bc = 0, ci = 0, co = 0, cb3 = 0;
-    for (int i = 0; i < n; i++) {
-        VkDeviceSize o = region_out(&rg[i]), b = region_in(&rg[i], bw, bh);
-        if (co && co + o > CHUNK_OUT) ci = co = cb3 = 0;
-        ci += b, co += o, cb3 += region_bc(&rg[i]), out_total += o;
+    VkDeviceSize out_total = 0, cap_in = 0, cap_out = 0, cap_bc = 0;
+    for (int i0 = 0, i1; i0 < n; i0 = i1) {
+        i1 = chunk_end(rg, n, i0, bw, bh, bc, band);
+        VkDeviceSize ci = 0, co = 0, cb3 = 0;
+        for (int i = i0; i < i1; i++) ci += region_in(&rg[i], bw, bh), co += region_out(&rg[i]), cb3 += region_bc(&rg[i]);
+        out_total += co;
         if (ci > cap_in) cap_in = ci;
         if (co > cap_out) cap_out = co;
         if (cb3 > cap_bc) cap_bc = cb3;
     }
-    if (!out_total) return 1;
+    if (!out_total) return free(banded), 1;
     VkDeviceSize al = c->props.limits.minStorageBufferOffsetAlignment;   // the texels bind at cap_in, the BC3 blocks after them
     if (al < 16) al = 16;
     cap_in = (cap_in + al - 1) / al * al;
@@ -471,6 +569,7 @@ int vk_astc_record(VkCommandBuffer cb, VkBuffer src, VkDeviceSize src_size, cons
         if (plat_inc32(&n_fail) <= 16)
             rt_log("vk: ASTC scratch buffer of %llu bytes failed: texture left undecoded",
                    (unsigned long long)(cap_in + cap_out));
+        free(banded);
         return 0;
     }
     plat_mutex_lock(&g_lock);
@@ -494,7 +593,7 @@ int vk_astc_record(VkCommandBuffer cb, VkBuffer src, VkDeviceSize src_size, cons
         time_poll_locked(c);
         timed = 1;
         id = ++t_id;
-        t_call[id % TA] = (TCall){.id = id, .w = rg[0].w, .h = rg[0].h, .regions = (uint32_t)n, .fp = fp, .complete = 1};
+        t_call[id % TA] = (TCall){.id = id, .w = rg0[0].w, .h = rg0[0].h, .regions = (uint32_t)n0, .fp = fp, .complete = 1};
         whole = time_slot(id, fp, out_total / 4, 1);
         if (whole < 0) t_call[id % TA].complete = 0;
     }
@@ -513,11 +612,11 @@ int vk_astc_record(VkCommandBuffer cb, VkBuffer src, VkDeviceSize src_size, cons
     VkDeviceSize rb_off = 0;
     int chunks = 0;
     for (int i0 = 0; i0 < n; chunks++) {
-        int i1 = i0;
+        int i1 = chunk_end(rg, n, i0, bw, bh, bc, band);
         VkDeviceSize in = 0, out = 0;
-        for (; i1 < n && (i1 == i0 || out + region_out(&rg[i1]) <= CHUNK_OUT); i1++) {
-            bcp[i1 - i0] = (VkBufferCopy){rg[i1].src, in, region_in(&rg[i1], bw, bh)};
-            in += region_in(&rg[i1], bw, bh), out += region_out(&rg[i1]);
+        for (int i = i0; i < i1; i++) {
+            bcp[i - i0] = (VkBufferCopy){rg[i].src, in, region_in(&rg[i], bw, bh)};
+            in += region_in(&rg[i], bw, bh), out += region_out(&rg[i]);
         }
         vk_crumb(cb, VK_CRUMB_ASTC, ++n_chunks);
         if (chunks)   // the previous chunk's dispatches and image copy are done with the scratch
@@ -598,13 +697,13 @@ int vk_astc_record(VkCommandBuffer cb, VkBuffer src, VkDeviceSize src_size, cons
         t_call[id % TA].chunks = (uint32_t)chunks;
         plat_mutex_unlock(&t_lock);
     }
-    if ((n_dispatch + (uint64_t)n) / 1024 != n_dispatch / 1024 || !n_dispatch) {
+    if ((n_dispatch + (uint64_t)n0) / 1024 != n_dispatch / 1024 || !n_dispatch) {
         rt_log("vk: ASTC: %llu regions, %.1f M texels decoded on the GPU so far",
-               (unsigned long long)(n_dispatch + (uint64_t)n), (double)n_texels / 1e6);
+               (unsigned long long)(n_dispatch + (uint64_t)n0), (double)n_texels / 1e6);
         vk_astc_time_summary();
     }
-    n_dispatch += (uint64_t)n;
-    free(copies), free(bcp);
+    n_dispatch += (uint64_t)n0;
+    free(copies), free(bcp), free(banded);
     vk_defer_buffer(sb, sa);
     return 1;
 }

@@ -3,6 +3,7 @@
 // The software keyboard has every language; the menu has every game language except Portugal's Portuguese and
 // Traditional Chinese (English, Russian, Brazilian Portuguese, Simplified Chinese, German, French, Spanish, Italian,
 // Dutch, Japanese, Korean), and Vietnamese.
+#include <ctype.h>
 #include <stdatomic.h>
 #include <string.h>
 
@@ -40,6 +41,12 @@ typedef struct { const char *lang; const char *const *text; } Row;
 
 static const char *const text_en[UI_TEXT_COUNT] = {
     SWKBD("Text entry", "Enter a name", "Horse", "OK", "Cancel", "Controller: A = OK, B = Cancel"),
+    // The SDL text entry draws with SDL's ASCII debug font, so these three exist in English only (the other rows fall
+    // back to it).
+    [UI_SWKBD_SDL_KEYS_HINT] = "Keys: type, Enter OK, Esc cancel",
+    // The controller lines: the add and delete buttons' labels, then the case switch's and the cancel button's.
+    [UI_SWKBD_SDL_PAD_HINT1] = "Pad: D-pad move  %s add  %s delete",
+    [UI_SWKBD_SDL_PAD_HINT2] = "%s upper/lower  Start OK  %s cancel",
 
     [UI_MENU_TITLE] = "Settings",
     [UI_MENU_TAB_SCREEN] = "Screen", [UI_MENU_TAB_GAME] = "Game", [UI_MENU_TAB_MODS] = "Mods", [UI_MENU_TAB_SOUND] = "Sound",
@@ -49,6 +56,19 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_AFTER_RESTART] = "after restart", [UI_MENU_SET_BY_ENV] = "set by environment variable",
     [UI_MENU_SAVE_FAILED] = "could not save settings",
     [UI_MENU_VERSION] = "TotK Recomp %s, game %s",
+    [UI_MENU_UPDATES] = "Updates",
+    [UI_MENU_UPDATE_DESC] = "Check for a new version of TotK Recomp and choose a release channel.",
+    [UI_MENU_UPDATE_CHECK] = "Check for updates",
+    [UI_MENU_UPDATE_STABLE] = "Stable",
+    [UI_MENU_UPDATE_PREVIEW] = "Preview",
+    [UI_MENU_UPDATE_CHECKING] = "Checking for updates...",
+    [UI_MENU_UPDATE_CURRENT] = "You're up to date.",
+    [UI_MENU_UPDATE_AVAILABLE] = "Update available: %s",
+    [UI_MENU_UPDATE_FAILED] = "Update failed. Check your connection and try again.",
+    [UI_MENU_UPDATE_INSTALL] = "Update",
+    [UI_MENU_UPDATE_WARNING] = "Save your game first. The game will close when the download finishes.",
+    [UI_MENU_UPDATE_DOWNLOAD] = "Downloading...",
+    [UI_MENU_UPDATE_NOTES] = "What's new",
 
     [UI_MENU_FULLSCREEN] = "Fullscreen", [UI_MENU_FULLSCREEN_DESC] = "Fills the screen with the game; F11 toggles it.",
     [UI_MENU_WINDOW_SIZE] = "Window size", [UI_MENU_WINDOW_SIZE_DESC] = "Size of the game window when not fullscreen.",
@@ -96,6 +116,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_MOVIE_ASPECT_KEEP] = "Black bars", [UI_MENU_MOVIE_ASPECT_STRETCH] = "Stretch",
     [UI_MENU_FOV] = "Field of view",
     [UI_MENU_FOV_DESC] = "How much of the world the camera shows, in percent of the game's own. Game versions 1.1.0, 1.2.1 and 1.4.3.",
+    [UI_MENU_VERT_PLUS] = "Keep the 16:9 width",
+    [UI_MENU_VERT_PLUS_DESC] = "On screens narrower than 16:9 (Steam Deck, 16:10, 4:3) the camera shows the same width of the world as at 16:9, and more above and below. No effect at 16:9 or wider.",
     [UI_MENU_SHADOW_RES] = "Shadow map size",
     [UI_MENU_SHADOW_RES_DESC] = "Size of the sun's shadow map. The game's own size changes with the view, down to about 400 "
                                 "near the ground, so leaf shadows look blocky and jump; a fixed size keeps them still and "
@@ -106,7 +128,7 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_ANISO_DESC] = "Anisotropic filtering of surface textures: ground, roads and walls seen at a shallow angle stay sharp into the distance instead of blurring. Game: the level the game asks for, as on the Switch.",
     [UI_MENU_ANISO_GAME] = "Game",
     [UI_MENU_LOD_STEADY] = "Steady detail under load",
-    [UI_MENU_LOD_STEADY_DESC] = "Skips the game's setup for lowering model and texture detail when the frame rate drops, as the emulator mod Disable LOD Quality Reduction does. Game versions 1.2.1 and 1.4.3. Leave it off on weak PCs: there this drop keeps the frame rate up.",
+    [UI_MENU_LOD_STEADY_DESC] = "Skips the game's setup for lowering model and texture detail when the frame rate drops, as the emulator mod Disable LOD Quality Reduction does. Game versions 1.1.0, 1.2.1 and 1.4.3. Leave it off on weak PCs: there this drop keeps the frame rate up.",
     [UI_MENU_SHARPNESS] = "FSR sharpness",
     [UI_MENU_SHARPNESS_DESC] = "Sharpening after FSR scaling; 0 turns it off.",
     [UI_MENU_COLOR] = "Colour",
@@ -153,9 +175,19 @@ static const char *const text_en[UI_TEXT_COUNT] = {
                                   "away. Spreads the shadow map over more ground: raise Shadow resolution with it. "
                                   "Takes effect at the next start.",
     [UI_MENU_GRASS_RANGE] = "Grass range",
-    [UI_MENU_GRASS_RANGE_DESC] = "How far around the camera grass grows (the game's: 62.5 m). Higher keeps the "
-                                 "grass in meadows further out instead of growing it in just in front of you; lower "
-                                 "draws less of it. Takes effect at the next start.",
+    [UI_MENU_GRASS_RANGE_DESC] = "How far around the camera grass grows (the game's: 62.5 m). Higher keeps the grass "
+                                 "in meadows further out instead of growing it in just in front of you; lower draws "
+                                 "less of it. On game version 1.4.3 it also moves where grass blades pop in: blades "
+                                 "reach the square root of the setting as far (twice as far at 400 %), and high values "
+                                 "draw more far grass, which costs CPU and GPU time. Takes effect at the next start.",
+    [UI_MENU_DRAW_DISTANCE] = "Draw distance",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "How far the game keeps static scenery (terrain props, trees, rocks, ruins, caves) alive. "
+                                   "Higher scales the display and load radii (1.20x, 1.35x, 1.50x) and widens the LOD middle "
+                                   "band (50 -> 60, 70, 80 m). Display radius capped at 1000 m; load radius at least 20 m "
+                                   "beyond display and capped at 1050 m. Takes effect at the next start.",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "Subtle (1.20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "Balanced (1.35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "Extended (1.50x)",
     [UI_MENU_DLSS_PRESET] = "DLSS model",
     [UI_MENU_DLSS_PRESET_DESC] = "Which DLSS model runs. Automatic follows NVIDIA's advice per mode: K for DLAA, Quality "
                                  "and Balanced, M for Performance, L for Ultra Performance. J: slightly less ghosting "
@@ -348,7 +380,7 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_STICK_DEADZONE_DESC] = "How far a gamepad stick moves before the game sees it. Raise it if the character or the camera moves on its own: let go of the stick, read \"stick now\" and set the dead zone a few percent above it.",
     [UI_MENU_STICK_DEADZONE_NOW] = "stick now: %.0f %%",
     [UI_MENU_MOUSE_MODE] = "Mouse camera",
-    [UI_MENU_MOUSE_MODE_DESC] = "Direct: the camera turns by how far the mouse moves, as in a PC game, with no stick dead zone or curve (games 1.4.3 and 1.2.1; 1.1.0 uses stick emulation). Stick emulation: the mouse acts as the right stick.",
+    [UI_MENU_MOUSE_MODE_DESC] = "Direct: the camera turns by how far the mouse moves, as in a PC game, with no stick dead zone or curve. Stick emulation: the mouse acts as the right stick.",
     [UI_MENU_MOUSE_STICK] = "Stick emulation",
     [UI_MENU_MOUSE_DIRECT] = "Direct",
     [UI_MENU_MENU_CURSOR] = "Mouse in the game's menus",
@@ -527,6 +559,10 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_REPLAY_WORKERS_NOW] = "now: %s",
     [UI_MENU_TIMER_1MS] = "1 ms Windows timer",
     [UI_MENU_TIMER_1MS_DESC] = "Raises the system timer resolution to 1 ms for steadier frame pacing.",
+    [UI_MENU_SYNC_AHEAD] = "One frame ahead of the GPU",
+    [UI_MENU_SYNC_AHEAD_DESC] = "The game builds the next frame while the graphics card still draws the previous one. More frames per second, one frame more input delay.",
+    [UI_MENU_HOST_CHECKPOINT] = "Quick core hand-over",
+    [UI_MENU_HOST_CHECKPOINT_DESC] = "A game thread gives its virtual core to a more important one as soon as it leaves the port's own code, not at its next system call.",
     [UI_MENU_PIPE_WAIT] = "Waiting draw handling",
     [UI_MENU_PIPE_WAIT_DESC] = "Default keeps the current scheduling with a reserved worker for waiting draws; Old (draw) uses the previous scheduling.",
     [UI_MENU_PIPE_WAIT_DEFAULT] = "Default", [UI_MENU_PIPE_WAIT_DRAW] = "Old (draw)",
@@ -558,12 +594,13 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_FIX_C0_DESC] = "Fills the driver-reserved constant bank c0 (storage sizes, dispatch size, point size, base instance) instead of reading zeros.",
     [UI_MENU_FIX_ZERO] = "Zero new GPU memory",
     [UI_MENU_FIX_ZERO_DESC] = "New GPU memory pools start zero-filled, as Switch memory does.",
-    [UI_MENU_DLAA_EFFECTS_AFTER] = "Fog and particles after DLAA",
-    [UI_MENU_DLAA_EFFECTS_AFTER_DESC] = "With DLAA, fog, dust and other particles are drawn over the picture DLSS has"
-                                        " already smoothed, as the game draws them without DLSS: small particles in "
-                                        "fog (shrines) no longer vanish or leave trails. Off: DLSS also processes "
-                                        "these effects, as before. DLAA mode only; the upscaling DLSS modes always "
-                                        "process them. Applies at once.",
+    [UI_MENU_DLAA_EFFECTS_AFTER] = "Particles after DLAA",
+    [UI_MENU_DLAA_EFFECTS_AFTER_DESC] = "With DLAA, dust and other particles are drawn over the picture DLSS has "
+                                        "already smoothed, as the game draws them without DLSS: small particles in "
+                                        "fog (shrines) no longer vanish or leave trails. The fog and the clouds still "
+                                        "go through DLSS, so distant edges against the sky stay clean. Off: DLSS also "
+                                        "processes the particles, as before. DLAA mode only; the upscaling DLSS modes "
+                                        "always process them. Applies at once.",
     [UI_MENU_DLSS_FIXED_EXPOSURE] = "Fixed DLSS exposure",
     [UI_MENU_DLSS_FIXED_EXPOSURE_DESC] = "DLSS takes the brightness of the game's picture as it is instead of "
                                          "estimating the exposure from each frame: in dark scenes (the Depths) large "
@@ -646,6 +683,31 @@ static const char *const text_en[UI_TEXT_COUNT] = {
                                    "now.",
     [UI_MENU_CHEAT_UNSUPPORTED] = "not supported",
     [UI_MENU_CHEAT_UNSUPPORTED_DESC] = "This cheat cannot be used with this version of the game:",
+    [UI_LW_STAGE_START] = "Getting ready",
+    [UI_LW_STAGE_GPU] = "Starting the graphics",
+    [UI_LW_STAGE_FILES] = "Preparing the game files",
+    [UI_LW_STAGE_SHADERS] = "Loading shaders",
+    [UI_LW_STAGE_PIPELINES] = "Building pipelines",
+    [UI_LW_STAGE_GAME] = "Starting the game",
+    [UI_LW_FAILED] = "The game stopped",
+    [UI_LW_FAILED_HINT] = "The log below says why. Copy it for a bug report, then close this window.",
+    [UI_LW_VERSION] = "v%s · game %s",
+    [UI_LW_COUNT] = "%s of %s",
+    [UI_LW_LEFT_ITEMS] = "%s left",
+    [UI_LW_LEFT_SEC] = "about %d s left",
+    [UI_LW_LEFT_MIN] = "about %d min left",
+    [UI_LW_LEFT_FEW] = "a few seconds left",
+    [UI_LW_ALSO] = "Also: %s",
+    [UI_LW_GAME_SEC] = "The game starts in about %d s",
+    [UI_LW_GAME_MIN] = "The game starts in about %d min",
+    [UI_LW_GAME_SOON] = "The game starts any moment now",
+    [UI_LW_ELAPSED] = "Elapsed %d:%02d",
+    [UI_LW_DETAILS] = "Details",
+    [UI_LW_HIDE] = "Hide details",
+    [UI_LW_COPY] = "Copy log",
+    [UI_LW_COPIED] = "Copied",
+    [UI_LW_CLOSE] = "Close and quit the game",
+    [UI_LW_THOUSANDS] = ",",
     [UI_MENU_CHEATS_REBUILD] = "Rebuild the game now",
     [UI_MENU_CHEATS_REBUILD_DESC] = "Some cheats change the game's code and are not built into it: they are new or "
                                     "edited, or their last rebuild failed or was cancelled. Closes the game; the setup "
@@ -696,6 +758,19 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_AFTER_RESTART] = "после перезапуска", [UI_MENU_SET_BY_ENV] = "задано переменной окружения",
     [UI_MENU_SAVE_FAILED] = "не удалось сохранить настройки",
     [UI_MENU_VERSION] = "TotK Recomp %s, игра %s",
+    [UI_MENU_UPDATES] = "Обновления",
+    [UI_MENU_UPDATE_DESC] = "Проверить обновления TotK Recomp и выбрать канал релизов.",
+    [UI_MENU_UPDATE_CHECK] = "Проверить обновления",
+    [UI_MENU_UPDATE_STABLE] = "Стабильный",
+    [UI_MENU_UPDATE_PREVIEW] = "Предварительный",
+    [UI_MENU_UPDATE_CHECKING] = "Проверка обновлений...",
+    [UI_MENU_UPDATE_CURRENT] = "Установлена последняя версия.",
+    [UI_MENU_UPDATE_AVAILABLE] = "Доступно обновление: %s",
+    [UI_MENU_UPDATE_FAILED] = "Ошибка обновления. Проверьте подключение и повторите попытку.",
+    [UI_MENU_UPDATE_INSTALL] = "Обновить",
+    [UI_MENU_UPDATE_WARNING] = "Сохраните игру. После загрузки обновления игра закроется.",
+    [UI_MENU_UPDATE_DOWNLOAD] = "Загрузка...",
+    [UI_MENU_UPDATE_NOTES] = "Что нового",
 
     [UI_MENU_FULLSCREEN] = "Полный экран", [UI_MENU_FULLSCREEN_DESC] = "Игра на весь экран; F11 переключает режим.",
     [UI_MENU_WINDOW_SIZE] = "Размер окна", [UI_MENU_WINDOW_SIZE_DESC] = "Размер окна игры вне полноэкранного режима.",
@@ -744,6 +819,8 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_MOVIE_ASPECT_KEEP] = "Чёрные полосы", [UI_MENU_MOVIE_ASPECT_STRETCH] = "Растянуть",
     [UI_MENU_FOV] = "Поле зрения",
     [UI_MENU_FOV_DESC] = "Сколько мира показывает камера, в процентах от игрового. Для версий игры 1.1.0, 1.2.1 и 1.4.3.",
+    [UI_MENU_VERT_PLUS] = "Ширина обзора как в 16:9",
+    [UI_MENU_VERT_PLUS_DESC] = "На экранах уже 16:9 (Steam Deck, 16:10, 4:3) камера показывает мир той же ширины, что и в 16:9, и больше сверху и снизу. На 16:9 и шире ничего не меняет.",
     [UI_MENU_SHADOW_RES] = "Размер карты теней",
     [UI_MENU_SHADOW_RES_DESC] = "Размер карты теней от солнца. Собственный размер игры меняется вместе с видом, у земли до "
                                 "примерно 400, поэтому тени листвы выглядят квадратными и дёргаются; постоянный размер делает "
@@ -754,7 +831,7 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_ANISO_DESC] = "Анизотропная фильтрация текстур поверхностей: земля, дороги и стены под острым углом остаются чёткими вдали, а не размываются. Игра: уровень, который запрашивает игра, как на Switch.",
     [UI_MENU_ANISO_GAME] = "Игра",
     [UI_MENU_LOD_STEADY] = "Стабильная детализация под нагрузкой",
-    [UI_MENU_LOD_STEADY_DESC] = "Пропускает настройку игры, снижающую детализацию моделей и текстур при падении частоты кадров, как эмуляторный мод Disable LOD Quality Reduction. Только для версий игры 1.2.1 и 1.4.3. На слабых ПК не включайте: там это снижение и держит частоту кадров.",
+    [UI_MENU_LOD_STEADY_DESC] = "Пропускает настройку игры, снижающую детализацию моделей и текстур при падении частоты кадров, как эмуляторный мод Disable LOD Quality Reduction. Только для версий игры 1.1.0, 1.2.1 и 1.4.3. На слабых ПК не включайте: там это снижение и держит частоту кадров.",
     [UI_MENU_SHARPNESS] = "Резкость FSR",
     [UI_MENU_SHARPNESS_DESC] = "Повышение резкости после масштабирования FSR; 0 выключает его.",
     [UI_MENU_COLOR] = "Цвет",
@@ -803,8 +880,18 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
                                   "разрешение теней. Действует после перезапуска.",
     [UI_MENU_GRASS_RANGE] = "Дальность травы",
     [UI_MENU_GRASS_RANGE_DESC] = "Как далеко вокруг камеры растёт трава (в игре 62,5 м). Выше: трава на лугах видна "
-                                 "дальше и не вырастает прямо перед вами; ниже: травы меньше. Действует после "
-                                 "перезапуска.",
+                                 "дальше и не вырастает прямо перед вами; ниже: травы меньше. В версии игры 1.4.3 "
+                                 "настройка также отодвигает место, где появляются травинки: они видны на корень из "
+                                 "значения дальше (вдвое дальше при 400 %), а высокие значения рисуют больше дальней "
+                                 "травы и нагружают процессор и видеокарту. Действует после перезапуска.",
+    [UI_MENU_DRAW_DISTANCE] = "Дальность отрисовки",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "Как далеко игра сохраняет статичную сцену (объекты ландшафта, деревья, камни, руины, пещеры). "
+                                   "Выше: масштабирует радиусы отображения и загрузки (1,20x, 1,35x, 1,50x) и расширяет "
+                                   "средний LOD-диапазон (50 -> 60, 70, 80 м). Радиус отображения ограничен 1000 м; "
+                                   "радиус загрузки как минимум 20 м за отображением и ограничен 1050 м. Действует после перезапуска.",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "Тонкий (1,20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "Сбалансированный (1,35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "Расширенный (1,50x)",
     [UI_MENU_DLSS_PRESET] = "Модель DLSS",
     [UI_MENU_DLSS_PRESET_DESC] = "Какая модель DLSS работает. «Автоматически» следует совету NVIDIA для каждого режима: K "
                                  "для DLAA, «Качества» и «Баланса», M для «Производительности», L для «Макс. "
@@ -997,7 +1084,7 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_STICK_DEADZONE_DESC] = "Насколько нужно отклонить стик геймпада, чтобы игра это заметила. Увеличьте, если персонаж или камера двигаются сами: отпустите стик, посмотрите «стик сейчас» и поставьте мёртвую зону на несколько процентов выше.",
     [UI_MENU_STICK_DEADZONE_NOW] = "стик сейчас: %.0f %%",
     [UI_MENU_MOUSE_MODE] = "Управление мышью",
-    [UI_MENU_MOUSE_MODE_DESC] = "Прямое: камера поворачивается на столько, на сколько сдвинута мышь, как в играх для ПК, без мёртвой зоны и кривой стика (версии игры 1.4.3 и 1.2.1; на 1.1.0 эмуляция стика). Эмуляция стика: мышь работает как правый стик.",
+    [UI_MENU_MOUSE_MODE_DESC] = "Прямое: камера поворачивается на столько, на сколько сдвинута мышь, как в играх для ПК, без мёртвой зоны и кривой стика. Эмуляция стика: мышь работает как правый стик.",
     [UI_MENU_MOUSE_STICK] = "Эмуляция стика",
     [UI_MENU_MOUSE_DIRECT] = "Прямое",
     [UI_MENU_MENU_CURSOR] = "Мышь в меню игры",
@@ -1180,6 +1267,10 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_REPLAY_WORKERS_NOW] = "сейчас: %s",
     [UI_MENU_TIMER_1MS] = "Таймер Windows 1 мс",
     [UI_MENU_TIMER_1MS_DESC] = "Повышает точность системного таймера до 1 мс для ровного темпа кадров.",
+    [UI_MENU_SYNC_AHEAD] = "На кадр впереди видеокарты",
+    [UI_MENU_SYNC_AHEAD_DESC] = "Игра готовит следующий кадр, пока видеокарта рисует предыдущий. Больше кадров в секунду, на один кадр больше задержка ввода.",
+    [UI_MENU_HOST_CHECKPOINT] = "Быстрая передача ядра",
+    [UI_MENU_HOST_CHECKPOINT_DESC] = "Поток игры отдаёт виртуальное ядро более важному потоку сразу при выходе из кода порта, а не на следующем системном вызове.",
     [UI_MENU_PIPE_WAIT] = "Обработка ожидающих отрисовок",
     [UI_MENU_PIPE_WAIT_DESC] = "«По умолчанию» — текущее планирование с отдельным потоком для ожидающих отрисовок; «Старый способ» — прежнее планирование.",
     [UI_MENU_PIPE_WAIT_DEFAULT] = "По умолчанию", [UI_MENU_PIPE_WAIT_DRAW] = "Старый способ",
@@ -1211,12 +1302,13 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_FIX_C0_DESC] = "Заполняет зарезервированный драйвером банк констант c0 (размеры хранилищ, размер запуска, размер точки, базовый экземпляр) вместо чтения нулей.",
     [UI_MENU_FIX_ZERO] = "Обнулять новую память GPU",
     [UI_MENU_FIX_ZERO_DESC] = "Новые пулы памяти GPU заполняются нулями, как память Switch.",
-    [UI_MENU_DLAA_EFFECTS_AFTER] = "Туман и частицы после DLAA",
-    [UI_MENU_DLAA_EFFECTS_AFTER_DESC] = "С DLAA туман, пыль и другие частицы рисуются поверх картинки, уже сглаженной"
-                                        " DLSS, как игра рисует их без DLSS: мелкие частицы в тумане (святилища) "
-                                        "больше не пропадают и не оставляют шлейфов. Выкл.: DLSS обрабатывает и эти "
-                                        "эффекты, как раньше. Только в режиме DLAA; режимы DLSS с повышением "
-                                        "разрешения обрабатывают их всегда. Применяется сразу.",
+    [UI_MENU_DLAA_EFFECTS_AFTER] = "Частицы после DLAA",
+    [UI_MENU_DLAA_EFFECTS_AFTER_DESC] = "С DLAA пыль и другие частицы рисуются поверх картинки, уже сглаженной DLSS, "
+                                        "как игра рисует их без DLSS: мелкие частицы в тумане (святилища) больше не "
+                                        "пропадают и не оставляют шлейфов. Туман и облака по-прежнему проходят через "
+                                        "DLSS, поэтому далёкие края на фоне неба остаются чистыми. Выкл.: DLSS "
+                                        "обрабатывает и частицы, как раньше. Только в режиме DLAA; режимы DLSS с "
+                                        "повышением разрешения обрабатывают их всегда. Применяется сразу.",
     [UI_MENU_DLSS_FIXED_EXPOSURE] = "Фиксированная экспозиция DLSS",
     [UI_MENU_DLSS_FIXED_EXPOSURE_DESC] = "DLSS берёт яркость картинки игры как есть, а не оценивает экспозицию по "
                                          "каждому кадру: в тёмных сценах (Глубины) большие участки в тумане больше не "
@@ -1300,6 +1392,31 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
                                    "его при следующем запуске (несколько минут), или нажмите «Пересобрать игру сейчас».",
     [UI_MENU_CHEAT_UNSUPPORTED] = "не поддерживается",
     [UI_MENU_CHEAT_UNSUPPORTED_DESC] = "Этот чит нельзя использовать с этой версией игры:",
+    [UI_LW_STAGE_START] = "Подготовка",
+    [UI_LW_STAGE_GPU] = "Запуск графики",
+    [UI_LW_STAGE_FILES] = "Подготовка файлов игры",
+    [UI_LW_STAGE_SHADERS] = "Загрузка шейдеров",
+    [UI_LW_STAGE_PIPELINES] = "Сборка пайплайнов",
+    [UI_LW_STAGE_GAME] = "Запуск игры",
+    [UI_LW_FAILED] = "Игра остановилась",
+    [UI_LW_FAILED_HINT] = "Причина — в логе ниже. Скопируйте его для отчёта об ошибке и закройте это окно.",
+    [UI_LW_VERSION] = "v%s · игра %s",
+    [UI_LW_COUNT] = "%s из %s",
+    [UI_LW_LEFT_ITEMS] = "осталось %s",
+    [UI_LW_LEFT_SEC] = "ещё примерно %d с",
+    [UI_LW_LEFT_MIN] = "ещё примерно %d мин",
+    [UI_LW_LEFT_FEW] = "ещё несколько секунд",
+    [UI_LW_ALSO] = "Параллельно: %s",
+    [UI_LW_GAME_SEC] = "Игра запустится примерно через %d с",
+    [UI_LW_GAME_MIN] = "Игра запустится примерно через %d мин",
+    [UI_LW_GAME_SOON] = "Игра вот-вот запустится",
+    [UI_LW_ELAPSED] = "Прошло %d:%02d",
+    [UI_LW_DETAILS] = "Подробнее",
+    [UI_LW_HIDE] = "Скрыть",
+    [UI_LW_COPY] = "Копировать лог",
+    [UI_LW_COPIED] = "Скопировано",
+    [UI_LW_CLOSE] = "Закрыть и выйти из игры",
+    [UI_LW_THOUSANDS] = " ",
     [UI_MENU_CHEATS_REBUILD] = "Пересобрать игру сейчас",
     [UI_MENU_CHEATS_REBUILD_DESC] = "Некоторые читы меняют код игры и ещё не собраны в неё: они новые или изменены, "
                                     "либо прошлая пересборка не удалась или была отменена. Закрывает игру; установщик "
@@ -1387,6 +1504,19 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_AFTER_RESTART] = "após reiniciar", [UI_MENU_SET_BY_ENV] = "definido por variável de ambiente",
     [UI_MENU_SAVE_FAILED] = "não foi possível salvar as configurações",
     [UI_MENU_VERSION] = "TotK Recomp %s, jogo %s",
+    [UI_MENU_UPDATES] = "Atualizações",
+    [UI_MENU_UPDATE_DESC] = "Verifique se há uma nova versão do TotK Recomp e escolha um canal.",
+    [UI_MENU_UPDATE_CHECK] = "Verificar atualizações",
+    [UI_MENU_UPDATE_STABLE] = "Estável",
+    [UI_MENU_UPDATE_PREVIEW] = "Prévia",
+    [UI_MENU_UPDATE_CHECKING] = "Verificando atualizações...",
+    [UI_MENU_UPDATE_CURRENT] = "Você tem a versão mais recente.",
+    [UI_MENU_UPDATE_AVAILABLE] = "Atualização disponível: %s",
+    [UI_MENU_UPDATE_FAILED] = "Falha na atualização. Verifique a conexão e tente novamente.",
+    [UI_MENU_UPDATE_INSTALL] = "Atualizar",
+    [UI_MENU_UPDATE_WARNING] = "Salve o jogo antes de continuar. O jogo fechará após o download.",
+    [UI_MENU_UPDATE_DOWNLOAD] = "Baixando...",
+    [UI_MENU_UPDATE_NOTES] = "Novidades",
 
     [UI_MENU_FULLSCREEN] = "Tela cheia", [UI_MENU_FULLSCREEN_DESC] = "O jogo ocupa a tela inteira; F11 alterna.",
     [UI_MENU_WINDOW_SIZE] = "Tamanho da janela",
@@ -1633,6 +1763,10 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_REPLAY_WORKERS_NOW] = "agora: %s",
     [UI_MENU_TIMER_1MS] = "Timer do Windows de 1 ms",
     [UI_MENU_TIMER_1MS_DESC] = "Aumenta a resolução do timer do sistema para 1 ms, para um ritmo de quadros mais estável.",
+    [UI_MENU_SYNC_AHEAD] = "Um quadro à frente da GPU",
+    [UI_MENU_SYNC_AHEAD_DESC] = "O jogo prepara o próximo quadro enquanto a placa de vídeo ainda desenha o anterior. Mais quadros por segundo, um quadro a mais de atraso na entrada.",
+    [UI_MENU_HOST_CHECKPOINT] = "Troca rápida de núcleo",
+    [UI_MENU_HOST_CHECKPOINT_DESC] = "Uma thread do jogo cede seu núcleo virtual a uma mais importante assim que sai do código do port, e não na próxima chamada de sistema.",
     [UI_MENU_PIPE_WAIT] = "Tratamento de desenhos em espera",
     [UI_MENU_PIPE_WAIT_DESC] = "Padrão mantém o agendamento atual, com um worker reservado para desenhos em espera; Antigo (draw) usa o agendamento anterior.",
     [UI_MENU_PIPE_WAIT_DEFAULT] = "Padrão", [UI_MENU_PIPE_WAIT_DRAW] = "Antigo (draw)",
@@ -1666,12 +1800,14 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_FIX_C0_DESC] = "Preenche o banco de constantes c0 reservado ao driver (tamanhos de armazenamento, tamanho do dispatch, tamanho do ponto, instância base) em vez de ler zeros.",
     [UI_MENU_FIX_ZERO] = "Zerar memória nova da GPU",
     [UI_MENU_FIX_ZERO_DESC] = "Novos pools de memória da GPU começam zerados, como a memória do Switch.",
-    [UI_MENU_DLAA_EFFECTS_AFTER] = "Névoa e partículas após o DLAA",
-    [UI_MENU_DLAA_EFFECTS_AFTER_DESC] = "Com DLAA, a névoa, a poeira e outras partículas são desenhadas sobre a "
-                                        "imagem já suavizada pelo DLSS, como o jogo as desenha sem DLSS: partículas "
-                                        "pequenas na névoa (santuários) não somem mais nem deixam rastros. Desligado:"
-                                        " o DLSS também processa esses efeitos, como antes. Só no modo DLAA; os modos"
-                                        " de DLSS que aumentam a resolução sempre os processam. Aplica-se na hora.",
+    [UI_MENU_DLAA_EFFECTS_AFTER] = "Partículas após o DLAA",
+    [UI_MENU_DLAA_EFFECTS_AFTER_DESC] = "Com DLAA, a poeira e outras partículas são desenhadas sobre a imagem já "
+                                        "suavizada pelo DLSS, como o jogo as desenha sem DLSS: partículas pequenas na "
+                                        "névoa (santuários) não somem mais nem deixam rastros. A névoa e as nuvens "
+                                        "continuam passando pelo DLSS, então as bordas distantes contra o céu ficam "
+                                        "limpas. Desligado: o DLSS também processa as partículas, como antes. Só no "
+                                        "modo DLAA; os modos de DLSS que aumentam a resolução sempre as processam. "
+                                        "Aplica-se na hora.",
     [UI_MENU_DLSS_FIXED_EXPOSURE] = "Exposição fixa do DLSS",
     [UI_MENU_DLSS_FIXED_EXPOSURE_DESC] = "O DLSS usa o brilho da imagem do jogo como ele é, em vez de estimar a "
                                          "exposição a cada quadro: em cenas escuras (as Profundezas), grandes áreas com "
@@ -1740,6 +1876,8 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_FOV] = "Campo de visão",
     [UI_MENU_FOV_DESC] = "Quanto do mundo a câmera mostra, em porcentagem do original do jogo. Nas versões 1.1.0, 1.2.1 e 1.4.3 "
                          "do jogo.",
+    [UI_MENU_VERT_PLUS] = "Manter a largura de 16:9",
+    [UI_MENU_VERT_PLUS_DESC] = "Em telas mais estreitas que 16:9 (Steam Deck, 16:10, 4:3), a câmera mostra a mesma largura do mundo que em 16:9, e mais acima e abaixo. Sem efeito em 16:9 ou mais largo.",
     [UI_MENU_SHADOW_RES] = "Tamanho do mapa de sombras",
     [UI_MENU_SHADOW_RES_DESC] = "Tamanho do mapa de sombras do sol. O tamanho do jogo muda com a vista, até cerca de "
                                 "400 perto do chão, então as sombras das folhas ficam quadriculadas e pulam; um "
@@ -1755,7 +1893,7 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_LOD_STEADY] = "Detalhe estável sob carga",
     [UI_MENU_LOD_STEADY_DESC] = "Pula a configuração do jogo que reduz o detalhe de modelos e texturas quando a taxa "
                                 "de quadros cai, como faz o mod de emulador Disable LOD Quality Reduction. Só nas "
-                                "versões 1.2.1 e 1.4.3 do jogo. Deixe desligado em PCs fracos: lá essa redução mantém a taxa de quadros.",
+                                "versões 1.1.0, 1.2.1 e 1.4.3 do jogo. Deixe desligado em PCs fracos: lá essa redução mantém a taxa de quadros.",
     [UI_MENU_COLOR] = "Cor",
     [UI_MENU_COLOR_PRESET] = "Perfil de cor",
     [UI_MENU_COLOR_PRESET_DESC] = "Define os quatro valores abaixo. Vívido: mais contraste e saturação, sombras um "
@@ -1803,7 +1941,7 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation",
     [UI_MENU_PROMPTS_PC] = "PC",
     [UI_MENU_MOUSE_MODE] = "Câmera com o mouse",
-    [UI_MENU_MOUSE_MODE_DESC] = "Direta: a câmera gira o quanto o mouse se move, como num jogo de PC, sem zona morta nem curva do analógico (jogos 1.4.3 e 1.2.1; o 1.1.0 usa a emulação do analógico). Emulação do analógico: o mouse age como o analógico direito.",
+    [UI_MENU_MOUSE_MODE_DESC] = "Direta: a câmera gira o quanto o mouse se move, como num jogo de PC, sem zona morta nem curva do analógico. Emulação do analógico: o mouse age como o analógico direito.",
     [UI_MENU_MOUSE_STICK] = "Emulação do analógico",
     [UI_MENU_MOUSE_DIRECT] = "Direta",
     [UI_MENU_MENU_CURSOR] = "Mouse nos menus do jogo",
@@ -1913,7 +2051,19 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_GRASS_RANGE] = "Alcance da grama",
     [UI_MENU_GRASS_RANGE_DESC] = "Até onde a grama cresce ao redor da câmera (62,5 m no jogo). Mais alto mantém a "
                                  "grama dos campos mais longe em vez de ela surgir logo à sua frente; mais baixo "
-                                 "desenha menos grama. Vale no próximo início.",
+                                 "desenha menos grama. Na versão 1.4.3 do jogo também afasta o ponto onde as folhas de "
+                                 "grama surgem: elas vão a raiz quadrada do valor mais longe (o dobro a 400 %), e "
+                                 "valores altos desenham mais grama distante, o que custa tempo de CPU e de GPU. Vale "
+                                 "no próximo início.",
+    [UI_MENU_DRAW_DISTANCE] = "Alcance de renderização",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "Até onde objetos estáticos do cenário (árvores, rochas, ruínas e cavernas) "
+                                   "permanecem visíveis. Níveis mais altos aumentam a distância de exibição e "
+                                   "carregamento (1,20x, 1,35x, 1,50x) e ampliam a faixa de LOD médio (de 50 para 60, "
+                                   "70 ou 80 m), com limite de 1000 m para exibição e 1050 m para carregamento. Vale "
+                                   "no próximo início.",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "Sutil (1,20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "Equilibrado (1,35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "Estendido (1,50x)",
     [UI_MENU_CONTACT_SHADOWS] = "Sombras de contato",
     [UI_MENU_CONTACT_SHADOWS_DESC] = "Pequenas sombras do sol que os mapas de sombra não pegam: nos pés, sob pedras, "
                                      "na grama e em dobras. Traçadas na tela depois da iluminação. Vale no próximo "
@@ -1987,6 +2137,31 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
                                    "Recompilar o jogo agora.",
     [UI_MENU_CHEAT_UNSUPPORTED] = "não suportado",
     [UI_MENU_CHEAT_UNSUPPORTED_DESC] = "Este cheat não pode ser usado com esta versão do jogo:",
+    [UI_LW_STAGE_START] = "Preparando",
+    [UI_LW_STAGE_GPU] = "Iniciando os gráficos",
+    [UI_LW_STAGE_FILES] = "Preparando os arquivos do jogo",
+    [UI_LW_STAGE_SHADERS] = "Carregando shaders",
+    [UI_LW_STAGE_PIPELINES] = "Montando pipelines",
+    [UI_LW_STAGE_GAME] = "Iniciando o jogo",
+    [UI_LW_FAILED] = "O jogo parou",
+    [UI_LW_FAILED_HINT] = "O motivo está no log abaixo. Copie-o para um relatório de erro e feche esta janela.",
+    [UI_LW_VERSION] = "v%s · jogo %s",
+    [UI_LW_COUNT] = "%s de %s",
+    [UI_LW_LEFT_ITEMS] = "faltam %s",
+    [UI_LW_LEFT_SEC] = "cerca de %d s restantes",
+    [UI_LW_LEFT_MIN] = "cerca de %d min restantes",
+    [UI_LW_LEFT_FEW] = "alguns segundos restantes",
+    [UI_LW_ALSO] = "Também: %s",
+    [UI_LW_GAME_SEC] = "O jogo começa em cerca de %d s",
+    [UI_LW_GAME_MIN] = "O jogo começa em cerca de %d min",
+    [UI_LW_GAME_SOON] = "O jogo vai começar a qualquer momento",
+    [UI_LW_ELAPSED] = "Decorrido %d:%02d",
+    [UI_LW_DETAILS] = "Detalhes",
+    [UI_LW_HIDE] = "Ocultar detalhes",
+    [UI_LW_COPY] = "Copiar log",
+    [UI_LW_COPIED] = "Copiado",
+    [UI_LW_CLOSE] = "Fechar e sair do jogo",
+    [UI_LW_THOUSANDS] = ".",
     [UI_MENU_CHEATS_REBUILD] = "Recompilar o jogo agora",
     [UI_MENU_CHEATS_REBUILD_DESC] = "Alguns cheats alteram o código do jogo e ainda não foram compilados nele: são "
                                     "novos ou editados, ou a última recompilação falhou ou foi cancelada. Fecha o "
@@ -2079,6 +2254,19 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_SET_BY_ENV] = "由环境变量设定",
     [UI_MENU_SAVE_FAILED] = "无法保存设置",
     [UI_MENU_VERSION] = "TotK Recomp %s，游戏 %s",
+    [UI_MENU_UPDATES] = "更新",
+    [UI_MENU_UPDATE_DESC] = "检查 TotK Recomp 是否有新版本并选择更新通道。",
+    [UI_MENU_UPDATE_CHECK] = "检查更新",
+    [UI_MENU_UPDATE_STABLE] = "稳定版",
+    [UI_MENU_UPDATE_PREVIEW] = "预览版",
+    [UI_MENU_UPDATE_CHECKING] = "正在检查更新...",
+    [UI_MENU_UPDATE_CURRENT] = "已是最新版本。",
+    [UI_MENU_UPDATE_AVAILABLE] = "发现新版本：%s",
+    [UI_MENU_UPDATE_FAILED] = "更新失败。请检查网络连接后重试。",
+    [UI_MENU_UPDATE_INSTALL] = "更新",
+    [UI_MENU_UPDATE_WARNING] = "请先保存游戏。下载完成后游戏将关闭。",
+    [UI_MENU_UPDATE_DOWNLOAD] = "正在下载...",
+    [UI_MENU_UPDATE_NOTES] = "更新内容",
     [UI_MENU_FULLSCREEN] = "全屏",
     [UI_MENU_FULLSCREEN_DESC] = "游戏铺满屏幕；按 F11 切换。",
     [UI_MENU_WINDOW_SIZE] = "窗口大小",
@@ -2140,6 +2328,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_FOV] = "视野",
     [UI_MENU_FOV_DESC] = "镜头能看到多大范围，以游戏自身视野的百分比表示。"
                           "支持游戏版本 1.1.0、1.2.1 和 1.4.3。",
+    [UI_MENU_VERT_PLUS] = "保持 16:9 宽度",
+    [UI_MENU_VERT_PLUS_DESC] = "在比 16:9 更窄的屏幕上（Steam Deck、16:10、4:3），镜头显示与 16:9 相同宽度的世界，上下显示更多。16:9 或更宽的屏幕没有变化。",
     [UI_MENU_SHARPNESS] = "FSR 锐度",
     [UI_MENU_SHARPNESS_DESC] = "FSR 缩放后的锐化强度；0 为关闭。",
     [UI_MENU_COLOR] = "色彩",
@@ -2416,6 +2606,10 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_REPLAY_WORKERS_NOW] = "当前：%s",
     [UI_MENU_TIMER_1MS] = "1 ms Windows 计时器",
     [UI_MENU_TIMER_1MS_DESC] = "将系统计时器精度提高到 1 ms，使帧间隔更平稳。",
+    [UI_MENU_SYNC_AHEAD] = "领先 GPU 一帧",
+    [UI_MENU_SYNC_AHEAD_DESC] = "游戏在显卡仍在绘制上一帧时就开始准备下一帧。帧率更高，输入延迟多一帧。",
+    [UI_MENU_HOST_CHECKPOINT] = "快速交出核心",
+    [UI_MENU_HOST_CHECKPOINT_DESC] = "游戏线程一离开移植层代码就把虚拟核心让给更重要的线程，而不是等到下一次系统调用。",
     [UI_MENU_PIPE_WAIT] = "等待中绘制的处理",
     [UI_MENU_PIPE_WAIT_DESC] = "默认保留当前调度，并为等待中的绘制预留一个工作线程；"
                                "旧版（绘制）沿用先前的调度。",
@@ -2467,10 +2661,10 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
                             "基础实例），而不是读取零值。",
     [UI_MENU_FIX_ZERO] = "清零新的 GPU 内存",
     [UI_MENU_FIX_ZERO_DESC] = "新的 GPU 内存池初始内容为零，与 Switch 内存一致。",
-    [UI_MENU_DLAA_EFFECTS_AFTER] = "DLAA 之后绘制雾和粒子",
-    [UI_MENU_DLAA_EFFECTS_AFTER_DESC] = "开启 DLAA 时，雾、灰尘和其他粒子绘制在 DLSS 已平滑的画面之上，与游戏不用 DLSS 时的"
-                                        "绘制方式相同：雾中的细小粒子（神庙中）不再消失，也不再留下拖影。关闭：DLSS 也处理这些效果，与以"
-                                        "前相同。仅用于 DLAA 模式；提升分辨率的 DLSS 模式始终处理它们。立即生效。",
+    [UI_MENU_DLAA_EFFECTS_AFTER] = "DLAA 之后绘制粒子",
+    [UI_MENU_DLAA_EFFECTS_AFTER_DESC] = "开启 DLAA 时，灰尘和其他粒子绘制在 DLSS 已平滑的画面之上，与游戏不用 DLSS "
+                                        "时的绘制方式相同：雾中的细小粒子（神庙中）不再消失，也不再留下拖影。雾和云仍由 DLSS 处理，因此远处与天空相接的边缘保持干净。关闭：DLSS "
+                                        "也处理这些粒子，与以前相同。仅用于 DLAA 模式；提升分辨率的 DLSS 模式始终处理它们。立即生效。",
     [UI_MENU_DLSS_FIXED_EXPOSURE] = "固定 DLSS 曝光",
     [UI_MENU_DLSS_FIXED_EXPOSURE_DESC] = "DLSS 直接使用游戏画面的亮度，而不是逐帧自行估算曝光：在暗场景（地底）中，"
                                          "镜头移动时大片雾中区域不再忽暗忽亮一帧。关闭：DLSS 自行估算曝光，与以前相同。立即生效。",
@@ -2571,7 +2765,7 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_ANISO_GAME] = "游戏",
     [UI_MENU_LOD_STEADY] = "负载下保持细节",
     [UI_MENU_LOD_STEADY_DESC] = "跳过游戏在帧率下降时降低模型和纹理细节的设置，与模拟器模组 Disable LOD Quality "
-                                "Reduction 的作用相同。仅适用于游戏版本 1.2.1 和 1.4.3。低配电脑请勿开启：在那里正是这种降低维持了帧率。",
+                                "Reduction 的作用相同。仅适用于游戏版本 1.1.0、1.2.1 和 1.4.3。低配电脑请勿开启：在那里正是这种降低维持了帧率。",
     [UI_MENU_HDR_GROUP] = "HDR",
     [UI_MENU_HDR] = "HDR 输出",
     [UI_MENU_HDR_DESC] = "在 HDR 显示器上呈现明亮的高光。需要在 Windows 中开启 HDR（“使用 HDR”），或使用带色彩管理的 Wayland 合成器；否则画面保持 "
@@ -2593,7 +2787,7 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation",
     [UI_MENU_PROMPTS_PC] = "PC",
     [UI_MENU_MOUSE_MODE] = "鼠标视角",
-    [UI_MENU_MOUSE_MODE_DESC] = "直接：镜头按鼠标移动的距离转动，与电脑游戏相同，没有摇杆死区和响应曲线（游戏 1.4.3 和 1.2.1；1.1.0 使用摇杆模拟）。摇杆模拟：鼠标相当于右摇杆。",
+    [UI_MENU_MOUSE_MODE_DESC] = "直接：镜头按鼠标移动的距离转动，与电脑游戏相同，没有摇杆死区和响应曲线。摇杆模拟：鼠标相当于右摇杆。",
     [UI_MENU_MOUSE_STICK] = "摇杆模拟",
     [UI_MENU_MOUSE_DIRECT] = "直接",
     [UI_MENU_MENU_CURSOR] = "在游戏菜单中使用鼠标",
@@ -2682,7 +2876,13 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_SHADOW_RANGE] = "阴影级联范围",
     [UI_MENU_SHADOW_RANGE_DESC] = "把阴影变柔和的分界（游戏中为 20、40、80 和 160 米）推得更远。阴影贴图会覆盖更大的地面，请同时提高阴影分辨率。下次启动时生效。",
     [UI_MENU_GRASS_RANGE] = "草地范围",
-    [UI_MENU_GRASS_RANGE_DESC] = "镜头周围长草的距离（游戏中为 62.5 米）。调高后草地延伸得更远，不会在你面前才长出来；调低则少画一些草。下次启动时生效。",
+    [UI_MENU_GRASS_RANGE_DESC] = "镜头周围长草的距离（游戏中为 62.5 米）。调高后草地延伸得更远，不会在你面前才长出来；调低则少画一些草。在游戏 1.4.3 版本中，它还会推远草叶突然出现的位置：草叶可见距离为设定值的平方根倍（400% 时为两倍），"
+                                 "设定值较高时会绘制更多远处的草，占用更多 CPU 和 GPU 时间。下次启动时生效。",
+    [UI_MENU_DRAW_DISTANCE] = "绘制距离",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "游戏保留静态场景（地形道具、树木、岩石、废墟、洞穴）的距离。调高后缩放显示与加载半径（1.20x、1.35x、1.50x）并扩展中间 LOD 带（50 -> 60、70、80 米）。显示半径上限 1000 米；加载半径至少比显示半径多 20 米且上限 1050 米。下次启动时生效。",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "微弱 (1.20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "平衡 (1.35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "扩展 (1.50x)",
     [UI_MENU_CONTACT_SHADOWS] = "接触阴影",
     [UI_MENU_CONTACT_SHADOWS_DESC] = "阴影贴图遗漏的细小太阳阴影：脚下、石头下、草丛和褶皱中。在光照之后于屏幕空间追踪。下次启动时生效。",
     [UI_MENU_PCSS] = "柔和阴影",
@@ -2744,6 +2944,31 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_CHEAT_REBUILD_DESC] = "此金手指修改游戏代码，并且是在游戏构建后新增或修改的。游戏会在下次启动时把它构建进去（几分钟），也可以使用“立即重新构建游戏”。",
     [UI_MENU_CHEAT_UNSUPPORTED] = "不支持",
     [UI_MENU_CHEAT_UNSUPPORTED_DESC] = "此金手指不能用于此游戏版本：",
+    [UI_LW_STAGE_START] = "准备中",
+    [UI_LW_STAGE_GPU] = "启动图形",
+    [UI_LW_STAGE_FILES] = "准备游戏文件",
+    [UI_LW_STAGE_SHADERS] = "加载着色器",
+    [UI_LW_STAGE_PIPELINES] = "构建管线",
+    [UI_LW_STAGE_GAME] = "启动游戏",
+    [UI_LW_FAILED] = "游戏已停止",
+    [UI_LW_FAILED_HINT] = "原因见下方日志。复制日志用于错误报告，然后关闭此窗口。",
+    [UI_LW_VERSION] = "v%s · 游戏 %s",
+    [UI_LW_COUNT] = "%s / %s",
+    [UI_LW_LEFT_ITEMS] = "剩余 %s",
+    [UI_LW_LEFT_SEC] = "还需约 %d 秒",
+    [UI_LW_LEFT_MIN] = "还需约 %d 分钟",
+    [UI_LW_LEFT_FEW] = "还需几秒",
+    [UI_LW_ALSO] = "同时：%s",
+    [UI_LW_GAME_SEC] = "约 %d 秒后启动游戏",
+    [UI_LW_GAME_MIN] = "约 %d 分钟后启动游戏",
+    [UI_LW_GAME_SOON] = "游戏即将启动",
+    [UI_LW_ELAPSED] = "已用时 %d:%02d",
+    [UI_LW_DETAILS] = "详细信息",
+    [UI_LW_HIDE] = "隐藏详细信息",
+    [UI_LW_COPY] = "复制日志",
+    [UI_LW_COPIED] = "已复制",
+    [UI_LW_CLOSE] = "关闭并退出游戏",
+    [UI_LW_THOUSANDS] = ",",
     [UI_MENU_CHEATS_REBUILD] = "立即重新构建游戏",
     [UI_MENU_CHEATS_REBUILD_DESC] = "有些金手指会修改游戏代码，但尚未构建进游戏：它们是新增或修改的，或上次重新构建失败或被取消。将关闭游戏；安装程序会把它们构建进去（几分钟）并重新启动游戏。上次存档之后的进度会丢失。",
     [UI_MENU_MODS_EXEFS_UNSUPPORTED] = "此模组修改游戏代码（exefs）的方式本移植无法应用，因此整个模组保持关闭。打开下方它的“不带代码使用 ...”开关即可使用其余部分。%s",
@@ -2789,6 +3014,19 @@ static const char *const text_de[UI_TEXT_COUNT] = {
     [UI_MENU_SET_BY_ENV] = "durch Umgebungsvariable gesetzt",
     [UI_MENU_SAVE_FAILED] = "Einstellungen konnten nicht gespeichert werden",
     [UI_MENU_VERSION] = "TotK Recomp %s, Spiel %s",
+    [UI_MENU_UPDATES] = "Updates",
+    [UI_MENU_UPDATE_DESC] = "Nach einer neuen Version von TotK Recomp suchen und den Update-Kanal wählen.",
+    [UI_MENU_UPDATE_CHECK] = "Nach Updates suchen",
+    [UI_MENU_UPDATE_STABLE] = "Stabil",
+    [UI_MENU_UPDATE_PREVIEW] = "Vorschau",
+    [UI_MENU_UPDATE_CHECKING] = "Suche nach Updates...",
+    [UI_MENU_UPDATE_CURRENT] = "Die Version ist aktuell.",
+    [UI_MENU_UPDATE_AVAILABLE] = "Update verfügbar: %s",
+    [UI_MENU_UPDATE_FAILED] = "Update fehlgeschlagen. Prüfe die Verbindung und versuche es erneut.",
+    [UI_MENU_UPDATE_INSTALL] = "Aktualisieren",
+    [UI_MENU_UPDATE_WARNING] = "Speichere zuerst deinen Spielstand. Nach dem Download wird das Spiel geschlossen.",
+    [UI_MENU_UPDATE_DOWNLOAD] = "Download läuft...",
+    [UI_MENU_UPDATE_NOTES] = "Neuerungen",
     [UI_MENU_FULLSCREEN] = "Vollbild",
     [UI_MENU_FULLSCREEN_DESC] = "Das Spiel füllt den Bildschirm; F11 schaltet um.",
     [UI_MENU_WINDOW_SIZE] = "Fenstergröße",
@@ -2852,6 +3090,8 @@ static const char *const text_de[UI_TEXT_COUNT] = {
     [UI_MENU_MOVIE_ASPECT_STRETCH] = "Strecken",
     [UI_MENU_FOV] = "Sichtfeld",
     [UI_MENU_FOV_DESC] = "Wie viel von der Welt die Kamera zeigt, in Prozent des Spielwerts. Nur Spielversion 1.4.3.",
+    [UI_MENU_VERT_PLUS] = "16:9-Breite behalten",
+    [UI_MENU_VERT_PLUS_DESC] = "Auf Bildschirmen, die schmaler als 16:9 sind (Steam Deck, 16:10, 4:3), zeigt die Kamera dieselbe Breite der Welt wie bei 16:9 und mehr darüber und darunter. Bei 16:9 oder breiter ohne Wirkung.",
     [UI_MENU_SHADOW_RES] = "Größe der Schattenkarte",
     [UI_MENU_SHADOW_RES_DESC] = "Größe der Schattenkarte der Sonne. Die Größe des Spiels ändert sich mit der Ansicht, "
                                 "bis etwa 400 nahe am Boden, daher wirken Blätterschatten klotzig und springen; eine "
@@ -2866,7 +3106,7 @@ static const char *const text_de[UI_TEXT_COUNT] = {
     [UI_MENU_LOD_STEADY] = "Konstante Details unter Last",
     [UI_MENU_LOD_STEADY_DESC] = "Überspringt die Vorkehrung des Spiels, Modell- und Texturdetails zu senken, wenn die "
                                 "Bildrate fällt, wie es der Emulator-Mod Disable LOD Quality Reduction tut. "
-                                "Spielversionen 1.2.1 und 1.4.3. Auf schwachen PCs ausgeschaltet lassen: Dort hält "
+                                "Spielversionen 1.1.0, 1.2.1 und 1.4.3. Auf schwachen PCs ausgeschaltet lassen: Dort hält "
                                 "diese Absenkung die Bildrate oben.",
     [UI_MENU_SHARPNESS] = "FSR-Schärfe",
     [UI_MENU_SHARPNESS_DESC] = "Nachschärfen nach der FSR-Skalierung; 0 schaltet es aus.",
@@ -2923,7 +3163,18 @@ static const char *const text_de[UI_TEXT_COUNT] = {
     [UI_MENU_GRASS_RANGE] = "Grasreichweite",
     [UI_MENU_GRASS_RANGE_DESC] = "Wie weit um die Kamera herum Gras wächst (im Spiel 62,5 m). Höher hält das Gras auf "
                                  "Wiesen weiter draußen, statt es erst direkt vor dir wachsen zu lassen; niedriger "
-                                 "zeichnet weniger davon. Wirkt beim nächsten Start.",
+                                 "zeichnet weniger davon. In Spielversion 1.4.3 verschiebt es auch die Stelle, an der "
+                                 "Grashalme auftauchen: Sie reichen um die Wurzel des Werts weiter (bei 400 % doppelt "
+                                 "so weit), und hohe Werte zeichnen mehr fernes Gras, was CPU- und GPU-Zeit kostet. "
+                                 "Wirkt beim nächsten Start.",
+    [UI_MENU_DRAW_DISTANCE] = "Zeichendistanz",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "Wie weit das Spiel statische Szenerie (Geländeobjekte, Bäume, Felsen, Ruinen, Höhlen) "
+                                   "lädt. Höher skaliert Anzeige- und Laderadius (1,20x, 1,35x, 1,50x) und verbreitert "
+                                   "das mittlere LOD-Band (50 -> 60, 70, 80 m). Anzeigeradius max. 1000 m; Laderadius "
+                                   "mind. 20 m über Anzeigeradius und max. 1050 m. Wirkt beim nächsten Start.",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "Subtil (1,20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "Ausgewogen (1,35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "Erweitert (1,50x)",
     [UI_MENU_DLSS_PRESET] = "DLSS-Modell",
     [UI_MENU_DLSS_PRESET_DESC] = "Welches DLSS-Modell läuft. Automatisch folgt der Empfehlung von NVIDIA je Modus: K "
                                  "für DLAA, Qualität und Ausgewogen, M für Leistung, L für Ultra-Leistung. J: etwas "
@@ -3162,8 +3413,7 @@ static const char *const text_de[UI_TEXT_COUNT] = {
     [UI_MENU_STICK_DEADZONE_NOW] = "Stick jetzt: %.0f %%",
     [UI_MENU_MOUSE_MODE] = "Mauskamera",
     [UI_MENU_MOUSE_MODE_DESC] = "Direkt: Die Kamera dreht sich so weit, wie sich die Maus bewegt, wie in einem "
-                                "PC-Spiel, ohne Totzone oder Kurve des Sticks (Spiel 1.4.3 und 1.2.1; 1.1.0 nutzt die "
-                                "Stick-Emulation). Stick-Emulation: Die Maus wirkt wie der rechte Stick.",
+                                "PC-Spiel, ohne Totzone oder Kurve des Sticks. Stick-Emulation: Die Maus wirkt wie der rechte Stick.",
     [UI_MENU_MOUSE_STICK] = "Stick-Emulation",
     [UI_MENU_MOUSE_DIRECT] = "Direkt",
     [UI_MENU_MENU_CURSOR] = "Maus in den Spielmenüs",
@@ -3451,6 +3701,10 @@ static const char *const text_de[UI_TEXT_COUNT] = {
     [UI_MENU_REPLAY_WORKERS_NOW] = "jetzt: %s",
     [UI_MENU_TIMER_1MS] = "Windows-Timer mit 1 ms",
     [UI_MENU_TIMER_1MS_DESC] = "Erhöht die Auflösung des Systemtimers auf 1 ms für gleichmäßigere Bildzeiten.",
+    [UI_MENU_SYNC_AHEAD] = "Ein Bild vor der GPU",
+    [UI_MENU_SYNC_AHEAD_DESC] = "Das Spiel baut das nächste Bild, während die Grafikkarte noch das vorige zeichnet. Mehr Bilder pro Sekunde, ein Bild mehr Eingabeverzögerung.",
+    [UI_MENU_HOST_CHECKPOINT] = "Schnelle Kernübergabe",
+    [UI_MENU_HOST_CHECKPOINT_DESC] = "Ein Spiel-Thread gibt seinen virtuellen Kern an einen wichtigeren ab, sobald er den Code des Ports verlässt, nicht erst beim nächsten Systemaufruf.",
     [UI_MENU_PIPE_WAIT] = "Umgang mit wartenden Draws",
     [UI_MENU_PIPE_WAIT_DESC] = "Standard behält die aktuelle Zeitplanung mit einem reservierten Worker für wartende "
                                "Draws; Alt (Draw) verwendet die vorherige Zeitplanung.",
@@ -3503,13 +3757,14 @@ static const char *const text_de[UI_TEXT_COUNT] = {
                             "Punktgröße, Basisinstanz), statt Nullen zu lesen.",
     [UI_MENU_FIX_ZERO] = "Neuen GPU-Speicher nullen",
     [UI_MENU_FIX_ZERO_DESC] = "Neue GPU-Speicherpools beginnen mit Nullen gefüllt, wie Switch-Speicher.",
-    [UI_MENU_DLAA_EFFECTS_AFTER] = "Nebel und Partikel nach DLAA",
-    [UI_MENU_DLAA_EFFECTS_AFTER_DESC] = "Mit DLAA werden Nebel, Staub und andere Partikel über das bereits von DLSS "
+    [UI_MENU_DLAA_EFFECTS_AFTER] = "Partikel nach DLAA",
+    [UI_MENU_DLAA_EFFECTS_AFTER_DESC] = "Mit DLAA werden Staub und andere Partikel über das bereits von DLSS "
                                         "geglättete Bild gezeichnet, so wie das Spiel sie ohne DLSS zeichnet: Kleine "
                                         "Partikel im Nebel (Schreine) verschwinden nicht mehr und ziehen keine Spuren "
-                                        "mehr. Aus: DLSS verarbeitet auch diese Effekte, wie bisher. Nur im "
-                                        "DLAA-Modus; die hochskalierenden DLSS-Modi verarbeiten sie immer. Wirkt "
-                                        "sofort.",
+                                        "mehr. Nebel und Wolken gehen weiterhin durch DLSS, sodass ferne Kanten vor "
+                                        "dem Himmel sauber bleiben. Aus: DLSS verarbeitet auch die Partikel, wie "
+                                        "bisher. Nur im DLAA-Modus; die hochskalierenden DLSS-Modi verarbeiten sie "
+                                        "immer. Wirkt sofort.",
     [UI_MENU_DLSS_FIXED_EXPOSURE] = "Feste DLSS-Belichtung",
     [UI_MENU_DLSS_FIXED_EXPOSURE_DESC] = "DLSS nimmt die Helligkeit des Spielbilds, wie sie ist, statt die Belichtung "
                                          "aus jedem Bild zu schätzen: In dunklen Szenen (Untergrund) werden große "
@@ -3667,6 +3922,33 @@ static const char *const text_de[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_CODE_OVERRIDDEN] = "%u seiner Codepatch-Stellen werden von %s überschrieben, das weiter oben in der "
                                      "Liste steht.",
     [UI_MENU_MODS_OVERRIDES_CODE] = "Er überschreibt %u Codepatch-Stellen von %s, das weiter unten in der Liste steht.",
+    // The loading window (loadwin_win.c)
+    [UI_LW_STAGE_START] = "Wird vorbereitet",
+    [UI_LW_STAGE_GPU] = "Grafik wird gestartet",
+    [UI_LW_STAGE_FILES] = "Spieldateien werden vorbereitet",
+    [UI_LW_STAGE_SHADERS] = "Shader werden geladen",
+    [UI_LW_STAGE_PIPELINES] = "Pipelines werden erstellt",
+    [UI_LW_STAGE_GAME] = "Spiel wird gestartet",
+    [UI_LW_FAILED] = "Das Spiel wurde beendet",
+    [UI_LW_FAILED_HINT] = "Das Protokoll unten nennt den Grund. Kopiere es für einen Fehlerbericht und schließe dann dieses "
+                          "Fenster.",
+    [UI_LW_VERSION] = "v%s · Spiel %s",
+    [UI_LW_COUNT] = "%s von %s",
+    [UI_LW_LEFT_ITEMS] = "noch %s",
+    [UI_LW_LEFT_SEC] = "noch etwa %d s",
+    [UI_LW_LEFT_MIN] = "noch etwa %d min",
+    [UI_LW_LEFT_FEW] = "noch wenige Sekunden",
+    [UI_LW_ALSO] = "Außerdem: %s",
+    [UI_LW_GAME_SEC] = "Das Spiel startet in etwa %d s",
+    [UI_LW_GAME_MIN] = "Das Spiel startet in etwa %d min",
+    [UI_LW_GAME_SOON] = "Das Spiel startet gleich",
+    [UI_LW_ELAPSED] = "Vergangen %d:%02d",
+    [UI_LW_DETAILS] = "Details",
+    [UI_LW_HIDE] = "Details ausblenden",
+    [UI_LW_COPY] = "Protokoll kopieren",
+    [UI_LW_COPIED] = "Kopiert",
+    [UI_LW_CLOSE] = "Schließen und Spiel beenden",
+    [UI_LW_THOUSANDS] = ".",
 };
 
 // French
@@ -3692,6 +3974,19 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
     [UI_MENU_SET_BY_ENV] = "fixé par une variable d'environnement",
     [UI_MENU_SAVE_FAILED] = "impossible d'enregistrer les paramètres",
     [UI_MENU_VERSION] = "TotK Recomp %s, jeu %s",
+    [UI_MENU_UPDATES] = "Mises à jour",
+    [UI_MENU_UPDATE_DESC] = "Rechercher une nouvelle version de TotK Recomp et choisir un canal de mise à jour.",
+    [UI_MENU_UPDATE_CHECK] = "Vérifier les mises à jour",
+    [UI_MENU_UPDATE_STABLE] = "Stable",
+    [UI_MENU_UPDATE_PREVIEW] = "Aperçu",
+    [UI_MENU_UPDATE_CHECKING] = "Recherche de mises à jour...",
+    [UI_MENU_UPDATE_CURRENT] = "Votre version est à jour.",
+    [UI_MENU_UPDATE_AVAILABLE] = "Mise à jour disponible : %s",
+    [UI_MENU_UPDATE_FAILED] = "Échec de la mise à jour. Vérifiez votre connexion et réessayez.",
+    [UI_MENU_UPDATE_INSTALL] = "Mettre à jour",
+    [UI_MENU_UPDATE_WARNING] = "Sauvegardez votre partie. Le jeu se fermera à la fin du téléchargement.",
+    [UI_MENU_UPDATE_DOWNLOAD] = "Téléchargement...",
+    [UI_MENU_UPDATE_NOTES] = "Nouveautés",
     [UI_MENU_FULLSCREEN] = "Plein écran",
     [UI_MENU_FULLSCREEN_DESC] = "Le jeu remplit l'écran ; F11 bascule.",
     [UI_MENU_WINDOW_SIZE] = "Taille de la fenêtre",
@@ -3756,6 +4051,8 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
     [UI_MENU_FOV] = "Champ de vision",
     [UI_MENU_FOV_DESC] = "La part du monde que montre la caméra, en pourcentage de celle du jeu. Version 1.4.3 du jeu "
                          "uniquement.",
+    [UI_MENU_VERT_PLUS] = "Garder la largeur 16:9",
+    [UI_MENU_VERT_PLUS_DESC] = "Sur les écrans plus étroits que 16:9 (Steam Deck, 16:10, 4:3), la caméra montre la même largeur du monde qu'en 16:9, et davantage au-dessus et en dessous. Sans effet en 16:9 ou plus large.",
     [UI_MENU_SHADOW_RES] = "Taille de la carte d'ombres",
     [UI_MENU_SHADOW_RES_DESC] = "Taille de la carte d'ombres du soleil. La taille du jeu change avec la vue, jusqu'à "
                                 "environ 400 près du sol, si bien que les ombres des feuilles paraissent pixelisées "
@@ -3770,7 +4067,7 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
     [UI_MENU_LOD_STEADY] = "Détails stables sous charge",
     [UI_MENU_LOD_STEADY_DESC] = "Ignore le mécanisme du jeu qui réduit les détails des modèles et des textures quand "
                                 "la fréquence d'images baisse, comme le fait le mod d'émulateur Disable LOD Quality "
-                                "Reduction. Versions 1.2.1 et 1.4.3 du jeu. Laissez-le désactivé sur les PC peu "
+                                "Reduction. Versions 1.1.0, 1.2.1 et 1.4.3 du jeu. Laissez-le désactivé sur les PC peu "
                                 "puissants : cette baisse y maintient la fréquence d'images.",
     [UI_MENU_SHARPNESS] = "Netteté FSR",
     [UI_MENU_SHARPNESS_DESC] = "Accentuation après la mise à l'échelle FSR ; 0 la désactive.",
@@ -3829,7 +4126,18 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
     [UI_MENU_GRASS_RANGE] = "Portée de l'herbe",
     [UI_MENU_GRASS_RANGE_DESC] = "Jusqu'où l'herbe pousse autour de la caméra (dans le jeu : 62,5 m). Plus haut garde "
                                  "l'herbe des prairies plus loin au lieu de la faire pousser juste devant vous ; plus "
-                                 "bas en dessine moins. Prend effet au prochain démarrage.",
+                                 "bas en dessine moins. Dans la version 1.4.3 du jeu, il recule aussi l'endroit où les "
+                                 "brins d'herbe apparaissent : ils portent la racine carrée du réglage plus loin (deux "
+                                 "fois plus loin à 400 %), et les valeurs élevées dessinent plus d'herbe lointaine, ce "
+                                 "qui coûte du temps CPU et GPU. Prend effet au prochain démarrage.",
+    [UI_MENU_DRAW_DISTANCE] = "Distance de rendu",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "Jusqu'où le jeu garde le décor statique (objets de terrain, arbres, rochers, ruines, grottes). "
+                                   "Plus haut met à l'échelle les rayons d'affichage et de chargement (1,20x, 1,35x, 1,50x) et "
+                                   "élargit la bande LOD moyenne (50 -> 60, 70, 80 m). Rayon d'affichage max 1000 m ; rayon "
+                                   "de chargement au moins 20 m au-delà et max 1050 m. Prend effet au prochain démarrage.",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "Subtil (1,20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "Équilibré (1,35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "Étendu (1,50x)",
     [UI_MENU_DLSS_PRESET] = "Modèle DLSS",
     [UI_MENU_DLSS_PRESET_DESC] = "Le modèle DLSS utilisé. Automatique suit les conseils de NVIDIA pour chaque mode : "
                                  "K pour DLAA, Qualité et Équilibré, M pour Performance, L pour Ultra Performance. J "
@@ -4073,8 +4381,7 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
     [UI_MENU_STICK_DEADZONE_NOW] = "stick actuel : %.0f %%",
     [UI_MENU_MOUSE_MODE] = "Caméra à la souris",
     [UI_MENU_MOUSE_MODE_DESC] = "Direct : la caméra tourne selon le déplacement de la souris, comme dans un jeu PC, "
-                                "sans zone morte ni courbe de stick (jeux 1.4.3 et 1.2.1 ; 1.1.0 utilise l'émulation "
-                                "du stick). Émulation du stick : la souris agit comme le stick droit.",
+                                "sans zone morte ni courbe de stick. Émulation du stick : la souris agit comme le stick droit.",
     [UI_MENU_MOUSE_STICK] = "Émulation du stick",
     [UI_MENU_MOUSE_DIRECT] = "Direct",
     [UI_MENU_MENU_CURSOR] = "Souris dans les menus du jeu",
@@ -4369,6 +4676,10 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
     [UI_MENU_REPLAY_WORKERS_NOW] = "actuel : %s",
     [UI_MENU_TIMER_1MS] = "Minuteur Windows de 1 ms",
     [UI_MENU_TIMER_1MS_DESC] = "Porte la résolution du minuteur système à 1 ms pour un rythme d'images plus régulier.",
+    [UI_MENU_SYNC_AHEAD] = "Une image d'avance sur le GPU",
+    [UI_MENU_SYNC_AHEAD_DESC] = "Le jeu prépare l'image suivante pendant que la carte graphique dessine encore la précédente. Plus d'images par seconde, une image de latence d'entrée en plus.",
+    [UI_MENU_HOST_CHECKPOINT] = "Cession rapide du cœur",
+    [UI_MENU_HOST_CHECKPOINT_DESC] = "Un thread du jeu cède son cœur virtuel à un thread plus important dès qu'il quitte le code du portage, et non à son prochain appel système.",
     [UI_MENU_PIPE_WAIT] = "Gestion des draws en attente",
     [UI_MENU_PIPE_WAIT_DESC] = "Par défaut garde l'ordonnancement actuel avec un worker réservé aux draws en attente "
                                "; Ancien (draw) utilise l'ordonnancement précédent.",
@@ -4425,13 +4736,15 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
     [UI_MENU_FIX_ZERO] = "Remettre à zéro la nouvelle mémoire GPU",
     [UI_MENU_FIX_ZERO_DESC] = "Les nouveaux pools de mémoire GPU commencent remplis de zéros, comme la mémoire de la "
                               "Switch.",
-    [UI_MENU_DLAA_EFFECTS_AFTER] = "Brouillard et particules après DLAA",
-    [UI_MENU_DLAA_EFFECTS_AFTER_DESC] = "Avec DLAA, le brouillard, la poussière et les autres particules sont "
-                                        "dessinés par-dessus l'image déjà lissée par DLSS, comme le jeu les dessine "
-                                        "sans DLSS : les petites particules dans le brouillard (sanctuaires) ne "
-                                        "disparaissent plus et ne laissent plus de traînées. Désactivé : DLSS traite "
-                                        "aussi ces effets, comme avant. Mode DLAA uniquement ; les modes DLSS avec "
-                                        "mise à l'échelle les traitent toujours. S'applique immédiatement.",
+    [UI_MENU_DLAA_EFFECTS_AFTER] = "Particules après DLAA",
+    [UI_MENU_DLAA_EFFECTS_AFTER_DESC] = "Avec DLAA, la poussière et les autres particules sont dessinées par-dessus "
+                                        "l'image déjà lissée par DLSS, comme le jeu les dessine sans DLSS : les "
+                                        "petites particules dans le brouillard (sanctuaires) ne disparaissent plus et "
+                                        "ne laissent plus de traînées. Le brouillard et les nuages passent toujours "
+                                        "par DLSS, donc les bords lointains sur le ciel restent nets. Désactivé : "
+                                        "DLSS traite aussi les particules, comme avant. Mode DLAA uniquement ; les "
+                                        "modes DLSS avec mise à l'échelle les traitent toujours. S'applique "
+                                        "immédiatement.",
     [UI_MENU_DLSS_FIXED_EXPOSURE] = "Exposition DLSS fixe",
     [UI_MENU_DLSS_FIXED_EXPOSURE_DESC] = "DLSS prend la luminosité de l'image du jeu telle quelle au lieu d'estimer "
                                          "l'exposition à chaque image : dans les scènes sombres (les Profondeurs), "
@@ -4592,6 +4905,33 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
                                      "placé plus haut dans la liste.",
     [UI_MENU_MODS_OVERRIDES_CODE] = "Il remplace %u emplacements de correctifs de code de %s, placé plus bas dans la "
                                     "liste.",
+    // The loading window (loadwin_win.c)
+    [UI_LW_STAGE_START] = "Préparation",
+    [UI_LW_STAGE_GPU] = "Démarrage du rendu graphique",
+    [UI_LW_STAGE_FILES] = "Préparation des fichiers du jeu",
+    [UI_LW_STAGE_SHADERS] = "Chargement des shaders",
+    [UI_LW_STAGE_PIPELINES] = "Création des pipelines",
+    [UI_LW_STAGE_GAME] = "Démarrage du jeu",
+    [UI_LW_FAILED] = "Le jeu s'est arrêté",
+    [UI_LW_FAILED_HINT] = "Le journal ci-dessous en donne la raison. Copiez-le pour un rapport de bug, puis fermez cette "
+                          "fenêtre.",
+    [UI_LW_VERSION] = "v%s · jeu %s",
+    [UI_LW_COUNT] = "%s sur %s",
+    [UI_LW_LEFT_ITEMS] = "encore %s",
+    [UI_LW_LEFT_SEC] = "encore environ %d s",
+    [UI_LW_LEFT_MIN] = "encore environ %d min",
+    [UI_LW_LEFT_FEW] = "encore quelques secondes",
+    [UI_LW_ALSO] = "Aussi : %s",
+    [UI_LW_GAME_SEC] = "Le jeu démarre dans environ %d s",
+    [UI_LW_GAME_MIN] = "Le jeu démarre dans environ %d min",
+    [UI_LW_GAME_SOON] = "Le jeu démarre d'un instant à l'autre",
+    [UI_LW_ELAPSED] = "Écoulé %d:%02d",
+    [UI_LW_DETAILS] = "Détails",
+    [UI_LW_HIDE] = "Masquer les détails",
+    [UI_LW_COPY] = "Copier le journal",
+    [UI_LW_COPIED] = "Copié",
+    [UI_LW_CLOSE] = "Fermer et quitter le jeu",
+    [UI_LW_THOUSANDS] = " ",
 };
 
 // Spanish
@@ -4617,6 +4957,19 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_MENU_SET_BY_ENV] = "fijado por una variable de entorno",
     [UI_MENU_SAVE_FAILED] = "no se pudieron guardar los ajustes",
     [UI_MENU_VERSION] = "TotK Recomp %s, juego %s",
+    [UI_MENU_UPDATES] = "Actualizaciones",
+    [UI_MENU_UPDATE_DESC] = "Busca una nueva versión de TotK Recomp y elige un canal de actualizaciones.",
+    [UI_MENU_UPDATE_CHECK] = "Buscar actualizaciones",
+    [UI_MENU_UPDATE_STABLE] = "Estable",
+    [UI_MENU_UPDATE_PREVIEW] = "Preliminar",
+    [UI_MENU_UPDATE_CHECKING] = "Buscando actualizaciones...",
+    [UI_MENU_UPDATE_CURRENT] = "Tienes la última versión.",
+    [UI_MENU_UPDATE_AVAILABLE] = "Actualización disponible: %s",
+    [UI_MENU_UPDATE_FAILED] = "Error de actualización. Comprueba la conexión e inténtalo de nuevo.",
+    [UI_MENU_UPDATE_INSTALL] = "Actualizar",
+    [UI_MENU_UPDATE_WARNING] = "Guarda la partida antes de continuar. El juego se cerrará cuando termine la descarga.",
+    [UI_MENU_UPDATE_DOWNLOAD] = "Descargando...",
+    [UI_MENU_UPDATE_NOTES] = "Novedades",
     [UI_MENU_FULLSCREEN] = "Pantalla completa",
     [UI_MENU_FULLSCREEN_DESC] = "El juego ocupa toda la pantalla; F11 la alterna.",
     [UI_MENU_WINDOW_SIZE] = "Tamaño de la ventana",
@@ -4680,6 +5033,8 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_MENU_FOV] = "Campo de visión",
     [UI_MENU_FOV_DESC] = "Cuánto del mundo muestra la cámara, en porcentaje del propio del juego. Solo la versión "
                          "1.4.3 del juego.",
+    [UI_MENU_VERT_PLUS] = "Mantener el ancho de 16:9",
+    [UI_MENU_VERT_PLUS_DESC] = "En pantallas más estrechas que 16:9 (Steam Deck, 16:10, 4:3), la cámara muestra el mismo ancho del mundo que en 16:9, y más por arriba y por abajo. Sin efecto en 16:9 o más ancho.",
     [UI_MENU_SHADOW_RES] = "Tamaño del mapa de sombras",
     [UI_MENU_SHADOW_RES_DESC] = "Tamaño del mapa de sombras del sol. El tamaño del juego cambia con la vista, hasta "
                                 "unos 400 cerca del suelo, por lo que las sombras de las hojas se ven pixeladas y "
@@ -4694,7 +5049,7 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_MENU_LOD_STEADY] = "Detalle estable con carga",
     [UI_MENU_LOD_STEADY_DESC] = "Omite el ajuste del juego que reduce el detalle de modelos y texturas cuando bajan "
                                 "los fotogramas por segundo, como hace el mod de emulador Disable LOD Quality "
-                                "Reduction. Versiones 1.2.1 y 1.4.3 del juego. Déjalo desactivado en PC poco "
+                                "Reduction. Versiones 1.1.0, 1.2.1 y 1.4.3 del juego. Déjalo desactivado en PC poco "
                                 "potentes: ahí esa reducción mantiene los fotogramas por segundo.",
     [UI_MENU_SHARPNESS] = "Nitidez de FSR",
     [UI_MENU_SHARPNESS_DESC] = "Enfoque tras el escalado FSR; 0 lo desactiva.",
@@ -4752,7 +5107,18 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_MENU_GRASS_RANGE] = "Alcance de hierba",
     [UI_MENU_GRASS_RANGE_DESC] = "Hasta qué distancia alrededor de la cámara crece la hierba (en el juego: 62,5 m). "
                                  "Más mantiene visible la hierba de los prados más lejos en lugar de hacerla crecer "
-                                 "justo delante de ti; menos dibuja menos hierba. Se aplica en el próximo inicio.",
+                                 "justo delante de ti; menos dibuja menos hierba. En la versión 1.4.3 del juego "
+                                 "también aleja el punto donde aparecen las briznas: llegan la raíz cuadrada del valor "
+                                 "más lejos (el doble a 400 %), y los valores altos dibujan más hierba lejana, lo que "
+                                 "cuesta tiempo de CPU y de GPU. Se aplica en el próximo inicio.",
+    [UI_MENU_DRAW_DISTANCE] = "Distancia de dibujo",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "Hasta dónde el juego mantiene el escenario estático (objetos de terreno, árboles, rocas, ruinas, cuevas). "
+                                   "Más alto escala los radios de visualización y carga (1,20x, 1,35x, 1,50x) y ensancha la "
+                                   "banda LOD media (50 -> 60, 70, 80 m). Radio de visualización máx. 1000 m; radio de "
+                                   "carga al menos 20 m más y máx. 1050 m. Se aplica en el próximo inicio.",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "Sutil (1,20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "Equilibrado (1,35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "Extendida (1,50x)",
     [UI_MENU_DLSS_PRESET] = "Modelo DLSS",
     [UI_MENU_DLSS_PRESET_DESC] = "Qué modelo de DLSS se usa. Automático sigue el consejo de NVIDIA para cada modo: K "
                                  "para DLAA, Calidad y Equilibrado, M para Rendimiento, L para Ultrarrendimiento. J: "
@@ -4988,8 +5354,7 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_MENU_STICK_DEADZONE_NOW] = "stick ahora: %.0f %%",
     [UI_MENU_MOUSE_MODE] = "Cámara con ratón",
     [UI_MENU_MOUSE_MODE_DESC] = "Directo: la cámara gira según cuánto se mueve el ratón, como en un juego de PC, sin "
-                                "zona muerta ni curva de stick (versiones 1.4.3 y 1.2.1 del juego; 1.1.0 usa la "
-                                "emulación de stick). Emulación de stick: el ratón actúa como el stick derecho.",
+                                "zona muerta ni curva de stick. Emulación de stick: el ratón actúa como el stick derecho.",
     [UI_MENU_MOUSE_STICK] = "Emulación de stick",
     [UI_MENU_MOUSE_DIRECT] = "Directo",
     [UI_MENU_MENU_CURSOR] = "Ratón en los menús del juego",
@@ -5281,6 +5646,10 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_MENU_TIMER_1MS] = "Temporizador de Windows de 1 ms",
     [UI_MENU_TIMER_1MS_DESC] = "Sube la resolución del temporizador del sistema a 1 ms para un ritmo de fotogramas "
                                "más estable.",
+    [UI_MENU_SYNC_AHEAD] = "Un fotograma por delante de la GPU",
+    [UI_MENU_SYNC_AHEAD_DESC] = "El juego prepara el siguiente fotograma mientras la tarjeta gráfica aún dibuja el anterior. Más fotogramas por segundo, un fotograma más de retraso de entrada.",
+    [UI_MENU_HOST_CHECKPOINT] = "Cesión rápida del núcleo",
+    [UI_MENU_HOST_CHECKPOINT_DESC] = "Un hilo del juego cede su núcleo virtual a uno más importante en cuanto sale del código del port, no en su siguiente llamada al sistema.",
     [UI_MENU_PIPE_WAIT] = "Gestión de draws en espera",
     [UI_MENU_PIPE_WAIT_DESC] = "Predeterminado mantiene la planificación actual con un worker reservado para draws en "
                                "espera; Antiguo (draw) usa la planificación anterior.",
@@ -5336,12 +5705,14 @@ static const char *const text_es[UI_TEXT_COUNT] = {
                             "tamaño de dispatch, tamaño de punto, instancia base) en lugar de leer ceros.",
     [UI_MENU_FIX_ZERO] = "Poner a cero la memoria GPU nueva",
     [UI_MENU_FIX_ZERO_DESC] = "Los nuevos bloques de memoria GPU empiezan llenos de ceros, como la memoria de Switch.",
-    [UI_MENU_DLAA_EFFECTS_AFTER] = "Niebla y partículas tras DLAA",
-    [UI_MENU_DLAA_EFFECTS_AFTER_DESC] = "Con DLAA, la niebla, el polvo y otras partículas se dibujan sobre la imagen "
-                                        "que DLSS ya ha suavizado, como las dibuja el juego sin DLSS: las partículas "
-                                        "pequeñas en la niebla (santuarios) ya no desaparecen ni dejan estelas. No: "
-                                        "DLSS también procesa estos efectos, como antes. Solo en el modo DLAA; los "
-                                        "modos DLSS con escalado siempre los procesan. Se aplica al momento.",
+    [UI_MENU_DLAA_EFFECTS_AFTER] = "Partículas tras DLAA",
+    [UI_MENU_DLAA_EFFECTS_AFTER_DESC] = "Con DLAA, el polvo y otras partículas se dibujan sobre la imagen que DLSS ya "
+                                        "ha suavizado, como las dibuja el juego sin DLSS: las partículas pequeñas en "
+                                        "la niebla (santuarios) ya no desaparecen ni dejan estelas. La niebla y las "
+                                        "nubes siguen pasando por DLSS, así que los bordes lejanos contra el cielo "
+                                        "quedan limpios. No: DLSS también procesa las partículas, como antes. Solo en "
+                                        "el modo DLAA; los modos DLSS con escalado siempre los procesan. Se aplica al "
+                                        "momento.",
     [UI_MENU_DLSS_FIXED_EXPOSURE] = "Exposición fija de DLSS",
     [UI_MENU_DLSS_FIXED_EXPOSURE_DESC] = "DLSS toma el brillo de la imagen del juego tal cual en lugar de estimar la "
                                          "exposición en cada fotograma: en escenas oscuras (el Subsuelo) las grandes "
@@ -5500,6 +5871,33 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_CODE_OVERRIDDEN] = "%u de sus puntos de parche de código quedan anulados por %s, que está más "
                                      "arriba en la lista.",
     [UI_MENU_MODS_OVERRIDES_CODE] = "Anula %u puntos de parche de código de %s, que está más abajo en la lista.",
+    // The loading window (loadwin_win.c)
+    [UI_LW_STAGE_START] = "Preparando",
+    [UI_LW_STAGE_GPU] = "Iniciando los gráficos",
+    [UI_LW_STAGE_FILES] = "Preparando los archivos del juego",
+    [UI_LW_STAGE_SHADERS] = "Cargando shaders",
+    [UI_LW_STAGE_PIPELINES] = "Creando pipelines",
+    [UI_LW_STAGE_GAME] = "Iniciando el juego",
+    [UI_LW_FAILED] = "El juego se ha detenido",
+    [UI_LW_FAILED_HINT] = "El registro de abajo indica el motivo. Cópialo para un informe de errores y luego cierra esta "
+                          "ventana.",
+    [UI_LW_VERSION] = "v%s · juego %s",
+    [UI_LW_COUNT] = "%s de %s",
+    [UI_LW_LEFT_ITEMS] = "quedan %s",
+    [UI_LW_LEFT_SEC] = "quedan unos %d s",
+    [UI_LW_LEFT_MIN] = "quedan unos %d min",
+    [UI_LW_LEFT_FEW] = "quedan unos segundos",
+    [UI_LW_ALSO] = "Además: %s",
+    [UI_LW_GAME_SEC] = "El juego empieza en unos %d s",
+    [UI_LW_GAME_MIN] = "El juego empieza en unos %d min",
+    [UI_LW_GAME_SOON] = "El juego empieza en cualquier momento",
+    [UI_LW_ELAPSED] = "Transcurrido %d:%02d",
+    [UI_LW_DETAILS] = "Detalles",
+    [UI_LW_HIDE] = "Ocultar detalles",
+    [UI_LW_COPY] = "Copiar registro",
+    [UI_LW_COPIED] = "Copiado",
+    [UI_LW_CLOSE] = "Cerrar y salir del juego",
+    [UI_LW_THOUSANDS] = ".",
 };
 
 // Italian
@@ -5525,6 +5923,19 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_SET_BY_ENV] = "impostato da una variabile d'ambiente",
     [UI_MENU_SAVE_FAILED] = "impossibile salvare le impostazioni",
     [UI_MENU_VERSION] = "TotK Recomp %s, gioco %s",
+    [UI_MENU_UPDATES] = "Aggiornamenti",
+    [UI_MENU_UPDATE_DESC] = "Cerca una nuova versione di TotK Recomp e scegli un canale di aggiornamento.",
+    [UI_MENU_UPDATE_CHECK] = "Cerca aggiornamenti",
+    [UI_MENU_UPDATE_STABLE] = "Stabile",
+    [UI_MENU_UPDATE_PREVIEW] = "Anteprima",
+    [UI_MENU_UPDATE_CHECKING] = "Ricerca aggiornamenti...",
+    [UI_MENU_UPDATE_CURRENT] = "Hai la versione più recente.",
+    [UI_MENU_UPDATE_AVAILABLE] = "Aggiornamento disponibile: %s",
+    [UI_MENU_UPDATE_FAILED] = "Aggiornamento non riuscito. Controlla la connessione e riprova.",
+    [UI_MENU_UPDATE_INSTALL] = "Aggiorna",
+    [UI_MENU_UPDATE_WARNING] = "Salva la partita prima di continuare. Il gioco si chiuderà al termine del download.",
+    [UI_MENU_UPDATE_DOWNLOAD] = "Download in corso...",
+    [UI_MENU_UPDATE_NOTES] = "Novità",
     [UI_MENU_FULLSCREEN] = "Schermo intero",
     [UI_MENU_FULLSCREEN_DESC] = "Il gioco riempie lo schermo; F11 lo attiva e disattiva.",
     [UI_MENU_WINDOW_SIZE] = "Dimensione finestra",
@@ -5589,6 +6000,8 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_FOV] = "Campo visivo",
     [UI_MENU_FOV_DESC] = "Quanta parte del mondo mostra la telecamera, in percentuale di quella del gioco. Solo "
                          "versione 1.4.3 del gioco.",
+    [UI_MENU_VERT_PLUS] = "Mantieni la larghezza 16:9",
+    [UI_MENU_VERT_PLUS_DESC] = "Sugli schermi più stretti di 16:9 (Steam Deck, 16:10, 4:3) la telecamera mostra la stessa larghezza del mondo che in 16:9, e di più sopra e sotto. Nessun effetto a 16:9 o più largo.",
     [UI_MENU_SHADOW_RES] = "Dimensione della mappa delle ombre",
     [UI_MENU_SHADOW_RES_DESC] = "Dimensione della mappa delle ombre del sole. Quella del gioco cambia con la visuale, "
                                 "fino a circa 400 vicino al suolo, quindi le ombre delle foglie sembrano squadrate e "
@@ -5602,7 +6015,7 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_LOD_STEADY] = "Dettaglio stabile sotto carico",
     [UI_MENU_LOD_STEADY_DESC] = "Salta l'impostazione del gioco che riduce il dettaglio di modelli e texture quando i "
                                 "fotogrammi al secondo calano, come fa la mod per emulatore Disable LOD Quality "
-                                "Reduction. Versioni del gioco 1.2.1 e 1.4.3. Lasciala disattivata sui PC poco "
+                                "Reduction. Versioni del gioco 1.1.0, 1.2.1 e 1.4.3. Lasciala disattivata sui PC poco "
                                 "potenti: lì questa riduzione mantiene alti i fotogrammi al secondo.",
     [UI_MENU_SHARPNESS] = "Nitidezza FSR",
     [UI_MENU_SHARPNESS_DESC] = "Nitidezza dopo il ridimensionamento FSR; 0 la disattiva.",
@@ -5658,7 +6071,18 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_GRASS_RANGE] = "Distanza dell'erba",
     [UI_MENU_GRASS_RANGE_DESC] = "Fin dove cresce l'erba intorno alla telecamera (nel gioco: 62,5 m). Più alta "
                                  "mantiene visibile l'erba dei prati più lontano invece di farla spuntare appena "
-                                 "davanti a te; più bassa ne disegna meno. Ha effetto al prossimo avvio.",
+                                 "davanti a te; più bassa ne disegna meno. Nella versione 1.4.3 del gioco sposta anche "
+                                 "il punto in cui compaiono i fili d'erba: arrivano la radice quadrata del valore più "
+                                 "lontano (il doppio a 400 %), e valori alti disegnano più erba lontana, che costa "
+                                 "tempo di CPU e GPU. Ha effetto al prossimo avvio.",
+    [UI_MENU_DRAW_DISTANCE] = "Distanza di disegno",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "Fino a dove il gioco mantiene lo scenario statico (oggetti del terreno, alberi, rocce, rovine, grotte). "
+                                   "Più alto scala i raggi di visualizzazione e caricamento (1,20x, 1,35x, 1,50x) e allarga la "
+                                   "banda LOD centrale (50 -> 60, 70, 80 m). Raggio di visualizzazione max 1000 m; raggio "
+                                   "di caricamento almeno 20 m oltre e max 1050 m. Ha effetto al prossimo avvio.",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "Sottile (1,20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "Bilanciato (1,35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "Estesa (1,50x)",
     [UI_MENU_DLSS_PRESET] = "Modello DLSS",
     [UI_MENU_DLSS_PRESET_DESC] = "Quale modello DLSS viene usato. Automatico segue il consiglio di NVIDIA per ogni "
                                  "modalità: K per DLAA, Qualità e Bilanciata, M per Prestazioni, L per Ultra "
@@ -5897,8 +6321,7 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_STICK_DEADZONE_NOW] = "levetta ora: %.0f %%",
     [UI_MENU_MOUSE_MODE] = "Telecamera con mouse",
     [UI_MENU_MOUSE_MODE_DESC] = "Diretta: la telecamera gira di quanto si sposta il mouse, come in un gioco per PC, "
-                                "senza zona morta né curva della levetta (gioco 1.4.3 e 1.2.1; 1.1.0 usa l'emulazione "
-                                "levetta). Emulazione levetta: il mouse fa da levetta destra.",
+                                "senza zona morta né curva della levetta. Emulazione levetta: il mouse fa da levetta destra.",
     [UI_MENU_MOUSE_STICK] = "Emulazione levetta",
     [UI_MENU_MOUSE_DIRECT] = "Diretta",
     [UI_MENU_MENU_CURSOR] = "Mouse nei menu del gioco",
@@ -6194,6 +6617,10 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_TIMER_1MS] = "Timer di Windows a 1 ms",
     [UI_MENU_TIMER_1MS_DESC] = "Porta la risoluzione del timer di sistema a 1 ms per un ritmo dei fotogrammi più "
                                "regolare.",
+    [UI_MENU_SYNC_AHEAD] = "Un fotogramma avanti alla GPU",
+    [UI_MENU_SYNC_AHEAD_DESC] = "Il gioco prepara il fotogramma successivo mentre la scheda video disegna ancora il precedente. Più fotogrammi al secondo, un fotogramma in più di ritardo dell'input.",
+    [UI_MENU_HOST_CHECKPOINT] = "Cessione rapida del core",
+    [UI_MENU_HOST_CHECKPOINT_DESC] = "Un thread del gioco cede il suo core virtuale a uno più importante appena esce dal codice del port, non alla sua prossima chiamata di sistema.",
     [UI_MENU_PIPE_WAIT] = "Gestione dei draw in attesa",
     [UI_MENU_PIPE_WAIT_DESC] = "Predefinito mantiene la pianificazione attuale con un worker riservato ai draw in "
                                "attesa; Vecchio (draw) usa la pianificazione precedente.",
@@ -6248,12 +6675,13 @@ static const char *const text_it[UI_TEXT_COUNT] = {
                             "del dispatch, dimensione dei punti, istanza base) invece di leggere zeri.",
     [UI_MENU_FIX_ZERO] = "Azzera la nuova memoria GPU",
     [UI_MENU_FIX_ZERO_DESC] = "I nuovi pool di memoria GPU partono riempiti di zeri, come la memoria di Switch.",
-    [UI_MENU_DLAA_EFFECTS_AFTER] = "Nebbia e particelle dopo DLAA",
-    [UI_MENU_DLAA_EFFECTS_AFTER_DESC] = "Con DLAA, nebbia, polvere e altre particelle vengono disegnate sopra "
-                                        "l'immagine già levigata da DLSS, come le disegna il gioco senza DLSS: le "
-                                        "piccole particelle nella nebbia (sacrari) non spariscono più né lasciano "
-                                        "scie. No: DLSS elabora anche questi effetti, come prima. Solo in modalità "
-                                        "DLAA; le modalità DLSS con upscaling li elaborano sempre. Si applica subito.",
+    [UI_MENU_DLAA_EFFECTS_AFTER] = "Particelle dopo DLAA",
+    [UI_MENU_DLAA_EFFECTS_AFTER_DESC] = "Con DLAA, polvere e altre particelle vengono disegnate sopra l'immagine già "
+                                        "levigata da DLSS, come le disegna il gioco senza DLSS: le piccole particelle "
+                                        "nella nebbia (sacrari) non spariscono più né lasciano scie. Nebbia e nuvole "
+                                        "passano ancora per DLSS, così i bordi lontani contro il cielo restano "
+                                        "puliti. No: DLSS elabora anche le particelle, come prima. Solo in modalità "
+                                        "DLAA; le modalità DLSS con upscaling le elaborano sempre. Si applica subito.",
     [UI_MENU_DLSS_FIXED_EXPOSURE] = "Esposizione DLSS fissa",
     [UI_MENU_DLSS_FIXED_EXPOSURE_DESC] = "DLSS prende la luminosità dell'immagine del gioco così com'è invece di "
                                          "stimare l'esposizione da ogni fotogramma: nelle scene buie (il Sottosuolo) "
@@ -6411,6 +6839,33 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_CODE_OVERRIDDEN] = "%u dei suoi punti di patch del codice sono sostituiti da %s, che è più in alto "
                                      "nell'elenco.",
     [UI_MENU_MODS_OVERRIDES_CODE] = "Sostituisce %u punti di patch del codice di %s, che è più in basso nell'elenco.",
+    // The loading window (loadwin_win.c)
+    [UI_LW_STAGE_START] = "Preparazione",
+    [UI_LW_STAGE_GPU] = "Avvio della grafica",
+    [UI_LW_STAGE_FILES] = "Preparazione dei file di gioco",
+    [UI_LW_STAGE_SHADERS] = "Caricamento degli shader",
+    [UI_LW_STAGE_PIPELINES] = "Creazione delle pipeline",
+    [UI_LW_STAGE_GAME] = "Avvio del gioco",
+    [UI_LW_FAILED] = "Il gioco si è fermato",
+    [UI_LW_FAILED_HINT] = "Il registro qui sotto ne indica il motivo. Copialo per una segnalazione di bug, poi chiudi questa "
+                          "finestra.",
+    [UI_LW_VERSION] = "v%s · gioco %s",
+    [UI_LW_COUNT] = "%s di %s",
+    [UI_LW_LEFT_ITEMS] = "ne mancano %s",
+    [UI_LW_LEFT_SEC] = "mancano circa %d s",
+    [UI_LW_LEFT_MIN] = "mancano circa %d min",
+    [UI_LW_LEFT_FEW] = "mancano pochi secondi",
+    [UI_LW_ALSO] = "Inoltre: %s",
+    [UI_LW_GAME_SEC] = "Il gioco parte tra circa %d s",
+    [UI_LW_GAME_MIN] = "Il gioco parte tra circa %d min",
+    [UI_LW_GAME_SOON] = "Il gioco parte a momenti",
+    [UI_LW_ELAPSED] = "Trascorso %d:%02d",
+    [UI_LW_DETAILS] = "Dettagli",
+    [UI_LW_HIDE] = "Nascondi dettagli",
+    [UI_LW_COPY] = "Copia registro",
+    [UI_LW_COPIED] = "Copiato",
+    [UI_LW_CLOSE] = "Chiudi ed esci dal gioco",
+    [UI_LW_THOUSANDS] = ".",
 };
 
 // Dutch
@@ -6436,6 +6891,19 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
     [UI_MENU_SET_BY_ENV] = "ingesteld door omgevingsvariabele",
     [UI_MENU_SAVE_FAILED] = "instellingen konden niet worden opgeslagen",
     [UI_MENU_VERSION] = "TotK Recomp %s, spel %s",
+    [UI_MENU_UPDATES] = "Updates",
+    [UI_MENU_UPDATE_DESC] = "Zoek naar een nieuwe versie van TotK Recomp en kies een updatekanaal.",
+    [UI_MENU_UPDATE_CHECK] = "Zoeken naar updates",
+    [UI_MENU_UPDATE_STABLE] = "Stabiel",
+    [UI_MENU_UPDATE_PREVIEW] = "Preview",
+    [UI_MENU_UPDATE_CHECKING] = "Zoeken naar updates...",
+    [UI_MENU_UPDATE_CURRENT] = "Je hebt de nieuwste versie.",
+    [UI_MENU_UPDATE_AVAILABLE] = "Update beschikbaar: %s",
+    [UI_MENU_UPDATE_FAILED] = "Update mislukt. Controleer je verbinding en probeer het opnieuw.",
+    [UI_MENU_UPDATE_INSTALL] = "Bijwerken",
+    [UI_MENU_UPDATE_WARNING] = "Sla eerst je spel op. Het spel sluit zodra de download klaar is.",
+    [UI_MENU_UPDATE_DOWNLOAD] = "Downloaden...",
+    [UI_MENU_UPDATE_NOTES] = "Wat is er nieuw",
     [UI_MENU_FULLSCREEN] = "Volledig scherm",
     [UI_MENU_FULLSCREEN_DESC] = "Het spel vult het scherm; F11 schakelt het om.",
     [UI_MENU_WINDOW_SIZE] = "Venstergrootte",
@@ -6500,6 +6968,8 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
     [UI_MENU_FOV] = "Gezichtsveld",
     [UI_MENU_FOV_DESC] = "Hoeveel van de wereld de camera toont, in procenten van dat van het spel. Alleen spelversie "
                          "1.4.3.",
+    [UI_MENU_VERT_PLUS] = "16:9-breedte behouden",
+    [UI_MENU_VERT_PLUS_DESC] = "Op schermen die smaller zijn dan 16:9 (Steam Deck, 16:10, 4:3) toont de camera dezelfde breedte van de wereld als bij 16:9, en meer erboven en eronder. Geen effect bij 16:9 of breder.",
     [UI_MENU_SHADOW_RES] = "Grootte van de schaduwkaart",
     [UI_MENU_SHADOW_RES_DESC] = "Grootte van de schaduwkaart van de zon. De grootte van het spel verandert met het "
                                 "zicht, tot ongeveer 400 dicht bij de grond, waardoor bladschaduwen blokkerig ogen en "
@@ -6514,7 +6984,7 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
     [UI_MENU_LOD_STEADY] = "Stabiel detail bij belasting",
     [UI_MENU_LOD_STEADY_DESC] = "Slaat de regeling van het spel over die model- en textuurdetail verlaagt als de "
                                 "beeldsnelheid daalt, zoals de emulatormod Disable LOD Quality Reduction doet. "
-                                "Spelversies 1.2.1 en 1.4.3. Laat het uit op zwakke pc's: daar houdt deze verlaging "
+                                "Spelversies 1.1.0, 1.2.1 en 1.4.3. Laat het uit op zwakke pc's: daar houdt deze verlaging "
                                 "de beeldsnelheid op peil.",
     [UI_MENU_SHARPNESS] = "FSR-scherpte",
     [UI_MENU_SHARPNESS_DESC] = "Verscherpen na FSR-schaling; 0 zet het uit.",
@@ -6571,7 +7041,18 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
     [UI_MENU_GRASS_RANGE] = "Grasbereik",
     [UI_MENU_GRASS_RANGE_DESC] = "Hoe ver rond de camera gras groeit (in het spel: 62,5 m). Hoger houdt het gras in "
                                  "weiden verder weg zichtbaar in plaats van het pas vlak voor je te laten opgroeien; "
-                                 "lager tekent er minder van. Werkt bij de volgende start.",
+                                 "lager tekent er minder van. In spelversie 1.4.3 schuift het ook de plek op waar "
+                                 "grassprieten verschijnen: ze reiken de wortel van de waarde verder (twee keer zo ver "
+                                 "bij 400 %), en hoge waarden tekenen meer ver gras, wat CPU- en GPU-tijd kost. Werkt "
+                                 "bij de volgende start.",
+    [UI_MENU_DRAW_DISTANCE] = "Tekenafstand",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "Hoe ver het spel statische decor (terreinobjecten, bomen, rotsen, ruïnes, grotten) laadt. "
+                                   "Hoger schaalt de weergave- en laadradius (1,20x, 1,35x, 1,50x) en verbreeft de "
+                                   "middelste LOD-band (50 -> 60, 70, 80 m). Weergaveradius max 1000 m; laadradius "
+                                   "min. 20 m erbij en max 1050 m. Werkt bij de volgende start.",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "Subtiel (1,20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "Gebalanceerd (1,35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "Uitgebreid (1,50x)",
     [UI_MENU_DLSS_PRESET] = "DLSS-model",
     [UI_MENU_DLSS_PRESET_DESC] = "Welk DLSS-model draait. Automatisch volgt het advies van NVIDIA per modus: K voor "
                                  "DLAA, Kwaliteit en Gebalanceerd, M voor Prestaties, L voor Ultraprestaties. J: iets "
@@ -6803,8 +7284,7 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
     [UI_MENU_STICK_DEADZONE_NOW] = "stick nu: %.0f %%",
     [UI_MENU_MOUSE_MODE] = "Muiscamera",
     [UI_MENU_MOUSE_MODE_DESC] = "Direct: de camera draait zover als de muis beweegt, zoals in een pc-game, zonder "
-                                "dode zone of curve van de stick (spel 1.4.3 en 1.2.1; 1.1.0 gebruikt stickemulatie). "
-                                "Stickemulatie: de muis werkt als de rechterstick.",
+                                "dode zone of curve van de stick. Stickemulatie: de muis werkt als de rechterstick.",
     [UI_MENU_MOUSE_STICK] = "Stickemulatie",
     [UI_MENU_MOUSE_DIRECT] = "Direct",
     [UI_MENU_MENU_CURSOR] = "Muis in de spelmenu's",
@@ -7086,6 +7566,10 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
     [UI_MENU_REPLAY_WORKERS_NOW] = "nu: %s",
     [UI_MENU_TIMER_1MS] = "Windows-timer van 1 ms",
     [UI_MENU_TIMER_1MS_DESC] = "Verhoogt de resolutie van de systeemtimer naar 1 ms voor een gelijkmatiger beeldritme.",
+    [UI_MENU_SYNC_AHEAD] = "Eén beeld voor op de GPU",
+    [UI_MENU_SYNC_AHEAD_DESC] = "Het spel bouwt het volgende beeld terwijl de videokaart het vorige nog tekent. Meer beelden per seconde, één beeld meer invoervertraging.",
+    [UI_MENU_HOST_CHECKPOINT] = "Snelle kernoverdracht",
+    [UI_MENU_HOST_CHECKPOINT_DESC] = "Een spelthread geeft zijn virtuele kern aan een belangrijkere thread zodra hij de code van de port verlaat, niet pas bij zijn volgende systeemaanroep.",
     [UI_MENU_PIPE_WAIT] = "Afhandeling van wachtende draws",
     [UI_MENU_PIPE_WAIT_DESC] = "Standaard houdt de huidige planning met een gereserveerde worker voor wachtende "
                                "draws; Oud (draw) gebruikt de vorige planning.",
@@ -7140,12 +7624,14 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
                             "dispatchgrootte, puntgrootte, basisinstantie) in plaats van nullen te lezen.",
     [UI_MENU_FIX_ZERO] = "Nieuw GPU-geheugen op nul zetten",
     [UI_MENU_FIX_ZERO_DESC] = "Nieuwe GPU-geheugenpools beginnen gevuld met nullen, zoals Switch-geheugen.",
-    [UI_MENU_DLAA_EFFECTS_AFTER] = "Mist en deeltjes na DLAA",
-    [UI_MENU_DLAA_EFFECTS_AFTER_DESC] = "Met DLAA worden mist, stof en andere deeltjes over het beeld getekend dat "
-                                        "DLSS al heeft gladgestreken, zoals het spel ze zonder DLSS tekent: kleine "
-                                        "deeltjes in mist (heiligdommen) verdwijnen niet meer en laten geen sporen "
-                                        "meer achter. Uit: DLSS verwerkt deze effecten ook, zoals voorheen. Alleen in "
-                                        "DLAA-modus; de upscalingmodi van DLSS verwerken ze altijd. Werkt meteen.",
+    [UI_MENU_DLAA_EFFECTS_AFTER] = "Deeltjes na DLAA",
+    [UI_MENU_DLAA_EFFECTS_AFTER_DESC] = "Met DLAA worden stof en andere deeltjes over het beeld getekend dat DLSS al "
+                                        "heeft gladgestreken, zoals het spel ze zonder DLSS tekent: kleine deeltjes "
+                                        "in mist (heiligdommen) verdwijnen niet meer en laten geen sporen meer "
+                                        "achter. Mist en wolken gaan nog steeds door DLSS, zodat verre randen tegen "
+                                        "de lucht schoon blijven. Uit: DLSS verwerkt ook de deeltjes, zoals voorheen. "
+                                        "Alleen in DLAA-modus; de upscalingmodi van DLSS verwerken ze altijd. Werkt "
+                                        "meteen.",
     [UI_MENU_DLSS_FIXED_EXPOSURE] = "Vaste DLSS-belichting",
     [UI_MENU_DLSS_FIXED_EXPOSURE_DESC] = "DLSS neemt de helderheid van het spelbeeld zoals ze is, in plaats van de "
                                          "belichting per beeld te schatten: in donkere scènes (de Diepten) worden "
@@ -7304,6 +7790,32 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_CODE_OVERRIDDEN] = "%u van zijn codepatchplaatsen worden overschreven door %s, dat hoger in de "
                                      "lijst staat.",
     [UI_MENU_MODS_OVERRIDES_CODE] = "Hij overschrijft %u codepatchplaatsen van %s, dat lager in de lijst staat.",
+    // The loading window (loadwin_win.c)
+    [UI_LW_STAGE_START] = "Voorbereiden",
+    [UI_LW_STAGE_GPU] = "Graphics starten",
+    [UI_LW_STAGE_FILES] = "Spelbestanden voorbereiden",
+    [UI_LW_STAGE_SHADERS] = "Shaders laden",
+    [UI_LW_STAGE_PIPELINES] = "Pipelines bouwen",
+    [UI_LW_STAGE_GAME] = "Spel starten",
+    [UI_LW_FAILED] = "Het spel is gestopt",
+    [UI_LW_FAILED_HINT] = "Het logboek hieronder zegt waarom. Kopieer het voor een foutmelding en sluit dan dit venster.",
+    [UI_LW_VERSION] = "v%s · spel %s",
+    [UI_LW_COUNT] = "%s van %s",
+    [UI_LW_LEFT_ITEMS] = "nog %s",
+    [UI_LW_LEFT_SEC] = "nog ongeveer %d s",
+    [UI_LW_LEFT_MIN] = "nog ongeveer %d min",
+    [UI_LW_LEFT_FEW] = "nog een paar seconden",
+    [UI_LW_ALSO] = "Ook: %s",
+    [UI_LW_GAME_SEC] = "Het spel start over ongeveer %d s",
+    [UI_LW_GAME_MIN] = "Het spel start over ongeveer %d min",
+    [UI_LW_GAME_SOON] = "Het spel start zo",
+    [UI_LW_ELAPSED] = "Verstreken %d:%02d",
+    [UI_LW_DETAILS] = "Details",
+    [UI_LW_HIDE] = "Details verbergen",
+    [UI_LW_COPY] = "Logboek kopiëren",
+    [UI_LW_COPIED] = "Gekopieerd",
+    [UI_LW_CLOSE] = "Sluiten en spel afsluiten",
+    [UI_LW_THOUSANDS] = ".",
 };
 
 // Japanese
@@ -7329,6 +7841,19 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_SET_BY_ENV] = "環境変数で固定",
     [UI_MENU_SAVE_FAILED] = "設定を保存できませんでした",
     [UI_MENU_VERSION] = "TotK Recomp %s、ゲーム %s",
+    [UI_MENU_UPDATES] = "アップデート",
+    [UI_MENU_UPDATE_DESC] = "TotK Recomp の新しいバージョンを確認し、更新チャンネルを選択します。",
+    [UI_MENU_UPDATE_CHECK] = "更新を確認",
+    [UI_MENU_UPDATE_STABLE] = "安定版",
+    [UI_MENU_UPDATE_PREVIEW] = "プレビュー版",
+    [UI_MENU_UPDATE_CHECKING] = "更新を確認中...",
+    [UI_MENU_UPDATE_CURRENT] = "最新バージョンです。",
+    [UI_MENU_UPDATE_AVAILABLE] = "更新があります：%s",
+    [UI_MENU_UPDATE_FAILED] = "更新に失敗しました。接続を確認してもう一度お試しください。",
+    [UI_MENU_UPDATE_INSTALL] = "更新する",
+    [UI_MENU_UPDATE_WARNING] = "先にセーブしてください。ダウンロードが完了するとゲームが終了します。",
+    [UI_MENU_UPDATE_DOWNLOAD] = "ダウンロード中...",
+    [UI_MENU_UPDATE_NOTES] = "更新内容",
     [UI_MENU_FULLSCREEN] = "フルスクリーン",
     [UI_MENU_FULLSCREEN_DESC] = "ゲームで画面全体を使います。F11 で切り替えます。",
     [UI_MENU_WINDOW_SIZE] = "ウィンドウサイズ",
@@ -7380,6 +7905,8 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_MOVIE_ASPECT_STRETCH] = "引き伸ばし",
     [UI_MENU_FOV] = "視野角",
     [UI_MENU_FOV_DESC] = "カメラが映す範囲を、ゲーム本来の視野に対するパーセントで指定します。ゲームのバージョン 1.4.3 のみ。",
+    [UI_MENU_VERT_PLUS] = "16:9 の横幅を保つ",
+    [UI_MENU_VERT_PLUS_DESC] = "16:9 より横幅の狭い画面（Steam Deck、16:10、4:3）で、カメラが 16:9 と同じ横幅の世界を映し、上下はより広く映します。16:9 以上の横長の画面では変わりません。",
     [UI_MENU_SHADOW_RES] = "シャドウマップのサイズ",
     [UI_MENU_SHADOW_RES_DESC] = "太陽のシャドウマップの大きさです。ゲーム本来のサイズは視点によって変わり、地面近くでは約 400 まで下がるため、葉の影がブロック状になって跳ねます。固定サイ"
                                 "ズにすると影が安定し、くっきりします。1024 を超えると GPU 時間とビデオメモリが増えます。",
@@ -7389,7 +7916,7 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_ANISO_GAME] = "ゲーム",
     [UI_MENU_LOD_STEADY] = "負荷時も詳細度を維持",
     [UI_MENU_LOD_STEADY_DESC] = "フレームレートが下がったときにモデルとテクスチャの詳細度を下げるゲームの仕組みを飛ばします。エミュレーター用 Mod の Disable LOD Quality "
-                                "Reduction と同じ動作です。ゲームのバージョン 1.2.1 と 1.4.3。性能の低い PC ではオフのままにしてください: "
+                                "Reduction と同じ動作です。ゲームのバージョン 1.1.0、1.2.1、1.4.3。性能の低い PC ではオフのままにしてください: "
                                 "そこではこの低下がフレームレートを保っています。",
     [UI_MENU_SHARPNESS] = "FSR シャープネス",
     [UI_MENU_SHARPNESS_DESC] = "FSR で拡大した後のシャープ化です。0 でオフになります。",
@@ -7432,7 +7959,13 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
                                   "で、影の解像度も一緒に上げてください。次回の起動時に反映されます。",
     [UI_MENU_GRASS_RANGE] = "草の描画範囲",
     [UI_MENU_GRASS_RANGE_DESC] = "カメラの周りのどこまで草が生えるかです (ゲームでは 62.5 m)。高くすると草原の草がより遠くまで残り、目の前で生えてく"
-                                 "ることがなくなります。低くすると描かれる草が減ります。次回の起動時に反映されます。",
+                                 "ることがなくなります。低くすると描かれる草が減ります。ゲームのバージョン 1.4.3 では、草の葉が現れる位置も遠ざけます: "
+                                 "葉が見える距離は設定値の平方根倍になり (400% で 2 倍)、高い値では遠くの草が多く描かれ、CPU と GPU の負荷が増えます。次回の起動時に反映されます。",
+    [UI_MENU_DRAW_DISTANCE] = "描画距離",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "ゲームが静的な風景 (地形オブジェクト、木、岩、遺跡、洞窟) をどこまで保持するかです。高くすると表示半径と読み込み半径をスケール (1.20x、1.35x、1.50x) し、中間 LOD バンドを拡張 (50 -> 60、70、80 m) します。表示半径は最大 1000 m。読み込み半径は表示半径より最低 20 m 必要で、最大 1050 m です。次回の起動時に反映されます。",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "控えめ (1.20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "バランス (1.35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "拡張 (1.50x)",
     [UI_MENU_DLSS_PRESET] = "DLSS モデル",
     [UI_MENU_DLSS_PRESET_DESC] = "どの DLSS モデルを使うかです。「自動」はモードごとの NVIDIA の推奨に従います: DLAA、クオリティ、バランスでは K、パフォーマンスでは "
                                  "M、ウルトラパフォーマンスでは L。J: 動くキャラクターの後ろの残像がやや少なく、ちらつきがやや多くなります。K: "
@@ -7625,8 +8158,7 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
                                     "手を離し、「現在のスティック」の値を読んで、それより数パーセント上に設定します。",
     [UI_MENU_STICK_DEADZONE_NOW] = "現在のスティック: %.0f %%",
     [UI_MENU_MOUSE_MODE] = "マウスのカメラ操作",
-    [UI_MENU_MOUSE_MODE_DESC] = "ダイレクト: PC ゲームのように、マウスを動かした量だけカメラが回ります。スティックのデッドゾーンやカーブはありません (ゲーム 1.4.3 と "
-                                "1.2.1。1.1.0 ではスティックエミュレーション)。スティックエミュレーション: マウスが右スティックとして動作します。",
+    [UI_MENU_MOUSE_MODE_DESC] = "ダイレクト: PC ゲームのように、マウスを動かした量だけカメラが回ります。スティックのデッドゾーンやカーブはありません。スティックエミュレーション: マウスが右スティックとして動作します。",
     [UI_MENU_MOUSE_STICK] = "スティックエミュレーション",
     [UI_MENU_MOUSE_DIRECT] = "ダイレクト",
     [UI_MENU_MENU_CURSOR] = "ゲームのメニューでマウスを使う",
@@ -7871,6 +8403,10 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_REPLAY_WORKERS_NOW] = "現在: %s",
     [UI_MENU_TIMER_1MS] = "1 ms の Windows タイマー",
     [UI_MENU_TIMER_1MS_DESC] = "システムタイマーの分解能を 1 ms に上げ、フレーム間隔を安定させます。",
+    [UI_MENU_SYNC_AHEAD] = "GPU より 1 フレーム先行",
+    [UI_MENU_SYNC_AHEAD_DESC] = "グラフィックカードが前のフレームを描いている間に、ゲームが次のフレームを組み立てます。フレームレートが上がり、入力遅延が 1 フレーム増えます。",
+    [UI_MENU_HOST_CHECKPOINT] = "コアの素早い受け渡し",
+    [UI_MENU_HOST_CHECKPOINT_DESC] = "ゲームのスレッドは、移植側のコードを抜けた時点で、より重要なスレッドに仮想コアを譲ります。次のシステムコールまで待ちません。",
     [UI_MENU_PIPE_WAIT] = "待機中の描画の扱い",
     [UI_MENU_PIPE_WAIT_DESC] = "「既定」は待機中の描画用にワーカーを確保した現在のスケジューリングを使い、「旧方式 (draw)」は以前のスケジューリングを使います。",
     [UI_MENU_PIPE_WAIT_DEFAULT] = "既定",
@@ -7915,9 +8451,10 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_FIX_C0_DESC] = "ドライバー予約の定数バンク c0 (ストレージサイズ、ディスパッチサイズ、ポイントサイズ、ベースインスタンス) を、ゼロを読む代わりに埋めます。",
     [UI_MENU_FIX_ZERO] = "新しい GPU メモリをゼロで埋める",
     [UI_MENU_FIX_ZERO_DESC] = "Switch のメモリと同じく、新しい GPU メモリプールをゼロで埋めた状態から始めます。",
-    [UI_MENU_DLAA_EFFECTS_AFTER] = "DLAA の後に霧とパーティクル",
-    [UI_MENU_DLAA_EFFECTS_AFTER_DESC] = "DLAA 使用時、霧、ちり、その他のパーティクルを、DLSS が滑らかにした後の映像の上に描きます。DLSS なしでゲームが描くのと同じです: "
-                                        "霧の中の小さなパーティクル (祠) が消えたり残像を残したりしなくなります。オフ: これまでどおり DLSS がこれらのエフェクトも処理します。DLAA "
+    [UI_MENU_DLAA_EFFECTS_AFTER] = "DLAA の後にパーティクル",
+    [UI_MENU_DLAA_EFFECTS_AFTER_DESC] = "DLAA 使用時、ちりやその他のパーティクルを、DLSS が滑らかにした後の映像の上に描きます。DLSS なしでゲームが描くのと同じです: "
+                                        "霧の中の小さなパーティクル (祠) が消えたり残像を残したりしなくなります。霧と雲は引き続き DLSS "
+                                        "を通るため、空を背にした遠くの輪郭はきれいなままです。オフ: これまでどおり DLSS がパーティクルも処理します。DLAA "
                                         "モードのみ。アップスケーリングする DLSS モードでは常に処理されます。すぐに反映されます。",
     [UI_MENU_DLSS_FIXED_EXPOSURE] = "DLSS の露出を固定",
     [UI_MENU_DLSS_FIXED_EXPOSURE_DESC] = "DLSS が各フレームから露出を推定せず、ゲームの映像の明るさをそのまま使います: 暗い場面 (地底) "
@@ -8053,6 +8590,32 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_OVERRIDES_DATA] = "ゲームデータの変更のうち %u バイトが、リストでより下にある %s のものを置き換えます。",
     [UI_MENU_MODS_CODE_OVERRIDDEN] = "コードパッチ箇所のうち %u 個は、リストでより上にある %s のものが優先されます。",
     [UI_MENU_MODS_OVERRIDES_CODE] = "%u 個のコードパッチ箇所で、リストでより下にある %s より優先されます。",
+    // The loading window (loadwin_win.c)
+    [UI_LW_STAGE_START] = "準備中",
+    [UI_LW_STAGE_GPU] = "グラフィックスを起動中",
+    [UI_LW_STAGE_FILES] = "ゲームファイルを準備中",
+    [UI_LW_STAGE_SHADERS] = "シェーダーを読み込み中",
+    [UI_LW_STAGE_PIPELINES] = "パイプラインを作成中",
+    [UI_LW_STAGE_GAME] = "ゲームを起動中",
+    [UI_LW_FAILED] = "ゲームが停止しました",
+    [UI_LW_FAILED_HINT] = "理由は下のログに書かれています。バグ報告用にコピーしてから、このウィンドウを閉じてください。",
+    [UI_LW_VERSION] = "v%s · ゲーム %s",
+    [UI_LW_COUNT] = "%s / %s",
+    [UI_LW_LEFT_ITEMS] = "残り %s",
+    [UI_LW_LEFT_SEC] = "残り約 %d 秒",
+    [UI_LW_LEFT_MIN] = "残り約 %d 分",
+    [UI_LW_LEFT_FEW] = "残り数秒",
+    [UI_LW_ALSO] = "ほかに: %s",
+    [UI_LW_GAME_SEC] = "約 %d 秒でゲームが始まります",
+    [UI_LW_GAME_MIN] = "約 %d 分でゲームが始まります",
+    [UI_LW_GAME_SOON] = "まもなくゲームが始まります",
+    [UI_LW_ELAPSED] = "経過 %d:%02d",
+    [UI_LW_DETAILS] = "詳細",
+    [UI_LW_HIDE] = "詳細を隠す",
+    [UI_LW_COPY] = "ログをコピー",
+    [UI_LW_COPIED] = "コピーしました",
+    [UI_LW_CLOSE] = "閉じてゲームを終了",
+    [UI_LW_THOUSANDS] = ",",
 };
 
 // Korean
@@ -8078,6 +8641,19 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_SET_BY_ENV] = "환경 변수로 고정됨",
     [UI_MENU_SAVE_FAILED] = "설정을 저장할 수 없습니다",
     [UI_MENU_VERSION] = "TotK Recomp %s, 게임 %s",
+    [UI_MENU_UPDATES] = "업데이트",
+    [UI_MENU_UPDATE_DESC] = "TotK Recomp의 새 버전을 확인하고 업데이트 채널을 선택합니다.",
+    [UI_MENU_UPDATE_CHECK] = "업데이트 확인",
+    [UI_MENU_UPDATE_STABLE] = "안정 버전",
+    [UI_MENU_UPDATE_PREVIEW] = "미리 보기",
+    [UI_MENU_UPDATE_CHECKING] = "업데이트 확인 중...",
+    [UI_MENU_UPDATE_CURRENT] = "최신 버전입니다.",
+    [UI_MENU_UPDATE_AVAILABLE] = "업데이트 가능: %s",
+    [UI_MENU_UPDATE_FAILED] = "업데이트 실패. 연결을 확인하고 다시 시도하세요.",
+    [UI_MENU_UPDATE_INSTALL] = "업데이트",
+    [UI_MENU_UPDATE_WARNING] = "먼저 게임을 저장하세요. 다운로드가 완료되면 게임이 종료됩니다.",
+    [UI_MENU_UPDATE_DOWNLOAD] = "다운로드 중...",
+    [UI_MENU_UPDATE_NOTES] = "변경 사항",
     [UI_MENU_FULLSCREEN] = "전체 화면",
     [UI_MENU_FULLSCREEN_DESC] = "게임이 화면 전체를 사용합니다. F11로 전환합니다.",
     [UI_MENU_WINDOW_SIZE] = "창 크기",
@@ -8129,6 +8705,8 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_MOVIE_ASPECT_STRETCH] = "늘리기",
     [UI_MENU_FOV] = "시야각",
     [UI_MENU_FOV_DESC] = "카메라가 보여 주는 범위를 게임 원래 시야에 대한 퍼센트로 지정합니다. 게임 버전 1.4.3 전용입니다.",
+    [UI_MENU_VERT_PLUS] = "16:9 너비 유지",
+    [UI_MENU_VERT_PLUS_DESC] = "16:9보다 좁은 화면(Steam Deck, 16:10, 4:3)에서 카메라가 16:9와 같은 너비의 세계를 보여 주고 위아래는 더 많이 보여 줍니다. 16:9 이상 넓은 화면에서는 효과가 없습니다.",
     [UI_MENU_SHADOW_RES] = "그림자 맵 크기",
     [UI_MENU_SHADOW_RES_DESC] = "태양 그림자 맵의 크기입니다. 게임 원래 크기는 시점에 따라 바뀌며 지면 가까이에서는 약 400까지 내려가서 나뭇잎 그림자가 각지고 튀게 됩니다. 고정 "
                                 "크기로 하면 그림자가 안정되고 선명해집니다. 1024를 넘으면 GPU 시간과 비디오 메모리가 늘어납니다.",
@@ -8139,7 +8717,7 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_ANISO_GAME] = "게임",
     [UI_MENU_LOD_STEADY] = "부하 시에도 세부 유지",
     [UI_MENU_LOD_STEADY_DESC] = "프레임 속도가 떨어질 때 모델과 텍스처의 세부를 낮추는 게임 설정을 건너뜁니다. 에뮬레이터 모드 Disable LOD Quality Reduction과 "
-                                "같은 효과입니다. 게임 버전 1.2.1과 1.4.3 전용입니다. 성능이 낮은 PC에서는 끄세요. 그런 PC에서는 이 저하가 프레임 속도를 유지해 줍니다.",
+                                "같은 효과입니다. 게임 버전 1.1.0, 1.2.1, 1.4.3 전용입니다. 성능이 낮은 PC에서는 끄세요. 그런 PC에서는 이 저하가 프레임 속도를 유지해 줍니다.",
     [UI_MENU_SHARPNESS] = "FSR 선명도",
     [UI_MENU_SHARPNESS_DESC] = "FSR로 확대한 뒤의 선명화입니다. 0이면 꺼집니다.",
     [UI_MENU_COLOR] = "색상",
@@ -8184,7 +8762,13 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
                                   "함께 올리세요. 다음 실행 시 적용됩니다.",
     [UI_MENU_GRASS_RANGE] = "풀 표시 거리",
     [UI_MENU_GRASS_RANGE_DESC] = "카메라 주변 어디까지 풀이 자라는지입니다(게임: 62.5 m). 높이면 초원의 풀이 바로 앞에서 자라나지 않고 더 멀리까지 보이며, 낮추면 풀을 덜 "
-                                 "그립니다. 다음 실행 시 적용됩니다.",
+                                 "그립니다. 게임 버전 1.4.3에서는 풀잎이 갑자기 나타나는 지점도 멀어집니다: 풀잎은 설정값의 제곱근 배만큼 멀리 보이며(400%에서 2배), "
+                                 "값이 높으면 먼 풀을 더 많이 그려 CPU와 GPU 시간이 더 듭니다. 다음 실행 시 적용됩니다.",
+    [UI_MENU_DRAW_DISTANCE] = "그리기 거리",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "게임이 정적 배경(지형 오브젝트, 나무, 바위, 유적, 동굴)을 어디까지 유지하는지입니다. 높이면 표시/로드 반경을 스케일(1.20x, 1.35x, 1.50x)하고 중간 LOD 대역을 확장(50 -> 60, 70, 80 m)합니다. 표시 반경 최대 1000 m; 로드 반경은 표시 반경보다 최소 20 m 더, 최대 1050 m. 다음 실행 시 적용됩니다.",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "은은함 (1.20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "균형 (1.35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "확장 (1.50x)",
     [UI_MENU_DLSS_PRESET] = "DLSS 모델",
     [UI_MENU_DLSS_PRESET_DESC] = "어느 DLSS 모델을 실행할지입니다. '자동'은 모드별 NVIDIA 권장을 따릅니다: DLAA, 품질, 균형은 K, 성능은 M, 울트라 성능은 L. "
                                  "J: 움직이는 캐릭터 뒤의 잔상이 약간 적고 깜박임이 조금 많습니다. K: 모든 모드에서 가장 선명한 모델입니다. 즉시 적용됩니다.",
@@ -8376,8 +8960,7 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
                                     "그보다 몇 퍼센트 높게 설정하세요.",
     [UI_MENU_STICK_DEADZONE_NOW] = "현재 스틱: %.0f %%",
     [UI_MENU_MOUSE_MODE] = "마우스 카메라",
-    [UI_MENU_MOUSE_MODE_DESC] = "직접: PC 게임처럼 마우스를 움직인 만큼 카메라가 돌며, 스틱 데드존이나 곡선이 없습니다(게임 1.4.3과 1.2.1. 1.1.0은 스틱 에뮬레이션 "
-                                "사용). 스틱 에뮬레이션: 마우스가 오른쪽 스틱처럼 작동합니다.",
+    [UI_MENU_MOUSE_MODE_DESC] = "직접: PC 게임처럼 마우스를 움직인 만큼 카메라가 돌며, 스틱 데드존이나 곡선이 없습니다. 스틱 에뮬레이션: 마우스가 오른쪽 스틱처럼 작동합니다.",
     [UI_MENU_MOUSE_STICK] = "스틱 에뮬레이션",
     [UI_MENU_MOUSE_DIRECT] = "직접",
     [UI_MENU_MENU_CURSOR] = "게임 메뉴에서 마우스",
@@ -8621,6 +9204,10 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_REPLAY_WORKERS_NOW] = "현재: %s",
     [UI_MENU_TIMER_1MS] = "1 ms Windows 타이머",
     [UI_MENU_TIMER_1MS_DESC] = "시스템 타이머 해상도를 1 ms로 올려 프레임 간격을 고르게 합니다.",
+    [UI_MENU_SYNC_AHEAD] = "GPU보다 한 프레임 앞서기",
+    [UI_MENU_SYNC_AHEAD_DESC] = "그래픽 카드가 이전 프레임을 그리는 동안 게임이 다음 프레임을 만듭니다. 프레임이 늘고 입력 지연이 한 프레임 늘어납니다.",
+    [UI_MENU_HOST_CHECKPOINT] = "빠른 코어 넘기기",
+    [UI_MENU_HOST_CHECKPOINT_DESC] = "게임 스레드가 포트 코드를 벗어나는 즉시 더 중요한 스레드에 가상 코어를 넘깁니다. 다음 시스템 호출까지 기다리지 않습니다.",
     [UI_MENU_PIPE_WAIT] = "대기 중인 그리기 처리",
     [UI_MENU_PIPE_WAIT_DESC] = "'기본값'은 대기 중인 그리기용 워커를 둔 현재 스케줄링을, '이전 방식(draw)'은 예전 스케줄링을 사용합니다.",
     [UI_MENU_PIPE_WAIT_DEFAULT] = "기본값",
@@ -8666,10 +9253,11 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_FIX_C0_DESC] = "드라이버 예약 상수 뱅크 c0(저장소 크기, 디스패치 크기, 포인트 크기, 기본 인스턴스)을 0을 읽는 대신 채웁니다.",
     [UI_MENU_FIX_ZERO] = "새 GPU 메모리를 0으로 채우기",
     [UI_MENU_FIX_ZERO_DESC] = "Switch 메모리처럼 새 GPU 메모리 풀을 0으로 채운 상태에서 시작합니다.",
-    [UI_MENU_DLAA_EFFECTS_AFTER] = "DLAA 후 안개와 파티클",
-    [UI_MENU_DLAA_EFFECTS_AFTER_DESC] = "DLAA 사용 시 안개, 먼지 등 파티클을 DLSS가 이미 부드럽게 한 영상 위에 그립니다. DLSS 없이 게임이 그리는 방식과 "
-                                        "같습니다. 안개 속의 작은 파티클(사당)이 더 이상 사라지거나 잔상을 남기지 않습니다. 끄기: 예전처럼 DLSS가 이 효과도 처리합니다. "
-                                        "DLAA 모드 전용이며, 업스케일링 DLSS 모드는 항상 이 효과를 처리합니다. 즉시 적용됩니다.",
+    [UI_MENU_DLAA_EFFECTS_AFTER] = "DLAA 후 파티클",
+    [UI_MENU_DLAA_EFFECTS_AFTER_DESC] = "DLAA 사용 시 먼지 등 파티클을 DLSS가 이미 부드럽게 한 영상 위에 그립니다. DLSS 없이 게임이 그리는 방식과 같습니다. 안개 "
+                                        "속의 작은 파티클(사당)이 더 이상 사라지거나 잔상을 남기지 않습니다. 안개와 구름은 계속 DLSS를 거치므로 하늘을 배경으로 한 먼 "
+                                        "윤곽이 깨끗하게 유지됩니다. 끄기: 예전처럼 DLSS가 파티클도 처리합니다. DLAA 모드 전용이며, 업스케일링 DLSS 모드는 항상 이 "
+                                        "효과를 처리합니다. 즉시 적용됩니다.",
     [UI_MENU_DLSS_FIXED_EXPOSURE] = "DLSS 노출 고정",
     [UI_MENU_DLSS_FIXED_EXPOSURE_DESC] = "DLSS가 프레임마다 노출을 추정하지 않고 게임 영상의 밝기를 그대로 사용합니다. 어두운 장면(지저)에서 안개 낀 넓은 영역이 카메라가 "
                                          "움직일 때 한 프레임 동안 어두워지거나 밝아지지 않습니다. 끄기: 예전처럼 DLSS가 노출을 직접 추정합니다. 즉시 적용됩니다.",
@@ -8803,6 +9391,32 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_OVERRIDES_DATA] = "게임 데이터 변경 %u바이트가 목록에서 더 아래에 있는 %s의 변경을 대체합니다.",
     [UI_MENU_MODS_CODE_OVERRIDDEN] = "코드 패치 위치 %u곳은 목록에서 더 위에 있는 %s의 패치가 우선합니다.",
     [UI_MENU_MODS_OVERRIDES_CODE] = "코드 패치 위치 %u곳에서 목록에서 더 아래에 있는 %s의 패치보다 우선합니다.",
+    // The loading window (loadwin_win.c)
+    [UI_LW_STAGE_START] = "준비 중",
+    [UI_LW_STAGE_GPU] = "그래픽 시작 중",
+    [UI_LW_STAGE_FILES] = "게임 파일 준비 중",
+    [UI_LW_STAGE_SHADERS] = "셰이더 불러오는 중",
+    [UI_LW_STAGE_PIPELINES] = "파이프라인 만드는 중",
+    [UI_LW_STAGE_GAME] = "게임 시작 중",
+    [UI_LW_FAILED] = "게임이 멈췄습니다",
+    [UI_LW_FAILED_HINT] = "아래 로그에 이유가 나와 있습니다. 버그 보고용으로 복사한 뒤 이 창을 닫으세요.",
+    [UI_LW_VERSION] = "v%s · 게임 %s",
+    [UI_LW_COUNT] = "%s / %s",
+    [UI_LW_LEFT_ITEMS] = "%s 남음",
+    [UI_LW_LEFT_SEC] = "약 %d초 남음",
+    [UI_LW_LEFT_MIN] = "약 %d분 남음",
+    [UI_LW_LEFT_FEW] = "몇 초 남음",
+    [UI_LW_ALSO] = "그 밖에: %s",
+    [UI_LW_GAME_SEC] = "약 %d초 후 게임이 시작됩니다",
+    [UI_LW_GAME_MIN] = "약 %d분 후 게임이 시작됩니다",
+    [UI_LW_GAME_SOON] = "곧 게임이 시작됩니다",
+    [UI_LW_ELAPSED] = "경과 %d:%02d",
+    [UI_LW_DETAILS] = "자세히",
+    [UI_LW_HIDE] = "자세히 숨기기",
+    [UI_LW_COPY] = "로그 복사",
+    [UI_LW_COPIED] = "복사됨",
+    [UI_LW_CLOSE] = "닫고 게임 종료",
+    [UI_LW_THOUSANDS] = ",",
 };
 
 // Vietnamese: the software keyboard and the whole menu, so the menu and the overlay read Vietnamese when the menu
@@ -8818,6 +9432,19 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
     [UI_MENU_AFTER_RESTART] = "sau khi khởi động lại", [UI_MENU_SET_BY_ENV] = "đặt bởi biến môi trường",
     [UI_MENU_SAVE_FAILED] = "không lưu được cài đặt",
     [UI_MENU_VERSION] = "TotK Recomp %s, game %s",
+    [UI_MENU_UPDATES] = "Cập nhật",
+    [UI_MENU_UPDATE_DESC] = "Kiểm tra phiên bản mới của TotK Recomp và chọn kênh cập nhật.",
+    [UI_MENU_UPDATE_CHECK] = "Kiểm tra cập nhật",
+    [UI_MENU_UPDATE_STABLE] = "Ổn định",
+    [UI_MENU_UPDATE_PREVIEW] = "Xem trước",
+    [UI_MENU_UPDATE_CHECKING] = "Đang kiểm tra cập nhật...",
+    [UI_MENU_UPDATE_CURRENT] = "Bạn đang dùng phiên bản mới nhất.",
+    [UI_MENU_UPDATE_AVAILABLE] = "Có bản cập nhật: %s",
+    [UI_MENU_UPDATE_FAILED] = "Cập nhật thất bại. Kiểm tra kết nối và thử lại.",
+    [UI_MENU_UPDATE_INSTALL] = "Cập nhật",
+    [UI_MENU_UPDATE_WARNING] = "Hãy lưu trò chơi trước. Trò chơi sẽ đóng khi tải xuống xong.",
+    [UI_MENU_UPDATE_DOWNLOAD] = "Đang tải xuống...",
+    [UI_MENU_UPDATE_NOTES] = "Có gì mới",
 
     [UI_MENU_FULLSCREEN] = "Toàn màn hình", [UI_MENU_FULLSCREEN_DESC] = "Game chiếm toàn màn hình; F11 để bật hoặc tắt.",
     [UI_MENU_WINDOW_SIZE] = "Kích thước cửa sổ", [UI_MENU_WINDOW_SIZE_DESC] = "Kích thước cửa sổ game khi không ở toàn màn hình.",
@@ -8864,6 +9491,8 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
     [UI_MENU_MOVIE_ASPECT_KEEP] = "Dải đen", [UI_MENU_MOVIE_ASPECT_STRETCH] = "Kéo giãn",
     [UI_MENU_FOV] = "Góc nhìn",
     [UI_MENU_FOV_DESC] = "Camera cho thấy bao nhiêu thế giới, tính theo phần trăm của game gốc. Game phiên bản 1.1.0, 1.2.1 và 1.4.3.",
+    [UI_MENU_VERT_PLUS] = "Giữ bề ngang 16:9",
+    [UI_MENU_VERT_PLUS_DESC] = "Trên màn hình hẹp hơn 16:9 (Steam Deck, 16:10, 4:3), camera cho thấy thế giới rộng ngang như ở 16:9, và nhiều hơn ở phía trên và dưới. Không có tác dụng ở 16:9 hoặc rộng hơn.",
     [UI_MENU_SHADOW_RES] = "Kích thước bản đồ bóng",
     [UI_MENU_SHADOW_RES_DESC] = "Kích thước bản đồ bóng của mặt trời. Kích thước của game đổi theo tầm nhìn, xuống còn khoảng "
                                 "400 khi gần mặt đất, nên bóng lá trông bị vỡ ô và nhảy; kích thước cố định giữ chúng đứng "
@@ -8874,7 +9503,7 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
     [UI_MENU_ANISO_DESC] = "Lọc dị hướng cho họa tiết bề mặt: nền đất, đường và tường nhìn ở góc thấp vẫn sắc nét ở xa thay vì bị nhòe. Theo game: mức game yêu cầu, như trên Switch.",
     [UI_MENU_ANISO_GAME] = "Theo game",
     [UI_MENU_LOD_STEADY] = "Giữ chi tiết ổn định khi tải nặng",
-    [UI_MENU_LOD_STEADY_DESC] = "Bỏ qua cơ chế của game hạ chi tiết mô hình và họa tiết khi tốc độ khung hình tụt, giống mod giả lập Disable LOD Quality Reduction. Game phiên bản 1.2.1 và 1.4.3. Nên tắt trên PC yếu: ở đó việc hạ này giữ tốc độ khung hình.",
+    [UI_MENU_LOD_STEADY_DESC] = "Bỏ qua cơ chế của game hạ chi tiết mô hình và họa tiết khi tốc độ khung hình tụt, giống mod giả lập Disable LOD Quality Reduction. Game phiên bản 1.1.0, 1.2.1 và 1.4.3. Nên tắt trên PC yếu: ở đó việc hạ này giữ tốc độ khung hình.",
     [UI_MENU_SHARPNESS] = "Độ sắc nét FSR",
     [UI_MENU_SHARPNESS_DESC] = "Làm nét sau khi FSR phóng to; 0 là tắt.",
     [UI_MENU_COLOR] = "Màu sắc",
@@ -8920,9 +9549,16 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
                                   "bóng trải trên vùng đất rộng hơn: hãy tăng Độ phân giải bóng cùng lúc. Có hiệu lực từ "
                                   "lần khởi động kế tiếp.",
     [UI_MENU_GRASS_RANGE] = "Tầm cỏ",
-    [UI_MENU_GRASS_RANGE_DESC] = "Cỏ mọc xa đến đâu quanh camera (của game: 62,5 m). Cao hơn thì cỏ ở đồng cỏ xa vẫn còn thay "
-                                 "vì chỉ mọc ngay trước mặt bạn; thấp hơn thì vẽ ít cỏ hơn. Có hiệu lực từ lần khởi động kế "
-                                 "tiếp.",
+    [UI_MENU_GRASS_RANGE_DESC] = "Cỏ mọc xa đến đâu quanh camera (của game: 62,5 m). Cao hơn thì cỏ ở đồng cỏ xa vẫn "
+                                 "còn thay vì chỉ mọc ngay trước mặt bạn; thấp hơn thì vẽ ít cỏ hơn. Ở phiên bản game "
+                                 "1.4.3, nó còn đẩy xa chỗ các ngọn cỏ hiện ra: ngọn cỏ vươn xa gấp căn bậc hai của "
+                                 "giá trị (gấp đôi ở 400 %), và giá trị cao vẽ nhiều cỏ ở xa hơn, tốn thêm thời gian "
+                                 "CPU và GPU. Có hiệu lực từ lần khởi động kế tiếp.",
+    [UI_MENU_DRAW_DISTANCE] = "Khoảng cách vẽ",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "Game giữ cảnh vật tĩnh (đối tượng địa hình, cây, đá, tàn tích, hang động) đến đâu. Cao hơn thì tỷ lệ bán kính hiển thị và tải (1,20x, 1,35x, 1,50x) và mở rộng dải LOD giữa (50 -> 60, 70, 80 m). Bán kính hiển thị tối đa 1000 m; bán kính tải ít nhất 20 m hơn hiển thị và tối đa 1050 m. Có hiệu lực từ lần khởi động kế tiếp.",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "Nhẹ (1,20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "Cân bằng (1,35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "Mở rộng (1,50x)",
     [UI_MENU_DLSS_PRESET] = "DLSS model",
     [UI_MENU_DLSS_PRESET_DESC] = "Model DLSS nào được chạy. Tự động theo khuyến nghị của NVIDIA cho từng chế độ: K cho DLAA, "
                                  "Chất lượng và Cân bằng, M cho Hiệu năng, L cho Siêu hiệu năng. J: bớt bóng mờ phía sau "
@@ -9108,7 +9744,7 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
     [UI_MENU_STICK_DEADZONE_DESC] = "Cần của tay cầm phải nghiêng bao xa thì game mới nhận. Hãy tăng nếu nhân vật hoặc camera tự di chuyển: thả cần ra, đọc \"cần lúc này\" và đặt vùng chết cao hơn vài phần trăm.",
     [UI_MENU_STICK_DEADZONE_NOW] = "cần lúc này: %.0f %%",
     [UI_MENU_MOUSE_MODE] = "Camera chuột",
-    [UI_MENU_MOUSE_MODE_DESC] = "Trực tiếp: camera xoay theo quãng chuột di chuyển, như game PC, không có vùng chết hay đường cong của cần (game 1.4.3 và 1.2.1; 1.1.0 dùng giả lập cần). Giả lập cần: chuột đóng vai cần phải.",
+    [UI_MENU_MOUSE_MODE_DESC] = "Trực tiếp: camera xoay theo quãng chuột di chuyển, như game PC, không có vùng chết hay đường cong của cần. Giả lập cần: chuột đóng vai cần phải.",
     [UI_MENU_MOUSE_STICK] = "Giả lập cần",
     [UI_MENU_MOUSE_DIRECT] = "Trực tiếp",
     [UI_MENU_MENU_CURSOR] = "Chuột trong menu của game",
@@ -9283,6 +9919,10 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
     [UI_MENU_REPLAY_WORKERS_NOW] = "hiện tại: %s",
     [UI_MENU_TIMER_1MS] = "Bộ hẹn giờ Windows 1 ms",
     [UI_MENU_TIMER_1MS_DESC] = "Nâng độ phân giải bộ hẹn giờ hệ thống lên 1 ms để nhịp khung hình đều hơn.",
+    [UI_MENU_SYNC_AHEAD] = "Đi trước GPU một khung hình",
+    [UI_MENU_SYNC_AHEAD_DESC] = "Game dựng khung hình tiếp theo trong khi card đồ họa vẫn vẽ khung hình trước. Nhiều khung hình mỗi giây hơn, thêm một khung hình độ trễ điều khiển.",
+    [UI_MENU_HOST_CHECKPOINT] = "Nhường lõi nhanh",
+    [UI_MENU_HOST_CHECKPOINT_DESC] = "Một luồng game nhường lõi ảo cho luồng quan trọng hơn ngay khi rời khỏi mã của bản port, không đợi đến lời gọi hệ thống tiếp theo.",
     [UI_MENU_PIPE_WAIT] = "Xử lý lệnh vẽ đang chờ",
     [UI_MENU_PIPE_WAIT_DESC] = "Mặc định giữ cách lập lịch hiện tại, có một luồng xử lý dành riêng cho các lệnh vẽ đang chờ; Cũ (lệnh vẽ) dùng cách lập lịch trước đó.",
     [UI_MENU_PIPE_WAIT_DEFAULT] = "Mặc định", [UI_MENU_PIPE_WAIT_DRAW] = "Cũ (lệnh vẽ)",
@@ -9314,11 +9954,12 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
     [UI_MENU_FIX_C0_DESC] = "Điền bảng hằng số c0 mà trình điều khiển dành riêng (kích thước vùng lưu trữ, kích thước điều phối, kích thước điểm, thực thể gốc) thay vì đọc ra số không.",
     [UI_MENU_FIX_ZERO] = "Xóa sạch bộ nhớ GPU mới",
     [UI_MENU_FIX_ZERO_DESC] = "Các vùng nhớ GPU mới bắt đầu với toàn số không, như bộ nhớ Switch.",
-    [UI_MENU_DLAA_EFFECTS_AFTER] = "Sương mù và hạt sau DLAA",
-    [UI_MENU_DLAA_EFFECTS_AFTER_DESC] = "Với DLAA, sương mù, bụi và các hạt khác được vẽ đè lên hình DLSS đã làm mịn, như game "
-                                        "vẽ chúng khi không có DLSS: các hạt nhỏ trong sương mù (đền thờ) không còn biến mất "
-                                        "hay để lại vệt. Tắt: DLSS cũng xử lý các hiệu ứng này, như trước. Chỉ ở chế độ "
-                                        "DLAA; các chế độ phóng to DLSS luôn xử lý chúng. Áp dụng ngay.",
+    [UI_MENU_DLAA_EFFECTS_AFTER] = "Hạt sau DLAA",
+    [UI_MENU_DLAA_EFFECTS_AFTER_DESC] = "Với DLAA, bụi và các hạt khác được vẽ đè lên hình DLSS đã làm mịn, như game "
+                                        "vẽ chúng khi không có DLSS: các hạt nhỏ trong sương mù (đền thờ) không còn "
+                                        "biến mất hay để lại vệt. Sương mù và mây vẫn đi qua DLSS, nên các cạnh ở xa "
+                                        "trên nền trời vẫn sạch. Tắt: DLSS cũng xử lý các hạt này, như trước. Chỉ ở "
+                                        "chế độ DLAA; các chế độ phóng to DLSS luôn xử lý chúng. Áp dụng ngay.",
     [UI_MENU_DLSS_FIXED_EXPOSURE] = "Phơi sáng DLSS cố định",
     [UI_MENU_DLSS_FIXED_EXPOSURE_DESC] = "DLSS lấy độ sáng của hình game như nó vốn có thay vì ước lượng phơi sáng từ từng "
                                          "khung hình: trong cảnh tối (Depths) các vùng sương lớn không còn tối hoặc sáng đi "
@@ -9428,6 +10069,32 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_OVERRIDES_DATA] = "%u byte thay đổi dữ liệu game của nó thay của %s, mod thấp hơn trong danh sách.",
     [UI_MENU_MODS_CODE_OVERRIDDEN] = "%u vị trí vá mã của nó bị %s ghi đè, mod cao hơn trong danh sách.",
     [UI_MENU_MODS_OVERRIDES_CODE] = "Nó ghi đè %u vị trí vá mã của %s, mod thấp hơn trong danh sách.",
+    // The loading window (loadwin_win.c)
+    [UI_LW_STAGE_START] = "Đang chuẩn bị",
+    [UI_LW_STAGE_GPU] = "Đang khởi động đồ họa",
+    [UI_LW_STAGE_FILES] = "Đang chuẩn bị tệp game",
+    [UI_LW_STAGE_SHADERS] = "Đang tải shader",
+    [UI_LW_STAGE_PIPELINES] = "Đang tạo pipeline",
+    [UI_LW_STAGE_GAME] = "Đang khởi động game",
+    [UI_LW_FAILED] = "Game đã dừng",
+    [UI_LW_FAILED_HINT] = "Nhật ký bên dưới cho biết lý do. Hãy sao chép nó để báo lỗi, rồi đóng cửa sổ này.",
+    [UI_LW_VERSION] = "v%s · game %s",
+    [UI_LW_COUNT] = "%s / %s",
+    [UI_LW_LEFT_ITEMS] = "còn %s",
+    [UI_LW_LEFT_SEC] = "còn khoảng %d giây",
+    [UI_LW_LEFT_MIN] = "còn khoảng %d phút",
+    [UI_LW_LEFT_FEW] = "còn vài giây",
+    [UI_LW_ALSO] = "Ngoài ra: %s",
+    [UI_LW_GAME_SEC] = "Game bắt đầu sau khoảng %d giây",
+    [UI_LW_GAME_MIN] = "Game bắt đầu sau khoảng %d phút",
+    [UI_LW_GAME_SOON] = "Game sắp bắt đầu",
+    [UI_LW_ELAPSED] = "Đã trôi qua %d:%02d",
+    [UI_LW_DETAILS] = "Chi tiết",
+    [UI_LW_HIDE] = "Ẩn chi tiết",
+    [UI_LW_COPY] = "Sao chép nhật ký",
+    [UI_LW_COPIED] = "Đã sao chép",
+    [UI_LW_CLOSE] = "Đóng và thoát game",
+    [UI_LW_THOUSANDS] = ".",
 };
 
 #define SWKBD_ONLY(name, ...) static const char *const name[UI_TEXT_COUNT] = {SWKBD(__VA_ARGS__)}
@@ -9440,6 +10107,28 @@ static const Row rows[] = {
     {"ko", text_ko}, {"pt-BR", text_pt_br}, {"vi", text_vi},
 };
 
+// The region precedes extensions/private use; an optional script is not a region.
+static int locale_region(const char *tag, const char *language, char region[4]) {
+    size_t n = strcspn(tag, "-_.@");
+    if (n != 2 || tolower((unsigned char)tag[0]) != language[0] ||
+        tolower((unsigned char)tag[1]) != language[1]) return 0;
+    region[0] = 0;
+    for (const char *p = tag + n; *p && *p != '.' && *p != '@';) {
+        p += strspn(p, "-_");
+        size_t k = strcspn(p, "-_.@");
+        if (k == 1) break;
+        if ((k == 2 && isalpha((unsigned char)p[0]) && isalpha((unsigned char)p[1])) ||
+            (k == 3 && isdigit((unsigned char)p[0]) && isdigit((unsigned char)p[1]) &&
+             isdigit((unsigned char)p[2]))) {
+            for (size_t i = 0; i < k; i++) region[i] = (char)tolower((unsigned char)p[i]);
+            region[k] = 0;
+            break;
+        }
+        p += k;
+    }
+    return 1;
+}
+
 const char *ui_text_lang(const char *code) {
     static const struct { const char *code, *lang; } map[] = {
         {"en-US", "en"}, {"en-GB", "en"}, {"fr-CA", "fr"}, {"es-419", "es"},
@@ -9447,6 +10136,8 @@ const char *ui_text_lang(const char *code) {
     };
     for (size_t i = 0; i < sizeof map / sizeof *map; i++)
         if (!strcmp(code, map[i].code)) return map[i].lang;
+    char region[4];
+    if (locale_region(code, "pt", region)) return !strcmp(region, "br") ? "pt-BR" : "pt";
     return code;
 }
 
@@ -9514,7 +10205,7 @@ static const char *resolve_menu_lang(void) {
     return "en";
 }
 
-const char *menu_text(UiTextId id) {
+const char *menu_text_lang(void) {
     static _Atomic(const char *) lang = "en";
     static _Atomic unsigned seen = ~0u;
     unsigned v = cfg_version();
@@ -9522,5 +10213,7 @@ const char *menu_text(UiTextId id) {
         atomic_store_explicit(&lang, resolve_menu_lang(), memory_order_relaxed);
         atomic_store_explicit(&seen, v, memory_order_relaxed);
     }
-    return ui_text_in(atomic_load_explicit(&lang, memory_order_relaxed), id);
+    return atomic_load_explicit(&lang, memory_order_relaxed);
 }
+
+const char *menu_text(UiTextId id) { return ui_text_in(menu_text_lang(), id); }

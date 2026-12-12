@@ -44,6 +44,8 @@
 #include "ov.h"
 #include "platform/platform.h"
 
+static void vert_plus_init(double ratio_over_16x9);
+
 #define BASE_W 1920
 #define BASE_H 1080
 #define SCENE_W 1600
@@ -289,11 +291,12 @@ static double scene_scale(void) {
 uint64_t res_heap_extra_bytes(void) { return ((res_heap_extra_kib() << 10) + 0x1fffff) & ~0x1fffffull; }
 
 // TOTK_GRASS_RANGE (percent, 50 to 400; 100 = the game's): how far around the camera grass blades grow. The near grass
-// map (the grass patch set, recomp/patches-v121.txt and patches-v143.txt) covers 62.5 m and draws into 256x256 and
-// 128x128 textures; other values scale the extent, its step and both textures together, so the grass keeps its detail
-// per metre. The larger textures come from the grass heap "草" of the HeapDef, which has no room for them (at 200 %
-// without growth the game stops at start on a failed allocation), so it grows by 9318 KiB, its size in 1.4.3, times
-// the textures' growth in area (k^2 - 1).
+// map (the grass patch set, recomp/patches-v110.txt, patches-v121.txt and patches-v143.txt) covers 62.5 m and draws
+// into 256x256 and 128x128 textures; other values scale the extent, its step and both textures together, so the grass
+// keeps its detail per metre. The larger textures come from the grass heap "草" of the HeapDef, which has no room for
+// them (at 200 % without growth the game stops at start on a failed allocation), so it grows by 9318 KiB, its size in
+// 1.4.3, times the textures' growth in area (k^2 - 1). On 1.4.3 the map already covers more than the blades reach, so
+// the set also moves the blade patches and the far grass fade rings out by sqrt(pct / 100) (res_grass_range).
 #define GRASS_HEAP_KIB 9318
 static int grass_pct(void) {
     int pct = cfg_int("TOTK_GRASS_RANGE");
@@ -458,10 +461,12 @@ int res_heapdef_plain(const void *in, size_t n) {
     return th > 0 && th <= (int32_t)TEX_HEAP_KIB;
 }
 
-int res_heapdef_build(const void *in, size_t n, void **out, size_t *out_n) {
+int res_heapdef_build(const void *in, size_t n, void **out, size_t *out_n, int *actor_grown) {
+    *actor_grown = 0;
     uint64_t extra = res_heap_extra_kib(), tex = tex_heap_extra_kib(), grass = res_grass_heap_extra_kib();
+    uint64_t actor_extra = draw_distance_actor_heap_extra_kib();
     *out = NULL;
-    if (!extra && !tex && !grass) return 0;
+    if (!extra && !tex && !grass && !actor_extra) return 0;
     Byml b;
     uint32_t heaps = 0;
     size_t dta_at = 0, gfx_at = 0;
@@ -511,6 +516,25 @@ int res_heapdef_build(const void *in, size_t n, void **out, size_t *out_n) {
             rt_log("resolution: HeapDef grass heap %d -> %d KiB (TOTK_GRASS_RANGE)", g, g2);
         } else
             rt_log("resolution: the HeapDef table has no grass heap; grass_range may run out of grass memory");
+    }
+    if (actor_extra) {
+        // ActorInstanceHeap and its parent Actor
+        size_t ai_at = heap_size_field(&b, heaps, "ActorInstanceHeap");
+        size_t a_at = heap_size_field(&b, heaps, "Actor");
+        int32_t ai = 0, a = 0;
+        if (ai_at && a_at) {
+            memcpy(&ai, b.p + ai_at, 4);
+            memcpy(&a, b.p + a_at, 4);
+        }
+        if (ai > 0 && a >= ai && a <= INT32_MAX - (int32_t)actor_extra) {
+            int32_t ai2 = ai + (int32_t)actor_extra, a2 = a + (int32_t)actor_extra;
+            memcpy(b.p + ai_at, &ai2, 4);
+            memcpy(b.p + a_at, &a2, 4);
+            *actor_grown = 1;
+            rt_log("resolution: HeapDef ActorInstanceHeap %d -> %d KiB, Actor %d -> %d KiB (TOTK_DRAW_DISTANCE)",
+                   ai, ai2, a, a2);
+        } else
+            rt_log("resolution: cannot grow ActorInstanceHeap and Actor for draw_distance");
     }
     size_t cap = ZSTD_compressBound(b.n);
     void *z = malloc(cap);
@@ -574,7 +598,12 @@ static void res_shadow_range(void) {
 }
 
 // The grass map's values on page +128..+144 (the grass patch set): extent, step, the two texture sizes, and the
-// half extent main+0x206340c picks instead of the extent. Texture sizes stay multiples of 32.
+// half extent main+0x206340c picks instead of the extent. On 1.1.0, +148 holds the reciprocal distance scale for
+// blade and cross-grass selection. Texture sizes stay multiples of 32.
+// grass_cut_px: the side of the smaller texture, the cut map the game's CPU code reads, once the set made it larger
+// than the game's 128; 0 otherwise (res_grass_cut_px).
+static uint32_t grass_cut_px;
+uint32_t res_grass_cut_px(void) { return grass_cut_px; }
 static void res_grass_range(void) {
     int pct = grass_pct(), set = rt_patch_set("grass");
     if (pct == 100) return;
@@ -588,9 +617,21 @@ static void res_grass_range(void) {
     memcpy(page + 128, f, sizeof f);
     memcpy(page + 136, t, sizeof t);
     memcpy(page + 144, &half, sizeof half);
+    if (RT_V110) {
+        float inverse = 100.0f / (float)pct;
+        memcpy(page + 148, &inverse, sizeof inverse);
+    }
+    // 1.4.3: blade patch selection and the far grass fade rings divide their distances by the view's LOD factor; the
+    // set multiplies that factor by page +168, so the blades reach sqrt(pct / 100) times as far (2x at 400 %). The
+    // first far ring's fade-out distances are multiplied by page +172 (page +176.. for the other rings, left at 1), so
+    // that ring moves out pct / 100 times (4x at 400 %), as far as the far grass map reaches.
+    float lod = sqrtf(100.0f / (float)pct), lodv[5] = {lod, lod, 1.0f, 1.0f, 1.0f};
+    if (RT_V143) memcpy(page + 168, lodv, sizeof lodv);
     rt_patch_switch(set, 1);
-    rt_log("resolution: grass map %g m, textures %ux%u and %ux%u (TOTK_GRASS_RANGE=%d)", f[0], t[0], t[0], t[1], t[1],
-           pct);
+    if (t[1] > 128) grass_cut_px = t[1];
+    rt_log("resolution: grass map %g m, textures %ux%u and %ux%u, blade distance x%.2f, first far ring x%.2f "
+           "(TOTK_GRASS_RANGE=%d)",
+           f[0], t[0], t[0], t[1], t[1], RT_V143 ? 1.0f / lod : 1.0f, RT_V143 ? 1.0f / (lod * lod) : 1.0f, pct);
 }
 
 void res_init(void) {
@@ -643,9 +684,25 @@ void res_init(void) {
             memcpy(page + 56, &r, sizeof r);
             rt_patch_switch(aspect, 1);
             rt_log("resolution: camera aspect ratio %.4f (16:9 is %.4f)", ratio, game);
+            if (ratio < game) vert_plus_init(ratio / game);
         }
     } else {
         rt_patch_switch(aspect, 0);   // the page holds no ratio
+    }
+    // The full map draws its names and icon groups only within +-960 x +-540 of its centre, the 1920x1080 layout's half
+    // size (recomp/patches-v143.txt, set mapview). The screen's layout (tools/ultrawide_layout.py) makes the map as wide
+    // or as tall as the screen, which is 960 / k by 540 in those units on a wider screen and 960 by 540 / k on a narrower
+    // one (k: the layout's root scale), so the bounds take that size and the names fill the map (#1560).
+    int mapview = rt_patch_set("mapview");
+    if (mapview >= 0) {
+        int other = !res_is_16x9(R.ow, R.oh);
+        if (other) {
+            float w = (float)(960.0 * fmax(1.0, ratio / game)), h = (float)(540.0 * fmax(1.0, game / ratio));
+            float b[4] = {-w, w, -h, h};
+            memcpy(page + 152, b, sizeof b);   // before the switch: a site that sees it on reads the bounds
+            rt_log("resolution: the map's names and icons within %.0f x %.0f of its centre", w, h);
+        }
+        rt_patch_switch(mapview, other);
     }
     shadow_init(page);
     rt_log("resolution: output %ux%u, scene %ux%u%s; texture heap +%llu KiB", R.ow, R.oh, R.sw, R.sh,
@@ -673,25 +730,47 @@ int res_wants_wide_overlay(const unsigned out[2]) {
 
 // Field of view (TOTK_FOV, percent of the game's own, 70..140, live): the camera's vertical view angle times the factor
 // on page +60 (recomp/patches-v110.txt, patches-v121.txt and patches-v143.txt, set fov). The horizontal angle follows
-// through the aspect ratio. 100 switches the set off, so the camera code is the game's own. Runs on a settings change
-// (gfx_present.c window_settings_live), the first time at the first present.
+// through the aspect ratio. A factor of 1 switches the set off, so the camera code is the game's own. Runs on a settings
+// change (gfx_present.c window_settings_live), the first time at the first present.
+//
+// Vert+ (TOTK_VERT_PLUS, off by default; the Display tab's row under the field of view): the camera keeps the game's vertical view angle at every shape, so a shape
+// narrower than 16:9 (16:10, 3:2, 4:3) showed less of the world at the sides than 16:9 does. The factor is then also
+// multiplied by the one that gives the game's default view the horizontal angle it has at 16:9: tan(v'/2) = tan(v/2)
+// * (16/9) / aspect, so v' / v = 2 atan(tan(v/2) k) / v with k = 16:9 over the aspect. v is the game's default
+// vertical angle, 51.2 degrees, measured on 1.4.3 at Lookout Landing: a 4:3 frame at TOTK_FOV=130 is a 16:9 frame of
+// the same moment scaled by 0.730 about its middle (tan(v/2) / tan(1.3 v/2) = 0.730 gives v = 51.2). The patch scales
+// the angle linearly, so a zoomed view (the bow, the scope) gets the same factor, a few percent short of the exact one.
 #define FOV_MIN 70
 #define FOV_MAX 140
+#define VERT_PLUS_V (51.2 * 3.14159265358979 / 180)
+static float vert_plus_k = 1;   // set by res_init (vert_plus_init) for a camera narrower than 16:9
+
+static void vert_plus_init(double ratio_over_16x9) {
+    double k = 1 / ratio_over_16x9, v = VERT_PLUS_V;
+    vert_plus_k = (float)(2 * atan(tan(v / 2) * k) / v);
+}
+
 void res_fov_live(void) {
-    static int set = -2, shown = 100;
+    static int set = -2, shown = 100, shown_vp = 0;   // the game's own view: nothing to write until one changes
     if (set == -2) set = rt_patch_set("fov");
     int pct = cfg_int("TOTK_FOV");
     pct = pct < FOV_MIN ? FOV_MIN : pct > FOV_MAX ? FOV_MAX : pct;
-    if (pct == shown) return;
-    shown = pct;
+    int vp = vert_plus_k != 1 && cfg_bool("TOTK_VERT_PLUS");
+    if (pct == shown && vp == shown_vp) return;
+    shown = pct, shown_vp = vp;
     if (set < 0) {
-        rt_log("resolution: this game version has no field-of-view patch; TOTK_FOV=%d does nothing", pct);
+        if (pct != 100 || vp)
+            rt_log("resolution: this game version has no field-of-view patch; TOTK_FOV=%d and Vert+ do nothing", pct);
         return;
     }
-    float k = pct / 100.0f;
+    float k = pct / 100.0f * (vp ? vert_plus_k : 1);
     memcpy((uint8_t *)rt_patch_page() + 60, &k, sizeof k);   // before the switch: a site that sees it on reads k
-    rt_patch_switch(set, pct != 100);
-    rt_log("resolution: field of view %d%% of the game's", pct);
+    rt_patch_switch(set, k != 1);
+    if (vp)
+        rt_log("resolution: field of view %d%% of the game's, times %.4f for Vert+ (the 16:9 width at this narrower "
+               "shape)", pct, vert_plus_k);
+    else
+        rt_log("resolution: field of view %d%% of the game's", pct);
 }
 
 // TOTK_DYNAMIC_RES = 0 holds the game's dynamic resolution at 100 % (patches-v110.txt, patches-v121.txt and patches-v143.txt,
@@ -768,7 +847,7 @@ void res_present(Cpu *c) {
     size_pending = 0;
     Cpu keep = *c;   // the guest's registers as at the present call: the setup runs as if it never happened
     rt_call(c, SET_RENDER_SIZE, 2, (uint64_t)renderer, (uint64_t)1);
-    memcpy(c->x, keep.x, sizeof c->x);
+    memcpy(c->x, keep.x, sizeof c->x);   // x0-x30 and sp (x[31]); the guest call returned with sp as it was anyway
     memcpy(c->v, keep.v, sizeof c->v);
     c->nzcv = keep.nzcv, c->fpsr = keep.fpsr;
     rt_log("resolution: the game set the scene size %ux%u", R.sw, R.sh);

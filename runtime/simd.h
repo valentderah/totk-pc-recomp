@@ -28,6 +28,17 @@ typedef __uint128_t u128;
 #ifndef SN
 #define SN static __attribute__((noinline))
 #endif
+// The entries of the FP result check's slow path (simd_fp.h FN(rd), FN(vrd)), called from a cold block at every FP op
+// of the lifted code: preserve_all also keeps the vector registers, so a call site neither spills nor copies its live
+// values around the call and the cold block shrinks to the argument moves, the call and the jump back.
+#if defined(__has_attribute)
+#if __has_attribute(preserve_all)
+#define SNA static __attribute__((noinline, preserve_all))
+#endif
+#endif
+#ifndef SNA
+#define SNA SN
+#endif
 #define SIMD_CAT2(a, b) a##_##b
 #define SIMD_CAT(a, b) SIMD_CAT2(a, b)
 
@@ -72,9 +83,11 @@ typedef u128 __attribute__((aligned(1), may_alias)) u128u;
 #define VSF64(n) VLANE(n, vf64, 0)
 #define VHI64(n) VLANE(n, vu64, 1)
 // the generated syncs: copy a local register in from c->v, out to c->v, out only if it may be dirty (the mask folds
-// to a constant on most paths, and a clean register's store then disappears)
-#define VSYNC_IN(r) (*(vu64 *)&vr[r] = *(vu64 *)&c->v[r])
-#define VSYNC_OUT(r) (*(vu64 *)&c->v[r] = *(vu64 *)&vr[r])
+// to a constant on most paths, and a clean register's store then disappears). They reach c->v through vb_, which the
+// function sets to c->v + 128 behind an empty asm (recomp/vlocals.py VBASE), so clang keeps that address in a
+// register and V0-V15 take an 8-bit displacement instead of a 32-bit one from c.
+#define VSYNC_IN(r) (*(vu64 *)&vr[r] = *(vu64 *)&((u128 *)(vb_ - 128))[r])
+#define VSYNC_OUT(r) (*(vu64 *)&((u128 *)(vb_ - 128))[r] = *(vu64 *)&vr[r])
 #define VSYNC_OUT_D(r) do { if (!__builtin_constant_p(*vdp >> (r) & 1) || (*vdp >> (r) & 1)) VSYNC_OUT(r); } while (0)
 #else
 #define VCTX Cpu *c
@@ -333,8 +346,15 @@ SI vf64 simd_thv_d(const Cpu *c) { return *(const vf64 *)c->fp_th_d; }
 #undef NL
 
 // ---- precision conversions (FCVT, FCVTL/N, FCVTXN); FZ flushes single/double inputs, never halves
+// RT_FPFORM: no FZ input flush. MXCSR.DAZ = FPCR.FZ (cpu.h rt_fpcr_sync), and CVTSS2SD reads a denormal source as a
+// zero of its sign under DAZ (it is one of the instructions that report denormal operands; checked on Zen 4), which is
+// the flushed operand ARM converts.
 SI double simd_s2d(Cpu *c, float x) {
+#ifdef RT_FPFORM
+    uint32_t u = fb_s(x);
+#else
     uint32_t u = fb_s(fz_s(c, x));
+#endif
     if (isnan_s(u)) {
         if (c->fpcr & FPCR_DN) return fv_d(0x7ff8000000000000ull);
         return fv_d(((uint64_t)(u >> 31) << 63) | 0x7ff8000000000000ull | ((uint64_t)(u & 0x3fffff) << 29));
@@ -676,6 +696,15 @@ SI void sv_fred_s(VCTX, int op, int d, int n) {
 // lane-wise FP conversions
 SI vu32 vtoint_s(Cpu *c, vf32 v, int rm, int fbits, int uns) {
     vu32 r;
+#ifdef RT_FPFORM
+    // FCVTZS on four lanes at once: the truncating conversion of simd_fp.h FN(toint) per lane (CVTTPS2DQ gives each
+    // lane what CVTTSS2SI gives it); any lane with the indefinite value takes the exact lane loop below.
+    if (rm == 3 && !uns) {
+        vf32 y = fbits ? v * (float)(1ull << (fbits - 1)) * 2.0f : v;
+        vs32 t = (vs32)_mm_cvttps_epi32((__m128)y);
+        if (__builtin_expect(_mm_movemask_ps((__m128)(t == INT32_MIN)) == 0, 1)) return (vu32)t;
+    }
+#endif
     for (int i = 0; i < 4; i++) r[i] = (uint32_t)toint_s(c, v[i], rm, fbits, 32, uns);
     return r;
 }
@@ -731,8 +760,26 @@ SI void sv_fcvtn(VCTX, int sz, int part, int odd, int d, int n) {
     VSET(d, r);
 }
 
-// TBL / TBX with len+1 table registers
+// TBL / TBX with len+1 table registers. With SSSE3 (every x86-64-v2 CPU) one PSHUFB per table register j looks up
+// the index bytes in [16j, 16j+15]: idx - 16j saturating-plus 0x70 is 0x70..0x7f for them (bit 7 clear, low nibble
+// the byte) and 0x80 or more for every other byte, which PSHUFB turns into 0; the registers' results are ORed. TBX
+// keeps the destination byte where the index is 16 * (len + 1) or more; the 8-byte form (Q = 0) clears the upper
+// half as TBL does. tests/tbl_check.py compares it with the byte loop for every index byte in every lane.
 SI void sv_tbl(VCTX, int Q, int len, int tbx, int d, int n, int m) {
+#ifdef __SSSE3__
+    __m128i ix = (__m128i)VREG(vu8, m), r = _mm_setzero_si128();
+    for (int j = 0; j <= len; j++) {
+        __m128i k = _mm_adds_epu8(_mm_sub_epi8(ix, _mm_set1_epi8((char)(16 * j))), _mm_set1_epi8(0x70));
+        r = _mm_or_si128(r, _mm_shuffle_epi8((__m128i)VREG(vu8, (n + j) & 31), k));
+    }
+    if (tbx) {
+        __m128i lim = _mm_set1_epi8((char)(16 * (len + 1) - 1));
+        __m128i in = _mm_cmpeq_epi8(_mm_min_epu8(ix, lim), ix);   // idx <= 16 * (len + 1) - 1, unsigned
+        r = _mm_or_si128(r, _mm_andnot_si128(in, (__m128i)VREG(vu8, d)));
+    }
+    if (!Q) r = _mm_move_epi64(r);
+    VSET(d, (u128)r);
+#else
     uint8_t tab[64];
     for (int i = 0; i <= len; i++) memcpy(tab + 16 * i, VP((n + i) & 31), 16);
     u128 idx = VGET(m), o = VGET(d), r = 0;
@@ -741,6 +788,7 @@ SI void sv_tbl(VCTX, int Q, int len, int tbx, int d, int n, int m) {
         lset(&r, 0, i, k < 16u * (len + 1) ? tab[k] : tbx ? lget(&o, 0, i) : 0);
     }
     VSET(d, r);
+#endif
 }
 
 // ---- CRC32 / CRC32C (bytes = 1, 2, 4, 8)
@@ -862,40 +910,44 @@ SI void simd_st(uint64_t a, int sz, uint64_t v) {
     default: ST64(a, v); break;
     }
 }
+// The loops of the structure loads and stores unroll fully: their bounds are constants of the call site, but -O1 leaves
+// loops of this size rolled, and a register index that varies in a loop (VSET((t + i) & 31)) keeps the function's
+// whole vr[] array in memory, so every V register access of a large lifted function goes through the stack.
+#define SL_UNROLL _Pragma("clang loop unroll(full)")
 // LDn/STn (multiple structures): selem interleaved registers, rpt repeats (LD1 with 2-4 registers)
 SI void sl_ldm(VCTX, int Q, int sz, int selem, int rpt, int t, uint64_t ea) {
     u128 r[4] = {0, 0, 0, 0};
     int ne = (8 << Q) >> sz;
-    for (int k = 0; k < rpt; k++)
-        for (int e = 0; e < ne; e++)
-            for (int s = 0; s < selem; s++, ea += 1 << sz) lset(&r[k + s], sz, e, simd_ld(ea, sz));
-    for (int i = 0; i < rpt + selem - 1; i++) VSET((t + i) & 31, r[i]);
+    SL_UNROLL for (int k = 0; k < rpt; k++)
+        SL_UNROLL for (int e = 0; e < ne; e++)
+            SL_UNROLL for (int s = 0; s < selem; s++, ea += 1 << sz) lset(&r[k + s], sz, e, simd_ld(ea, sz));
+    SL_UNROLL for (int i = 0; i < rpt + selem - 1; i++) VSET((t + i) & 31, r[i]);
 }
 SI void sl_stm(VCTX, int Q, int sz, int selem, int rpt, int t, uint64_t ea) {
     u128 r[4];
     int ne = (8 << Q) >> sz;
-    for (int i = 0; i < rpt + selem - 1; i++) r[i] = VGET((t + i) & 31);
-    for (int k = 0; k < rpt; k++)
-        for (int e = 0; e < ne; e++)
-            for (int s = 0; s < selem; s++, ea += 1 << sz) simd_st(ea, sz, lget(&r[k + s], sz, e));
+    SL_UNROLL for (int i = 0; i < rpt + selem - 1; i++) r[i] = VGET((t + i) & 31);
+    SL_UNROLL for (int k = 0; k < rpt; k++)
+        SL_UNROLL for (int e = 0; e < ne; e++)
+            SL_UNROLL for (int s = 0; s < selem; s++, ea += 1 << sz) simd_st(ea, sz, lget(&r[k + s], sz, e));
 }
 // single structure: lane idx of selem registers; LDnR replicates into every lane
 SI void sl_lds(VCTX, int sz, int selem, int idx, int t, uint64_t ea) {
-    for (int s = 0; s < selem; s++) {
+    SL_UNROLL for (int s = 0; s < selem; s++) {
         u128 v = VGET((t + s) & 31);
         lset(&v, sz, idx, simd_ld(ea + (s << sz), sz));
         VSET((t + s) & 31, v);
     }
 }
 SI void sl_sts(VCTX, int sz, int selem, int idx, int t, uint64_t ea) {
-    for (int s = 0; s < selem; s++) simd_st(ea + (s << sz), sz, lget(VPR((t + s) & 31), sz, idx));
+    SL_UNROLL for (int s = 0; s < selem; s++) simd_st(ea + (s << sz), sz, lget(VPR((t + s) & 31), sz, idx));
 }
 SI void sl_ldr(VCTX, int Q, int sz, int selem, int t, uint64_t ea) {
     uint64_t x[4];
-    for (int s = 0; s < selem; s++) x[s] = simd_ld(ea + (s << sz), sz);
-    for (int s = 0; s < selem; s++) {
+    SL_UNROLL for (int s = 0; s < selem; s++) x[s] = simd_ld(ea + (s << sz), sz);
+    SL_UNROLL for (int s = 0; s < selem; s++) {
         u128 v = 0;
-        for (int e = 0; e < (8 << Q) >> sz; e++) lset(&v, sz, e, x[s]);
+        SL_UNROLL for (int e = 0; e < (8 << Q) >> sz; e++) lset(&v, sz, e, x[s]);
         VSET((t + s) & 31, v);
     }
 }
