@@ -2059,12 +2059,12 @@ static int region_of(const tex_t *t, const view_t *v, const NVNcopyRegion *r, ui
 // Pool bytes <-> caller rows of the region alone (nvn_texels_box). MacNativeGames' nvn_mtl.m goes through a
 // linear copy of the whole level; for a small region of a large texture that cost tens of milliseconds while the guest
 // thread held its virtual core and the caller the texture lock (monsters2 replay, frames 765-790).
-static int storage_texels(const tex_t *t, const Region *g, const NVNcopyRegion *r, uint8_t *mem, int write) {
+static int storage_texels(const tex_t *t, const Region *g, const NVNcopyRegion *r, uint8_t *mem, int write, int fast_write) {
     for (int z = 0; z < g->nz; z++) {
         unsigned layer = g->is3d ? 0 : g->layer0 + (unsigned)r->zoffset + (unsigned)z;
         uint32_t slice = g->is3d ? (uint32_t)(r->zoffset + z) : 0;
         if (nvn_texels_box(&t->d, g->level, layer, (uint32_t)g->x0, (uint32_t)g->y0, slice, (uint32_t)g->wb,
-                           (uint32_t)g->hb, t->mem, mem + (size_t)z * g->img, g->row, !write))
+                           (uint32_t)g->hb, t->mem, mem + (size_t)z * g->img, g->row, !write, fast_write))
             return 0;
     }
     return 1;
@@ -2308,7 +2308,7 @@ void vk_read_texels(const tex_t *t, const view_t *v, const NVNcopyRegion *r, uin
     lock();
     Tex *e = entry_of(t);
     int ok = 0;
-    if (e && e->pub.mirrored && !e->pub.gpu_owned) ok = storage_texels(t, &g, r, dst, 0);
+    if (e && e->pub.mirrored && !e->pub.gpu_owned) ok = storage_texels(t, &g, r, dst, 0, 0);
     else if (e) {
         make_fresh(e);
         ok = image_texels(e, &g, r, dst, 0);
@@ -2330,7 +2330,7 @@ void vk_write_texels(const tex_t *t, const view_t *v, const NVNcopyRegion *r, co
     lock();
     Tex *e = entry_of(t);
     if (e && e->pub.mirrored) {
-        if (!storage_texels(t, &g, r, (uint8_t *)src, 1))
+        if (!storage_texels(t, &g, r, (uint8_t *)src, 1, 0))
             log_limited(&n_bad, "WriteTexels: region outside level %u of texture %#llx", g.level, (unsigned long long)e->pub.addr);
         vk_guest_written((uintptr_t)t->mem, t->L.size);
         if (e->pub.gpu_owned) image_texels(e, &g, r, (uint8_t *)src, 1);
@@ -2361,7 +2361,7 @@ VkTexWrite *vk_write_texels_begin(const tex_t *t, const view_t *v, const NVNcopy
     lock();
     Tex *e = entry_of(t);
     if (e && e->pub.mirrored) {
-        if (!storage_texels(t, &g, r, (uint8_t *)src, 1))
+        if (!storage_texels(t, &g, r, (uint8_t *)src, 1, 0))
             log_limited(&n_bad, "WriteTexels: region outside level %u of texture %#llx", g.level, (unsigned long long)e->pub.addr);
         vk_guest_written((uintptr_t)t->mem, t->L.size);
     }
@@ -2579,6 +2579,8 @@ void vk_texture_eager_log(void) {
 }
 
 static void write_back_n(Tex **v, int n) {
+    static int fast = -1;   // Both callers hold the texture lock.
+    if (fast < 0) fast = cfg_bool("TOTK_WB_FAST");
     int np = 0, cap = 0, nrec = 0;
     WbPart *p = NULL;
     for (int i = 0; i < n; i++) {
@@ -2630,10 +2632,10 @@ static void write_back_n(Tex **v, int n) {
         WbPart *q = &p[i];
         // A tightly packed staging copy already has the rows storage_texels
         // needs. Keep the staging buffer alive until the last row is copied.
-        if (!q->has_chk && !q->ep.t.ib && q->ep.g.row == q->ep.g.wb && q->ep.g.img == q->ep.t.slice) {
+        if (fast && !q->has_chk && !q->ep.t.ib && q->ep.g.row == q->ep.g.wb && q->ep.g.img == q->ep.t.slice) {
             TexRead *t = &q->ep.t;
             vmaInvalidateAllocation(vk_ctx()->vma, t->sa, 0, VK_WHOLE_SIZE);
-            storage_texels(&q->e->t, &q->ep.g, &q->ep.r, (uint8_t *)t->stg, 1);
+            storage_texels(&q->e->t, &q->ep.g, &q->ep.r, (uint8_t *)t->stg, 1, fast);
             if (!q->snap) vmaDestroyBuffer(vk_ctx()->vma, t->sb, t->sa);
             continue;
         }
@@ -2658,7 +2660,7 @@ static void write_back_n(Tex **v, int n) {
             }
             vmaDestroyBuffer(vk_ctx()->vma, q->chk.sb, q->chk.sa);
         }
-        storage_texels(&q->e->t, &q->ep.g, &q->ep.r, buf, 1);
+        storage_texels(&q->e->t, &q->ep.g, &q->ep.r, buf, 1, fast);
         free(buf);
     }
     free(p);

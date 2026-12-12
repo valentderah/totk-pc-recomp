@@ -128,17 +128,17 @@ static int check_box(const nvn_texdesc *d, unsigned lv, unsigned layer) {
     uint8_t *store = malloc(L.size), *want = malloc(L.size), *lin = malloc((size_t)rb * rows * sl);
     for (uint64_t i = 0; i < L.size; i++) store[i] = rnd8();
     uint32_t cols = rb / bpb;
-    for (int k = 0; k <= 8; k++) {
+    for (int k = 0; k < 10; k++) {
         uint32_t bx = rnd8() % cols, bn = 1 + rnd8() % (cols - bx), y = rnd8() % rows, h = 1 + rnd8() % (rows - y);
         uint32_t z = sl > 1 ? rnd8() % sl : 0, x = bx * bpb, wb = bn * bpb;
-        if (k == 8) x = y = 0, wb = rb, h = rows;   // whole slice with padded rows
+        if (k >= 8) x = y = 0, wb = rb, h = rows;   // whole slice with padded rows, both write paths
         size_t pitch = wb + 8;
         uint8_t *box = malloc(pitch * h), *ref = malloc(pitch * h);
         // read
         if (nvn_deswizzle(d, lv, layer, store, lin, rb)) { printf("probe-vkmem: FAIL box deswizzle\n"); return 1; }
         memset(box, 0xAB, pitch * h), memset(ref, 0xAB, pitch * h);
         for (uint32_t r = 0; r < h; r++) memcpy(ref + r * pitch, lin + ((size_t)z * rows + y + r) * rb + x, wb);
-        if (nvn_texels_box(d, lv, layer, x, y, z, wb, h, store, box, pitch, 1) || memcmp(box, ref, pitch * h)) {
+        if (nvn_texels_box(d, lv, layer, x, y, z, wb, h, store, box, pitch, 1, 0) || memcmp(box, ref, pitch * h)) {
             printf("probe-vkmem: FAIL box read format %#x level %u layer %u box %u,%u,%u %ux%u\n", d->format, lv, layer, x, y, z, wb, h);
             return 1;
         }
@@ -147,7 +147,7 @@ static int check_box(const nvn_texdesc *d, unsigned lv, unsigned layer) {
         memcpy(want, store, L.size);
         for (uint32_t r = 0; r < h; r++) memcpy(lin + ((size_t)z * rows + y + r) * rb + x, box + r * pitch, wb);
         if (nvn_swizzle(d, lv, layer, lin, rb, want)) { printf("probe-vkmem: FAIL box swizzle\n"); return 1; }
-        if (nvn_texels_box(d, lv, layer, x, y, z, wb, h, store, box, pitch, 0) || memcmp(store, want, L.size)) {
+        if (nvn_texels_box(d, lv, layer, x, y, z, wb, h, store, box, pitch, 0, k & 1) || memcmp(store, want, L.size)) {
             printf("probe-vkmem: FAIL box write format %#x level %u layer %u box %u,%u,%u %ux%u\n", d->format, lv, layer, x, y, z, wb, h);
             return 1;
         }

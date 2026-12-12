@@ -91,7 +91,7 @@ static int move(const nvn_texdesc *d, unsigned level, unsigned layer, uint8_t *b
 }
 
 int nvn_texels_box(const nvn_texdesc *d, unsigned level, unsigned layer, uint32_t x, uint32_t y, uint32_t z, uint32_t wb,
-                   uint32_t h, void *storage, void *rows, size_t pitch, int to_linear) {
+                   uint32_t h, void *storage, void *rows, size_t pitch, int to_linear, int fast_write) {
     uint8_t *st = storage, *ln = rows;
     if (nvn_tex_is_linear(d)) {
         if (level || layer || z || d->samples > 1 || (d->target != 0 && d->target != 1 && d->target != 7)) return -1;
@@ -111,7 +111,7 @@ int nvn_texels_box(const nvn_texdesc *d, unsigned level, unsigned layer, uint32_
     if (x + (uint64_t)wb > row_bytes || y + (uint64_t)h > nrows || z >= slices) return -1;
     // Full GOBs in a write-back. Finish each 512-byte GOB before moving to the
     // next block column, so the four stores to each cache line stay together.
-    if (!to_linear && !x && !y && wb == row_bytes && !(wb % 64) && !(h % 8) && pitch >= wb) {
+    if (fast_write && !to_linear && !x && !y && wb == row_bytes && !(wb % 64) && !(h % 8) && pitch >= wb) {
         uint64_t block = 512ull << th << td;
         for (uint32_t r = 0; r < h; r += 8) {
             uint8_t *g = st + base + nvn_bl_offset(0, r, z, row_bytes, nrows, th, td);
