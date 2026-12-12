@@ -447,12 +447,12 @@ static int swap_in(void) {
     return 0;
 }
 
-// The number n of a "ready-<n>" name, 0 for any other name.
+// Only save_commit_locked's ready-%010u names can supersede a finished save. Parse in a
+// wider type because unsigned long is 32 bits on Windows and strtoul saturates on overflow.
 static unsigned ready_number(const char *name) {
-    char *end;
-    if (strncmp(name, "ready-", 6) || name[6] < '0' || name[6] > '9') return 0;
-    unsigned long n = strtoul(name + 6, &end, 10);
-    return *end || n > 0xffffffffu ? 0 : (unsigned)n;
+    if (strncmp(name, "ready-", 6) || strspn(name + 6, "0123456789") != 10 || name[16]) return 0;
+    unsigned long long n = strtoull(name + 6, NULL, 10);
+    return n > 0xffffffffu ? 0 : (unsigned)n;
 }
 
 // Startup: the newest finished commit into ready_root; the older ones, which it supersedes, are deleted.
@@ -2315,6 +2315,18 @@ static void probe_save_tx(const uint64_t *uid) {
     uint64_t h = 0;
     CHECK(tx_write(a, 1) && tx_write(b, 1) && tx_commit() == 0 && tx_read_committed("tx_a.sav") == 1,
           "Commit of generation 1");
+
+    // A higher number in an unrelated directory must not displace the only finished commit.
+    char *finished = join(tx_root, "ready-0000000002"), *other = join(tx_root, "ready-9");
+    CHECK(!move_dir(save_root, finished, MOVE_TRIES) && !plat_fs_mkdir(other), "stage recovery name check");
+    probe_restart(uid);
+    CHECK(tx_read(a) == 1 && tx_read(b) == 1 && exists(other), "recovery used a noncanonical commit name");
+    CHECK(!remove_tree(other), "clean up recovery name check");
+    free(other);
+    free(finished);
+    CHECK(!ready_number("ready-00000000009") && !ready_number("ready-4294967296") &&
+          !ready_number("ready-0000000000") && !ready_number("ready-0000000003-old") &&
+          ready_number("ready-4294967295") == 0xffffffffu, "ready name bounds");
 
     // uncommitted changes: the game reads them; the committed save and the next start do not see them
     CHECK(tx_write(a, 2) && tx_write("save:/tx_c.sav", 2), "uncommitted writes");
