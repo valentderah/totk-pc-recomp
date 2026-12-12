@@ -1067,23 +1067,28 @@ static void probe_menu_text(void) {
               strlen(ui_text_in("ru", (UiTextId)id)) + 256 < UI_DESC_BYTES &&
               strlen(ui_text_in("pt-BR", (UiTextId)id)) + 256 < UI_DESC_BYTES &&
               strlen(ui_text_in("zh-Hans", (UiTextId)id)) + 256 < UI_DESC_BYTES &&
+              strlen(ui_text_in("zh-Hant", (UiTextId)id)) + 256 < UI_DESC_BYTES &&
               strlen(ui_text_in("vi", (UiTextId)id)) + 256 < UI_DESC_BYTES,
               "menu text id %d is too long for the description pane", id);
         for (size_t i = 0; i < sizeof menu_langs / sizeof *menu_langs; i++)
             CHECK(strlen(ui_text_in(menu_langs[i], (UiTextId)id)) + 256 < UI_DESC_BYTES,
                   "menu text id %d is too long for the description pane in %s", id, menu_langs[i]);
         CHECK(ui_text_defined("zh-Hans", (UiTextId)id), "menu text id %d lacks Simplified Chinese", id);
+        CHECK(ui_text_defined("zh-Hant", (UiTextId)id), "menu text id %d lacks Traditional Chinese", id);
     }
     CHECK(!ui_text_defined("en", UI_TEXT_COUNT) && !*ui_text_in("ru", UI_TEXT_COUNT), "an id past the catalog gives text");
-    // the other game languages have their own menu text; Traditional Chinese falls back to English in the catalog
+    // The other game languages have their own menu text too.
     for (size_t i = 0; i < sizeof menu_langs / sizeof *menu_langs; i++) {
         CHECK(ui_text_defined(menu_langs[i], UI_MENU_TITLE) && ui_text_defined(menu_langs[i], UI_MENU_CONTINUE),
               "%s has no menu text", menu_langs[i]);
         CHECK(strstr(ui_text_in(menu_langs[i], UI_MENU_OV_GAME_PCT), "%.0f%%"), "%s overlay format lost its conversion",
               menu_langs[i]);
     }
-    CHECK(!strcmp(ui_text_in("zh-Hant", UI_MENU_CONTINUE), ui_text_in("en", UI_MENU_CONTINUE)),
-          "zh-Hant menu text is not English");
+    CHECK(ui_text_defined("zh-Hant", UI_MENU_CONTINUE) &&
+              strcmp(ui_text_in("zh-Hant", UI_MENU_CONTINUE), ui_text_in("en", UI_MENU_CONTINUE)) &&
+              strcmp(ui_text_in("zh-Hant", UI_MENU_CONTINUE), ui_text_in("zh-Hans", UI_MENU_CONTINUE)),
+          "zh-Hant menu text falls back to English or Simplified Chinese");
+    CHECK(strstr(ui_text_in("zh-Hant", UI_MENU_OV_GAME_PCT), "%.0f%%"), "zh-Hant overlay format lost its conversion");
     CHECK(!strcmp(ui_text_in("ru", UI_SWKBD_OK), "ОК") && !strcmp(ui_text_in("de", UI_SWKBD_CANCEL), "Abbrechen") &&
           !strcmp(ui_text_in("en", UI_SWKBD_OK), "OK"), "keyboard texts changed");
     // language names: the same string in every row
@@ -1152,20 +1157,36 @@ static void probe_menu_text(void) {
               "menu text for MENU_LANG=%s is not %s", locale, want);
     }
     set_live("TOTK_MENU_LANG", "");
-    // Traditional Chinese (zh-TW, zh-HK) reads the Simplified Chinese menu
+    // Traditional Chinese (zh-TW, zh-HK, zh-MO) reads the Traditional Chinese menu, other Chinese the Simplified one
+    cfg_set("TOTK_MENU_LANG", "zh-Hant");
+    CHECK(menu_text(UI_MENU_TITLE) == ui_text_in("zh-Hant", UI_MENU_TITLE), "menu_text ignores MENU_LANG=zh-Hant");
+    CHECK(strcmp(ui_text_in("zh-Hant", UI_MENU_TITLE), ui_text_in("zh-Hans", UI_MENU_TITLE)), "zh-Hant shows zh-Hans text");
     cfg_set("TOTK_MENU_LANG", "zh-TW");
-    CHECK(menu_text(UI_MENU_TITLE) == ui_text_in("zh-Hans", UI_MENU_TITLE), "zh-TW does not get the zh-Hans menu");
+    CHECK(menu_text(UI_MENU_TITLE) == ui_text_in("zh-Hant", UI_MENU_TITLE), "zh-TW does not get the zh-Hant menu");
+    cfg_set("TOTK_MENU_LANG", "zh-HK");
+    CHECK(menu_text(UI_MENU_TITLE) == ui_text_in("zh-Hant", UI_MENU_TITLE), "zh-HK does not get the zh-Hant menu");
+    cfg_set("TOTK_MENU_LANG", "zh-SG");
+    CHECK(menu_text(UI_MENU_TITLE) == ui_text_in("zh-Hans", UI_MENU_TITLE), "zh-SG does not get the zh-Hans menu");
+    static const struct { const char *locale, *want; } menu_locales[] = {
+        {"zh-Hant-TW", "zh-Hant"}, {"zh-Hant-CN", "zh-Hant"}, {"zh-Hans-TW", "zh-Hans"},
+        {"zh-Hans-HK", "zh-Hans"}, {"zh-Hans-MO", "zh-Hans"}, {"ZH_hAnS_tw", "zh-Hans"},
+        {"zh_TW.UTF-8", "zh-Hant"}, {"zh_CN.UTF-8", "zh-Hans"},
+        {"zh-CN-u-nu-hant", "zh-Hans"}, {"zh-TW-u-ca-gregory", "zh-Hant"},
+        {"zh-CN-x-tw", "zh-Hans"}, {"zh-CN-x-hant", "zh-Hans"}, {"zh_CN.UTF-8@hant", "zh-Hans"},
+        {"zh", "zh-Hans"}, {"de-DE", "de"}, {"pt", "en"}, {"xx", "en"}, {"", "en"},
+    };
+    for (size_t i = 0; i < sizeof menu_locales / sizeof *menu_locales; i++) {
+        const char *locale = menu_locales[i].locale, *want = menu_locales[i].want;
+        CHECK(!strcmp(ui_text_menu_lang(locale), want), "menu catalog for locale %s is not %s", locale, want);
+        cfg_set("TOTK_MENU_LANG", locale);
+        if (*locale)   // an empty setting follows the actual system UI locale, checked below
+            CHECK(!strcmp(menu_text_lang(), want) && menu_text(UI_MENU_TITLE) == ui_text_in(want, UI_MENU_TITLE),
+                  "menu text for MENU_LANG=%s is not %s", locale, want);
+    }
     cfg_set("TOTK_MENU_LANG", "");
-    // the system language as ui_text.c resolve_menu_lang takes it: the tag, else its base language (ru-RU: ru), else
-    // Simplified Chinese for any Chinese, else en
-    const char *sys_lang = ui_text_lang(plat_ui_language());
-    char sys_base[16] = "";
-    size_t base_n = strcspn(sys_lang, "-");
-    if (sys_lang[base_n] && base_n < sizeof sys_base) memcpy(sys_base, sys_lang, base_n);
-    const char *auto_lang = ui_text_defined(sys_lang, UI_MENU_TITLE)                    ? sys_lang
-                            : *sys_base && ui_text_defined(sys_base, UI_MENU_TITLE) ? sys_base
-                            : !strncmp(sys_lang, "zh", 2)                           ? "zh-Hans"
-                                                                                    : "en";
+    // The same locale selector serves the automatic route; the table above checks its choices independently of the
+    // host's UI language. Here check that clearing the setting restores that host's selection.
+    const char *auto_lang = ui_text_menu_lang(plat_ui_language());
     CHECK(menu_text(UI_MENU_CONTINUE) == ui_text_in(auto_lang, UI_MENU_CONTINUE), "menu_text auto ignores the system language");
 }
 
