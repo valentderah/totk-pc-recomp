@@ -205,7 +205,33 @@ static int name_has(const char *s, const char *sub) {
     return 0;
 }
 
-// First discrete GPU with Vulkan 1.3, the required extensions and a graphics+present queue; TOTK_GPU_INDEX (index) or
+// Check the same feature bits when ranking adapters and when creating the selected device.
+static const char *missing_feature(const VkPhysicalDeviceFeatures *h, const VkPhysicalDeviceVulkan12Features *f12,
+                                   const VkPhysicalDeviceVulkan13Features *f13, const VkPhysicalDeviceDepthClipControlFeaturesEXT *clip) {
+    if (!f12->timelineSemaphore) return "timelineSemaphore";
+    if (!f13->dynamicRendering) return "dynamicRendering";
+    if (!f13->synchronization2) return "synchronization2";
+    if (!h->shaderStorageImageWriteWithoutFormat) return "shaderStorageImageWriteWithoutFormat";
+    if (!clip->depthClipControl) return "depthClipControl";
+    if (!h->shaderInt64) return "shaderInt64";
+    if (!h->samplerAnisotropy) return "samplerAnisotropy";
+    if (!h->independentBlend) return "independentBlend";
+    if (!h->geometryShader) return "geometryShader";
+    if (!h->textureCompressionBC) return "textureCompressionBC";
+    return NULL;
+}
+
+static const char *missing_device_feature(VkPhysicalDevice pd) {
+    VkPhysicalDeviceDepthClipControlFeaturesEXT clip = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_CONTROL_FEATURES_EXT};
+    VkPhysicalDeviceVulkan13Features f13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, .pNext = &clip};
+    VkPhysicalDeviceVulkan12Features f12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &f13};
+    VkPhysicalDeviceFeatures2 f2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &f12};
+    vkGetPhysicalDeviceFeatures2(pd, &f2);
+    return missing_feature(&f2.features, &f12, &f13, &clip);
+}
+
+// Prefer a discrete GPU with Vulkan 1.3, required extensions and features, and a graphics+compute+present queue; TOTK_GPU_INDEX (index) or
 // TOTK_GPU_NAME (case-insensitive part of the name) overrides.
 static int pick_device(void) {
     uint32_t n = 0;
@@ -234,6 +260,11 @@ static int pick_device(void) {
         uint32_t fam = find_gfx_family(pd[i], qp, nq);
         free(qp);
         if (fam == UINT32_MAX) { rt_log("vk: gpu %u skipped: no graphics+compute+present queue family", i); continue; }
+        // A sole device gets the full feature check in create_device. With alternatives, filter before scoring.
+        if (n > 1 && (miss = missing_device_feature(pd[i]))) {
+            rt_log("vk: gpu %u skipped: required feature missing on %s: %s", i, p.deviceName, miss);
+            continue;
+        }
         int score = (int)i == want ? 100 : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 3
                   : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 2 : 1;
         if (score > best_score) { best_score = score; best = (int)i; }
@@ -241,7 +272,7 @@ static int pick_device(void) {
     if (best < 0) {
         if (want >= 0) rt_log("vk: TOTK_GPU_INDEX=%d is not usable (see above)", want);
         else if (name && *name) rt_log("vk: no usable gpu matches TOTK_GPU_NAME=%s (see above)", name);
-        else rt_log("vk: no device with Vulkan 1.3 and the required extensions (see above)");
+        else rt_log("vk: no usable Vulkan 1.3 device (see above)");
         free(pd);
         return 0;
     }
@@ -422,17 +453,7 @@ static int create_device(void) {
         if (!vk_caps_gpl(&c->gpl, &gp)) { *gpl_link = NULL; n_ext -= 2; }
     }
     const VkPhysicalDeviceFeatures *h = &c->f2.features;
-    const char *miss = NULL;
-    if (!c->f12.timelineSemaphore) miss = "timelineSemaphore";
-    else if (!c->f13.dynamicRendering) miss = "dynamicRendering";
-    else if (!c->f13.synchronization2) miss = "synchronization2";
-    else if (!h->shaderStorageImageWriteWithoutFormat) miss = "shaderStorageImageWriteWithoutFormat";
-    else if (!c->clip.depthClipControl) miss = "depthClipControl";
-    else if (!h->shaderInt64) miss = "shaderInt64";
-    else if (!h->samplerAnisotropy) miss = "samplerAnisotropy";
-    else if (!h->independentBlend) miss = "independentBlend";
-    else if (!h->geometryShader) miss = "geometryShader";
-    else if (!h->textureCompressionBC) miss = "textureCompressionBC";
+    const char *miss = missing_feature(h, &c->f12, &c->f13, &c->clip);
     if (miss) { rt_log("vk: required feature missing on %s: %s", g_vk.props.deviceName, miss); free(c); return 0; }
     if (!c->fault.deviceFault) g_vk.has_device_fault = 0;   // vkGetDeviceFaultInfoEXT needs the feature, not just the extension
     // Vulkan 1.3 requires the feature, and the chain goes to vkCreateDevice as the driver filled it, so it is enabled
