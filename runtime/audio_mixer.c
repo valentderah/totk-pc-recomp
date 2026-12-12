@@ -743,7 +743,10 @@ static float sample_at(Walk *w, int ch) {
 static void walk_skip_empty(Walk *w) {   /* the same as skip_empty in audio_renderer.c: no samples, played on arrival */
     while (!w->ended && w->valid[w->index] && audio_buffer_empty(&w->v->buffers[w->index])) {
         const AudrenWaveBuffer *b = &w->v->buffers[w->index];
-        if (b->loop && b->loop_count < 0) break;
+        if (b->loop && b->loop_count < 0) {
+            w->ended = 1;   // silence for the rest of this walk, without reading or releasing the empty buffer
+            break;
+        }
         w->valid[w->index] = 0; w->offset = 0; w->loops = 0; w->index = (w->index + 1) & 3;
         if (b->end_of_stream) w->ended = 1;
     }
