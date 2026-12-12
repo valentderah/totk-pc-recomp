@@ -1,0 +1,295 @@
+// GPU time per render pass and dispatch (vk.h "GPU time per pass", TOTK_PASS_TIMES=w<lo>-<hi>). The replay already
+// marks where every render pass and dispatch starts and ends (vk_crumbs.c pass marks) and puts a full barrier before
+// each of them (vk_exec.c vk_exec_pass_begin, vk_exec_draw.c op_dispatch), so the GPU runs them one at a time. With the
+// setting on, each mark also writes a timestamp at its start (TOP_OF_PIPE, after a reset of its two queries) and at its
+// end (BOTTOM_OF_PIPE): the difference is the GPU time of that pass alone. The perf line's "gpu avg" times whole
+// submission parts (vk_sync.c "GPU time"); this splits it.
+//
+// The replay thread copies what a mark was into a ring of snapshots when the mark ends, and asks the completion
+// thread for one callback per submission. That callback reads the timestamps of every snapshot whose submission the
+// GPU has finished, and while the world clock is in [lo, hi) adds each to a table keyed by what the pass is: its size,
+// layers, attachment formats and the shaders of its first draw (a dispatch: its group counts and compute shader). When
+// the clock passes hi it logs the table once, the costliest kinds first, and the marks stop. Diagnostic only: off by
+// default, and every cost here (two query commands per mark, a snapshot copy, the table) exists only while it is on.
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "cfg.h"
+#include "gfx.h"
+#include "host.h"
+#include "nvn_api.h"
+#include "vk.h"
+
+#define SNAPS VK_PASS_MARKS   // one snapshot per mark slot: a mark's queries are 2 * (id & (SNAPS - 1)) and +1
+#define KINDS 1024            // distinct pass kinds; more fall into one "other" row
+#define TOP_ROWS 40           // rows of the report
+
+int vk_pass_times_on;   // marks are made and timed (vk_crumbs.c vk_pass_mark_begin reads it)
+
+static VkQueryPool pool;
+static PFN_vkCmdResetQueryPool reset_fn;   // the driver's own entry points: the recorder thread calls them for its
+static PFN_vkCmdWriteTimestamp stamp_fn;   // parts (vk_rec.c R_PassMark), where vk.h's rc_* wrappers would requeue
+static double tick_ns;
+static uint64_t tick_mask;
+static int64_t win_lo_us, win_hi_us;
+
+typedef struct {
+    uint8_t kind, ncolor;
+    uint32_t w, h, d;                   // render area and layers; a dispatch: group counts (0 0 0: indirect)
+    VkFormat color[8], depth;
+    uint64_t sh[2];                     // vertex and fragment shader ids of the first draw; a dispatch: compute, 0
+} Key;
+
+typedef struct {
+    uint32_t id;                        // seqlock: 0 while the replay thread writes the snapshot
+    uint32_t draws;
+    uint64_t fence;
+    Key k;
+} Snap;
+
+typedef struct {
+    Key k;
+    int used;
+    uint64_t n, ns, max_ns, draws;
+} Row;
+
+static Snap *snaps;
+static uint32_t *read_id;               // completion thread: the id each slot was last read for
+static Row *rows;                       // KINDS rows and the "other" row after them
+static uint32_t last_end;               // highest mark id whose snapshot was written (atomic)
+static uint64_t queued_fence;           // highest submission a read callback was queued for (atomic)
+static uint32_t rd = 1;                 // completion thread: lowest id not read yet
+static uint64_t lost, frames0, frames1, gap_ns, other_kinds;
+static int win_open, reported;
+
+static uint64_t shader_id8(const GfxShader *s) {
+    if (!s) return 0;
+    const uint8_t *iid = gfx_shader_input_id(s);
+    uint64_t v = 0;
+    for (int i = 0; i < 8; i++) v = v << 8 | iid[i];
+    return v;
+}
+
+void vk_pass_times_init(VkCtx *c) {
+    const char *e = cfg_get("TOTK_PASS_TIMES");
+    if (!e || !*e) return;
+    double lo, hi;
+    if (e[0] != 'w' || sscanf(e + 1, "%lf-%lf", &lo, &hi) != 2 || lo < 0 || lo >= hi) {
+        rt_log("vk: TOTK_PASS_TIMES=%s is not w<first>-<last> in world seconds; pass times off", e);
+        return;
+    }
+    uint32_t nq = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(c->phys, &nq, NULL);
+    VkQueueFamilyProperties *qp = calloc(nq ? nq : 1, sizeof *qp);
+    if (!qp) return;
+    vkGetPhysicalDeviceQueueFamilyProperties(c->phys, &nq, qp);
+    uint32_t bits = c->gfx_family < nq ? qp[c->gfx_family].timestampValidBits : 0;
+    free(qp);
+    if (!bits || c->props.limits.timestampPeriod <= 0) {
+        rt_log("vk: pass times off: no GPU timestamps on the graphics queue");
+        return;
+    }
+    reset_fn = (PFN_vkCmdResetQueryPool)vkGetDeviceProcAddr(c->device, "vkCmdResetQueryPool");
+    stamp_fn = (PFN_vkCmdWriteTimestamp)vkGetDeviceProcAddr(c->device, "vkCmdWriteTimestamp");
+    VkQueryPoolCreateInfo qi = {.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP,
+                                .queryCount = 2 * SNAPS};
+    snaps = calloc(SNAPS, sizeof *snaps);
+    read_id = calloc(SNAPS, sizeof *read_id);
+    rows = calloc(KINDS + 1, sizeof *rows);
+    if (!reset_fn || !stamp_fn || !snaps || !read_id || !rows ||
+        vkCreateQueryPool(c->device, &qi, NULL, &pool) != VK_SUCCESS) {
+        rt_log("vk: pass times off: no query pool");
+        free(snaps), free(read_id), free(rows);
+        snaps = NULL, read_id = NULL, rows = NULL;
+        return;
+    }
+    tick_ns = c->props.limits.timestampPeriod;
+    tick_mask = bits >= 64 ? ~0ull : (1ull << bits) - 1;
+    win_lo_us = (int64_t)(lo * 1e6), win_hi_us = (int64_t)(hi * 1e6);
+    __atomic_store_n(&vk_pass_times_on, 1, __ATOMIC_RELEASE);
+    rt_log("vk: pass times on for world seconds %g-%g (TOTK_PASS_TIMES)", lo, hi);
+}
+
+void vk_pass_times_release(void) {
+    VkCtx *c = vk_ctx();
+    __atomic_store_n(&vk_pass_times_on, 0, __ATOMIC_RELEASE);
+    if (pool && c) vkDestroyQueryPool(c->device, pool, NULL);
+    pool = VK_NULL_HANDLE;
+}
+
+// The thread that makes cb's commands (the recorder for its parts, else the replay thread).
+void vk_pass_times_cmd(VkCommandBuffer cb, uint32_t id, int end) {
+    if (!pool || !__atomic_load_n(&vk_pass_times_on, __ATOMIC_RELAXED)) return;
+    uint32_t q = 2 * (id & (SNAPS - 1));
+    if (!end) {
+        reset_fn(cb, pool, q, 2);
+        stamp_fn(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, pool, q);
+    } else {
+        stamp_fn(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, pool, q + 1);
+    }
+}
+
+static int key_eq(const Key *a, const Key *b) { return !memcmp(a, b, sizeof *a); }
+
+static Row *row_of(const Key *k) {
+    uint64_t h = 1469598103934665603ull;
+    const uint8_t *p = (const uint8_t *)k;
+    for (size_t i = 0; i < sizeof *k; i++) h = (h ^ p[i]) * 1099511628211ull;
+    for (uint32_t i = 0; i < KINDS; i++) {
+        Row *r = &rows[(h + i) & (KINDS - 1)];
+        if (!r->used) {
+            r->used = 1, r->k = *k;
+            return r;
+        }
+        if (key_eq(&r->k, k)) return r;
+    }
+    other_kinds++;
+    return &rows[KINDS];
+}
+
+static void describe(const Row *r, char *o, size_t size) {
+    const Key *k = &r->k;
+    if (r == &rows[KINDS]) {
+        snprintf(o, size, "other kinds (the table of %d was full)", KINDS);
+        return;
+    }
+    if (k->kind == VK_MARK_DISPATCH) {
+        snprintf(o, size, "dispatch %ux%ux%u%s, cs %016llx", k->w, k->h, k->d, k->w ? "" : " (indirect)",
+                 (unsigned long long)k->sh[0]);
+        return;
+    }
+    size_t n = (size_t)snprintf(o, size, "pass %ux%u, %u layer%s, colour", k->w, k->h, k->d, k->d == 1 ? "" : "s");
+    for (int i = 0; i < k->ncolor && i < 8 && n < size; i++)
+        n += (size_t)snprintf(o + n, size - n, "%s%d", i ? "," : " ", (int)k->color[i]);
+    if (!k->ncolor && n < size) n += (size_t)snprintf(o + n, size - n, " none");
+    if (n < size)
+        snprintf(o + n, size - n, ", depth %d; first vs %016llx fs %016llx", (int)k->depth,
+                 (unsigned long long)k->sh[0], (unsigned long long)k->sh[1]);
+}
+
+static int by_ns(const void *a, const void *b) {
+    const Row *x = *(const Row *const *)a, *y = *(const Row *const *)b;
+    return x->ns < y->ns ? 1 : x->ns > y->ns ? -1 : 0;
+}
+
+static void report(void) {
+    Row **sorted = malloc((KINDS + 1) * sizeof *sorted);
+    if (!sorted) return;
+    int n = 0;
+    uint64_t pass_ns = 0, disp_ns = 0, marks = 0;
+    for (int i = 0; i <= KINDS; i++) {
+        if (!rows[i].n) continue;
+        sorted[n++] = &rows[i];
+        marks += rows[i].n;
+        if (i < KINDS && rows[i].k.kind == VK_MARK_DISPATCH) disp_ns += rows[i].ns;
+        else pass_ns += rows[i].ns;
+    }
+    qsort(sorted, (size_t)n, sizeof *sorted, by_ns);
+    double f = frames1 > frames0 ? (double)(frames1 - frames0) : 1;
+    uint64_t total = pass_ns + disp_ns;
+    rt_log("vk: pass times, world seconds %g-%g: %.0f frames, %llu marks; GPU time a frame inside marks %.3f ms "
+           "(passes %.3f, dispatches %.3f), between marks of one submission %.3f ms; %d kinds, %llu lost, %llu in "
+           "the other row",
+           win_lo_us / 1e6, win_hi_us / 1e6, f, (unsigned long long)marks, total / 1e6 / f, pass_ns / 1e6 / f,
+           disp_ns / 1e6 / f, gap_ns / 1e6 / f, n, (unsigned long long)lost, (unsigned long long)other_kinds);
+    for (int i = 0; i < n && i < TOP_ROWS; i++) {
+        const Row *r = sorted[i];
+        char d[256];
+        describe(r, d, sizeof d);
+        rt_log("vk: pass times %2d: %5.1f%% %.3f ms a frame, %.1f a frame, avg %.1f us, max %.1f us, %.1f draws a "
+               "frame: %s",
+               i + 1, total ? 100.0 * (double)r->ns / (double)total : 0, r->ns / 1e6 / f, r->n / f,
+               r->ns / 1e3 / (double)r->n, r->max_ns / 1e3, r->draws / f, d);
+    }
+    free(sorted);
+}
+
+// Completion thread, once submission fence is done: reads every snapshot of a submission up to fence.
+static void read_done(void *arg) {
+    uint64_t fence = (uint64_t)(uintptr_t)arg;
+    VkCtx *c = vk_ctx();
+    int64_t w = frame_step_world_us();
+    int in = !reported && w >= win_lo_us && w < win_hi_us;
+    uint64_t frames = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
+    if (in && !win_open) win_open = 1, frames0 = frames;
+    if (in) frames1 = frames;
+    uint32_t top = __atomic_load_n(&last_end, __ATOMIC_ACQUIRE);
+    if (top - rd >= SNAPS && top >= rd) {   // the replay ran a whole ring ahead: those marks are gone
+        lost += top - SNAPS + 1 - rd;
+        rd = top - SNAPS + 1;
+    }
+    uint64_t f_lo = UINT64_MAX, f_hi = 0, f_sum = 0;   // this submission's marks: first start, last end, their sum
+    for (uint32_t id = rd; id && id <= top; id++) {
+        uint32_t slot = id & (SNAPS - 1);
+        if (read_id[slot] == id) continue;
+        Snap *s = &snaps[slot];
+        uint32_t id1 = __atomic_load_n(&s->id, __ATOMIC_ACQUIRE);
+        if (id1 != id) {
+            if (id1 > id) read_id[slot] = id, lost++;   // a later mark took the slot before this one was read
+            continue;                                   // not ended yet
+        }
+        Snap copy = *s;
+        if (copy.fence > fence) continue;
+        uint64_t t[2];
+        if (vkGetQueryPoolResults(c->device, pool, 2 * slot, 2, sizeof t, t, sizeof t[0], VK_QUERY_RESULT_64_BIT) !=
+            VK_SUCCESS)
+            continue;
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (__atomic_load_n(&s->id, __ATOMIC_RELAXED) != id) {
+            read_id[slot] = id, lost++;
+            continue;
+        }
+        read_id[slot] = id;
+        uint64_t ns = (uint64_t)((double)((t[1] - t[0]) & tick_mask) * tick_ns);
+        if (copy.fence == fence) {
+            uint64_t b = (uint64_t)((double)(t[0] & tick_mask) * tick_ns), e = b + ns;
+            if (b < f_lo) f_lo = b;
+            if (e > f_hi) f_hi = e;
+            f_sum += ns;
+        }
+        if (!in) continue;
+        Row *r = row_of(&copy.k);
+        r->n++, r->ns += ns, r->draws += copy.draws;
+        if (ns > r->max_ns) r->max_ns = ns;
+    }
+    while (rd && rd <= top && read_id[rd & (SNAPS - 1)] == rd) rd++;
+    if (in && f_hi > f_lo && f_hi - f_lo > f_sum) gap_ns += f_hi - f_lo - f_sum;
+    if (!reported && win_open && w >= win_hi_us) {
+        reported = 1;
+        __atomic_store_n(&vk_pass_times_on, 0, __ATOMIC_RELEASE);
+        report();
+    }
+}
+
+// Replay thread (or a chunk's recording thread), after the end of mark m was recorded.
+void vk_pass_times_end(const VkPassMark *m) {
+    if (!snaps || !m || !__atomic_load_n(&vk_pass_times_on, __ATOMIC_RELAXED)) return;
+    Snap *s = &snaps[m->id & (SNAPS - 1)];
+    __atomic_store_n(&s->id, 0, __ATOMIC_RELEASE);
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    memset(&s->k, 0, sizeof s->k);   // the key is compared as bytes: padding and unused formats stay 0
+    s->k.kind = m->kind;
+    s->k.w = m->w, s->k.h = m->h, s->k.d = m->d;
+    s->draws = m->kind == VK_MARK_PASS && m->draws != UINT32_MAX ? m->draws : 0;
+    s->fence = m->fence;
+    if (m->kind == VK_MARK_PASS) {
+        s->k.ncolor = m->ncolor;
+        for (int i = 0; i < m->ncolor && i < 8; i++) s->k.color[i] = m->color[i];
+        s->k.depth = m->depth;
+    }
+    s->k.sh[0] = shader_id8(m->first[0]);
+    s->k.sh[1] = m->kind == VK_MARK_PASS ? shader_id8(m->first[1]) : 0;
+    __atomic_store_n(&s->id, m->id, __ATOMIC_RELEASE);
+    uint32_t prev = __atomic_load_n(&last_end, __ATOMIC_RELAXED);
+    while (m->id > prev && !__atomic_compare_exchange_n(&last_end, &prev, m->id, 1, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
+    }
+    uint64_t q = __atomic_load_n(&queued_fence, __ATOMIC_RELAXED);
+    while (m->fence > q) {
+        if (__atomic_compare_exchange_n(&queued_fence, &q, m->fence, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+            vk_completion_add(m->fence, read_done, (void *)(uintptr_t)m->fence);
+            break;
+        }
+    }
+}

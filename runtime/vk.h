@@ -138,6 +138,16 @@ const VkPassMark *vk_pass_mark_record(uint32_t id);   // the ring record of mark
 // the extension they came from), then each with its ring record. vk_pass_marks_report logs it; the probe checks it.
 void vk_pass_marks_format(const char *source, uint32_t started, uint32_t finished, char *o, size_t size);
 void vk_pass_marks_report(void);    // vk_device_fault_report: the AMD words and the NVIDIA checkpoints, formatted
+// ---- GPU time per pass (vk_pass_times.c): TOTK_PASS_TIMES=w<lo>-<hi> makes the pass marks above whether or not
+// TOTK_PASS_CRUMBS wants them, times each mark with a pair of GPU timestamps and, once the world clock passes hi,
+// logs the GPU time of each kind of pass and dispatch over world seconds lo to hi (`vk: pass times` lines).
+extern int vk_pass_times_on;        // marks are timed now (atomic): from vk_pass_times_init until the report
+void vk_pass_times_init(VkCtx *c);  // vk_crumbs_init: reads TOTK_PASS_TIMES, makes the query pool
+void vk_pass_times_release(void);   // vk_crumbs_release
+// The recorder thread's side of a mark (vk_pass_mark_cmd): the query reset and the timestamp, by the driver's entry
+// points. The replay side, after the end of mark m was recorded: its snapshot and the read once its submission is done.
+void vk_pass_times_cmd(VkCommandBuffer cb, uint32_t id, int end);
+void vk_pass_times_end(const VkPassMark *m);
 
 // ---- window and present (gfx_present.c). Host threads only.
 // vk_present_image: blits the crop rectangle {x, y, w, h} of src (NULL, or w/h <= 0: the whole w x h image), scaled

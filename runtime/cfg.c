@@ -283,6 +283,7 @@ static const char *const known[] = {
     "PAD_BACKGROUND",
     "PAD_LAYOUT",
     "PASS_CRUMBS",
+    "PASS_TIMES",
     "PATCH_OUTPUT",
     "PATCH_SCENE",
     "PCORE",
@@ -648,6 +649,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"TRACE", "diagnostics"},
     {"FLIGHT", "diagnostics"},
     {"PASS_CRUMBS", "diagnostics"},
+    {"PASS_TIMES", "diagnostics"},
     {"ADDR_REPORT", "diagnostics"},
     {"FLIGHT_SPIKE_MS", "diagnostics"},
     {"WB_FENCE_LIMIT", "diagnostics"},
@@ -896,6 +898,7 @@ static const CfgMeta metas[] = {
     {"WB_EXACT", "1", "0|1", RESTART},
     {"WB_EAGER", "1", "0|1|check", RESTART},   // vk_texture.c: part of sync_ahead; 0 and check for comparing
     {"PASS_CRUMBS", "", "0|1", RESTART},   // vk_crumbs.c pass marks; unset: VK_AMD_buffer_marker only
+    {"PASS_TIMES", "", NULL, RESTART},   // vk_pass_times.c: w<lo>-<hi>, GPU time per pass over those world seconds
     {"ADDR_REPORT", "0", "0|1", RESTART},   // vk_device.c GPU address map for device faults
     {"PLUGIN_TRACE", "0", "0|1", RESTART},   // plugin_init.c: the first call of each mod plugin hook entry
     {"INPUT_RECORD", "", NULL, RESTART},

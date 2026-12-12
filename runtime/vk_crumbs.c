@@ -49,6 +49,7 @@ static void buffer_init(VkCtx *c) {
 void vk_crumbs_init(VkCtx *c) {
     if (c->has_buffer_marker) buffer_init(c);
     pass_marks_init(c);
+    vk_pass_times_init(c);
 }
 
 void vk_crumbs_release(void) {
@@ -56,6 +57,7 @@ void vk_crumbs_release(void) {
     if (buf && c) vmaDestroyBuffer(c->vma, buf, alloc);
     buf = VK_NULL_HANDLE, alloc = NULL, words = NULL, write_marker = NULL;
     vk_pass_marks_on = pm_amd = 0, set_checkpoint = NULL;
+    vk_pass_times_release();
 }
 
 void vk_crumb(VkCommandBuffer cb, int kind, uint64_t n) {
@@ -120,10 +122,11 @@ void vk_pass_mark_cmd(VkCommandBuffer cb, uint32_t id, int end) {
         write_marker(cb, end ? VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, buf,
                      end ? 12 : 8, id);
     if (set_checkpoint) set_checkpoint(cb, (const void *)(uintptr_t)((uint64_t)id << 1 | (end != 0)));
+    vk_pass_times_cmd(cb, id, end);
 }
 
 VkPassMark *vk_pass_mark_begin(VkCommandBuffer cb, int kind, uint64_t fence) {
-    if (!vk_pass_marks_on || !cb) return NULL;
+    if (!(vk_pass_marks_on || __atomic_load_n(&vk_pass_times_on, __ATOMIC_RELAXED)) || !cb) return NULL;
     uint32_t id = __atomic_add_fetch(&seq, 1, __ATOMIC_RELAXED);   // the recording threads of a chunked replay
     if (!id) id = __atomic_add_fetch(&seq, 1, __ATOMIC_RELAXED);   // 0 means no mark
     VkPassMark *m = &ring[id & (VK_PASS_MARKS - 1)];
@@ -133,7 +136,9 @@ VkPassMark *vk_pass_mark_begin(VkCommandBuffer cb, int kind, uint64_t fence) {
 }
 
 void vk_pass_mark_end(VkCommandBuffer cb, const VkPassMark *m) {
-    if (m && cb) rec_pass_mark(cb, m->id, 1);
+    if (!m || !cb) return;
+    rec_pass_mark(cb, m->id, 1);
+    vk_pass_times_end(m);
 }
 
 int vk_pass_marks_read(uint32_t *started, uint32_t *finished) {
