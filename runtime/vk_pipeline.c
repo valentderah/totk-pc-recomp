@@ -4049,12 +4049,14 @@ int vk_pipeline_selftest(void) {
     VkPipeStats st;
     vk_pipeline_stats(&st);
     long errors = vk_validation_errors_total() - err0;
+    char validation[64];
+    vk_validation_summary(validation, errors);
     printf("vk_pipeline selftest: graphics %d/%d census pairs (%d needed vertex outputs added), compute %d/%d, "
            "%d shaders failed to translate; layouts %llu (%llu push); cache hits %llu; dynamic state recorded %d; "
-           "validation errors %ld\n",
+           "%s\n",
            built, tried, varying_fix, cbuilt, ctried, shader_fail, (unsigned long long)(st.layouts - st0.layouts),
            (unsigned long long)(st.push_layouts - st0.push_layouts), (unsigned long long)(st.hits - st0.hits), recorded,
-           errors);
+           validation);
     free(pairs), free(cs), free(e), free(jobs);
     int ok = built > 0 && cbuilt > 0 && cached && recorded && errors == 0;
     printf("vk_pipeline selftest: %s\n", ok ? "passed" : "FAILED");
