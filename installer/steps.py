@@ -662,6 +662,28 @@ class Check(Step):
         if not any(tuple(d['api'][:2]) >= (1, 3) for d in devices):
             raise InstallError('check.vulkan_too_old',
                                devices=', '.join(f'{d["name"]} ({d["api"][0]}.{d["api"][1]})' for d in devices))
+        # The version, extension and feature requirements must all be met by the same GPU.
+        details = []
+        for d in devices:
+            missing = []
+            if tuple(d['api'][:2]) < (1, 3):
+                missing.append('Vulkan 1.3')
+            else:
+                # A failed query tells us nothing about which capabilities the hardware lacks.
+                for ok, field, query in (
+                    ('extension_query_ok', 'missing_extensions', 'vkEnumerateDeviceExtensionProperties'),
+                    ('feature_query_ok', 'missing_features', 'vkGetPhysicalDeviceFeatures2'),
+                ):
+                    if d.get(ok) is True and isinstance(d.get(field), list):
+                        missing.extend(d[field])
+                    else:
+                        missing.append(query)
+            if not missing:
+                break
+            version = '.'.join(map(str, d['api'][:2]))
+            details.append(f'{d["name"]} (Vulkan {version}): {", ".join(missing)}')
+        else:
+            raise InstallError('check.gpu_requirements', devices='; '.join(details))
         kernel = linux_kernel()
         if kernel and kernel < (6, 7):
             # Without userfaultfd's asynchronous write protection nothing tracks the CPU's writes: the game copies whole
