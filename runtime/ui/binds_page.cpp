@@ -133,7 +133,7 @@ static int shown_layout(void) {
 // Writes the bind_ line of every action whose line for m differs from the one set; a line at the defaults goes away.
 static void write_lines(const InputMap *m) {
     for (int a = 0; a < ACTION_COUNT; a++) {
-        char var[40], line[256];
+        char var[40], line[INPUT_BINDING_TEXT_MAX];
         snprintf(var, sizeof var, "TOTK_BIND_%s", input_action_name(a));
         input_map_line(m, a, line, sizeof line);
         const char *now = cfg_get(var);
@@ -170,13 +170,17 @@ static void change(int action, int cell, int id) {
     write_lines(&m);
 }
 
-static void reset_binds(void) {
-    char names[ACTION_COUNT][32];
-    const char *keys[ACTION_COUNT];
+void binds_setting_keys(char names[ACTION_COUNT][BINDS_KEY_LEN], const char *keys[ACTION_COUNT]) {
     for (int a = 0; a < ACTION_COUNT; a++) {
-        snprintf(names[a], sizeof names[a], "BIND_%s", input_action_name(a));
+        snprintf(names[a], BINDS_KEY_LEN, "BIND_%s", input_action_name(a));
         keys[a] = names[a];
     }
+}
+
+static void reset_binds(void) {
+    char names[ACTION_COUNT][BINDS_KEY_LEN];
+    const char *keys[ACTION_COUNT];
+    binds_setting_keys(names, keys);
     int n = cfg_reset(keys, ACTION_COUNT);
     opt_save_soon();
     g_note_action = -1;

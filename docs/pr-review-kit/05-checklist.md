@@ -38,6 +38,10 @@
 - [ ] Rendering: shots or a frame dump in a scene where the change acts; no black or flat frames; no new validation
       errors.
 - [ ] Perf PR: gain ceiling computed for weak hardware.
+- [ ] Perf PR: the interval reported with the replay and game-thread ms; counterbalanced pair or whole runs, the logs
+      reached the world with 0 skipped draws; machine and build type (-O1 or PGO) named.
+- [ ] Perf PR: the switch has `check` and `ab` modes where state is involved; what `check` skips is covered by a run of
+      `on` under validation; memory bounded; a failure mode named ([../performance.md](../performance.md)).
 
 ## Decision
 
