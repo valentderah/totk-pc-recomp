@@ -178,6 +178,15 @@ def parse_host(text):
     return host if isinstance(host, dict) and 'devices' in host else None
 
 
+def probe_found_device(result):
+    """A diagnostic retry must reach GPU enumeration before it can implicate a Vulkan layer.
+    The helper also exits zero to report a missing loader, failed instance or empty device list.
+    """
+    host = parse_host(result.stdout) if result.returncode == 0 else None
+    return (host is not None and host.get('loader') is True and host.get('instance') == 0
+            and isinstance(host['devices'], list) and bool(host['devices']))
+
+
 def exit_code(code):
     """A process exit code as Windows reports crashes (0xC0000005 for an access violation), else as a number."""
     if os.name == 'nt' and code is not None and (code < 0 or code >= 0xC0000000):
@@ -699,7 +708,7 @@ class Check(Step):
         if '"loader": true' not in r.stdout:
             raise InstallError('check.host_probe_failed', code=code)
         retry = self.run_probe(exe, dict(os.environ, VK_LOADER_LAYERS_DISABLE='~implicit~'))
-        if retry.returncode != 0 or parse_host(retry.stdout) is None:
+        if not probe_found_device(retry):
             rep.log(f'host: without implicit Vulkan layers too: exit code {exit_code(retry.returncode)}, '
                     f'{retry.stdout.strip()!r}')
             raise InstallError('check.vulkan_crash', code=code)
@@ -709,7 +718,7 @@ class Check(Step):
         culprits = []
         for name, path in layers[:self.LAYER_TRIES]:
             candidate = self.run_probe(exe, dict(os.environ, VK_LOADER_LAYERS_DISABLE=name))
-            if candidate.returncode == 0 and parse_host(candidate.stdout) is not None:
+            if probe_found_device(candidate):
                 culprits.append((name, path))
         if culprits:
             rep.log(f'host: passes without {", ".join(n for n, _ in culprits)}')

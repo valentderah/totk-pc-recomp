@@ -57,6 +57,25 @@ class ProbeExitTest(unittest.TestCase):
         self.assertEqual(caught.exception.params['disable'], 'VK_LAYER_TEST_second')
         self.assertEqual(self.calls, 4)
 
+    def test_zero_exit_without_a_device_cannot_implicate_layers(self):
+        for report in (dict(loader=False, devices=[]), dict(loader=True, instance=-3, devices=[]),
+                       dict(loader=True, instance=0, devices=[])):
+            with self.subTest(report=report):
+                text = json.dumps(report)
+                self.assertEqual(self.run_probe([(0, text)]), report)  # initial check keeps its specific error
+                with self.assertRaises(steps.InstallError) as caught:
+                    self.run_probe([(CRASH, PARTIAL), (0, text)])
+                self.assertEqual(caught.exception.id, 'check.vulkan_crash')
+                self.assertEqual(self.calls, 2)
+
+    def test_retry_without_devices_does_not_name_an_innocent_layer(self):
+        layers = [('VK_LAYER_TEST_first', Path('first.json')), ('VK_LAYER_TEST_second', Path('second.json'))]
+        empty = json.dumps(dict(loader=True, instance=0, devices=[]))
+        with self.assertRaises(steps.InstallError) as caught:
+            self.run_probe([(CRASH, PARTIAL), (0, GOOD), (0, empty), (0, GOOD)], layers)
+        self.assertEqual(caught.exception.id, 'check.vulkan_layer_crash')
+        self.assertEqual(caught.exception.params['disable'], 'VK_LAYER_TEST_second')
+
     def test_nonzero_exit_without_vulkan_does_not_pass(self):
         with self.assertRaises(steps.InstallError) as caught:
             self.run_probe([(1, '{"loader": false, "devices": []}')])
@@ -87,6 +106,19 @@ class NativeProbeTest(unittest.TestCase):
         with patch.dict(os.environ, HOSTCHECK_FIXTURE='healthy'):
             host = steps.Check().probe_host(ctx, self.exe)
         self.assertEqual(host['devices'][0]['name'], 'Synthetic GPU')
+
+    def test_failed_instance_reports_zero_exit_but_cannot_implicate_a_layer(self):
+        with patch.dict(os.environ, HOSTCHECK_FIXTURE='fail-instance'):
+            result = steps.Check().run_probe(self.exe)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(json.loads(result.stdout)['instance'], -3)
+        ctx = SimpleNamespace(reporter=SimpleNamespace(log=lambda text: None))
+        crash = subprocess.CompletedProcess([], CRASH, PARTIAL, '')
+        with patch.object(steps.Check, 'run_probe', side_effect=[crash, result]), \
+                patch.object(steps, 'implicit_vulkan_layers', return_value=[]), \
+                self.assertRaises(steps.InstallError) as caught:
+            steps.Check().probe_host(ctx, self.exe)
+        self.assertEqual(caught.exception.id, 'check.vulkan_crash')
 
     def test_actual_cleanup_crash_is_rejected_despite_complete_json(self):
         with patch.dict(os.environ, HOSTCHECK_FIXTURE='crash-destroy'):

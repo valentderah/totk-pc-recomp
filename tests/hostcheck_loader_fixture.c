@@ -9,6 +9,8 @@
 static VKAPI_ATTR VkResult VKAPI_CALL create_instance(const VkInstanceCreateInfo *info,
         const VkAllocationCallbacks *allocator, VkInstance *instance) {
     (void)info; (void)allocator;
+    const char *mode = getenv("HOSTCHECK_FIXTURE");
+    if (mode && !strcmp(mode, "fail-instance")) return VK_ERROR_INITIALIZATION_FAILED;
     *instance = (VkInstance)(uintptr_t)1;
     return VK_SUCCESS;
 }
