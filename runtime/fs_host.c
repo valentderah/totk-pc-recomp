@@ -369,14 +369,34 @@ static int same_tree(const char *a, const char *b) {
 
 static int name_cmp(const void *a, const void *b) { return strcmp(a, b); }
 
-// The backups' folder names (digits first), sorted: oldest first, as rotate_backup names them in creation order.
+// Only rotate names the game generates. A player's "1-before-update" or a renamed backup ending in
+// "-manual" must neither set the next timestamp nor be recursively deleted as an old backup.
+static int backup_name(const char *s) {
+    const char *digits = "0123456789";
+    if (strspn(s, digits) != 8 || s[8] != '-' || strspn(s + 9, digits) != 6 || s[15] != '-' ||
+        strspn(s + 16, digits) != 3) return 0;
+    int year, month, day, hour, minute, second;
+    if (sscanf(s, "%4d%2d%2d-%2d%2d%2d", &year, &month, &day, &hour, &minute, &second) != 6) return 0;
+    static const int days[] = {0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    int leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    if (!year || month < 1 || month > 12 || day < 1 || day > days[month] + (month == 2 && leap) ||
+        hour > 23 || minute > 59 || second > 59) return 0;
+    if (!s[19]) return 1;
+    // Collisions use -001, -002, ...; older builds used -1, -2, ...
+    if (s[19] != '-' || !s[20]) return 0;
+    const char *suffix = s + 20;
+    size_t n = strspn(suffix, digits);
+    // Leave oversized counters alone. Nine decimal digits fit the unsigned increment in rotate_backup.
+    return !suffix[n] && n <= 9 && (suffix[0] != '0' || (n == 3 && strcmp(suffix, "000")));
+}
+
+// The backups' folder names, sorted oldest first.
 static int backup_names(char (*names)[48]) {
     int n = 0;
     Listing l;
     list_dir(backup_root, &l);
     for (int i = 0; i < l.n; i++)
-        if (l.e[i].kind == PLAT_FS_DIR && l.e[i].name[0] >= '0' && l.e[i].name[0] <= '9' && strlen(l.e[i].name) < 48 &&
-            n < 64)
+        if (l.e[i].kind == PLAT_FS_DIR && n < 64 && backup_name(l.e[i].name))
             strcpy(names[n++], l.e[i].name);
     listing_free(l.e, l.n);
     qsort(names, (size_t)n, sizeof *names, name_cmp);
@@ -2363,6 +2383,15 @@ static void probe_save_tx(const uint64_t *uid) {
     int backups = count_dirs(backup_root);
     CHECK(backups == SAVE_BACKUPS, "save-backup holds %d saves", backups);
 
+    CHECK(backup_name("20240229-235959-999") && backup_name("20240229-235959-999-1") &&
+          backup_name("20240229-235959-999-001") && !backup_name("20230229-235959-999") &&
+          !backup_name("20240229-235959-999-") && !backup_name("20240229-235959-999-000"),
+          "save backup timestamp and collision suffixes");
+    char *manual = join(backup_root, "1-before-update");
+    char *renamed = join(backup_root, "20000101-000000-000-manual");
+    make_dirs(manual);
+    make_dirs(renamed);
+
     // a Commit writes the changed file and links the unchanged one to the committed save it replaces
     int kept = committed;
     CHECK(tx_write(a, ++gen) && tx_commit() == 0 && tx_read_committed("tx_a.sav") == gen &&
@@ -2370,6 +2399,10 @@ static void probe_save_tx(const uint64_t *uid) {
           tx_links_committed("tx_a.sav") == 1, "Commit of one changed file: tx_a %d links, tx_b %d links",
           tx_links_committed("tx_a.sav"), tx_links_committed("tx_b.sav"));
     committed = gen;
+    CHECK(exists(manual) && exists(renamed) && count_dirs(backup_root) == SAVE_BACKUPS + 2,
+          "save rotation pruned a manual folder or retained too many automatic backups");
+    free(manual);
+    free(renamed);
 
     // a Commit that changed no byte (the game rewrites its files at start) makes no new save and no backup
     static char backups_before[64][48], backups_after[64][48];
