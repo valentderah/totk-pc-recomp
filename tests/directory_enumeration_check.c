@@ -172,6 +172,20 @@ int main(int argc, char **argv) {
         printf("backup enumeration: %d checks, %d failures\n", checks, failures);
         return failures != 0;
     }
+    // An error after the first entry can look like EOF even when it was the only child.
+    char *cleanup = join(argv[1], "cleanup");
+    for (int files = 1; files <= 2; files++) {
+        make_dirs(cleanup);
+        write_text(cleanup, "a", "first");
+        if (files == 2) write_text(cleanup, "b", "second");
+        inject(cleanup, 1);
+        EXPECT(remove_tree(cleanup) != 0, "cleanup rejects an incomplete listing");
+        inject(cleanup, 0);
+        EXPECT(has_text(cleanup, "a", "first") && (files == 1 || has_text(cleanup, "b", "second")),
+               "cleanup leaves the incompletely listed directory untouched");
+        EXPECT(remove_tree(cleanup) == 0 && !exists(cleanup), "cleanup succeeds on retry");
+    }
+    free(cleanup);
     int count = 0;
     EXPECT(plat_fs_list(work_root, count_entry, &count) == PLAT_FS_OK && count == 2, "normal listing ignores callback error state");
     count = 0;
