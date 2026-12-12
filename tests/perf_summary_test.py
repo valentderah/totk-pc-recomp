@@ -28,6 +28,24 @@ class PerfSummaryTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout
 
+    def test_compare_keeps_periods_and_runs_separate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b = Path(tmp) / 'before.log', Path(tmp) / 'after.log'
+            a.write_text('[host] frametime: 60 s: 3600 frames in 60.0 s, mean 60.0 fps, 1% low 45.0 fps, over 25 ms 3, 50 ms 1, 100 ms 0\n'
+                         'frametime:   worst frame 110: 174.1 ms\n'
+                         'frametime: exit: 100 frames in 2.0 s, mean 50.0 fps, 1% low 20.0 fps, over 25 ms 4, 50 ms 1, 100 ms 0\n')
+            b.write_text(window(60, 100))
+            result = subprocess.run([sys.executable, str(ROOT / 'tools/perf_summary.py'), '--frametime', str(a), str(b)],
+                                    capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rows = result.stdout.splitlines()
+        self.assertEqual(len(rows), 3)
+        self.assertIn('before.log', rows[0])
+        self.assertIn('60 s: 3600 frames in 60.0 s, mean 60.0 fps, 1% low 45.0 fps', rows[0])
+        self.assertIn('exit: 100 frames in 2.0 s, mean 50.0 fps, 1% low 20.0 fps', rows[1])
+        self.assertIn('after.log', rows[2])
+        self.assertIn('no frametime reports', rows[2])
+
     def test_equal_frame_windows_use_their_combined_duration(self):
         # 120 frames in 0.6 + 2.4 seconds = 40 fps, not (100 + 25) / 2.
         out = self.summarize(window(60, 100) + window(120, 25))

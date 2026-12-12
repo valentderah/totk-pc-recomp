@@ -1,6 +1,10 @@
 """Condense the TOTK_TRACE=perf and TOTK_TRACE=sched lines of a game log over a frame window.
 
     python tools/perf_summary.py build/v121/logs/fight.log 1560 2600
+    python tools/perf_summary.py --frametime before.log after.log
+
+--frametime compares the runtime's 60-second reports and final partial periods in log order. Each 1% low
+belongs to its own period. These reports have no frame bounds, so this mode takes only log paths.
 
 `mem: dirty` lines (vk_memory.c dirty census) are summarised per pool class (CPU_CACHED, CPU_UNCACHED, other): what
 a device-local mirror of buffer-bound pools would upload per frame and per submit, FlushMappedRange use, mirror size.
@@ -64,9 +68,28 @@ def dirty_summary(lines, frames):
           f'{avg("scan_ms_per_frame", 0):.3f} ms per frame')
 
 
+def frametime_reports(path):
+    # perf.c ft_report computes the low from individual frame times. Window averages cannot recover it.
+    found = False
+    with open(path, encoding='utf-8', errors='replace') as log:
+        for line in log:
+            report = line.partition('frametime: ')[2]
+            if report.startswith(('60 s: ', 'exit: ')) and '1% low ' in report:
+                print(f'SUMMARY {path}: {report.rstrip()}')
+                found = True
+    if not found:
+        print(f'SUMMARY {path}: no frametime reports')
+
+
 def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
+    if sys.argv[1] == '--frametime':
+        if len(sys.argv) < 3:
+            sys.exit(__doc__)
+        for path in sys.argv[2:]:
+            frametime_reports(path)
+        return
     lo = int(sys.argv[2]) if len(sys.argv) > 2 else 1560
     hi = int(sys.argv[3]) if len(sys.argv) > 3 else 10**9
     fr, fps, mx, gpu, vram, ram, bound = None, [], [], [], [], [], {}
