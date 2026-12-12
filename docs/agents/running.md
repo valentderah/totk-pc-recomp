@@ -67,6 +67,7 @@ its draw count or its targets, not by its number. RenderDoc cannot capture this 
 
 | What | How |
 |---|---|
+| Mean FPS, 1% low and stutter counts for each logged 60-second period and exit remainder | Run `python tools/perf_summary.py --frametime before.log after.log` on comparable runs. Each row covers its own period, which can include loading. |
 | fps, worst frame, render-thread waits, GPU busy time, VRAM, `bound: gpu\|cpu\|pace` | `--env TOTK_TRACE=perf,sched`, then `python tools\perf_summary.py <log> <lo> <hi>` |
 | slow frames | count the `perf: slow frame` lines; each names what the render thread was blocked on (pipeline, translation, texture, fence, pacing) |
 | the frame's critical path, by thread and state | `TOTK_CRIT=w<lo>-<hi>` and `TOTK_CRIT_OUT=<absolute path>` with `sched` tracing, then `python tools\crit_path.py <file>` |
