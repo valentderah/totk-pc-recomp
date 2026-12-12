@@ -122,6 +122,26 @@ def set_cpu(cpu):
     RT_FLAGS.append(f'-DRT_CPU_LEVEL={3 if cpu == "v3" else 2}')
 
 
+# CodeGenPrepare folds a field address such as &c->x[20] (the base register plus a displacement) into each load and
+# store only after scanning every user of the address, and gives up past 100 users. In a large lifted function the
+# address of a hot field, of a V register's slot in c->v or of the Cpu pointer itself has hundreds of users, so it
+# stays a value of its own, live across the function: a register while there is one, then a stack slot reloaded
+# before each access (2026-12-06, the top 20 guest functions of the fort profile: 45% of their host stack traffic at
+# -O1, 78% at -O2). A higher limit lets every access take the displacement form. The option is LLVM's own; a clang
+# that does not know it (older LLVM) builds without it.
+CGP_SCAN = ['-mllvm', '-cgp-max-address-users-to-scan=100000']
+
+
+def set_cgp_scan():
+    """Add CGP_SCAN to the generated code's flags when CLANG accepts it."""
+    r = subprocess.run([str(CLANG)] + CGP_SCAN + ['-x', 'c', '-S', '-o', os.devnull, '-'], input='',
+                       capture_output=True, text=True)
+    if r.returncode == 0:
+        GEN_FLAGS.extend(CGP_SCAN)
+    else:
+        print(f'build_game: {CLANG} does not take {" ".join(CGP_SCAN)}; generated code builds without it', flush=True)
+
+
 # Profile-guided optimisation (--pgo). Both modes compile the generated code at -O2, the level the profile's inlining and
 # hot/cold layout work at. A static function's profile name carries its source path by default; the base name alone
 # keeps the names equal between the training build and a build from another tree (a worktree, an install).
@@ -155,6 +175,12 @@ def set_pgo(pgo, out):
         # since the training, which then compile without a profile
         flags = [f'-fprofile-use={cmd_path(PGO_INPUT)}', '-Wno-profile-instr-unprofiled',
                  '-Wno-profile-instr-out-of-date', '-Wno-backend-plugin']
+        if not WIN:
+            # ELF: lld places the .text.hot and .text.unlikely sections of profiled functions apart from plain .text,
+            # so lifted code ends up on both sides of the runtime and runtime/kernel.c ap_init turns asynchronous
+            # preemption off. One .text keeps the runtime after the lifted code, as without a profile.
+            flags += ['-mllvm', '-profile-guided-section-prefix=false']
+            LINK_FLAGS.append('-Wl,--call-graph-profile-sort=none')
     GEN_FLAGS.extend(flags + PGO_NAMES)
     RT_FLAGS.extend(flags + PGO_NAMES)
 if WIN:
@@ -420,10 +446,24 @@ def runtime_object(out, src):
     return out / 'obj' / 'runtime' / rel.with_suffix('.o')
 
 
-def module_glue(layout, linked, hashes, paths, version, plugins=None):
+def plt_bound_modules(gen, linked):
+    """The linked modules whose lift bound PLT stubs (recomp/gen.py --plt-direct writes plt_bound into
+    <mod>/manifest.json, and <mod>_plt_bound[] / <mod>_plt_bound_count into <mod>_table.c when it is above 0)."""
+    out = set()
+    for m in linked:
+        path = gen / m / 'manifest.json'
+        if path.is_file():
+            data = json.loads(path.read_text())
+            if isinstance(data, dict) and data.get('plt_bound', 0) > 0:
+                out.add(m)
+    return out
+
+
+def module_glue(layout, linked, hashes, paths, version, plugins=None, plt=()):
     """C for build/<version>/modules.c: the layout table, the linked modules' function tables (dispatch.h), the
     expected ExeFS hashes, the game version and the default game paths (host.h). plugins: read_plugin_files(); a plugin
-    row of the layout table also names its file and hash."""
+    row of the layout table also names its file and hash. plt: plt_bound_modules(), whose RtModule gets its bound PLT
+    stubs for the boot check (runtime/dispatch.c rt_plt_check); the others leave those fields 0."""
     plugins = plugins or {}
     out = [f'// Module glue written by tools/build_game.py; do not edit. {GENERATED_MARKER}',
            '#include "dispatch.h"', '#include "host.h"', '#include "layout.h"', '']
@@ -439,11 +479,14 @@ def module_glue(layout, linked, hashes, paths, version, plugins=None):
     for name in linked:
         out += [f'extern const uint64_t {name}_fn_addrs[];', f'extern const GuestFn {name}_fn_ptrs[];',
                 f'extern const uint64_t {name}_fn_count;']
+        if name in plt:
+            out += [f'extern const uint64_t {name}_plt_bound[];', f'extern const uint64_t {name}_plt_bound_count;']
     out += ['', 'int rt_linked_modules(RtModule *out, int max) {', '    int n = 0;']
     for name in linked:
         u = name.upper()
+        bound = f', {name}_plt_bound, {name}_plt_bound_count' if name in plt else ''
         out.append(f'    if (n < max) out[n++] = (RtModule){{"{name}", MOD_{u}_BASE, MOD_{u}_SIZE, {name}_fn_addrs, '
-                   f'{name}_fn_ptrs, {name}_fn_count}};')
+                   f'{name}_fn_ptrs, {name}_fn_count{bound}}};')
     out += ['    return n;', '}', '']
     out += ['const RtFileHash rt_exefs_sha256[] = {']
     out += [f'    {{{c_string(f)}, {c_string(h)}}},' for f, h in sorted(hashes.items())]
@@ -1110,6 +1153,10 @@ def main():
                          '.profdata (tools/pgo.py merge)')
     ap.add_argument('--gen-o2', action='store_true',
                     help='compile the generated code at -O2 without a profile (the --pgo level), for A/B builds')
+    ap.add_argument('--fpform', action=argparse.BooleanOptionalAction, default=True,
+                    help='compile the generated code with RT_FPFORM: cheaper exact forms of the FP result check and '
+                         'FPCR tests (runtime/simd_fp.h, runtime/simd.h), bit-identical results; on by default, '
+                         '--no-fpform builds the plain forms for A/B builds')
     ap.add_argument('--expected', type=Path,
                     help='expected hashes (default tools/data/expected-<display version>.json)')
     ap.add_argument('--portable', action='store_true',
@@ -1130,6 +1177,8 @@ def main():
         set_pgo(args.pgo, out)
     elif args.gen_o2:
         GEN_FLAGS[GEN_FLAGS.index('-O1')] = '-O2'
+    if args.fpform:   # exact forms of runtime/simd_fp.h and simd.h, bit for bit the plain ones (tests/fpform_check.py)
+        GEN_FLAGS.append('-DRT_FPFORM')
     extracted = None if args.exefs and args.romfs else work_dir() / 'extracted' / args.version
     paths = {'exefs': (args.exefs or extracted / 'exefs').resolve(),
              'romfs': (args.romfs or extracted / 'romfs').resolve(),
@@ -1182,6 +1231,7 @@ def main():
         if not tool.is_file():
             sys.exit(f'{tool} not found: install ' + ('MSYS2 UCRT64 clang, lld and ninja' if WIN else 'clang, lld and ninja')
                      + ' (docs/building.md)')
+    set_cgp_scan()
     if not (gen / 'layout.json').is_file():
         sys.exit(f'{gen / "layout.json"} not found: run the generator first')
 
@@ -1206,7 +1256,8 @@ def main():
     missing = [n for n in names if n not in hashes and n not in plugins]
     if missing:
         sys.exit(f'{expected}: no exefs_sha256 for {missing}')
-    write_if_changed(out / 'modules.c', module_glue(layout, linked, hashes, paths, args.version, plugins))
+    write_if_changed(out / 'modules.c', module_glue(layout, linked, hashes, paths, args.version, plugins,
+                                                    plt_bound_modules(gen, linked)))
     if has_romfs:
         count, size, dt = romfs_index.write(paths['romfs'], out)
         print(f'romfs index: {count} files, {mib(size)}, {dt:.1f} s')

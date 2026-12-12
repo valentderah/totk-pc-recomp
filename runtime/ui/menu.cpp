@@ -33,6 +33,7 @@ static int g_font_bad;
 #include "ui/amiibo_page.h"
 #include "ui/binds_page.h"
 #include "ui/option_rows.h"
+#include "ui/updates.h"
 
 extern "C" {
 #include "amiibo.h"
@@ -41,6 +42,7 @@ extern "C" {
 #include "fs.h"
 #include "input.h"
 #include "input_map.h"
+#include "input_wsys.h"
 #include "mods.h"
 #include "perfmon.h"
 #include "platform/platform.h"
@@ -78,6 +80,7 @@ static const unsigned char roboto_ttf[] = {
 // ---- open state, any thread
 static std::atomic<int> g_open;     // the menu is open
 static std::atomic<int> g_reset;    // opened or closed since the last laid-out frame: drop stale input
+static std::atomic<bool> g_installing;   // keep the game paused until Setup takes over
 
 // g_open, the input block and the log line change together under open_lock, so they cannot disagree when the window thread
 // (F1, Esc), the polling thread (combo) and the present path (Continue, B) race.
@@ -102,7 +105,7 @@ static void set_open(int open) { change_open(open); }
 static int g_failed_flag();
 extern "C" int menu_is_open(void) { return g_open.load(std::memory_order_relaxed); }
 extern "C" void menu_toggle(void) {
-    if (!g_failed_flag()) change_open(-1);
+    if (!g_failed_flag() && !g_installing.load()) change_open(-1);
 }
 
 // ---- events from the window adapter, queued while the menu is open; the present path hands them to ImGui
@@ -192,6 +195,7 @@ static int g_failed_flag() { return g_failed.load(std::memory_order_relaxed); }
 static int g_vk_ok;               // back end initialised for g_vk_fmt
 static VkFormat g_vk_fmt;
 static float g_font_scale;        // the scale of the uploaded font atlas; 0 when none is uploaded
+static char g_font_lang[16];      // the menu language whose system font the atlas merged first (menu_text_lang)
 static float g_style_scale;       // the scale the style was last sized for
 static ImGuiStyle g_base_style;   // the menu's style at 1080 lines
 static uint64_t g_last_ns;
@@ -335,13 +339,30 @@ static int fonts_up(float scale) {
     enum { N = sizeof kCjk / sizeof *kCjk };
     ImFontAtlas *fa = ImGui::GetIO().Fonts;
     fa->Clear();
+    // A whole pixel size. stb_truetype lays a glyph out at the size it is handed, and 26 * (1440 / 1080) = 34.67 puts
+    // every horizontal stem on a 0.67 pixel edge, which draws as a thin, washed-out line: on a 1440-line window with a
+    // 125% display (the usual 2K desktop) the whole menu reads light and fuzzy. Rounded, the stems keep their weight
+    // and every row gets the same line height. Oversampling stays on automatic (2 across under 36 px, 1 above), as it
+    // was.
+    const float px = floorf(26.0f * scale + 0.5f);
     ImFontConfig fc;
     fc.FontDataOwnedByAtlas = false;
-    fa->AddFontFromMemoryTTF((void *)roboto_ttf, (int)sizeof roboto_ttf, 26.0f * scale, &fc, kRanges);
+    fa->AddFontFromMemoryTTF((void *)roboto_ttf, (int)sizeof roboto_ttf, px, &fc, kRanges);
     uint8_t *data[N] = {};
     ImVector<ImWchar> ranges[N];
+    // The menu's own language first: Dear ImGui keeps the glyph that reached the atlas first ("Don't overwrite existing
+    // glyphs", imgui_draw.cpp). Japanese merged first drew every code point the Japanese and the Simplified Chinese
+    // fonts share (直, 者, 每, 骨 ...) in its Japanese shape in a Simplified Chinese menu.
+    const char *lang = menu_text_lang();
+    int order[N];
+    int n = 0;
+    for (int i = 0; i < N; i++)
+        if (!strcmp(kCjk[i].lang, lang)) order[n++] = i;
+    for (int i = 0; i < N; i++)
+        if (strcmp(kCjk[i].lang, lang)) order[n++] = i;
     int merged = 0;
-    for (int i = 0; i < N; i++) {
+    for (int pos = 0; pos < N; pos++) {
+        const int i = order[pos];
         char path[512];
         uint64_t size = 0;
         if (!plat_font_path(kCjk[i].lang, path, sizeof path) || !(data[i] = plat_file_read(path, &size))) continue;
@@ -369,16 +390,19 @@ static int fonts_up(float scale) {
         ImFontConfig mc;
         mc.MergeMode = true;
         mc.FontDataOwnedByAtlas = false;
-        fa->AddFontFromMemoryTTF(data[i], (int)size, 26.0f * scale, &mc, ranges[i].Data);
+        fa->AddFontFromMemoryTTF(data[i], (int)size, px, &mc, ranges[i].Data);
     }
     vk_queue_lock();   // the upload submits on the queue and waits for it
     int ok = ImGui_ImplVulkan_CreateFontsTexture();
     vk_queue_unlock();
+    const int tex_w = fa->TexWidth, tex_h = fa->TexHeight;
     fa->ClearInputData();   // the glyphs are in the texture: the font files and the pixels are not needed again
     fa->ClearTexData();
     for (uint8_t *d : data) free(d);
-    rt_log("menu: font atlas at %.1f px, language names from %d of %d system fonts", 26.0f * scale, merged, (int)N);
+    rt_log("menu: font atlas at %.1f px (26 x %.3f), texture %dx%d, menu language %s first, language names from %d of "
+           "%d system fonts", px, scale, tex_w, tex_h, lang, merged, (int)N);
     g_font_scale = ok ? scale : 0;
+    snprintf(g_font_lang, sizeof g_font_lang, "%s", lang);   // a catalog code, "zh-Hans" the longest
     return ok;
 }
 
@@ -571,15 +595,18 @@ static void folders_retry(const char *id, int need) {
 }
 
 // The game resolution (resolution.c): 16:9 sizes from its smallest, 1280x720 (for weak GPUs), up, the common 21:9 and
-// 32:9 monitor sizes, the 16:10 screens of the Steam Deck, handhelds and laptops and the 3:2 screens of laptops and
-// tablets (Surface, Framework; the camera and the HUD follow
-// another shape, resolution.c res_init; the installer lays the HUD out for each, installer/steps.py ASPECT_SIZES), and
-// the current value when it is another size.
+// 32:9 monitor sizes (7680x2160: the 57-inch dual-4K ones), the 16:10 screens of the Steam Deck, handhelds and laptops, the 3:2 screens of laptops and
+// tablets (Surface, Framework), the 4:3 screens of CRT monitors and iPads and the 19.5:9 and 20:9 screens of phones a
+// game is streamed to (the camera and the HUD follow another shape, resolution.c res_init; the installer lays the HUD
+// out for each, installer/screens.py ASPECT_SIZES), and the current value when it is another size: any shape from 4:3
+// to 32:9 gets a layout of its own (cfg.c cfg_shape_size).
 static void row_output_res(void) {
     static const char *const vals[] = {"1280x720", "1600x900", "1920x1080", "2560x1440", "3200x1800", "3840x2160",
-                                       "2560x1080", "3440x1440", "3840x1600", "5120x2160", "3840x1080", "5120x1440",
+                                       "2560x1080", "3440x1440", "3840x1600", "5120x2160", "3840x1080", "5120x1440", "7680x2160",
                                        "1280x800", "1680x1050", "1920x1200", "2560x1600",
-                                       "1920x1280", "2160x1440", "2256x1504", "2880x1920", "3000x2000"};
+                                       "1920x1280", "2160x1440", "2256x1504", "2880x1920", "3000x2000",
+                                       "1440x1080", "1600x1200", "2048x1536", "2732x2048",
+                                       "2340x1080", "3120x1440", "2400x1080", "3200x1440"};
     enum { N = sizeof vals / sizeof *vals };
     char shown[N][32];
     const char *names[N];
@@ -693,6 +720,13 @@ static void row_grass_range(void) {
     static const char *const names[] = {"31 m (0.5x)", "62 m (1x)",  "94 m (1.5x)",
                                         "125 m (2x)",  "188 m (3x)", "250 m (4x)"};
     opt_choice_list("TOTK_GRASS_RANGE", UI_MENU_GRASS_RANGE, vals, names, 6, UI_MENU_GRASS_RANGE_DESC);
+}
+
+static void row_draw_distance(void) {
+    static const char *const vals[] = {"off", "subtle", "balanced", "extended"};
+    const char *names[4] = {menu_text(UI_MENU_OFF), menu_text(UI_MENU_DRAW_DISTANCE_SUBTLE),
+                            menu_text(UI_MENU_DRAW_DISTANCE_BALANCED), menu_text(UI_MENU_DRAW_DISTANCE_EXTENDED)};
+    opt_choice_list("TOTK_DRAW_DISTANCE", UI_MENU_DRAW_DISTANCE, vals, names, 4, UI_MENU_DRAW_DISTANCE_DESC);
 }
 
 static void row_gpu(void) {
@@ -822,12 +856,14 @@ static void tab_screen(float scale) {
     static const UiTextId movie_aspect[] = {UI_MENU_MOVIE_ASPECT_KEEP, UI_MENU_MOVIE_ASPECT_STRETCH};
     opt_choice("TOTK_MOVIE_ASPECT", UI_MENU_MOVIE_ASPECT, movie_aspect, 2, UI_MENU_MOVIE_ASPECT_DESC);
     opt_slider("TOTK_FOV", UI_MENU_FOV, 70, 140, UI_MENU_FOV_DESC, 5, "%.0f %%");
+    opt_toggle("TOTK_VERT_PLUS", UI_MENU_VERT_PLUS, UI_MENU_VERT_PLUS_DESC);
     static const char *const aniso[] = {"game", "2", "4", "8", "16"};
     const char *aniso_names[] = {menu_text(UI_MENU_ANISO_GAME), "2x", "4x", "8x", "16x"};
     opt_choice_list("TOTK_ANISO", UI_MENU_ANISO, aniso, aniso_names, 5, UI_MENU_ANISO_DESC);
     row_shadow_scale();
     row_shadow_range();
     row_grass_range();
+    row_draw_distance();
     opt_toggle("TOTK_LOD_STEADY", UI_MENU_LOD_STEADY, UI_MENU_LOD_STEADY_DESC);
     opt_slider("TOTK_PCSS", UI_MENU_PCSS, 0, 200, UI_MENU_PCSS_DESC, 10, "%.0f %%");
     opt_slider("TOTK_CONTACT_SHADOWS", UI_MENU_CONTACT_SHADOWS, 0, 100, UI_MENU_CONTACT_SHADOWS_DESC, 10, "%.0f %%");
@@ -874,7 +910,72 @@ static void row_play_time(void) {
     opt_text_row("##play_time", menu_text(UI_MENU_PLAY_TIME), value, note, menu_text(UI_MENU_PLAY_TIME_DESC), false);
 }
 
-static void tab_game(float scale) {
+static void update_card(const updates::State &u, float scale) {
+    if (u.phase == updates::Idle) return;
+    bool available = u.phase == updates::Available;
+    bool busy = u.phase == updates::Downloading || u.phase == updates::Ready;
+    bool saving = available && fs_save_busy();
+    char details[5120];
+    if (available)
+        snprintf(details, sizeof details, "%s\n\n%s%s%s", menu_text(UI_MENU_UPDATE_WARNING),
+                 *u.notes ? menu_text(UI_MENU_UPDATE_NOTES) : "", *u.notes ? "\n\n" : "", u.notes);
+    else
+        snprintf(details, sizeof details, "%s", menu_text(u.phase == updates::Failed ? UI_MENU_UPDATE_FAILED :
+                 u.phase == updates::Current ? UI_MENU_UPDATE_CURRENT : UI_MENU_UPDATE_DESC));
+
+    const ImGuiStyle &style = ImGui::GetStyle();
+    const float pad = 14 * scale, gap = style.ItemSpacing.x, fs = ImGui::GetFontSize();
+    const float width = ImGui::GetContentRegionAvail().x, inner = width - 2 * pad;
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    char status[256];
+    if (available) snprintf(status, sizeof status, menu_text(UI_MENU_UPDATE_AVAILABLE), u.version);
+    else snprintf(status, sizeof status, "%s", menu_text(busy ? UI_MENU_UPDATE_DOWNLOAD :
+        u.phase == updates::Checking ? UI_MENU_UPDATE_CHECKING :
+        u.phase == updates::Current ? UI_MENU_UPDATE_CURRENT : UI_MENU_UPDATES));
+    const float title_h = ImGui::CalcTextSize(status, nullptr, false, inner).y;
+    const float height = title_h + ImGui::GetFrameHeight() + 2 * pad;
+    const ImVec2 q(p.x + width, p.y + height);
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    const ImU32 gold = IM_COL32(236, 194, 84, 255);
+    dl->AddRectFilled(p, q, available ? IM_COL32(236, 194, 84, 15) : IM_COL32(0, 0, 0, 40), 9 * scale);
+    dl->AddRect(p, q, available ? IM_COL32(236, 194, 84, 150) : IM_COL32(255, 255, 255, 40), 9 * scale);
+    dl->AddText(ImGui::GetFont(), fs, ImVec2(p.x + pad, p.y + pad * 0.7f),
+                available ? gold : ImGui::GetColorU32(ImGuiCol_Text), status, nullptr, inner);
+    ImGui::BeginGroup();
+    ImGui::SetCursorScreenPos(ImVec2(p.x + pad, p.y + title_h + 1.3f * pad));
+    if (busy) {
+        ImGui::ProgressBar(u.percent / 100.f, ImVec2(inner, 0));
+    } else {
+        const char *action = menu_text(available ? UI_MENU_UPDATE_INSTALL : UI_MENU_UPDATE_CHECK);
+        const float button = fminf(inner * 0.55f, fmaxf(fs * 6, ImGui::CalcTextSize(action).x + 2 * pad));
+        const char *channels[] = {menu_text(UI_MENU_UPDATE_STABLE), menu_text(UI_MENU_UPDATE_PREVIEW)};
+        int channel = u.preview;
+        ImGui::BeginDisabled(u.phase == updates::Checking);
+        ImGui::SetNextItemWidth(inner - button - gap);
+        bool changed = ImGui::Combo("##channel", &channel, channels, 2);
+        opt_custom_item("##channel", details);
+        ImGui::SameLine();
+        ImGui::BeginDisabled(saving);
+        if (available) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.43f, 0.28f, 1));
+        bool clicked = ImGui::Button(action, ImVec2(button, 0));
+        if (available) ImGui::PopStyleColor();
+        opt_custom_item("##install", saving ? menu_text(UI_MENU_RESTART_SAVING) : details);
+        ImGui::EndDisabled();
+        ImGui::EndDisabled();
+        if (changed) updates::check(channel != 0);
+        else if (clicked && !available) updates::check(u.preview);
+        else if (clicked && cfg_save()) {
+            g_installing.store(true);
+            updates::install();
+        }
+    }
+    ImGui::SetCursorScreenPos(ImVec2(p.x, q.y));
+    ImGui::Dummy(ImVec2(width, 0));
+    ImGui::EndGroup();
+    opt_custom_item("##updates", details);
+}
+
+static void tab_game(float scale, const updates::State &u) {
     opt_begin("##game", scale);
     row_fps_limit();
     static const UiTextId frame_gen[] = {UI_MENU_FRAME_GEN_OFF, UI_MENU_FRAME_GEN_FSR3};
@@ -885,6 +986,7 @@ static void tab_game(float scale) {
     opt_choice("TOTK_OPERATION_MODE", UI_MENU_OPERATION_MODE, mode, 2, UI_MENU_OPERATION_MODE_DESC);
     opt_toggle("TOTK_ASSUME_FOCUS", UI_MENU_ASSUME_FOCUS, UI_MENU_ASSUME_FOCUS_DESC);
     row_play_time();
+    update_card(u, scale);
     opt_end();
 }
 
@@ -1249,10 +1351,14 @@ static bool validation_layer_present(void) {
 
 // Every setting the menu shows back to its default (the environment's keys stay), written to totk.ini.
 static void reset_all(void) {
-    const char *keys[256];   // above the number of rows in cfg.c metas (128 on 2026-11-11)
+    const char *keys[256 + ACTION_COUNT];   // room for cfg.c metas and the Controls tab's bindings
+    char bindings[ACTION_COUNT][BINDS_KEY_LEN];
+    const char *bind_keys[ACTION_COUNT];
     int n = 0;
     for (const CfgMeta *m; n < 256 && (m = cfg_meta_at(n)); n++) keys[n] = m->key;
     if (cfg_meta_at(n)) rt_log("menu: reset covers the first %d settings only; raise keys[] in reset_all", n);
+    binds_setting_keys(bindings, bind_keys);
+    for (int a = 0; a < ACTION_COUNT; a++) keys[n++] = bind_keys[a];
     int done = cfg_reset(keys, n);
     opt_save_soon();
     rt_log("menu: reset %d settings to their defaults", done);
@@ -1276,6 +1382,8 @@ static void tab_advanced(float scale) {
     opt_group(UI_MENU_GROUP_SCHED);
     static const UiTextId preempt[] = {UI_MENU_PREEMPT_OFF, UI_MENU_PREEMPT_ON, UI_MENU_PREEMPT_INHERIT};   // 0|1|2
     opt_choice("TOTK_ASYNC_PREEMPT", UI_MENU_ASYNC_PREEMPT, preempt, 3, UI_MENU_ASYNC_PREEMPT_DESC);
+    opt_toggle("TOTK_HOST_CHECKPOINT", UI_MENU_HOST_CHECKPOINT, UI_MENU_HOST_CHECKPOINT_DESC);
+    opt_toggle("TOTK_SYNC_AHEAD", UI_MENU_SYNC_AHEAD, UI_MENU_SYNC_AHEAD_DESC);
     opt_toggle("TOTK_REPLAY_ASYNC", UI_MENU_REPLAY_ASYNC, UI_MENU_REPLAY_ASYNC_DESC);
     row_replay_workers();
     opt_toggle("TOTK_TIMER_1MS", UI_MENU_TIMER_1MS, UI_MENU_TIMER_1MS_DESC);
@@ -1534,7 +1642,7 @@ static void tab_mods(float scale) {
 
 // ---- the window: title, tabs (L / R or Q / E switch), the page, and the bottom row with "Continue" and "Quit game".
 // B on the gamepad and Esc close it.
-static void layout_menu(uint32_t w, uint32_t h, float scale) {
+static void layout_menu(uint32_t w, uint32_t h, float scale, const updates::State &u) {
     ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), ImVec2((float)w, (float)h), IM_COL32(0, 0, 0, 120));
     float ww = fminf(w * 0.88f, 1400 * scale), wh = fminf(h * 0.86f, 820 * scale);
     ImGui::SetNextWindowPos(ImVec2(w * 0.5f, h * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
@@ -1549,7 +1657,9 @@ static void layout_menu(uint32_t w, uint32_t h, float scale) {
     ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - ImGui::CalcTextSize(version).x);
     ImGui::TextDisabled("%s", version);
 
-    int step = g_modal || binds_modal()                                                                  ? 0
+    bool installing = g_installing.load();
+    ImGui::BeginDisabled(installing);
+    int step = installing || g_modal || binds_modal()                                                                  ? 0
              : ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) || ImGui::IsKeyPressed(ImGuiKey_E, false) ? 1
              : ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) || ImGui::IsKeyPressed(ImGuiKey_Q, false) ? -1
                                                                                                          : 0;
@@ -1561,8 +1671,18 @@ static void layout_menu(uint32_t w, uint32_t h, float scale) {
     if (ImGui::BeginTabBar("##tabs", ImGuiTabBarFlags_NoTabListScrollingButtons)) {
         for (int k = 0; k < TAB_COUNT; k++) {
             char label[128];
-            snprintf(label, sizeof label, "  %s  ###tab%d", menu_text(kTabNames[k]), k);   // the id stays per language
-            if (!ImGui::BeginTabItem(label, nullptr, g_tab_request == k ? ImGuiTabItemFlags_SetSelected : 0)) continue;
+            bool badge = k == TAB_GAME && u.phase == updates::Available;
+            snprintf(label, sizeof label, "  %s%s  ###tab%d", menu_text(kTabNames[k]), badge ? "   " : "", k);
+            bool selected = ImGui::BeginTabItem(label, nullptr, g_tab_request == k ? ImGuiTabItemFlags_SetSelected : 0);
+            if (badge && ImGui::IsItemVisible()) {
+                // Match the inset before the label, including its two leading spaces.
+                ImVec2 end = ImGui::GetItemRectMax();
+                float radius = 0.22f * ImGui::GetFontSize();
+                float inset = st.FramePadding.x + ImGui::CalcTextSize("  ").x;
+                ImVec2 dot(end.x - inset - radius, (ImGui::GetItemRectMin().y + end.y) * 0.5f);
+                ImGui::GetWindowDrawList()->AddCircleFilled(dot, radius, IM_COL32(236, 194, 84, 255));
+            }
+            if (!selected) continue;
             g_tab = k;
             if (g_focus_page == k) {
                 opt_focus_first();
@@ -1575,7 +1695,7 @@ static void layout_menu(uint32_t w, uint32_t h, float scale) {
             opt_reserve_bottom(bottom);
             switch (k) {
             case TAB_SCREEN: tab_screen(scale); break;
-            case TAB_GAME: tab_game(scale); break;
+            case TAB_GAME: tab_game(scale, u); break;
             case TAB_MODS: tab_mods(scale); break;
             case TAB_SOUND: tab_sound(scale); break;
             case TAB_CONTROLS: tab_controls(scale); break;
@@ -1609,7 +1729,8 @@ static void layout_menu(uint32_t w, uint32_t h, float scale) {
     if (ImGui::Button(cont, ImVec2(bw, 0))) set_open(0);
     ImGui::SameLine();
     if (ImGui::Button(quit, ImVec2(bw, 0))) gfx_window_request_close();
-    bool was_modal = g_modal || binds_modal();
+    ImGui::EndDisabled();
+    bool was_modal = g_modal || binds_modal() || g_installing.load();
     if (g_tab != TAB_ADVANCED && g_tab != TAB_CONTROLS) g_modal = false;
     if (!was_modal && (ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)))
         set_open(0);
@@ -1960,6 +2081,33 @@ static void toast_draw(const MenuTarget *t, float scale) {
     dl->AddText(font, size, ImVec2(p.x + pad, p.y + pad), IM_COL32(255, 255, 255, (int)(240 * a)), text);
 }
 
+// Only the first check can raise a notification. Read the free pointer without taking focus from the game.
+static float notice_left;
+static void update_notice(const MenuTarget *t, float scale, const char *version) {
+    char text[256];
+    snprintf(text, sizeof text, menu_text(UI_MENU_UPDATE_AVAILABLE), version);
+    float pad = 14 * scale;
+    ImVec2 size = ImGui::CalcTextSize(text);
+    ImVec2 p(t->width - size.x - 3 * pad, pad);
+    ImVec2 q(t->width - pad, p.y + size.y + 2 * pad);
+    float x, y;
+    bool hover = !ikb_captured() && ikb_pointer(&x, &y) && ImRect(p, q).Contains(ImVec2(x * t->width, y * t->height));
+    float alpha = fminf(1, fminf((7 - notice_left) / 0.25f, notice_left / 0.5f));
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    dl->AddRectFilled(p, q, IM_COL32(18, 24, 28, (int)(225 * alpha)), 6 * scale);
+    dl->AddRect(p, q, IM_COL32(237, 194, 84, (int)((hover ? 255 : 140) * alpha)), 6 * scale);
+    dl->AddText(ImVec2(p.x + pad, p.y + pad), IM_COL32(255, 255, 255, (int)(255 * alpha)), text);
+    static bool held;
+    bool down = ikb_down(KEY_MOUSE_L);
+    if (hover && down && !held) {
+        go_to(TAB_GAME, "##channel");
+        set_open(1);
+        notice_left = 0;
+    }
+    held = down;
+    if (!hover || notice_left > 6.75f) notice_left -= ImGui::GetIO().DeltaTime;
+}
+
 extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const char **shot) {
     *shot = NULL;
     cheats_frame(frame);   // the data cheats and the buttons of the cheats that need them held
@@ -1969,6 +2117,17 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
     perf_tick(plat_now_ns(), t);
     amiibo_tick();
     bool open = g_open.load(std::memory_order_relaxed);
+    const updates::State &u = updates::poll();
+    static bool first_check = true;
+    if (first_check && u.phase != updates::Checking && u.phase != updates::Idle) {
+        first_check = false;
+        if (u.phase == updates::Available) notice_left = 7;
+    }
+    if (open || u.phase != updates::Available) notice_left = 0;
+    if (g_installing.load()) {
+        if (u.phase == updates::Failed) g_installing.store(false);
+        if (u.phase == updates::Ready && !fs_save_busy()) gfx_window_request_close();
+    }
     if (!open) {
         // closed: the last change goes to totk.ini now, and the folders it needs start being made
         if (g_save_pending) g_save_pending = opt_save_tick(1) | folders_tick(true);
@@ -1978,7 +2137,7 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
             g_tab_request = 0;
             set_open(1);
             open = true;
-        } else if (!g_perf_mode && !toast_live()) {
+        } else if (!g_perf_mode && !toast_live() && notice_left <= 0) {
             return 0;
         }
     }
@@ -1991,7 +2150,10 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
     float scale = menu_scale(t->height);
     // Check if amiibo page requested font rebuild (e.g., after refreshing directory with new files)
     bool amiibo_rebuild = amiibo_check_font_rebuild();
-    if (!vk_up(t) || (g_font_scale != scale && !fonts_up(scale)) || (amiibo_rebuild && !fonts_up(scale))) {
+    // The atlas also follows the menu language: fonts_up merges that language's system font first, so its glyphs win
+    // on the code points two fonts share. A string compare per menu frame; the game's frame path never gets here.
+    bool font_stale = g_font_scale != scale || strcmp(g_font_lang, menu_text_lang()) != 0;
+    if (!vk_up(t) || ((font_stale || amiibo_rebuild) && !fonts_up(scale))) {
         rt_log("menu: Dear ImGui Vulkan back end set-up failed; the menu stays closed");
         g_failed.store(1);
         set_open(0);
@@ -2029,8 +2191,9 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
     ImGui_ImplVulkan_NewFrame();
     ImGui::NewFrame();
     int folders_wait = open ? folders_tick(false) : 0;   // before the rows, whose notes it sets
-    if (open) layout_menu(t->width, t->height, scale);
+    if (open) layout_menu(t->width, t->height, scale, u);
     perf_draw(t, scale);
+    if (notice_left > 0) update_notice(t, scale, u.version);
     toast_draw(t, scale);
     ImGui::Render();
     if (open) g_save_pending = opt_save_tick(0) | folders_wait;

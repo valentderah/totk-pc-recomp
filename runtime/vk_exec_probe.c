@@ -361,7 +361,8 @@ static uint8_t *draw_prefix(uint8_t *q, prog_t *prog, const pool_t *pool, tex_t 
     memset(&vp, 0, sizeof vp);
     vp.n = 1, vp.v[0][2] = TEX_W, vp.v[0][3] = TEX_H, vp.v[0][5] = 1.0f;
     q = put(q, OP_VIEWPORTS, &vp, sizeof vp);
-    const p_bind_program bp = {prog, 3};
+    p_bind_program bp;
+    nvn_bind_program(&bp, prog, 3);
     q = put(q, OP_BIND_PROGRAM, &bp, sizeof bp);
     p_bind_vattr va;
     memset(&va, 0, sizeof va);
@@ -408,11 +409,12 @@ static int test_marks(const GfxBackend *b, pool_t *pool, tex_t *color, prog_t *g
     uint8_t *q = draw_prefix(stream, gfx, pool, color);
     const p_draw d = {NVN_DRAW_PRIMITIVE_TRIANGLES, 0, 3, 0, 0};
     for (int i = 0; i < 2; i++) q = put(q, OP_DRAW, &d, sizeof d);
-    const p_bind_program bc = {cs, 1 << 5};
+    p_bind_program bc, bg;
+    nvn_bind_program(&bc, cs, 1 << 5);
     q = put(q, OP_BIND_PROGRAM, &bc, sizeof bc);
     const p_dispatch dp = {2, 1, 1, 0};
     q = put(q, OP_DISPATCH, &dp, sizeof dp);
-    const p_bind_program bg = {gfx, 3};
+    nvn_bind_program(&bg, gfx, 3);
     q = put(q, OP_BIND_PROGRAM, &bg, sizeof bg);
     p_set_rt rt;
     memset(&rt, 0, sizeof rt);
@@ -660,7 +662,8 @@ static int test_draw(const GfxBackend *b, uint8_t *guest, int *n_drawn, int *n_t
         cs_prog = prog;
         uint8_t *q = stream;
         q = put(q, OP_BEGIN, NULL, 0);
-        const p_bind_program bp = {prog, 1 << 5};
+        p_bind_program bp;
+        nvn_bind_program(&bp, prog, 1 << 5);
         q = put(q, OP_BIND_PROGRAM, &bp, sizeof bp);
         const p_dispatch dp = {1, 1, 1, 0};
         q = put(q, OP_DISPATCH, &dp, sizeof dp);
@@ -758,6 +761,10 @@ static int test_xfer(const GfxBackend *b, uint8_t *guest, int *bytes) {
     p = put(p, OP_CLEAR_TEX, &ct, sizeof ct);
     const p_signal_event ev1 = {event, NVN_EVENT_SIGNAL_MODE_WRITE, 7}, ev2 = {event, NVN_EVENT_SIGNAL_MODE_ADD, 5};
     p = put(p, OP_SIGNAL_EVENT, &ev1, sizeof ev1);
+    // CommandBufferFenceSync's record: the replay passes over it (the front end signals the sync at submit)
+    static sync_t fs_sync;
+    const p_fence_sync fs = {&fs_sync};
+    p = put(p, OP_FENCE_SYNC, &fs, sizeof fs);
     p = put(p, OP_SIGNAL_EVENT, &ev2, sizeof ev2);
     const p_report_counter rc = {NVN_COUNTER_TYPE_TIMESTAMP, (uint64_t)(uintptr_t)ctr};
     p = put(p, OP_REPORT_COUNTER, &rc, sizeof rc);
@@ -786,6 +793,7 @@ static int test_xfer(const GfxBackend *b, uint8_t *guest, int *bytes) {
     memcpy(&clv, cl, 4);
     for (int i = 0; i < XF_W * XF_H; i++) CHECK(px[i] == clv, "CLEAR_TEX texel %d is %08x, expected %08x", i, px[i], clv);
     CHECK(*event == 12, "event word is %u after WRITE 7 and ADD 5", *event);
+    CHECK(!fs_sync.fenced && !fs_sync.fence, "the replay left the FENCE_SYNC record's sync alone");
     CHECK(ctr->counter == 0 && ctr->timestamp != 0, "counter report is {%llu, %llu}", (unsigned long long)ctr->counter,
           (unsigned long long)ctr->timestamp);
     CHECK(sp->counter == 0 && sp->timestamp != 0, "samples-passed report after a reset and no draw is {%llu, %llu}",
@@ -956,6 +964,8 @@ static int test_nvnx(const GfxBackend *b, uint8_t *guest, int *bytes) {
 // buffer copies and fills read and write the mirror. The first use copies the whole pool; CPU writes between
 // submissions reach the mirror through write watch; GPU writes reach guest memory by the fence, and only the bytes
 // written: CPU bytes beside a GPU fill keep their values.
+static int mirror_retried;   // test_mirror: the retry check ran (TOTK_MEM_MIRROR_RETRY on)
+
 static int test_mirror(const GfxBackend *b, uint8_t *guest, int *bytes) {
     *bytes = 0;
     if (!vk_mirror_on) return 0;
@@ -965,7 +975,7 @@ static int test_mirror(const GfxBackend *b, uint8_t *guest, int *bytes) {
     uint8_t *m = pool.mem;
     for (int i = 0; i < 4096; i++) m[i] = (uint8_t)(i * 13 + 1);
     memset(m + 0x1000, 0xEE, 0x5000);
-    CHECK(vk_mem_mirror_probe((uint64_t)(uintptr_t)m), "the pool got no VRAM mirror");
+    CHECK(vk_mem_mirror_probe((uint64_t)(uintptr_t)m, 0), "the pool got no VRAM mirror");
     static _Alignas(8) uint8_t stream[1024];
     uint64_t a = (uint64_t)(uintptr_t)m;
     // 1: B2B in the mirror after its first-use copy, and a fill; both written back.
@@ -1016,6 +1026,78 @@ static int test_mirror(const GfxBackend *b, uint8_t *guest, int *bytes) {
               (unsigned long long)up);
     b->pool_fini(&pool);
     *bytes = 4096 + 0x1000 + 4096 + 0x1000;
+    // 6 (lazy mirrors, TOTK_MIRROR_LAZY): a first use of one granule copies that granule, not the pool; a granule
+    // first used later starts from guest memory, with the CPU writes it took while the mirror skipped it.
+    if (vk_mem_mirror_lazy()) {
+        pool_t lp = {.magic = NVN_POOL_MAGIC, .flags = 0x22, .mem = guest + 0xD00000, .size = 0x100000,
+                     .game_mem = guest + 0xD00000};
+        CHECK(b->pool_init(&lp), "pool_init of a CPU-visible pool for the lazy mirror part");
+        uint8_t *l = lp.mem;
+        uint64_t la = (uint64_t)(uintptr_t)l;
+        for (int i = 0; i < 4096; i++) l[i] = (uint8_t)(i * 5 + 1);
+        memset(l + 0x30000, 0x21, 0x1000);
+        CHECK(vk_mem_mirror_probe(la, 0x1000), "the lazy pool got no VRAM mirror");
+        uint64_t lu0 = vk_mem_mirror_uploaded();
+        const p_copy_b2b c7 = {la, la + 0x2000, 4096};
+        p = put(stream, OP_BEGIN, NULL, 0);
+        p = put(p, OP_COPY_B2B, &c7, sizeof c7);
+        CHECK(xf_submit(b, stream, p), "fence_wait of the first lazy mirror submission timed out");
+        for (int i = 0; i < 4096; i++)
+            CHECK(l[0x2000 + i] == l[i], "lazy mirror B2B byte %d is %02x, expected %02x", i, l[0x2000 + i], l[i]);
+        memset(l + 0x30800, 0x42, 0x800);   // into granule 3, not used yet: its mirror bytes are not kept
+        const p_copy_b2b c8 = {la + 0x30000, la + 0x4000, 4096};
+        p = put(stream, OP_BEGIN, NULL, 0);
+        p = put(p, OP_COPY_B2B, &c8, sizeof c8);
+        CHECK(xf_submit(b, stream, p), "fence_wait of the lazy mirror submission reading granule 3 timed out");
+        for (int i = 0; i < 4096; i++)
+            CHECK(l[0x4000 + i] == (i < 0x800 ? 0x21 : 0x42), "byte %#x copied from a granule first used late is %02x",
+                  i, l[0x4000 + i]);
+        CHECK(xf_submit(b, stream, p), "fence_wait of the lazy mirror submission that counts the uploads timed out");
+        uint64_t lu = vk_mem_mirror_uploaded() - lu0;
+        CHECK(lu >= 0x20000 && lu < 0x40000, "two used granules uploaded %#llx bytes, 0x20000 to 0x40000 expected "
+              "(0x100000: the whole pool)", (unsigned long long)lu);
+        b->pool_fini(&lp);
+        *bytes += 4096 + 4096;
+    }
+    // 5:a pool refused its mirror for room is used in place: a fill lands in guest memory, submitted without a wait.
+    // The retry pass gives it its mirror between submissions; a copy in the next submission reads the mirror, which
+    // must start from guest memory after the fill (its whole-range copy runs after it in queue order).
+    pool_t rp = {.magic = NVN_POOL_MAGIC, .flags = 0x22, .mem = guest + 0xD00000, .size = 0x100000,
+                 .game_mem = guest + 0xD00000};
+    CHECK(b->pool_init(&rp), "pool_init of a CPU-visible pool for the mirror retry");
+    uint8_t *q = rp.mem;
+    uint64_t qa = (uint64_t)(uintptr_t)q;
+    for (int i = 0; i < 4096; i++) q[i] = (uint8_t)(i * 11 + 3);
+    memset(q + 0x1000, 0, 0x5000);
+    int st = vk_mem_mirror_retry_probe(qa, 0);
+    if (!st) { b->pool_fini(&rp); return 0; }   // TOTK_MEM_MIRROR_RETRY=0
+    CHECK(st == 1, "the refused pool is not waiting for a retry (%d)", st);
+    p = put(stream, OP_BEGIN, NULL, 0);
+    const p_clear_buf f5 = {qa + 0x1000, 0x1000, 0x3c3c3c3cu, 0};
+    p = put(p, OP_CLEAR_BUF, &f5, sizeof f5);
+    p = put(p, OP_END, NULL, 0);
+    uint64_t handle = (uint64_t)(uintptr_t)stream;
+    uint64_t f5v = b->submit(&handle, 1);
+    // The retry pass runs between submissions, as in vk_mem_mirror_begin: with the replay queued, after the fill was
+    // recorded and handed to the GPU, not after the GPU ran it.
+    for (int spin = 0; vk_sync_issued() < f5v && spin < 5000; spin++) plat_sleep_ms(1);
+    CHECK(vk_sync_issued() >= f5v, "the fill submission was not submitted within 5 s");
+    CHECK(vk_mem_mirror_retry_probe(qa, 1) == 2, "the retry pass did not give the refused pool its mirror");
+    static _Alignas(8) uint8_t stream2[1024];
+    p = put(stream2, OP_BEGIN, NULL, 0);
+    const p_copy_b2b c5 = {qa + 0x1000, qa + 0x3000, 0x1000}, c6 = {qa, qa + 0x5000, 4096};
+    p = put(p, OP_COPY_B2B, &c5, sizeof c5);
+    p = put(p, OP_COPY_B2B, &c6, sizeof c6);
+    CHECK(xf_submit(b, stream2, p), "fence_wait of the submission after the mirror retry timed out");
+    for (int i = 0; i < 0x1000; i++)
+        CHECK(q[0x3000 + i] == 0x3c, "byte %#x copied from the retried mirror is %02x: the mirror missed the in-place fill",
+              i, q[0x3000 + i]);
+    for (int i = 0; i < 4096; i++)
+        CHECK(q[0x5000 + i] == q[i], "CPU byte %d copied from the retried mirror is %02x, expected %02x", i, q[0x5000 + i],
+              q[i]);
+    b->pool_fini(&rp);
+    *bytes += 0x1000 + 4096;
+    mirror_retried = 1;
     return 0;
 }
 
@@ -1118,7 +1200,9 @@ int probe_vkexec(void) {
            zero_bytes, cfg_value("TOTK_FIX_ZERO"));
     if (vk_mirror_on)
         printf("probe-vkexec: mirror part passed (B2B and fill in a VRAM mirror written back by the fence, a CPU write "
-               "between submissions mirrored, CPU bytes beside a fill kept, %d bytes compared)\n", mirror_bytes);
+               "between submissions mirrored, CPU bytes beside a fill kept%s, %d bytes compared)\n",
+               mirror_retried ? ", a pool refused for room and retried starts from the GPU's in-place fill" : "",
+               mirror_bytes);
     else
         printf("probe-vkexec: mirror part skipped (memory mode import)\n");
     if (marks_skipped)

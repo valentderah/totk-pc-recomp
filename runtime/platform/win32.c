@@ -115,6 +115,34 @@ uint64_t plat_thread_cpu_ns(uint32_t tid) {
     return ns;
 }
 
+// QueryThreadCycleTime with the thread handles kept between calls (a perf window asks about every guest thread).
+#define CYC_N 128
+static struct { uint32_t tid; HANDLE h; } cyc_tab[CYC_N];
+
+uint64_t plat_thread_cycles(uint32_t tid) {
+    int k = -1, fr = -1;
+    for (int i = 0; i < CYC_N; i++) {
+        if (cyc_tab[i].tid == tid) k = i;
+        else if (!cyc_tab[i].tid && fr < 0) fr = i;
+    }
+    if (k < 0) {
+        HANDLE h = fr < 0 ? NULL : OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, tid);
+        if (!h) return 0;
+        cyc_tab[fr].tid = tid, cyc_tab[fr].h = h;
+        k = fr;
+    }
+    ULONG64 c = 0;
+    return QueryThreadCycleTime(cyc_tab[k].h, &c) ? (uint64_t)c : 0;
+}
+
+void plat_thread_cycles_forget(uint32_t tid) {
+    for (int i = 0; i < CYC_N; i++)
+        if (cyc_tab[i].tid == tid) {
+            CloseHandle(cyc_tab[i].h);
+            cyc_tab[i].tid = 0, cyc_tab[i].h = NULL;
+        }
+}
+
 // ---- thread interruption: SuspendThread, Get/SetThreadContext, ResumeThread.
 struct PlatIntr {
     CONTEXT ctx;   // first: CONTEXT wants 16-byte alignment
@@ -721,10 +749,16 @@ uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t m
 
 static int (*fault_hook)(uint64_t addr);
 
-// A write access violation (ExceptionInformation[0] == 1) goes to the hook; registered first, before the crash handler.
+static ULONG_PTR fault_kinds = 1;   // highest ExceptionInformation[0] the hook takes: 1 writes, 0 also reads
+
+// A write access violation (ExceptionInformation[0] == 1) goes to the hook, and a read (0) too once
+// plat_mem_fault_reads asked for it; registered first, before the crash handler. Writes thaw frozen regions; with
+// TOTK_HEAP_LAZY reads and writes both commit heap pages on first use (memory.c, heap_fault). An execute fault (8) is
+// never the hook's.
 static LONG CALLBACK fault_veh(EXCEPTION_POINTERS *ep) {
     const EXCEPTION_RECORD *er = ep->ExceptionRecord;
-    if (er->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || er->NumberParameters < 2 || er->ExceptionInformation[0] != 1)
+    ULONG_PTR kind = er->NumberParameters >= 2 ? er->ExceptionInformation[0] : 8;
+    if (er->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || kind > 1 || (kind == 0 && fault_kinds != 0))
         return EXCEPTION_CONTINUE_SEARCH;
     return fault_hook((uint64_t)er->ExceptionInformation[1]) ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
 }
@@ -733,6 +767,8 @@ void plat_mem_fault_hook(int (*fn)(uint64_t addr)) {
     fault_hook = fn;
     AddVectoredExceptionHandler(1, fault_veh);
 }
+
+void plat_mem_fault_reads(int on) { fault_kinds = on ? 0 : 1; }
 
 static void (*crash_fn)(const PlatCrash *c);
 
@@ -745,6 +781,13 @@ static void regs_of(const CONTEXT *x, PlatCrash *c) {
 }
 
 static LONG WINAPI crash_filter(EXCEPTION_POINTERS *ep);
+static void frames_of(const CONTEXT *at, PlatCrash *x);
+
+uintptr_t plat_code_start(uintptr_t pc) {
+    DWORD64 img;
+    RUNTIME_FUNCTION *fe = RtlLookupFunctionEntry(pc, &img, NULL);
+    return fe && (void *)(uintptr_t)img == GetModuleHandleW(NULL) ? (uintptr_t)img + fe->BeginAddress : 0;
+}
 
 static LONG CALLBACK crash_veh(EXCEPTION_POINTERS *ep) {
     DWORD code = ep->ExceptionRecord->ExceptionCode;
@@ -767,6 +810,8 @@ static LONG CALLBACK crash_veh(EXCEPTION_POINTERS *ep) {
     if (code == EXCEPTION_ACCESS_VIOLATION && ep->ExceptionRecord->NumberParameters >= 2)
         c.access = (int)ep->ExceptionRecord->ExceptionInformation[0], c.addr = ep->ExceptionRecord->ExceptionInformation[1];
     regs_of(ep->ContextRecord, &c);
+    // the host calls that led here; a stack overflow leaves too little stack for the walk's copy of the context
+    if (code != EXCEPTION_STACK_OVERFLOW) frames_of(ep->ContextRecord, &c);
     crash_fn(&c);
     return EXCEPTION_CONTINUE_SEARCH;
 }
@@ -1071,6 +1116,7 @@ int plat_run_self(const char *env_name, const char *env_value, char *out, size_t
                        .hStdOutput = wr, .hStdError = wr};
     PROCESS_INFORMATION pi;
     wchar_t *cmdline = _wcsdup(GetCommandLineW());
+    uint64_t end = GetTickCount64() + timeout_ms;
     SetEnvironmentVariableA(env_name, env_value);
     BOOL ok = cmdline && CreateProcessW(NULL, cmdline, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi);
     SetEnvironmentVariableA(env_name, NULL);
@@ -1081,14 +1127,40 @@ int plat_run_self(const char *env_name, const char *env_value, char *out, size_t
         return -1;
     }
     size_t len = 0;
-    DWORD got;
     char sink[512];
-    while (len + 1 < cap && ReadFile(rd, out + len, (DWORD)(cap - 1 - len), &got, NULL) && got) len += got;
+    int exited = 0;
+    DWORD drain_left = 0;
+    for (;;) {
+        if (!exited && WaitForSingleObject(pi.hProcess, 0) == WAIT_OBJECT_0) {
+            exited = 1;
+            // Only drain the bytes already buffered when this child exits. A descendant may still hold or write
+            // the inherited pipe; neither EOF nor an empty pipe is guaranteed to arrive from it.
+            if (!PeekNamedPipe(rd, NULL, 0, NULL, &drain_left, NULL)) drain_left = 0;
+        }
+        if (exited && !drain_left) break;
+        if (timeout_ms && GetTickCount64() >= end) {
+            if (!exited) TerminateProcess(pi.hProcess, 1), WaitForSingleObject(pi.hProcess, INFINITE);
+            break;
+        }
+        DWORD have = drain_left;
+        if (!exited && !PeekNamedPipe(rd, NULL, 0, NULL, &have, NULL)) have = 0;
+        if (have) {
+            size_t room = cap && len < cap - 1 ? cap - 1 - len : 0;
+            size_t chunk = room ? room : sizeof sink;
+            DWORD want = have < chunk ? have : (DWORD)chunk, got = 0;
+            // The parent is the only reader, so reading at most the available bytes cannot wait for the child.
+            if (ReadFile(rd, room ? out + len : sink, want, &got, NULL) && got) {
+                if (room) len += got;
+                if (exited) drain_left -= got;
+                continue;   // check the deadline even while the child continuously fills the pipe
+            }
+            if (exited) break;
+        }
+        // EOF is not process exit: a child can close its output and then hang too.
+        WaitForSingleObject(pi.hProcess, 5);
+    }
     if (cap) out[len] = 0;
-    while (ReadFile(rd, sink, sizeof sink, &got, NULL) && got) {}
     CloseHandle(rd);
-    if (WaitForSingleObject(pi.hProcess, timeout_ms ? timeout_ms : INFINITE) != WAIT_OBJECT_0)
-        TerminateProcess(pi.hProcess, 1), WaitForSingleObject(pi.hProcess, INFINITE);
     DWORD code = 1;
     GetExitCodeProcess(pi.hProcess, &code);
     CloseHandle(pi.hProcess);
@@ -1340,6 +1412,24 @@ void plat_fs_busy_reason(const char *dir, char *out, size_t cap) {
         if (k < 0) break;
         at += (size_t)k;
     }
+}
+
+int plat_fs_space(const char *path, uint64_t *free_bytes, uint64_t *total_bytes) {
+    wchar_t w[WPATH];
+    ULARGE_INTEGER avail, total;
+    if (!widen(path, w, WPATH) || !GetDiskFreeSpaceExW(w, &avail, &total, NULL)) return 0;
+    *free_bytes = avail.QuadPart, *total_bytes = total.QuadPart;
+    return 1;
+}
+
+int plat_fs_mtime(const char *path, int64_t *posix_seconds) {
+    wchar_t w[WPATH];
+    WIN32_FILE_ATTRIBUTE_DATA a;
+    if (!widen(path, w, WPATH) || !GetFileAttributesExW(w, GetFileExInfoStandard, &a)) return 0;
+    // FILETIME counts 100 ns steps from 1601-01-01; 11644473600 s lie between that and 1970-01-01
+    uint64_t t = (uint64_t)a.ftLastWriteTime.dwHighDateTime << 32 | a.ftLastWriteTime.dwLowDateTime;
+    *posix_seconds = (int64_t)(t / 10000000u) - 11644473600ll;
+    return 1;
 }
 
 int plat_fs_list(const char *dir, int (*cb)(const char *name, int kind, uint64_t size, void *ctx), void *ctx) {
@@ -1935,7 +2025,10 @@ int plat_restart(void) {
     STARTUPINFOW si = {.cb = sizeof si};
     PROCESS_INFORMATION pi;
     wchar_t *cmd = _wcsdup(GetCommandLineW());   // CreateProcessW may write its command line
-    BOOL ok = cmd && CreateProcessW(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi);
+    // A process that left its console (loadwin_win.c lw_wsys_detach_console) starts the new one without a console
+    // window, which would otherwise open for it until that one leaves its console too
+    DWORD flags = GetConsoleWindow() ? 0 : CREATE_NO_WINDOW;
+    BOOL ok = cmd && CreateProcessW(NULL, cmd, NULL, NULL, FALSE, flags, NULL, NULL, &si, &pi);
     free(cmd);
     plat_setenv(RESTART_WAIT, NULL);
     if (!ok) return 0;

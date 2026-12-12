@@ -15,6 +15,8 @@
 # at the cost of tearing. A monitor running with variable refresh (FreeSync, G-Sync) follows the frames instead, so
 # there any limit inside its range is even.
 # fps_limit = 60
+# Experimental: in Immediate mode, wait for the GPU blit before queuing the present. Read at start.
+# present_ready = 0
 # Older key, read only while fps_limit is unset: fps60 = 0 means a limit of 30.
 # fps60 = 1
 # Frame queue: the game starts a frame while the previous one waits for its display time, so a frame that runs long
@@ -22,8 +24,9 @@
 # frame_queue = 0
 # Frame generation: off, or fsr3 (AMD FSR 3 frame interpolation). A generated picture goes on screen between each two
 # the game draws: twice the pictures, the game at half of fps_limit (the limit counts the pictures shown), the controls
-# about half a frame later. For displays of 120 Hz and more; off with DLSS, FSR (scene_upscaler) or HDR, and in
-# menus and fades. Applies at once.
+# about half a frame later. For displays of 120 Hz and more; off with DLSS or HDR output (hdr = 1; HDR until it is
+# tested on an HDR display), and in menus and fades. Works with FSR 3.1 and FSR 4 (scene_upscaler) and with
+# replay_workers. Applies at once.
 # frame_gen = off
 # Real-time frame step: game speed follows the clock instead of the frame count.
 # realtime = 1
@@ -31,6 +34,10 @@
 # cloth_realtime = 1
 # Fix for physics that bounce at high frame rates.
 # highfps_fix = 1
+
+# Correct Colgera's turn rate above 30 FPS on game 1.2.1 (already corrected in 1.4.3).
+# Needs current installer-generated RomFS overlays. Restart after changing. 0 uses the original actor packs.
+# ai_turn_fix = 1
 # Climbing walls and ladders at full speed above 60 fps; 30 and 60 fps are unchanged. Needs realtime = 1.
 # climb_fix = 1
 # The game's audio thread takes every queued sound command list each 5 ms instead of one, so the queue does not stay
@@ -44,6 +51,9 @@
 # Games 1.2.1 and 1.4.3: above 30 fps a thunderstorm has the lightning of 30 fps, instead of more distant bolts and
 # lightning flashes the higher the frame rate. 0 = the game's own chances per frame, tuned for 30 fps.
 # lightning_fix = 1
+# Game 1.4.3: a horse spur that recovers plays its chime once above 30 fps, instead of several overlapping starts.
+# 0 = the game's own HUD code.
+# horse_spur_chime_fix = 1
 
 [performance]
 # The keys of this section and of [diagnostics] are for testing and troubleshooting, and take effect at the next start.
@@ -53,12 +63,29 @@
 # A thread waiting for a virtual core interrupts the owner when it runs game code: 1 = on, 2 = priority inheritance
 # without the interrupt, 0 = off (the old scheduling).
 # async_preempt = 1
+# With async_preempt on, a thread asked to give its virtual core to a better one gives it up as soon as it returns
+# from a port function (graphics, memory, files) to game code, instead of at its next system call or interrupt; an
+# interrupt that lands inside a port function is refused. 0 or 1. Default: on. On a Ryzen 9 7900X with 4 cores the
+# frame on the sky islands was about 5% shorter.
+# host_checkpoint = 1
+# With async_preempt on, microseconds a waiting thread spins for a virtual core before it first interrupts the owner,
+# then interrupts it at most every millisecond: 10 to 1000, default 250. A shorter wait hands a busy core over sooner
+# in a scene whose waits outlast it, at the cost of more switches between the two threads; async_preempt = 0 turns
+# the interrupt off.
+# ap_first_us = 250
 # Replay NVN submissions on their own thread, at most one frame behind the game, 0 or 1. Default: off. Helps where the
 # game waits for the GPU; adds up to a frame of latency.
 # replay_async = 0
+# With replay_async on, queue an nvnMemoryPoolFinalize teardown in the replay queue instead of draining the queue first, 0 or 1.
+# Default: 1. 0 drains as before. No effect while replay_async is 0. Read at start.
+# replay_queue_pool_fini = 1
+# With replay_async on, queue an nvnTextureWriteTexels image write in the replay queue instead of draining the queue first,
+# 0 or 1. Default: 1. 0 drains as before. No effect while replay_async is 0. Read at start.
+# replay_queue_write_texels = 1
 # Record each large submission in chunks on this many threads (0 to 16; 0 = one thread, the default). The chunks go to
 # the GPU in order. In the town at 4K on an RTX 5070, 4 cut the replay from 8.2 to 4.5 ms a frame (71 to 79 fps); more
-# threads add little. Needs 8 or more logical processors to help. Contact shadows and DLSS (dlaa = 1) run in chunks too.
+# threads add little. Needs 8 or more logical processors to help. Contact shadows, the scene upscaler and frame
+# generation run in chunks too.
 # Read at start.
 # replay_workers = 0
 # EXPERIMENTAL, THE GAME CRASHES WITH 1. 1 lifts the virtual core gate: guest threads run without the console's limit
@@ -69,7 +96,7 @@
 # timer_1ms = 1
 
 # One frame ahead of the GPU.
-# Let the game build the next frame while the GPU still draws the previous one, 0 or 1. Default: off. Each frame the
+# Let the game build the next frame while the GPU still draws the previous one, 0 or 1. Default: on. Each frame the
 # game waits once for the GPU to finish the frame it presented last; with 1 that wait covers the frame before it
 # instead. On Great Sky Island (Linux, RX 9070 XT) with shadow_defer = 1 this took about 73 to 100 fps. Costs one more
 # frame of input delay, and frame times vary more from frame to frame than with 0. GPU results the game reads back every frame after that wait, for example its depth queries, can be a frame old; a result it reads only once is waited for.
@@ -78,7 +105,7 @@
 # game's memory in place and guards copy or wait for what the game rewrites while the GPU still reads it (no shadow
 # copies, about 1 ms a frame less on a weak CPU). With memory = import and no shadow storage the setting is ignored
 # and the log says so.
-# sync_ahead = 0
+# sync_ahead = 1
 # Shadow storage, 0 or 1: each CPU-visible memory pool of the game gets a host-visible copy that the GPU reads, in
 # place of importing the game's memory. Default: on under Linux and Wine, off on native Windows.
 # Costs about 0.2 ms a frame and doubles the memory of those pools (about 1.1 GB; docs/building.md). Read at start.
@@ -98,14 +125,16 @@
 # the CPU threads).
 # lib_prebuild = 1
 # lib_prebuild_threads = 4
-# Experimental: 1 keeps a render pass open through the game's own Barrier calls (ORDER_FRAGMENTS | INVALIDATE_TEXTURE) when
-# none of the pass's draws can write a storage buffer or image, making the writes visible to the next draw with a by-region
-# barrier instead of ending the pass. Scenes where the game issues about a thousand such barriers a frame (the water in
-# the Nachoyah Shrine, terrain decals) go from about 1200 passes and 10000 layout changes to about 130 passes and 150;
-# the GPU time there fell from 24.5 to 7.8 ms a frame. The game's barrier orders every pixel, the one inside the pass only
-# the pixel a draw writes: a driver that runs it per screen tile can show flicker or squares at the edges of water, decals
-# or particles (report any). Needs the feedback layout (the default). Read at start. Default: 0.
-# barrier_merge = 0
+# 1 keeps a render pass open through the game's own Barrier calls (ORDER_FRAGMENTS | INVALIDATE_TEXTURE) when none of the
+# pass's draws can write a storage buffer or image, making the writes visible to the next draw with a by-region barrier
+# instead of ending the pass. A draw that samples a target written in the pass without writing it itself still ends the
+# pass. Scenes where the game issues about a thousand such barriers a frame (the water in the Nachoyah Shrine, terrain
+# decals) go from about 1200 passes and 10000 layout changes to about 130 passes and 150; the GPU time there fell from
+# 24.5 to 7.8 ms a frame on Linux (RADV). The game's barrier orders every pixel, the one inside the pass only the pixel a
+# draw writes: a driver that runs it per screen tile could show flicker or squares at the edges of water, decals or
+# particles; 0 brings back a full barrier each time (report it). Needs the feedback layout (the default). Read at start.
+# Default: 1.
+# barrier_merge = 1
 # Build known pipelines ahead of time.
 # pipe_prebuild = 1
 # Threads that translate known shaders at start (1 to 64; default: half the CPU threads, at most 16).
@@ -141,6 +170,8 @@
 # ability_guard = 1
 # A model scene report row with an out-of-range index is skipped for that frame (1.4.3 only).
 # report_guard = 1
+# An Autobuild preview of a blueprint holding an actor (such as Ganondorf) skips a flag it has no object for (1.2.1 only).
+# autobuild_guard = 1
 
 # Render fixes.
 # Wait for the game to finish rewriting level-of-detail data before the GPU reads it: stops objects flashing in the
@@ -150,6 +181,11 @@
 # fix_c0 = 1
 # New GPU memory pools start zero-filled, as Switch memory does.
 # fix_zero = 1
+# Shaders that discard a pixel and then read how fast a value changes across neighbouring pixels (a texture's
+# level of detail, a derivative) keep the discarded pixel running without output, as the Switch does: stops the light
+# fringe round objects against clouds and fog on AMD. Default: 1 on AMD's own Windows driver, 0 elsewhere. 0 keeps
+# the plain discard everywhere, 1 also uses it on other drivers. Read at start.
+# demote = 1
 # Optimisations, 0 turns each off: skip bindings that did not change, remember shader lookups, reuse the previous
 # draw's pipeline when its state repeats, remember texture descriptors between draws, update descriptors in bulk,
 # skip push constants that did not change, bind only the vertex buffers a draw reads, compare and copy each draw's
@@ -163,7 +199,18 @@
 # push_skip = 1
 # vb_used = 1
 # memx = 1
-# bind_inc = 0
+# bind_inc = 1
+# More of the same, each a group of cuts of render-thread work per draw (docs/settings.md, Graphics experiments): keep
+# shaders and feedback answers across draws (draw_memo), build the uniform snapshot from the submit's binds
+# (usnap_fast), keep the pipeline and its vertex input across depth, stencil and cull changes (pipe_keep), keep
+# shader pairs per program (prog_trim), rebuild only the bindings that changed (bind_fast, with bind_inc), move
+# descriptor writes and command copies off the render thread (rec_copy).
+# draw_memo = 1
+# usnap_fast = 1
+# pipe_keep = 1
+# prog_trim = 1
+# bind_fast = 1
+# rec_copy = 1
 # Submit GPU work in parts every N draws between passes so the GPU starts earlier (0 to 1000; 0 = off), each part at
 # least split_us microseconds long (0 to 20000).
 # split_draws = 64
@@ -212,16 +259,19 @@
 # gpu_index = 0
 # gpu_name = NVIDIA
 # Game resolution: the size the game draws its picture and interface in (1280x720 to 7680x4320). Above 1920x1080 the
-# game's texture heap and memory pool grow with it. Another shape than 16:9, such as 3440x1440 on a 21:9 monitor or
-# the Steam Deck's 1280x800 (16:10), gives the camera's view that shape and lays the HUD out for it. The installer
-# prepares the UI layout for fifteen sizes: 2560x1080, 3440x1440, 3840x1600, 5120x2160 (21:9), 3840x1080, 5120x1440
-# (32:9), 1280x800, 1680x1050, 1920x1200, 2560x1600 (16:10), 1920x1280, 2160x1440, 2256x1504, 2880x1920 and 3000x2000
-# (3:2). For any other size, or a source build that has not made the layout, the game draws the largest 16:9 size that
-# fits inside it (3440x1080 gives 1920x1080) and the present adds bars; build the layout with
-# tools/make_romfs_patches.py --aspect WxH to use the full shape. Read at start. Default: 1920x1080, or on a primary
-# display of one of those shapes the smallest of its sizes at least 1080 high that fits the display (1920x1280 on a 3:2
-# laptop, 2560x1080 on a 21:9 monitor), so the picture fills the screen without black bars, with prompts = xbox or pc
-# too (on an install by an older setup, which built the Xbox prompts for 16:9 only, prompts = xbox keeps 1920x1080).
+# game's texture heap and memory pool grow with it. Another shape than 16:9, such as 3440x1440 on a 21:9 monitor or the
+# Steam Deck's 1280x800 (16:10), gives the camera's view that shape and lays the HUD out for it. Any shape from 4:3 to
+# 32:9 works: 21:9 monitors (2560x1080, 3440x1440, 3840x1600, 5120x2160), 32:9 ones (3840x1080, 5120x1440, 7680x2160;
+# hud_width below keeps the HUD in the middle), 16:10 and 3:2 screens, 4:3 (1440x1080, 2048x1536 on an iPad) and phone
+# screens streamed to (2340x1080 or 3120x1440 at 19.5:9, 2400x1080 at 20:9). The installer makes the UI layout for the
+# shapes of the connected displays and of this setting; at a shape it has none for, the game draws the largest 16:9 size
+# that fits inside it with bars and makes the layout in the background for the next start (a source build: make it with
+# tools/make_romfs_patches.py --aspect WxH). With vert_plus = 1 a shape narrower than 16:9 keeps the width of the 16:9
+# view and shows more above and below. Portrait shapes and shapes outside 4:3..32:9 draw 16:9 with bars. Read at start.
+# Default: 1920x1080, or on a primary display of 21:9, 32:9, 16:10, 3:2 or 4:3 the smallest size of that shape at least
+# 1080 high that fits the display (1920x1280 on a 3:2 laptop, 2560x1080 on a 21:9 monitor), so the picture fills the
+# screen without black bars, with prompts = xbox or pc too (on an install by an older setup, which built the Xbox
+# prompts for 16:9 only, prompts = xbox keeps 1920x1080).
 # output_res = 1920x1080
 # HUD width on a game resolution wider than 16:9: full, the default, puts the HUD at the screen's left and right edges;
 # 21:9 keeps it within the middle 21:9 of the screen and 16:9 within the middle 16:9 (the game's own HUD), so the
@@ -256,6 +306,11 @@
 # Field of view, in percent of the game's own: 70 to 140, 100 (the default) leaves the camera as it is. Higher shows
 # more of the world around Link. Game versions 1.1.0, 1.2.1 and 1.4.3. Changes while the game runs take effect at once.
 # fov = 100
+# Vert+ at a game resolution narrower than 16:9 (16:10, 3:2, 4:3): 1 widens the camera's vertical view so the picture
+# shows as much of the world at the sides as 16:9 does, and more above and below. 0, the default: the game's own
+# vertical view at every shape, so a narrower shape shows less at the sides. No effect at 16:9 or wider. Multiplies
+# with fov. Changes while the game runs take effect at once.
+# vert_plus = 0
 # Anisotropic filtering of surface textures: game (the level the game asks for, as on the Switch) or 2, 4, 8, 16. Keeps
 # ground, roads and walls seen at a shallow angle sharp into the distance. Only filtered, mipmapped textures that tile
 # are raised; shadow maps, data maps and screen-sized buffers keep the game's setting. Read at start.
@@ -285,11 +340,19 @@
 # How far around the camera grass grows, in percent of the game's (its near grass map covers 62.5 m), 50 to 400.
 # Higher keeps the grass in meadows further out instead of growing it in a short way in front of you, and draws more of
 # it; the grass map's textures grow with it, so its detail per metre stays the game's, and the grass heap grows by about
-# 9 MiB times (percent / 100)^2 - 1. Lower draws less grass. Read at start.
+# 9 MiB times (percent / 100)^2 - 1. Lower draws less grass. On game version 1.4.3 it also moves where grass blades
+# pop in: blades reach sqrt(percent / 100) times as far (twice as far at 400), and high values draw more far grass,
+# which costs CPU and GPU time. Read at start.
 # grass_range = 100
+# Draw distance for static scenery (terrain props, trees, rocks, ruins, caves): scales the display and load radii
+# (1.20x, 1.35x, 1.50x) and widens the LOD middle band (50 -> 60, 70, 80 m). Display radius capped at 1000 m;
+# load radius at least 20 m beyond display and capped at 1050 m. To avoid Panic Blood Moons with high grass range
+# the actor heap grows by 32 MiB (subtle/balanced) or 64 MiB (extended). Game versions 1.1.0, 1.2.1 and 1.4.3.
+# Read at start.
+# draw_distance = off
 # Steady detail under load: 1 skips the game's setup for lowering model and texture detail when the frame rate drops,
 # as the emulator mod "Disable LOD Quality Reduction" does (set steady); 0 (the default) leaves it. Leave it off on weak
-# PCs, where that drop keeps the frame rate up. Game versions 1.2.1 and 1.4.3. Read at start.
+# PCs, where that drop keeps the frame rate up. Game versions 1.1.0, 1.2.1 and 1.4.3. Read at start.
 # lod_steady = 0
 # Screen-space contact shadows, strength in percent (0 = off): after the game lights its scene, each pixel traces a
 # short way toward the sun through the depth buffer and darkens where something close blocks it, adding the small
@@ -310,8 +373,8 @@
 # quality and down) pays where the GPU limits the frame rate: integrated GPUs, weak cards, 4K output; where the CPU
 # limits it, its own GPU and CPU time make the game slower. An engine that cannot run here leaves the game's own scaling
 # in place. The HUD is drawn after it, at the output size, and is not touched. The present's upscaler and sharpness
-# below still scale the game image to the window. Frame generation stays off with fsr3 and fsr4. Read at start. Without
-# this line, dlaa = 1 (the older switch) means dlss.
+# below still scale the game image to the window. Frame generation (frame_gen) interpolates the upscaled picture with
+# fsr3 and fsr4 and stays off with dlss. Read at start. Without this line, dlaa = 1 (the older switch) means dlss.
 # scene_upscaler = off
 # The older DLSS switch, read only when scene_upscaler is not set: 1 is scene_upscaler = dlss.
 # dlaa = 0
@@ -344,10 +407,12 @@
 # for a frame. 0, the default: DLSS estimates the exposure itself, as before. Every DLSS mode. Changes while the game
 # runs take effect at once.
 # dlss_fixed_exposure = 0
-# With DLAA (dlaa = 1, dlss = dlaa), fog, dust and other particles are drawn over the picture DLSS has already smoothed,
-# as the game draws them without DLSS, so small particles in fog (shrines) no longer vanish or leave trails. 0: DLSS
-# processes these effects too, as before (the default until the inventory preview, the scope and water edges are
-# checked on NVIDIA). The upscaling DLSS modes always process them. Changes while the game runs take effect at once.
+# With DLAA (dlaa = 1, dlss = dlaa), dust and other particles are drawn over the picture DLSS has already smoothed, as
+# the game draws them without DLSS, so small particles in fog (shrines) no longer vanish or leave trails. The fog layer
+# and the clouds still go through DLSS: drawn over its picture they left a flickering bright outline on distant ridges
+# at night and at dawn. 0: DLSS processes all these effects too, as before (the default until the inventory preview,
+# the scope and water edges are checked on NVIDIA). The upscaling DLSS modes always process them. Changes while the
+# game runs take effect at once.
 # dlaa_effects_after = 0
 # Low latency: off, auto, on or boost. Reduces system input latency. on and boost enable NVIDIA Reflex
 # (VK_NV_low_latency2); boost also keeps NVIDIA GPU clocks high in CPU-bound scenes. auto enables Reflex, or AMD
@@ -447,6 +512,10 @@
 # labels, xbox for the others). The bind_ lines below apply on top. Changes while the game runs take effect at once.
 # 0.1.9's xbox_prompts is read as nintendo with prompts = xbox.
 # pad_layout = auto
+# The gamepad while the game window has no focus (Linux; on Windows it always plays): 1 keeps it playing behind other
+# windows, 0 pauses it, auto pauses it only when Steam started the game, so the Steam overlay and Steam's menus
+# (the Quick Access menu in SteamOS's Game Mode) get the gamepad while they are open. Read at start.
+# pad_background = auto
 # The buttons the game's prompts show: nintendo (the game's own), xbox (LB RB LT RT, Menu, View and a d-pad cross,
 # and A B X Y as labelled on the button pad_layout presses: with nintendo, A shows as B and X as Y), playstation
 # (○ × △ □, L1 R1 L2 R2, Options and Share, on the button pad_layout presses: with nintendo, A shows as ○), or pc
@@ -466,7 +535,7 @@
 # lstick_deadzone = 8
 # rstick_deadzone = 8
 # Mouse camera mode: direct (default) or stick. Direct turns the camera by the raw mouse motion, the same on both axes,
-# with no stick dead zone or response curve (games 1.4.3 and 1.2.1; 1.1.0 uses stick emulation). Stick makes the
+# with no stick dead zone or response curve. Stick makes the
 # mouse a right stick. Neither changes the gamepad. The Controls tab changes this while the game runs.
 # mouse_mode = direct
 # The mouse in the game's menus, 1.4.3 only (title, inventory, System tab, Options, shops, dialogue choices): while a
@@ -620,6 +689,10 @@
 # cheat_0123abcd = 1
 
 [diagnostics]
+# The console window with the log, as before the loading window. 0: a game run shows the loading window (a panel with
+# the start-up stage, its progress and the time left; Details shows the log) and closes the console Windows opened for
+# it. 1: the console stays and no loading window opens. Read at start. Default: 0.
+# console = 0
 # Extra lines in the log, comma separated: svc, host, ipc, fs, gfx, perf, sched, audio, present or all. The menu's
 # Performance log sets perf (frame timings). Default: none.
 # trace = perf

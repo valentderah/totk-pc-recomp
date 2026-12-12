@@ -17,7 +17,9 @@
 #include "cfg.h"
 #include "cheats.h"
 #include "fs.h"
+#include "input.h"
 #include "gfx.h"
+#include "loadwin.h"
 #include "mods.h"
 #include "nvn_api.h"
 #include "platform/platform.h"
@@ -322,11 +324,13 @@ void rt_frame_presented(const tex_t *t, uint64_t n) {
            (unsigned long long)g.validation_errors, (unsigned long long)g.shader_failures,
            (unsigned long long)g.draws_skipped);
     stats_line();
+    fs_failed_summary();
     fflush(stdout);
     fflush(stderr);
     fs_save_flush();
     vk_pipeline_save();   // no-op without the Vulkan back end
     playtime_save();
+    input_record_save();
     prof_write();
     fflush(stderr);
     plat_exit(0);
@@ -391,10 +395,12 @@ void rt_boot(void) {
     cb_addr[1] = hostfn_register("<rtld module_inits>", cb_module_inits);
     cb_addr[2] = hostfn_register("<rtld module_finis>", cb_module_finis);
     hostfn_seal();
+    lw_end(LW_START);
     uint64_t held = plat_now_ms();
     if (warm) plat_thread_join(warm);
     else vk_pipeline_prewarm();
     held = plat_now_ms() - held;
+    lw_begin(LW_GAME);   // to the game window (gfx_window_win.c window_main, lw_game_window)
     rt_log("boot: guest starts %llu ms after process start (%llu ms of it waiting for the prewarm)",
            (unsigned long long)(plat_process_uptime_ns() / 1000000), (unsigned long long)held);
     rt_guest_start_ns = kern_now_ns();

@@ -128,16 +128,17 @@ static int check_box(const nvn_texdesc *d, unsigned lv, unsigned layer) {
     uint8_t *store = malloc(L.size), *want = malloc(L.size), *lin = malloc((size_t)rb * rows * sl);
     for (uint64_t i = 0; i < L.size; i++) store[i] = rnd8();
     uint32_t cols = rb / bpb;
-    for (int k = 0; k < 8; k++) {
+    for (int k = 0; k < 10; k++) {
         uint32_t bx = rnd8() % cols, bn = 1 + rnd8() % (cols - bx), y = rnd8() % rows, h = 1 + rnd8() % (rows - y);
         uint32_t z = sl > 1 ? rnd8() % sl : 0, x = bx * bpb, wb = bn * bpb;
+        if (k >= 8) x = y = 0, wb = rb, h = rows;   // whole slice with padded rows, both write paths
         size_t pitch = wb + 8;
         uint8_t *box = malloc(pitch * h), *ref = malloc(pitch * h);
         // read
         if (nvn_deswizzle(d, lv, layer, store, lin, rb)) { printf("probe-vkmem: FAIL box deswizzle\n"); return 1; }
         memset(box, 0xAB, pitch * h), memset(ref, 0xAB, pitch * h);
         for (uint32_t r = 0; r < h; r++) memcpy(ref + r * pitch, lin + ((size_t)z * rows + y + r) * rb + x, wb);
-        if (nvn_texels_box(d, lv, layer, x, y, z, wb, h, store, box, pitch, 1) || memcmp(box, ref, pitch * h)) {
+        if (nvn_texels_box(d, lv, layer, x, y, z, wb, h, store, box, pitch, 1, 0) || memcmp(box, ref, pitch * h)) {
             printf("probe-vkmem: FAIL box read format %#x level %u layer %u box %u,%u,%u %ux%u\n", d->format, lv, layer, x, y, z, wb, h);
             return 1;
         }
@@ -146,7 +147,7 @@ static int check_box(const nvn_texdesc *d, unsigned lv, unsigned layer) {
         memcpy(want, store, L.size);
         for (uint32_t r = 0; r < h; r++) memcpy(lin + ((size_t)z * rows + y + r) * rb + x, box + r * pitch, wb);
         if (nvn_swizzle(d, lv, layer, lin, rb, want)) { printf("probe-vkmem: FAIL box swizzle\n"); return 1; }
-        if (nvn_texels_box(d, lv, layer, x, y, z, wb, h, store, box, pitch, 0) || memcmp(store, want, L.size)) {
+        if (nvn_texels_box(d, lv, layer, x, y, z, wb, h, store, box, pitch, 0, k & 1) || memcmp(store, want, L.size)) {
             printf("probe-vkmem: FAIL box write format %#x level %u layer %u box %u,%u,%u %ux%u\n", d->format, lv, layer, x, y, z, wb, h);
             return 1;
         }
@@ -174,6 +175,8 @@ static int test_box(void) {
         for (unsigned lv = 0; lv < 2; lv++)
             if (check_box(&d2, lv, 0) || check_box(&da, lv, 2) || check_box(&d3, lv, 0)) return 1;
     }
+    nvn_texdesc rgba = {.target = 1, .format = 0x25, .width = 1024, .height = 1024, .depth = 1, .levels = 1};
+    if (check_box(&rgba, 0, 0)) return 1;
     return 0;
 }
 
@@ -380,6 +383,11 @@ static int test_import(pool_t *pool) {
     GCHECK(!aw, "sync-ahead pending-write list self test failed at check %d", aw);
     printf("probe-vkmem: sync-ahead in place: the pending-write list names the newest writer below a bound, prunes at "
            "completion and joins when full\n");
+    g_gpu_checks++;
+    int mk = vk_mem_merge_selftest();
+    GCHECK(!mk, "write-back merge change-mask self test failed at check %d", mk);
+    printf("probe-vkmem: write-back merge on the GPU: a merge writes the changed words and marks them in the change "
+           "mask, a staged copy skips the marked words\n");
     g_gpu_checks++;
     return 0;
 }
