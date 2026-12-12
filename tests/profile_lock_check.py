@@ -31,7 +31,7 @@ def main():
         if args.deps:
             command += ['-I', str(args.deps / 'include'), '-L', str(args.deps / 'lib')]
         if os.name == 'nt':
-            command += ['-D_WIN32_WINNT=0x0A00', '-Wl,--exclude-all-symbols']
+            command += ['-fuse-ld=lld', '-D_WIN32_WINNT=0x0A00', '-Wl,--exclude-all-symbols']
         command += [str(ROOT / 'tests/profile_lock_check.c'), '-o', str(exe)]
         if os.name == 'nt':
             command += ['-lbcrypt', '-lpsapi', '-luser32', '-lwinmm', '-lole32', '-lshell32', '-luuid']
@@ -56,6 +56,16 @@ def main():
                 alias = str(profile) + os.sep + '..' + os.sep + profile.name
                 result = subprocess.run([str(exe), alias, 'recover'], capture_output=True, timeout=30)
                 assert result.returncode == 73, result.stdout
+                link = folder / 'alias-profile'
+                if os.name == 'nt':
+                    import _winapi
+                    _winapi.CreateJunction(str(profile), str(link))
+                else:
+                    link.symlink_to(profile, target_is_directory=True)
+                result = subprocess.run([str(exe), str(link), 'recover'], capture_output=True, timeout=30)
+                assert result.returncode == 73, result
+                assert (profile / 'save-tx/work/pending.txt').read_bytes() == b'uncommitted'
+                print('directory alias refused, working copy intact')
                 subprocess.run([str(exe), str(folder / 'other-profile'), 'recover'], check=True, timeout=30)
                 lock_file = profile / '.totk.lock'
                 assert lock_file.read_bytes() == b''
