@@ -1671,14 +1671,16 @@ static void layout_menu(uint32_t w, uint32_t h, float scale, const updates::Stat
     if (ImGui::BeginTabBar("##tabs", ImGuiTabBarFlags_NoTabListScrollingButtons)) {
         for (int k = 0; k < TAB_COUNT; k++) {
             char label[128];
-            snprintf(label, sizeof label, "  %s  ###tab%d", menu_text(kTabNames[k]), k);   // the id stays per language
+            bool badge = k == TAB_GAME && u.phase == updates::Available;
+            snprintf(label, sizeof label, "  %s%s  ###tab%d", menu_text(kTabNames[k]), badge ? "   " : "", k);
             bool selected = ImGui::BeginTabItem(label, nullptr, g_tab_request == k ? ImGuiTabItemFlags_SetSelected : 0);
-            if (k == TAB_GAME && u.phase == updates::Available && ImGui::IsItemVisible()) {
-                // Use the tab's trailing padding so a completed check does not shift the other tabs.
+            if (badge && ImGui::IsItemVisible()) {
+                // Match the inset before the label, including its two leading spaces.
                 ImVec2 end = ImGui::GetItemRectMax();
-                float size = ImGui::GetFontSize();
-                ImVec2 dot(end.x - 0.65f * size, (ImGui::GetItemRectMin().y + end.y) * 0.5f);
-                ImGui::GetWindowDrawList()->AddCircleFilled(dot, 0.22f * size, IM_COL32(236, 194, 84, 255));
+                float radius = 0.22f * ImGui::GetFontSize();
+                float inset = st.FramePadding.x + ImGui::CalcTextSize("  ").x;
+                ImVec2 dot(end.x - inset - radius, (ImGui::GetItemRectMin().y + end.y) * 0.5f);
+                ImGui::GetWindowDrawList()->AddCircleFilled(dot, radius, IM_COL32(236, 194, 84, 255));
             }
             if (!selected) continue;
             g_tab = k;
