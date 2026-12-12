@@ -262,19 +262,29 @@ static void series_shot(const tex_t *t, uint64_t n) {
         full = cfg_get("TOTK_SHOTS_FULL") != NULL;
         const char *e = cfg_get("TOTK_SHOTS");
         double wl, wh, ws;
-        if (e && e[0] == 'w' && sscanf(e + 1, "%lf-%lf:%lf", &wl, &wh, &ws) == 3 && ws > 0)   // world-clock seconds
-            world = 1, lo = (unsigned long long)(wl * 1e6), hi = (unsigned long long)(wh * 1e6),
-            step = (unsigned long long)(ws * 1e6), next = lo;
-        else if (!e || sscanf(e, "%llu-%llu:%llu", &lo, &hi, &step) != 3 || !step) hi = 0;
+        if (e && e[0] == 'w') {
+            char extra;
+            // World time is in signed microseconds. A smaller step truncates to zero and never advances.
+            if (sscanf(e + 1, "%lf-%lf:%lf %c", &wl, &wh, &ws, &extra) == 3 &&
+                wl >= 0 && wl <= wh && wh * 1e6 < 0x1p63 && ws * 1e6 >= 1 && ws * 1e6 < 0x1p63) {
+                world = 1;
+                next = lo = (unsigned long long)(wl * 1e6);
+                hi = (unsigned long long)(wh * 1e6);
+                step = (unsigned long long)(ws * 1e6);
+            } else {
+                rt_log("boot: invalid TOTK_SHOTS world range or step (minimum 1 microsecond), shots disabled");
+            }
+        } else if (!e || sscanf(e, "%llu-%llu:%llu", &lo, &hi, &step) != 3 || !step) hi = 0;
         dir = cfg_get("TOTK_SHOTS_DIR") ? cfg_get("TOTK_SHOTS_DIR") : ".";
-        if (hi) plat_file_mkdir_p(dir);
+        if (world || hi) plat_file_mkdir_p(dir);
         parsed = 1;
     }
     if (world) {   // the first present at or after each step of the world clock
         int64_t w = frame_step_world_us();
         if (w < 0 || (unsigned long long)w < next || next > hi) return;
-        while (next <= (unsigned long long)w) next += step;
-    } else if (n < lo || n > hi || (n - lo) % step) {
+        // Skip missed ticks in one operation, keeping the schedule anchored to lo.
+        next = (unsigned long long)w + (step - ((unsigned long long)w - lo) % step);
+    } else if (!step || n < lo || n > hi || (n - lo) % step) {
         return;
     }
     int fmt = t->d.format;
