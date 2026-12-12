@@ -159,7 +159,8 @@ int audio_cat_from_path(const char *path) {
 void audio_cat_tag_range(uint64_t addr, uint64_t size, int cat) {
     if (!addr || !size || cat <= AUDIO_CAT_UNKNOWN || cat > AUDIO_CAT_VOICE) return;
     plat_mutex_lock(&range_lock);
-    // A stream refills the same buffers: the same range read again only changes its category.
+    // Retag a refill in place only if no newer range covers any of its bytes. Otherwise the lookup
+    // would still find that newer range first, so append this refill at the head of the ring.
     uint32_t depth = range_head < 64 ? range_head : 64;
     for (uint32_t k = 0; k < depth; k++) {
         Range *r = &ranges[(range_head - 1 - k) & (RANGE_CAP - 1)];
@@ -168,6 +169,7 @@ void audio_cat_tag_range(uint64_t addr, uint64_t size, int cat) {
             plat_mutex_unlock(&range_lock);
             return;
         }
+        if (addr < r->end && addr + size > r->start) break;
     }
     Range *r = &ranges[range_head & (RANGE_CAP - 1)];
     r->start = addr;
@@ -266,9 +268,13 @@ void audio_cat_on_opus_decode(uint64_t decoder_guest, uint64_t in_addr, uint64_t
     uint32_t depth = range_head < 32 ? range_head : 32;
     for (uint32_t k = 0; k < depth; k++) {
         Range *r = &ranges[(range_head - 1 - k) & (RANGE_CAP - 1)];
-        if (r->cat != (uint8_t)cat) continue;
-        uint64_t lo = r->start > 65536 ? r->start - 65536 : 0, hi = r->end + 65536;
-        if (out_addr >= lo && out_addr + out_size <= hi) {
+        // Only join touching or overlapping packets. A gap may contain unrelated audio, and a newer
+        // overlapping category must not hide this packet when the decoder reuses its output buffer.
+        if (r->cat != (uint8_t)cat) {
+            if (out_addr < r->end && out_addr + out_size > r->start) break;
+            continue;
+        }
+        if (out_addr <= r->end && out_addr + out_size >= r->start) {
             if (out_addr < r->start) r->start = out_addr;
             if (out_addr + out_size > r->end) r->end = out_addr + out_size;
             plat_mutex_unlock(&range_lock);
