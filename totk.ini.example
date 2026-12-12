@@ -462,7 +462,7 @@
 # audio = default
 # Audio the output queues before it starts, in ms (0 to 500).
 # audio_prefill_ms = 20
-# Volume in percent (0 to 100), on top of the game's own. Changes while the game runs take effect at once.
+# Master volume (0 to 200 percent), applied live. Above 100% boosts quiet audio but loud sounds may distort.
 # volume = 100
 # Music, sound effects and voices (characters, creatures, Link) in percent, on top of volume. Live like volume. Below
 # 100 the port tells the three apart by the sound files the game loads; a value moved during play reaches sounds

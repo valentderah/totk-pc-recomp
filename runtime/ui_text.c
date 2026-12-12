@@ -289,7 +289,7 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_QUICKMENU_DESC] = "The port's fix for the black background of the weapon, shield and material menus "
                                     "at 60 FPS.",
 
-    [UI_MENU_VOLUME] = "Volume", [UI_MENU_VOLUME_DESC] = "Master volume of the game.",
+    [UI_MENU_VOLUME] = "Volume", [UI_MENU_VOLUME_DESC] = "Master volume of the game. Above 100%, loud sounds may distort.",
     [UI_MENU_VOLUME_MUSIC] = "Music volume", [UI_MENU_VOLUME_MUSIC_DESC] = "Volume of background music.",
     [UI_MENU_VOLUME_SFX] = "SFX volume", [UI_MENU_VOLUME_SFX_DESC] = "Volume of sound effects.",
     [UI_MENU_VOLUME_VOICE] = "Voice volume", [UI_MENU_VOLUME_VOICE_DESC] = "Volume of character voices.",
@@ -980,7 +980,7 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_QUICKMENU] = "Исправление быстрого меню",
     [UI_MENU_MODS_QUICKMENU_DESC] = "Исправление порта: чёрный фон меню оружия, щитов и материалов при 60 FPS.",
 
-    [UI_MENU_VOLUME] = "Громкость", [UI_MENU_VOLUME_DESC] = "Общая громкость игры.",
+    [UI_MENU_VOLUME] = "Громкость", [UI_MENU_VOLUME_DESC] = "Общая громкость игры. При громкости выше 100% громкие звуки могут искажаться.",
     [UI_MENU_VOLUME_MUSIC] = "Громкость музыки", [UI_MENU_VOLUME_MUSIC_DESC] = "Громкость фоновой музыки.",
     [UI_MENU_VOLUME_SFX] = "Громкость эффектов", [UI_MENU_VOLUME_SFX_DESC] = "Громкость звуковых эффектов.",
     [UI_MENU_VOLUME_VOICE] = "Громкость голосов", [UI_MENU_VOLUME_VOICE_DESC] = "Громкость голосов персонажей.",
@@ -1560,7 +1560,7 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_OPERATION_MODE_DESC] = "Se o jogo acha que está no modo TV ou no modo portátil.",
     [UI_MENU_MODE_DOCKED] = "Modo TV", [UI_MENU_MODE_HANDHELD] = "Modo portátil",
 
-    [UI_MENU_VOLUME] = "Volume", [UI_MENU_VOLUME_DESC] = "Volume geral do jogo.",
+    [UI_MENU_VOLUME] = "Volume", [UI_MENU_VOLUME_DESC] = "Volume geral do jogo. Acima de 100%, sons altos podem ficar distorcidos.",
     [UI_MENU_VOLUME_MUSIC] = "Volume da música", [UI_MENU_VOLUME_MUSIC_DESC] = "Volume da música de fundo.",
     [UI_MENU_VOLUME_SFX] = "Volume dos efeitos", [UI_MENU_VOLUME_SFX_DESC] = "Volume dos efeitos sonoros.",
     [UI_MENU_VOLUME_VOICE] = "Volume das vozes", [UI_MENU_VOLUME_VOICE_DESC] = "Volume das vozes dos personagens.",
@@ -2334,7 +2334,7 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
                                   "窗口失去焦点即暂停，如同在 Switch 上按 Home 键；"
                                   "这样被打断的读取可能会永久卡住。",
     [UI_MENU_VOLUME] = "音量",
-    [UI_MENU_VOLUME_DESC] = "游戏的主音量。",
+    [UI_MENU_VOLUME_DESC] = "游戏的主音量。超过 100% 时，较响的声音可能会失真。",
     [UI_MENU_VOLUME_MUSIC] = "音乐音量",
     [UI_MENU_VOLUME_MUSIC_DESC] = "背景音乐的音量。",
     [UI_MENU_VOLUME_SFX] = "音效音量",
@@ -3252,7 +3252,7 @@ static const char *const text_de[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_QUICKMENU_DESC] = "Die Korrektur des Ports für den schwarzen Hintergrund der Waffen-, Schild- und "
                                     "Materialmenüs bei 60 FPS.",
     [UI_MENU_VOLUME] = "Lautstärke",
-    [UI_MENU_VOLUME_DESC] = "Gesamtlautstärke des Spiels.",
+    [UI_MENU_VOLUME_DESC] = "Gesamtlautstärke des Spiels. Über 100 % können laute Töne verzerren.",
     [UI_MENU_VOLUME_MUSIC] = "Musiklautstärke",
     [UI_MENU_VOLUME_MUSIC_DESC] = "Lautstärke der Hintergrundmusik.",
     [UI_MENU_VOLUME_SFX] = "Effektlautstärke",
@@ -4203,7 +4203,7 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_QUICKMENU_DESC] = "La correction du portage pour le fond noir des menus d'armes, de boucliers et de "
                                     "matériaux à 60 IPS.",
     [UI_MENU_VOLUME] = "Volume",
-    [UI_MENU_VOLUME_DESC] = "Volume général du jeu.",
+    [UI_MENU_VOLUME_DESC] = "Volume général du jeu. Au-delà de 100 %, les sons forts peuvent être déformés.",
     [UI_MENU_VOLUME_MUSIC] = "Volume de la musique",
     [UI_MENU_VOLUME_MUSIC_DESC] = "Volume de la musique de fond.",
     [UI_MENU_VOLUME_SFX] = "Volume des effets",
@@ -5170,7 +5170,7 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_QUICKMENU_DESC] = "La corrección del port para el fondo negro de los menús de armas, escudos y "
                                     "materiales a 60 FPS.",
     [UI_MENU_VOLUME] = "Volumen",
-    [UI_MENU_VOLUME_DESC] = "Volumen general del juego.",
+    [UI_MENU_VOLUME_DESC] = "Volumen general del juego. Por encima del 100 %, los sonidos fuertes pueden distorsionarse.",
     [UI_MENU_VOLUME_MUSIC] = "Volumen de música",
     [UI_MENU_VOLUME_MUSIC_DESC] = "Volumen de la música de fondo.",
     [UI_MENU_VOLUME_SFX] = "Volumen de efectos",
@@ -6120,7 +6120,7 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_QUICKMENU_DESC] = "La correzione del port per lo sfondo nero dei menu di armi, scudi e materiali a "
                                     "60 FPS.",
     [UI_MENU_VOLUME] = "Volume",
-    [UI_MENU_VOLUME_DESC] = "Volume generale del gioco.",
+    [UI_MENU_VOLUME_DESC] = "Volume generale del gioco. Oltre il 100%, i suoni forti potrebbero risultare distorti.",
     [UI_MENU_VOLUME_MUSIC] = "Volume musica",
     [UI_MENU_VOLUME_MUSIC_DESC] = "Volume della musica di sottofondo.",
     [UI_MENU_VOLUME_SFX] = "Volume effetti",
@@ -7072,7 +7072,7 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_QUICKMENU_DESC] = "De correctie van de port voor de zwarte achtergrond van de wapen-, schild- en "
                                     "materiaalmenu's bij 60 FPS.",
     [UI_MENU_VOLUME] = "Volume",
-    [UI_MENU_VOLUME_DESC] = "Hoofdvolume van het spel.",
+    [UI_MENU_VOLUME_DESC] = "Hoofdvolume van het spel. Boven 100% kunnen harde geluiden vervormen.",
     [UI_MENU_VOLUME_MUSIC] = "Muziekvolume",
     [UI_MENU_VOLUME_MUSIC_DESC] = "Volume van de achtergrondmuziek.",
     [UI_MENU_VOLUME_SFX] = "Effectenvolume",
@@ -7948,7 +7948,7 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_QUICKMENU] = "クイックメニューの修正",
     [UI_MENU_MODS_QUICKMENU_DESC] = "60 FPS で武器、盾、素材のメニューの背景が黒くなる問題に対する移植版の修正です。",
     [UI_MENU_VOLUME] = "音量",
-    [UI_MENU_VOLUME_DESC] = "ゲーム全体の音量です。",
+    [UI_MENU_VOLUME_DESC] = "ゲーム全体の音量です。100% を超えると大きな音がひずむことがあります。",
     [UI_MENU_VOLUME_MUSIC] = "音楽の音量",
     [UI_MENU_VOLUME_MUSIC_DESC] = "BGM の音量です。",
     [UI_MENU_VOLUME_SFX] = "効果音の音量",
@@ -8738,7 +8738,7 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_QUICKMENU] = "빠른 메뉴 수정",
     [UI_MENU_MODS_QUICKMENU_DESC] = "60 FPS에서 무기, 방패, 소재 메뉴의 배경이 검게 되는 문제에 대한 포트의 수정입니다.",
     [UI_MENU_VOLUME] = "음량",
-    [UI_MENU_VOLUME_DESC] = "게임 전체 음량입니다.",
+    [UI_MENU_VOLUME_DESC] = "게임 전체 음량입니다. 100%를 넘으면 큰 소리가 왜곡될 수 있습니다.",
     [UI_MENU_VOLUME_MUSIC] = "음악 음량",
     [UI_MENU_VOLUME_MUSIC_DESC] = "배경 음악의 음량입니다.",
     [UI_MENU_VOLUME_SFX] = "효과음 음량",
@@ -9513,7 +9513,7 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_QUICKMENU] = "Sửa menu nhanh",
     [UI_MENU_MODS_QUICKMENU_DESC] = "Bản sửa của bản port cho nền đen của các menu vũ khí, khiên và nguyên liệu ở 60 FPS.",
 
-    [UI_MENU_VOLUME] = "Âm lượng", [UI_MENU_VOLUME_DESC] = "Âm lượng tổng của game.",
+    [UI_MENU_VOLUME] = "Âm lượng", [UI_MENU_VOLUME_DESC] = "Âm lượng tổng của game. Trên 100%, âm thanh lớn có thể bị méo.",
     [UI_MENU_VOLUME_MUSIC] = "Âm lượng nhạc", [UI_MENU_VOLUME_MUSIC_DESC] = "Âm lượng nhạc nền.",
     [UI_MENU_VOLUME_SFX] = "Âm lượng hiệu ứng", [UI_MENU_VOLUME_SFX_DESC] = "Âm lượng hiệu ứng âm thanh.",
     [UI_MENU_VOLUME_VOICE] = "Âm lượng giọng nói", [UI_MENU_VOLUME_VOICE_DESC] = "Âm lượng giọng nói nhân vật.",
