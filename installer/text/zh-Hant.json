@@ -146,6 +146,8 @@
  "ui.firmware_help": "用於中文、韓文和繁體中文文字：韌體的 Contents/registered 資料夾，例如來自 Ryujinx 或 Yuzu。安裝程式會從中把 Switch 系統字型複製到安裝資料夾。",
  "ui.dlss": "為 NVIDIA RTX 顯示卡下載 NVIDIA DLSS（nvngx_dlss.dll）",
  "ui.dlss_help": "來自 GitHub 上 NVIDIA 的 DLSS SDK，遵循 NVIDIA RTX SDK 許可（github.com/NVIDIA/DLSS）。沒有它，dlaa 和 DLSS 設定不起作用。",
+ "ui.desktop_shortcut": "建立桌面捷徑",
+ "ui.shortcut_warning": "安裝已完成，但部分捷徑無法建立。",
  "ui.fsr": "為 AMD Radeon 顯示卡下載 AMD FSR 4（AMD 的 FSR SDK 庫）",
  "ui.fsr_help": "來自 GitHub 上 AMD 的 FSR SDK，遵循 AMD FSR SDK 許可（github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK）。有了這些庫，3D 場景超分中的 AMD FSR 4 選項才能在 AMD 庫提供 FSR 4 的 Radeon 顯示卡上工作；沒有它們，該選項不起作用。電腦裝有 AMD 顯示卡時預設勾選。",
  "ui.compressed_help": "壓縮的 NSZ 和 XCZ 檔案可以直接使用：安裝程式會自行解壓縮（在遊戲資料提取完成之前，需要與解壓縮後檔案大小相同的可用空間）。",

@@ -437,6 +437,7 @@ static const char *const known[] = {
     "WALK_SCALE",
     "WB_EAGER",
     "WB_EXACT",
+    "WB_FAST",
     "WB_FENCE_LIMIT",
     "WB_MERGE",
     "WINDOW_SIZE",
@@ -654,6 +655,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"WB_MERGE", "diagnostics"},
     {"WB_EXACT", "diagnostics"},
     {"WB_EAGER", "diagnostics"},
+    {"WB_FAST", "diagnostics"},
     {"MV_SURVEY", "diagnostics"},
     {"PLUGIN_TRACE", "diagnostics"},
     {"GAMEPLAY_TWEAKS_ENABLED", "gameplay tweaks"},
@@ -894,6 +896,7 @@ static const CfgMeta metas[] = {
     {"WB_FENCE_LIMIT", "65536", "0..1073741824", RESTART},
     {"WB_MERGE", "1", "0|1", RESTART},
     {"WB_EXACT", "1", "0|1", RESTART},
+    {"WB_FAST", "1", "0|1", RESTART},
     {"WB_EAGER", "1", "0|1|check", RESTART},   // vk_texture.c: part of sync_ahead; 0 and check for comparing
     {"PASS_CRUMBS", "", "0|1", RESTART},   // vk_crumbs.c pass marks; unset: VK_AMD_buffer_marker only
     {"ADDR_REPORT", "0", "0|1", RESTART},   // vk_device.c GPU address map for device faults

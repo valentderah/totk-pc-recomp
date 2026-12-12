@@ -586,6 +586,49 @@ class RecentTest(unittest.TestCase):
 
 
 @unittest.skipIf(gui is None, 'no tkinter')
+class SelfUpdateTest(unittest.TestCase):
+    def test_wait_for_game_exit(self):
+        self.assertFalse(gui.game_exited(os.getpid(), 0))
+        with subprocess.Popen([sys.executable, '-c', 'pass']) as child:
+            self.assertTrue(gui.game_exited(child.pid))
+        self.assertTrue(gui.game_exited(child.pid))
+
+    @unittest.mock.patch('installer.gui.App.start_game')
+    @unittest.mock.patch('installer.gui.App.begin')
+    def test_update_target_retry_and_restart(self, begin, start_game):
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / 'Game folder'
+            dest.mkdir()
+            statefile.save(dest, statefile.empty('old'))
+            other = Path(tmp) / 'other'
+            other.mkdir()
+            statefile.save(other, statefile.empty('other'))
+            with unittest.mock.patch.dict(os.environ, {recent.ENV: str(Path(tmp) / 'recent.json')}):
+                recent.save(other, {'firmware': str(other)})
+                gui.fix_tcl_paths()
+                root = gui.tk.Tk()
+                self.addCleanup(root.destroy)
+                app = gui.App(root, 'en', layouts.dev_layout(ROOT), self_update=dest)
+                begin.assert_called_once()
+                command = begin.call_args.args[0]
+                self.assertEqual(command[command.index('--dest') + 1], str(dest))
+                self.assertNotIn('--firmware', command)
+                self.assertNotIn('--dlss', command)
+                self.assertNotIn('--fsr', command)
+                app.model.apply({'type': 'error', 'id': 'check.inputs_needed'})
+                app.process = SimpleNamespace(lines=queue.Queue(), poll=lambda: 1)
+                app.poll()
+                start_game.assert_not_called()
+                self.assertEqual(app.screen, 'form')
+                self.assertEqual(app.form_error.cget('text'), app.cat('check.inputs_needed'))
+                app.model = Model()
+                app.model.result = 'ok'
+                app.process = SimpleNamespace(lines=queue.Queue(), poll=lambda: 0)
+                app.poll()
+                start_game.assert_called_once()
+
+
+@unittest.skipIf(gui is None, 'no tkinter')
 class SmallScreenTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -608,6 +651,23 @@ class SmallScreenTest(unittest.TestCase):
         self.assertLessEqual(self.root.winfo_height(), 700)
         bottom = self.app.start_button.winfo_rooty() + self.app.start_button.winfo_height()
         self.assertLessEqual(bottom, self.root.winfo_rooty() + self.root.winfo_height())
+
+    @unittest.skipUnless(os.name == 'nt' or sys.platform == 'linux', 'Windows or Linux shortcuts')
+    @unittest.mock.patch('installer.shortcuts.create_shortcuts', return_value=[])
+    def test_shortcuts_after_install(self, create):
+        app = self.app
+        self.assertTrue(app.desktop_var.get())
+        for result, desktop in [('failed', True), ('cancelled', True), ('ok', False), ('ok', True)]:
+            create.reset_mock()
+            app.desktop_var.set(desktop)
+            app.model.dest = self.tmp.name
+            app.model.result = result
+            app.process = SimpleNamespace(lines=queue.Queue(), poll=lambda: 0 if result == 'ok' else 1)
+            app.poll()
+            if result == 'ok':
+                create.assert_called_once_with(Path(self.tmp.name), start_menu=True, desktop=desktop)
+            else:
+                create.assert_not_called()
 
     def test_form_fits_a_small_screen_with_large_fonts(self):
         self.assert_start_visible()
@@ -713,6 +773,14 @@ class PrefillTest(unittest.TestCase):
     def test_same_install_keeps(self):
         gui.App.match_prefill(self.app, self.state('totk-1.4.3.nsp', 10))
         self.assertEqual(self.shown(), {'base': str(self.base), 'update': str(self.update)})
+
+    def test_self_update_rejects_replaced_input(self):
+        self.app.self_update = self.tmp
+        state = self.state(self.update.name, 10)
+        state['inputs']['base']['mtime_ns'] = self.base.stat().st_mtime_ns
+        state['inputs']['update']['mtime_ns'] = self.update.stat().st_mtime_ns - 1
+        gui.App.match_prefill(self.app, state)
+        self.assertEqual(self.shown(), {'base': str(self.base), 'update': ''})
 
     def test_other_install_clears_and_restores(self):
         gui.App.match_prefill(self.app, self.state('totk-1.2.1.nsp', 10))
