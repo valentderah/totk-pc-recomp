@@ -16,11 +16,13 @@ No third-party imports: this runs before any venv is trusted.
 """
 
 import argparse
+from contextlib import nullcontext
 import json
 import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import tomllib
 from pathlib import Path
@@ -65,6 +67,7 @@ TESTS = {
     'installer_test':           ('.venv-py314', None, [], ''),
     'ncz_test':                 ('.venv-py314', None, [], ''),
     'romfs_prompts_test':       ('.venv-py314', None, [], ''),
+    'prompt_completion_test': ('.venv', 'cc', ['--out', '<out>'], 'compiles production prompt scheduling and completion checks'),
     'hud_layout_test':          ('.venv-py314', None, [], ''),
     'release_linux_apprun_test': ('system', None, [], ''),
     'exefs_patches_test':       ('.venv', None, [], ''),
@@ -230,8 +233,16 @@ def run_one(name, all_ok, timeout, verbose):
         env['PATH'] = str(MSYS_BIN) + os.pathsep + env.get('PATH', '')
     t0 = time.time()
     try:
-        r = subprocess.run(argv, cwd=str(ROOT), env=env, capture_output=True,
-                           text=True, encoding='utf-8', errors='replace', timeout=timeout)
+        # Harnesses that retain their generated source require a fresh output directory. Own it here so a
+        # repeated test run neither reuses stale artifacts nor accumulates directories under build/.
+        scratch = None
+        if '<out>' in args:
+            (ROOT / 'build').mkdir(exist_ok=True)
+            scratch = tempfile.TemporaryDirectory(prefix='test-', dir=ROOT / 'build')
+        with scratch if scratch is not None else nullcontext() as folder:
+            command = [a.replace('<out>', str(Path(folder) / 'run')) for a in argv] if folder else argv
+            r = subprocess.run(command, cwd=str(ROOT), env=env, capture_output=True,
+                               text=True, encoding='utf-8', errors='replace', timeout=timeout)
     except subprocess.TimeoutExpired:
         return 'FAIL', time.time() - t0, f'timed out after {timeout}s', ''
     dt = time.time() - t0
