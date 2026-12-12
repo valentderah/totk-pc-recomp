@@ -68,15 +68,26 @@ def dirty_summary(lines, frames):
           f'{avg("scan_ms_per_frame", 0):.3f} ms per frame')
 
 
+def log_lines(path):
+    # boot.c save_shot runs only for --shot. TOTK_SHOTS series keep asynchronous builds enabled.
+    warned = False
+    with open(path, encoding='utf-8', errors='replace') as log:
+        for line in log:
+            if not warned and line.startswith('boot: shot '):
+                print(f'{path}: warning: --shot disables asynchronous pipeline builds. '
+                      'Rerun without --shot for gameplay timings.', file=sys.stderr)
+                warned = True
+            yield line
+
+
 def frametime_reports(path):
     # perf.c ft_report computes the low from individual frame times. Window averages cannot recover it.
     found = False
-    with open(path, encoding='utf-8', errors='replace') as log:
-        for line in log:
-            report = line.partition('frametime: ')[2]
-            if report.startswith(('60 s: ', 'exit: ')) and '1% low ' in report:
-                print(f'SUMMARY {path}: {report.rstrip()}')
-                found = True
+    for line in log_lines(path):
+        report = line.partition('frametime: ')[2]
+        if report.startswith(('60 s: ', 'exit: ')) and '1% low ' in report:
+            print(f'SUMMARY {path}: {report.rstrip()}')
+            found = True
     if not found:
         print(f'SUMMARY {path}: no frametime reports')
 
@@ -95,7 +106,7 @@ def main():
     fr, fps, mx, gpu, vram, ram, bound = None, [], [], [], [], [], {}
     frame_counts = []
     dirty, dframes, dlast = [], [], None
-    for line in open(sys.argv[1], encoding='utf-8', errors='replace'):
+    for line in log_lines(sys.argv[1]):
         if line.startswith('run_game:'):
             print(line.rstrip())
         elif m := MEMCLASS.search(line):

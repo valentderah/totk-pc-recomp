@@ -46,6 +46,19 @@ class PerfSummaryTest(unittest.TestCase):
         self.assertIn('after.log', rows[2])
         self.assertIn('no frametime reports', rows[2])
 
+    def test_final_shot_warns_only_for_the_affected_log(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b = Path(tmp) / 'picture.log', Path(tmp) / 'play.log'
+            a.write_text(window(60, 60) + 'boot: shot last frame.png (1920x1080)\n')
+            b.write_text(window(60, 60) + 'TOTK_SHOTS=w1-2:1\n')
+            for args in [('--frametime', a, b), (a, '0', '60')]:
+                result = subprocess.run([sys.executable, ROOT / 'tools/perf_summary.py', *args],
+                                        capture_output=True, text=True, check=True)
+                self.assertIn('picture.log', result.stderr)
+                self.assertNotIn('play.log', result.stderr)
+                self.assertIn('--shot', result.stderr)
+                self.assertIn('SUMMARY', result.stdout)
+
     def test_equal_frame_windows_use_their_combined_duration(self):
         # 120 frames in 0.6 + 2.4 seconds = 40 fps, not (100 + 25) / 2.
         out = self.summarize(window(60, 100) + window(120, 25))
