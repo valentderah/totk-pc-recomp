@@ -50,6 +50,7 @@ def interp(venv):
 TESTS = {
     # ---- no game files, no build ----
     'flags_check':              ('.venv', 'cc', [], 'compiles the CPU flag helpers with clang'),
+    'color_cycle_check':        ('system', 'cc', ['--cc', '<cc>'], 'compiles the menu colour cycle with clang'),
     'fpform_check':             ('.venv', 'cc', [], 'compiles the FP helpers in both forms with clang'),
     'excl_mt':                  ('.venv', 'cc', [], 'compiles the threaded exclusive-monitor harness with clang'),
     'check_isa_test':           ('.venv', None, [], ''),

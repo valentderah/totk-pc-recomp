@@ -810,12 +810,13 @@ static const char *const color_keys[] = {"TOTK_COLOR_BRIGHTNESS", "TOTK_COLOR_CO
 static const char *const color_profiles[] = {"default", "vivid", "clarity", "custom"};
 static const char *custom_color[4];   // cfg_set retains old strings for readers, valid for this session
 
+static const char *const color_presets[][4] = {
+    {"0", "100", "100", "1"}, {"0", "115", "135", "0.95"}, {"2", "110", "115", "1"}};
+
 static void apply_color(int profile) {
-    static const char *const presets[][4] = {
-        {"0", "100", "100", "1"}, {"0", "115", "135", "0.95"}, {"2", "110", "115", "1"}};
     if (profile == 3 && !custom_color[0]) return;
     for (int i = 0; i < 4; i++)
-        cfg_set(color_keys[i], profile == 3 ? custom_color[i] : presets[profile][i]);
+        cfg_set(color_keys[i], profile == 3 ? custom_color[i] : color_presets[profile][i]);
     cfg_save();
 }
 
@@ -831,11 +832,19 @@ static void color_tick(void) {
     for (auto key : color_keys) if (cfg_from_env(key)) return;
     const char *cur = cfg_value("TOTK_COLOR_PRESET");
     unsigned profile = 0;
-    while (profile < 4 && strcasecmp(cur, color_profiles[profile])) profile++;
+    while (profile < 3 && strcasecmp(cur, color_profiles[profile])) profile++;
+    // vk_color.c reads the sliders directly. A hand-edited ini can leave the name at Default.
+    // Compare numbers so spelling differences such as 1 and 1.00 do not add a fourth stop.
+    if (profile < 3)
+        for (int i = 0; i < 4; i++)
+            if (cfg_double(color_keys[i]) != strtod(color_presets[profile][i], nullptr)) {
+                profile = 3;
+                break;
+            }
     if (profile == 3)
         for (int i = 0; i < 4; i++) custom_color[i] = cfg_value(color_keys[i]);
     unsigned count = custom_color[0] ? 4 : 3;
-    profile = ((profile < count ? profile : count - 1) + steps) % count;
+    profile = (profile + steps) % count;
     cfg_set("TOTK_COLOR_PRESET", color_profiles[profile]);
     apply_color(profile);
     menu_toast(color_names[profile], 1500);
