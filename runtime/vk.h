@@ -216,6 +216,8 @@ void gfx_window_resize(int client_w, int client_h);   // programmatic resize; re
 void gfx_vsync_bind_counter(volatile int32_t *counter);  // host-side stand-in for a bound event: incremented per tick
 unsigned gfx_window_focus_messages(void);          // OE_MSG_FOCUS_STATE_CHANGED pushes made by the window thread
 void gfx_window_release_vk(void);                  // vk_shutdown calls it first: destroys swapchain, surface, present objects
+// Probe summary for a count or delta, including after shutdown. A zero needs a live validation callback.
+void vk_validation_summary(char out[64], long errors);
 long vk_validation_errors_total(void);             // validation errors since the first vk_init, across vk_shutdown
 
 // ---- memory and textures (vk_memory.c, vk_texture.c)

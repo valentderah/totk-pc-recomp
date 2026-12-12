@@ -381,16 +381,18 @@ int probe_astc(void) {
     vk_mem_shutdown();
     vk_shutdown();
     long errors = vk_validation_errors_total();
+    char validation[64];
+    vk_validation_summary(validation, errors);
     if (bad || errors) {
-        printf("probe-astc: FAILED (%s, %ld validation errors)\n", bad ? "a check failed" : "checks passed", errors);
+        printf("probe-astc: FAILED (%s, %s)\n", bad ? "a check failed" : "checks passed", validation);
         return 1;
     }
     printf("probe-astc: passed (14 footprints x linear/sRGB, %llu blocks, %llu texels bit-exact with astc_decode_ldr; "
            "valid blocks by kind: 1p %llu, 2p %llu, 3p %llu, 4p %llu, dual 1p %llu, dual 2p %llu, dual 3p %llu; "
-           "%llu void extents, %llu random error blocks; 0 validation errors)\n",
+           "%llu void extents, %llu random error blocks; %s)\n",
            (unsigned long long)g_blocks, (unsigned long long)g_texels, (unsigned long long)g_bucket[0],
            (unsigned long long)g_bucket[1], (unsigned long long)g_bucket[2], (unsigned long long)g_bucket[3],
            (unsigned long long)g_bucket[4], (unsigned long long)g_bucket[5], (unsigned long long)g_bucket[6],
-           (unsigned long long)g_void, (unsigned long long)g_err);
+           (unsigned long long)g_void, (unsigned long long)g_err, validation);
     return 0;
 }
