@@ -529,6 +529,7 @@ static void present_mode_created(VkPresentModeKHR got) {
 }
 
 const char *gfx_window_present_mode(void) { return __atomic_load_n(&g_present_got, __ATOMIC_ACQUIRE); }
+int vk_present_is_immediate(void) { return !strcmp(gfx_window_present_mode(), "immediate"); }
 
 // Queues the present of the oldest blit vk_present_blit left waiting (g_pl held).
 static void flip_one(void) {

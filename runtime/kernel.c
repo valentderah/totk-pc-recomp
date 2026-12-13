@@ -2334,6 +2334,25 @@ void kern_signal_system_event(uint64_t ev) {
     kern_event_signal(wh);
 }
 
+// For a host thread that kept an event pointer the guest may have destroyed since (the amiibo menu and timer signal
+// the nfp events, which the game destroys and attaches again): signals ev only while it is bound, its state byte is
+// set and its kept writable handle still names an event, else drops the signal. Checked and signalled under G:
+// nn::os::DestroySystemEvent zeroes the state byte first and then closes the handles, each close under G, so a set
+// byte read under G means the handles are still open until the signal is done. kern_signal_system_event would stop
+// the game on a handle closed between its check and its signal.
+int kern_signal_bound_system_event(uint64_t ev) {
+    uint32_t wh = se_find(ev);
+    if (!wh) return 0;
+    lock();
+    Event *e = se_live(ev) ? h_peek(wh, O_EVENT_W) : NULL;
+    if (e) {
+        e->signaled = 1;
+        wake_sync_waiters();
+    }
+    unlock();
+    return e != NULL;
+}
+
 // ---- fibers
 // The SDK switches fibers by swapping register context, which breaks "RET = C return". Each guest fiber gets a host
 // fiber (own 256 MiB reserved host stack) and its own Cpu, so a suspended fiber's registers and host frames stay

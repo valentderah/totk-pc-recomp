@@ -16,10 +16,15 @@
 //    vk_dlaa.c mv_pass, at the scene's size), and reconstructs the previous frame's depth from them. With a scene
 //    upscaler (FSR 3.1, FSR 4; not beside DLSS yet, vk_dlaa_frame) it runs where the upscaler does, on the upscaler's
 //    depth and motion vectors, and the pictures of steps 2 and 3 are the upscaled ones.
-// 2. vk_fg_hudless before the HUD's first draw: the game's float picture, blitted into an R8G8B8A8_SRGB image (the
-//    blit encodes as the game's last draw encodes the picture into its sRGB window texture) and copied byte for byte
-//    into an RGBA8 UNORM image, which the SDK reads. Its bytes then equal the window texture's wherever the HUD is not,
-//    which is how the SDK tells the HUD apart (it compares the two) and keeps it out of the interpolation.
+// 2. vk_fg_hudless before the HUD's first draw: the game's float picture, drawn texel for texel into an
+//    R8G8B8A8_SRGB colour attachment (hudless_draw: the colour output encodes and rounds as the game's last draw into
+//    its sRGB window texture does) and copied byte for byte into an RGBA8 UNORM image, which the SDK reads. Its bytes
+//    then equal the window texture's wherever the HUD is not, which is how the SDK tells the HUD apart (it compares
+//    the two, exactly) and keeps it out of the interpolation. A blit encodes otherwise: on an RX 9070 (1440p field)
+//    its bytes were one lower in 10 % of the channels, a quarter of the pixels, and the SDK took each such pixel for
+//    HUD and mixed the game's next frame into the generated one there, a noise over the moving picture on every
+//    generated frame (#1766). The draw leaves differences at the HUD alone. The blit stays the fallback when the draw
+//    cannot be made.
 // 3. vk_fg_generate at the end of the submission that drew the window texture: the optical flow over the HUD-less
 //    picture, then the interpolation between the last frame and this one, with this frame's window texture as the
 //    picture with the HUD, into an RGBA8 image holding bytes as the window texture does (sRGB transfer function).
@@ -51,6 +56,9 @@ extern "C" {
 #include "host.h"
 #include "vk.h"
 }
+
+#include "fg_hudless_spv.h"
+#include "hdr_fullscreen_spv.h"
 
 // The shaders: tools/ffx_shaders.py's blobs (wave32, 32-bit floats; frame interpolation for low-resolution motion
 // vectors without jitter, both depth directions) in place of the SDK's FidelityFX_SC permutation tables
@@ -141,6 +149,7 @@ static struct {
     VkFormat ifmt, ofmt;            // hl's and out's formats
     bool iconv;                     // cur exists
     Img hl_srgb, hl[2], out[2];
+    VkImageView hl_srgb_view;       // hl_srgb as hudless_draw's colour attachment
     Img cur;                        // HDR, a float picture the SDK cannot take as it is: its RGBA16F copy with the HUD
     // timing
     VkQueryPool qp;
@@ -227,6 +236,22 @@ static void img_free(VkCtx *c, Img *m) {
 static void times_log(const char *what, const double *gpu, uint64_t timed);
 static void cpu_log(const char *what, uint64_t from);
 
+// hudless_draw's pipeline (made at the first HUD-less copy; failed: the blit does the copy)
+static struct {
+    bool tried, ok;
+    PFN_vkCmdPushDescriptorSetKHR push;
+    VkDescriptorSetLayout dsl;
+    VkPipelineLayout layout;
+    VkPipeline pipe;
+} hd;
+
+static void hudless_draw_release(VkCtx *c) {
+    if (hd.pipe) vkDestroyPipeline(c->device, hd.pipe, NULL);
+    if (hd.layout) vkDestroyPipelineLayout(c->device, hd.layout, NULL);
+    if (hd.dsl) vkDestroyDescriptorSetLayout(c->device, hd.dsl, NULL);
+    hd = {};
+}
+
 extern "C" void vk_fg_release(void) {
     VkCtx *c = vk_ctx();
     if (!c || !c->device) return;
@@ -235,8 +260,10 @@ extern "C" void vk_fg_release(void) {
     vk_fg_exit_log();
     if (g.live) rt_log("fg: frame interpolation contexts destroyed");
     sdk_destroy();
+    if (g.hl_srgb_view) vkDestroyImageView(c->device, g.hl_srgb_view, NULL);
     img_free(c, &g.hl_srgb), img_free(c, &g.cur);
     for (int i = 0; i < 2; i++) img_free(c, &g.hl[i]), img_free(c, &g.out[i]);
+    hudless_draw_release(c);
     if (g.qp) vkDestroyQueryPool(c->device, g.qp, NULL);
     free(g.cpu_us);
     memset(&g, 0, sizeof g);
@@ -523,12 +550,20 @@ static bool images_for(VkCommandBuffer cb, uint32_t w, uint32_t h, VkFormat hl_f
         vk_queue_unlock();
         g.show_out = g.show_hl = VK_NULL_HANDLE;
     }
+    if (g.hl_srgb_view) vkDestroyImageView(c->device, g.hl_srgb_view, NULL), g.hl_srgb_view = VK_NULL_HANDLE;
     img_free(c, &g.hl_srgb), img_free(c, &g.cur);
     for (int i = 0; i < 2; i++) img_free(c, &g.hl[i]), img_free(c, &g.out[i]);
     const VkImageUsageFlags t = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     bool hdr = is_float(hl_fmt);
     VkFormat out_fmt = hdr ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM;
-    bool ok = hdr || img_make(c, cb, &g.hl_srgb, w, h, VK_FORMAT_R8G8B8A8_SRGB, t);
+    bool ok = hdr || img_make(c, cb, &g.hl_srgb, w, h, VK_FORMAT_R8G8B8A8_SRGB, t | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+    if (ok && !hdr) {   // (no view: hudless_draw falls back to the blit)
+        VkImageViewCreateInfo vi = {};
+        vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, vi.image = g.hl_srgb.img;
+        vi.viewType = VK_IMAGE_VIEW_TYPE_2D, vi.format = VK_FORMAT_R8G8B8A8_SRGB;
+        vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        if (vkCreateImageView(c->device, &vi, NULL, &g.hl_srgb_view) != VK_SUCCESS) g.hl_srgb_view = VK_NULL_HANDLE;
+    }
     if (ok && conv) ok = img_make(c, cb, &g.cur, w, h, VK_FORMAT_R16G16B16A16_SFLOAT, t | VK_IMAGE_USAGE_SAMPLED_BIT);
     for (int i = 0; i < 2 && ok; i++)
         ok = img_make(c, cb, &g.hl[i], w, h, hl_fmt, t | VK_IMAGE_USAGE_SAMPLED_BIT) &&
@@ -698,6 +733,110 @@ static void copy_whole(VkCommandBuffer cb, VkImage src, uint32_t level, uint32_t
     full_barrier(cb);
 }
 
+static bool hudless_pipeline(VkCtx *c) {
+    if (hd.tried) return hd.ok;
+    hd.tried = true;
+    hd.push = vk_pipeline_push_fn();
+    VkDescriptorSetLayoutBinding b = {0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
+    VkDescriptorSetLayoutCreateInfo dci = {};
+    dci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    dci.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, dci.bindingCount = 1, dci.pBindings = &b;
+    VkPipelineLayoutCreateInfo lci = {};
+    lci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, lci.setLayoutCount = 1, lci.pSetLayouts = &hd.dsl;
+    VkShaderModuleCreateInfo vmi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, sizeof hdr_fullscreen_spv,
+                                    hdr_fullscreen_spv};
+    VkShaderModuleCreateInfo fmi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, sizeof fg_hudless_spv,
+                                    fg_hudless_spv};
+    VkShaderModule vs = VK_NULL_HANDLE, fs = VK_NULL_HANDLE;
+    bool ok = hd.push && vkCreateDescriptorSetLayout(c->device, &dci, NULL, &hd.dsl) == VK_SUCCESS &&
+              vkCreatePipelineLayout(c->device, &lci, NULL, &hd.layout) == VK_SUCCESS &&
+              vkCreateShaderModule(c->device, &vmi, NULL, &vs) == VK_SUCCESS &&
+              vkCreateShaderModule(c->device, &fmi, NULL, &fs) == VK_SUCCESS;
+    if (ok) {
+        VkPipelineShaderStageCreateInfo st[2] = {};
+        st[0].sType = st[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        st[0].stage = VK_SHADER_STAGE_VERTEX_BIT, st[0].module = vs, st[0].pName = "main";
+        st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT, st[1].module = fs, st[1].pName = "main";
+        VkPipelineVertexInputStateCreateInfo vi = {};
+        vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+        VkPipelineInputAssemblyStateCreateInfo ia = {};
+        ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+        ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        VkPipelineViewportStateCreateInfo vp = {};   // (counts come with the dynamic state)
+        vp.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+        VkPipelineRasterizationStateCreateInfo rs = {};
+        rs.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+        rs.polygonMode = VK_POLYGON_MODE_FILL, rs.cullMode = VK_CULL_MODE_NONE, rs.lineWidth = 1.0f;
+        VkPipelineMultisampleStateCreateInfo ms = {};
+        ms.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+        ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        VkPipelineColorBlendAttachmentState ba = {};
+        ba.colorWriteMask = 0xf;
+        VkPipelineColorBlendStateCreateInfo cbs = {};
+        cbs.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, cbs.attachmentCount = 1;
+        cbs.pAttachments = &ba;
+        VkDynamicState dyn[2] = {VK_DYNAMIC_STATE_VIEWPORT_WITH_COUNT, VK_DYNAMIC_STATE_SCISSOR_WITH_COUNT};
+        VkPipelineDynamicStateCreateInfo ds = {};
+        ds.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, ds.dynamicStateCount = 2, ds.pDynamicStates = dyn;
+        VkFormat f = VK_FORMAT_R8G8B8A8_SRGB;
+        VkPipelineRenderingCreateInfo ri = {};
+        ri.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, ri.colorAttachmentCount = 1;
+        ri.pColorAttachmentFormats = &f;
+        VkGraphicsPipelineCreateInfo gi = {};
+        gi.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, gi.pNext = &ri, gi.stageCount = 2, gi.pStages = st;
+        gi.pVertexInputState = &vi, gi.pInputAssemblyState = &ia, gi.pViewportState = &vp, gi.pRasterizationState = &rs;
+        gi.pMultisampleState = &ms, gi.pColorBlendState = &cbs, gi.pDynamicState = &ds, gi.layout = hd.layout;
+        ok = vkCreateGraphicsPipelines(c->device, VK_NULL_HANDLE, 1, &gi, NULL, &hd.pipe) == VK_SUCCESS;
+    }
+    if (vs) vkDestroyShaderModule(c->device, vs, NULL);
+    if (fs) vkDestroyShaderModule(c->device, fs, NULL);
+    if (!ok) {
+        rt_log("fg: the HUD-less copy's draw could not be made: a blit copies the picture before the HUD, and the SDK "
+               "may take pixels where its encode differs from the game's for HUD");
+        hudless_draw_release(c);
+        hd.tried = true;
+        return false;
+    }
+    return hd.ok = true;
+}
+
+// The picture before the HUD into hl_srgb by a draw: the colour output's sRGB encode is the one the game's last draw
+// into the window texture goes through (see step 2 at the top). A view of the picture per frame, destroyed once the
+// GPU is past this submission (its image may go between frames).
+static bool hudless_draw(VkCommandBuffer cb, VkImage src, VkFormat fmt, uint32_t level, uint32_t layer, uint32_t w,
+                         uint32_t h) {
+    VkCtx *c = vk_ctx();
+    if (!g.hl_srgb_view || !hudless_pipeline(c)) return false;
+    VkImageViewCreateInfo vi = {};
+    vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, vi.image = src, vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vi.format = fmt, vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, level, 1, layer, 1};
+    VkImageView sv = VK_NULL_HANDLE;
+    if (vkCreateImageView(c->device, &vi, NULL, &sv) != VK_SUCCESS) return false;
+    VkRenderingAttachmentInfo ca = {};
+    ca.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, ca.imageView = g.hl_srgb_view;
+    ca.imageLayout = VK_IMAGE_LAYOUT_GENERAL, ca.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    VkRenderingInfo ri = {};
+    ri.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, ri.renderArea = {{0, 0}, {w, h}}, ri.layerCount = 1;
+    ri.colorAttachmentCount = 1, ri.pColorAttachments = &ca;
+    vkCmdBeginRendering(cb, &ri);
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, hd.pipe);
+    VkViewport v = {0, 0, (float)w, (float)h, 0, 1};
+    VkRect2D sc = {{0, 0}, {w, h}};
+    vkCmdSetViewportWithCount(cb, 1, &v);
+    vkCmdSetScissorWithCount(cb, 1, &sc);
+    VkDescriptorImageInfo ii = {VK_NULL_HANDLE, sv, VK_IMAGE_LAYOUT_GENERAL};
+    VkWriteDescriptorSet wr = {};
+    wr.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, wr.dstBinding = 0, wr.descriptorCount = 1;
+    wr.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, wr.pImageInfo = &ii;
+    rec_push(hd.push, cb, VK_PIPELINE_BIND_POINT_GRAPHICS, hd.layout, 0, 1, &wr);
+    vkCmdDraw(cb, 3, 1, 0, 0);
+    vkCmdEndRendering(cb);
+    full_barrier(cb);
+    vk_defer_view(sv);
+    return true;
+}
+
 extern "C" int vk_fg_hudless(VkCommandBuffer cb, VkImage src, VkFormat fmt, uint32_t level, uint32_t layer, uint32_t w,
                              uint32_t h, int hdr) {
     if (!g.prepared || g.failed) return 0;
@@ -705,7 +844,7 @@ extern "C" int vk_fg_hudless(VkCommandBuffer cb, VkImage src, VkFormat fmt, uint
     if (!images_for(cb, w, h, hf, hdr && hf != fmt)) return 0;
     vk_fg_mark(cb, FG_T_HL0);
     if (!hdr) {
-        blit_whole(cb, src, level, layer, g.hl_srgb.img, w, h);
+        if (!hudless_draw(cb, src, fmt, level, layer, w, h)) blit_whole(cb, src, level, layer, g.hl_srgb.img, w, h);
         copy_whole(cb, g.hl_srgb.img, 0, 0, g.hl[g.k].img, w, h);
     } else if (hf == fmt) {
         copy_whole(cb, src, level, layer, g.hl[g.k].img, w, h);

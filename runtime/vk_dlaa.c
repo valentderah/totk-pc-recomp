@@ -2024,6 +2024,7 @@ static void hud_copy(VkExec *ex, const VkExecTarget *p) {
     vk_exec_barrier(ex);   // what drew the picture is done
     vk_fg_hudless(ex->cb, p->image, p->format, p->level, p->base_layer, p->width, p->height, D.fg_hdr);
     ex->recorded += 4;
+    vk_exec_draw_new_cb(ex);   // the copy's draw bound a pipeline, a descriptor and the viewport of its own
 }
 
 void vk_dlaa_hud(VkExec *ex) {

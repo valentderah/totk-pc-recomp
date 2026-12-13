@@ -227,6 +227,7 @@ static void oq_cb(void *arg) {
         while (j < s->n && j - i < 64 && s->q[j] == s->q[j - 1] + 1) j++;
         // The fence has passed, so a query that is still unavailable will not become available: waiting would block the
         // completion thread, and with it every later callback, for good. It counts as visible (one sample).
+        uint64_t t0 = kern_now_ns();
         VkResult r = vkGetQueryPoolResults(dev, oq_pool, s->q[i], j - i, sizeof v, v, 2 * sizeof v[0],
                                            VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
         if (r != VK_SUCCESS && r != VK_NOT_READY) {
@@ -234,6 +235,7 @@ static void oq_cb(void *arg) {
             rt_fatal("vk: occlusion query results failed (%d)", (int)r);
         }
         vkResetQueryPool(dev, oq_pool, s->q[i], j - i);
+        vk_wait_note(VKW_OQ_READ, kern_now_ns() - t0);
         for (uint32_t k = i; k < j; k++) {
             if (v[2 * (k - i) + 1]) sum += v[2 * (k - i)];
             else {
@@ -248,7 +250,11 @@ static void oq_cb(void *arg) {
     else {
         oq_count += sum;
         if (s->lost && !oq_count) oq_count = 1;
-        if (s->addr) write_counter(s->addr, oq_count);
+        if (s->addr) {
+            uint64_t t0 = kern_now_ns();
+            write_counter(s->addr, oq_count);
+            vk_wait_note(VKW_OQ_WRITE, kern_now_ns() - t0);
+        }
     }
     free(s);
 }
@@ -506,7 +512,7 @@ static int buffer_side(const VkExec *ex, const Sub *s, uint64_t addr, uint64_t *
                   (unsigned long long)addr, (unsigned long long)*size);
         return 0;
     }
-    VK_MEM_PICK(m);
+    VK_MEM_PICK(m, *size);
     *span = m;
     *c = (VkBufferImageCopy){.bufferOffset = m.offset, .bufferRowLength = (uint32_t)(row / (uint64_t)s->bpb) * (uint32_t)s->bw,
                              .bufferImageHeight = hb * (uint32_t)s->bh, .imageSubresource = sub_layers(s),
@@ -589,8 +595,8 @@ static void copy_b2b(VkExec *ex, const p_copy_b2b *p) {
         }
         uint64_t n = left < s.avail ? left : s.avail;
         if (n > d.avail) n = d.avail;
-        VK_MEM_PICK(s);
-        VK_MEM_PICK(d);
+        VK_MEM_PICK(s, n);
+        VK_MEM_PICK(d, n);
         VK_AHEAD_READ(s, src, n, VK_MUSE_COPY_SRC);
         VK_AHEAD_READ(d, dst, n, VK_MUSE_GPU_WRITE);
         if (s.buffer == d.buffer && s.offset < d.offset + n && d.offset < s.offset + n) {
@@ -632,7 +638,7 @@ static void clear_buf(VkExec *ex, const p_clear_buf *p) {
         uint64_t n = left < d.avail ? left : d.avail & ~3ull;
         if (!n) break;
         if (!started) vk_exec_pass_end(ex), vk_exec_barrier(ex), started = 1;
-        VK_MEM_PICK(d);
+        VK_MEM_PICK(d, n);
         VK_AHEAD_READ(d, dst, n, VK_MUSE_GPU_WRITE);
         vkCmdFillBuffer(ex->cb, d.buffer, d.offset, n, p->value);
         vk_mem_gpu_wrote(&d, n);

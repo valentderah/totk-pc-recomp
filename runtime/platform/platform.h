@@ -235,7 +235,7 @@ _Noreturn void plat_reexec(void);
 
 // A crash goes to fn, which reports it and must end the process. The write-fault hook above runs first.
 // - A fault in this executable's own code (an access violation, an illegal instruction, a division by zero, a stack
-//   overflow) is reported as it happens.
+//   overflow) is reported as it happens, on Windows with the return addresses on the faulting thread's stack.
 // - A fault in another module (a GPU driver, a system library) is reported only when nothing handles it: on Windows
 //   from the unhandled-exception filter, with the return addresses on the faulting thread's stack in every module, so
 //   the report shows which driver code failed and which host call ran into it; on Linux from the signal handler,
@@ -251,7 +251,7 @@ typedef struct {
     int access;                // the data access that faulted: 0 read, 1 write, 8 execute; -1 when not an access
     uint64_t addr;             // its address when access >= 0
     int nframes;               // return addresses, innermost first: for abort and invalid parameter (rip is frames[0])
-    uintptr_t frames[32];      // and for a fault in another module; 0 for a fault in this one
+    uintptr_t frames[32];      // and, on Windows, for a fault; 0 for a fault on Linux
     const char *frame_module[32];   // the module of each frame: NULL for this executable, "" for none
     uintptr_t frame_offset[32];     // each frame's offset in its module
     int frames_left_out;       // frames in other modules past the limit the walk keeps, so this executable's still fit
@@ -264,6 +264,7 @@ typedef struct {
 #define PLAT_GPR_NAMES {"rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", \
                         "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"}
 void plat_crash_hook(void (*fn)(const PlatCrash *c));
+uintptr_t plat_code_start(uintptr_t pc);   // start of the function in this executable holding pc; 0 unknown (Linux)
 int plat_mem_read(uint64_t addr, void *out, size_t n);    // copies n bytes, 0 instead of faulting on unmapped memory
 int plat_screen_size(int *w, int *h);                    // the primary display's current mode in pixels; 0 unknown
 int plat_mem_readable(uint64_t addr, uint64_t n);         // every page of [addr, addr + n) can be read; no fault

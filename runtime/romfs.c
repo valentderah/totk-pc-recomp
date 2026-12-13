@@ -243,11 +243,13 @@ static int overlay_load(const char *dir, int optional, int prio) {
     double t0 = now_s();
     while (fgets(line, sizeof line, m)) {
         if (line[0] == '#' || line[0] == '\n' || line[0] == '\r') continue;
-        char name[4096], sha[65], orig[65], hex[65];
+        char name[4096], sha[65], orig[65], hex[65], setting[64] = {0};
         unsigned long long size = 0;
-        need(sscanf(line, "%4095[^\t]\t%llu\t%64[0-9a-f]\t%64[0-9a-f-]", name, &size, sha, orig) == 4 &&
+        need(sscanf(line, "%4095[^\t]\t%llu\t%64[0-9a-f]\t%64[0-9a-f-]\t%63s", name, &size, sha, orig, setting) >= 4 &&
              strlen(sha) == 64 && (strlen(orig) == 64 || !strcmp(orig, "-")), "overlay manifest line");
         need(romfs_path_valid_relative(name), "overlay path");
+        // Only the port's own patch rows carry settings. Player overlays keep their normal precedence.
+        if (prio == 0 && !strcmp(setting, "ai_turn_fix") && !cfg_bool("TOTK_AI_TURN_FIX")) continue;
         uint64_t i = lower(name);
         int known = i < file_count && !strcmp(entry_name(entry(i)), name), add = !strcmp(orig, "-");
         if (!known && !add)
@@ -954,9 +956,12 @@ static void restbl_overlay(void) {
         char key[4200];
         restbl_key(o->name, key, sizeof key);
         int mc = ends_with(o->name, ".mc");
-        PlatFile *f = open_read(o->path);
-        uint64_t now = mc ? o->size : content_size(f, 0, o->size, o->name);
-        if (f) plat_file_close(f);
+        uint64_t now = o->size;
+        if (ends_with(o->name, ".zs")) {
+            PlatFile *f = open_read(o->path);
+            now = content_size(f, 0, o->size, o->name);
+            if (f) plat_file_close(f);
+        }
         uint32_t entry_size, want;
         if (o->index != ADDED) {
             if (!restbl_get(base, key, &entry_size)) continue;   // the game sizes it without the table (streamed)
@@ -1032,8 +1037,9 @@ static void *plain_mod_heapdef(size_t *n, const char **who) {
     }
     return NULL;
 }
-static void heapdef_overlay(void) {
-    if (!res_heap_extra_kib() && !res_tex_heap_extra_bytes() && !res_grass_heap_extra_kib()) return;
+static int heapdef_overlay(void) {
+    if (!res_heap_extra_kib() && !res_tex_heap_extra_bytes() && !res_grass_heap_extra_kib()
+        && !draw_distance_actor_heap_extra_kib()) return 0;
     static const char keeps[] = "the game keeps its own resolution";
     Overlay *base;
     size_t n;
@@ -1049,9 +1055,12 @@ static void heapdef_overlay(void) {
             rt_log("RomFS: %s: the game's own HeapDef with the mod's texture heap growth in place of the mod's table",
                    mods_at(base->mod - 1)->name);
     }
-    int ok = in && res_heapdef_build(in, n, &out, &out_n);
+    int actor_grown = 0;
+    int ok = in && res_heapdef_build(in, n, &out, &out_n, &actor_grown);
     free(in);
-    if (ok && serve_generated(HEAPDEF, base, out, out_n, "resolution", "grown heaps", keeps)) res_heapdef_served();
+    if (!ok || !serve_generated(HEAPDEF, base, out, out_n, "resolution", "grown heaps", keeps)) return 0;
+    res_heapdef_served();
+    return actor_grown;
 }
 
 // The player camera's pack with its stick speeds multiplied by TOTK_STICK_SENS (camera_speed.c). The base is an
@@ -1069,6 +1078,51 @@ static void camera_overlay(void) {
     free(in);
     free(dic);
     if (ok && serve_generated(CAMPACK, base, out, out_n, "camera", "camera speed", keeps)) cam_pack_served();
+}
+
+// Draw Distance: TOTK_DRAW_DISTANCE scales static actor radii in RSDB/ActorInfo.Product.*.rstbl.byml.zs
+// and widens the LOD middle band in Pack/ResidentCommon.pack.zs. The base is the RomFS original
+// (or a mod's pack if it replaces one of them); the dictionary is Pack/ZsDic.pack.zs.
+// The actor table uses zs.zsdic, the LOD pack uses pack.zsdic; the dict ID is matched automatically.
+#define ACTORINFO_PATTERN "RSDB/ActorInfo.Product."
+#define RESIDENT_COMMON "Pack/ResidentCommon.pack.zs"
+
+static int find_actorinfo_index(void) {
+    for (uint64_t i = 0; i < file_count; i++) {
+        const char *n = entry_name(entry(i));
+        if (!strncmp(n, ACTORINFO_PATTERN, strlen(ACTORINFO_PATTERN)) &&
+            strstr(n, ".rstbl.byml.zs"))
+            return (int)i;
+    }
+    return -1;
+}
+
+static void draw_distance_overlay(int actor_grown) {
+    if (!draw_distance_actor_heap_extra_kib()) return;
+    static const char keeps[] = "the game keeps its own draw distances";
+    Overlay *base, *dic_base;
+    size_t dn, n, out_n;
+    void *dic = read_served("Pack/ZsDic.pack.zs", &dic_base, &dn, keeps);
+    if (!dic) return;
+
+    int actor_idx = find_actorinfo_index();
+    if (!actor_grown) {
+        rt_log("draw_distance: actor radii unchanged because the actor heap could not be grown");
+    } else if (actor_idx < 0) {
+        rt_log("draw_distance: no ActorInfo table in RomFS");
+    } else {
+        const char *name = entry_name(entry((uint64_t)actor_idx));
+        void *in = read_served(name, &base, &n, keeps), *out;
+        if (in && draw_distance_pack_build(name, 1, in, n, dic, dn, &out, &out_n))
+            serve_generated(name, base, out, out_n, "draw_distance", "actor distances", keeps);
+        free(in);
+    }
+
+    void *in = read_served(RESIDENT_COMMON, &base, &n, keeps), *out;
+    if (in && draw_distance_pack_build(RESIDENT_COMMON, 0, in, n, dic, dn, &out, &out_n))
+        serve_generated(RESIDENT_COMMON, base, out, out_n, "draw_distance", "LOD scale", keeps);
+    free(in);
+    free(dic);
 }
 
 // The button prompts' folders (input_prompts_folder) and whether each had a manifest next to romfs-index.bin at start;
@@ -1301,8 +1355,9 @@ static void overlay_init(void) {
     layout_overlay(port_layout, out[0], out[1], wide);
     restbl_overlay();
     lw_count_end(LW_FILES);
-    heapdef_overlay();
+    int actor_grown = heapdef_overlay();
     camera_overlay();
+    draw_distance_overlay(actor_grown);
     added_init();
     if (noverlay) qsort(overlays, noverlay, sizeof *overlays, overlay_order);
     for (size_t k = 1; k < noverlay; k++)   // overlay_contest left one per file; the generated ones replace in place
@@ -1529,7 +1584,7 @@ static int layout_cached(const char *dir, const char *rel, const char *original_
     if (!m) return 0;
     int ok = 0;
     while (!ok && fgets(line, sizeof line, m)) {
-        char name[4096], sha[65], orig[65], hex[65];
+        char name[4096], sha[65], orig[65], hex[65], setting[64] = {0};
         unsigned long long size = 0;
         if (line[0] == '#' || sscanf(line, "%4095[^\t]\t%llu\t%64[0-9a-f]\t%64[0-9a-f]", name, &size, sha, orig) != 4 ||
             strcmp(name, rel) || strcmp(orig, original_sha) || !romfs_path_valid_relative(name) ||
