@@ -1068,6 +1068,7 @@ int input_pad_stick_percent(double pct[2]) {
 static uint64_t g_buttons_last;   // the merged buttons of the last poll (input_buttons_last)
 
 static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
+    int keyboard_items = 0;
     uint64_t b = 0;
     int32_t sl[2] = {0, 0}, sr[2] = {0, 0};
     plat_mutex_lock(&lock);
@@ -1129,7 +1130,9 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
             // The quick save and quick load keys are quicksave's while it is on (quicksave.c): they reach no binding
             // then, and do nothing while the settings menu or a text entry is open
             if (quicksave_on()) quicksave_keys(down, !g_menu && !g_block);
-            if (cap && !g_menu && !g_block) gameplay_tweaks_prepare_keys(down, b);
+            // With the camera and wheel controls off, A/D item selection still works without grabbing the mouse.
+            keyboard_items = !cap && !g_menu && !g_block && mouse_sens_get() == 0 && !gameplay_tweaks_capture_needed();
+            if (keyboard_items || (cap && !g_menu && !g_block)) gameplay_tweaks_prepare_keys(down, b);
             else gameplay_tweaks_reset();
             b |= input_map_buttons(down);
             int32_t k[2];
@@ -1176,7 +1179,8 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
     script_apply(&script_seen, sl, sr);
     b |= script_seen;
     wheel_route(&b, sl, sr);
-    gameplay_tweaks_apply(__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), input_gameplay_active(), &b, &sl[0], &sl[1], &sr[0], &sr[1]);
+    gameplay_tweaks_apply(__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), keyboard_items || input_gameplay_active(),
+                          &b, &sl[0], &sl[1], &sr[0], &sr[1]);
     rec_apply(b, sl, sr);
     // Minus and Plus held together (gamepad or keys) open or close the menu and never reach the game
     static int combo_held;
