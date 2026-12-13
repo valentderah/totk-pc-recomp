@@ -12,7 +12,7 @@
 // instead: +0 ratio = seconds * 30, +4 seconds (1.4.3: +8 interval = seconds * 60, the producer's nominal interval
 // before its half-step coefficient), the moving average of the last 5 display intervals, at most 1/15 s
 // (slower frames slow the game down, as on the console) and at least 1/240 s, so a higher frame-rate cap only changes
-// the pacer (frame_step_cap_ns, TOTK_FPS_LIMIT). The set cloth gives hair and cloth the same clock and needs realtime.
+// the pacer (frame_step_cap_ns, TOTK_FPS_LIMIT). Hair and cloth follow the game step in either mode.
 //
 // The floor: with a shorter step (ratio below 0.125) 1.4.3 aborts within seconds of some save loads (issue #241, a
 // 280 Hz monitor): Havok's hkDefaultMemoryImpl reports "Out of memory" for the buffer the physics pre-solve (profiler
@@ -53,6 +53,10 @@
 #include "gfx.h"
 #include "host.h"
 #include "layout.h"
+#include "cloth_step.h"
+#if __has_include("patches.h")
+#include "patches.h"
+#endif
 #include "platform/platform.h"
 
 #define STEP_SAMPLES 5
@@ -61,6 +65,7 @@
 #define STEP_FIRST_S (1.0 / 60.0)
 #define STEP_MIN_S (1.0 / 240.0)   // shortest step; a shorter one makes the game's physics run out of memory
 
+static int realtime_step;
 static _Atomic uint64_t *step_word;   // patch page +0: ratio (low float), seconds (high float)
 static double step_now = STEP_FIRST_S;   // the step the patch page holds: what the game steps each frame
 static _Atomic uint32_t *step_interval;   // patch page +8: seconds * 60 (patches-v143.txt realtime)
@@ -79,6 +84,34 @@ static void step_store(float seconds) {
     atomic_store_explicit(step_interval, iv, memory_order_release);
 }
 
+#ifdef RT_PATCH_PAGE
+static int garment_mesh(uint64_t context) {
+    uint64_t instance = LD64(context + 0x10);
+    if (!instance) return 0;
+    uint64_t data = LD64(instance + 0x18);
+    if (!data) return 0;
+    uint64_t name = LD64(data + 0x18) & ~UINT64_C(1);   // hkStringPtr ownership bit
+    if (!name || !mem_guest_readable(name, 32)) return 0;
+    const char *s = (const char *)(uintptr_t)name;
+    return cloth_panel(s);
+}
+
+void f_7003adfb50(Cpu *c) {
+    unsigned type = LD32(c->x[25] + 0x24);
+    if (!cloth_step_link(type)) return;
+    if (!step_word || LD8(c->x[23] + 0x2b) || LD32(c->x[19] + 0x178) != 1) return;
+    uint32_t bits = (uint32_t)atomic_load_explicit(step_word, memory_order_acquire);
+    float ratio, dt, strength;
+    memcpy(&ratio, &bits, sizeof ratio);
+    memcpy(&dt, (const void *)(uintptr_t)(c->x[19] + 0x190), sizeof dt);
+    ratio = cloth_step_ratio(ratio, dt);
+    if (!ratio || ratio >= 1.f || !garment_mesh(c->x[21])) return;
+    memcpy(&strength, &c->v[0], sizeof strength);
+    strength *= ratio * ratio;
+    memcpy(&c->v[0], &strength, sizeof strength);
+}
+#endif
+
 static void frame_limit_live(void);
 
 void frame_step_init(void) {
@@ -87,26 +120,28 @@ void frame_step_init(void) {
         rt_log("frame rate: no patch table, shipping 30 fps whole-vsync steps");
         return;
     }
-    if (!rt_patch_enabled(realtime) && rt_patch_enabled(cloth)) {
-        rt_patch_disable(cloth);
-        rt_log("frame rate: cloth clock off, it needs the real-time step (TOTK_REALTIME=0)");
-    }
+#ifdef RT_PATCH_PAGE
+    if (rt_game_version == 143 && cloth >= 0)
+        rt_register_host(RT_PATCH_PAGE + 0xb50, f_7003adfb50);
+#endif
+    if (cloth >= 0) rt_patch_switch(cloth, 1);
+    realtime_step = rt_patch_enabled(realtime);
     int climb = rt_patch_set("climb");   // reads the page's frame ratio, written only with the real-time step
     if (climb >= 0 && !rt_patch_enabled(realtime) && rt_patch_enabled(climb)) {
         rt_patch_disable(climb);
         rt_log("frame rate: climb speed fix off, it needs the real-time step (TOTK_REALTIME=0)");
     }
-    if (rt_patch_enabled(realtime)) {
+    if (realtime_step || cloth >= 0) {
         step_word = (_Atomic uint64_t *)rt_patch_page();
         step_interval = (_Atomic uint32_t *)((uint8_t *)rt_patch_page() + 8);
-        step_store((float)STEP_FIRST_S);
+        step_store(realtime_step ? (float)STEP_FIRST_S : 1.f / 30.f);
     }
     frame_limit_live();   // TOTK_FPS_LIMIT decides the set fps60 from the start
     rt_log("frame rate: present interval %s, %s", rt_patch_enabled(fps60) ? "1..3 (above 30 fps)" : "2..3 (shipping 30 fps)",
-           step_word ? "real-time step (5-frame average of display intervals, at most 1/15 s)" : "whole-vsync steps");
+           realtime_step ? "real-time step (5-frame average of display intervals, at most 1/15 s)" : "whole-vsync steps");
 }
 
-int frame_step_realtime(void) { return step_word != NULL; }
+int frame_step_realtime(void) { return realtime_step; }
 
 // The frame limit (menu, TOTK_FPS_LIMIT, live): any whole rate from 30 to 240, or display (the
 // refresh rate of the window's monitor, at most 240). A higher number gives 240, the rate of the shortest step the
@@ -148,7 +183,7 @@ static void frame_limit_live(void) {
     limit_hz = hz;
     if (fps60_set == -2) fps60_set = rt_patch_set("fps60");
     if (fps60_set >= 0) rt_patch_switch(fps60_set, hz != 30);
-    if ((hz > 60 || hz == 0) && !step_word)
+    if ((hz > 60 || hz == 0) && !realtime_step)
         rt_log("frame rate: limits above 60 need the real-time step (TOTK_REALTIME=1); 60 fps");
     else if (hz) rt_log("frame rate: limit %d fps", hz);
     else if (gfx_window_refresh_hz() > 0) rt_log("frame rate: limit at the monitor's refresh rate (%.3f Hz now)", gfx_window_refresh_hz());
@@ -195,7 +230,7 @@ double frame_step_limit_hz(void) {
     if (hz < 0) return 0;
     double r = hz ? hz : gfx_window_refresh_hz();
     if (r < LIMIT_MIN_HZ) r = 60;
-    return !step_word && r > 60 ? 60 : r > LIMIT_MAX_HZ ? LIMIT_MAX_HZ : r;
+    return !realtime_step && r > 60 ? 60 : r > LIMIT_MAX_HZ ? LIMIT_MAX_HZ : r;
 }
 
 // ---- TOTK_TRACE=perf speed lines
@@ -259,7 +294,7 @@ static void speed_report(uint64_t now, double step, int interval) {
         memcpy(last_pos, p, sizeof p);
         last_pos_ns = now;
     }
-    if (step_word)
+    if (realtime_step)
         rt_log("fps: %llu frames in %.3f s (%.1f fps), %.3f s game stepped, speed %.3f; interval 1/2/3+ %llu/%llu/%llu%s",
                (unsigned long long)win_frames, wall, (double)win_frames / wall, win_game, win_game / wall,
                (unsigned long long)win_hist[1], (unsigned long long)win_hist[2], (unsigned long long)win_hist[3], pos);
@@ -278,7 +313,7 @@ static _Atomic uint64_t game_us;   // game time stepped since the first present 
 static uint64_t presents;
 
 int64_t frame_step_world_us(void) { return atomic_load_explicit(&world_us, memory_order_relaxed); }
-double frame_step_now_s(void) { return step_word ? step_now : 1.0 / 60; }
+double frame_step_now_s(void) { return realtime_step ? step_now : 1.0 / 60; }
 uint64_t frame_step_ticks(void) { return atomic_load_explicit(&game_us, memory_order_relaxed) * 60 / 1000000; }
 
 static void world_clock(double dt, double step) {
@@ -293,7 +328,7 @@ static void world_clock(double dt, double step) {
         atomic_store_explicit(&world_us, 0, memory_order_relaxed);
         return;
     }
-    if (!step_word) step = dt > STEP_MAX_S ? STEP_MAX_S : dt;   // whole-vsync steps: the display time stands in
+    if (!realtime_step) step = dt > STEP_MAX_S ? STEP_MAX_S : dt;   // whole-vsync steps: the display time stands in
     atomic_store_explicit(&world_us, w + (int64_t)(step * 1e6 + 0.5), memory_order_relaxed);
 }
 
@@ -301,9 +336,9 @@ void frame_step_present(uint64_t display_ns, int interval) {
     frame_limit_live();
     // Account for the step the presented frame ran with, before publishing the next one. A reset keeps
     // the previous step on the patch page, so timed and untimed input must both count it.
-    double game = step_word ? step_now : (interval > 0 ? interval : 1) / 60.0;
+    double game = realtime_step ? step_now : (interval > 0 ? interval : 1) / 60.0;
     double dt = last_ns ? (double)(display_ns - last_ns) * 1e-9 : 0;
-    if (step_word && last_ns) {
+    if (realtime_step && last_ns) {
         if (dt > STEP_RESET_S || dt < 0.001) {
             sample_count = sample_next = 0;
         } else {
@@ -318,6 +353,7 @@ void frame_step_present(uint64_t display_ns, int interval) {
         }
     }
     last_ns = display_ns;
+    if (!realtime_step && step_word) step_store((float)game);
     atomic_store_explicit(&game_us, atomic_load_explicit(&game_us, memory_order_relaxed) + (uint64_t)(game * 1e6 + 0.5),
                           memory_order_relaxed);
     world_clock(dt, game);
