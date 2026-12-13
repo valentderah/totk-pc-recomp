@@ -210,10 +210,12 @@ int probe_window(void) {
     vk_mem_shutdown();
     vk_shutdown();
     long errors = vk_validation_errors_total();
+    char validation[64];
+    vk_validation_summary(validation, errors);
     if (errors) {
-        printf("probe-window: FAILED (%ld validation errors)\n", errors);
+        printf("probe-window: FAILED (%s)\n", validation);
         return 1;
     }
-    printf("probe-window: passed (%d frames, %ld validation errors, vsync %.1f Hz)\n", FRAMES, errors, rate);
+    printf("probe-window: passed (%d frames, %s, vsync %.1f Hz)\n", FRAMES, validation, rate);
     return 0;
 }
