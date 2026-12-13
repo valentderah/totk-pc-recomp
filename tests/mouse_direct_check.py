@@ -16,12 +16,12 @@ HARNESS = r'''
 #include "mouse_direct.c"
 const int rt_game_version = TEST_GAME_VERSION;
 static int raw_x, raw_y, takes, captured=1, foreground=1, allowed=1, mode=1, patched=1, selecting;
+unsigned cfg_version(void) { return mode + 2 * patched; }
 static float ratio=0.5f;
 static uint64_t now=1000000000;
 static GuestFn hook, activity_hook, begin_hook, angles_hook, hand_hook, load_hook, state_hook;
 const char *cfg_get(const char *key) { (void)key; return mode ? "direct" : "stick"; }
 const char *cfg_value(const char *key) { return cfg_get(key); }
-unsigned cfg_version(void) { return (unsigned)mode; }
 double cfg_double(const char *key) { (void)key; return 1; }
 int rt_patch_set(const char *s) { return strcmp(s,"mouse_direct") ? -1 : 0; }   // no fov / aspect set: 16:9, 50 deg
 int rt_patch_enabled(int s) { (void)s; return patched; }
@@ -1011,7 +1011,7 @@ int main(int argc,char **argv) {
     color_preset_key(keys,1);
     keys[KEY_F9]=1; color_preset_key(keys,1); assert(color_steps==2);
     // A backend reports a new capture even if the foreground/capture loss fell between polls.
-    state=2; capture_test=1; script_state=1; script_n=0; binds_seen=cfg_version();
+    state=2; capture_test=1; script_state=1; script_n=0; binds_ready=1; binds_seen=cfg_version();
     live_foreground=1; live_mouse=1; live_click=0;
     uint64_t merged=0; int32_t axes[4];
     poll_merged(&merged,&axes[0],&axes[1],&axes[2],&axes[3]);
