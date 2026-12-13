@@ -123,17 +123,35 @@ def install(folder, tag, asset, pid, result):
             # build-cache have no ownership marker and may be a player's own Setup.
             images = cache / 'update-appimages'
             marker = images / '.totk-download'
-            try:
-                images.mkdir()
-            except FileExistsError:
+            if images.exists() or images.is_symlink():
                 if images.is_symlink() or marker.is_symlink() or not marker.is_file():
                     raise ValueError('unrecognized AppImage download directory')
             else:
-                marker.touch(exist_ok=False)
-            setup = images / 'update-1.AppImage'
-            active = os.environ.get('APPIMAGE')
-            if active and Path(active).resolve() == setup.resolve():
-                setup = images / 'update-2.AppImage'
+                # Publish the directory and its ownership marker together.
+                stage = Path(tmp) / 'images'
+                stage.mkdir()
+                (stage / marker.name).touch()
+                stage.rename(images)
+
+            # Desktop shortcuts may not inherit APPIMAGE. The first line of rebuild.txt
+            # is the executable to preserve (steps.py write_rebuild_command).
+            protected = set()
+            if env.get('APPIMAGE'):
+                protected.add(Path(env['APPIMAGE']).resolve())
+            try:
+                with (cache / 'rebuild.txt').open(encoding='utf-8') as command:
+                    exe = command.readline().rstrip('\r\n')
+            except FileNotFoundError:
+                exe = ''
+            if exe:
+                protected.add((folder / exe).resolve())
+            # Two slots normally suffice. A separate running Setup can occupy the other.
+            for slot in range(1, 4):
+                setup = images / f'update-{slot}.AppImage'
+                if setup.resolve() not in protected:
+                    break
+            else:
+                raise ValueError('no free AppImage download slot')
             package.chmod(0o755)
             package.replace(setup)
             for name in ('APPIMAGE', 'APPDIR', 'ARGV0', 'PYTHONPATH', 'TCL_LIBRARY', 'TK_LIBRARY'):
