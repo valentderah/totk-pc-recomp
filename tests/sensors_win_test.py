@@ -1,7 +1,7 @@
 """Exercise the Windows ROG Ally (RC71L) sensor fallback helpers in runtime/sensors_win.c (#1796).
 
 Compiles runtime/sensors_win.c with Clang and runs pure unit checks (axis mapping, unit scaling,
-BIOS product matching, gyro staleness window, and pad fallback gating) without requiring RC71L
+BIOS product matching, gyro staleness, fallback gating and subscription lifetime) without requiring RC71L
 hardware or game files.
 
 Run: python tests/sensors_win_test.py --cc <clang> --out build/<new-directory>
@@ -16,7 +16,8 @@ DRIVER = r'''
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include "sensors_win.h"
+// Exercise the private cache without starting a live WinRT watcher.
+#include "sensors_win.c"
 
 void rt_log(const char *fmt, ...) { (void)fmt; }
 
@@ -64,6 +65,24 @@ int main(void) {
     check(win_sensors_pad_needs_fallback(0x054c, 0x0ce6, 0.0f, 0.0f) == 0,
           "DualSense controller skips RC71L fallback");
 
+    reset_samples(1);
+    samples[0] = (SensorSample){{0, 9.8f, 0}, 1000};
+    samples[1] = (SensorSample){{1, 2, 3}, 1000};
+    check(!win_sensors_read(0, acc, gyro) && last_request_ms == 0,
+          "disabled motion neither reads cached data nor renews the watcher");
+    check(read_samples(1300, acc, gyro) && acc[1] == 9.8f && gyro[0] == 0,
+          "rest suppression preserves gravity during a live subscription");
+    SensorSub accel_sub = {0}, gyro_sub = {0};
+    stop_sensors(&accel_sub, &gyro_sub);
+    check(!accepting_samples && !read_samples(4000, acc, gyro),
+          "idle watcher has no readings before resubscription");
+    reset_samples(1);
+    samples[1] = (SensorSample){{4, 5, 6}, 4100};
+    check(!read_samples(4100, acc, gyro), "new gyro cannot pair with old gravity");
+    samples[0] = (SensorSample){{9.8f, 0, 0}, 4110};
+    check(read_samples(4110, acc, gyro) && acc[0] == 9.8f && gyro[0] == 4,
+          "motion resumes with two fresh readings");
+
     puts("Windows sensor fallback checks passed");
     return 0;
 }
@@ -88,7 +107,7 @@ def main():
     exe = out / 'sensors_win_test.exe'
     cmd = [args.cc, '-std=c11', '-Wall', '-Wextra', '-Werror',
            '-I', str(root / 'runtime'),
-           str(root / 'runtime/sensors_win.c'), str(driver),
+           str(driver),
            '-ladvapi32', '-lm', '-o', str(exe)]
     res = subprocess.run(cmd)
     if res.returncode:

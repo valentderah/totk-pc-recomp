@@ -1610,7 +1610,7 @@ static void pad_main(void *arg) {
             SDL_Gamepad *src = motion_source();
             if (src && sensors_ready(src)) {
                 have = sensor_win
-                           ? win_sensors_read(a, g)
+                           ? win_sensors_read(input_motion_enabled(), a, g)
                            : (SDL_GetGamepadSensorData(src, SDL_SENSOR_ACCEL, a, 3) &&
                               SDL_GetGamepadSensorData(src, SDL_SENSOR_GYRO, g, 3));
             }
