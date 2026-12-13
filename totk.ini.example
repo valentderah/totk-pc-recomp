@@ -479,6 +479,9 @@
 # audio_device = default
 
 [input]
+# Ignore physical keyboard and mouse gameplay input while a gamepad is connected. F1 and F10 still work.
+# Disconnecting the gamepad restores keyboard and mouse controls. Changes while the game runs.
+# gamepad_only = 0
 # Gamepad motion controls (0 = off) and vibration (0 = off).
 # motion = 1
 # Gyro bias calibration (1 = on): the Controls tab's "Calibrate gyro" row measures the controller's resting drift over
