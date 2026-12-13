@@ -195,6 +195,24 @@ def main():
     weak = temporal(ctx, temp, depth, ao, past, 0.9 * 2 * 10 / 38)
     assert 1 <= weak[10, 10, 1] < 2, weak[10, 10]
     print("Stable history, disocclusion and weak history passed")
+    # The last sample on an odd axis sits one pixel from its neighbour. Give
+    # it a distinct age to detect interpolation with that neighbour at rest.
+    for height, width in ((51, 76), (52, 75), (51, 75), (1, 1)):
+        plane = np.full((height, width), 10.0)
+        mask = np.full(((height + 1) // 2, (width + 1) // 2), 0.5)
+        prior = temporal(ctx, temp, plane, mask, np.zeros((*mask.shape, 4))).copy()
+        prior[-1, :, 1] += 3
+        prior[:, -1, 1] += 4
+        still = temporal(ctx, temp, plane, mask, prior)
+        np.testing.assert_allclose(still[:, :, 1], prior[:, :, 1] + 1, atol=0.001)
+        # Reproject the corner halfway to its neighbour on each odd axis.
+        if width > 1 and width % 2:
+            moved = temporal(ctx, temp, plane, mask, prior, shift=-10 / width)
+            np.testing.assert_allclose(moved[-1, -1, 1], prior[-1, -2:, 1].mean() + 1, atol=0.001)
+        if height > 1 and height % 2:
+            moved = temporal(ctx, temp, plane, mask, prior, shift_y=-10 / height)
+            np.testing.assert_allclose(moved[-1, -1, 1], prior[-2:, -1, 1].mean() + 1, atol=0.001)
+    print("Odd-sized temporal borders passed")
     check_turn(ctx, temp)
     # Project the last sample just outside each edge. Its filter footprint still
     # touches the image, but it must not inherit any of the border's history.

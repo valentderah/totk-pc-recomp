@@ -101,6 +101,10 @@ void main() {
             vec2 ndc = clip / -seen.z;
             vec2 at = (ndc + 1.0) * 0.5 * pc.viewport.zw + pc.viewport.xy;   // pixel coordinates, centres at +0.5
             vec2 h = (at - 1.5) * 0.5;                                      // half-resolution sample q sits at 2q + 1.5
+            // On an odd axis the last sample is clamped to the final pixel. Its spacing
+            // from the previous sample is one pixel, so interpolate over that shorter interval.
+            vec2 odd = vec2(ivec2(pc.size.xy) & 1);
+            h += 0.5 * odd * clamp(at - (pc.size.xy - 1.5), 0.0, 1.0);
             ivec2 base = ivec2(floor(h));
             vec2 f = h - vec2(base);
             float tolerance = min(0.25, 0.03 + 0.015 * -seen.z);
