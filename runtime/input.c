@@ -63,8 +63,7 @@ static volatile int32_t pad_layout_shown = -1;   // pad_layout for the menu (any
 // Controller, a Steam Deck or a DualSense under Steam Input gives no gyro. steam_reveal keeps the list here and clears
 // the hint: the buttons and sticks still come from the virtual pad (scan_pads skips the listed devices, so Steam's
 // remapping holds and nothing is read twice), and only the sensors come from the real controller (motion_source).
-enum { STEAM_HIDDEN_MAX = 64 };
-static uint16_t steam_hidden[STEAM_HIDDEN_MAX][2];   // vendor, product
+static uint16_t (*steam_hidden)[2];   // vendor, product
 static int steam_hidden_n;
 static SDL_Gamepad *motion_extra;    // the hidden controller opened for its sensors only, NULL none
 static int pad_hidden;               // the open gamepad is a controller Steam hid (scan_pads' fallback)
@@ -493,7 +492,15 @@ static void stick(SDL_GamepadAxis ax, SDL_GamepadAxis ay, float dead, int32_t ou
 static void steam_reveal(void) {
     const char *e = getenv("SDL_GAMECONTROLLER_IGNORE_DEVICES");
     if (!e || !*e || !cfg_bool("TOTK_MOTION")) return;
-    for (const char *s = e; *s && steam_hidden_n < STEAM_HIDDEN_MAX;) {
+    // Clearing SDL's hint exposes the whole list. Keep every pair for the lifetime of the gamepad thread,
+    // or leave the hint intact so Steam still owns the buttons if allocation fails.
+    if (steam_hidden) return;
+    size_t count = 1;
+    for (const char *s = e; *s; s++)
+        if (*s == ',') count++;
+    steam_hidden = calloc(count, sizeof *steam_hidden);
+    if (!steam_hidden) return;
+    for (const char *s = e; *s;) {
         unsigned v, p;
         int used = 0;
         if (sscanf(s, " %x/%x%n", &v, &p, &used) == 2 && used > 0) {
@@ -506,7 +513,11 @@ static void steam_reveal(void) {
         if (!c) break;
         s = c + 1;
     }
-    if (!steam_hidden_n) return;
+    if (!steam_hidden_n) {
+        free(steam_hidden);
+        steam_hidden = NULL;
+        return;
+    }
     // The environment outranks a hint of normal priority, so this one overrides it
     SDL_SetHintWithPriority(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES, "", SDL_HINT_OVERRIDE);
     rt_log("input: Steam Input hides %d controller type(s); buttons stay on Steam's virtual gamepad, motion is read "
