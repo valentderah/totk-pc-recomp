@@ -320,9 +320,16 @@ static BOOL CALLBACK startup_monitor(HMONITOR mon, HDC dc, LPRECT rect, LPARAM d
     return TRUE;
 }
 
-// Keep the title bar reachable even if the requested client area is larger than the work area.
-static int centered(int start, int end, int size) {
-    return start + (end - start > size ? (end - start - size) / 2 : 0);
+// An oversized window can overlap a neighbouring monitor more than the one we picked. Fullscreen
+// would then follow it there. Allow for the frame at both the system DPI and the final window DPI.
+static void place_startup(RECT work, int cw, int ch, int *ow, int *oh, int *x, int *y) {
+    int bw = *ow - cw, bh = *oh - ch;
+    int width = work.right - work.left, height = work.bottom - work.top;
+    wsys_fit_client(width - bw, height - bh, &cw, &ch);
+    *ow = cw + bw;
+    *oh = ch + bh;
+    *x = work.left + (width - *ow) / 2;
+    *y = work.top + (height - *oh) / 2;
 }
 
 static void window_main(void *arg) {
@@ -350,8 +357,7 @@ static void window_main(void *arg) {
     if (m.wanted > 0) {
         EnumDisplayMonitors(NULL, NULL, startup_monitor, (LPARAM)&m);
         if (m.found) {
-            x = centered(m.work.left, m.work.right, ow);
-            y = centered(m.work.top, m.work.bottom, oh);
+            place_startup(m.work, cw, ch, &ow, &oh, &x, &y);
         } else rt_log("gfx: startup_monitor %d unavailable, using desktop placement", m.wanted);
     }
     g_hwnd = CreateWindowExW(0, wc.lpszClassName, L"TotK Recomp", WND_STYLE, x, y, ow, oh, NULL,
@@ -369,8 +375,7 @@ static void window_main(void *arg) {
         plat_xchg32(&g_dpi, (int32_t)GetDpiForWindow(g_hwnd));
         outer_size(g_hwnd, cw, ch, &ow, &oh);
         if (m.found) {
-            x = centered(m.work.left, m.work.right, ow);
-            y = centered(m.work.top, m.work.bottom, oh);
+            place_startup(m.work, cw, ch, &ow, &oh, &x, &y);
             rt_log("gfx: startup_monitor %d: opening at %d,%d", m.wanted, x, y);
         }
         SetWindowPos(g_hwnd, HWND_BOTTOM, x, y, ow, oh, (m.found ? 0 : SWP_NOMOVE) | SWP_NOACTIVATE | SWP_SHOWWINDOW);

@@ -28,3 +28,17 @@ void gfx_cfg_window_size(int *w, int *h);  // TOTK_WINDOW_SIZE, the default when
 static inline int wsys_monitor_number(int primary, int *secondary) {
     return primary ? 1 : 2 + (*secondary)++;
 }
+
+// Only for an explicit startup monitor. Keep the saved client size and aspect ratio when fitting the window.
+static inline void wsys_fit_client(int max_w, int max_h, int *w, int *h) {
+    if (max_w <= 0 || max_h <= 0 || (*w <= max_w && *h <= max_h)) return;
+    if ((long long)*w * max_h > (long long)*h * max_w) {
+        *h = (int)((long long)*h * max_w / *w);
+        *w = max_w;
+    } else {
+        *w = (int)((long long)*w * max_h / *h);
+        *h = max_h;
+    }
+    if (*w < 1) *w = 1;
+    if (*h < 1) *h = 1;
+}
