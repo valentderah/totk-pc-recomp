@@ -123,6 +123,16 @@ static int script_time(double value, double unit, uint64_t *out) {
     return 1;
 }
 
+// Parse in a wider type before narrowing. A long is only 32 bits on Windows.
+static int script_int(char **cursor, int32_t *out) {
+    char *end;
+    long long value = strtoll(*cursor, &end, 10);
+    if (end == *cursor || value < INT32_MIN || value > INT32_MAX) return 0;
+    *cursor = end;
+    *out = (int32_t)value;
+    return 1;
+}
+
 static void script_load(void) {
     script_state = 1;
     const char *path = cfg_get("TOTK_INPUT_SCRIPT");
@@ -148,26 +158,30 @@ static void script_load(void) {
             rt_log("input: script line %d: invalid event time", ln);
             continue;
         }
-        long a, b;
+        char *args = line + off;
         double c = 0;
         if (!strcmp(name, "QUICKSAVE") || !strcmp(name, "QUICKLOAD")) {
             e.stick = name[5] == 'S' ? 5 : 6, e.hold = 1;   // once, as quicksave's keys
             snprintf(e.text, sizeof e.text, "%s", name);
         } else if (!strcmp(name, "WHEEL")) {
-            if (sscanf(line + off, "%ld", &a) != 1) { rt_log("input: script line %d: WHEEL needs notches", ln); continue; }
-            e.stick = 4, e.x = (int32_t)a, e.hold = 1;   // one turn, never held
+            if (!script_int(&args, &e.x)) { rt_log("input: script line %d: WHEEL needs notches", ln); continue; }
+            e.stick = 4, e.hold = 1;   // one turn, never held
             snprintf(e.text, sizeof e.text, "WHEEL %d", e.x);
         } else if (!strcmp(name, "MOUSE") || !strcmp(name, "LSTICK") || !strcmp(name, "RSTICK")) {
-            int n = sscanf(line + off, "%ld %ld %lf", &a, &b, &c);
-            if (n < 2) { rt_log("input: script line %d: %s needs x y [hold]", ln, name); continue; }
-            e.stick = name[0] == 'M' ? 3 : name[0] == 'L' ? 1 : 2; e.x = (int32_t)a; e.y = (int32_t)b;
+            e.stick = name[0] == 'M' ? 3 : name[0] == 'L' ? 1 : 2;
+            if (!script_int(&args, &e.x) || !script_int(&args, &e.y) ||
+                (e.stick != 3 && (e.x < -STICK_MAX || e.x > STICK_MAX || e.y < -STICK_MAX || e.y > STICK_MAX))) {
+                rt_log("input: script line %d: invalid %s coordinates", ln, name);
+                continue;
+            }
+            sscanf(args, "%lf", &c);
             if (e.stick == 3) e.hold = 1;   // a displacement, never a held speed
             snprintf(e.text, sizeof e.text, "%s %d %d", name, e.x, e.y);
         } else {
             for (size_t i = 0; i < sizeof script_buttons / sizeof *script_buttons; i++)
                 if (!strcmp(name, script_buttons[i].name)) e.bit = script_buttons[i].bit;
             if (e.bit < 0) { rt_log("input: script line %d: unknown button %s", ln, name); continue; }
-            sscanf(line + off, "%lf", &c);
+            sscanf(args, "%lf", &c);
             snprintf(e.text, sizeof e.text, "%s", name);
         }
         if (!isfinite(c) || (c > 0 && !script_time(c, unit, &e.hold)) || e.hold > UINT64_MAX - e.at) {
