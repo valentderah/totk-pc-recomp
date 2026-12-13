@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "host.h"
+#include "pltdirect.h"
 
 #define MAX_HOSTFN 4096   // dispatch.c holds HOST_CAP / 2 host functions
 #define MAX_ADDED 64
@@ -100,6 +101,10 @@ void hostfn_add_override(const char *name, GuestFn fn) {
 
 static void hostfn_entry(Cpu *c);
 
+// runtime/pltdirect.h names the window's slots with its own constants, so that generated code needs no host.h
+_Static_assert(RT_PLT_HOSTFN_BASE == RT_HOSTFN_BASE && RT_PLT_HOSTFN_SLOTS == RT_RET_HOST - RT_HOSTFN_BASE,
+               "pltdirect.h and host.h disagree on the host-function window");
+
 static uint64_t slot_addr(int i) { return RT_HOSTFN_BASE + 16ull * (uint64_t)i; }
 
 uint64_t hostfn_register(const char *name, GuestFn fn) {
@@ -128,6 +133,14 @@ const char *hostfn_name(uint64_t addr) {
     uint64_t i = (addr - RT_HOSTFN_BASE) >> 4;
     if ((addr & 15) || i >= (uint64_t)nslots) return NULL;
     return slots[i].name;
+}
+
+// The crash report's host frames: a frame in a registered host function names the guest call it serves. A linear scan,
+// run only there.
+const char *hostfn_name_of_code(uintptr_t fn) {
+    for (int i = 0; fn && i < nslots; i++)
+        if ((uintptr_t)slots[i].fn == fn) return slots[i].name;
+    return NULL;
 }
 
 __attribute__((noinline, noreturn, cold)) static void bad_entry(Cpu *c) {
@@ -191,6 +204,10 @@ static void hostfn_entry(Cpu *c) {
     __attribute__((musttail)) return s->fn(c);
 }
 
+// A PLT stub bound at lift time whose GOT word is a window slot (pltdirect.h RT_PLT_DIRECT): the same entry that
+// dispatch_slow reaches for these addresses.
+void rt_hostfn_entry(Cpu *c) { __attribute__((musttail)) return hostfn_entry(c); }
+
 // A guest jump to the rt_call return sentinel: guest code used x30 as data, which a lifted RET never does.
 static void return_sentinel(Cpu *c) {
     rt_fatal("guest code jumped to the host return address %#llx (x0 %#llx)", (unsigned long long)RT_RET_HOST,
@@ -204,6 +221,7 @@ void hostfn_seal(void) {
     sealed = 1;
     int n = rt_linked_modules(mods, 16);
     rt_dispatch_init(mods, n);
+    rt_plt_check();   // the GOT slots as ldr_load bound them
 }
 
 uint64_t hostfn_calls(void) {

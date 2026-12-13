@@ -914,7 +914,7 @@ static void drop_calls(cmd_t *o) {
 // ---------- recording buffer hand-over (TOTK_ENDHAND)
 // EndRecording copies each finished recording out of the command buffer's recording buffer into a block of its own
 // (flatten_recording): on 1.4.3 the game's main thread spent about 0.3 ms a frame in that memcpy (islands, before calls
-// by reference). With TOTK_ENDHAND (default 0; ab: in the B blocks; check: on, and verified) a recording that fills its
+// by reference). With TOTK_ENDHAND (default 1; ab: in the B blocks; check: on, and verified) a recording that fills its
 // buffer goes over as it stands: the buffer becomes the copy, with the prefix in the rec_off bytes kept free in front of
 // the records, and the command buffer takes another buffer for its next recording (pool_take_fit, else a new one of the
 // same size). EndRecording then walks the records once (copy_finish: pins, calls, checks) and copies nothing.
@@ -942,7 +942,7 @@ static void drop_calls(cmd_t *o) {
 // (by reason) with their KiB, the slack of the handed-over blocks, where the replacement buffers came from; then the live
 // handed-over copies and their slack, buffers left to another object, and the check's counts.
 #define HAND_MIN ((size_t)32 << 10)
-static int endhand_mode = -1, endhand_count;   // rt_knob("ENDHAND") once read; count: the counters run
+static int endhand_mode = -1, endhand_count;   // rt_knob("ENDHAND") once read; count: the endhand line runs
 enum { EH_HAND, EH_OFF, EH_SMALL, EH_SPARSE, EH_BIG, EH_FOREIGN, EH_NOMEM, EH_N };
 static const char *const eh_why[EH_N] = {"handed over", "off (A blocks)", "small", "sparse", "too large",
                                           "another object's", "no memory"};
@@ -950,8 +950,8 @@ static uint64_t eh_n[EH_N], eh_bytes[EH_N];          // recordings and their rec
 static uint64_t eh_slack, eh_fit, eh_new, eh_lost;  // slack handed over; replacements pooled and new; buffers lost
 static uint64_t eh_checks, eh_mismatch;             // TOTK_ENDHAND=check
 
-static void endhand_set(int mode, int check) {
-    endhand_count = mode != 0;
+static void endhand_set(int mode, int check, int count) {
+    endhand_count = count;
     nvn_endhand_checking = check;
     rec_off = mode ? sizeof(copy_prefix) : 0;
     __atomic_store_n(&endhand_mode, mode, __ATOMIC_RELEASE);
@@ -964,10 +964,10 @@ static void endhand_init(void) {
     int m = check ? 1 : rt_knob("ENDHAND", "0");
     if (m) rt_log("nvn: end hand-over (TOTK_REC_COPY): EndRecording hands a recording buffer its records fill over as the copy%s",
                   m == 2 ? " in the B blocks (TOTK_AB)" : check ? ", every handed-over copy checked" : "");
-    endhand_set(m, check);
+    endhand_set(m, check, m && cfg_is_set("TOTK_ENDHAND"));   // on by default (cfg.c GROUPS): the line only when set
 }
 
-void nvn_endhand_force(int mode, int check) { endhand_set(mode, check); }
+void nvn_endhand_force(int mode, int check) { endhand_set(mode, check, mode != 0); }
 
 void nvn_endhand_stats(nvn_endhand_counts *out) {
     uint64_t copied = 0;
@@ -1235,7 +1235,7 @@ NVN_API(nvnCommandBufferIsRecording) { ret_x(c, cmd_of(c)->recording != 0); }
 // (Ryujinx, 1.0.0) and 88 in their port, whose larger sizes doubled a renderer's pool and ran its private heap dry
 // (NULL write crash near Zora's Domain). 1.4.3 calls in recordings it queries every frame (copies were not seen).
 //
-// TOTK_MAINCOPY (default 0; ab: in the B blocks): a call goes by reference instead, as one OP_CALL record naming the
+// TOTK_MAINCOPY (default 1; ab: in the B blocks): a call goes by reference instead, as one OP_CALL record naming the
 // called copy, which then lives until no copy or recording names it (copy_prefix.refs). That takes away the copy here
 // and the second one of the same bytes when the caller's recording is flattened at EndRecording, both on the game's
 // threads. Only copies that stay unchanged after their EndRecording go by reference: none with deferred binds
@@ -1270,7 +1270,7 @@ static int maincopy_on(void) {
         const char *e = cfg_get("TOTK_MAINCOPY");
         int check = e && !strcmp(e, "check");
         m = check ? 1 : rt_knob("MAINCOPY", "0");
-        maincopy_count = e != NULL;
+        maincopy_count = cfg_is_set("TOTK_MAINCOPY");   // on by default (cfg.c GROUPS): the counters only when set
         nvn_maincopy_checking = check;
         if (m) rt_log("nvn: calls by reference (TOTK_REC_COPY): CallCommands of a recording without deferred binds or fence syncs goes by "
                       "reference%s", m == 2 ? " in the B blocks (TOTK_AB)" : check ? ", every called copy checked" : "");

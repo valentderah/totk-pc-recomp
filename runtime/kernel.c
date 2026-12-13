@@ -1398,6 +1398,17 @@ void kern_chain_cpu(uint64_t *main_ns, uint64_t *workers_ns) {
     *main_ns = (uint64_t)(m / cyc_per_ns), *workers_ns = (uint64_t)(w / cyc_per_ns);
 }
 
+// The sampling profiler (prof_win.c) labels a sampled thread as a guest thread with this list; it copies the tids under
+// G from its own thread, between samples, so it never holds G while another thread is suspended.
+int kern_guest_tids(uint32_t *tid, int max) {
+    int n = 0;
+    lock();
+    for (RtThread *t = g_all; t && n < max; t = t->all)
+        if (t->tid) tid[n++] = t->tid;
+    unlock();
+    return n;
+}
+
 void kern_sched_report(uint64_t frame) {
     static uint64_t last;
     typedef struct {
@@ -2321,6 +2332,25 @@ void kern_signal_system_event(uint64_t ev) {
         wh = se_find(ev);
     }
     kern_event_signal(wh);
+}
+
+// For a host thread that kept an event pointer the guest may have destroyed since (the amiibo menu and timer signal
+// the nfp events, which the game destroys and attaches again): signals ev only while it is bound, its state byte is
+// set and its kept writable handle still names an event, else drops the signal. Checked and signalled under G:
+// nn::os::DestroySystemEvent zeroes the state byte first and then closes the handles, each close under G, so a set
+// byte read under G means the handles are still open until the signal is done. kern_signal_system_event would stop
+// the game on a handle closed between its check and its signal.
+int kern_signal_bound_system_event(uint64_t ev) {
+    uint32_t wh = se_find(ev);
+    if (!wh) return 0;
+    lock();
+    Event *e = se_live(ev) ? h_peek(wh, O_EVENT_W) : NULL;
+    if (e) {
+        e->signaled = 1;
+        wake_sync_waiters();
+    }
+    unlock();
+    return e != NULL;
 }
 
 // ---- fibers

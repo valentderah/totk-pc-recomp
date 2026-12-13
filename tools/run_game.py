@@ -45,7 +45,7 @@ def busy():
     return count('totk.exe') + count('ninja.exe')
 
 
-def keep_in_background(proc):
+def keep_in_background(proc, stop):
     """Push the game window behind the user's windows as soon as it appears, for builds older than
     TOTK_BACKGROUND_WINDOW."""
     user32 = ctypes.windll.user32
@@ -63,9 +63,9 @@ def keep_in_background(proc):
         return True
 
     callback = enum_proc(match)
-    while proc.poll() is None and not found:
+    while proc.poll() is None and not found and not stop.is_set():
         user32.EnumWindows(callback, 0)
-        time.sleep(0.05)
+        stop.wait(0.05)
     for hwnd in found:
         user32.SetWindowPos(hwnd, 1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)   # HWND_BOTTOM; NOSIZE | NOMOVE | NOACTIVATE
 
@@ -166,11 +166,11 @@ WORLD_CLOCK = b'world clock starts'   # runtime/frame_rate.c logs it at the firs
 STUCK_RC = 124
 
 
-def watch_load(proc, log, timeout, stuck):
+def watch_load(proc, log, timeout, stuck, stop):
     """Stop the game when the log shows no world clock `timeout` seconds after launch: the run sits on the title or the
     "Load this save file?" dialog and would hold the machine and the run lock for nothing."""
     deadline, pos, tail = time.time() + timeout, 0, b''
-    while proc.poll() is None:
+    while proc.poll() is None and not stop.is_set():
         try:
             with open(log, 'rb') as r:
                 r.seek(pos)
@@ -185,7 +185,7 @@ def watch_load(proc, log, timeout, stuck):
             stuck.append(True)
             stop_process(proc)
             return
-        time.sleep(2)
+        stop.wait(2)
 
 
 def stop_process(proc):
@@ -251,14 +251,24 @@ def main():
                 start = time.time()
                 proc = subprocess.Popen(args, cwd=exe_dir, env=env, stdout=f, stderr=subprocess.STDOUT)
                 stuck = []
+                stop_threads = threading.Event()
+                bg_thread = None
+                watch_thread = None
                 try:
                     if not a.show:
-                        threading.Thread(target=keep_in_background, args=(proc,), daemon=True).start()
+                        bg_thread = threading.Thread(target=keep_in_background, args=(proc, stop_threads), daemon=True)
+                        bg_thread.start()
                     if a.load_timeout > 0:
-                        threading.Thread(target=watch_load, args=(proc, log, a.load_timeout, stuck), daemon=True).start()
+                        watch_thread = threading.Thread(target=watch_load, args=(proc, log, a.load_timeout, stuck, stop_threads), daemon=True)
+                        watch_thread.start()
                     rc = proc.wait()
                 finally:
                     stop_process(proc)
+                    stop_threads.set()
+                    if watch_thread is not None:
+                        watch_thread.join(timeout=5)
+                    if bg_thread is not None:
+                        bg_thread.join(timeout=5)
                 if stuck:
                     rc = STUCK_RC
                     f.write(f'run_game: no world clock {a.load_timeout:.0f} s after launch, stopped (stuck on the title '

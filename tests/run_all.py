@@ -50,6 +50,8 @@ def interp(venv):
 TESTS = {
     # ---- no game files, no build ----
     'flags_check':              ('.venv', 'cc', [], 'compiles the CPU flag helpers with clang'),
+    'fpform_check':             ('.venv', 'cc', [], 'compiles the FP helpers in both forms with clang'),
+    'vk_fault_report_test':     ('system', 'cc+vkheaders', ['--cc', '<cc>'], 'checks device loss with a mock driver'),
     'excl_mt':                  ('.venv', 'cc', [], 'compiles the threaded exclusive-monitor harness with clang'),
     'check_isa_test':           ('.venv', None, [], ''),
     'build_command_test':       ('.venv', 'ninja', [], 'checks command arguments through Ninja'),
@@ -78,6 +80,7 @@ TESTS = {
     'frame_world_check':        ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the production world-clock player walk'),
     'ipc_probe_check':          ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the IPC probe helpers with forced kernel failures'),
     'sync_ahead_check':         ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the production sync-ahead wait selection'),
+    'grass_writeback_check':    ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the grass map fence write-back with a simulated GPU'),
     'loadwin_pace':             ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the loading window into a harness'),
     'pgo_test':                 ('.venv', None, [], ''),
     'patches_v110_check':       ('.venv', 'cc', [], 'compiles synthetic patch contracts for comparison with Unicorn'),
@@ -196,6 +199,11 @@ def resolve(needs):
             p = find_cc()
             if p is None: missing.append('no clang (MSYS2 UCRT64 on Windows)')
             else: vals['<cc>'] = str(p)
+        elif need == 'vkheaders':
+            if '<cc>' not in vals: continue
+            probe = subprocess.run([vals['<cc>'], '-E', '-x', 'c', '-'], capture_output=True,
+                                   input=b'#include <vulkan/vulkan_core.h>\n#ifndef VK_EXT_device_fault\n#error old headers\n#endif\n')
+            if probe.returncode: missing.append('no Vulkan headers with VK_EXT_device_fault')
         elif need == 'ninja':
             p = MSYS_BIN / 'ninja.exe'
             if not (WIN and p.is_file()):
