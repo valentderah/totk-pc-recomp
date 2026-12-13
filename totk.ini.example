@@ -447,7 +447,7 @@
 
 [discord]
 # Rich Presence: "Playing TotK Recomp" with the play time in your Discord status while the game runs, through the
-# local IPC of a running Discord client. 1 = on; the Menu tab of the settings menu (F1) switches it too, and the
+# local IPC of a running Discord client. 1 = on; the Game tab of the settings menu (F1) switches it too, and the
 # change reaches the presence thread at once.
 # discord_rpc = 0
 # The application whose name and artwork the status shows. The default is the project's own application,
