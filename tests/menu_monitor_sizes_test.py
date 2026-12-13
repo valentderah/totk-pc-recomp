@@ -56,6 +56,14 @@ int main() {
     screen(1280,800,"4000x2200");
     assert(has(window,"1920x1080") && has(window,"4000x2200") && has(window,"1280x800"));
     assert(!has(window,"7680x4320") && game==presets);
+    screen(1440,2560,"1920x1080");
+    assert(has(window,"1440x2560") && game==presets);
+    screen(5120,1080,"1920x1080");
+    assert(has(window,"5120x1080") && game==presets);
+    screen(1920,1440,"1920x1080");
+    assert(game.back()=="1920x1440");
+    screen(6400,1800,"1920x1080");
+    assert(game.back()=="6400x1800");
     screen(1365,767,"1920x1080");
     assert(has(window,"1365x767") && game==presets);
     screen(8000,4500,"1920x1080");

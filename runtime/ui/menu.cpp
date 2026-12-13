@@ -613,7 +613,8 @@ static void row_output_res(int mw, int mh) {
     const char *names[N + 1], *vals[N + 1];
     int n = N;
     // resolution.c rounds odd dimensions down. Only offer an exact match.
-    bool offer = mw >= 1280 && mh >= 720 && mw <= 7680 && mh <= 4320 && !(mw & 1) && !(mh & 1);
+    bool offer = mw >= 1280 && mh >= 720 && mw <= 7680 && mh <= 4320 && !(mw & 1) && !(mh & 1) &&
+                 3 * mw >= 4 * mh && 9 * mw <= 32 * mh;
     for (int i = 0; i < N; i++) {
         int w = 0, h = 0;
         vals[i] = presets[i];
