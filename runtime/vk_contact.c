@@ -7,8 +7,8 @@
 // linear depth and darkens the scene colour where the ray passes behind nearby geometry: the small shadows at feet,
 // under stones and in grass that the shadow maps are too coarse for. Surfaces turned away from the sun are left alone:
 // they get no direct light to take away, and the colour the composite wrote already holds their ambient light and fog.
-// The same pass can apply ambient occlusion from nearby geometry in all directions, independent of sunlight.
-// It uses the same camera and depth inputs and runs before transparencies and post-processing.
+// Replacement AO writes the shadow pre-pass before lighting samples it. The game's SSAO shader marks the pixels
+// it would shade. Contact shadows still read the separate lighting target after the composite.
 //
 // vk_contact_plan decides that in replay order and vk_contact_exec records it: a chunked replay's scan
 // plans the march (vk_exec.c scan_contact) and the chunk that holds its op records it.
@@ -68,7 +68,9 @@ static struct {
     VkSampler sampler;
     VkExecTarget scene, depth;         // the last G-buffer's scene colour and linear depth
     VkExecTarget sun;                  // this frame's half-resolution lighting target (is_lighting); no img: none seen
-    int native_pending;                // the lighting pass armed a native AO job: it runs before the target is read
+    int native_pending;                // the game's SSAO pass armed a native AO job: it runs before the target is read
+    VkExecJob ao_job;                  // saved at the SSAO draw, emitted when its target is no longer bound
+    uint64_t scene_frame, ao_frame;     // only use this frame's G-buffer, once per frame
     uint64_t sun_frame;                // gfx_counters.frames when sun was taken: it serves that frame only
     int sun_missing;                   // the last march had no sun visibility
     unsigned sun_frames, sun_lines;    // marches since the visibility was last found or lost; log lines written
@@ -465,32 +467,33 @@ static int is_lighting(const VkExec *ex) {
 }
 
 // Why a draw's target cannot take the native AO pass: 0 it can, else the first condition that fails (ao_target_names).
-enum { AOT_NATIVE, AOT_SSAO, AOT_OFF, AOT_DEBUG, AOT_TARGETS, AOT_FORMAT, AOT_STORAGE, AOT_N };
+enum { AOT_NATIVE, AOT_SSAO, AOT_OFF, AOT_DEBUG, AOT_FORMAT, AOT_STORAGE, AOT_UNPLANNED, AOT_N };
 static const char *const ao_target_names[AOT_N] = {
-    "native", "game SSAO selected or a Vulkan mode not ready", "strength 0", "RTAO debug view", "not 8 colour targets",
-    "colour target 0 is not RGBA8 UNORM level 0", "colour target 0 has no storage usage (restart after choosing the mode)"};
+    "native", "game SSAO selected or a Vulkan mode not ready", "strength 0", "RTAO debug view",
+    "colour target 0 is not RGBA8 UNORM level 0", "colour target 0 has no storage usage (restart after choosing the mode)",
+    "no matching AO job, keeping game SSAO"};
 
 static int ao_target_check(const VkExec *ex) {
     const VkExecTarget *t = &ex->color[0];
     if (ex->ao.mode == AO_SSAO) return AOT_SSAO;
     if (!(ex->ao.strength > 0)) return AOT_OFF;
     if (ex->ao.mode == AO_RTAO && vk_rtao_debug()) return AOT_DEBUG;
-    if (ex->pass_ncolor != 8) return AOT_TARGETS;
     if (t->format != VK_FORMAT_R8G8B8A8_UNORM || !t->img || t->level) return AOT_FORMAT;
     if (!(t->img->usage & VK_IMAGE_USAGE_STORAGE_BIT)) return AOT_STORAGE;
     return AOT_NATIVE;
 }
-
-// The game shader writes visibility in blue only on the path that runs its eight taps.
-int vk_ao_native_target(const VkExec *ex) { return ao_target_check(ex) == AOT_NATIVE; }
 
 // Each draw of the game's SSAO shader (gfx_shader_is_game_ssao), from the replay: the log names the outcome whenever it
 // changes, and counts them every 3600 such draws. A Vulkan AO mode that looks like the game's SSAO shows here as draws
 // that kept the game's own AO, with the reason.
 static struct { int last; unsigned lines, n[AOT_N], total; } AOD = {.last = -1};
 
-void vk_ao_note_draw(const VkExec *ex) {
+void vk_ao_note_draw(VkExec *ex) {
     int r = ao_target_check(ex);
+    if (r == AOT_NATIVE) {
+        ex->ao_native = ex->chunked ? ex->ao_pos == ex->pos : vk_ao_plan_draw(ex);
+        if (!ex->ao_native) r = AOT_UNPLANNED;
+    }
     __atomic_add_fetch(&AOD.n[r], 1, __ATOMIC_RELAXED);
     int prev = __atomic_exchange_n(&AOD.last, r, __ATOMIC_RELAXED);
     if (prev != r && __atomic_add_fetch(&AOD.lines, 1, __ATOMIC_RELAXED) <= 64) {
@@ -501,8 +504,8 @@ void vk_ao_note_draw(const VkExec *ex) {
     if (__atomic_add_fetch(&AOD.total, 1, __ATOMIC_RELAXED) % 3600 == 0) {
         unsigned n[AOT_N];
         for (int k = 0; k < AOT_N; k++) n[k] = __atomic_load_n(&AOD.n[k], __ATOMIC_RELAXED);
-        rt_log("vk: game SSAO draws so far: %u native, %u game SSAO or not ready, %u off, %u debug, %u other targets",
-               n[AOT_NATIVE], n[AOT_SSAO], n[AOT_OFF], n[AOT_DEBUG], n[AOT_TARGETS] + n[AOT_FORMAT] + n[AOT_STORAGE]);
+        rt_log("vk: game SSAO draws so far: %u native, %u game SSAO or not ready, %u off, %u debug, %u other or unplanned",
+               n[AOT_NATIVE], n[AOT_SSAO], n[AOT_OFF], n[AOT_DEBUG], n[AOT_FORMAT] + n[AOT_STORAGE] + n[AOT_UNPLANNED]);
     }
 }
 
@@ -520,18 +523,31 @@ static uint64_t frame_now(void) {
 
 static int contact_job(const VkExec *ex, int native, VkExecJob *j);
 
+// Called in submission order, either by the scan or by the sequential draw. Match the shader, since the game
+// reuses attachments and the eight-target lighting pass comes too late to replace the shadow pre-pass.
+int vk_ao_plan_draw(const VkExec *ex) {
+    uint64_t frame = frame_now();
+    if (ao_target_check(ex) != AOT_NATIVE || !C.c4 || !C.scene.img || C.scene_frame != frame ||
+        C.ao_frame == frame || C.native_pending) return 0;
+    const VkExecTarget *t = &ex->color[0];
+    if (!((t->width * 4 == C.scene.width && t->height * 4 == C.scene.height) ||
+          (t->width * 2 == C.scene.width && t->height * 2 == C.scene.height))) return 0;
+    if (!contact_job(ex, 1, &C.ao_job)) return 0;
+    C.ao_frame = frame;
+    C.native_pending = 1;
+    return 1;
+}
+
 int vk_contact_plan(const VkExec *ex, int pass, VkExecJob *j) {
     if (!C.strength && (ex->ao.mode == AO_SSAO || ex->ao.strength == 0.0f)) {
         C.pending = C.native_pending = 0;
         return 0;
     }
-    // Finish the lighting attachment before any following pass or copy can sample it. The
-    // scan can revisit one pass for every draw; keep it armed while its attachment is bound.
-    int lighting = pass && is_lighting(ex);
+    // Keep the job pending across draws using the same attachment, then run it before the first consumer.
     int emit = 0;
-    if (C.native_pending && !(lighting && ex->color[0].image == C.sun.image)) {
+    if (C.native_pending && (!pass || ex->color[0].image != C.ao_job.sun.image || C.ao_frame != frame_now())) {
         C.native_pending = 0;
-        emit = contact_job(ex, 1, j);
+        if (C.ao_frame == frame_now()) *j = C.ao_job, emit = 1;
     }
     if (pass) {
         const VkExecTarget *scene, *depth;
@@ -548,13 +564,12 @@ int vk_contact_plan(const VkExec *ex, int pass, VkExecJob *j) {
             // freed once the submissions of that frame are done (vk_texture.c destroy_tex, nvn_pins_sweep).
             int same = C.sun.img && C.sun_frame == frame_now() && C.scene.image == scene->image &&
                        C.depth.image == depth->image;
-            C.scene = *scene, C.depth = *depth;
+            C.scene = *scene, C.depth = *depth, C.scene_frame = frame_now();
             if (!same) C.sun = (VkExecTarget){0};
             return emit;
         }
-        if (lighting) {
+        if (is_lighting(ex)) {
             C.sun = ex->color[0], C.sun_frame = frame_now();
-            C.native_pending = C.c4 && vk_ao_native_target(ex);
             return emit;
         }
         if (is_composite(ex)) {
@@ -568,11 +583,12 @@ int vk_contact_plan(const VkExec *ex, int pass, VkExecJob *j) {
 }
 
 static int contact_job(const VkExec *ex, int native, VkExecJob *j) {
-    // This frame's lighting target, or none: one from an earlier frame may be freed already. The native AO job writes
-    // into it and leaves it for the contact shadows' march after the composite, which takes it.
-    VkExecTarget sun = C.sun_frame == frame_now() ? C.sun : (VkExecTarget){0};
+    // This frame's target, or none: one from an earlier frame may be freed already. The native AO job writes the game's
+    // SSAO target; the contact shadows' march after the composite reads the lighting target's sun visibility.
+    VkExecTarget sun = native ? ex->color[0]
+                              : C.sun_frame == frame_now() ? C.sun : (VkExecTarget){0};
     if (!native) C.sun = (VkExecTarget){0};
-    else if (!sun.img) return 0;
+    else if (!sun.img) return 0;   // native: .sun carries the game's SSAO target, which the job writes
     const float *u = (const float *)(uintptr_t)C.c4;
     float lx = -u[44 * 4 + 0], ly = -u[44 * 4 + 1], lz = -u[44 * 4 + 2], ll = sqrtf(lx * lx + ly * ly + lz * lz);
     float px = u[7 * 4 + 0], py = u[8 * 4 + 1], zfar = u[14 * 4 + 1];
@@ -641,11 +657,11 @@ void vk_contact_exec(VkExec *ex, const VkExecJob *j) {
     memcpy(pcv, j->pc, sizeof j->pc);
     pcv[16] = j->znear;
     if (!sun) pcv[3] = 0.0f;   // contact shadows need this frame's sun visibility; the AO below does not
-    if (j->native_ao && pcv[14] > 0.0f) {   // once per mode: the native pass reaches the game's lighting target
+    if (j->native_ao && pcv[14] > 0.0f) {   // once per mode: the native pass reaches the game's SSAO target
         static unsigned logged;
         unsigned bit = 1u << ex->ao.mode;
         if (!(__atomic_fetch_or(&logged, bit, __ATOMIC_RELAXED) & bit))
-            rt_log("vk: %s writes its occlusion into the game's %ux%u lighting target (blue, where the game's SSAO runs)",
+            rt_log("vk: %s writes its occlusion into the game's %ux%u SSAO target (blue)",
                    ao_names[ex->ao.mode], j->sun.width, j->sun.height);
     }
     if (vk_rtao_render(ex, j, in, out)) {   // RTAO wrote the occlusion: the pass below adds only contact shadows

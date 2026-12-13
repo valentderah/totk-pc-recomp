@@ -727,7 +727,7 @@ void vk_rtao_new_frame(void) {
     game_rtao.active = NULL;
     game_rtao.rendered = 0;
     uint32_t frames = game_rtao.world_composites + game_rtao.world_fallbacks;
-    if (frames - game_rtao.reported < 60) return;
+    if (!(rt_trace & RT_TRACE_PERF) || frames - game_rtao.reported < 60) return;
     game_rtao.reported = frames;
     rt_log("vk: RTAO gameplay: %u composites, %u XeGTAO fallbacks, peak %u captured triangles of %llu asked for "
            "(%u frames at the cap), %u cutout of %llu (%u frames at the cap), %u with temporal history",
@@ -1003,7 +1003,7 @@ int vk_rtao_render(VkExec *ex, const VkExecJob *job, VkImageView in, VkImageView
     if (world && !game_rtao.world_composites) {
         rt_log("vk: RTAO composited %u opaque and %u cutout triangles at %ux%u (%s)", frame->triangles, frame->cutout,
                frame->width, frame->height,
-               job->native_ao ? "into the game's lighting target" : fp16 ? "over the RGBA16F scene" : "over the R11G11B10F scene");
+               job->native_ao ? "into the game's SSAO target" : fp16 ? "over the RGBA16F scene" : "over the R11G11B10F scene");
     }
     frame->history_ok = temporal;
     if (temporal) {

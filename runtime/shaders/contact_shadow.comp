@@ -268,9 +268,12 @@ void main() {
     ivec2 px = ivec2(gl_GlobalInvocationID.xy);
     if (px.x >= int(pc.size.x) || px.y >= int(pc.size.y)) return;
 #ifdef NATIVE_AO
-    // One invocation owns each half-resolution lighting texel. XeGTAO's full tile barrier is above.
-    if (any(equal(px & 1, ivec2(0)))) return;
-    ivec2 dst = px / 2;
+    // One invocation owns each texel of the game's SSAO target, which is a half or a quarter of the scene in each axis:
+    // the scene pixel nearest the texel's centre. XeGTAO's full tile barrier is above.
+    ivec2 step = max(ivec2(pc.size.xy) / imageSize(scene), ivec2(1));
+    if (any(notEqual(px % step, step / 2))) return;
+    ivec2 dst = px / step;
+    if (any(greaterThanEqual(dst, imageSize(scene)))) return;
     vec4 lighting = imageLoad(scene, dst);
     if (round(lighting.b * 255.0) != 254.0) return;
     float d = texelFetch(lin_depth, px, 0).x;

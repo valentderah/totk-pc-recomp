@@ -446,7 +446,8 @@ static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init) {
         (ff & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) && w >= 640 && vk_contact_enabled())
         usage |= VK_IMAGE_USAGE_STORAGE_BIT;
     if (f.vk == VK_FORMAT_R8G8B8A8_UNORM && type == VK_IMAGE_TYPE_2D && layers == 1 && samples == 1 &&
-        w >= 320 && (usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) && (ff & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) &&
+        // The SSAO pre-pass can be a quarter of a 640-wide G-buffer.
+        w >= 160 && (usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) && (ff & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) &&
         vk_contact_enabled())
         usage |= VK_IMAGE_USAGE_STORAGE_BIT;
     VkImageCreateFlags flags = ds ? 0 : VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;   // format-reinterpreting views

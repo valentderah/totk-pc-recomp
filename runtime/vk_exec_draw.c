@@ -2281,6 +2281,12 @@ static VkDescriptorBufferInfo ssbo_info(VkExec *ex, int st, const GfxShaderRes *
     return zero_info(max);
 }
 
+// Use the scan's existing program table. A first encounter without a translation keeps game SSAO.
+int vk_exec_scan_ssao(const VkExec *s) {
+    const GfxShader *fs;
+    return s->prog && wt_find(prog_serial(s), NVN_STAGE_FS, &fs) && gfx_shader_is_game_ssao(fs);
+}
+
 int vk_exec_draw_writes(const VkExec *s, int dispatch, uint64_t (*out)[2], int max) {
     if (!s->prog) return 0;
     static const int gfx[] = {NVN_STAGE_VS, NVN_STAGE_FS}, cs[] = {NVN_STAGE_CS};
@@ -3028,7 +3034,7 @@ static void support_in(const VkExec *ex, float in[SUP_IN]) {
     in[1] = ex->in_pass && ex->has_vp ? ex->vp[0][3] * k : (float)ex->pass_h;
     in[2] = ex->point_size > 0 ? ex->point_size : 1.0f;
     pcss_cascades(ex, in + 3);
-    in[11] = vk_ao_native_target(ex) ? -1.0f / 255.0f : 0.25f * ex->ao.strength;
+    in[11] = ex->ao_native ? -1.0f / 255.0f : 0.25f * ex->ao.strength;
     in[12] = ex->ao.mode == AO_SSAO ? ex->ao.radius : 1.0f;
 }
 
@@ -5902,6 +5908,7 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
         vk_exec_pass_begin(ex);
         ex->fr.barrier_undone++;
     }
+    ex->ao_native = 0;
     if (gfx_shader_is_game_ssao(fs)) vk_ao_note_draw(ex);
     uint32_t fbl = feedback_prepare(ex, fs);
     uint8_t fb = (uint8_t)((fbl & 0xff ? 1 : 0) | (fbl & 0x100 ? 2 : 0)), dmw = (uint8_t)(nvn_depth_minus_w() != 0);

@@ -28,8 +28,11 @@ void main() {
     ivec2 px = ivec2(gl_GlobalInvocationID.xy), size = ivec2(pc.size.xy);
     if (any(greaterThanEqual(px, size))) return;
 #ifdef NATIVE_AO
-    if (any(equal(px & 1, ivec2(0)))) return;
-    ivec2 dst = px / 2;
+    // One invocation owns each texel of the game's SSAO target (a half or a quarter of the scene in each axis).
+    ivec2 step = max(size / imageSize(scene), ivec2(1));
+    if (any(notEqual(px % step, step / 2))) return;
+    ivec2 dst = px / step;
+    if (any(greaterThanEqual(dst, imageSize(scene)))) return;
     vec4 lighting = imageLoad(scene, dst);
     if (round(lighting.b * 255.0) != 254.0) return;
 #endif
