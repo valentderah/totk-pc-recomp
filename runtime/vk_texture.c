@@ -1594,6 +1594,22 @@ void vk_texture_debug(const VkTexImage *img, uint32_t *uploads, int *last_change
     unlock();
 }
 
+// use_seq changes on creation and on taking a released entry back. A reused address or Vulkan handle
+// cannot make a later frame sample another target in place of the one that was recorded.
+VkTextureRef vk_texture_ref(const VkTexImage *img) {
+    lock();
+    VkTextureRef ref = {img->addr, ((const Tex *)img)->use_seq};
+    unlock();
+    return ref;
+}
+
+const VkTexImage *vk_texture_resolve_locked(VkTextureRef ref) {
+    if (!ref.use_seq) return NULL;
+    for (Tex *e = nvn_hm_get(&by_addr, &ref.addr); e; e = e->next_at)
+        if (e->use_seq == ref.use_seq && !e->released) return &e->pub;
+    return NULL;
+}
+
 const VkTexImage *vk_texture_get(const tex_t *t) {
     if (!t || !t->mem) return NULL;
     lock();
