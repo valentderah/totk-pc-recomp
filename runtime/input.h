@@ -46,6 +46,8 @@ int input_camera_context(void);
 int input_gameplay_active(void);
 // menu_cursor.c: the L ability wheel or a D-pad strip has the focus: 1 / 0, -1 with the menu cursor off (not read)
 int menu_cursor_shortcut(void);
+enum { SHORTCUT_WHEEL = 1, SHORTCUT_STRIP = 2 };
+int menu_cursor_shortcut_kind(void);
 // menu_cursor.c: the pointer in the game's menus (1.4.3). poll: once per pad read, adds a click's A or B; pointer: a
 // menu has the pointer, so the mouse camera's capture is released
 void menu_cursor_poll(uint64_t *buttons);

@@ -16,6 +16,7 @@ HARNESS = r'''
 #include "mouse_direct.c"
 const int rt_game_version = TEST_GAME_VERSION;
 static int raw_x, raw_y, takes, captured=1, foreground=1, allowed=1, mode=1, patched=1, selecting;
+unsigned cfg_version(void) { return mode + 2 * patched; }
 static float ratio=0.5f;
 static uint64_t now=1000000000;
 static GuestFn hook, activity_hook, begin_hook, angles_hook, hand_hook, load_hook, state_hook;
@@ -948,6 +949,7 @@ int menu_cursor_pointer(void) { return 0; }
 int menu_cursor_map(void) { return 0; }
 int menu_cursor_dialogue(void) { return 0; }
 int menu_cursor_shortcut(void) { return 0; }
+int menu_cursor_shortcut_kind(void) { return 0; }
 int input_direct_mouse_shake(void) { return 0; }
 uint64_t input_map_buttons(const uint8_t d[KEY_COUNT]) { return d[KEY_MOUSE_L] ? 1ull<<B_Y : 0; }
 int input_map_held(const uint8_t d[KEY_COUNT],int a) { (void)d;(void)a;return 0; }
@@ -999,7 +1001,7 @@ int main(int argc,char **argv) {
     assert(recorded_n==strlen(recorded_text));
     puts("input recording: held button and both sticks saved once at shutdown; late polls stay disabled");
     // A backend reports a new capture even if the foreground/capture loss fell between polls.
-    state=2; capture_test=1; script_state=1; script_n=0; binds_seen=cfg_version();
+    state=2; capture_test=1; script_state=1; script_n=0; binds_ready=1; binds_seen=cfg_version();
     live_foreground=1; live_mouse=1; live_click=0;
     uint64_t merged=0; int32_t axes[4];
     poll_merged(&merged,&axes[0],&axes[1],&axes[2],&axes[3]);
