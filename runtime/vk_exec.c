@@ -1325,6 +1325,7 @@ typedef struct { uint64_t addr, size; uint32_t at; } ScanDrop;
 
 static struct {
     int workers, chunks, min_draws, check;
+    int skip_dense;                      // TOTK_SKIP_DENSE_UB_CHUNKS: 0 chunks always, 1 skips dense updates, 2 ab
     int skew_us;                         // TOTK_REPLAY_SKEW_US (chunk_record)
     VkExec s;                            // the scan's state
     Chunk *ch;                           // chunks + 1 entries, never moved while threads record
@@ -1910,12 +1911,16 @@ static int chunked_on(void) {
         if (SC.chunks <= 0) SC.chunks = 2 * SC.workers;
         SC.min_draws = cfg_int("TOTK_REPLAY_CHUNK_DRAWS");
         SC.check = cfg_bool("TOTK_REPLAY_STATE_CHECK");
+        SC.skip_dense = rt_knob("SKIP_DENSE_UB_CHUNKS", "1");
         SC.skew_us = cfg_int("TOTK_REPLAY_SKEW_US");
         if (SC.workers && SC.skew_us > 0)
             rt_log("vk: TOTK_REPLAY_SKEW_US: the even chunks wait %d us before they record", SC.skew_us);
         if (SC.workers)
-            rt_log("vk: replay in up to %d chunks per submission of at least %d draws each, %d recording thread%s%s",
-                   SC.chunks, SC.min_draws, SC.workers, SC.workers > 1 ? "s" : "", SC.check ? ", state checked" : "");
+            rt_log("vk: replay in up to %d chunks per submission of at least %d draws each, %d recording thread%s%s%s",
+                   SC.chunks, SC.min_draws, SC.workers, SC.workers > 1 ? "s" : "", SC.check ? ", state checked" : "",
+                   SC.skip_dense == 2 ? ", dense updates keep one stream in the B blocks"
+                   : SC.skip_dense    ? ", dense updates keep one stream"
+                                      : ", dense updates keep chunks");
     }
     return SC.workers > 0 && SC.chunks > 1 && !vk_dump_armed;
 }
@@ -1956,7 +1961,9 @@ int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t 
     SC.subs += n != 0;
     // Chunked replay turns the uniform overlay off (vk_exec_draw.c op_update_ub), so an inline update inside a pass
     // restarts the pass. When updates are dense next to draws, one stream records fewer passes than chunks would.
-    if (cnt.draws && cnt.draws >= 2 * (uint32_t)SC.min_draws && cnt.draws >= 10u * cnt.upd) {
+    // TOTK_SKIP_DENSE_UB_CHUNKS=0 keeps every submission on chunks; ab applies the rule in the B blocks.
+    if (cnt.draws && cnt.draws >= 2 * (uint32_t)SC.min_draws &&
+        (!RT_KNOB_ON(SC.skip_dense) || cnt.draws >= 10u * cnt.upd)) {
         SC.per = (int)((cnt.draws * 4 + 4u * SC.chunks - 4) / (4u * SC.chunks - 3));   // the first chunk a quarter
         if (SC.per < SC.min_draws) SC.per = SC.min_draws;
         record_chunks(ex, handles, n, &cnt);
