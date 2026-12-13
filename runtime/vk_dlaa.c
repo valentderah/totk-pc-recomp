@@ -118,10 +118,14 @@ int vk_upscaler_engine(void) {
     if (e < 0) {
         const char *v = cfg_scene_upscaler();
         e = !strcmp(v, "dlss") ? UPSCALER_DLSS : !strcmp(v, "fsr3") ? UPSCALER_FSR3
-          : !strcmp(v, "fsr4") ? UPSCALER_FSR4 : UPSCALER_OFF;
+          : !strcmp(v, "fsr4") ? UPSCALER_FSR4 : !strcmp(v, "xess") ? UPSCALER_XESS : UPSCALER_OFF;
 #ifndef _WIN32
         if (e == UPSCALER_FSR4) {
             rt_log("dlaa: scene_upscaler = fsr4 runs on Windows only (AMD's FSR SDK has no Linux libraries): off");
+            e = UPSCALER_OFF;
+        }
+        if (e == UPSCALER_XESS) {
+            rt_log("dlaa: scene_upscaler = xess runs on Windows only (Intel ships no native libxess.so yet, intel/xess#71): off");
             e = UPSCALER_OFF;
         }
 #endif
@@ -131,10 +135,12 @@ int vk_upscaler_engine(void) {
 
 // The setting's name of an engine, and the name the log gives it.
 static const char *engine_value(int e) {
-    return e == UPSCALER_DLSS ? "dlss" : e == UPSCALER_FSR3 ? "fsr3" : e == UPSCALER_FSR4 ? "fsr4" : "off";
+    return e == UPSCALER_DLSS ? "dlss" : e == UPSCALER_FSR3 ? "fsr3" : e == UPSCALER_FSR4 ? "fsr4"
+         : e == UPSCALER_XESS ? "xess" : "off";
 }
 static const char *engine_name(int e) {
-    return e == UPSCALER_DLSS ? "DLSS" : e == UPSCALER_FSR3 ? "FSR 3.1" : e == UPSCALER_FSR4 ? "FSR 4" : "none";
+    return e == UPSCALER_DLSS ? "DLSS" : e == UPSCALER_FSR3 ? "FSR 3.1" : e == UPSCALER_FSR4 ? "FSR 4"
+         : e == UPSCALER_XESS ? "XeSS" : "none";
 }
 
 // The engine picked at start while the settings still name it (the menu turns it off at once, as dlaa did). Read at
@@ -418,6 +424,18 @@ int vk_upscaler_missing(int engine) {
         if (!res_ffx_dlls()) return UPSCALER_MISSING_DLL;
         if (vk_ffx_tried()) return vk_ffx_available() ? 0 : UPSCALER_MISSING_GPU;
         return vk_ctx()->props.vendorID == 0x1002 ? 0 : UPSCALER_MISSING_GPU;
+#endif
+    }
+    if (engine == UPSCALER_XESS) {
+#ifndef _WIN32
+        // Intel's XeSS SDK Vulkan API (xess_vk.h) is cross-platform, but no native libxess.so is published yet
+        // (intel/xess#71). The only Linux XMX-XeSS path today is Proton-prefix-only (igdext64.dll + a Vulkan layer),
+        // which a native Vulkan app cannot load. When Intel ships libxess.so, drop this branch and wire vk_xess.c.
+        return UPSCALER_MISSING_OS;
+#else
+        if (!res_xess_lib()) return UPSCALER_MISSING_DLL;
+        if (vk_xess_tried()) return vk_xess_available() ? 0 : UPSCALER_MISSING_GPU;
+        return 0; // XeSS runs on any recent GPU (Arc via XMX, others via DP4a); the SDK decides at init.
 #endif
     }
     if (engine != UPSCALER_DLSS) return 0;

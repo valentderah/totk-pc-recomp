@@ -128,11 +128,33 @@ int res_ffx_dlls(void) {
     return dlls;
 }
 
+// Intel's XeSS (vk_xess.c) loads libxess from the folder of totk.exe, as DLSS and FSR 4 load their own. Intel ships a
+// Windows libxess.dll; no native libxess.so exists yet (intel/xess#71), so this is 0 on Linux until one is published.
+static int xess_lib(void) {
+#ifdef _WIN32
+    char exe[1024], path[1024 + 32];
+    if (!plat_exe_path(exe, sizeof exe)) return 1;
+    char *last = plat_last_sep(exe);
+    if (!last) return 1;
+    snprintf(path, sizeof path, "%.*s/libxess.dll", (int)(last - exe), exe);
+    return plat_file_exists(path);
+#else
+    return 0;
+#endif
+}
+
+int res_xess_lib(void) {
+    static int lib = -1;
+    if (lib < 0) lib = xess_lib();
+    return lib;
+}
+
 // The engine picked at start can run, as far as is known before the device exists: DLSS needs its DLL (dlss_dll), FSR
-// 4 AMD's two libraries (ffx_dlls); FSR 3.1 is built in (vk_fsr3.cpp). Off: nothing to run.
+// 4 AMD's two libraries (ffx_dlls), XeSS Intel's libxess (xess_lib); FSR 3.1 is built in (vk_fsr3.cpp). Off: nothing.
 static int upscaler_ready(void) {
     int e = vk_upscaler_engine();
-    return e == UPSCALER_DLSS ? res_dlss_dll() : e == UPSCALER_FSR4 ? res_ffx_dlls() : e == UPSCALER_FSR3;
+    return e == UPSCALER_DLSS ? res_dlss_dll() : e == UPSCALER_FSR4 ? res_ffx_dlls()
+         : e == UPSCALER_XESS ? res_xess_lib() : e == UPSCALER_FSR3;
 }
 
 static uint64_t shadow_kib(void);
