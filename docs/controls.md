@@ -103,7 +103,7 @@ At a game resolution of another shape than 16:9 the game loads `romfs-patches-<s
 | F1 or Esc | Minus and Plus together | open or close the settings menu; the game gets no input while it is open |
 | F10 | L3 + R3 (both stick clicks) | performance overlay: off, frame rate, full panel |
 | F11 | | borderless fullscreen on or off, saved to `totk.ini` |
-| Unbound | | Set **Colour profile key** in Controls or `color_preset_key = f9` in `totk.ini`. Each press cycles Default, Vivid and Clarity. A Custom mix joins the cycle for this session. Only the active profile and its slider values are saved for the next launch. Delete clears the binding. |
+| F9 (example, unbound by default) | | Set **Colour profile key** in Controls or `color_preset_key = f9` in `totk.ini`. Each press cycles Default, Vivid and Clarity. A Custom mix joins the cycle for this session. Only the active profile and its slider values are saved for the next launch. Delete clears the binding. |
 | F6, F7 | | with `quicksave = 1`: quick save and quick load, as in Half-Life, with no menu; `quicksave_key` and `quickload_key` choose other keys ([Quick save](#quick-save)) |
 
 The Minus+Plus combo never reaches the game. In the menu the arrow keys, the D-pad or the left stick move, Enter or A selects, Q and E or L and R switch tabs, Esc or B goes back (Switch button names, as in the table above).
@@ -298,6 +298,10 @@ With `gameplay_tweaks_enabled = 1` (`TOTK_GAMEPLAY_TWEAKS_ENABLED=1`, live; off 
 - **Smooth map zoom**: the mouse wheel performs continuous inertial zooming on the Purah Pad map (`gameplay_map_zoom = 1`, sensitivity `gameplay_map_zoom_sensitivity = 1`). It works with `menu_cursor = 0` too: the map is still found then, and the mouse moves the map's cursor there as with the menu cursor on, while the game's other menus stay without the pointer.
 
 All sub-toggles default to 1 and sensitivities to 1 (range 0.25 to 4.0), so enabling `gameplay_tweaks_enabled` activates the full suite immediately while allowing individual features to be toggled or tuned.
+
+For keyboard-only item selection with a free pointer, set `mouse_sens = 0` under `[input]`. Enable gameplay tweaks
+and leave `gameplay_item_ad = 1`. Set `gameplay_ultrahand_rotate`, `gameplay_ultrahand_distance`, `gameplay_item_wheel`,
+`gameplay_weapon_wheel` and `gameplay_map_zoom` to 0. Each of those wheel controls requires mouse capture.
 
 ## Nintendo Switch 2 controllers
 

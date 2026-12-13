@@ -474,7 +474,7 @@ int vk_exec_pool_journal_selftest(void);                                     // 
 
 static volatile int sb_stop;
 static volatile int32_t sb_empty;
-static int sb_batches, sb_parts, sb_skipped, sb_validated;
+static int sb_batches, sb_parts, sb_skipped;
 
 static void sb_present(void *arg) {
     (void)arg;
@@ -531,7 +531,7 @@ static int test_batches(const GfxBackend *b, prog_t *prog, const pool_t *pool, t
     // Each submission that drew made a CbRes and took at least one pool, and the pools of the earlier ones were reset.
     CHECK(journal - journal0 >= 2 * SB_SUBMITS, "the descriptor pool journal took %llu events over %d submissions",
           (unsigned long long)(journal - journal0), SB_SUBMITS);
-    sb_batches = (int)(batches - batches0), sb_validated = vk_ctx()->validation != 0;
+    sb_batches = (int)(batches - batches0);
     sb_skipped = !sb_batches;
     CHECK(sb_skipped || sb_parts >= SB_SUBMITS, "%d parts over %d submissions: the replay did not split", sb_parts, SB_SUBMITS);
     return 0;
@@ -1159,6 +1159,8 @@ int probe_vkexec(void) {
     vk_exec_xfer_shutdown();
     vk_backend_shutdown();
     long errors = vk_validation_errors_total();
+    char validation[64];
+    vk_validation_summary(validation, errors);
     int oom_left[3] = {rt_oom_forced_left(RT_OOM_STAGING), rt_oom_forced_left(RT_OOM_IMAGE), rt_oom_forced_left(RT_OOM_CHUNK)};
     if (!bad && !errors && (oom_left[0] || oom_left[1] || oom_left[2])) {
         printf("probe-vkexec: FAILED (forced allocation failures never reached: staging %d, image %d, chunk %d)\n",
@@ -1166,20 +1168,20 @@ int probe_vkexec(void) {
         return 1;
     }
     if (bad || errors) {
-        printf("probe-vkexec: FAILED (%s, %ld validation errors)\n",
-               sync_bad ? "a sync check failed" : draw_bad ? "a draw check failed" : bad ? "a clear or xfer check failed" : "checks passed", errors);
+        printf("probe-vkexec: FAILED (%s, %s)\n",
+               sync_bad ? "a sync check failed" : draw_bad ? "a draw check failed" : bad ? "a clear or xfer check failed" : "checks passed", validation);
         return 1;
     }
     printf("probe-vkexec: sync part passed (%d submissions, fences %llu..%llu, %d completion callbacks in submit order "
            "on the completion thread, guest word visible after fence_wait, finish drained, present %dx%d exact, "
-           "0 validation errors)\n",
-           SUBMITS + TAIL + 1, (unsigned long long)first, (unsigned long long)last, SUBMITS + TAIL, w, h);
+           "%s)\n",
+           SUBMITS + TAIL + 1, (unsigned long long)first, (unsigned long long)last, SUBMITS + TAIL, w, h, validation);
     printf("probe-vkexec: clear part passed (RGBA8 + D32 %dx%d: image clears outside a pass, scissored attachment "
-           "clears in a pass on %d texels, read back exact, 0 validation errors)\n",
-           TEX_W, TEX_H, inside);
+           "clears in a pass on %d texels, read back exact, %s)\n",
+           TEX_W, TEX_H, inside, validation);
     printf("probe-vkexec: draw part passed (pipeline self-test; one triangle of census pair %d changed %d of %d texels of the "
-           "cleared RGBA8 target; %d census compute shaders dispatched; 0 validation errors)\n",
-           tries, drawn, TEX_W * TEX_H, dispatched);
+           "cleared RGBA8 target; %d census compute shaders dispatched; %s)\n",
+           tries, drawn, TEX_W * TEX_H, dispatched, validation);
     if (layouts_equal)
         printf("probe-vkexec: layout part passed (the same draw through independent sets 0 and 1 and the shared set 0: "
                "%d of %d texels equal)\n", layouts_equal, TEX_W * TEX_H);
@@ -1187,8 +1189,8 @@ int probe_vkexec(void) {
         printf("probe-vkexec: layout part skipped (no graphics pipeline library: shared set 0 only)\n");
     printf("probe-vkexec: xfer part passed (B2B between CPU-visible pools, B2T + T2B round trip and T2T of a %dx%d RGBA8 "
            "texture exact, CLEAR_TEX exact, event WRITE + ADD, timestamp and samples-passed reports in guest memory after "
-           "fence_wait, %d bytes compared, 0 validation errors)\n",
-           XF_W, XF_H, xfer_bytes);
+           "fence_wait, %d bytes compared, %s)\n",
+           XF_W, XF_H, xfer_bytes, validation);
     printf("probe-vkexec: indirect part passed (DrawElementsIndirect with GPU-copied arguments: count 3 texel-equal to the "
            "direct draw, count 0 draws nothing, %d texels compared; %d census compute shaders dispatched indirectly)\n",
            ind_draw_texels, ind_dispatches);
@@ -1217,7 +1219,7 @@ int probe_vkexec(void) {
         printf("probe-vkexec: set batch part passed (%d submissions of %d draws, each writing a new set: %d batches, %d "
                "parts, %d empty submissions from a second thread, no stale pool, %s)\n",
                SB_SUBMITS, SB_PASSES * SB_DRAWS, sb_batches, sb_parts, sb_empty,
-               sb_validated ? "0 validation errors" : "validation layer off: TOTK_VK_VALIDATION=1 checks the binds");
+               validation);
     printf("probe-vkexec: empty pool part passed (a zero-byte pool at the start of another: no Vulkan objects, lookups "
            "there find the other pool before and after its Finalize)\n");
     printf("probe-vkexec: out-of-memory part passed (2 failed staging buffers waited for, 1 failed texture image retried, "
