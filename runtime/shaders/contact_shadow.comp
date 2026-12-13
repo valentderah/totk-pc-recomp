@@ -117,7 +117,7 @@ float contact_factor(ivec2 px, vec3 p, vec3 normal, float vis) {
 layout(constant_id = 0) const uint xe_quality = 2;
 const int xe_slices = xe_quality == 0 ? 1 : xe_quality == 1 ? 2 : xe_quality == 2 ? 3 : 9;
 const int xe_steps = xe_quality < 2 ? 2 : 3;
-const int TILE = 10;   // 8x8 output pixels and a one-pixel halo for the filter
+const int TILE = 12;   // Four output texels, each with up to three independent depth samples per axis.
 shared float xe_occlusion[TILE * TILE];
 shared vec4 xe_edges[TILE * TILE];
 
@@ -186,11 +186,17 @@ float xegtao_sample(ivec2 px, vec3 p, vec3 normal) {
     return ao * smoothstep(1.0, 4.0, projected.y) * (1.0 - smoothstep(40.0, 80.0, -p.z));
 }
 
-float xegtao_tile() {
-    ivec2 origin = ivec2(gl_WorkGroupID.xy * gl_WorkGroupSize.xy) - 1;
+// Each 8x8 workgroup computes four by four filtered outputs. At half resolution neighbouring
+// 3x3 footprints share one row or column (9x9 samples). At quarter resolution they have a gap
+// between them. Pack just the sixteen 3x3 footprints into a 12x12 tile, skipping unused pixels.
+float xegtao_tile(int scale, ivec2 local) {
+    ivec2 origin = ivec2(gl_WorkGroupID.xy) * (4 * scale);
     ivec2 last = ivec2(pc.size.xy) - 1;
-    for (int i = int(gl_LocalInvocationIndex); i < TILE * TILE; i += 64) {
-        ivec2 px = clamp(origin + ivec2(i % TILE, i / TILE), ivec2(0), last);
+    int side = scale == 4 ? 12 : 9;
+    for (int j = int(gl_LocalInvocationIndex); j < side * side; j += 64) {
+        ivec2 q = ivec2(j % side, j / side);
+        int i = q.y * TILE + q.x;
+        ivec2 px = min(origin + q + (scale == 4 ? q / 3 + 1 : ivec2(0)), last);
         float d = texelFetch(lin_depth, px, 0).x;
         float z = metres(d);
         xe_edges[i] = vec4(0.0);
@@ -202,7 +208,10 @@ float xegtao_tile() {
         }
     }
     barrier();
-    int i = int(gl_LocalInvocationID.y + 1) * TILE + int(gl_LocalInvocationID.x + 1);
+    // All lanes must reach the barrier, even in the last partial workgroup.
+    if (gl_LocalInvocationIndex >= 16) return 0.0;
+    ivec2 centre = local * (scale == 4 ? 3 : 2) + 1;
+    int i = centre.y * TILE + centre.x;
     vec4 l = xe_edges[i - 1], r = xe_edges[i + 1], t = xe_edges[i - TILE], b = xe_edges[i + TILE];
     vec4 edge = xe_edges[i] * vec4(l.y, r.x, t.w, b.z);
     // A diagonal sample can reach the centre through either adjacent edge.
@@ -261,19 +270,19 @@ float ambient_factor(ivec2 px, vec3 p, vec3 normal) {
 #endif
 
 void main() {
-#ifdef XE_GTAO
-    // All invocations must fill the shared tile, including those beyond the edge of a partial workgroup.
-    float xe = pc.opt.z > 0.0 && pc.opt.x <= 0.5 ? xegtao_tile() : 0.0;
-#endif
-    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
-    if (px.x >= int(pc.size.x) || px.y >= int(pc.size.y)) return;
 #ifdef NATIVE_AO
-    // One invocation owns each texel of the game's SSAO target, which is a half or a quarter of the scene in each axis:
-    // the scene pixel nearest the texel's centre. XeGTAO's full tile barrier is above.
-    ivec2 step = max(ivec2(pc.size.xy) / imageSize(scene), ivec2(1));
-    if (any(notEqual(px % step, step / 2))) return;
-    ivec2 dst = px / step;
-    if (any(greaterThanEqual(dst, imageSize(scene)))) return;
+    ivec2 target = imageSize(scene);
+    int scale = int(pc.size.x) / target.x;   // vk_ao_plan_draw checked both axes
+#ifdef XE_GTAO
+    ivec2 local = ivec2(gl_LocalInvocationIndex % 4, gl_LocalInvocationIndex / 4);
+    float xe = xegtao_tile(scale, local);
+    if (gl_LocalInvocationIndex >= 16) return;
+    ivec2 dst = ivec2(gl_WorkGroupID.xy) * 4 + local;
+#else
+    ivec2 dst = ivec2(gl_GlobalInvocationID.xy);
+#endif
+    if (any(greaterThanEqual(dst, target))) return;
+    ivec2 px = dst * scale + scale / 2;
     vec4 lighting = imageLoad(scene, dst);
     if (round(lighting.b * 255.0) != 254.0) return;
     float d = texelFetch(lin_depth, px, 0).x;
@@ -290,6 +299,8 @@ void main() {
     lighting.b = visibility;
     imageStore(scene, dst, lighting);
 #else
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(px, ivec2(pc.size.xy)))) return;
     float d = texelFetch(lin_depth, px, 0).x;
     if (!(d > 0.0 && d < 0.999)) return;   // nothing drawn, or the sky
     float z = metres(d);
@@ -310,11 +321,7 @@ void main() {
         return;
     }
     if (k < 0.0) k = 1.0;
-#ifdef XE_GTAO
-    k *= 1.0 - min(1.0, pc.opt.z * xe);
-#else
     if (pc.opt.z > 0.0) k *= ambient_factor(px, p, normal);
-#endif
     if (k >= 0.999) return;
     vec4 c = imageLoad(scene, px);
     imageStore(scene, px, vec4(c.rgb * k, c.a));

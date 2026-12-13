@@ -21,20 +21,36 @@ float depth_at(ivec2 px, ivec2 size) { return metres(texelFetch(linear_depth, cl
 // beside the pixel would otherwise tilt the plane.
 float slope(ivec2 px, ivec2 axis, float z, ivec2 size) {
     float ahead = depth_at(px + axis, size) - z, behind = z - depth_at(px - axis, size);
+    // A clamped neighbour at the image edge would make every slope there look flat.
+    if (any(lessThan(px - axis, ivec2(0)))) return ahead;
+    if (any(greaterThanEqual(px + axis, size))) return behind;
     return abs(ahead) < abs(behind) ? ahead : behind;
+}
+
+vec2 gradient_at(ivec2 px, float z, ivec2 size) {
+    return vec2(slope(px, ivec2(1, 0), z, size), slope(px, ivec2(0, 1), z, size));
+}
+
+// Normal to the two view-space tangents of (ray.xy * z, -z). The signed viewport height handles flipped views.
+vec3 surface_normal(ivec2 px, float z, vec2 grad) {
+    vec2 ndc = (vec2(px) + 0.5 - pc.viewport.xy) * 2.0 / pc.viewport.zw - 1.0;
+    vec2 xy = grad * pc.proj.xy * pc.viewport.zw * 0.5;
+    return normalize(vec3(xy, z + dot(xy, (ndc + pc.offset.xy) / pc.proj.xy)));
 }
 
 void main() {
     ivec2 px = ivec2(gl_GlobalInvocationID.xy), size = ivec2(pc.size.xy);
-    if (any(greaterThanEqual(px, size))) return;
 #ifdef NATIVE_AO
-    // One invocation owns each texel of the game's SSAO target (a half or a quarter of the scene in each axis).
-    ivec2 step = max(size / imageSize(scene), ivec2(1));
-    if (any(notEqual(px % step, step / 2))) return;
-    ivec2 dst = px / step;
-    if (any(greaterThanEqual(dst, imageSize(scene)))) return;
+    // Dispatch directly over the game's SSAO target. The replay checks the 2:1 or 4:1 ratio before
+    // scheduling the job. Read the full-resolution depth nearest the centre of this destination texel.
+    ivec2 dst = px, target = imageSize(scene);
+    if (any(greaterThanEqual(dst, target))) return;
+    ivec2 step = size / target;
+    px = dst * step + step / 2;
     vec4 lighting = imageLoad(scene, dst);
     if (round(lighting.b * 255.0) != 254.0) return;
+#else
+    if (any(greaterThanEqual(px, size))) return;
 #endif
     float z = metres(texelFetch(linear_depth, px, 0).x);
     bool debug = pc.size.w != 0.0;
@@ -48,6 +64,7 @@ void main() {
         return;
     }
     ivec2 half_size = (size + 1) / 2;
+#ifndef NATIVE_AO
     if (pc.size.w == 3.0) {   // rtao_temporal.comp's history length, unfiltered
         imageStore(scene, px, vec4(vec3(ao.occlusion[(px.y / 2) * half_size.x + px.x / 2]), 1));
         return;
@@ -57,49 +74,66 @@ void main() {
         imageStore(scene, px, vec4(mod(v, 64.0) / 63.0, floor(v / 64.0) / 63.0, 0, 1));
         return;
     }
-    // 5x5 half-resolution samples (about 10x10 pixels), Gaussian in distance. A sample counts by how far its depth lies
+#endif
+    // Half-resolution samples, Gaussian in distance. A sample counts by how far its depth lies
     // from this pixel's plane, so it averages along slopes and walls yet keeps off other surfaces.
-    vec2 grad = vec2(slope(px, ivec2(1, 0), z, size), slope(px, ivec2(0, 1), z, size));
+    vec2 grad = gradient_at(px, z, size);
+    vec3 normal = surface_normal(px, z, grad);
     float tolerance = 0.015 + 0.003 * z;
     // Beside it, a looser average of the samples within a few percent of this pixel's depth. A grass blade or leaf a
     // pixel or two wide often holds none of the half-resolution samples and its plane matches few: that pixel took a
     // value from one or two samples, or none and so no occlusion at all, and the grass sparkled. Where the plane
     // average rests on little weight, the depth average fills in.
     // Where this pixel's history is short (just uncovered, or a blade that moved) its value holds only a frame or two of
-    // rays: the filter then reaches further, a wider Gaussian over the same 5x5. The plane test still keeps it on the
+    // rays: the filter then reaches further, a wider Gaussian over the same taps. The plane test still keeps it on the
     // surface; leaning on the depth average instead pulled in samples from deep in a grass clump and darkened the tips.
     uint centre = uint(min(px.y / 2, half_size.y - 1) * half_size.x + min(px.x / 2, half_size.x - 1));
     float frames = frames_at(centre);
     float young = frames > 0.0 ? 1.0 - smoothstep(2.0, 8.0, frames) : 0.0;
     float spread = mix(0.3, 0.1, young);
     float sum = 0.0, weight_sum = 0.0, loose = 0.0, loose_sum = 0.0;
-    for (int y = -2; y <= 2; y++) {
-        for (int x = -2; x <= 2; x++) {
-            ivec2 q = clamp(px / 2 + ivec2(x, y), ivec2(0), half_size - 1);
+    // Samples lie at odd scene pixels. At even pixels use offsets -3, -1, 1, 3 instead of
+    // including an extra tap at +5. At odd pixels the symmetric footprint has five taps.
+    ivec2 first = max(px / 2 - 2, ivec2(0));
+    ivec2 last = min(px / 2 + 1 + (px & 1), half_size - 1);
+    float limit = min(0.25, 0.04 + 0.015 * z);
+    for (int y = first.y; y <= last.y; y++) {
+        for (int x = first.x; x <= last.x; x++) {
+            ivec2 q = ivec2(x, y);
             ivec2 sample_px = min(q * 2 + 1, size - 1);
             float d = depth_at(sample_px, size);
-            float expected = z + dot(grad, vec2(sample_px - px));
-            float gauss = exp(-spread * float(x * x + y * y));
+            // A quarter-resolution destination sits between four half-resolution samples. Centre the
+            // kernel on the actual pixel, and check both planes where two surfaces meet at a sharp angle.
+            vec2 delta = vec2(sample_px - px);
+            float gauss = exp(-0.25 * spread * dot(delta, delta));
+            float error = abs(d - z - dot(grad, delta));
+            float depth_gap = abs(d - z);
+            if (error >= 4.0 * tolerance && depth_gap >= limit) continue;
+            vec2 other = gradient_at(sample_px, d, size);
+            error = max(error, abs(d - z - dot(other, delta)));
+            float agreement = smoothstep(0.25, 0.85, dot(normal, surface_normal(sample_px, d, other)));
             float value = occlusion_at(uint(q.y * half_size.x + q.x));
-            float weight = gauss * (1.0 - smoothstep(tolerance, 4.0 * tolerance, abs(d - expected)));
+            float weight = gauss * agreement * (1.0 - smoothstep(tolerance, 4.0 * tolerance, error));
             sum += weight * value;
             weight_sum += weight;
-            float near = gauss * (1.0 - smoothstep(0.02 * z, 0.08 * z, abs(d - z)));
+            // Thin leaves have unreliable normals. Borrow only within a narrow depth band and fade
+            // out isolated taps instead of normalizing a nearly rejected background sample to full weight.
+            float near = gauss * mix(0.2, 1.0, agreement) * (1.0 - smoothstep(0.5 * limit, limit, depth_gap));
             loose += near * value;
             loose_sum += near;
         }
     }
     float planar = weight_sum > 0.0 ? sum / weight_sum : 0.0;
-    float similar = loose_sum > 0.0 ? loose / loose_sum : planar;
+    float similar = loose / max(0.5, loose_sum);
     float obscurance = clamp(pc.size.z * mix(similar, planar, smoothstep(0.5, 2.0, weight_sum)), 0.0, 1.0);
-    if (debug) {
-        imageStore(scene, px, vec4(vec3(obscurance), 1));
-        return;
-    }
 #ifdef NATIVE_AO
     lighting.b = 1.0 - obscurance;
     imageStore(scene, dst, lighting);
 #else
+    if (debug) {
+        imageStore(scene, px, vec4(vec3(obscurance), 1));
+        return;
+    }
     if (obscurance == 0.0) return;
     vec4 color = imageLoad(scene, px);
     imageStore(scene, px, vec4(color.rgb * (1.0 - obscurance), color.a));

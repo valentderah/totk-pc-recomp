@@ -99,25 +99,42 @@ int classify(vec3 o, vec3 n, vec3 dir, float t, int instance) {
 
 const int LAYERS = 4;   // partial layers a ray keeps; after four a 50 % share leaves 6 % open
 
+// Ray-query candidates arrive in arbitrary order. Keep the depth interval of each partial layer:
+// three hits 4 mm apart must merge even when the middle triangle arrives last. A hit can bridge
+// two intervals, in which case the last interval takes the vacated slot.
+void add_layer(inout vec2 layers[LAYERS], inout int count, float t) {
+    vec2 span = vec2(t);
+    for (int i = count - 1; i >= 0; --i) {
+        if (t < layers[i].x - 0.005 || t > layers[i].y + 0.005) continue;
+        span = vec2(min(span.x, layers[i].x), max(span.y, layers[i].y));
+        --count;
+        layers[i] = layers[count];
+    }
+    if (count < LAYERS) layers[count++] = span;
+}
+
+float layer_occlusion(int count, float coverage) {
+    float open = 1.0;
+    for (int i = 0; i < count; i++) open *= 1.0 - coverage;
+    return 1.0 - open;
+}
+
 // The share of the ray that is blocked: x by solid geometry (0 or 1), y by cutout layers in front of it.
 vec2 occlusion_along(vec3 p, vec3 n, vec3 dir) {
     rayQueryEXT rq;
-    // NoOpaque makes every hit, opaque BLAS included, a candidate the depth check can turn down. No early termination:
-    // the nearest solid hit bounds which partial layers count.
+    // NoOpaque makes every hit, opaque BLAS included, a candidate the depth check can turn down.
+    // Any solid hit blocks the entire ray. Partial hits alone depend on the number of distinct layers.
     rayQueryInitializeEXT(rq, world, gl_RayFlagsNoOpaqueEXT, 0xff, p, 0.015, dir, pc.proj.w);
-    float layers[LAYERS];
+    vec2 layers[LAYERS];
     int count = 0;
     while (rayQueryProceedEXT(rq)) {
         if (rayQueryGetIntersectionTypeEXT(rq, false) != gl_RayQueryCandidateIntersectionTriangleEXT) continue;
         float t = rayQueryGetIntersectionTEXT(rq, false);
         int kind = classify(p, n, dir, t, rayQueryGetIntersectionInstanceIdEXT(rq, false));
-        if (kind == 2) rayQueryConfirmIntersectionEXT(rq);
-        else if (kind == 1 && count < LAYERS) layers[count++] = t;
+        if (kind == 2) return vec2(1, 0);
+        if (kind == 1) add_layer(layers, count, t);
     }
-    if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionTriangleEXT) return vec2(1, 0);
-    float open = 1.0;
-    for (int i = 0; i < count; i++) open *= 1.0 - pc.offset.z;
-    return vec2(0, 1.0 - open);
+    return vec2(0, layer_occlusion(count, pc.offset.z));
 }
 
 void main() {

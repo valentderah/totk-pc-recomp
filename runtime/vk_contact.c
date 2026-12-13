@@ -691,7 +691,9 @@ void vk_contact_exec(VkExec *ex, const VkExecJob *j) {
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
     rec_push(C.push, cb, VK_PIPELINE_BIND_POINT_COMPUTE, C.layout, 0, 3, w);
     vkCmdPushConstants(cb, C.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pcv, pcv);
-    vkCmdDispatch(cb, (j->scene.width + 7) / 8, (j->scene.height + 7) / 8, 1);
+    // XeGTAO shares a tile across 4x4 outputs, including when it provides RTAO's fallback.
+    uint32_t tile = variant > 0 && variant < CONTACT_PIPE ? 4 : 8;
+    vkCmdDispatch(cb, (target->width + tile - 1) / tile, (target->height + tile - 1) / tile, 1);
     vk_texture_storage_written(target->img);   // the march wrote the scene colour: a fence write-back snapshot made before is stale
     mem_barrier(cb);   // and what follows sees the darkened colour
     ex->recorded += 6;
