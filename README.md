@@ -1,5 +1,12 @@
 # TotK Recomp
 
+<p>
+  <a href="../../releases/latest">Download</a> ·
+  <a href="#installing">Installation Guide</a> ·
+  <a href="https://discord.gg/nrUt2wD8Qv">Discord</a> ·
+  <a href="https://recomplauncher.com/game/totk-pc-recomp">Recomp Launcher Page</a>
+</p>
+
 **TotK Recomp** is a static recompilation of *The Legend of Zelda: Tears of the Kingdom* (Nintendo Switch, 2023) into a native x86-64 application for Windows and Linux ([docs/architecture.md](docs/architecture.md)).
 
 > [!IMPORTANT]
@@ -71,10 +78,6 @@ Chinese Windows gets the Simplified Chinese setup and menu.
 Spotted a clumsy phrase, or want your language added? The setup texts are in `installer/text/<language>.json`, the
 menu texts in `runtime/ui_text.c`; open an issue or a pull request ([CONTRIBUTING.md](CONTRIBUTING.md)). Fixes from
 native speakers are welcome.
-
-## Planned
-
-- VRR
 
 ## Installing
 
