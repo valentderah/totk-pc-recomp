@@ -42,6 +42,8 @@
 // TOTK_TRACE=perf adds a line per 120 presents: fps, the game seconds stepped against wall seconds, and with
 // TOTK_SPEED_PROBE=1 the player's position and ground speed (an independent check: Link runs at the same speed at
 // any frame rate when game time follows wall time).
+#include "frame_rate.h"
+
 #include <math.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -115,35 +117,35 @@ int frame_step_realtime(void) { return step_word != NULL; }
 // interval from the patched sites each frame. With the real-time step the pacer holds frames to the limit; above 60
 // only the pacer changes, as the step's floor is the limit's ceiling. Without it the game steps whole 60 Hz vsyncs and the pacer
 // follows the game's interval, so the limit stops at 60.
-#define LIMIT_MIN_HZ 30
-#define LIMIT_MAX_HZ 240   // 1 / STEP_MIN_S
 static int fps60_set = -2;
 static unsigned limit_seen;
 static int limit_read;
 static int limit_hz = -1;   // 0: display; -1 before the first read
 
-static int limit_parse(void) {
+static int limit_parse(int log_invalid) {
     const char *e = cfg_get("TOTK_FPS_LIMIT"), *old = cfg_get("TOTK_FPS60");
     if (!e || !*e) return old && !strcmp(old, "0") ? 30 : 60;
     if (!strcmp(e, "display")) return 0;
     char *end;
     long n = strtol(e, &end, 10);
     if (!*end && n > LIMIT_MAX_HZ) {
-        rt_log("frame rate: TOTK_FPS_LIMIT=%s is above %d, where the game's physics runs out of memory; %d", e,
+        if (log_invalid) rt_log("frame rate: TOTK_FPS_LIMIT=%s is above %d, where the game's physics runs out of memory; %d", e,
                LIMIT_MAX_HZ, LIMIT_MAX_HZ);
         return LIMIT_MAX_HZ;
     }
     if (!*end && n >= LIMIT_MIN_HZ) return (int)n;
-    rt_log("frame rate: TOTK_FPS_LIMIT=%s is not %d..%d or display; 60", e, LIMIT_MIN_HZ, LIMIT_MAX_HZ);
+    if (log_invalid) rt_log("frame rate: TOTK_FPS_LIMIT=%s is not %d..%d or display; 60", e, LIMIT_MIN_HZ, LIMIT_MAX_HZ);
     return 60;
 }
+
+int frame_limit_setting(void) { return limit_parse(0); }
 
 static void frame_limit_live(void) {
     unsigned v = cfg_version();
     if (limit_read && v == limit_seen) return;
     limit_read = 1;
     limit_seen = v;
-    int hz = limit_parse();
+    int hz = limit_parse(1);
     if (hz == limit_hz) return;
     limit_hz = hz;
     if (fps60_set == -2) fps60_set = rt_patch_set("fps60");
