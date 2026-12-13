@@ -8,7 +8,8 @@
       "id": "game",
       "label": "Tears of the Kingdom base game (version 1.0.0), dumped from your own console: XCI or NSP (NSZ and XCZ work too)",
       "role": "game",
-      "formats": [{ "type": "file", "extensions": ["xci", "nsp", "xcz", "nsz"] }]
+      "formats": [{ "type": "file", "extensions": ["xci", "nsp", "xcz", "nsz"] }],
+      "check": { "ids": ["0100F2C0115B6000"] }
     },
     {
       "id": "update",
