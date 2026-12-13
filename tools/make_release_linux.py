@@ -17,7 +17,7 @@ the .NET 10 SDK and Python 3.12+ with Pillow (.venv). The folder holds:
     runtime/   libtotkrt.a and libtotkrt-v2.a (build_game.py --make-runtime-lib --sysroot, x86-64-v3 and v2), the
                runtime headers, the INSTALL_SIDE sources of build_game.py (compiled per install), totk.png (the window icon),
                deps/ (Vulkan headers 1.4.363, VMA, zstd built static; SDL3, Opus and libvpx come from the sysroot)
-    bin/       totk_xlate (+ .id), hactool, ninja, libSDL3.so.0 (the sysroot's; the game finds it beside itself)
+    bin/       totk_xlate (+ .id), hactool, ninja, libSDL3.so.0 and libdecor-0.so.0 from the sysroot
     recomp/, tools/, data/, installer/, licenses/, THIRD_PARTY_NOTICES.md, totk.ini.example, VERSION
     AppRun, totk-setup.desktop, totk-setup.png   the AppImage entry: python/bin/python3 -m installer.gui
 
@@ -88,7 +88,7 @@ LLVM_MEMBERS = [f'bin/clang-{LLVM_MAJOR}', 'bin/clang', 'bin/clang++', 'bin/lld'
 SNIPER_MEMBERS = ['usr/include', 'usr/share/pkgconfig', 'usr/lib/x86_64-linux-gnu', 'usr/lib/gcc/x86_64-linux-gnu',
                   'lib/x86_64-linux-gnu', 'lib64', 'usr/share/doc/libsdl3-0', 'usr/share/doc/libopus0',
                   'usr/share/doc/libvpx6', 'usr/share/doc/libc6', 'usr/share/doc/gcc-10-base',
-                  'usr/share/doc/libvulkan1',
+                  'usr/share/doc/libvulkan1', 'usr/share/doc/libdecor-0-0',
                   'usr/share/doc/libxft2', 'usr/share/doc/libxrender1']
 # glibc's link libraries and their scripts (lib<name>.so, .a, _nonshared.a), and the GCC runtime pieces clang links.
 GLIBC_LIBS = ['c', 'm', 'mvec', 'dl', 'pthread', 'rt', 'util']
@@ -146,10 +146,11 @@ def full_sysroot():
     """The sniper SDK's x86_64 compile and link files in toolchain/release-work/sniper, absolute symlinks made relative
     (the SDK points some at /lib and /usr/lib, which outside its container are the host's)."""
     root = WORK / 'sniper'
-    if (root / '.relinked').is_file() and (root / 'usr/share/doc/libxft2/copyright').is_file():
+    if (root / '.relinked').is_file() and all((root / 'usr/share/doc' / pkg / 'copyright').is_file()
+                                              for pkg in ('libxft2', 'libdecor-0-0')):
         return root
     # Older cached SDK extractions omitted the font libraries' architecture-independent pkg-config files and the
-    # libXft and libXrender copyright files.
+    # libXft, libXrender and libdecor copyright files.
     (root / '.unpacked').unlink(missing_ok=True)
     tar_extract('sniper-sdk', root, SNIPER_MEMBERS)
     for p in root.rglob('*'):
@@ -200,8 +201,8 @@ def build_bin(out, llvm, sysroot):
     run([sys.executable, ROOT / 'tools' / 'build_xlate.py', '--out', xl, '--llvm', llvm, '--sysroot', sysroot])
     shutil.copy2(xl / 'totk_xlate', b / 'totk_xlate')
     shutil.copy2(xl / 'totk_xlate.id', b / 'totk_xlate.id')
-    sdl = (sysroot / 'usr' / 'lib' / 'x86_64-linux-gnu' / 'libSDL3.so.0').resolve()
-    shutil.copy2(sdl, b / 'libSDL3.so.0')
+    for name in ('libSDL3.so.0', 'libdecor-0.so.0'):
+        shutil.copy2((sysroot / 'usr' / 'lib' / 'x86_64-linux-gnu' / name).resolve(), b / name)
 
 
 # ---- runtime/ ----------------------------------------------------------------------------------------------------------
@@ -257,7 +258,7 @@ def used_sysroot_files(out, llvm, sysroot, rtlib_build):
         llvm / 'bin' / 'clang', '--target=x86_64-linux-gnu', f'--sysroot={sysroot}', *build_game.LINK_FLAGS[:3],
         '-Wl,--trace', '-Wl,--unresolved-symbols=ignore-all', '-Wl,--whole-archive', out / 'runtime' / 'libtotkrt.a',
         '-Wl,--no-whole-archive', '-L', out / 'runtime' / 'deps' / 'lib',
-        *RELEASE_LIBS, '-o', probe / 'trace.out']],
+        *RELEASE_LIBS, *build_game.DECOR_LINK, '-o', probe / 'trace.out']],
         capture_output=True, text=True)
     if trace.returncode:
         sys.exit(f'sysroot trace link failed:\n{trace.stderr[-3000:]}')
@@ -401,6 +402,7 @@ def collect_licenses(out, sysroot):
     pairs = [
         (mr.fetch('llvm-license'), 'llvm-LICENSE.txt'),
         (doc / 'libsdl3-0' / 'copyright', 'SDL3-copyright.txt'),
+        (doc / 'libdecor-0-0' / 'copyright', 'libdecor-copyright.txt'),
         (doc / 'libopus0' / 'copyright', 'opus-copyright.txt'),
         (doc / 'libvpx6' / 'copyright', 'libvpx-copyright.txt'),
         (doc / 'libc6' / 'copyright', 'glibc-copyright.txt'),
@@ -574,8 +576,11 @@ def prove(out, cpu='v3'):
          *(['--pgo', pgo] if (pgo := out / 'data' / f'pgo-{version}.profdata').is_file() else [])],
         env=env)
     print(f'prove: build {time.time() - t0:.0f} s')
-    shutil.copy2(out / 'bin' / 'libSDL3.so.0', chk / 'libSDL3.so.0')
+    for name in ('libSDL3.so.0', 'libdecor-0.so.0'):
+        shutil.copy2(out / 'bin' / name, chk / name)
     needed = subprocess.run(['readelf', '-d', str(chk / 'totk')], capture_output=True, text=True).stdout
+    if '[libdecor-0.so.0]' not in needed:
+        sys.exit('prove: the game needs a direct dependency on the bundled libdecor (#512)')
     print('prove: needs', ', '.join(re.findall(r'\[(lib[^\]]+)\]', needed)))
     glibc = sorted(set(re.findall(r'GLIBC_(\d+\.\d+)', subprocess.run(['readelf', '-V', str(chk / 'totk')],
                                                                          capture_output=True, text=True).stdout)),

@@ -26,7 +26,7 @@ with the install and survives a newer setup's kit.
 
 Linux release (the AppImage's folder, docs/installer.md "Linux release"): python/bin/python3 (python-build-standalone,
 with tkinter), llvm/ with clang, lld and llvm-ar plus llvm/sysroot (the glibc headers and libraries the game links
-against), runtime/deps/ with include/ and the static Opus, libvpx and zstd, bin/ without .exe and with libSDL3.so.0.
+against), runtime/deps/ with include/ and the static Opus, libvpx and zstd, bin/ without .exe and with libSDL3.so.0 and libdecor-0.so.0.
 
 Dev mode, root = a repository checkout (no python/python.exe): build/py314-embed/py/python.exe (the embeddable
 Python the release ships, with the same packages), else this Python; toolchain/llvm-mingw-*/ and toolchain/deps-mingw;
@@ -152,7 +152,8 @@ def release_layout(root):
         runtime_lib_v2=root / 'runtime' / 'libtotkrt-v2.a',
         ninja=root / 'bin' / ('ninja' + EXE), hactool=root / 'bin' / ('hactool' + EXE),
         xlate=root / 'bin' / ('totk_xlate' + EXE),
-        dlls=(root / 'bin' / 'SDL3.dll', root / 'bin' / 'libopus-0.dll') if WIN else (root / 'bin' / 'libSDL3.so.0',),
+        dlls=(root / 'bin' / 'SDL3.dll', root / 'bin' / 'libopus-0.dll') if WIN else (
+            root / 'bin' / 'libSDL3.so.0', root / 'bin' / 'libdecor-0.so.0'),
         shader_list=root / 'data' / 'shader_list.tsv', ini_example=root / 'totk.ini.example',
         pgo_dir=root / 'data',   # a Linux release built with make_release_linux.py --no-pgo carries none
         # None: the install folder's TEMP_IN_DEST (temp_for). Windows: the rebuild's working state stays with the install

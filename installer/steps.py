@@ -257,7 +257,7 @@ def linux_glibc():
 GLIBC_NEEDED = (2, 34)
 
 # The libraries the release puts next to the game (libSDL3.so.0 from the Steam Runtime sysroot) link system libraries
-# that a minimal system may lack: libXss.so.1 on AnataseOS (#1315, #1428), libdecor-0.so.0 on Batocera (#1419). The
+# that a minimal system may lack, e.g. libXss.so.1 on AnataseOS (#1315, #1428). The
 # loader then stops the game before it runs, after the half hour of lift and compile, as `totk --prepare-shaders`
 # with exit code 127. The package that provides a common one, by distribution family.
 LIBRARY_PACKAGES = {
@@ -303,8 +303,13 @@ def missing_libraries(paths):
         return []
     found = []
     for p in paths:
+        # Checking SDL alone misses the executable's direct dependency on its sibling libdecor (#512).
+        env = None
+        if p.name == 'libSDL3.so.0' and (p.parent / 'libdecor-0.so.0').is_file():
+            search = os.environ.get('LD_LIBRARY_PATH')
+            env = dict(os.environ, LD_LIBRARY_PATH=(search + os.pathsep if search else '') + str(p.parent.resolve()))
         try:
-            r = subprocess.run(['ldd', str(p)], capture_output=True, text=True, errors='replace', timeout=60)
+            r = subprocess.run(['ldd', str(p)], capture_output=True, text=True, errors='replace', timeout=60, env=env)
         except (OSError, subprocess.SubprocessError):
             return []
         found += [n for n in LDD_NOT_FOUND.findall(r.stdout) if n not in found]
