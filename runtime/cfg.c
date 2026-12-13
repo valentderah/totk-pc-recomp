@@ -440,6 +440,7 @@ static const char *const known[] = {
     "WB_EXACT",
     "WB_FAST",
     "WB_FENCE_LIMIT",
+    "WB_GRASS_LAG",
     "WB_MERGE",
     "WINDOW_SIZE",
     "XLATE",
@@ -658,6 +659,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"WB_EXACT", "diagnostics"},
     {"WB_EAGER", "diagnostics"},
     {"WB_FAST", "diagnostics"},
+    {"WB_GRASS_LAG", "diagnostics"},
     {"MV_SURVEY", "diagnostics"},
     {"PLUGIN_TRACE", "diagnostics"},
     {"GAMEPLAY_TWEAKS_ENABLED", "gameplay tweaks"},
@@ -900,6 +902,7 @@ static const CfgMeta metas[] = {
     {"WB_MERGE", "1", "0|1", RESTART},
     {"WB_EXACT", "1", "0|1", RESTART},
     {"WB_FAST", "1", "0|1", RESTART},
+    {"WB_GRASS_LAG", "1", "0|1", RESTART},   // vk_texture.c: previous grass cut map; 0 keeps only the newest copy
     {"WB_EAGER", "1", "0|1|check", RESTART},   // vk_texture.c: part of sync_ahead; 0 and check for comparing
     {"PASS_CRUMBS", "", "0|1", RESTART},   // vk_crumbs.c pass marks; unset: VK_AMD_buffer_marker only
     {"ADDR_REPORT", "0", "0|1", RESTART},   // vk_device.c GPU address map for device faults

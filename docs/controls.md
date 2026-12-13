@@ -5,6 +5,7 @@ Input comes from the first SDL3 gamepad, the keyboard and the mouse, merged into
 **Gamepad only** in F1 → Controls (`gamepad_only = 1` under `[input]`, or `TOTK_GAMEPAD_ONLY=1`) keeps the mouse
 free and ignores physical keys, clicks, movement and scrolling during gameplay and in the game's menus while a
 controller is connected. The default is off. Disconnect the controller to use the keyboard and mouse again.
+While connected, the controller also disables the quick save and load keys (F6 and F7 by default), the walk key and the free camera key in this mode.
 The setting stays on for the next connection. F1, F10, the settings menu, text entry and input scripts still work.
 
 `TOTK_PAD_LAYOUT` (`pad_layout`, the *Button layout* row on the Controls tab, live) picks which face button is Switch A:
@@ -302,6 +303,10 @@ With `gameplay_tweaks_enabled = 1` (`TOTK_GAMEPLAY_TWEAKS_ENABLED=1`, live; off 
 - **Smooth map zoom**: the mouse wheel performs continuous inertial zooming on the Purah Pad map (`gameplay_map_zoom = 1`, sensitivity `gameplay_map_zoom_sensitivity = 1`). It works with `menu_cursor = 0` too: the map is still found then, and the mouse moves the map's cursor there as with the menu cursor on, while the game's other menus stay without the pointer.
 
 All sub-toggles default to 1 and sensitivities to 1 (range 0.25 to 4.0), so enabling `gameplay_tweaks_enabled` activates the full suite immediately while allowing individual features to be toggled or tuned.
+
+For keyboard-only item selection with a free pointer, set `mouse_sens = 0` under `[input]`. Enable gameplay tweaks
+and leave `gameplay_item_ad = 1`. Set `gameplay_ultrahand_rotate`, `gameplay_ultrahand_distance`, `gameplay_item_wheel`,
+`gameplay_weapon_wheel` and `gameplay_map_zoom` to 0. Each of those wheel controls requires mouse capture.
 
 ## Nintendo Switch 2 controllers
 
