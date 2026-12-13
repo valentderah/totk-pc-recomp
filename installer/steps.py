@@ -561,7 +561,12 @@ class Check(Step):
             raise InstallError('check.dest_not_folder', path=str(dest))
         # A temp folder inside the install folder (installer/cli.py) is ours. A totk.ini alone is the player's settings
         # (RecompLauncher writes its settings there before the first setup run): Cleanup's ini.write keeps its lines.
-        own = (ctx.temp, *ctx.temp.parents, dest / 'totk.ini')
+        # Installing into the release folder itself (#723, e.g. Quiver Launcher) is allowed when every other entry
+        # belongs to the release layout (layout.RELEASE_ITEMS), so stray user files still stop the install.
+        own = {ctx.temp, *ctx.temp.parents, dest / 'totk.ini'}
+        root = getattr(layout, 'root', None)
+        if root is not None and not getattr(layout, 'dev', True) and dest.resolve() == Path(root).resolve():
+            own.update(dest / name for name in layouts.RELEASE_ITEMS)
         if ctx.mode == 'install' and dest.is_dir() and any(p not in own for p in dest.iterdir()):
             raise InstallError('check.dest_not_empty', path=str(dest))
         lang = requested_lang(ctx)

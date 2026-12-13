@@ -2391,5 +2391,62 @@ class FsrTest(unittest.TestCase):
         self.assertTrue(ctx.runs['fsr'])
 
 
+class InstallInSetupFolderTest(unittest.TestCase):
+    """Issue #723: installing into the release folder itself succeeds when it holds only release items."""
+
+    def run_check(self, dest, root, dev=False):
+        layout = SimpleNamespace(root=root, dev=dev, missing=lambda cpu: [])
+        ctx = SimpleNamespace(layout=layout, reporter=None, dest=dest,
+                              temp=dest / 'build-cache' / 'work', mode='install', state={},
+                              options=SimpleNamespace(lang='xx', firmware=None))
+        with self.assertRaises(steps.InstallError) as e:
+            steps.Check().run(ctx)
+        return e.exception.id
+
+    def test_release_folder_passes_empty_check(self):
+        with tempfile.TemporaryDirectory() as d:
+            dest = Path(d)
+            (dest / 'TotK-Setup.exe').write_bytes(b'exe')
+            (dest / 'VERSION').write_text('0.5.3\n', encoding='utf-8')
+            (dest / 'bin').mkdir()
+            (dest / 'recomplauncher.json').write_text('{}\n', encoding='utf-8')
+            self.assertEqual(self.run_check(dest, dest, dev=False), 'check.lang_unknown')
+
+    def test_stray_file_in_release_folder_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            dest = Path(d)
+            (dest / 'TotK-Setup.exe').write_bytes(b'exe')
+            (dest / 'unrelated.txt').write_text('x', encoding='utf-8')
+            self.assertEqual(self.run_check(dest, dest, dev=False), 'check.dest_not_empty')
+
+    def test_other_folder_with_release_names_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / 'setup'
+            dest = Path(d) / 'other'
+            root.mkdir()
+            dest.mkdir()
+            (dest / 'VERSION').write_text('0.5.3\n', encoding='utf-8')
+            self.assertEqual(self.run_check(dest, root, dev=False), 'check.dest_not_empty')
+
+    def test_dev_checkout_root_is_still_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            dest = Path(d)
+            (dest / 'VERSION').write_text('0.5.3\n', encoding='utf-8')
+            self.assertEqual(self.run_check(dest, dest, dev=True), 'check.dest_not_empty')
+
+    def test_kit_copies_into_build_kit_when_dest_is_release_root(self):
+        with tempfile.TemporaryDirectory() as d:
+            dest = Path(d)
+            (dest / 'VERSION').write_text('0.5.3\n', encoding='utf-8')
+            (dest / 'TotK-Setup.exe').write_bytes(b'exe')
+            layout = SimpleNamespace(root=dest, dev=False, release='0.5.3')
+            ctx = SimpleNamespace(layout=layout, dest=dest, reporter=Reporter(out=io.StringIO()))
+            with mock.patch.object(layouts, 'uses_kit', return_value=True), \
+                    mock.patch.object(layouts, 'KIT_ITEMS', ('VERSION',)):
+                steps.Kit().run(ctx)
+            self.assertEqual((dest / layouts.KIT / 'VERSION').read_text(encoding='utf-8'), '0.5.3\n')
+            self.assertFalse((dest / layouts.KIT / 'TotK-Setup.exe').exists())
+
+
 if __name__ == '__main__':
     unittest.main()
