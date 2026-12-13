@@ -294,6 +294,8 @@ static int pick_device(void) {
         }
     free(qp);
     rt_log("vk: using gpu %d: %s", best, g_vk.props.deviceName);
+    if (g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU)
+        rt_log("vk: warning: %s renders on the CPU. Expect very low frame rates.", g_vk.props.deviceName);
     return 1;
 }
 
