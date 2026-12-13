@@ -1513,6 +1513,7 @@ static void mods_builtin_rows(void) {
     snprintf(res, sizeof res, "%d × %d", w, h);   // U+00D7, as row_output_res shows it
     if (opt_button("##mods_res", UI_MENU_MODS_RES, UI_MENU_MODS_RES_DESC, res)) go_to(TAB_SCREEN, "TOTK_OUTPUT_RES");
     opt_toggle("TOTK_REALTIME", UI_MENU_REALTIME, UI_MENU_REALTIME_DESC);
+    if (rt_game_version == 143) opt_toggle("TOTK_GARMENT_MOTION", UI_MENU_GARMENT_MOTION, UI_MENU_GARMENT_MOTION_DESC);
     opt_toggle("TOTK_HIGHFPS_FIX", UI_MENU_HIGHFPS_FIX, UI_MENU_HIGHFPS_FIX_DESC);
     opt_toggle("TOTK_CLIMB_FIX", UI_MENU_CLIMB_FIX, UI_MENU_CLIMB_FIX_DESC);
     opt_button("##mods_quickmenu", UI_MENU_MODS_QUICKMENU, UI_MENU_MODS_QUICKMENU_DESC,

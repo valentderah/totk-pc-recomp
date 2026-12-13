@@ -23,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "garments.h"
 #include "cfg.h"
 #include "host.h"
 #include "nvn_api.h"
@@ -296,6 +297,7 @@ typedef struct {
     NVNbufferRange vin[16];              // the ranges they were resolved from, under vk_mem_gen vgen
     uint64_t vgen;
     int vb_valid;
+    uint32_t cloth;
     uint8_t support[SUPPORT_BYTES];      // last support buffer and where it lives
     float sup_in[SUP_IN];                // the support_fill arguments it was filled from
     VkBuffer sup_buf;
@@ -4694,6 +4696,74 @@ static int vb_used_on(void) {
     return on;
 }
 
+// A private, submission-lived stream. The skinning shader still consumes
+// its original indices, weights, UVs and skeleton, including in shadow draws.
+typedef struct { VkExec *ex; VkBuffer buffer; VkDeviceSize offset; } ClothStream;
+static uint8_t *cloth_reserve(void *ptr, unsigned size) {
+    ClothStream *stream = ptr;
+    return scratch(stream->ex,size,&stream->buffer,&stream->offset);
+}
+
+static const uint8_t *cloth_bytes(uint64_t addr, uint64_t size) {
+    VkMemSpan span;
+    if (!addr || !size || !vk_mem_resolve(addr,size,&span) || !span.pool || !mem_guest_readable(addr,size)) return NULL;
+    return (const uint8_t *)(uintptr_t)addr;
+}
+
+static void bind_cloth(VkExec *ex) {
+    VkExecDraw *D = ex->draw;
+    D->B.cloth = 0;
+    uint32_t used = D->B.vmask & 0xffffu;
+    if (!D->B.st_valid || !used) return;
+    unsigned b = __builtin_ctz(used);
+    if (ex->pipe.vstream[b].stride != 14 || ex->pipe.vstream[b].divisor) return;
+    const NVNbufferRange *r = ex->vbuf+b;
+    const p_bind_buf *skin = &ex->ubo[NVN_STAGE_VS][2];
+    if (!skin->addr || skin->size < 48 || skin->size > 65536 || r->size < 32*14 ||
+        r->size > 4096*14 || r->size%14 || (r->size&3) || !frame_cloth_ready()) return;
+    unsigned valid = 0, ns = 16;
+    for (unsigned i = 0; i < 16; i++) {
+        va_st a;
+        memcpy(&a,&ex->pipe.vattr[i],sizeof a);
+        if (a.stream == b) {
+            if (!a.offset && a.fmt == NVN_FORMAT_RGB16F) valid |= 1;
+            if (a.offset == 6 && a.fmt == NVN_FORMAT_RGBA8UI) valid |= 2;
+            if (a.offset == 10 && a.fmt == NVN_FORMAT_RGBA8) valid |= 4;
+        } else if (a.stream < 16 && (used >> a.stream & 1) && !a.offset && a.fmt == NVN_FORMAT_RGB10A2SN)
+            ns = a.stream;
+    }
+    if (valid != 7) return;
+    const uint8_t *v = cloth_bytes(r->address,r->size);
+    if (!v) return;
+    const uint8_t *bones = vk_usnap_bytes(skin->addr,skin->size);
+    if (!bones) bones = cloth_bytes(skin->addr,skin->size);
+    if (!bones) return;
+    unsigned count = (unsigned)(r->size/14), stride = 0;
+    const uint8_t *normal = NULL;
+    if (ns < 16) {
+        stride = ex->pipe.vstream[ns].stride;
+        if (stride < 4 || stride > 32 || ex->vbuf[ns].size != count*stride || ex->pipe.vstream[ns].divisor) return;
+        normal = cloth_bytes(ex->vbuf[ns].address,count*stride);
+        if (!normal) return;
+    }
+    ClothStream stream = {.ex = ex};
+    if (!frame_cloth_draw(D->cur->serial,v,count,bones,(unsigned)(skin->size/48),normal,stride,cloth_reserve,&stream)) return;
+    D->B.cloth = (1u<<b) | (normal ? 1u<<ns : 0u);
+    for (uint32_t m = D->B.cloth; m; m &= m-1) {
+        unsigned i = __builtin_ctz(m);
+        D->B.vb[i] = stream.buffer;
+        D->B.vo[i] = stream.offset+(i == b ? 0 : r->size);
+        D->B.vsz[i] = ex->vbuf[i].size;
+        D->B.vcls[i] = VK_MCLS_SCRATCH;
+        D->B.vpool[i] = NULL;
+        vkCmdBindVertexBuffers2(ex->cb,i,1,D->B.vb+i,D->B.vo+i,D->B.vsz+i,
+                                vk_pipeline_vertex_input_dynamic() ? NULL : D->B.vstr+i);
+        ex->recorded++;
+    }
+    // A following instance can reuse the same input ranges with a new pose.
+    D->B.vres &= ~D->B.cloth;
+}
+
 static void bind_vertex_buffers(VkExec *ex) {
     VkExecDraw *D = ex->draw;
     int dyn = vk_pipeline_vertex_input_dynamic();
@@ -4709,7 +4779,7 @@ static void bind_vertex_buffers(VkExec *ex) {
     // ranges, the pools and mirrors stayed (vk_mem_gen) and, with static vertex input, the strides (pipe_gen): every
     // stream would resolve to what is bound, so the loop is skipped.
     int bim = bind_inc_mode(), keep = 0;
-    if (bim && D->B.bi_valid && D->B.vb_valid && !ex->chunked && used == D->BL.vused && !(ex->dirt.vbuf & used) &&
+    if (bim && D->B.bi_valid && D->B.vb_valid && !D->B.cloth && !ex->chunked && used == D->BL.vused && !(ex->dirt.vbuf & used) &&
         D->B.vgen == vk_mem_gen() && (dyn || ex->pipe_gen == D->BL.pipe_gen)) {
         if (bim == 1) return;
         keep = 1;
@@ -6100,6 +6170,7 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
         { uint32_t keep = ex->fb_dirty; feedback_barrier(ex); ex->fb_dirty = keep; }   // keep fb_dirty: feedback_prepare learns from it
     feedback_written(ex, sp);
     bind_vertex_buffers(ex);
+    bind_cloth(ex);
     if (vk_dump_armed) vk_dump_draw(ex, sp, p, info);
     if (vk_hdr_track) vk_hdr_draw(ex, info);
     vk_exec_oq_draw(ex);
@@ -6331,7 +6402,7 @@ static int mo_desc(VkExec *ex, const VkPipeInfo *info, MoDraw *q) {
 // ranges and vk_mem_gen are the same (most motion draws in a row are one model's parts).
 static uint32_t mo_vertex_buffers(VkExec *ex) {
     uint64_t gen = vk_mem_gen();
-    if (MQ.nvb && MQ.vgen == gen && !memcmp(MQ.vin, ex->vbuf, sizeof MQ.vin)) {
+    if (!ex->draw->B.cloth && MQ.nvb && MQ.vgen == gen && !memcmp(MQ.vin, ex->vbuf, sizeof MQ.vin)) {
         const MoVb *l = &MQ.vb[MQ.nvb - 1];
         int same = 1;
         if (!vk_pipeline_vertex_input_dynamic())
@@ -6343,6 +6414,12 @@ static uint32_t mo_vertex_buffers(VkExec *ex) {
     for (int b = 0; b < 17; b++) {
         v->b[b] = Z.zbuf, v->o[b] = 0, v->sz[b] = ZERO_BYTES, v->str[b] = b < 16 ? ex->pipe.vstream[b].stride : 0;
         if (b == VK_PIPE_ZERO_BINDING) continue;
+        if (ex->draw->B.cloth >> b & 1) {
+            v->b[b] = ex->draw->B.vb[b];
+            v->o[b] = ex->draw->B.vo[b];
+            v->sz[b] = ex->draw->B.vsz[b];
+            continue;
+        }
         const NVNbufferRange *r = &ex->vbuf[b];
         VkMemSpan sp;
         if (!r->address || !vk_mem_resolve(r->address, 1, &sp)) continue;
@@ -6352,7 +6429,7 @@ static uint32_t mo_vertex_buffers(VkExec *ex) {
         VK_AHEAD_READ(sp, r->address, v->sz[b], VK_MUSE_VB);
     }
     memcpy(MQ.vin, ex->vbuf, sizeof MQ.vin);
-    MQ.vgen = gen;
+    MQ.vgen = ex->draw->B.cloth ? ~gen : gen;
     return (uint32_t)MQ.nvb++;
 }
 

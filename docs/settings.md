@@ -14,6 +14,12 @@ Many rows below are developer tools that only act together with another setting 
 
 `tests/settings_doc_check.py` fails when a name in `known[]` (`runtime/cfg.c`) is described neither here nor in `totk.ini.example`, or when a default here differs from the code.
 
+## Clothing
+
+| Setting | What it does | Effect of changing it | Safety |
+|---|---|---|---|
+| `garment_motion` (default `0`) | `1` enables flowing garments for supported panels on 1.4.3. | Changes folds, contacts and wet fabric while playing. Extra CPU work depends on the equipped outfit. | Caution |
+
 ## HUD placement
 
 | Setting | What it does | Effect of changing it | Safety |

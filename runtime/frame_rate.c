@@ -53,7 +53,7 @@
 #include "gfx.h"
 #include "host.h"
 #include "layout.h"
-#include "cloth_step.h"
+#include "garments.h"
 #if __has_include("patches.h")
 #include "patches.h"
 #endif
@@ -84,34 +84,6 @@ static void step_store(float seconds) {
     atomic_store_explicit(step_interval, iv, memory_order_release);
 }
 
-#ifdef RT_PATCH_PAGE
-static int garment_mesh(uint64_t context) {
-    uint64_t instance = LD64(context + 0x10);
-    if (!instance) return 0;
-    uint64_t data = LD64(instance + 0x18);
-    if (!data) return 0;
-    uint64_t name = LD64(data + 0x18) & ~UINT64_C(1);   // hkStringPtr ownership bit
-    if (!name || !mem_guest_readable(name, 32)) return 0;
-    const char *s = (const char *)(uintptr_t)name;
-    return cloth_panel(s);
-}
-
-void f_7003adfb50(Cpu *c) {
-    unsigned type = LD32(c->x[25] + 0x24);
-    if (!cloth_step_link(type)) return;
-    if (!step_word || LD8(c->x[23] + 0x2b) || LD32(c->x[19] + 0x178) != 1) return;
-    uint32_t bits = (uint32_t)atomic_load_explicit(step_word, memory_order_acquire);
-    float ratio, dt, strength;
-    memcpy(&ratio, &bits, sizeof ratio);
-    memcpy(&dt, (const void *)(uintptr_t)(c->x[19] + 0x190), sizeof dt);
-    ratio = cloth_step_ratio(ratio, dt);
-    if (!ratio || ratio >= 1.f || !garment_mesh(c->x[21])) return;
-    memcpy(&strength, &c->v[0], sizeof strength);
-    strength *= ratio * ratio;
-    memcpy(&c->v[0], &strength, sizeof strength);
-}
-#endif
-
 static void frame_limit_live(void);
 
 void frame_step_init(void) {
@@ -120,10 +92,6 @@ void frame_step_init(void) {
         rt_log("frame rate: no patch table, shipping 30 fps whole-vsync steps");
         return;
     }
-#ifdef RT_PATCH_PAGE
-    if (rt_game_version == 143 && cloth >= 0)
-        rt_register_host(RT_PATCH_PAGE + 0xb50, f_7003adfb50);
-#endif
     if (cloth >= 0) rt_patch_switch(cloth, 1);
     realtime_step = rt_patch_enabled(realtime);
     int climb = rt_patch_set("climb");   // reads the page's frame ratio, written only with the real-time step
@@ -136,6 +104,7 @@ void frame_step_init(void) {
         step_interval = (_Atomic uint32_t *)((uint8_t *)rt_patch_page() + 8);
         step_store(realtime_step ? (float)STEP_FIRST_S : 1.f / 30.f);
     }
+    if (rt_game_version == 143 && cloth >= 0) garment_init(step_word);
     frame_limit_live();   // TOTK_FPS_LIMIT decides the set fps60 from the start
     rt_log("frame rate: present interval %s, %s", rt_patch_enabled(fps60) ? "1..3 (above 30 fps)" : "2..3 (shipping 30 fps)",
            realtime_step ? "real-time step (5-frame average of display intervals, at most 1/15 s)" : "whole-vsync steps");
@@ -178,6 +147,7 @@ static void frame_limit_live(void) {
     if (limit_read && v == limit_seen) return;
     limit_read = 1;
     limit_seen = v;
+    if (rt_game_version == 143) garment_toggle(cfg_bool("TOTK_GARMENT_MOTION"));
     int hz = limit_parse();
     if (hz == limit_hz) return;
     limit_hz = hz;
@@ -251,7 +221,7 @@ static uint64_t read_ptr(uint64_t a) {
 // read it, and one of them reproduces this walk (the 14-component check, component 13, the 0x70 stride and the name
 // compare) instruction for instruction. Its slot is a GOT entry pointing to the singleton's storage, so it needs
 // one more dereference than the direct singleton slots of 1.2.1 and 1.4.3.
-static int player_pos(float xyz[3]) {
+uint64_t frame_player_actor(void) {
     uint64_t module = read_ptr(MOD_MAIN_BASE + (RT_V143 ? 0x3add238 : RT_V110 ? 0x4630a68 : 0x4728538));
     if (RT_V110) module = read_ptr(module);
     uint64_t scene = module ? read_ptr(module + 0x1e8) : 0;
@@ -265,9 +235,14 @@ static int player_pos(float xyz[3]) {
         uint64_t name = actor ? read_ptr(actor + 0x218) : 0;
         char text[7];
         if (name && read_guest(name, text, 7) && !memcmp(text, "Player", 7))
-            return read_guest(actor + 0x2b4, xyz, 12) && isfinite(xyz[0]) && isfinite(xyz[2]);
+            return actor;
     }
     return 0;
+}
+
+static int player_pos(float xyz[3]) {
+    uint64_t actor = frame_player_actor();
+    return actor && read_guest(actor + 0x2b4, xyz, 12) && isfinite(xyz[0]) && isfinite(xyz[2]);
 }
 
 static void speed_report(uint64_t now, double step, int interval) {

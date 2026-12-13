@@ -189,6 +189,7 @@ static const char *const known[] = {
     "GAMEPLAY_ULTRAHAND_ROTATE",
     "GAMEPLAY_WEAPON_SENSITIVITY",
     "GAMEPLAY_WEAPON_WHEEL",
+    "GARMENT_MOTION",
     "GPL",
     "GPL_DRAW_BUILD",
     "GPU",
@@ -457,6 +458,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"FRAME_QUEUE", "frame rate"},
     {"FRAME_GEN", "frame rate"},
     {"REALTIME", "frame rate"},
+    {"GARMENT_MOTION", "frame rate"},
     {"AI_TURN_FIX", "frame rate"},
     {"HIGHFPS_FIX", "frame rate"},
     {"CLIMB_FIX", "frame rate"},
@@ -735,6 +737,7 @@ static const CfgMeta metas[] = {
     {"FRAME_QUEUE", "0", "0|1", LIVE},
     {"FRAME_GEN", "off", "off|fsr3", LIVE},   // the generator; vk_fg.cpp vk_fg_engine maps it
     {"REALTIME", "1", "0|1", RESTART},
+    {"GARMENT_MOTION", "0", "0|1", LIVE},
     {"MODS_REBUILD", "auto", "auto|off", RESTART},
     {"MODS_WITHOUT_CODE", "0", "0|1", RESTART},   // 1: a mod is used without the code module it cannot run (mods.c)
     {"AI_TURN_FIX", "1", "0|1", RESTART},   // romfs.c: 1.2.1 Colgera turn rate

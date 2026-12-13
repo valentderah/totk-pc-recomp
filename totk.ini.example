@@ -30,6 +30,9 @@
 # frame_gen = off
 # Real-time frame step: game speed follows the clock instead of the frame count.
 # realtime = 1
+# Flowing garments (game 1.4.3). Softer drape, moving contacts, rain and immersion.
+# Applies immediately. Extra CPU work for loose clothing.
+# garment_motion = 0
 # Fix for physics that bounce at high frame rates.
 # highfps_fix = 1
 

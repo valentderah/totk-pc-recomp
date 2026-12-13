@@ -72,6 +72,12 @@ site cloth main 28bc98 9400546a @page:x8 bd400104 1e240842 1e240863 9400546a   #
 # integration step but the links still project once per pass per frame. Normalize only the garment links.
 site cloth main 1517b18 39468668 @call:main+3adfb50 39468668   # ldrb w8, [x19, #0x1a1]
 
+set garments TOTK_GARMENT_MOTION 0
+# Temporary force buffer after cloth actions, before mass, gravity and Verlet integration.
+site garments main 161d8f4 11000f29 @call:main+3adfb40 11000f29   # add w9, w25, #3
+# Regular body contacts only. Leave pinching and landscape contacts on the original path.
+site garments main 15186ac 97fffdfd 94971d21   # bl main+1517ea0 -> page+0xb30
+
 # Trampolines: the contact code scales the bounce vector by 0.1 when time object +0x28 (30 / (ratio * time scale)) is
 # over 100; compare +0x28 * +0x38 (30 / time scale) instead, the same value at 30 Hz and independent of the frame rate.
 # s1 is set again by the fmov two instructions on.
