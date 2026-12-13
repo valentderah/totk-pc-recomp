@@ -905,6 +905,28 @@ void gfx_fit_rect(int cw, int ch, int dw, int dh, int out[4]) {
 static volatile int32_t g_hold;
 void gfx_present_hold(int on) { plat_xchg32(&g_hold, on != 0); }
 
+// The acquired image and its semaphore belong to this submit. On an allocation error vkQueueSubmit2
+// leaves them untouched, so retry the same work once. Skipping the slot would leave its reset fence
+// without a submission to signal it and stall every present when that slot comes around again.
+static void submit_present(VkCtx *c, const VkSubmitInfo2 *si, VkFence fence) {
+    VkResult r = vkResetFences(c->device, 1, &fence);
+    if (r != VK_SUCCESS) {
+        vk_device_fault_report(r);
+        rt_fatal("gfx: present fence reset failed (%d)", (int)r);
+    }
+    vk_queue_lock();
+    r = vkQueueSubmit2(c->gfx_queue, 1, si, fence);
+    VkResult first = r;
+    if (r == VK_ERROR_OUT_OF_HOST_MEMORY || r == VK_ERROR_OUT_OF_DEVICE_MEMORY)
+        r = vkQueueSubmit2(c->gfx_queue, 1, si, fence);
+    vk_queue_unlock();
+    if (r != VK_SUCCESS) {
+        vk_device_fault_report(r);
+        rt_fatal("gfx: present submit failed (%d)", (int)r);
+    }
+    if (first != VK_SUCCESS) rt_log("gfx: present submit recovered after allocation error (%d)", (int)first);
+}
+
 // pair: 0 a present of its own; 1 frame generation's generated picture, the first of a pair; 2 the game's frame after
 // it, which leaves the first blit's present waiting in front of its own and draws the menu as that blit laid it out.
 // Returns 1 when the blit was submitted.
@@ -942,7 +964,6 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
     vk_device_fault_report(r);
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) goto out;     // lost, not ready: skip the frame
     if (r == VK_SUBOPTIMAL_KHR) plat_xchg32(&g_dirty, 1);
-    vkResetFences(c->device, 1, &g_fence[slot]);
     if (g_sc_hdr) vk_hdr_metadata(g_sc, 0);   // a changed peak or white goes to the display
     if (g_th_pending[slot]) {   // that fence has signalled: the thumbnail its submission wrote is complete
         g_th_tag[g_th_pending[slot] % (uint64_t)g_th_n] = g_th_pending[slot];
@@ -1079,24 +1100,17 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
     VkSubmitInfo2 si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .waitSemaphoreInfoCount = 1, .pWaitSemaphoreInfos = &wait,
                         .commandBufferInfoCount = 1, .pCommandBufferInfos = &cbi, .signalSemaphoreInfoCount = 1,
                         .pSignalSemaphoreInfos = &sig};
-    vk_queue_lock();
-    r = vkQueueSubmit2(c->gfx_queue, 1, &si, g_fence[slot]);
-    vk_queue_unlock();
-    if (r == VK_SUCCESS) {
-        __atomic_store_n(&g_src[slot].img, (uint64_t)(uintptr_t)src, __ATOMIC_RELAXED);
-        __atomic_store_n(&g_src[slot].frame, (uint64_t)g_frame, __ATOMIC_RELAXED);
-        __atomic_store_n(&g_src[slot].tl_after, vk_sync_issued() + 1, __ATOMIC_RELAXED);
-        __atomic_store_n(&g_src[slot].busy, 1, __ATOMIC_RELEASE);
-        if (g_flip_n == 2) flip_one();   // (not reached: every blit but a pair's second flushes the waiting ones)
-        g_flip_pid[g_flip_n] = g_blit_pid;   // the frame this blit shows (vk_reflex_present_frame)
-        g_flip_gen[g_flip_n] = pair == 1;
-        g_flip_idx[g_flip_n++] = idx;
-        done = 1;
-        if (!defer) flip_locked();
-    } else {
-        vk_device_fault_report(r);
-        rt_log("gfx: present submit failed (%d)", (int)r);
-    }
+    submit_present(c, &si, g_fence[slot]);
+    __atomic_store_n(&g_src[slot].img, (uint64_t)(uintptr_t)src, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_src[slot].frame, (uint64_t)g_frame, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_src[slot].tl_after, vk_sync_issued() + 1, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_src[slot].busy, 1, __ATOMIC_RELEASE);
+    if (g_flip_n == 2) flip_one();   // (not reached: every blit but a pair's second flushes the waiting ones)
+    g_flip_pid[g_flip_n] = g_blit_pid;   // the frame this blit shows (vk_reflex_present_frame)
+    g_flip_gen[g_flip_n] = pair == 1;
+    g_flip_idx[g_flip_n++] = idx;
+    done = 1;
+    if (!defer) flip_locked();
     g_frame++;
     if (cap) {
         vkWaitForFences(c->device, 1, &g_fence[slot], VK_TRUE, 5000000000ull);
