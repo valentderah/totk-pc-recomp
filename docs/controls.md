@@ -309,7 +309,7 @@ Bridges that output a ViGEm DualShock 4 (ProCon2Windows, connectyourpro as teste
 A game Steam starts sees Steam's virtual gamepad in place of the controllers Steam Input reads (Steam lists them in
 `SDL_GAMECONTROLLER_IGNORE_DEVICES`), and that virtual pad has no gyro or accelerometer. With `motion = 1` the game
 clears that list before SDL starts (`runtime/input.c`, `steam_reveal`): buttons and sticks still come from the virtual
-pad, so Steam's remapping applies and nothing is read twice, and when the virtual pad has no sensors the motion thread
+pad, so Steam's remapping applies and nothing is read twice, and when the virtual pad has no sensors the gamepad thread
 opens the real controller behind it for its gyro and accelerometer only (`motion_source`). The log then shows
 `input: motion from "<name>" (<vendor>:<product>), the controller behind Steam Input's virtual gamepad`. This covers the
 Steam Controller and the Steam Deck's built-in controls, which Steam Input cannot be turned off for, and other
@@ -360,6 +360,13 @@ lines move the right stick as the mouse would, also without cursor capture or wi
 each line (`mouse_camera` in `runtime/input.c`); spread a turn over lines a frame apart, as a real mouse moves.
 
 `TOTK_TEST_PAD=<lx>,<ly>,<rx>,<ry>` attaches an SDL virtual gamepad at start whose sticks rest at these raw SDL axis values (-32768 to 32767, down is +y), so a drifting or held stick can be tested without a controller: the values go through the gamepad mapping and `TOTK_STICK_DEADZONE` like a real pad's, and `TOTK_INPUT_RECORD` shows what reached the game.
+
+All SDL gamepad calls run on the gamepad thread (`pad_main` in `runtime/input.c`), which reads the controller every
+2 ms; the game's nn::hid poll takes the state that thread last read and never waits for SDL. SDL's device detection
+(a controller connecting or dropping, a Switch Pro Controller's handshake, HID enumeration after any device change)
+can take hundreds of milliseconds; on the game's thread it froze a frame for that long (#1768, #740).
+`TOTK_TEST_PAD_STALL=<ms>,<s>` with `TOTK_TEST_PAD` makes one update of the test gamepad take `<ms>` ms every `<s>`
+seconds, to check that no frame waits for it.
 
 ## RenderDoc capture (blocked)
 

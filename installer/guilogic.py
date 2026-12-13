@@ -197,7 +197,7 @@ class Form:
                     found.append(f'ui.need_{name}')
                 elif not Path(value).is_file():
                     found.append(f'ui.missing_{name}')
-            if self.lang not in ini.LANGUAGES:
+            if self.lang not in ini.LANGUAGE_CHOICES:
                 found.append('ui.need_lang')
         else:
             for name in ('base', 'update', 'keys'):

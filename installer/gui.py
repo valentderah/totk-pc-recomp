@@ -10,6 +10,8 @@ display's DPI (installer/dpi.py): fonts and paddings grow with the scale, so Win
     --lang en|ru|pt-BR|zh-Hans|de|fr|es|it|nl|ja|ko window language (default: the Windows display language)
     --rebuild DIR              rebuild the install folder DIR for its mods (totk.exe starts this, build-cache/rebuild.txt):
                                the run starts at once with that folder, and the game starts again when it succeeds
+    --self-update DIR [--wait-pid PID]
+                               wait for the game to exit, update its installation and relaunch on success
 """
 import argparse
 import json
@@ -183,10 +185,38 @@ class ScrollArea(ttk.Frame):
         return 'break'
 
 
+def game_exited(pid, timeout_ms=30000):
+    """Wait for the game to release its files. It may have exited before Setup opened the process."""
+    try:
+        if os.name == 'nt':
+            import _winapi
+            try:
+                handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE, False, pid)
+            except OSError as e:
+                return e.winerror == 87  # ERROR_INVALID_PARAMETER for a PID that no longer exists
+            try:
+                return _winapi.WaitForSingleObject(handle, timeout_ms) == _winapi.WAIT_OBJECT_0
+            finally:
+                _winapi.CloseHandle(handle)
+        import select
+        fd = os.pidfd_open(pid)
+        try:
+            poll = select.poll()
+            poll.register(fd, select.POLLIN)
+            return bool(poll.poll(timeout_ms))
+        finally:
+            os.close(fd)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+
+
 class App:
-    def __init__(self, root, ui_lang, layout, run_args=None, rebuild=None):
+    def __init__(self, root, ui_lang, layout, run_args=None, rebuild=None, self_update=None):
         self.root, self.layout = root, layout
         self.rebuild = rebuild           # the install folder of --rebuild, or None
+        self.self_update = self_update
         self.cat = Catalog(ui_lang)
         self.model = Model()
         self.process = None
@@ -263,10 +293,19 @@ class App:
             # recorded language). In update mode filled files are harmless: Extract.current hashes one only when its
             # size or mtime differ from the recorded ones.
             last = load_recent()
+            if self_update:
+                if Path(last.get('dest', '')) != self_update:
+                    last = {}
+                last['dest'] = str(self_update)
+                # Automatic updates keep existing optional libraries and shortcuts without opting into downloads.
+                self.dlss_var.set(False)
+                self.fsr_var.set(False)
             self.recorded = {n: last[n] for n in ('base', 'update') if n in last and not self.vars[n].get().strip()}
             for name in ('base', 'update', 'keys', 'firmware', 'dest'):
                 if name in last and not self.vars[name].get().strip():
                     self.set_prefill(name, last[name])
+            if self_update and self.form().update_mode():
+                self.start()
 
     # ---- text -----------------------------------------------------------------------------------------------------
 
@@ -311,13 +350,13 @@ class App:
 
     def fill_languages(self):
         code = self.selected_lang()
-        self.lang_box.configure(values=[self.lang_label(c) for c in ini.LANGUAGES])
+        self.lang_box.configure(values=[self.lang_label(c) for c in ini.LANGUAGE_CHOICES])
         self.vars['lang'].set(self.lang_label(code))
 
     def selected_lang(self):
         """The game language code behind the combobox text (kept when it is not one of the labels)."""
         shown = self.vars['lang'].get()
-        for code in ini.LANGUAGES:
+        for code in ini.LANGUAGE_CHOICES:
             for lang in UI_LANGUAGES:
                 if shown == Catalog(lang)('lang.' + code):
                     return code
@@ -445,6 +484,11 @@ class App:
         fsr = ttk.Checkbutton(content, variable=self.fsr_var)
         self.bind_text(fsr, 'text', 'ui.fsr')
         fsr.pack(anchor='w', pady=(dpi.px(4), 0))
+        if os.name == 'nt' or sys.platform == 'linux':
+            self.desktop_var = tk.BooleanVar(value=True)
+            desktop = ttk.Checkbutton(content, variable=self.desktop_var)
+            self.bind_text(desktop, 'text', 'ui.desktop_shortcut')
+            desktop.pack(anchor='w', pady=(dpi.px(4), 0))
         # The explanations stay out of the way until asked for: a link opens them under it
         self.details_toggle = ttk.Label(content, style='Link.TLabel', cursor='hand2', takefocus=True)
         self.bind_text(self.details_toggle, 'text', 'ui.more_details')
@@ -547,7 +591,7 @@ class App:
 
     def match_prefill(self, state):
         """Prefilled base/update stay only while the chosen install recorded the same file (name and size, one stat);
-        another install would otherwise extract again from them. Fields the user touched are left alone."""
+        automatic updates also check modification times. Fields the user touched are left alone."""
         for name, value in self.recorded.items():
             if name in self.touched:
                 continue
@@ -555,8 +599,11 @@ class App:
             if state is not None:
                 known = (state.get('inputs') or {}).get(name)
                 try:
+                    stat = Path(value).stat()
                     keep = (isinstance(known, dict) and Path(value).name == known.get('name')
-                            and Path(value).stat().st_size == known.get('size'))
+                            and stat.st_size == known.get('size'))
+                    if keep and getattr(self, 'self_update', None):
+                        keep = stat.st_mtime_ns == known.get('mtime_ns')
                 except (OSError, ValueError):
                     keep = False
             want = value if keep else ''
@@ -569,8 +616,8 @@ class App:
         self.match_prefill(state)
         if state is not None:
             self.update_hint.configure(text=self.cat('ui.update_mode'))
-            recorded = ini.canonical_language(state.get('lang'))
-            if recorded in ini.LANGUAGES and not self.lang_touched:
+            recorded = ini.installed_language(form.dest.strip(), state)
+            if recorded in ini.LANGUAGE_CHOICES and not self.lang_touched:
                 self.vars['lang'].set(self.lang_label(recorded))
         else:
             self.update_hint.configure(text='')
@@ -656,12 +703,22 @@ class App:
             return
         self.model.finish(code)
         self.process = None
-        if self.rebuild and self.model.result == 'ok' and not self.closing:
+        if (self.rebuild or self.self_update) and self.model.result == 'ok' and not self.closing:
             self.start_game()
+            return
+        if self.self_update and not self.closing and self.model.error and self.model.error[0] == 'check.inputs_needed':
+            self.form_error.configure(text=self.cat('check.inputs_needed'))
+            self.show('form')
             return
         self.refresh_run()
         self.refresh_finish()
         self.show('finish')
+        if (os.name == 'nt' or sys.platform == 'linux') and not self.rebuild and not self.closing and self.model.result == 'ok':
+            from .shortcuts import create_shortcuts
+            errors = create_shortcuts(Path(self.model.dest), start_menu=True, desktop=self.desktop_var.get())
+            if errors:
+                messagebox.showwarning(self.cat('ui.title'), self.cat('ui.shortcut_warning') + '\n\n' + '\n'.join(errors),
+                                       parent=self.root)
         if self.closing:
             self.root.destroy()
 
@@ -700,7 +757,7 @@ class App:
         else:
             text = ''
         self.phase_label.configure(text=text)
-        frac = m.fraction()
+        frac = m.fraction() if m.result is None else float(m.result == 'ok')
         if frac is None:
             if str(self.bar.cget('mode')) != 'indeterminate':
                 self.bar.configure(mode='indeterminate')
@@ -935,16 +992,28 @@ def main(argv=None):
     ap.add_argument('--shots', type=Path)
     ap.add_argument('--lang', choices=UI_LANGUAGES)
     ap.add_argument('--root', type=Path)
-    ap.add_argument('--rebuild', type=Path)
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument('--rebuild', type=Path)
+    mode.add_argument('--self-update', type=Path)
+    ap.add_argument('--wait-pid', type=int)
     args = ap.parse_args(argv)
+    if args.wait_pid is not None and (not args.self_update or not 0 < args.wait_pid <= 0x7fffffff):
+        ap.error('--wait-pid requires --self-update and a positive process ID')
     layout = layouts.find(args.root)
     if args.selftest:
         return selftest(layout, args.shots)
     fix_tcl_paths()
+    ui_lang = args.lang or windows_ui_language()
+    self_update = args.self_update.resolve() if args.self_update else None
+    if args.wait_pid and not game_exited(args.wait_pid):
+        cat = Catalog(ui_lang)
+        exe = self_update / ('totk.exe' if os.name == 'nt' else 'totk')
+        messagebox.showerror(cat('ui.title'), cat('compile.exe_in_use', path=str(exe)))
+        return 1
     root = tk.Tk()
     # resolved now: the game starts the build kit's rebuild with the install folder as '.' and the working folder
     rebuild = args.rebuild.resolve() if args.rebuild else None
-    App(root, args.lang or windows_ui_language(), layout, rebuild=rebuild)
+    App(root, ui_lang, layout, rebuild=rebuild, self_update=self_update)
     root.mainloop()
     return 0
 
