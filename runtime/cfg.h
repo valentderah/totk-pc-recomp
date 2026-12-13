@@ -71,6 +71,8 @@ const char *cfg_value(const char *name);
 int cfg_int(const char *name);
 double cfg_double(const char *name);
 int cfg_bool(const char *name);
+// WINDOW_SIZE or OUTPUT_RES. Always fills both dimensions. Returns 0 when using the fallback for invalid text.
+int cfg_display_size(const char *name, unsigned out[2]);
 // The 3D scene upscaler the settings name now: "off", "dlss", "fsr3" or "fsr4" (scene_upscaler; without it dlaa = 1 is
 // "dlss").
 // The engine in use is the one named at start (vk_dlaa.c vk_upscaler_engine).

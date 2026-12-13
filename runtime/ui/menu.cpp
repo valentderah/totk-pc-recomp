@@ -501,7 +501,9 @@ enum { MAX_SIZES = sizeof kSizes / sizeof *kSizes + 1 };
 static void row_window_size(void) {
     int sz[MAX_SIZES][2], n = 0, mw = 0, mh = 0, cw = 0, ch = 0;
     int have = gfx_window_monitor_size(&mw, &mh);
-    int cur_ok = sscanf(cfg_value("TOTK_WINDOW_SIZE"), "%dx%d", &cw, &ch) == 2;
+    unsigned current[2];
+    int cur_ok = cfg_display_size("TOTK_WINDOW_SIZE", current);
+    cw = (int)current[0], ch = (int)current[1];
     bool listed = false;
     for (size_t i = 0; i < sizeof kSizes / sizeof *kSizes; i++) {
         int w = kSizes[i][0], h = kSizes[i][1];
@@ -564,7 +566,7 @@ static int folders_tick(bool now) {
         // Without an output_res the display's shape: the default falls back to 1920x1080 while that shape lacks the
         // prompts' folder, and the folders made for it bring the shape back at the next start (cfg_screen_size).
         unsigned s[2] = {0, 0};
-        if (!cfg_screen_size(s) && sscanf(cfg_value("TOTK_OUTPUT_RES"), "%ux%u", &s[0], &s[1]) != 2) s[0] = s[1] = 0;
+        if (!cfg_screen_size(s)) cfg_display_size("TOTK_OUTPUT_RES", s);
         char request[sizeof g_folders.request];
         snprintf(request, sizeof request, "%ux%u|%s|%s", s[0], s[1], cfg_value("TOTK_HUD_WIDTH"), want ? want : "");
         if (strcmp(request, g_folders.request)) {
@@ -633,9 +635,9 @@ static void row_output_res(void) {
 // Offer only caps narrower than the canonical layout, using the same tolerance as romfs.c hud_suffix and Shapes.
 // This also keeps a selected 21:9 cap visible after changing to a slightly wider-than-21:9 game resolution.
 static void row_hud_width(void) {
-    unsigned w = 0, h = 0, shape[2];
-    if (sscanf(cfg_value("TOTK_OUTPUT_RES"), "%ux%u", &w, &h) != 2 || !h) return;
-    shape[0] = w, shape[1] = h;
+    unsigned shape[2];
+    cfg_display_size("TOTK_OUTPUT_RES", shape);
+    unsigned w = shape[0], h = shape[1];
     cfg_shape_size(w, h, shape);
     double aspect = (double)shape[0] / shape[1];
     if (16.0 / 9 >= aspect * 0.99) return;
@@ -1506,8 +1508,9 @@ static void mods_builtin_rows(void) {
     if (!strcmp(lim, "display")) snprintf(fps, sizeof fps, "%s", menu_text(UI_MENU_FPS_DISPLAY));
     else snprintf(fps, sizeof fps, "%s FPS", lim);
     if (opt_button("##mods_fps60", UI_MENU_MODS_FPS60, UI_MENU_MODS_FPS60_DESC, fps)) go_to(TAB_GAME, "TOTK_FPS_LIMIT");
-    int w = 0, h = 0;
-    sscanf(cfg_value("TOTK_OUTPUT_RES"), "%dx%d", &w, &h);
+    unsigned size[2];
+    cfg_display_size("TOTK_OUTPUT_RES", size);
+    int w = (int)size[0], h = (int)size[1];
     snprintf(res, sizeof res, "%d × %d", w, h);   // U+00D7, as row_output_res shows it
     if (opt_button("##mods_res", UI_MENU_MODS_RES, UI_MENU_MODS_RES_DESC, res)) go_to(TAB_SCREEN, "TOTK_OUTPUT_RES");
     opt_toggle("TOTK_REALTIME", UI_MENU_REALTIME, UI_MENU_REALTIME_DESC);
