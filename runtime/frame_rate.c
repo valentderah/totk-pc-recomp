@@ -155,19 +155,17 @@ static void frame_limit_live(void) {
     else rt_log("frame rate: limit at the monitor's refresh rate (60 until the window measures it)");
 }
 
-// A limit of 60 or 60/k fps on a monitor whose rate divided by a whole number is within 0.5% of it (59.94 Hz, 119.88
-// Hz) paces at that exact rate: at exactly 60 against 59.94 the pacer makes one frame more than the monitor shows every
-// 16.7 s, which mailbox drops and FIFO holds as a frame of latency until its queue is full. The rate is the one
-// Windows reports for the monitor (gfx_window_win.c monitor_rate_hz, QueryDisplayConfig's rational rate). The
-// real-time step follows the display times the pacer gives (frame_step_present), so game speed stays right at 59.94
-// frames a second. 144 Hz, variable refresh and 60.000 Hz monitors keep the limit. 30 on a 59.94 Hz monitor paces at
-// 29.97, just under LIMIT_MIN_HZ: the floors below allow the 0.5%.
+// If a whole number of refresh intervals gives the requested fps within 0.5%, pace at that exact rate.
+// At 60 against 59.94 the pacer makes one extra frame every 16.7 s, which mailbox drops and FIFO holds as
+// latency. The same drift occurs at 45 on 89.887 Hz or 40 on 119.88 Hz. Keep distinct integer targets
+// separate even at high rates (239 on 240 Hz). The real-time step follows the display times, so game speed
+// stays right. The floors below allow 30 on a 59.94 Hz monitor to pace at 29.97.
 // Behaviour from dkb-pc-recomp 1f213ae (its vsync thread and pacer), written here for the limit only.
 static double monitor_locked_hz(int limit) {
     double r = gfx_window_refresh_hz();
-    if (limit <= 0 || 60 % limit || r <= 0) return limit;
+    if (limit <= 0 || r <= 0) return limit;
     double k = round(r / limit), m = k >= 1 ? r / k : 0;
-    if (!(k >= 1 && fabs(m - limit) < limit * 0.005)) return limit;
+    if (!(k >= 1 && round(m) == limit && fabs(m - limit) < limit * 0.005)) return limit;
     static _Atomic uint32_t said_mhz;
     uint32_t mhz = (uint32_t)(m * 1000 + 0.5);
     if (atomic_exchange_explicit(&said_mhz, mhz, memory_order_relaxed) != mhz && m != limit)
