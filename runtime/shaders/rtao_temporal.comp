@@ -12,14 +12,14 @@ layout(std430, binding = 2) readonly buffer HistoryIn { vec4 texel[]; } past;   
 layout(std430, binding = 3) writeonly buffer HistoryOut { vec4 texel[]; } next;
 layout(std430, binding = 4) writeonly buffer Resolved { float occlusion[]; } resolved;
 // proj, viewport, size, offset as rtao_visibility.comp (size.w the debug view). rel: rows of the view-to-view transform.
-// last: last frame's projection scale xy and offset zw. flags.x: 1 when the history and rel are valid.
+// last: last frame's projection scale xy and offset zw. size.z: history valid. offset.z: denoise bits.
 layout(push_constant) uniform Params {
-    vec4 proj; vec4 viewport; vec4 size; vec4 offset; vec4 rel[3]; vec4 last; vec4 flags;
+    vec4 proj; vec4 viewport; vec4 size; vec4 offset; vec4 rel[3]; vec4 last;
 } pc;
 
-// flags.y (TOTK_RTAO_DENOISE) bits: 1 nearby history for a missed reprojection, 2 a start from the neighbourhood's
+// offset.z (TOTK_RTAO_DENOISE) bits: 1 nearby history for a missed reprojection, 2 a start from the neighbourhood's
 // mean, 4 twenty frames of history instead of ten.
-bool denoise(int bit) { return (int(pc.flags.y) & bit) != 0; }
+bool denoise(int bit) { return (int(pc.offset.z) & bit) != 0; }
 float FRAMES() { return denoise(4) ? 20.0 : 10.0; }   // the most frames history weighs
 // The resolved value goes to the composite as frames * 2 + min(value, 0.999), so the spatial filter can widen where
 // history is short (rtao_composite.comp decodes it; values below 2 are raw rays without history).
@@ -91,7 +91,7 @@ void main() {
     vec2 xy = grad * pc.proj.xy * pc.viewport.zw * 0.5;
     vec3 normal = normalize(vec3(xy, z + dot(xy, p.xy / z)));
     float frames = 1.0, history = value;
-    if (pc.flags.x > 0.0) {
+    if (pc.size.z > 0.0) {
         vec3 previous_normal = vec3(dot(pc.rel[0].xyz, normal), dot(pc.rel[1].xyz, normal), dot(pc.rel[2].xyz, normal));
         vec3 seen = vec3(dot(pc.rel[0], vec4(p, 1)), dot(pc.rel[1], vec4(p, 1)), dot(pc.rel[2], vec4(p, 1)));
         // A bilinear footprint can overlap the old image even when the projected point was

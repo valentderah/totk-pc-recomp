@@ -567,11 +567,13 @@ typedef struct {
 } RtaoRenderParams;
 
 // rtao_temporal.comp: the render parameters' first four rows, then the view-to-view transform into last frame's view,
-// last frame's projection (scale xy, offset zw) and flags (x: history valid).
+// last frame's projection (scale xy, offset zw). Reuse strength and cutout coverage for the temporal flags
+// so devices with a 128-byte push constant limit can still accumulate history.
 typedef struct {
     float projection[4], viewport[4], size[4], offset[4];
-    float rel[3][4], last[4], flags[4];
+    float rel[3][4], last[4];
 } RtaoTemporalParams;
+_Static_assert(sizeof(RtaoTemporalParams) == 128, "RTAO temporal push constant layout");
 
 typedef struct {
     SceneRays rays;
@@ -585,6 +587,7 @@ typedef struct {
     int history_ok;                      // history holds a frame of this slot's size, camera and projection
     int camera_ok;                       // a captured scene draw supplied its camera
     float view[12], projection[4];       // world to view, and projection scale/offset
+    float radius;                        // history is only valid for the same ray length
     uint64_t fence;
     uint32_t triangles, cutout, width, height;
     uint64_t wanted, wanted_cutout;      // triangles the frame's draws asked for, captured or not
@@ -954,12 +957,14 @@ static int record_temporal(VkCommandBuffer cb, RtaoFrame *frame, const RtaoFrame
     memcpy(params.viewport, render->viewport, sizeof params.viewport);
     memcpy(params.size, render->size, sizeof params.size);
     memcpy(params.offset, render->offset, sizeof params.offset);
-    if (last && view_to_view(last->view, view, params.rel)) {
-        memcpy(params.last, last->projection, sizeof params.last);
-        params.flags[0] = 1.0f;
-    }
+    const int resume = last && view_to_view(last->view, view, params.rel);
+    params.size[2] = (float)resume;
+    params.offset[2] = (float)game_rtao.denoise;
+    if (resume) memcpy(params.last, last->projection, sizeof params.last);
     VkDescriptorBufferInfo current = {frame->occlusion.buffer, 0, frame->occlusion_bytes};
-    VkDescriptorBufferInfo past = {params.flags[0] ? last->history.buffer : frame->history.buffer, 0, 4 * frame->occlusion_bytes};
+    // Slots retain their largest allocation across resizes, even at identical current dimensions.
+    const RtaoFrame *source = resume ? last : frame;
+    VkDescriptorBufferInfo past = {source->history.buffer, 0, 4 * source->occlusion_bytes};
     VkDescriptorBufferInfo next = {frame->history.buffer, 0, 4 * frame->occlusion_bytes};
     VkDescriptorBufferInfo resolved = {frame->resolved.buffer, 0, frame->occlusion_bytes};
     // Without history the shader never reads binding 2; it still needs a buffer bound, and this frame's own serves.
@@ -975,7 +980,6 @@ static int record_temporal(VkCommandBuffer cb, RtaoFrame *frame, const RtaoFrame
         {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = frame->temporal.set, .dstBinding = 4,
          .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &resolved},
     };
-    params.flags[1] = (float)game_rtao.denoise;
     vkUpdateDescriptorSets(vk_ctx()->device, sizeof writes / sizeof writes[0], writes, 0, NULL);
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, frame->temporal.pipeline);
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, frame->temporal.layout, 0, 1, &frame->temporal.set, 0, NULL);
@@ -983,7 +987,7 @@ static int record_temporal(VkCommandBuffer cb, RtaoFrame *frame, const RtaoFrame
     vkCmdDispatch(cb, (frame->width + 15) / 16, (frame->height + 15) / 16, 1);
     rt_barrier(cb, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
-    return params.flags[0] != 0.0f;
+    return resume;
 }
 
 int vk_rtao_debug(void) { return game_rtao.debug; }
@@ -1013,7 +1017,8 @@ int vk_rtao_render(VkExec *ex, const VkExecJob *job, VkImageView in, VkImageView
     }
     RtaoFrame *last = game_rtao.last;
     const int resume = temporal && last && last != frame && last->history_ok && last->width == frame->width &&
-                       last->height == frame->height && !memcmp(&last->viewport, &frame->viewport, sizeof last->viewport);
+                       last->height == frame->height && last->radius == job->pc[15] &&
+                       !memcmp(&last->viewport, &frame->viewport, sizeof last->viewport);
     VkDescriptorImageInfo depth = {game_rtao.sampler, in, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorImageInfo color = {VK_NULL_HANDLE, out, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorBufferInfo occlusion = {frame->occlusion.buffer, 0, frame->occlusion_bytes};
@@ -1089,6 +1094,7 @@ int vk_rtao_render(VkExec *ex, const VkExecJob *job, VkImageView in, VkImageView
     }
     frame->history_ok = temporal;
     if (temporal) {
+        frame->radius = pc[15];
         memcpy(frame->view, view, sizeof view);
         frame->projection[0] = pc[0], frame->projection[1] = pc[1], frame->projection[2] = pc[12], frame->projection[3] = pc[13];
     }

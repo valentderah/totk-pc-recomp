@@ -18,9 +18,9 @@ def shader(ctx, name, defines=""):
     return ctx.compute_shader(src.replace("#version 450", "#version 450\n" + defines))
 
 
-def inputs(ctx, depth, ao, extra):
+def inputs(ctx, depth, ao, extra, size_z=1, offset_z=0):
     h, w = depth.shape
-    params = np.array([[1, 1, 100, 1], [0, 0, w, h], [w, h, 1, 0], [0, 0, 0, 0], *extra], "f4")
+    params = np.array([[1, 1, 100, 1], [0, 0, w, h], [w, h, size_z, 0], [0, 0, offset_z, 0], *extra], "f4")
     ctx.buffer(params).bind_to_uniform_block(0)
     return ctx.texture((w, h), 1, (depth / 100).astype("f4"), dtype="f4"), ctx.buffer(ao.astype("f4"))
 
@@ -43,11 +43,11 @@ def composite(ctx, program, depth, ao, scale):
     return after[1:, :, 2].astype(int)
 
 
-def temporal(ctx, program, depth, ao, history, shift=0.0, yaw=0.0, denoise=0, shift_y=0.0):
+def temporal(ctx, program, depth, ao, history, shift=0.0, yaw=0.0, denoise=0, shift_y=0.0, resume=True):
     h, w = ao.shape
     c, s = np.cos(yaw), np.sin(yaw)
-    extra = [[c, 0, s, shift], [0, 1, 0, shift_y], [-s, 0, c, 0], [1, 1, 0, 0], [1, denoise, 0, 0]]
-    z, samples = inputs(ctx, depth, ao, extra)
+    extra = [[c, 0, s, shift], [0, 1, 0, shift_y], [-s, 0, c, 0], [1, 1, 0, 0]]
+    z, samples = inputs(ctx, depth, ao, extra, size_z=resume, offset_z=denoise)
     z.use(0)
     samples.bind_to_storage_buffer(1)
     ctx.buffer(history.astype("f4")).bind_to_storage_buffer(2)
@@ -183,6 +183,10 @@ def main():
     past[:, :, 1] = 9
     stable = temporal(ctx, temp, depth, ao, past)
     np.testing.assert_allclose(stable[:, :, 1], 10, atol=0.001)
+    reset = temporal(ctx, temp, depth, ao, past, resume=False)
+    np.testing.assert_equal(reset[:, :, 1], 1)
+    extended = temporal(ctx, temp, depth, ao, stable, denoise=4)
+    np.testing.assert_allclose(extended[:, :, 1], 11, atol=0.001)
     moved = temporal(ctx, temp, depth + 1, ao, past)
     np.testing.assert_equal(moved[:, :, 1], 1)
     # Two surfaces meet at identical depth but face different directions. Reusing
