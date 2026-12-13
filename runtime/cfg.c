@@ -440,6 +440,7 @@ static const char *const known[] = {
     "WB_FAST",
     "WB_FENCE_LIMIT",
     "WB_MERGE",
+    "STARTUP_MONITOR",
     "WINDOW_SIZE",
     "XLATE",
     "XLATE_ID",
@@ -465,6 +466,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"LIGHTNING_FIX", "frame rate"},
     {"HORSE_SPUR_CHIME_FIX", "frame rate"},
     {"FULLSCREEN", "display"},
+    {"STARTUP_MONITOR", "display"},
     {"WINDOW_SIZE", "display"},
     {"PERF_OVERLAY", "display"},
     {"VK_PRESENT", "display"},
@@ -681,6 +683,7 @@ static const struct { const char *key, *section; } sections[] = {
 static const CfgMeta metas[] = {
     // Screen
     {"FULLSCREEN", "0", "0|1", LIVE},
+    {"STARTUP_MONITOR", "0", NULL, RESTART},
     {"WINDOW_SIZE", "1920x1080", NULL, LIVE},
     {"VK_PRESENT", "mailbox", "mailbox|fifo|immediate", LIVE},
     {"GPU_INDEX", "", NULL, RESTART},

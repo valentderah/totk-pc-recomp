@@ -254,11 +254,42 @@ int gfx_window_vk_presentable(VkInstance inst, VkPhysicalDevice pd, uint32_t fam
 // ---- gfx_wsys.h
 static int open_ok;
 
+static SDL_DisplayID startup_monitor(void) {
+    int wanted = cfg_int("TOTK_STARTUP_MONITOR"), count = 0, secondary = 0;
+    if (wanted <= 0) return 0;
+    SDL_DisplayID primary = SDL_GetPrimaryDisplay(), chosen = 0;
+    SDL_DisplayID *ids = SDL_GetDisplays(&count);
+    for (int i = 0; ids && i < count; i++) {
+        int number = wsys_monitor_number(ids[i] == primary, &secondary);
+        const char *name = SDL_GetDisplayName(ids[i]);
+        rt_log("gfx: monitor %d: %s", number, name ? name : "unknown");
+        if (number == wanted) chosen = ids[i];
+    }
+    SDL_free(ids);
+    if (!chosen) rt_log("gfx: startup_monitor %d unavailable, using desktop placement", wanted);
+    return chosen;
+}
+
 static void open_window(void *arg) {
     (void)arg;
     int w, h;
     gfx_cfg_window_size(&w, &h);
-    g_win = SDL_CreateWindow("TotK Recomp", w, h, SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    SDL_DisplayID display = startup_monitor();
+    SDL_WindowFlags flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+    if (display) {
+        SDL_PropertiesID props = SDL_CreateProperties();
+        int pos = SDL_WINDOWPOS_CENTERED_DISPLAY(display);
+        if (props && SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, "TotK Recomp") &&
+            SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER, flags) &&
+            SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, w) &&
+            SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, h) &&
+            SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER, pos) &&
+            SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, pos))
+            g_win = SDL_CreateWindowWithProperties(props);
+        if (props) SDL_DestroyProperties(props);
+        if (!g_win) rt_log("gfx: monitor placement failed (%s), using desktop placement", SDL_GetError());
+    }
+    if (!g_win) g_win = SDL_CreateWindow("TotK Recomp", w, h, flags);
     if (!g_win) {
         rt_log("gfx: SDL_CreateWindow failed (%s)", SDL_GetError());
         return;

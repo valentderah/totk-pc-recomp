@@ -23,3 +23,8 @@ void gfx_window_closed(void);              // the player closed the window: save
 void gfx_window_set_refresh(double hz);    // the refresh rate of the window's monitor, 0 unknown
 int gfx_cfg_fullscreen(void);              // TOTK_FULLSCREEN
 void gfx_cfg_window_size(int *w, int *h);  // TOTK_WINDOW_SIZE, the default when unparsable or out of range
+
+// The primary need not be enumerated first. Start each enumeration with zero secondary displays seen.
+static inline int wsys_monitor_number(int primary, int *secondary) {
+    return primary ? 1 : 2 + (*secondary)++;
+}
