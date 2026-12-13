@@ -140,7 +140,16 @@ typedef struct {
 
 static SRWLOCK sample_lock = SRWLOCK_INIT;
 static SensorSample samples[2];
+static int accepting_samples;
 static volatile LONG64 last_request_ms;
+
+// Invalidate both readings before unsubscribing. Ignore callbacks while idle.
+static void reset_samples(int accepting) {
+    AcquireSRWLockExclusive(&sample_lock);
+    accepting_samples = accepting;
+    memset(samples, 0, sizeof samples);
+    ReleaseSRWLockExclusive(&sample_lock);
+}
 
 static HRESULT STDMETHODCALLTYPE handler_qi(WinReadingHandler *self, REFIID riid, void **out) {
     if (!out) return E_POINTER;
@@ -169,7 +178,7 @@ static HRESULT STDMETHODCALLTYPE handler_invoke(WinReadingHandler *self, void *s
         else win_sensors_rc71l_gyro(x, y, z, value.xyz);
         value.received_ms = GetTickCount64();
         AcquireSRWLockExclusive(&sample_lock);
-        samples[self->index] = value;
+        if (accepting_samples) samples[self->index] = value;
         ReleaseSRWLockExclusive(&sample_lock);
     }
     reading->vtbl->Release(reading);
@@ -246,6 +255,12 @@ static void sub_close(SensorSub *sub) {
     sub->active = 0;
 }
 
+static void stop_sensors(SensorSub *accel, SensorSub *gyro) {
+    reset_samples(0);
+    sub_close(gyro);
+    sub_close(accel);
+}
+
 static DWORD WINAPI watch_sensors(void *arg) {
     (void)arg;
     WinRtApi api;
@@ -258,9 +273,7 @@ static DWORD WINAPI watch_sensors(void *arg) {
         uint64_t now = GetTickCount64();
         uint64_t req = (uint64_t)InterlockedCompareExchange64(&last_request_ms, 0, 0);
         if (req && now >= req && (now - req) < RC71L_IDLE_UNSUB_MS) {
-            AcquireSRWLockExclusive(&sample_lock);
-            memset(samples, 0, sizeof samples);
-            ReleaseSRWLockExclusive(&sample_lock);
+            reset_samples(1);
             SensorSub accel = {0}, gyro = {0};
             if (sub_open(&accel, &api, 0) && sub_open(&gyro, &api, 1)) {
                 do {
@@ -272,8 +285,7 @@ static DWORD WINAPI watch_sensors(void *arg) {
                 logged_fail = 1;
                 rt_log("input: ROG Ally RC71L: could not subscribe to Windows accelerometer and gyrometer sensors");
             }
-            sub_close(&gyro);
-            sub_close(&accel);
+            stop_sensors(&accel, &gyro);
         }
         Sleep(250);
     }
@@ -302,12 +314,7 @@ int win_sensors_ally_fallback(uint16_t vendor, uint16_t product, float gyro_rate
     return host_is_rc71l() && win_sensors_pad_needs_fallback(vendor, product, gyro_rate, accel_rate);
 }
 
-int win_sensors_read(float acc[3], float gyro[3]) {
-    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
-    uint64_t now = GetTickCount64();
-    InterlockedExchange64(&last_request_ms, (LONG64)now);
-    InitOnceExecuteOnce(&once, start_watcher, NULL, NULL);
-
+static int read_samples(uint64_t now, float acc[3], float gyro[3]) {
     AcquireSRWLockShared(&sample_lock);
     SensorSample a = samples[0];
     SensorSample g = samples[1];
@@ -320,4 +327,13 @@ int win_sensors_read(float acc[3], float gyro[3]) {
     if (win_sensors_gyro_stale(now, g.received_ms)) memset(gyro, 0, sizeof g.xyz);
     else memcpy(gyro, g.xyz, sizeof g.xyz);
     return 1;
+}
+
+int win_sensors_read(int enabled, float acc[3], float gyro[3]) {
+    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+    if (!enabled) return 0;
+    uint64_t now = GetTickCount64();
+    InterlockedExchange64(&last_request_ms, (LONG64)now);
+    InitOnceExecuteOnce(&once, start_watcher, NULL, NULL);
+    return read_samples(now, acc, gyro);
 }
