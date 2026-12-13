@@ -605,12 +605,25 @@ void vk_device_fault_report(VkResult r) {
     }
     VkDeviceFaultCountsEXT n = {.sType = VK_STRUCTURE_TYPE_DEVICE_FAULT_COUNTS_EXT};
     VkResult q = get(c->device, &n, NULL);
-    VkDeviceFaultAddressInfoEXT *ai = calloc(n.addressInfoCount + 1, sizeof *ai);
-    VkDeviceFaultVendorInfoEXT *vi = calloc(n.vendorInfoCount + 1, sizeof *vi);
+    if (q != VK_SUCCESS) {
+        rt_log("vk: device lost; vkGetDeviceFaultInfoEXT counts failed (%d)", (int)q);
+        plat_mutex_unlock(&lock);
+        return;
+    }
+    VkDeviceFaultAddressInfoEXT *ai = calloc(n.addressInfoCount ? n.addressInfoCount : 1, sizeof *ai);
+    VkDeviceFaultVendorInfoEXT *vi = calloc(n.vendorInfoCount ? n.vendorInfoCount : 1, sizeof *vi);
+    if (!ai || !vi) {
+        rt_log("vk: device lost; cannot allocate fault report (%u address infos, %u vendor infos)",
+               n.addressInfoCount, n.vendorInfoCount);
+        free(ai);
+        free(vi);
+        plat_mutex_unlock(&lock);
+        return;
+    }
     VkDeviceFaultInfoEXT info = {.sType = VK_STRUCTURE_TYPE_DEVICE_FAULT_INFO_EXT, .pAddressInfos = ai, .pVendorInfos = vi};
     uint64_t binary = n.vendorBinarySize;
     n.vendorBinarySize = 0;   // the vendor binary is not fetched; its size alone is logged
-    if (q == VK_SUCCESS && ai && vi) q = get(c->device, &n, &info);
+    q = get(c->device, &n, &info);
     if (q != VK_SUCCESS && q != VK_INCOMPLETE) {
         rt_log("vk: device lost; vkGetDeviceFaultInfoEXT failed (%d)", (int)q);
     } else {
