@@ -18,6 +18,11 @@ def window(frame, fps, count=60):
     return line + (f'; replay avg 1.00 ms; ab 0/{count}; world 20.0 s' if count is not None else '') + '\n'
 
 
+def gpu_window(frame, timing, memory='n/a'):
+    return (f'perf: frame {frame}: gpu avg {timing}; fence wait per frame: render thread 0.00 ms, '
+            f'other threads 0.05 ms; vram {memory}; ram working set 2100 MiB, private 3000 MiB; bound: pace\n')
+
+
 class PerfSummaryTest(unittest.TestCase):
     def summarize(self, text, lo=0, hi=1000):
         with tempfile.TemporaryDirectory() as tmp:
@@ -48,6 +53,20 @@ class PerfSummaryTest(unittest.TestCase):
         self.assertIn('SUMMARY frames 60-180: mean fps 33.3, min window fps 25.0,', out)
         self.assertNotIn('perf 60:', out)
         self.assertNotIn('perf 240:', out)
+
+    def test_gpu_time_uses_only_the_frame_counts_of_timed_windows(self):
+        text = (window(60, 60, 30) + gpu_window(60, '2.00 ms') +
+                window(120, 60) + gpu_window(120, 'n/a') +
+                window(180, 60) + gpu_window(180, '8.00 ms'))
+        self.assertIn('gpu mean 6.00 ms', self.summarize(text))
+
+    def test_unpaired_gpu_line_does_not_reuse_a_partial_window(self):
+        text = window(60, 60, 30) + gpu_window(60, '2.00 ms') + gpu_window(120, '8.00 ms')
+        self.assertIn('gpu mean 6.00 ms', self.summarize(text))
+
+    def test_vram_budget_is_from_the_peak_sample(self):
+        text = gpu_window(60, 'n/a', '7000 of 8000 MiB') + gpu_window(120, 'n/a', '4000 of 6000 MiB')
+        self.assertIn('gpu n/a, vram max 7000 of 8000 MiB', self.summarize(text))
 
     def test_constant_rate_is_unchanged(self):
         out = self.summarize(window(60, 60) + window(120, 60))
