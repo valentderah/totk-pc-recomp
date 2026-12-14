@@ -154,6 +154,14 @@ void vk_present_blit(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int
 // src), then of src, both left waiting, oldest first; each vk_present_flip presents one. 0: gen was not blitted (src
 // went alone, one flip).
 int vk_present_blit_pair(VkImage gen, VkFormat gen_fmt, VkImage src, VkFormat fmt, int w, int h, const int crop[4]);
+// Tagged variants for asynchronous flip pacing (TOTK_FG_ASYNC_FLIP): blits append to the flip ring without flushing
+// earlier frames' waiting flips, and vk_present_flip_tag pops only the matching tag so a swapchain rebuild never
+// leaves a stale flip popping a newer frame's image.
+void vk_present_blit_tag(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4], uint64_t tag);
+int vk_present_blit_pair_tag(VkImage gen, VkFormat gen_fmt, VkImage src, VkFormat fmt, int w, int h, const int crop[4],
+                             uint64_t tag0, uint64_t tag1);
+void vk_present_flip_tag(uint64_t tag);
+int vk_present_can_async_flip(void);
 // FSR 1 on the present (vk_fsr.c): records EASU (+ RCAS) of src's crop rectangle {x, y, w, h} into the rectangle out
 // {x, y, w, h} of dst, a swapchain image in TRANSFER_DST; src is in GENERAL and fmt its format. 0 = nothing recorded
 // (the setting says bilinear, no upscale is needed, or FSR is not available): the caller blits.
