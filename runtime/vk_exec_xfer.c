@@ -205,23 +205,32 @@ void vk_exec_oq_pass_end(VkExec *ex) { oq_close(ex); }
 static void oq_segment(VkExec *ex, uint64_t addr, int reset);
 static void oq_batch_cb(void *arg);
 
-// Submit all batched occlusion query ops (and any trailing closed queries) of this submission or chunk in one callback.
-void vk_exec_oq_flush(VkExec *ex) {
-    oq_close(ex);
-    if (ex->oq_nseg > ex->oq_seg_base || ex->oq_lost) oq_segment(ex, 0, 0);
+// Submit already-queued OqOp entries (and their queries in oq_seg[0..oq_seg_base)) as one completion callback without
+// disturbing an open query or trailing unreported queries. Called before event/counter callbacks to keep submit order.
+static void oq_flush_ops(VkExec *ex) {
     if (!ex->oq_nops) return;
+    uint32_t used_q = ex->oq_seg_base;
     size_t ops_sz = sizeof(OqOp) * ex->oq_nops;
-    size_t q_sz = sizeof(uint32_t) * ex->oq_nseg;
+    size_t q_sz = sizeof(uint32_t) * used_q;
     OqBatch *b = malloc(sizeof *b + ops_sz + q_sz);
     if (!b) rt_fatal("vk: out of memory");
     b->nops = ex->oq_nops;
-    b->nq = ex->oq_nseg;
+    b->nq = used_q;
     OqOp *ops = (OqOp *)(b + 1);
     uint32_t *q = (uint32_t *)(ops + b->nops);
     memcpy(ops, ex->oq_ops, ops_sz);
     if (q_sz) memcpy(q, ex->oq_seg, q_sz);
-    ex->oq_nops = 0, ex->oq_nseg = 0, ex->oq_seg_base = 0, ex->oq_lost = 0;
+    uint32_t rem = ex->oq_nseg - used_q;
+    if (rem) memmove(ex->oq_seg, ex->oq_seg + used_q, sizeof(uint32_t) * rem);
+    ex->oq_nops = 0, ex->oq_nseg = rem, ex->oq_seg_base = 0;
     vk_completion_add(ex->fence, oq_batch_cb, b);
+}
+
+// Submit all batched occlusion query ops (and any trailing closed queries) of this submission or chunk in one callback.
+void vk_exec_oq_flush(VkExec *ex) {
+    oq_close(ex);
+    if (ex->oq_nseg > ex->oq_seg_base || ex->oq_lost) oq_segment(ex, 0, 0);
+    oq_flush_ops(ex);
 }
 
 void vk_exec_oq_forget(VkExec *ex) {
@@ -300,7 +309,7 @@ static void oq_segment(VkExec *ex, uint64_t addr, int reset) {
     ((OqOp *)ex->oq_ops)[ex->oq_nops++] = (OqOp){addr, ex->oq_seg_base, ex->oq_nseg - ex->oq_seg_base, (uint8_t)reset, (uint8_t)ex->oq_lost};
     ex->oq_seg_base = ex->oq_nseg;
     ex->oq_lost = 0;
-    if (!oq_batch_on) vk_exec_oq_flush(ex);
+    if (!oq_batch_on) oq_flush_ops(ex);
 }
 
 static void reset_counter(VkExec *ex, const p_reset_counter *p) {
@@ -326,6 +335,7 @@ static void oq_report(VkExec *ex, uint64_t addr) {
 }
 
 static void signal_event(VkExec *ex, const p_signal_event *p) {
+    oq_flush_ops(ex);   // preserve submit order: earlier samples-passed writes land before this event
     EventWrite *e = malloc(sizeof *e);
     if (!e) rt_fatal("vk: out of memory");
     *e = (EventWrite){p->val, p->mode, p->value};
@@ -346,7 +356,10 @@ static void report_counter(VkExec *ex, const p_report_counter *p) {
     if (vk_ahead_on) vk_ahead_gpu_write(p->addr, sizeof(NVNcounterData), samples ? AHW_SAMPLES : AHW_COUNTER, ex->fence);
     if (samples && vk_ahead_g.queries) vk_ahead_query(ex->fence);   // the in-place frame wait waits up to it
     if (samples) oq_report(ex, p->addr);
-    else vk_completion_add(ex->fence, counter_cb, (void *)(uintptr_t)p->addr);
+    else {
+        oq_flush_ops(ex);   // preserve submit order between samples-passed writes and timestamp counter reports
+        vk_completion_add(ex->fence, counter_cb, (void *)(uintptr_t)p->addr);
+    }
     if (!ex->chunked) pending_add(p->addr, ex->fence, samples);   // else the scan's
 }
 
