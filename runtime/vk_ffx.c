@@ -19,6 +19,7 @@
 
 #include "cfg.h"
 #include "host.h"
+#include "platform/platform.h"
 
 #ifndef _WIN32
 int vk_ffx_wanted(void) { return 0; }
@@ -26,6 +27,7 @@ void vk_ffx_device_exts(const VkExtensionProperties *have, uint32_t nhave, const
     (void)have, (void)nhave, (void)ext, (void)n, (void)max;
 }
 void vk_ffx_init(void) {}
+void vk_ffx_prewarm(void) {}
 int vk_ffx_tried(void) { return 0; }
 int vk_ffx_available(void) { return 0; }
 int vk_ffx_dispatch(VkCommandBuffer cb, const VkFfxDispatch *d) { return (void)cb, (void)d, 0; }
@@ -61,6 +63,8 @@ static struct {
     ffxContext ctx;               // the live context, made for ow x oh
     uint32_t ow, oh, last_ow, last_oh;
     uint64_t ring[FFX_QUEUED], n, waits;   // the fences of the last dispatches (wait_ring)
+    PlatThread *prewarm_th;                // background context creation thread joined on first dispatch/release
+    uint32_t prewarm_w, prewarm_h;
 } F;
 
 int vk_ffx_wanted(void) { return vk_upscaler_engine() == UPSCALER_FSR4; }
@@ -324,6 +328,30 @@ static void destroy(void) {
     F.last_ow = F.last_oh = 0;
 }
 
+static void prewarm_main(void *arg) {
+    (void)arg;
+    plat_thread_priority(PLAT_PRIO_BELOW_NORMAL);
+    if (!create(F.prewarm_w, F.prewarm_h)) F.failed = 1;
+}
+
+static void prewarm_join(void) {
+    if (!F.prewarm_th) return;
+    plat_thread_join(F.prewarm_th);
+    F.prewarm_th = NULL;
+}
+
+void vk_ffx_prewarm(void) {
+    if (!vk_ffx_available() || F.ctx || F.failed || F.prewarm_th) return;
+    if (!rt_knob("FSR4_PREWARM", "1")) return;
+    const char *dlss = cfg_value("TOTK_DLSS");
+    if (!dlss || !*dlss || !strcmp(dlss, "off") || !strcmp(dlss, "0")) return;
+    uint32_t w = 1920, h = 1080;
+    sscanf(cfg_value("TOTK_OUTPUT_RES"), "%ux%u", &w, &h);
+    if (!w || !h) return;
+    F.prewarm_w = w, F.prewarm_h = h;
+    F.prewarm_th = plat_thread_new(prewarm_main, NULL, "fsr4 prewarm");
+}
+
 static uint32_t surface_format(VkFormat f) {
     switch (f) {
     case VK_FORMAT_B10G11R11_UFLOAT_PACK32: return FFX_API_SURFACE_FORMAT_R11G11B10_FLOAT;
@@ -369,6 +397,7 @@ static int wait_ring(uint64_t fence) {
 }
 
 int vk_ffx_dispatch(VkCommandBuffer cb, const VkFfxDispatch *d) {
+    prewarm_join();
     if (!F.available || F.failed) return 0;
     uint32_t ow = d->out.width, oh = d->out.height;
     // Keep the context when output shrinks; grow to max when larger.
@@ -427,6 +456,7 @@ int vk_ffx_dispatch(VkCommandBuffer cb, const VkFfxDispatch *d) {
 }
 
 void vk_ffx_release(void) {
+    prewarm_join();
     const VkCtx *c = vk_ctx();
     if (!F.ctx || !c || !c->device) return;
     vk_queue_lock();
