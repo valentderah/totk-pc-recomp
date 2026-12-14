@@ -108,7 +108,7 @@ void frame_step_init(void) {
 
 int frame_step_realtime(void) { return step_word != NULL; }
 
-// The frame limit (menu, TOTK_FPS_LIMIT, live): 30, 60, 90, 120, 144, any whole rate from 30 to 240, or display (the
+// The frame limit (menu, TOTK_FPS_LIMIT, live): any whole rate from 30 to 240, or display (the
 // refresh rate of the window's monitor, at most 240). A higher number gives 240, the rate of the shortest step the
 // game survives (STEP_MIN_S). Unset, the older TOTK_FPS60=0 still means 30. A limit of 30 switches the set
 // fps60 off (the shipping minimum interval 2), every other limit switches it on; the controller reads its minimum
@@ -299,7 +299,10 @@ static void world_clock(double dt, double step) {
 
 void frame_step_present(uint64_t display_ns, int interval) {
     frame_limit_live();
-    double step = 0, dt = last_ns ? (double)(display_ns - last_ns) * 1e-9 : 0;
+    // Account for the step the presented frame ran with, before publishing the next one. A reset keeps
+    // the previous step on the patch page, so timed and untimed input must both count it.
+    double game = step_word ? step_now : (interval > 0 ? interval : 1) / 60.0;
+    double dt = last_ns ? (double)(display_ns - last_ns) * 1e-9 : 0;
     if (step_word && last_ns) {
         if (dt > STEP_RESET_S || dt < 0.001) {
             sample_count = sample_next = 0;
@@ -309,17 +312,14 @@ void frame_step_present(uint64_t display_ns, int interval) {
             if (sample_count < STEP_SAMPLES) sample_count++;
             double sum = 0;
             for (unsigned i = 0; i < sample_count; i++) sum += samples[i];
-            step = sum / sample_count;
+            double step = sum / sample_count;
             if (step < STEP_MIN_S) step = STEP_MIN_S;
             step_store((float)step);
         }
     }
     last_ns = display_ns;
-    // The game clock of untimed script lines: what the game stepped this frame, the patch page's step with the
-    // real-time step (kept through a reset), whole vsyncs without it.
-    double game = step_word ? step_now : (interval > 0 ? interval : 1) / 60.0;
     atomic_store_explicit(&game_us, atomic_load_explicit(&game_us, memory_order_relaxed) + (uint64_t)(game * 1e6 + 0.5),
                           memory_order_relaxed);
-    world_clock(dt, step);
-    if (rt_trace & RT_TRACE_PERF) speed_report(display_ns, step, interval);
+    world_clock(dt, game);
+    if (rt_trace & RT_TRACE_PERF) speed_report(display_ns, game, interval);
 }
