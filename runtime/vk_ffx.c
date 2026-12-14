@@ -343,10 +343,12 @@ static void prewarm_join(void) {
 void vk_ffx_prewarm(void) {
     if (!vk_ffx_available() || F.ctx || F.failed || F.prewarm_th) return;
     if (!rt_knob("FSR4_PREWARM", "1")) return;
-    const char *dlss = cfg_value("TOTK_DLSS");
-    if (!dlss || !*dlss || !strcmp(dlss, "off") || !strcmp(dlss, "0")) return;
-    uint32_t w = 1920, h = 1080;
-    sscanf(cfg_value("TOTK_OUTPUT_RES"), "%ux%u", &w, &h);
+    unsigned o[2], s[2];
+    res_sizes(o, s);
+    // Size from the active output/scene resolution (after res_init and shape_fallback): in-place DLAA when the scene is
+    // wider than the output (render_scale > 100), otherwise upscaling into the output target (vk_dlaa.c evaluate).
+    uint32_t w = s[0] > o[0] ? s[0] : o[0];
+    uint32_t h = s[0] > o[0] ? s[1] : o[1];
     if (!w || !h) return;
     F.prewarm_w = w, F.prewarm_h = h;
     F.prewarm_th = plat_thread_new(prewarm_main, NULL, "fsr4 prewarm");

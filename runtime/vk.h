@@ -910,6 +910,7 @@ int vk_pipeline_async_on(void);   // 1 after vk_pipeline_async_enable: graphics 
 void vk_pipeline_prewarm(void);
 // Non-blocking boot prewarm handoff so the guest starts once shaders, compute prebuild, and pipeline keys are queued.
 struct PlatThread;
+int vk_pipeline_prewarm_blocking(void);
 void vk_pipeline_prewarm_wait_ready(void);
 void vk_pipeline_prewarm_set_thread(struct PlatThread *t);
 VkPipeline vk_pipeline_compute(const GfxShader *cs, const VkPipeInfo **info);
