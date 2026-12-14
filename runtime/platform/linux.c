@@ -1203,6 +1203,26 @@ int plat_fs_list(const char *dir, int (*cb)(const char *name, int kind, uint64_t
     return PLAT_FS_OK;
 }
 
+int plat_fs_list_id(const char *dir, int (*cb)(const char *name, int kind, const PlatFileId *id, void *ctx), void *ctx) {
+    DIR *d = opendir(dir);
+    if (!d) return fs_err(errno);
+    for (struct dirent *e; (e = readdir(d));) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        struct stat st;
+        if (fstatat(dirfd(d), e->d_name, &st, AT_SYMLINK_NOFOLLOW)) continue;
+        int kind = S_ISLNK(st.st_mode) ? PLAT_FS_LINK : S_ISDIR(st.st_mode) ? PLAT_FS_DIR : PLAT_FS_FILE;
+        PlatFileId id = {
+            (uint64_t)st.st_dev, (uint64_t)st.st_ino,
+            kind == PLAT_FS_FILE ? (uint64_t)st.st_size : 0,
+            (uint64_t)st.st_mtim.tv_sec * 1000000000u + (uint64_t)st.st_mtim.tv_nsec,
+            (uint64_t)st.st_ctim.tv_sec * 1000000000u + (uint64_t)st.st_ctim.tv_nsec,
+        };
+        if (!cb(e->d_name, kind, &id, ctx)) break;
+    }
+    closedir(d);
+    return PLAT_FS_OK;
+}
+
 PlatFile *plat_fs_open(const char *path, int write, int *err) {
     struct stat st;
     int fd = open(path, (write ? O_RDWR : O_RDONLY) | O_CLOEXEC);

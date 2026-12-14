@@ -366,6 +366,9 @@ void plat_fs_sync_dir(const char *path);                  // a directory's entri
 void plat_fs_busy_reason(const char *dir, char *out, size_t cap);
 // cb(name, kind, size, ctx) for each entry of dir but "." and ".."; cb returns 0 to stop. The listing's error.
 int plat_fs_list(const char *dir, int (*cb)(const char *name, int kind, uint64_t size, void *ctx), void *ctx);
+// Directory listing passing each entry's metadata (size and timestamps; volume and file_id when available without
+// opening the file) so large mod folders can index files without a separate open per file.
+int plat_fs_list_id(const char *dir, int (*cb)(const char *name, int kind, const PlatFileId *id, void *ctx), void *ctx);
 // The free bytes this process may use and the total bytes of the volume holding path. 0 on failure.
 int plat_fs_space(const char *path, uint64_t *free_bytes, uint64_t *total_bytes);
 // The last write time of the file or directory at path in seconds since 1970-01-01 UTC. 0 on failure.

@@ -402,13 +402,13 @@ static void restbl_collect(void) {
         if (restbl_rel[0] && !strcmp(overlays[k].name, restbl_rel)) shipped_add(overlays[k].path, overlays[k].mod, 0);
 }
 
-typedef struct { int k, prio; const char *dir, *rel; } ModWalk;
+typedef struct { int k, prio, fast; const char *dir, *rel; } ModWalk;
 
 static void mod_walk(int k, int prio, const char *dir, const char *rel);
 
-// One entry of a mod's RomFS folder (mod_walk).
-static int mod_walk_cb(const char *leaf, int kind, uint64_t size, void *ctx) {
-    (void)size;
+// One entry of a mod's RomFS folder (mod_walk). With TOTK_MOD_SCAN_FAST=1 (default), captures size and timestamps from
+// directory enumeration without opening each file at startup.
+static int mod_walk_cb(const char *leaf, int kind, const PlatFileId *fid, void *ctx) {
     const ModWalk *w = ctx;
     ModInfo *m = mods_at(w->k);
     char file[4200], path[4200];
@@ -441,13 +441,18 @@ static int mod_walk_cb(const char *leaf, int kind, uint64_t size, void *ctx) {
         // unversioned file only. A sound mod that ships its pack under all those names stayed silent while this file
         // was left out.
     }
-    PlatFile *f = open_read(file);
-    if (!f) {
-        rt_log("mods: %s: cannot open %s; left out", m->name, file);
-        return 1;
+    Identity id;
+    if (w->fast) {
+        id = (Identity){(uint32_t)fid->volume, 0, fid->file_id, fid->size, fid->write_time, fid->create_time};
+    } else {
+        PlatFile *f = open_read(file);
+        if (!f) {
+            rt_log("mods: %s: cannot open %s; left out", m->name, file);
+            return 1;
+        }
+        id = identity_of(f);
+        plat_file_close(f);
     }
-    Identity id = identity_of(f);
-    plat_file_close(f);
     char *copy = strdup(file), *rp = strdup(i == UINT64_MAX ? path : entry_name(entry(i)));
     need(copy && rp, "overlay path copy");
     overlay_push((Overlay){i == UINT64_MAX ? ADDED : i, id.size, copy, rp, id, w->prio, w->k + 1});
@@ -456,8 +461,8 @@ static int mod_walk_cb(const char *leaf, int kind, uint64_t size, void *ctx) {
 
 // The files under dir (a mod's RomFS root; rel: the RomFS path of dir, "" at the root) as overlays of mod k.
 static void mod_walk(int k, int prio, const char *dir, const char *rel) {
-    ModWalk w = {k, prio, dir, rel};
-    plat_fs_list(dir, mod_walk_cb, &w);
+    ModWalk w = {k, prio, rt_knob("MOD_SCAN_FAST", "1") != 0, dir, rel};
+    plat_fs_list_id(dir, mod_walk_cb, &w);
 }
 
 // What overlays compete on: the RomFS index, an added file's path; the higher prio first.
@@ -787,7 +792,8 @@ static int restbl_packs(Restbl *out, const Restbl *base, int *packs, int *lines)
 // what the build gave (a table or none) and the SHA-256 of the table it wrote; it is replaced atomically after the
 // table is written. A key file of another size, magic or version, another key, or a table of another SHA-256 is a
 // miss: the table is built again and both files are replaced, so the cache stays two files.
-#define RESTBL_CACHE_VERSION 3
+// Version 4 accounts for directory-entry mod identities where volume and file_id may be 0 on Windows.
+#define RESTBL_CACHE_VERSION 4
 typedef struct { char magic[8]; uint32_t version, outcome; uint8_t key[32], table[32]; } RestblCache;
 enum { RESTBL_NONE = 1, RESTBL_TABLE = 2 };
 
@@ -1916,7 +1922,13 @@ uint32_t romfs_open(uint64_t *out, const char *path, int mode) {
         f = open_read(o->path);
         Identity id;
         if (f) id = identity_of(f);
-        if (!f || memcmp(&id, &o->id, sizeof id))
+        // Directory-entry scans on Windows do not open each file, leaving volume and file_id 0; compare size and
+        // timestamps when they were not recorded at startup.
+        int same = f && (o->id.volume || o->id.file_id
+                             ? !memcmp(&id, &o->id, sizeof id)
+                             : id.size == o->id.size && id.write_time == o->id.write_time &&
+                                   id.create_time == o->id.create_time);
+        if (!same)
             rt_fatal("RomFS overlay %s is missing or changed since the start check (restart the game)", o->path);
     }
     // The handle keeps its sound category (audio_cat.c) even while the volume settings are at 100, so a stream opened

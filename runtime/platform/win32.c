@@ -1437,7 +1437,8 @@ int plat_fs_list(const char *dir, int (*cb)(const char *name, int kind, uint64_t
     if (!widen(dir, wd, WPATH)) return PLAT_FS_ERROR;
     swprintf(pat, WPATH + 4, L"%ls\\*", wd);
     WIN32_FIND_DATAW fd;
-    HANDLE h = FindFirstFileW(pat, &fd);
+    HANDLE h = FindFirstFileExW(pat, FindExInfoBasic, &fd, FindExSearchNameMatch, NULL, FIND_FIRST_EX_LARGE_FETCH);
+    if (h == INVALID_HANDLE_VALUE) h = FindFirstFileW(pat, &fd);
     if (h == INVALID_HANDLE_VALUE) return fs_err(GetLastError());
     do {
         if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
@@ -1445,6 +1446,31 @@ int plat_fs_list(const char *dir, int (*cb)(const char *name, int kind, uint64_t
         if (!WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, name, sizeof name, NULL, NULL)) continue;
         int kind = fs_kind_of(&fd);
         if (!cb(name, kind, (uint64_t)fd.nFileSizeHigh << 32 | fd.nFileSizeLow, ctx)) break;
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    return PLAT_FS_OK;
+}
+
+int plat_fs_list_id(const char *dir, int (*cb)(const char *name, int kind, const PlatFileId *id, void *ctx), void *ctx) {
+    wchar_t wd[WPATH], pat[WPATH + 4];
+    if (!widen(dir, wd, WPATH)) return PLAT_FS_ERROR;
+    swprintf(pat, WPATH + 4, L"%ls\\*", wd);
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileExW(pat, FindExInfoBasic, &fd, FindExSearchNameMatch, NULL, FIND_FIRST_EX_LARGE_FETCH);
+    if (h == INVALID_HANDLE_VALUE) h = FindFirstFileW(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) return fs_err(GetLastError());
+    do {
+        if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+        char name[1024];
+        if (!WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, name, sizeof name, NULL, NULL)) continue;
+        int kind = fs_kind_of(&fd);
+        PlatFileId id = {
+            0, 0,
+            (uint64_t)fd.nFileSizeHigh << 32 | fd.nFileSizeLow,
+            (uint64_t)fd.ftLastWriteTime.dwHighDateTime << 32 | fd.ftLastWriteTime.dwLowDateTime,
+            (uint64_t)fd.ftCreationTime.dwHighDateTime << 32 | fd.ftCreationTime.dwLowDateTime,
+        };
+        if (!cb(name, kind, &id, ctx)) break;
     } while (FindNextFileW(h, &fd));
     FindClose(h);
     return PLAT_FS_OK;
