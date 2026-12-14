@@ -58,7 +58,8 @@ _Static_assert(sizeof(Entry) == 24, "index entry layout");
 typedef struct { uint32_t volume, pad; uint64_t file_id, size, write_time, create_time; } Identity;   // no padding
 // prio: which overlay serves a path two of them give (the higher); romfs-patches 0, the TOTK_ROMFS_MODS manifest 1, a
 // player mod 2 + its distance from the bottom of the order. mod: its index in mods_at + 1, 0 for any other overlay.
-typedef struct { uint64_t index, size; char *path, *name; Identity id; int prio, mod; } Overlay;
+// scan_state: 0 opened/verified, 1 fast-scanned from directory metadata (not opened yet), 2 left out after first open failed.
+typedef struct { uint64_t index, size; char *path, *name; Identity id; int prio, mod; uint8_t scan_state; } Overlay;
 
 static uint8_t *index_bytes;
 static size_t index_size;
@@ -455,7 +456,7 @@ static int mod_walk_cb(const char *leaf, int kind, const PlatFileId *fid, void *
     }
     char *copy = strdup(file), *rp = strdup(i == UINT64_MAX ? path : entry_name(entry(i)));
     need(copy && rp, "overlay path copy");
-    overlay_push((Overlay){i == UINT64_MAX ? ADDED : i, id.size, copy, rp, id, w->prio, w->k + 1});
+    overlay_push((Overlay){i == UINT64_MAX ? ADDED : i, id.size, copy, rp, id, w->prio, w->k + 1, (uint8_t)(w->fast ? 1 : 0)});
     return 1;
 }
 
@@ -1918,18 +1919,34 @@ uint32_t romfs_open(uint64_t *out, const char *path, int mode) {
     uint32_t ov = overlay_slot(i);
     PlatFile *f = NULL;
     if (ov) {
-        const Overlay *o = &overlays[ov - 1];
-        f = open_read(o->path);
-        Identity id;
-        if (f) id = identity_of(f);
-        // Directory-entry scans on Windows do not open each file, leaving volume and file_id 0; compare size and
-        // timestamps when they were not recorded at startup.
-        int same = f && (o->id.volume || o->id.file_id
-                             ? !memcmp(&id, &o->id, sizeof id)
-                             : id.size == o->id.size && id.write_time == o->id.write_time &&
-                                   id.create_time == o->id.create_time);
-        if (!same)
-            rt_fatal("RomFS overlay %s is missing or changed since the start check (restart the game)", o->path);
+        Overlay *o = &overlays[ov - 1];
+        uint8_t st = __atomic_load_n(&o->scan_state, __ATOMIC_ACQUIRE);
+        if (st == 2) {
+            if (i >= file_count) return FS_R_PATH_NOT_FOUND;
+            ov = 0;
+        } else {
+            f = open_read(o->path);
+            if (!f && st == 1 && o->mod && plat_fs_kind(o->path) == PLAT_FS_FILE) {
+                // Fast-scanned from directory metadata without opening at start, and cannot be opened now (e.g.
+                // locked or unreadable): leave it out with the startup-check message instead of crashing mid-game.
+                if (__atomic_exchange_n(&o->scan_state, 2, __ATOMIC_ACQ_REL) == 1)
+                    rt_log("mods: %s: cannot open %s; left out", mods_at(o->mod - 1)->name, o->path);
+                if (i >= file_count) return FS_R_PATH_NOT_FOUND;
+                ov = 0;
+            } else {
+                Identity id;
+                if (f) id = identity_of(f);
+                // Directory-entry scans on Windows do not open each file, leaving volume and file_id 0; compare size
+                // and timestamps when they were not recorded at startup.
+                int same = f && (o->id.volume || o->id.file_id
+                                     ? !memcmp(&id, &o->id, sizeof id)
+                                     : id.size == o->id.size && id.write_time == o->id.write_time &&
+                                           id.create_time == o->id.create_time);
+                if (!same)
+                    rt_fatal("RomFS overlay %s is missing or changed since the start check (restart the game)", o->path);
+                if (st == 1) __atomic_store_n(&o->scan_state, 0, __ATOMIC_RELEASE);
+            }
+        }
     }
     // The handle keeps its sound category (audio_cat.c) even while the volume settings are at 100, so a stream opened
     // before a setting moves is classified by its later reads. A stream may start reading past its header (the

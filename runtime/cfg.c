@@ -253,6 +253,7 @@ static const char *const known[] = {
     "MODS_REBUILD",
     "MODS_WITHOUT_CODE",
     "MOD_LAYOUT",
+    "MOD_SCAN_FAST",
     "MOTION",
     "MOUSE_AIM_SCALE",
     "MOUSE_DIRECT_PATCH",
@@ -740,6 +741,7 @@ static const CfgMeta metas[] = {
     {"CLOTH_REALTIME", "1", "0|1", RESTART},
     {"MODS_REBUILD", "auto", "auto|off", RESTART},
     {"MODS_WITHOUT_CODE", "0", "0|1", RESTART},   // 1: a mod is used without the code module it cannot run (mods.c)
+    {"MOD_SCAN_FAST", "1", "0|1", RESTART},       // romfs.c: scan mod folders from directory metadata instead of opening each file
     {"AI_TURN_FIX", "1", "0|1", RESTART},   // romfs.c: 1.2.1 Colgera turn rate
     {"HIGHFPS_FIX", "1", "0|1", RESTART},
     {"CLIMB_FIX", "1", "0|1", RESTART},
