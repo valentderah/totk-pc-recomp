@@ -397,8 +397,19 @@ void rt_boot(void) {
     hostfn_seal();
     lw_end(LW_START);
     uint64_t held = plat_now_ms();
-    if (warm) plat_thread_join(warm);
-    else vk_pipeline_prewarm();
+    // Wait only until the prewarm has initialized the device, prewarmed shaders, started compute prebuild, and queued
+    // recorded pipeline keys; warm_builder workers finish in the background at below-normal priority while the guest
+    // boots. TOTK_PREWARM_BLOCK=1, --shot, or TOTK_TEST_PREPARE_SHADERS=1 restores the blocking join.
+    const char *prep = cfg_get("TOTK_TEST_PREPARE_SHADERS"), *blk = cfg_get("TOTK_PREWARM_BLOCK");
+    int block_prewarm = rt_config()->shot != NULL || (blk && *blk && strcmp(blk, "0")) || (prep && !strcmp(prep, "1"));
+    if (warm && !block_prewarm) {
+        vk_pipeline_prewarm_set_thread(warm);
+        vk_pipeline_prewarm_wait_ready();
+    } else if (warm) {
+        plat_thread_join(warm);
+    } else {
+        vk_pipeline_prewarm();
+    }
     held = plat_now_ms() - held;
     lw_begin(LW_GAME);   // to the game window (gfx_window_win.c window_main, lw_game_window)
     rt_log("boot: guest starts %llu ms after process start (%llu ms of it waiting for the prewarm)",

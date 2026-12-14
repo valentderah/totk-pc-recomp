@@ -1574,15 +1574,88 @@ static uint32_t vs_union_missing(const VkPipeState *s, GfxShaderIo fin[32]) {
     return missing;
 }
 
-static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Layout *l, uint32_t fs_off) {
+// Temporary shader-module cache used only by warm_builder threads during boot prewarm so shared VS/FS stages are
+// SPIR-V patched and created once instead of per pipeline. Destroyed after all warm_builder threads join.
+#define WM_BUCKETS 4096
+typedef struct WarmMod {
+    struct WarmMod *next;
+    const GfxShader *sh;
+    uint32_t tag;   // VS: missing output mask; FS: (dsb | (set1 << 1))
+    VkShaderModule mod;
+} WarmMod;
+static struct {
+    PlatMutex lock;
+    int active;
+    WarmMod *b[WM_BUCKETS];
+} WM = {.lock = PLAT_MUTEX_INIT};
+
+static uint32_t wm_bucket(const GfxShader *sh, uint32_t tag) {
+    uint64_t h = ((uintptr_t)sh * 11400714819323198485ull) ^ ((uint64_t)tag * 0x9e3779b97f4a7c15ull);
+    return (uint32_t)((h ^ (h >> 32)) & (WM_BUCKETS - 1));
+}
+
+static VkShaderModule wm_find(const GfxShader *sh, uint32_t tag) {
+    uint32_t idx = wm_bucket(sh, tag);
+    plat_mutex_lock_shared(&WM.lock);
+    VkShaderModule m = VK_NULL_HANDLE;
+    for (WarmMod *e = WM.b[idx]; e; e = e->next)
+        if (e->sh == sh && e->tag == tag) { m = e->mod; break; }
+    plat_mutex_unlock_shared(&WM.lock);
+    return m;
+}
+
+static VkShaderModule wm_put(const GfxShader *sh, uint32_t tag, VkShaderModule mod, int *cached) {
+    uint32_t idx = wm_bucket(sh, tag);
+    plat_mutex_lock(&WM.lock);
+    for (WarmMod *e = WM.b[idx]; e; e = e->next)
+        if (e->sh == sh && e->tag == tag) {
+            VkShaderModule existing = e->mod;
+            plat_mutex_unlock(&WM.lock);
+            vkDestroyShaderModule(P.device, mod, NULL);
+            *cached = 1;
+            return existing;
+        }
+    WarmMod *e = malloc(sizeof *e);
+    if (!e) {
+        plat_mutex_unlock(&WM.lock);
+        *cached = 0;
+        return mod;
+    }
+    *e = (WarmMod){.next = WM.b[idx], .sh = sh, .tag = tag, .mod = mod};
+    WM.b[idx] = e;
+    plat_mutex_unlock(&WM.lock);
+    *cached = 1;
+    return mod;
+}
+
+static void wm_clear(void) {
+    plat_mutex_lock(&WM.lock);
+    WM.active = 0;
+    for (uint32_t i = 0; i < WM_BUCKETS; i++) {
+        for (WarmMod *e = WM.b[i], *n; e; e = n) {
+            n = e->next;
+            if (e->mod) vkDestroyShaderModule(P.device, e->mod, NULL);
+            free(e);
+        }
+        WM.b[i] = NULL;
+    }
+    plat_mutex_unlock(&WM.lock);
+}
+
+static VkPipeline create_graphics_ex(const VkPipeState *s, const GKey *k, const Layout *l, uint32_t fs_off, int use_wm) {
     VkShaderModule vm = VK_NULL_HANDLE, fm = VK_NULL_HANDLE;
+    int vm_cached = 0, fm_cached = 0;
     uint64_t vw, fw;
     const uint32_t *vcode = gfx_shader_spirv(s->vs, &vw);
     uint32_t *vpatched = NULL, *fpatched = NULL;
+    uint32_t vtag = 0;
+    int can_wm_vs = use_wm && l->set1 != 0;
     if (l->set1) {   // independent layouts: outputs from the vertex shader's union, not from this fragment shader
         GfxShaderIo fin[32];
         uint32_t missing = vs_union_missing(s, fin);
-        if (missing) {
+        vtag = missing;
+        if (can_wm_vs && (vm = wm_find(s->vs, vtag))) vm_cached = 1;
+        if (!vm_cached && missing) {
             uint64_t n2 = 0;
             vpatched = spirv_add_outputs(vcode, vw, missing, fin, &n2);
             if (!vpatched) LOG_ONCE("vk_pipeline: cannot add missing vertex outputs (mask %#x)", missing);
@@ -1590,36 +1663,47 @@ static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Lay
         }
     }
     if (s->fs) {
-        GfxShaderIo fin[32], vout[32];
-        uint32_t need = gfx_shader_inputs(s->fs, fin), have = gfx_shader_outputs(s->vs, vout), missing = 0;
-        for (int i = 0; i < 32; i++) {
-            if (!(need >> i & 1) || fin[i].packed) continue;
-            if (!(have >> i & 1)) missing |= 1u << i;
-            else if (vout[i].type != fin[i].type)
-                LOG_ONCE("vk_pipeline: varying %d is type %d in the vertex stage, %d in the fragment stage", i, vout[i].type, fin[i].type);
+        if (!l->set1) {
+            GfxShaderIo fin[32], vout[32];
+            uint32_t need = gfx_shader_inputs(s->fs, fin), have = gfx_shader_outputs(s->vs, vout), missing = 0;
+            for (int i = 0; i < 32; i++) {
+                if (!(need >> i & 1) || fin[i].packed) continue;
+                if (!(have >> i & 1)) missing |= 1u << i;
+                else if (vout[i].type != fin[i].type)
+                    LOG_ONCE("vk_pipeline: varying %d is type %d in the vertex stage, %d in the fragment stage", i, vout[i].type, fin[i].type);
+            }
+            if (missing) {
+                uint64_t n2 = 0;
+                vpatched = spirv_add_outputs(vcode, vw, missing, fin, &n2);
+                if (!vpatched) LOG_ONCE("vk_pipeline: cannot add missing vertex outputs (mask %#x)", missing);
+                else vcode = vpatched, vw = n2;
+            }
         }
-        if (missing && !l->set1) {
-            uint64_t n2 = 0;
-            vpatched = spirv_add_outputs(vcode, vw, missing, fin, &n2);
-            if (!vpatched) LOG_ONCE("vk_pipeline: cannot add missing vertex outputs (mask %#x)", missing);
-            else vcode = vpatched, vw = n2;
+        int can_wm_fs = use_wm && (l->set1 || !fs_off);
+        uint32_t ftag = (uint32_t)(k->dsb ? 1u : 0u) | (l->set1 ? 2u : 0u);
+        if (can_wm_fs && (fm = wm_find(s->fs, ftag))) fm_cached = 1;
+        if (!fm_cached) {
+            const uint32_t *fcode = gfx_shader_spirv(s->fs, &fw);
+            if (k->dsb) {
+                uint64_t n2 = 0;
+                uint32_t *d = spirv_dual_source(fcode, fw, &n2);
+                if (d) fcode = fpatched = d, fw = n2;
+                else LOG_ONCE("vk_pipeline: SRC1 blend factors but the fragment shader writes no colour output 1");
+            }
+            if (l->set1 || fs_off) {
+                uint32_t *r = !fcode ? NULL : l->set1 ? spirv_set(fcode, fw, 1) : spirv_rebind(fcode, fw, fs_off);
+                free(fpatched);
+                fcode = fpatched = r;
+            }
+            // A bound colour target outside the shader's output map gets write mask 0 (target_wmask)
+            if (fcode) fm = make_module(fcode, fw);
+            if (fm && can_wm_fs) fm = wm_put(s->fs, ftag, fm, &fm_cached);
         }
-        const uint32_t *fcode = gfx_shader_spirv(s->fs, &fw);
-        if (k->dsb) {
-            uint64_t n2 = 0;
-            uint32_t *d = spirv_dual_source(fcode, fw, &n2);
-            if (d) fcode = fpatched = d, fw = n2;
-            else LOG_ONCE("vk_pipeline: SRC1 blend factors but the fragment shader writes no colour output 1");
-        }
-        if (l->set1 || fs_off) {
-            uint32_t *r = !fcode ? NULL : l->set1 ? spirv_set(fcode, fw, 1) : spirv_rebind(fcode, fw, fs_off);
-            free(fpatched);
-            fcode = fpatched = r;
-        }
-        // A bound colour target outside the shader's output map gets write mask 0 (target_wmask)
-        if (fcode) fm = make_module(fcode, fw);
     }
-    vm = make_module(vcode, vw);
+    if (!vm_cached) {
+        vm = make_module(vcode, vw);
+        if (vm && can_wm_vs) vm = wm_put(s->vs, vtag, vm, &vm_cached);
+    }
     free(vpatched), free(fpatched);
     VkPipeline pipe = VK_NULL_HANDLE;
     if (!vm || (s->fs && !fm)) goto out;
@@ -1702,9 +1786,13 @@ static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Lay
         perf_count(PERF_CNT_PIPE_BUILT);
     }
 out:
-    if (vm) vkDestroyShaderModule(P.device, vm, NULL);
-    if (fm) vkDestroyShaderModule(P.device, fm, NULL);
+    if (vm && !vm_cached) vkDestroyShaderModule(P.device, vm, NULL);
+    if (fm && !fm_cached) vkDestroyShaderModule(P.device, fm, NULL);
     return pipe;
+}
+
+static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Layout *l, uint32_t fs_off) {
+    return create_graphics_ex(s, k, l, fs_off, 0);
 }
 
 // ---- graphics pipeline library (vk_caps.gpl)
@@ -2123,6 +2211,11 @@ static struct {
     // prebuild progress (under P.lock)
     int loading;                       // the prewarm still queues records
     int warm;                          // vk_pipeline_prewarm owns the file (prebuild_start leaves it)
+    int ready;                         // shaders, compute prebuild, and key jobs are queued; guest may start
+    int lw_active;                     // LW_PIPELINES has begun and not yet ended
+    volatile int bg_yield;             // guest started; trim extra warm_builder threads and lower priority
+    int bg_limit;                      // max warm_builder threads kept once guest starts
+    PlatThread *warm_thread;           // background prewarm driver joined at shutdown
     uint32_t left;                     // prebuild jobs queued or running
     uint32_t built, failed, promoted;
     double t0;                         // now_ms() when the prebuild started
@@ -2648,17 +2741,23 @@ VkPipeline vk_pipeline_graphics_async(const VkPipeState *s, const VkPipeInfo **i
 static int id_cmp(const void *x, const void *y) { return memcmp(x, y, 32); }
 
 // Builds queued prebuild jobs until the low queue is empty, beside the pipe_worker pool (same bookkeeping).
+// Uses the temporary prewarm shader module cache (WM) and yields priority/threads once the guest starts.
 static void warm_builder(void *arg) {
-    (void)arg;
+    int id = (int)(intptr_t)arg;
+    int lowered = 0;
     plat_mutex_lock(&P.lock);
     while (A.low) {
+        if (__atomic_load_n(&K.bg_yield, __ATOMIC_ACQUIRE)) {
+            if (id >= K.bg_limit) break;   // leave CPU headroom for the booting guest and replay
+            if (!lowered) lowered = 1, plat_thread_priority(PLAT_PRIO_BELOW_NORMAL);
+        }
         Job *j = A.low;
         if ((A.low = j->next)) A.low->prev = NULL;
         else A.low_tail = NULL;
         j->next = j->prev = NULL;
         j->low = 0;                    // not on a pool thread: promote() has nothing to raise
         plat_mutex_unlock(&P.lock);
-        VkPipeline pipe = create_graphics(&j->s, &j->k, j->l, j->fs_off);
+        VkPipeline pipe = create_graphics_ex(&j->s, &j->k, j->l, j->fs_off, 1);
         plat_mutex_lock(&P.lock);
         if (pipe || !j->p->fast) j->p->info.pipeline = pipe;   // a failed optimised build keeps the fast-linked one
         if (pipe && j->p->fast) P.g.swaps++;
@@ -2671,13 +2770,45 @@ static void warm_builder(void *arg) {
             rt_log("vk_pipeline: graphics pipeline not built: pipeline creation failed");
         }
         K.promoted += j->demanded;
-        K.left--;
+        if (!--K.left && !K.loading) prebuild_report();
         if (!--A.inflight) plat_cond_broadcast(&A.idle);
         plat_cond_broadcast(&done_cv);
         free(j);
     }
     plat_mutex_unlock(&P.lock);
     return;
+}
+
+static void prewarm_mark_ready(void) {
+    plat_mutex_lock(&P.lock);
+    K.ready = 1;
+    plat_cond_broadcast(&done_cv);
+    plat_mutex_unlock(&P.lock);
+}
+
+void vk_pipeline_prewarm_set_thread(PlatThread *t) {
+    plat_mutex_lock(&P.lock);
+    K.warm_thread = t;
+    plat_mutex_unlock(&P.lock);
+}
+
+static void prewarm_lw_finish(void) {
+    plat_mutex_lock(&P.lock);
+    int end = K.lw_active;
+    K.lw_active = 0;
+    plat_mutex_unlock(&P.lock);
+    if (end) {
+        lw_count_end(LW_PIPELINES);
+        lw_end(LW_PIPELINES);
+    }
+}
+
+void vk_pipeline_prewarm_wait_ready(void) {
+    plat_mutex_lock(&P.lock);
+    while (!K.ready) plat_cond_wait(&done_cv, &P.lock);
+    __atomic_store_n(&K.bg_yield, 1, __ATOMIC_RELEASE);
+    plat_mutex_unlock(&P.lock);
+    prewarm_lw_finish();
 }
 
 static void lb_start(const uint32_t pr_hist[16], const uint32_t fs_hist[4]);
@@ -2692,11 +2823,12 @@ static uint64_t prewarm_done(void *ctx) {
 void vk_pipeline_prewarm(void) {
     const char *gpu = rt_config()->gpu;
     uint32_t pr_hist[16] = {0}, fs_hist[4] = {0};   // library state of the recorded pipelines (lb_start)
-    if (!A.on || (gpu && !strcmp(gpu, "null"))) return;
+    if (!A.on || (gpu && !strcmp(gpu, "null"))) { prewarm_mark_ready(); return; }
     lw_begin(LW_GPU);
     if (!cfg_bool("TOTK_PIPE_PREBUILD")) {   // prebuild_start logs the off case
         int ready = ensure_init();
         lw_end(LW_GPU);
+        prewarm_mark_ready();
         if (ready) lb_start(pr_hist, fs_hist);
         return;
     }
@@ -2706,6 +2838,7 @@ void vk_pipeline_prewarm(void) {
     lw_end(LW_GPU);
     if (!ready || !K.file_n) {
         rt_log("vk_pipeline: prewarm: no pipeline keys (%s)", K.path[0] ? K.path : "<none>");
+        prewarm_mark_ready();
         if (P.ready) lb_start(pr_hist, fs_hist);
         return;
     }
@@ -2715,6 +2848,7 @@ void vk_pipeline_prewarm(void) {
     const GfxShader **sh = calloc(2 * n, sizeof *sh);
     if (!ids || !sh) {
         free(ids), free(sh);
+        prewarm_mark_ready();
         return;
     }
     for (size_t i = 0; i < n; i++) {
@@ -2749,6 +2883,7 @@ void vk_pipeline_prewarm(void) {
     plat_mutex_lock(&P.lock);
     K.t0 = t1;
     K.loading = 1;
+    K.bg_limit = cpus / 2 < 2 ? 2 : cpus / 2 > 6 ? 6 : cpus / 2;
     for (size_t i = 0; i < n; i++) {
         const uint8_t (*v)[32] = bsearch(r[i].vs, ids, u, 32, id_cmp);
         const uint8_t (*f)[32] = r[i].has_fs ? bsearch(r[i].fs, ids, u, 32, id_cmp) : NULL;
@@ -2769,30 +2904,37 @@ void vk_pipeline_prewarm(void) {
         else pipe_miss(&s, &k, h, 2, &q), queued += (uint32_t)q;
     }
     K.loading = 0;
+    free(K.file);
+    K.file = NULL;
     plat_mutex_unlock(&P.lock);
     free(ids), free(sh);
 
     lw_begin(LW_PIPELINES);
     lw_count(LW_PIPELINES, queued, prewarm_done, NULL);
+    plat_mutex_lock(&P.lock);
+    K.lw_active = 1;
+    plat_mutex_unlock(&P.lock);
+    WM.active = 1;
     PlatThread *t[64];
     int nt = 0;
     for (int i = 0; i < cpus && i < 64 && queued; i++)
-        if ((t[nt] = plat_thread_new(warm_builder, NULL, "pipe prewarm"))) nt++;
-    if (!nt) warm_builder(NULL);
+        if ((t[nt] = plat_thread_new(warm_builder, (void *)(intptr_t)nt, "pipe prewarm"))) nt++;
+    // Start compute pipeline prebuild before releasing the guest so early scene frames do not build compute pipelines
+    // synchronously on the replay thread while graphics prewarm drains in the background.
+    lb_start(pr_hist, fs_hist);
+    prewarm_mark_ready();
+    if (!nt && queued) warm_builder(NULL);
     for (int i = 0; i < nt; i++)
         while (!plat_thread_join_ns(t[i], 2000000000u))
             rt_log("vk_pipeline: prewarm: %u of %u pipelines, %.0f ms", K.built + K.failed, queued, now_ms() - t1);
+    wm_clear();
     plat_mutex_lock(&P.lock);
-    while (K.left) plat_cond_wait(&done_cv, &P.lock);   // jobs a pool worker took
+    while (K.left && !__atomic_load_n(&K.bg_yield, __ATOMIC_ACQUIRE)) plat_cond_wait(&done_cv, &P.lock);
     rt_log("vk_pipeline: prewarm: %zu records in %s: %u pipelines built, %u failed, %u already built, %u dropped "
            "(shader neither cached nor stored); shaders %.0f ms, pipelines %.0f ms on %d threads, total %.0f ms",
            n, K.path, K.built, K.failed, known, dropped, t1 - t0, now_ms() - t1, nt, now_ms() - t0);
-    free(K.file);
-    K.file = NULL;
     plat_mutex_unlock(&P.lock);
-    lw_count_end(LW_PIPELINES);
-    lw_end(LW_PIPELINES);
-    lb_start(pr_hist, fs_hist);
+    prewarm_lw_finish();
 }
 
 // ensure_init's hook: without a prewarm (TOTK_PIPE_PREBUILD=0, or the device came up first elsewhere) the records
@@ -3825,6 +3967,14 @@ void vk_pipeline_shutdown(void) {
     if (!P.ready) return;
     lb_stop();
     workers_drain();   // jobs point at layouts and Pipe entries freed below
+    // Join the background prewarm thread after workers_drain emptied A.low so warm_builder threads and the temporary
+    // shader module cache finish before vkDestroyDevice.
+    PlatThread *wt = NULL;
+    plat_mutex_lock(&P.lock);
+    wt = K.warm_thread, K.warm_thread = NULL;
+    plat_mutex_unlock(&P.lock);
+    if (wt) plat_thread_join(wt);
+    lb_stop();   // in case the prewarm thread just started lb_start before returning
     vk_pipeline_save();
     plat_mutex_lock(&P.lock);
     vkDeviceWaitIdle(P.device);
