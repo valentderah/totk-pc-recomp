@@ -499,6 +499,8 @@ uint32_t vk_mem_newest(uint64_t addr, uint64_t size);   // the newest generation
 int vk_fix_zero(void);
 VkCommandBuffer vk_upload_begin(void);
 void vk_upload_end(void);
+// Records that the open upload batch reads from an import pool's buffer (for per-pool teardown waits).
+void vk_mem_pool_upload_ref(void *pool);
 void *vk_staging(VkDeviceSize size, VkBuffer *buf, VmaAllocation *alloc);
 uint64_t vk_upload_flush(int wait);
 // Deferred destruction: freed once the upload batches recorded so far and the timeline value last noted have completed.
