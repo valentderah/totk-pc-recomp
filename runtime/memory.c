@@ -57,6 +57,8 @@ static uint8_t *alias_pages;        // 1 per mapped 4 KiB page of the alias regi
 typedef struct { uint64_t dst, src, size; } StackMap;
 static StackMap stack_maps[MAX_STACK_MAPS];
 static unsigned nstack_maps;
+static volatile int32_t alias_stack_maps;   // count of active stack_maps whose src is in L.alias
+static int readable_fast = -1;              // TOTK_MEM_READABLE_FAST (default 1)
 static uint8_t *module_perm[RT_MAX_MODULES];   // per data page of each module: perm | ATTR_PERMISSION_LOCKED
 
 static uint64_t align_up(uint64_t v, uint64_t a) { return (v + a - 1) & ~(a - 1); }
@@ -458,13 +460,35 @@ int mem_guest_readable(uint64_t a, uint64_t n) {
         if (__atomic_add_fetch(&fast, 1, __ATOMIC_RELAXED) == 100000)
             rt_log("memory: 100000 guest reads checked by the layout, %llu by the OS",
                    (unsigned long long)__atomic_load_n(&slow, __ATOMIC_RELAXED));
-    } else {
-        ok = plat_mem_readable(a, n);
-        uint64_t s = __atomic_add_fetch(&slow, 1, __ATOMIC_RELAXED);
-        if (!(s & (s - 1)) && s >= 1024)   // 1024, 2048, 4096...: how often the layout could not answer
-            rt_log("memory: guest reads checked by the layout %llu, by the OS %llu",
-                   (unsigned long long)__atomic_load_n(&fast, __ATOMIC_RELAXED), (unsigned long long)s);
+        return 1;
     }
+    if (readable_fast < 0) readable_fast = rt_knob("MEM_READABLE_FAST", "1") != 0;
+    if (readable_fast) {
+        // Fast-check L.alias via alias_pages and reject addresses outside guest reservations or in uncommitted heap,
+        // avoiding VirtualQuery syscalls on the render thread during per-frame UI checks.
+        if (!n || a < L.aslr.base || a + n > RT_ADDRESS_LIMIT) return 0;
+        if (a >= L.heap.base && a < L.heap.base + L.heap.size) return 0;   // past committed heap_size checked above
+        if (a >= L.alias.base && a + n <= L.alias.base + L.alias.size) {
+            uint64_t p0 = (a - L.alias.base) >> 12, p1 = (a + n - 1 - L.alias.base) >> 12;
+            if (alias_pages) {
+                int mapped = 1;
+                for (uint64_t p = p0; p <= p1; p++)
+                    if (!__atomic_load_n(&alias_pages[p], __ATOMIC_ACQUIRE)) { mapped = 0; break; }
+                if (!mapped) return 0;
+                if (!__atomic_load_n(&alias_stack_maps, __ATOMIC_ACQUIRE)) {
+                    if (__atomic_add_fetch(&fast, 1, __ATOMIC_RELAXED) == 100000)
+                        rt_log("memory: 100000 guest reads checked by the layout, %llu by the OS",
+                               (unsigned long long)__atomic_load_n(&slow, __ATOMIC_RELAXED));
+                    return 1;
+                }
+            }
+        }
+    }
+    ok = plat_mem_readable(a, n);
+    uint64_t s = __atomic_add_fetch(&slow, 1, __ATOMIC_RELAXED);
+    if (!(s & (s - 1)) && s >= 1024)   // 1024, 2048, 4096...: how often the layout could not answer
+        rt_log("memory: guest reads checked by the layout %llu, by the OS %llu",
+               (unsigned long long)__atomic_load_n(&fast, __ATOMIC_RELAXED), (unsigned long long)s);
     return ok;
 }
 
@@ -581,6 +605,7 @@ static uint32_t stack_move(int unmap, uint64_t dst, uint64_t src, uint64_t n) {
         memcpy((void *)(uintptr_t)src, (const void *)(uintptr_t)dst, n);
         decommit(dst, n, "moved stack");
         stack_maps[found] = stack_maps[--nstack_maps];
+        if (in_alias) __atomic_sub_fetch(&alias_stack_maps, 1, __ATOMIC_RELEASE);
     } else {
         if (nstack_maps == MAX_STACK_MAPS) {
             r = R_INVALID_STATE;
@@ -596,6 +621,7 @@ static uint32_t stack_move(int unmap, uint64_t dst, uint64_t src, uint64_t n) {
         memcpy((void *)(uintptr_t)dst, (const void *)(uintptr_t)src, n);
         protect(src, n, PLAT_PROT_NONE, "moved stack source");
         stack_maps[nstack_maps++] = (StackMap){dst, src, n};
+        if (in_alias) __atomic_add_fetch(&alias_stack_maps, 1, __ATOMIC_RELEASE);
     }
 out:
     plat_mutex_unlock(&lock);
@@ -614,9 +640,15 @@ static void alias_runs(uint64_t first, uint64_t count, uint8_t want, int do_comm
         uint64_t j = i;
         while (j < count && alias_pages[first + j] == want) j++;
         uint64_t a = L.alias.base + (first + i) * PAGE, n = (j - i) * PAGE;
-        if (do_commit) commit(a, n, "physical memory");
-        else decommit(a, n, "physical memory");
-        memset(alias_pages + first + i, !want, j - i);
+        if (do_commit) {
+            commit(a, n, "physical memory");
+            __atomic_thread_fence(__ATOMIC_RELEASE);
+            memset(alias_pages + first + i, 1, j - i);
+        } else {
+            memset(alias_pages + first + i, 0, j - i);
+            __atomic_thread_fence(__ATOMIC_RELEASE);
+            decommit(a, n, "physical memory");
+        }
         i = j;
     }
 }
