@@ -235,6 +235,7 @@ static const char *const known[] = {
     "MEMX",
     "MEM_MIRROR_FLOOR_MIB",
     "MEM_MIRROR_RETRY",
+    "MEM_READABLE_FAST",
     "MEM_RESERVE_MIB",
     "MENU_CURSOR",
     "MENU_CURSOR_LOG",
@@ -850,6 +851,7 @@ static const CfgMeta metas[] = {
     {"MEMORY", "auto", "auto|import|mirror|verify", RESTART},
     // vk_memory.c lazy granules: 1 copies only the 64 KiB granules of a mirror the replay uses; count and poison test it
     {"MIRROR_LAZY", "0", "0|1|count|poison", RESTART},
+    {"MEM_READABLE_FAST", "1", "0|1", RESTART},
     {"TEX_ALIAS", "1", "0|1", RESTART},
     {"TEX_VRAM_PRESSURE", "90", "0..100", RESTART},
     {"TEX_RELEASED_MIB", "256", "0..65536", RESTART},
