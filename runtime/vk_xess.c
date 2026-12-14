@@ -7,8 +7,7 @@
 //
 // Intel publishes libxess.dll (Windows) only. No native libxess.so exists yet (intel/xess#71); the Linux branch is
 // therefore no-ops and vk_dlaa.c reports UPSCALER_MISSING_OS, as FSR 4 does. The Windows branch below loads the
-// library and makes the context; the per-frame xessVKExecute dispatch is the one piece still to be wired and is
-// marked so — it was written against xess_vk.h (SDK 3.0.2) but not yet exercised against the shipping library.
+// library and records XeSS dispatches; this path has not yet been exercised against the shipping library.
 #include "vk_xess.h"
 
 #include "cfg.h"
@@ -37,20 +36,38 @@ typedef enum { XESS_RESULT_WARNING_NONHW_SUPPORTED = 1, XESS_RESULT_SUCCESS = 0,
 typedef enum { XESS_QUALITY_SETTING_PERFORMANCE = 101, XESS_QUALITY_SETTING_BALANCED = 102,
                XESS_QUALITY_SETTING_QUALITY = 103, XESS_QUALITY_SETTING_ULTRA_QUALITY = 104 } xess_quality_settings_t;
 typedef struct xess_context_handle_t *xess_context_handle_t;
+typedef struct { int32_t x, y; } xess_coord_t;
 typedef struct { uint32_t x, y; } xess_2d_t;
-typedef struct {                           // xess_vk_init_params_t: the device the context binds to
+typedef struct {
+    VkImageView imageView;
+    VkImage image;
+    VkImageSubresourceRange subresourceRange;
+    VkFormat format;
+    unsigned int width, height;
+} xess_vk_image_view_info;
+typedef struct {
+    xess_vk_image_view_info colorTexture, velocityTexture, depthTexture;
+    xess_vk_image_view_info exposureScaleTexture, responsivePixelMaskTexture, outputTexture;
+    float jitterOffsetX, jitterOffsetY, exposureScale;
+    uint32_t resetHistory, inputWidth, inputHeight;
+    xess_coord_t inputColorBase, inputMotionVectorBase, inputDepthBase;
+    xess_coord_t inputResponsiveMaskBase, reserved0, outputColorBase;
+} xess_vk_execute_params_t;
+typedef struct {
     xess_2d_t outputResolution;
     xess_quality_settings_t qualitySetting;
     uint32_t initFlags;
     uint32_t creationNodeMask, visibleNodeMask;
-    VkPhysicalDevice physicalDevice;
-    VkDevice device;
-    VkInstance instance;
+    VkDeviceMemory tempBufferHeap;
+    uint64_t bufferHeapOffset;
+    VkDeviceMemory tempTextureHeap;
+    uint64_t textureHeapOffset;
+    VkPipelineCache pipelineCache;
 } xess_vk_init_params_t;
 
 typedef xess_result_t (*PFN_xessVKCreateContext)(VkInstance, VkPhysicalDevice, VkDevice, xess_context_handle_t *);
 typedef xess_result_t (*PFN_xessVKInit)(xess_context_handle_t, const xess_vk_init_params_t *);
-typedef xess_result_t (*PFN_xessVKExecute)(xess_context_handle_t, VkCommandBuffer, const void * /*xess_vk_execute_params_t*/);
+typedef xess_result_t (*PFN_xessVKExecute)(xess_context_handle_t, VkCommandBuffer, const xess_vk_execute_params_t *);
 typedef xess_result_t (*PFN_xessDestroyContext)(xess_context_handle_t);
 typedef xess_result_t (*PFN_xessGetVersion)(void *);
 
@@ -61,7 +78,9 @@ static struct {
     PFN_xessVKExecute execute;
     PFN_xessDestroyContext destroy;
     xess_context_handle_t ctx;
-    int tried, available;
+    int tried, available, initialized;
+    uint32_t ow, oh;
+    struct { VkImage image; VkImageView view; VkFormat format; } views[4];
     char version[32];
 } X;
 
@@ -93,7 +112,7 @@ void vk_xess_init(void) {
     X.init    = (PFN_xessVKInit)(void *)GetProcAddress(X.lib, "xessVKInit");
     X.execute = (PFN_xessVKExecute)(void *)GetProcAddress(X.lib, "xessVKExecute");
     X.destroy = (PFN_xessDestroyContext)(void *)GetProcAddress(X.lib, "xessDestroyContext");
-    if (!X.create || !X.init || !X.execute) { rt_log("xess: libxess.dll missing xessVK entry points; XeSS off"); return; }
+    if (!X.create || !X.init || !X.execute || !X.destroy) { rt_log("xess: libxess.dll missing xessVK entry points; XeSS off"); return; }
 
     xess_result_t r = X.create(vk_ctx()->instance, vk_ctx()->phys, vk_ctx()->device, &X.ctx);
     if (r != XESS_RESULT_SUCCESS || !X.ctx) { rt_log("xess: xessVKCreateContext failed (%d); XeSS off", (int)r); return; }
@@ -105,16 +124,92 @@ void vk_xess_init(void) {
 int vk_xess_tried(void) { return X.tried; }
 int vk_xess_available(void) { return X.available; }
 
+// Retire replaced views through the runtime's timeline-aware deferred destruction: a previous
+// dispatch can still be in flight, or even recorded in the current command buffer.
+static void retire_views(void) {
+    for (int i = 0; i < 4; i++) {
+        vk_defer_view(X.views[i].view);
+        memset(&X.views[i], 0, sizeof X.views[i]);
+    }
+}
+
+static int image_info(int slot, const VkXessImage *im, VkImageAspectFlags aspect, xess_vk_image_view_info *info) {
+    VkImageSubresourceRange range = {aspect, 0, 1, 0, 1};
+    if (X.views[slot].image != im->image || X.views[slot].format != im->format || !X.views[slot].view) {
+        vk_defer_view(X.views[slot].view);
+        memset(&X.views[slot], 0, sizeof X.views[slot]);
+        VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = im->image,
+                                    .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = im->format, .subresourceRange = range};
+        VkResult r = vkCreateImageView(vk_ctx()->device, &vi, NULL, &X.views[slot].view);
+        if (r != VK_SUCCESS) { rt_log("xess: vkCreateImageView failed (%d)", (int)r); return 0; }
+        X.views[slot].image = im->image;
+        X.views[slot].format = im->format;
+    }
+    *info = (xess_vk_image_view_info){X.views[slot].view, im->image, range, im->format, im->width, im->height};
+    return 1;
+}
+
+static void transition_inputs(VkCommandBuffer cb, const VkXessDispatch *d, int to_read) {
+    const VkXessImage *images[3] = {&d->color, &d->mv, &d->depth};
+    VkImageMemoryBarrier barriers[3] = {0};
+    for (int i = 0; i < 3; i++) {
+        barriers[i] = (VkImageMemoryBarrier){.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .srcAccessMask = to_read ? VK_ACCESS_MEMORY_WRITE_BIT : VK_ACCESS_SHADER_READ_BIT,
+            .dstAccessMask = to_read ? VK_ACCESS_SHADER_READ_BIT : VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+            .oldLayout = to_read ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            .newLayout = to_read ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = images[i]->image,
+            .subresourceRange = {i == 2 ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+    }
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                         0, 0, NULL, 0, NULL, 3, barriers);
+}
+
 int vk_xess_dispatch(VkCommandBuffer cb, const VkXessDispatch *d) {
-    // PENDING: xess_vk_init_params_t + xess_vk_execute_params_t are filled from d (color/depth/mv/out as VkImageView
-    // handles, the jitter and reset flag) and handed to xessVKInit (first call / on an output-size change) then
-    // xessVKExecute. Written against xess_vk.h (SDK 3.0.2); not exercised, as no shipping library is available on this
-    // developer's host to run it. Returns 0 so a build without the library behaves as "XeSS unavailable".
-    (void)cb, (void)d;
-    return 0;
+    if (!X.available || !X.ctx || !d) return 0;
+    if (!X.initialized || X.ow != d->out.width || X.oh != d->out.height) {
+        if (X.initialized) {
+            // As in fsr3_dispatch, synchronize queued work before replacing SDK state.
+            vk_queue_lock();
+            VkResult idle = vkDeviceWaitIdle(vk_ctx()->device);
+            vk_queue_unlock();
+            if (idle != VK_SUCCESS) { rt_log("xess: device wait failed (%d)", (int)idle); X.available = 0; return 0; }
+            retire_views();
+        }
+        // FSR3 uses standard finite depth and render-resolution, unjittered pixel MVs:
+        // no inverted-depth, high-resolution-MV or NDC-velocity flags are appropriate.
+        // The fixed performance mode matches the 4K default; pipeline building is left to init.
+        xess_vk_init_params_t ip = {.outputResolution = {d->out.width, d->out.height},
+                                    .qualitySetting = XESS_QUALITY_SETTING_PERFORMANCE,
+                                    .initFlags = 0, .pipelineCache = VK_NULL_HANDLE};
+        xess_result_t r = X.init(X.ctx, &ip);
+        rt_log("xess: xessVKInit %ux%u returned %d", d->out.width, d->out.height, (int)r);
+        if (r != XESS_RESULT_SUCCESS) { X.available = 0; return 0; }
+        X.initialized = 1;
+        X.ow = d->out.width; X.oh = d->out.height;
+    }
+    xess_vk_execute_params_t p = {0};
+    if (!image_info(0, &d->color, VK_IMAGE_ASPECT_COLOR_BIT, &p.colorTexture) ||
+        !image_info(1, &d->mv, VK_IMAGE_ASPECT_COLOR_BIT, &p.velocityTexture) ||
+        !image_info(2, &d->depth, VK_IMAGE_ASPECT_DEPTH_BIT, &p.depthTexture) ||
+        !image_info(3, &d->out, VK_IMAGE_ASPECT_COLOR_BIT, &p.outputTexture)) {
+        X.available = 0;
+        return 0;
+    }
+    // FSR3 passes render-pixel jitter unchanged; XeSS's default uses the same units.
+    p.jitterOffsetX = d->jx; p.jitterOffsetY = d->jy;
+    p.exposureScale = 1.0f; p.resetHistory = d->reset != 0;
+    p.inputWidth = d->color.width; p.inputHeight = d->color.height;
+    transition_inputs(cb, d, 1);
+    xess_result_t r = X.execute(X.ctx, cb, &p);
+    transition_inputs(cb, d, 0);
+    if (r != XESS_RESULT_SUCCESS) { rt_log("xess: xessVKExecute failed (%d)", (int)r); return 0; }
+    return 1;
 }
 
 void vk_xess_release(void) {
+    retire_views();
     if (X.ctx && X.destroy) X.destroy(X.ctx);
     X.ctx = NULL;
     if (X.lib) FreeLibrary(X.lib);

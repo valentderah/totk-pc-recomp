@@ -32,6 +32,7 @@
 #include "vk_ffx.h"
 #include "vk_fg.h"
 #include "vk_fsr3.h"
+#include "vk_xess.h"
 #include "vk_rec.h"
 #include "dlaa_mv_spv.h"
 
@@ -220,6 +221,7 @@ void vk_dlaa_device_exts(const VkExtensionProperties *have, uint32_t nhave, cons
     unsigned ni = 0, nd = 0;
     const char **ie = NULL, **de = NULL;
     vk_ffx_device_exts(have, nhave, ext, n, max);   // FSR 4's, when it is the engine
+    vk_xess_device_exts(have, nhave, ext, n, max);  // XeSS's, when it is the engine
     if (!vk_dlaa_wanted() || !core_load() || !NGX_OK(N.req_ext(&ni, &ie, &nd, &de))) return;
     for (unsigned i = 0; i < nd; i++) {
         int ok = 0;
@@ -258,6 +260,10 @@ void vk_dlaa_init(void) {
     if (vk_upscaler_engine() == UPSCALER_FSR4) {
         vk_ffx_init();
         objmv = vk_ffx_available();
+        return;
+    }
+    if (vk_upscaler_engine() == UPSCALER_XESS) {
+        vk_xess_init();
         return;
     }
     if (!vk_dlaa_wanted() || !core_load()) return;
@@ -1496,7 +1502,14 @@ static int fsr_evaluate(VkExec *ex, struct Size *e, const VkExecTarget *t, const
     float dt_ms = dt > 0 && dt < 100 ? (float)dt : 16.67f;
     uint64_t c0 = timed ? kern_now_ns() : 0;
     int ok;
-    if (D.fsr == UPSCALER_FSR4) {
+    if (D.fsr == UPSCALER_XESS) {
+        VkXessDispatch xd = {.color = {t->image, t->format, t->width, t->height},
+                             .depth = {z->image, z->format, t->width, t->height},
+                             .mv = {e->mv, VK_FORMAT_R16G16_SFLOAT, t->width, t->height},
+                             .out = {e->out, VK_FORMAT_R16G16B16A16_SFLOAT, ow, oh}, .jx = jx, .jy = jy,
+                             .sharpness = sharp / 100.0f, .reset = D.reset, .fence = ex->fence};
+        ok = vk_xess_dispatch(ex->cb, &xd);
+    } else if (D.fsr == UPSCALER_FSR4) {
         VkFfxDispatch fd = {.color = {t->image, t->format, t->width, t->height},
                             .depth = {z->image, z->format, t->width, t->height},
                             .mv = {e->mv, VK_FORMAT_R16G16_SFLOAT, t->width, t->height},
@@ -2176,8 +2189,11 @@ void vk_dlaa_frame(void) {
     // the engine is fixed for the run: D.fsr never changes while on. FSR 4 runs once AMD's libraries offered it for
     // the device (vk_ffx_init said why not otherwise, and the upscaler stays off)
     int e = vk_upscaler_engine();
-    int fsr = e == UPSCALER_FSR3 || e == UPSCALER_FSR4 ? e : 0;
-    int ready = e == UPSCALER_FSR3 || (e == UPSCALER_FSR4 ? vk_ffx_available() : N.available);
+    int fsr = e == UPSCALER_FSR3 || e == UPSCALER_FSR4 || e == UPSCALER_XESS ? e : 0;
+    int ready = e == UPSCALER_FSR3 ? 1
+              : e == UPSCALER_FSR4 ? vk_ffx_available()
+              : e == UPSCALER_XESS ? vk_xess_available()
+              : N.available;
     int on = ready && vk_upscaler_on();
     vk_fg_frame();
     // DLSS beside frame generation is not tried on a GPU yet: off there until it is
