@@ -23,6 +23,13 @@ def gpu_window(frame, timing, memory='n/a'):
             f'other threads 0.05 ms; vram {memory}; ram working set 2100 MiB, private 3000 MiB; bound: pace\n')
 
 
+def dirty_window(frame, frames, submits, mib):
+    # vk_memory.c dirty_frame logs the rate to two decimals, not the submission count.
+    return (f'mem: dirty frame {frame}: frames {frames} submits_per_frame {submits / frames:.2f}; '
+            f'eager_mib {mib * submits / frames:.3f}/0/0; avg_mib {mib:.3f} max_mib {mib:.3f}; '
+            'live_pools 0/0/0 live_mib 0/0/0 ever_pools 0/0/0 ever_mib 0/0/0 untracked_mib 0\n')
+
+
 class PerfSummaryTest(unittest.TestCase):
     def summarize(self, text, lo=0, hi=1000):
         with tempfile.TemporaryDirectory() as tmp:
@@ -71,6 +78,22 @@ class PerfSummaryTest(unittest.TestCase):
     def test_constant_rate_is_unchanged(self):
         out = self.summarize(window(60, 60) + window(120, 60))
         self.assertIn('mean fps 60.0, min window fps 60.0,', out)
+
+    def test_dirty_average_weights_submissions(self):
+        # 60 MiB in 60 submissions and 540 MiB in 180 submissions.
+        out = self.summarize(dirty_window(60, 60, 60, 1) + dirty_window(120, 60, 180, 3))
+        self.assertIn('eager MiB/frame avg 5.000', out)
+        self.assertIn('submits/frame 2.00; per submit avg 2.500 MiB max 3.000 MiB', out)
+
+    def test_dirty_partial_window_recovers_counts_from_rounded_rates(self):
+        # The rates are logged as 0.03 and 0.03. The two windows have one and two submissions.
+        out = self.summarize(dirty_window(60, 40, 1, 1) + dirty_window(120, 60, 2, 4))
+        self.assertIn('per submit avg 3.000 MiB', out)
+
+    def test_dirty_empty_window_adds_no_submissions(self):
+        empty = dirty_window(60, 60, 0, 0)
+        self.assertIn('per submit avg 0.000 MiB', self.summarize(empty))
+        self.assertIn('per submit avg 2.000 MiB', self.summarize(empty + dirty_window(120, 60, 60, 2)))
 
     def test_no_perf_windows_does_not_print_a_frame_summary(self):
         self.assertNotIn('SUMMARY frames', self.summarize('unrelated diagnostic\n'))
