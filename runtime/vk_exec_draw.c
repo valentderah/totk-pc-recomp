@@ -465,8 +465,8 @@ typedef struct {
 // their descriptor indices (sup[0..nsup-1]) and per set the packed bytes bind_resources' set step compares (0: empty).
 // why: when not ok, the first reason bf_info found (BFL_*, the TOTK_TRACE=perf census of bind_draw).
 typedef struct { uint8_t ok, why, nsup; uint16_t sup[2]; uint32_t bytes[2]; } BfInfo;
-// BFL_ALWAYS*: a binding other than one support buffer is built on every draw (bi_tests' BT_ALWAYS): a storage buffer
-// the shader writes, one whose address is not in c0's table (a user uniform block holds it, ssbo_slot -1), or else.
+// BFL_ALWAYS*: a binding other than up to two support buffers is built on every draw (bi_tests' BT_ALWAYS): a storage
+// buffer the shader writes, one whose address is not in c0's table (a user uniform block holds it, ssbo_slot -1), or else.
 enum { BFL_NOTGFX, BFL_SPARSE, BFL_SIZE, BFL_ALWAYS_WRITTEN, BFL_ALWAYS_UBOADDR, BFL_ALWAYS, BFL_EMPTY0, BFL_NOTPL, BFL_N };
 typedef struct { uint32_t n, bytes; uint8_t sup, c0, ok, np; RsPtr p[RS_PTRS]; BiMask m; BiTest *t; BiSparse *sp; RsFrag f; BfInfo bf; RsRange r[]; } RsList;
 // (program, stage, answers) -> shader, 4-way set-associative, most recently used first. A miss costs a SHA-256 of the
