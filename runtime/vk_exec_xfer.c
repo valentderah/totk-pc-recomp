@@ -100,10 +100,9 @@ static void write_counter(uint64_t addr, uint64_t counter) {
     __atomic_store_n(&counter_last, rec[1], __ATOMIC_RELEASE);
 }
 
+// Pass the guest address directly in arg to avoid a heap allocation per timestamp report.
 static void counter_cb(void *arg) {
-    uint64_t *addr = arg;
-    write_counter(*addr, 0);
-    free(addr);
+    write_counter((uint64_t)(uintptr_t)arg, 0);
 }
 
 // Reports queued by the replay that the GPU has not finished. The condition of RENDER_COND reads a timestamp one as 0
@@ -144,7 +143,11 @@ static volatile uint8_t oq_busy[OQ_N];   // from begin until the completion thre
 static uint32_t oq_next;                 // replay: next ring slot
 static uint64_t oq_count;                // completion thread: samples since the last reset
 
-typedef struct { uint64_t addr; int reset, lost; uint32_t n; uint32_t q[]; } OqSegment;
+// Batch occlusion query resets/reports of a submission or chunk into one completion callback (TOTK_OQ_BATCH=0 disables)
+// so vkGetQueryPoolResults and vkResetQueryPool run over contiguous query runs instead of once per query.
+typedef struct { uint64_t addr; uint32_t q_first, q_count; uint8_t reset, lost; } OqOp;
+typedef struct { uint32_t nops, nq; } OqBatch;
+static int oq_batch_on = -1;
 
 static int oq_ready(void) {
     if (oq_state) return oq_state > 0;
@@ -200,15 +203,30 @@ void vk_exec_oq_draw(VkExec *ex) {
 void vk_exec_oq_pass_end(VkExec *ex) { oq_close(ex); }
 
 static void oq_segment(VkExec *ex, uint64_t addr, int reset);
+static void oq_batch_cb(void *arg);
 
-// The queries a chunk closed: the completion thread adds them to the count before the next chunk's (vk_exec.c).
+// Submit all batched occlusion query ops (and any trailing closed queries) of this submission or chunk in one callback.
 void vk_exec_oq_flush(VkExec *ex) {
-    if (ex->oq_nseg || ex->oq_lost) oq_segment(ex, 0, 0);
+    oq_close(ex);
+    if (ex->oq_nseg > ex->oq_seg_base || ex->oq_lost) oq_segment(ex, 0, 0);
+    if (!ex->oq_nops) return;
+    size_t ops_sz = sizeof(OqOp) * ex->oq_nops;
+    size_t q_sz = sizeof(uint32_t) * ex->oq_nseg;
+    OqBatch *b = malloc(sizeof *b + ops_sz + q_sz);
+    if (!b) rt_fatal("vk: out of memory");
+    b->nops = ex->oq_nops;
+    b->nq = ex->oq_nseg;
+    OqOp *ops = (OqOp *)(b + 1);
+    uint32_t *q = (uint32_t *)(ops + b->nops);
+    memcpy(ops, ex->oq_ops, ops_sz);
+    if (q_sz) memcpy(q, ex->oq_seg, q_sz);
+    ex->oq_nops = 0, ex->oq_nseg = 0, ex->oq_seg_base = 0, ex->oq_lost = 0;
+    vk_completion_add(ex->fence, oq_batch_cb, b);
 }
 
 void vk_exec_oq_forget(VkExec *ex) {
     ex->oq_counting = ex->oq_reported = ex->oq_keep = 0, ex->oq_open = -1;
-    ex->oq_nseg = 0, ex->oq_lost = 0;
+    ex->oq_nseg = 0, ex->oq_seg_base = 0, ex->oq_nops = 0, ex->oq_lost = 0;
 }
 
 void vk_exec_xfer_shutdown(void) {
@@ -218,56 +236,71 @@ void vk_exec_xfer_shutdown(void) {
     memset((void *)oq_busy, 0, sizeof oq_busy);
 }
 
-static void oq_cb(void *arg) {
-    OqSegment *s = arg;
+static void oq_batch_cb(void *arg) {
+    OqBatch *b = arg;
+    const OqOp *ops = (const OqOp *)(b + 1);
+    const uint32_t *q = (const uint32_t *)(ops + b->nops);
     VkDevice dev = vk_ctx()->device;
-    uint64_t sum = 0, v[64 * 2];
-    for (uint32_t i = 0; i < s->n;) {
+    uint64_t vals_stack[256], v[256 * 2];
+    uint64_t *vals = b->nq <= 256 ? vals_stack : malloc(sizeof *vals * b->nq);
+    if (!vals) rt_fatal("vk: out of memory");
+    for (uint32_t i = 0; i < b->nq;) {
         uint32_t j = i + 1;
-        while (j < s->n && j - i < 64 && s->q[j] == s->q[j - 1] + 1) j++;
+        while (j < b->nq && j - i < 256 && q[j] == q[j - 1] + 1) j++;
         // The fence has passed, so a query that is still unavailable will not become available: waiting would block the
         // completion thread, and with it every later callback, for good. It counts as visible (one sample).
         uint64_t t0 = kern_now_ns();
-        VkResult r = vkGetQueryPoolResults(dev, oq_pool, s->q[i], j - i, sizeof v, v, 2 * sizeof v[0],
+        VkResult r = vkGetQueryPoolResults(dev, oq_pool, q[i], j - i, sizeof v, v, 2 * sizeof v[0],
                                            VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
         if (r != VK_SUCCESS && r != VK_NOT_READY) {
             vk_device_fault_report(r);
             rt_fatal("vk: occlusion query results failed (%d)", (int)r);
         }
-        vkResetQueryPool(dev, oq_pool, s->q[i], j - i);
+        vkResetQueryPool(dev, oq_pool, q[i], j - i);
         vk_wait_note(VKW_OQ_READ, kern_now_ns() - t0);
         for (uint32_t k = i; k < j; k++) {
-            if (v[2 * (k - i) + 1]) sum += v[2 * (k - i)];
+            if (v[2 * (k - i) + 1]) vals[k] = v[2 * (k - i)];
             else {
-                sum += 1;
-                LOG_ONCE("vk: occlusion query slot %u not available after its fence, counted as visible", s->q[k]);
+                vals[k] = 1;
+                LOG_ONCE("vk: occlusion query slot %u not available after its fence, counted as visible", q[k]);
             }
-            __atomic_store_n(&oq_busy[s->q[k]], 0, __ATOMIC_RELEASE);
+            __atomic_store_n(&oq_busy[q[k]], 0, __ATOMIC_RELEASE);
         }
         i = j;
     }
-    if (s->reset) oq_count = 0;
-    else {
-        oq_count += sum;
-        if (s->lost && !oq_count) oq_count = 1;
-        if (s->addr) {
-            uint64_t t0 = kern_now_ns();
-            write_counter(s->addr, oq_count);
-            vk_wait_note(VKW_OQ_WRITE, kern_now_ns() - t0);
+    for (uint32_t o = 0; o < b->nops; o++) {
+        const OqOp *op = &ops[o];
+        if (op->reset) oq_count = 0;
+        else {
+            uint64_t sum = 0;
+            for (uint32_t k = 0; k < op->q_count; k++) sum += vals[op->q_first + k];
+            oq_count += sum;
+            if (op->lost && !oq_count) oq_count = 1;
+            if (op->addr) {
+                uint64_t t0 = kern_now_ns();
+                write_counter(op->addr, oq_count);
+                vk_wait_note(VKW_OQ_WRITE, kern_now_ns() - t0);
+            }
         }
     }
-    free(s);
+    if (vals != vals_stack) free(vals);
+    free(b);
 }
 
-// Hands the segment to the completion thread with a report (addr; 0: no CPU-visible memory) or a reset.
+// Appends the segment to ex's per-submission/chunk batch (flushed at submission/chunk end, or immediately when
+// TOTK_OQ_BATCH=0).
 static void oq_segment(VkExec *ex, uint64_t addr, int reset) {
     oq_close(ex);
-    OqSegment *s = malloc(sizeof *s + sizeof *s->q * ex->oq_nseg);
-    if (!s) rt_fatal("vk: out of memory");
-    s->addr = addr, s->reset = reset, s->lost = ex->oq_lost, s->n = ex->oq_nseg;
-    memcpy(s->q, ex->oq_seg, sizeof *s->q * ex->oq_nseg);
-    ex->oq_nseg = 0, ex->oq_lost = 0;
-    vk_completion_add(ex->fence, oq_cb, s);
+    if (oq_batch_on < 0) oq_batch_on = rt_knob("OQ_BATCH", "1") != 0;
+    if (ex->oq_nops == ex->oq_capops) {
+        ex->oq_capops = ex->oq_capops ? ex->oq_capops * 2 : 64;
+        ex->oq_ops = realloc(ex->oq_ops, sizeof(OqOp) * ex->oq_capops);
+        if (!ex->oq_ops) rt_fatal("vk: out of memory");
+    }
+    ((OqOp *)ex->oq_ops)[ex->oq_nops++] = (OqOp){addr, ex->oq_seg_base, ex->oq_nseg - ex->oq_seg_base, (uint8_t)reset, (uint8_t)ex->oq_lost};
+    ex->oq_seg_base = ex->oq_nseg;
+    ex->oq_lost = 0;
+    if (!oq_batch_on) vk_exec_oq_flush(ex);
 }
 
 static void reset_counter(VkExec *ex, const p_reset_counter *p) {
@@ -313,12 +346,7 @@ static void report_counter(VkExec *ex, const p_report_counter *p) {
     if (vk_ahead_on) vk_ahead_gpu_write(p->addr, sizeof(NVNcounterData), samples ? AHW_SAMPLES : AHW_COUNTER, ex->fence);
     if (samples && vk_ahead_g.queries) vk_ahead_query(ex->fence);   // the in-place frame wait waits up to it
     if (samples) oq_report(ex, p->addr);
-    else {
-        uint64_t *a = malloc(sizeof *a);
-        if (!a) rt_fatal("vk: out of memory");
-        *a = p->addr;
-        vk_completion_add(ex->fence, counter_cb, a);
-    }
+    else vk_completion_add(ex->fence, counter_cb, (void *)(uintptr_t)p->addr);
     if (!ex->chunked) pending_add(p->addr, ex->fence, samples);   // else the scan's
 }
 
