@@ -615,13 +615,15 @@ int probe_vkmem(void) {
     vk_mem_shutdown();
     vk_shutdown();
     long errors = vk_validation_errors_total();
+    char validation[64];
+    vk_validation_summary(validation, errors);
     if (bad || errors) {
-        printf("probe-vkmem: FAILED (%s, %ld validation errors)\n", bad ? "a GPU check failed" : "GPU checks passed", errors);
+        printf("probe-vkmem: FAILED (%s, %s)\n", bad ? "a GPU check failed" : "GPU checks passed", validation);
         return 1;
     }
     printf("probe-vkmem: passed (%u deswizzle cases, %u astc blocks, %u formats mapped, %u GPU checks, GPU writes seen by "
-           "write watch %llu/32 pages, ReadFile seen %llu/2 buffered and %llu/2 unbuffered, 0 validation errors)\n",
+           "write watch %llu/32 pages, ReadFile seen %llu/2 buffered and %llu/2 unbuffered, %s)\n",
            g_cases, g_astc_blocks, n_mapped, g_gpu_checks, (unsigned long long)g_gpu_seen,
-           (unsigned long long)g_rf_seen[0], (unsigned long long)g_rf_seen[1]);
+           (unsigned long long)g_rf_seen[0], (unsigned long long)g_rf_seen[1], validation);
     return 0;
 }

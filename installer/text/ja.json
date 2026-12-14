@@ -123,6 +123,7 @@
  "warn.dlss_download_failed": "NVIDIA DLSS を {url} からダウンロードできませんでした: {detail}。ゲームはなしで動作します。次回のセットアップ実行時に再試行します。",
  "warn.fsr_kept": "インストール先フォルダーには既に FSR ライブラリがあります ({path})。セットアップはそれらを残します。",
  "warn.fsr_download_failed": "AMD FSR 4 を {url} からダウンロードできませんでした: {detail}。ゲームはなしで動作します。次回のセットアップ実行時に再試行します。",
+ "ui.dark_mode": "ダークモード",
  "ui.title": "TotK セットアップ",
  "ui.rebuild_title": "Mod に合わせてゲームを再ビルドしています",
  "ui.start_game": "ゲームを開始",
