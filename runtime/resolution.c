@@ -803,7 +803,7 @@ void res_fov_live(void) {
 // 2867-wide scene stays at 100 %, one wider than about 2970 does not, and a 4267-wide one (5120x1440 at render_scale
 // 83) fits no tier and falls back to 80 % every frame, whatever the GPU's load. 1 (the default) leaves the game's own
 // stepping and the set off. Runs on a settings change (gfx_present.c window_settings_live), like res_fov_live.
-// FSR 3.1 or FSR 4 as the scene upscaler holds it at 100 % whatever dynamic_res says, as codexx-dev's pull request
+// FSR 3.1, FSR 4 or XeSS as the scene upscaler holds it at 100 % whatever dynamic_res says, as codexx-dev's pull request
 // #1245 does for its FSR: each tier is a scene of another size, so every step starts FSR's history again, and below 100 % the
 // game ends its frame another way (a frame log on 1.4.3: its copy shader scales the scene straight into the
 // output-sized target instead of the scaling FXAA draw), which #1245 measured as a picture that went soft and sharp in
@@ -813,7 +813,7 @@ void res_dynres_live(void) {
     static int set = -2, shown = -1;
     if (set == -2) set = rt_patch_set("fixres");
     int e = vk_upscaler_engine();
-    int fsr = vk_upscaler_on() && (e == UPSCALER_FSR3 || e == UPSCALER_FSR4);
+    int fsr = vk_upscaler_on() && (e == UPSCALER_FSR3 || e == UPSCALER_FSR4 || e == UPSCALER_XESS);
     int dyn = cfg_bool("TOTK_DYNAMIC_RES") && !fsr;
     int state = dyn | fsr << 1;
     if (state == shown) return;
@@ -825,7 +825,7 @@ void res_dynres_live(void) {
     rt_patch_switch(set, !dyn);
     rt_log("resolution: dynamic resolution %s",
            dyn   ? "on: the game's own 100, 90 or 80 %"
-           : fsr ? "off while FSR upscales the scene: the scene stays at 100 %"
+           : fsr ? "off while the scene upscaler runs: the scene stays at 100 %"
                  : "off: the scene stays at 100 %");
 }
 

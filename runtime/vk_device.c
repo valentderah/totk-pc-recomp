@@ -489,7 +489,11 @@ static int create_device(void) {
                                           .queueFamilyIndex = g_vk.xfer_family, .queueCount = 1, .pQueuePriorities = &prio};
         nqi = 2;
     }
-    VkDeviceCreateInfo di = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &c->f2, .queueCreateInfoCount = nqi,
+    // XeSS's required features (vk_xess.c): the SDK patches the chain it is given and may hand back another head.
+    // A no-op unless scene_upscaler picked XeSS; never disable a feature the app asked for.
+    void *features = &c->f2;
+    vk_xess_device_features(&features);
+    VkDeviceCreateInfo di = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = features, .queueCreateInfoCount = nqi,
                              .pQueueCreateInfos = qi, .enabledExtensionCount = n_ext, .ppEnabledExtensionNames = ext};
     VkResult r = vkCreateDevice(g_vk.phys, &di, NULL, &g_vk.device);
     free(c);
@@ -579,6 +583,8 @@ void vk_shutdown(void) {
 }
 
 VkCtx *vk_ctx(void) { return g_ready ? &g_vk : NULL; }
+VkInstance vk_instance(void) { return g_vk.instance; }
+VkPhysicalDevice vk_phys(void) { return g_vk.phys; }
 
 static const char *fault_address_type(VkDeviceFaultAddressTypeEXT t) {
     switch (t) {

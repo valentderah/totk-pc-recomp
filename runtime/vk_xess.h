@@ -14,8 +14,14 @@
 
 // XeSS is the scene upscaler picked at start (vk_dlaa.c vk_upscaler_engine); the device may still lack it.
 int vk_xess_wanted(void);
+// vk_device.c, while it builds the instance: any extensions XeSS's kernels need join the list
+// (xessVKGetRequiredInstanceExtensions).
+void vk_xess_instance_exts(const char **ext, uint32_t *n, uint32_t max);
 // vk_device.c, while it builds the device: any extensions XeSS's kernels use join the list when the device has them.
 void vk_xess_device_exts(const VkExtensionProperties *have, uint32_t nhave, const char **ext, uint32_t *n, uint32_t max);
+// vk_device.c, just before vkCreateDevice: xessVKGetRequiredDeviceFeatures patches the chain it is given (fields
+// and new structures) and may hand back another head, which is what the caller must chain.
+void vk_xess_device_features(void **chain);
 void vk_xess_init(void);      // vk_dlaa.c vk_dlaa_init, after the device exists: loads libxess and makes the context
 int vk_xess_tried(void);      // vk_xess_init ran (XeSS picked at start, on Windows)
 int vk_xess_available(void);  // vk_xess_init found XeSS for this device
