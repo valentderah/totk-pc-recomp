@@ -63,8 +63,7 @@ static volatile int32_t pad_layout_shown = -1;   // pad_layout for the menu (any
 // Controller, a Steam Deck or a DualSense under Steam Input gives no gyro. steam_reveal keeps the list here and clears
 // the hint: the buttons and sticks still come from the virtual pad (scan_pads skips the listed devices, so Steam's
 // remapping holds and nothing is read twice), and only the sensors come from the real controller (motion_source).
-enum { STEAM_HIDDEN_MAX = 64 };
-static uint16_t steam_hidden[STEAM_HIDDEN_MAX][2];   // vendor, product
+static uint16_t (*steam_hidden)[2];   // vendor, product
 static int steam_hidden_n;
 static SDL_Gamepad *motion_extra;    // the hidden controller opened for its sensors only, NULL none
 static int pad_hidden;               // the open gamepad is a controller Steam hid (scan_pads' fallback)
@@ -493,7 +492,15 @@ static void stick(SDL_GamepadAxis ax, SDL_GamepadAxis ay, float dead, int32_t ou
 static void steam_reveal(void) {
     const char *e = getenv("SDL_GAMECONTROLLER_IGNORE_DEVICES");
     if (!e || !*e || !cfg_bool("TOTK_MOTION")) return;
-    for (const char *s = e; *s && steam_hidden_n < STEAM_HIDDEN_MAX;) {
+    // Clearing SDL's hint exposes the whole list. Keep every pair for the lifetime of the gamepad thread,
+    // or leave the hint intact so Steam still owns the buttons if allocation fails.
+    if (steam_hidden) return;
+    size_t count = 1;
+    for (const char *s = e; *s; s++)
+        if (*s == ',') count++;
+    steam_hidden = calloc(count, sizeof *steam_hidden);
+    if (!steam_hidden) return;
+    for (const char *s = e; *s;) {
         unsigned v, p;
         int used = 0;
         if (sscanf(s, " %x/%x%n", &v, &p, &used) == 2 && used > 0) {
@@ -506,7 +513,11 @@ static void steam_reveal(void) {
         if (!c) break;
         s = c + 1;
     }
-    if (!steam_hidden_n) return;
+    if (!steam_hidden_n) {
+        free(steam_hidden);
+        steam_hidden = NULL;
+        return;
+    }
     // The environment outranks a hint of normal priority, so this one overrides it
     SDL_SetHintWithPriority(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES, "", SDL_HINT_OVERRIDE);
     rt_log("input: Steam Input hides %d controller type(s); buttons stay on Steam's virtual gamepad, motion is read "
@@ -1068,6 +1079,7 @@ int input_pad_stick_percent(double pct[2]) {
 static uint64_t g_buttons_last;   // the merged buttons of the last poll (input_buttons_last)
 
 static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
+    int keyboard_items = 0;
     uint64_t b = 0;
     int32_t sl[2] = {0, 0}, sr[2] = {0, 0};
     plat_mutex_lock(&lock);
@@ -1129,7 +1141,9 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
             // The quick save and quick load keys are quicksave's while it is on (quicksave.c): they reach no binding
             // then, and do nothing while the settings menu or a text entry is open
             if (quicksave_on()) quicksave_keys(down, !g_menu && !g_block);
-            if (cap && !g_menu && !g_block) gameplay_tweaks_prepare_keys(down, b);
+            // With the camera and wheel controls off, A/D item selection still works without grabbing the mouse.
+            keyboard_items = !cap && !g_menu && !g_block && mouse_sens_get() == 0 && !gameplay_tweaks_capture_needed();
+            if (keyboard_items || (cap && !g_menu && !g_block)) gameplay_tweaks_prepare_keys(down, b);
             else gameplay_tweaks_reset();
             b |= input_map_buttons(down);
             int32_t k[2];
@@ -1176,14 +1190,17 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
     script_apply(&script_seen, sl, sr);
     b |= script_seen;
     wheel_route(&b, sl, sr);
-    gameplay_tweaks_apply(__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), input_gameplay_active(), &b, &sl[0], &sl[1], &sr[0], &sr[1]);
+    gameplay_tweaks_apply(__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), keyboard_items || input_gameplay_active(),
+                          &b, &sl[0], &sl[1], &sr[0], &sr[1]);
     rec_apply(b, sl, sr);
+    // Track L3+R3 before the menu clears the buttons. A hold through menu close is not a new press.
+    static int overlay_held;
+    int overlay = input_overlay_gate(&overlay_held, &b);
     // Minus and Plus held together (gamepad or keys) open or close the menu and never reach the game
     static int combo_held;
     int32_t st[4] = {sl[0], sl[1], sr[0], sr[1]};
     int toggle = input_menu_gate(&combo_held, menu_is_open(), &b, st);
-    static int overlay_held;   // L3+R3 step the performance overlay (F10)
-    int overlay = input_overlay_gate(&overlay_held, &b);
+    if (toggle || g_menu || g_block) overlay = 0;
     sl[0] = st[0], sl[1] = st[1], sr[0] = st[2], sr[1] = st[3];
     freecam_gate(&b, sl, sr);   // TOTK_FREECAM_PAD steps the free camera, which takes the pad while moving (freecam.c)
     plat_mutex_unlock(&lock);
