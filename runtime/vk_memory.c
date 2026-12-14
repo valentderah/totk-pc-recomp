@@ -98,10 +98,23 @@ typedef struct PoolRec {
     uint64_t suse;                     // shadow_lock: the newest timeline value whose submission reads the shadow
     uint64_t sdefer;                   // shadow_lock: the newest value whose prologue carries a deferred copy into the
                                        // shadow (TOTK_SHADOW_DEFER); 0 never
+    // Newest submission timeline value and upload batch seq that referenced an import/mirrored pool
+    // (TOTK_POOL_FINI_IMPORT_LAST), so pool_fini waits only for this pool's last GPU use instead of draining the queue.
+    volatile uint64_t last_tl;
+    volatile uint64_t last_up_seq;
 } PoolRec;
 
 static void mirror_forget(PoolRec *r);   // pool_lock exclusive: off the mirrored list
 static void retry_forget(PoolRec *r);    // pool_lock exclusive: off the retry list
+static int import_last_mode;             // TOTK_POOL_FINI_IMPORT_LAST: 0 off, 1 on, 2 "ab"
+static int upload_seq_done(uint64_t seq);   // 1 when upload batch seq has retired
+static inline void pool_note_tl(PoolRec *r) {
+    if (!import_last_mode || !r || r->kind != POOL_IMPORT) return;
+    uint64_t f = vk_exec_recording_fence();
+    if (!f) f = vk_sync_issued() + 1;
+    uint64_t prev = __atomic_load_n(&r->last_tl, __ATOMIC_RELAXED);
+    while (prev < f && !__atomic_compare_exchange_n(&r->last_tl, &prev, f, 1, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {}
+}
 static int shadow_on;                    // shadow mode: imported pools get shadow storage instead (vk_mem_class_log)
 static int shadow_is_on(void) { return __atomic_load_n(&shadow_on, __ATOMIC_RELAXED); }
 static int shadow_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size);
@@ -434,11 +447,37 @@ static void pool_fini(const pool_t *p, int queued) {
                m ? "their newest reader only" : "every command submitted", m);
         __atomic_store_n(&per_pool, m, __ATOMIC_RELAXED);
     }
+    static int il_logged;
+    if (!il_logged && import_last_mode && !__atomic_exchange_n(&il_logged, 1, __ATOMIC_RELAXED))
+        rt_log("mem: teardowns of import/mirrored pools wait for %s (TOTK_POOL_FINI_IMPORT_LAST=%s)",
+               import_last_mode == 2 ? "their newest use only in B blocks" : "their newest use only",
+               import_last_mode == 2 ? "ab" : "1");
+    uint64_t il_tl = 0, il_up = 0;
+    int il_fast = !queued && r->used && r->kind == POOL_IMPORT && !r->smap && RT_KNOB_ON(import_last_mode) &&
+                  (vk_mirror_on || vk_ahead_on);
+    if (il_fast) {
+        il_tl = __atomic_load_n(&r->last_tl, __ATOMIC_ACQUIRE);
+        il_up = __atomic_load_n(&r->last_up_seq, __ATOMIC_ACQUIRE);
+        if (il_tl > vk_sync_issued()) il_fast = 0;   // an unsubmitted recording may still name this pool
+    }
     if (queued) vk_upload_flush(0);
     else if (r->used && r->kind != POOL_VIRT && r->smap && per_pool && !s_touched && s_last <= vk_sync_issued()) {
         if (s_last > vk_sync_fence_done()) {
             uint64_t t0 = plat_now_ns();
             vk_sync_fence_wait(s_last, UINT64_MAX);
+            vk_wait_note(VKW_FINI, plat_now_ns() - t0);
+        } else {
+            vk_wait_note(VKW_FINI, 0);
+        }
+    } else if (il_fast) {
+        // Pool is already removed from pool_index and pool_gen bumped; mirror_gen/bind_epoch bump every submission
+        // so every GPU reference updated last_tl and upload batches updated last_up_seq.
+        int need_up = il_up && !upload_seq_done(il_up);
+        int need_tl = il_tl > vk_sync_fence_done();
+        if (need_up || need_tl) {
+            uint64_t t0 = plat_now_ns();
+            if (need_up) vk_upload_flush(1);
+            if (il_tl > vk_sync_fence_done()) vk_sync_fence_wait(il_tl, UINT64_MAX);
             vk_wait_note(VKW_FINI, plat_now_ns() - t0);
         } else {
             vk_wait_note(VKW_FINI, 0);
@@ -656,6 +695,7 @@ static int rc_answer(uint64_t addr, uint64_t size, VkMemSpan *out, uint64_t base
     out->pool = pool;
     if (alloc) out->alloc_offset = out->offset;
     if (shadow_is_on() && pool && !((PoolRec *)pool)->stouched) shadow_touch(pool);
+    if (pool) pool_note_tl((PoolRec *)pool);
     if (resolve_check_on()) {
         VkMemSpan sp;
         if (!resolve_locked(addr, size, &sp, 0) || memcmp(&sp, out, sizeof sp))
@@ -761,6 +801,7 @@ static int resolve_locked(uint64_t addr, uint64_t size, VkMemSpan *out, int fill
         out->offset = addr - r->import_lo;
         out->avail = r->import_hi - addr;
         if (r->smap && !r->stouched) shadow_touch(r);
+        pool_note_tl(r);
         ok = 1;
     } else if (r && r->kind == POOL_PHYS) {
         out->buffer = r->buf;
@@ -2522,6 +2563,7 @@ static void mirror_mode(int discrete, int host_import) {
     const char *fi = cfg_get("TOTK_FREEZE_IDLE");
     freeze_idle = fi && *fi ? atoi(fi) : 60;
     if (freeze_idle < 0) freeze_idle = 0;
+    import_last_mode = rt_knob("POOL_FINI_IMPORT_LAST", "0");
     const char *sh = cfg_get("TOTK_SHADOW");
 #ifdef _WIN32
     int sh_init = sh && *sh ? strcmp(sh, "0") != 0 : plat_is_wine();
@@ -3676,6 +3718,7 @@ static void rs_take(void) {
         if (!r || r->kind != POOL_IMPORT || r->mstate != MS_ON || rsq[i].lo < r->import_lo || rsq[i].hi > r->import_hi)
             continue;
         range_add(&pend, &npend, &cpend, pend_seal, r, rsq[i].lo - r->import_lo, rsq[i].hi - rsq[i].lo);
+        pool_note_tl(r);
         if (r->smap) shadow_touch(r);
         took++;
     }
@@ -4570,6 +4613,25 @@ static void collect_locked(VkCtx *c) {
         dead_destroy(c, d, tl);
     }
     ndead = k;
+}
+
+void vk_mem_pool_upload_ref(void *pool) {
+    if (!import_last_mode || !pool || !open_active) return;
+    PoolRec *r = pool;
+    uint64_t seq = open_b.seq;
+    uint64_t prev = __atomic_load_n(&r->last_up_seq, __ATOMIC_RELAXED);
+    while (prev < seq && !__atomic_compare_exchange_n(&r->last_up_seq, &prev, seq, 1, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {}
+}
+
+static int upload_seq_done(uint64_t seq) {
+    VkCtx *c = vk_ctx();
+    if (!c) return 1;
+    plat_once(&cmd_once, cmd_init, NULL);
+    plat_rmutex_lock(&cmd_lock);
+    if (seq > done_seq) retire(c, 0);
+    int done = seq <= done_seq;
+    plat_rmutex_unlock(&cmd_lock);
+    return done;
 }
 
 VkCommandBuffer vk_upload_begin(void) {

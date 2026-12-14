@@ -1265,6 +1265,7 @@ static int upload_linear(Tex *e) {
         sp.offset % (uint32_t)bpb)
         return 0;
     VkCommandBuffer cb = vk_upload_begin();
+    vk_mem_pool_upload_ref(sp.pool);
     VkBufferImageCopy rg = {.bufferOffset = sp.offset, .bufferRowLength = stride / (uint32_t)bpb * (uint32_t)bw,
                             .bufferImageHeight = (uint32_t)rows * (uint32_t)bh,
                             .imageSubresource = {e->pub.aspect, 0, 0, 1}, .imageExtent = {w, h, 1}};
@@ -1341,6 +1342,7 @@ static int upload_gpu(Tex *e) {
     }
     VkCtx *c = vk_ctx();
     VkCommandBuffer cb = vk_upload_begin();
+    vk_mem_pool_upload_ref(sp.pool);
     // Earlier GPU writes into the pool (copies, shaders) before the reads; the image's earlier uses before its copy.
     barrier(cb, ALL_RW, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT,
             VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT);
@@ -1428,6 +1430,7 @@ static int upload_gpu(Tex *e) {
             if ((n_checked & 1023) == 0 || n_checked < 2)
                 rt_log("vk: deswizzle check: %lld regions compared, %lld differ", (long long)n_checked, (long long)n_differ);
             cb = vk_upload_begin();
+            vk_mem_pool_upload_ref(sp.pool);
             barrier(cb, ALL_RW, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT,
                     VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT);
             continue;
@@ -1439,6 +1442,7 @@ static int upload_gpu(Tex *e) {
             vk_upload_end();
             vk_upload_flush(0);
             cb = vk_upload_begin();
+            vk_mem_pool_upload_ref(sp.pool);
             barrier(cb, ALL_RW, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT,
                     VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT);
         }
