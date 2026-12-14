@@ -252,8 +252,8 @@ static int vtable_ok(void) {
 
 // The upscaler's half of the per-object motion's gate (vk_objmv_wanted, below the frame state): DLSS once NGX came up
 // with it (vk_dlaa_available), FSR 3.1 whenever it is the scene upscaler picked at start, FSR 4 once AMD's libraries
-// offered it for the device (vk_ffx_available). Latched in vk_dlaa_init, before the first frame: with no upscaler, or
-// one that did not come up, it stays 0.
+// offered it for the device (vk_ffx_available), XeSS once its DLL answered (vk_xess_available). Latched in
+// vk_dlaa_init, before the first frame: with no upscaler, or one that did not come up, it stays 0.
 static int objmv;
 
 void vk_dlaa_init(void) {
@@ -265,6 +265,7 @@ void vk_dlaa_init(void) {
     }
     if (vk_upscaler_engine() == UPSCALER_XESS) {
         vk_xess_init();
+        objmv = vk_xess_available();
         return;
     }
     if (!vk_dlaa_wanted() || !core_load()) return;
