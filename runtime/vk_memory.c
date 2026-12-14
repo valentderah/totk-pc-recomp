@@ -2470,7 +2470,15 @@ static void mirror_mode(int discrete, int host_import) {
     if (!mirror_retry && mode)
         rt_log("mem: pools refused a mirror for room stay imported for the session (TOTK_MEM_MIRROR_RETRY=0)");
     const char *fi = cfg_get("TOTK_FREEZE_IDLE");
+#ifdef _WIN32
+    // On Windows with a grown texture heap (e.g. 4K texture packs), VirtualProtect(PAGE_READONLY) on
+    // VK_EXT_external_memory_host / MEM_WRITE_WATCH regions contends on the kernel VAD/working-set lock across threads
+    // and causes 24-100 ms done-publish and texture-lock hitches. Default TOTK_FREEZE_IDLE to 0 only when the texture
+    // heap is grown; vanilla heaps and non-Windows keep 60.
+    freeze_idle = fi && *fi ? atoi(fi) : (res_tex_heap_extra_bytes() > 0 ? 0 : 60);
+#else
     freeze_idle = fi && *fi ? atoi(fi) : 60;
+#endif
     if (freeze_idle < 0) freeze_idle = 0;
     const char *sh = cfg_get("TOTK_SHADOW");
 #ifdef _WIN32
@@ -4686,7 +4694,19 @@ static void tex_pool_init(VkCtx *c, const VkImageCreateInfo *ci) {
     plat_once(&cmd_once, cmd_init, NULL);
     plat_rmutex_lock(&cmd_lock);
     if (!tex_pool_tried) {
+        const char *tbm = cfg_get("TOTK_TEX_BLOCK_MIB");
         tex_block = (VkDeviceSize)cfg_int("TOTK_TEX_BLOCK_MIB") << 20;   // schema default 64
+        // With a grown texture heap (e.g. 4K texture packs) on >= 12 GiB GPUs, default to 128 MiB texture blocks so
+        // 4K textures up to 32 MiB suballocate from headroom-preallocated blocks instead of calling vkAllocateMemory
+        // synchronously on the render thread under tex_lock, while avoiding the VRAM fragmentation of 256 MiB blocks.
+        if ((!tbm || !*tbm) && tex_block == (64ull << 20) && res_tex_heap_extra_bytes() > 0) {
+            VkDeviceSize vram = 0;
+            for (uint32_t h = 0; h < c->mem_props.memoryHeapCount && h < VK_MAX_MEMORY_HEAPS; h++)
+                if (c->mem_props.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT &&
+                    c->mem_props.memoryHeaps[h].size > vram)
+                    vram = c->mem_props.memoryHeaps[h].size;
+            if (vram >= (12ull << 30)) tex_block = 128ull << 20;
+        }
         VmaAllocationCreateInfo aci = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
         VmaPoolCreateInfo pi = {.blockSize = tex_block};
         if (tex_block && vmaFindMemoryTypeIndexForImageInfo(c->vma, ci, &aci, &tex_type) == VK_SUCCESS) {
