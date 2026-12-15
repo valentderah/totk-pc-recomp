@@ -81,6 +81,7 @@ typedef struct VkExecJob {
                                          // frame generation: the picture to copy
     VkExecTarget sun;                    // contact: the half-resolution lighting target whose alpha is sun visibility
                                          // (no img: none in this frame)
+    VkTextureRef encl;                   // contact: the enclosure cube, if still live at execution
     float pc[16];                        // the march's push constants
 } VkExecJob;
 

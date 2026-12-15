@@ -45,7 +45,7 @@ The install folder (`main.c` `portable_paths()` reads this layout; it stays port
 
 The menu checks GitHub Releases once at startup through the kit's Python or the Linux AppImage
 (`runtime/ui/updates.cpp`, `installer/updates.py`). A failed automatic check stays quiet. The default channel is
-Stable. Selecting Preview in Menu → Updates includes release candidates and records the choice in
+Stable. Selecting Preview in Game → Updates includes release candidates and records the choice in
 `build-cache/update-channel`. No package is downloaded until the player selects Update.
 
 The worker checks the selected tag again, verifies the asset size and SHA-256 against the GitHub release metadata,
