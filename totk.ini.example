@@ -141,6 +141,13 @@
 # prewarm_xlate = 8
 # Vulkan graphics pipeline library, 0 or 1. Default: on.
 # gpl = 1
+# A graphics pipeline is the fast link of its stage libraries and nothing more, at boot (the prebuild) and during play
+# alike; the optimised build never replaces it. On the AMD integrated GPU the numbers come from, building the known
+# 6122 pipelines drops from about 37 s to 2.9 s, with the same picture and frame rate, because the game is bound by its
+# submits and not by the optimised code. What it saves depends on how much of a start is spent compiling: on an NVIDIA
+# card with a warm pipeline cache the start was about 1.2 s slower with it. The pipeline cache is read and written as
+# before either way. Default: off.
+# pipe_fast_only = 0
 
 # Textures and memory.
 # ASTC texture decoding: native (the GPU's own ASTC support), gpu (a compute shader), cpu, or auto (native when the GPU
