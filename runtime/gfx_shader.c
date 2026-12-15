@@ -964,18 +964,31 @@ static void use_preload(void *arg) {
     (void)arg;
     plat_thread_priority(PLAT_PRIO_BELOW_NORMAL);
     uint64_t t0 = plat_now_ns();
-    int n = 0, bad = 0;
+    int n = 0, bad = 0, batched = 0;
+    uint32_t masks[256][5], first = 0, end = 0;
     for (uint32_t i = 0; i < pack_n; i++) {   // the packed masks; the loose files below add the masks found since
-        uint32_t u[5];
+        const PackEnt *e = &pack_ix[i];
         UseFile **slot, *x;
-        if (pack_ix[i].kind != PACK_USE) continue;
-        if (pack_ix[i].size != sizeof u || !pack_read_at(pack_ix[i].offset, u, sizeof u) || u[0] != USE_MAGIC ||
-            u[1] != USE_VERSION) {
+        if (e->kind != PACK_USE) continue;
+        if (e->size != sizeof masks[0]) {
             bad++;
             continue;
         }
-        if (!*(slot = use_file_slot(pack_ix[i].name)) && (x = malloc(sizeof *x))) {
-            memcpy(x->name, pack_ix[i].name, 32);
+        // The packer writes masks consecutively. Retry a short read one mask at a time to keep readable neighbours.
+        if (i >= end) {
+            first = i, end = i + 1;
+            while (end < pack_n && end - first < COUNT(masks) && pack_ix[end].kind == PACK_USE &&
+                   pack_ix[end].size == e->size && pack_ix[end].offset == e->offset + (end - first) * e->size)
+                end++;
+            batched = end - first > 1 && pack_read_at(e->offset, masks, (end - first) * e->size);
+        }
+        uint32_t *u = masks[i - first];
+        if ((!batched && !pack_read_at(e->offset, u, e->size)) || u[0] != USE_MAGIC || u[1] != USE_VERSION) {
+            bad++;
+            continue;
+        }
+        if (!*(slot = use_file_slot(e->name)) && (x = malloc(sizeof *x))) {
+            memcpy(x->name, e->name, 32);
             x->next = NULL, x->m.slots = u[2], x->m.attrs = u[3], x->m.fouts = u[4];
             *slot = x, n++;
         }
