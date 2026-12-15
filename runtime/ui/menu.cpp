@@ -646,9 +646,9 @@ static void row_hud_width(void) {
 }
 
 // The 3D scene upscaler (vk_dlaa.c): off, NVIDIA DLSS, AMD FSR 3.1 or AMD FSR 4, Intel XeSS. An engine that cannot
-// run here is left out of the steps, and the note under the value says why; a totk.ini that names it anyway shows
-// it, with the same note. FSR 4 and XeSS are Windows only (AMD and Intel ship no Linux libraries): elsewhere they
-// are left out without a note.
+// run here is left out of the steps; a totk.ini that names it anyway shows it, with a note saying why. Only the
+// engine the settings name gets a note (the others' missing libraries are no one's business until one is picked).
+// FSR 4 and XeSS are Windows only (AMD and Intel ship no Linux libraries): elsewhere they are left out without a note.
 // Returns the value the settings name ("off", "dlss", "fsr3", "fsr4", "xess"; without scene_upscaler, dlaa = 1 is "dlss").
 static const char *row_scene_upscaler(void) {
     enum { N = 5 };
@@ -663,7 +663,8 @@ static const char *row_scene_upscaler(void) {
     int n = 0, cur = -1;
     for (int i = 0; i < N; i++) {
         int why = vk_upscaler_missing(engines[i]);
-        if (why && (why != UPSCALER_MISSING_OS || !strcmp(now, all[i]))) {
+        // (a note only for the engine in use: the others' missing libraries would otherwise show under every value)
+        if (why && !strcmp(now, all[i])) {
             UiTextId t = engines[i] == UPSCALER_FSR4
                              ? (why == UPSCALER_MISSING_DLL  ? UI_MENU_SCENE_UPSCALER_NO_FSR4_DLL
                                 : why == UPSCALER_MISSING_OS ? UI_MENU_SCENE_UPSCALER_NO_FSR4_OS
