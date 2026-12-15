@@ -1125,6 +1125,29 @@ class KitCancellationTest(unittest.TestCase):
         self.addCleanup(uses.stop)
         self.addCleanup(items.stop)
 
+    def test_interrupted_swap_restores_the_installed_kit_before_copying(self):
+        old = self.kit.with_name(layouts.KIT + '.old')
+        self.kit.rename(old)
+        with mock.patch.object(steps.shutil, 'copy2', side_effect=OSError('disk full')):
+            with self.assertRaises(steps.InstallError) as error:
+                steps.Kit().run(self.ctx)
+        self.assertEqual(error.exception.id, 'kit.copy_failed')
+        self.assertEqual((self.kit / 'old-only.txt').read_text(), 'installed tools')
+        self.assertFalse(old.exists())
+
+    def test_blocked_recovery_keeps_the_backup_for_the_next_run(self):
+        old = self.kit.with_name(layouts.KIT + '.old')
+        self.kit.rename(old)
+        with mock.patch.object(steps.os, 'replace', side_effect=PermissionError('kit in use')), \
+             mock.patch.object(steps, 'KIT_RETRY_SECONDS', 0):
+            with self.assertRaises(steps.InstallError) as error:
+                steps.Kit().run(self.ctx)
+        self.assertEqual(error.exception.id, 'kit.in_use')
+        self.assertEqual((old / 'old-only.txt').read_text(), 'installed tools')
+        steps.Kit().run(self.ctx)
+        self.assertEqual((self.kit / 'VERSION').read_text(), 'new release')
+        self.assertFalse(old.exists())
+
     def test_cancel_during_publication_restores_the_installed_kit(self):
         replace = os.replace
         new = self.kit.with_name(layouts.KIT + '.new')
