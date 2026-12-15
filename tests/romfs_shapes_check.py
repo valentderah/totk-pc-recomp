@@ -85,18 +85,20 @@ int main(int argc,char **argv) {
     snprintf(base,sizeof base,"%s/selection",argv[1]);
     snprintf(index_test,sizeof index_test,"%s/romfs-index.bin",base);
     language="ar";
-    assert(!romfs_arabic_installed());  // absent
+    assert(!romfs_arabic_installed() && !romfs_arabic_available());  // absent
     snprintf(index_test,sizeof index_test,"%s/partial/romfs-index.bin",argv[1]);
-    assert(!romfs_arabic_installed());  // manifest alone
+    assert(!romfs_arabic_installed() && !romfs_arabic_available());  // manifest alone
     snprintf(index_test,sizeof index_test,"%s/complete/romfs-index.bin",argv[1]);
     assert(romfs_arabic_installed() && !romfs_folders_can_prepare());
     assert(!romfs_folders_prepare(5120,2160,NULL) && !spawns);
-    override_test="0"; assert(!romfs_arabic_installed()); override_test=NULL;
+    override_test="0"; assert(!romfs_arabic_installed() && !romfs_arabic_available()); override_test=NULL;
     file_checks=0;
     language="en-US"; assert(!romfs_arabic_installed());
     language="ja"; assert(!romfs_arabic_installed());
     language=""; assert(!romfs_arabic_installed());
     assert(!file_checks);
+    // The menu offers Arabic by the pack alone, before lang = ar is set.
+    assert(romfs_arabic_available()); language="en-US"; assert(romfs_arabic_available()); language="";
     snprintf(index_test,sizeof index_test,"%s/romfs-index.bin",base);
     assert(selected_shape(base,"romfs-patches",5120,2160,name,sizeof name,1));
     assert(!strcmp(name,"romfs-patches-2560x1080-hud16x9")); // selected canonical beats exact full
@@ -171,7 +173,8 @@ def production_functions():
     """
     source = (ROOT / 'runtime/romfs.c').read_text()
     names = ('need', 'hud_suffix', 'shaped_name', 'selected_shape', 'index_path', 'index_folder',
-             'arabic_folder', 'romfs_arabic_installed', 'shaped_folder_ready', 'romfs_shaped_ready', 'romfs_shaped_prompts_ready', 'prepare_tools',
+             'arabic_pack', 'arabic_folder', 'romfs_arabic_installed', 'romfs_arabic_available', 'shaped_folder_ready',
+             'romfs_shaped_ready', 'romfs_shaped_prompts_ready', 'prepare_tools',
              'plain_folder_ready', 'romfs_folders_missing', 'romfs_folders_can_prepare', 'shape_was_started',
              'shape_spawn', 'romfs_folders_prepare')
     state = re.findall(r'(?m)^static [^;\n]*\bshape_(?:started|lock)[^;\n]*;', source)

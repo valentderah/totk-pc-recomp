@@ -4,7 +4,7 @@
 
 ## Arabic game text on 1.4.3
 
-Set `lang = ar` under `[language]` and restart. The guest uses US English. The port selects an external Arabic overlay and enables contextual shaping, wrapping and right-to-left drawing when `arabic/romfs-patches` next to `romfs-index.bin` contains the manifest and all three translated archives. Without the pack, with an explicit `romfs_patches` override, or on an older build, the game uses US English. The menu language is independent.
+Set `lang = ar` under `[language]` and restart. The guest uses US English. The port selects an external Arabic overlay and enables contextual shaping, wrapping and right-to-left drawing when `arabic/romfs-patches` next to `romfs-index.bin` contains the manifest and all three translated archives. The Game language list offers Arabic only when that pack is there. Without the pack, with an explicit `romfs_patches` override, or on an older build, the game uses US English and the log says why. The menu language is independent.
 
 For a source build, first generate the normal overlay as in [building.md](building.md). Supply a private directory of uncompressed translated SARC files named like the dump's Common, Font and current USen archives with the final `.zs` removed. Use logical UTF-16 Arabic and a font with Arabic presentation forms. Keep each archive within its original uncompressed size. Do not install console code patches or overlapping RomFS mods.
 
