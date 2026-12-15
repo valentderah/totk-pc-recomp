@@ -300,6 +300,7 @@ static const char *const known[] = {
     "PERF_SLOW_MS",
     "PIPELINE_CACHE",
     "PIPE_CACHE_LOCK",
+    "PIPE_FAST_ONLY",
     "PIPE_ICON_WAIT",
     "PIPE_KEEP",
     "PIPE_MEMO",
@@ -621,6 +622,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"LIB_PREBUILD", "performance"},
     {"LIB_PREBUILD_THREADS", "performance"},
     {"PIPE_PREBUILD", "performance"},
+    {"PIPE_FAST_ONLY", "performance"},
     {"PREWARM_XLATE", "performance"},
     {"GPL", "performance"},
     {"ASTC", "performance"},
@@ -868,6 +870,7 @@ static const CfgMeta metas[] = {
     {"LIB_PREBUILD", "1", "0|1", RESTART},
     {"LIB_PREBUILD_THREADS", "", "1..64", RESTART},
     {"PIPE_PREBUILD", "1", "0|1", RESTART},
+    {"PIPE_FAST_ONLY", "0", "0|1", RESTART},
     {"PREWARM_XLATE", "", "1..64", RESTART},
     {"GPL", "1", "0|1", RESTART},
     // textures and memory
