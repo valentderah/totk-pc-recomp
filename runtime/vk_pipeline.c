@@ -2272,7 +2272,7 @@ static double now_ms(void) { return (double)plat_now_ns() / 1e6; }
 // play alike; the optimised build never replaces it. A recorded pipeline then costs a library lookup and a link instead
 // of a full compile: on the AMD integrated GPU the numbers come from the prebuild of 6122 pipelines drops from about
 // 37 s to 2.9 s, and the frames it feeds render the same, because the game is bound by its submits and not by the
-// optimised codegen (TOTK-perf-findings.md). What it saves depends on how much of a start is spent compiling: on an
+// optimised codegen. What it saves depends on how much of a start is spent compiling: on an
 // NVIDIA card with a warm pipeline cache the start was about 1.2 s slower with it, so it is off by default.
 // TOTK_PIPE_FAST_ONLY=1 (pipe_fast_only, Advanced) turns it on.
 static int fast_only(void) {
