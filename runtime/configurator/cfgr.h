@@ -16,7 +16,7 @@
 #include "ui_text.h"
 
 // Tabs: the in-game menu's settings tabs in its order (ui/menu.cpp kTabNames), then the window's own two.
-enum { CR_TAB_SCREEN, CR_TAB_GAME, CR_TAB_SOUND, CR_TAB_CONTROLS, CR_TAB_AMIIBO, CR_TAB_MENU, CR_TAB_ADVANCED,
+enum { CR_TAB_SCREEN, CR_TAB_GAME, CR_TAB_SOUND, CR_TAB_CONTROLS, CR_TAB_AMIIBO, CR_TAB_ADVANCED,
        CR_TAB_MODS, CR_TAB_EXPERT, CR_TAB_OTHER, CR_TAB_COUNT };
 // The window's Updates page (Windows), after the tabs of settings.
 enum { CR_TAB_UPDATES = CR_TAB_COUNT };

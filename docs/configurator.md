@@ -23,7 +23,7 @@ The left panel holds the profiles (below) and the tabs; the rows of the chosen t
 fill the rest; the bottom line has the status and Revert, Save and Save and launch. The colours and the font are the
 in-game menu's, the icons are drawn shapes (`cfgr_icons.c`), and the window and its exe carry the game's ring with a gold wrench.
 
-- **Tabs.** Screen, Game, Sound, Controls, Amiibo, Menu, Advanced and Mods are the in-game menu's tabs with its rows,
+- **Tabs.** Screen, Game, Sound, Controls, Amiibo, Advanced and Mods are the in-game menu's tabs with its rows,
   including the ones the menu shows only in some states (the DLSS rows, the gameplay tweaks). The gold number beside a
   tab counts the keys `totk.ini` sets there. **Expert** lists every other key of `runtime/cfg.c` `known[]`, grouped as
   `docs/settings.md` groups them, with its description from there or from `totk.ini.example` (in English).

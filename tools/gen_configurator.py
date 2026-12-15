@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parent.parent
 # The menu's tabs that hold settings, in menu order (menu.cpp kTabNames), and the function that draws each. The window's
 # tab enum (runtime/configurator/cfgr.h CR_TAB_*) has the same order, then Expert and Other keys.
 TABS = [('SCREEN', 'tab_screen'), ('GAME', 'tab_game'), ('SOUND', 'tab_sound'), ('CONTROLS', 'tab_controls'),
-        ('AMIIBO', None), ('MENU', 'tab_menu'), ('ADVANCED', 'tab_advanced'), ('MODS', 'tab_mods')]
+        ('AMIIBO', None), ('ADVANCED', 'tab_advanced'), ('MODS', 'tab_mods')]
 # The calls that are setting rows, and the row kind each makes. Any other call with "TOTK_<KEY>", UI_* arguments is an
 # error of --check: the window would miss the row.
 ROW_CALLS = {'opt_toggle': 'TOGGLE', 'opt_choice': 'CHOICE', 'opt_choice_list': 'CHOICE', 'opt_slider': 'SLIDER',
