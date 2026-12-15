@@ -1221,10 +1221,9 @@ static int port_layout_loaded(void) {
     return 0;
 }
 
-// Keep every merged Arabic variant separate so switching back restores the stock overlays.
-static int arabic_folder(const char *root, char *dir, size_t cap) {
-    if (rt_game_version != 143 || strcmp(cfg_value("TOTK_LANG"), "ar") || cfg_get("TOTK_ROMFS_PATCHES"))
-        return 0;
+// The Arabic pack in root/arabic, whatever the language: 1.4.3 only, and not with an explicit romfs_patches.
+static int arabic_pack(const char *root, char *dir, size_t cap) {
+    if (rt_game_version != 143 || cfg_get("TOTK_ROMFS_PATCHES")) return 0;
     // A partial copy must not redirect the overlay or switch the reader on.
     // overlay_load checks sizes and hashes for the variant selected below.
     static const char *const required[] = {
@@ -1239,9 +1238,20 @@ static int arabic_folder(const char *root, char *dir, size_t cap) {
     return 1;
 }
 
+// Keep every merged Arabic variant separate so switching back restores the stock overlays.
+static int arabic_folder(const char *root, char *dir, size_t cap) {
+    return !strcmp(cfg_value("TOTK_LANG"), "ar") && arabic_pack(root, dir, cap);
+}
+
 static void overlay_init(void) {
     char arabic[2100];
     const char *folder = arabic_folder(index_dir, arabic, sizeof arabic) ? arabic : index_dir;
+    // lang = ar without its pack plays US English (ov_system.c ov_language): say why, and where the pack belongs.
+    if (folder == index_dir && !strcmp(cfg_value("TOTK_LANG"), "ar")) {
+        if (rt_game_version != 143) rt_log("Arabic text: needs game version 1.4.3; using US English");
+        else if (cfg_get("TOTK_ROMFS_PATCHES")) rt_log("Arabic text: off while romfs_patches is set; using US English");
+        else rt_log("Arabic text: no complete pack in %s/arabic/romfs-patches; using US English", index_dir);
+    }
     // TOTK_ROMFS_PATCHES unset: romfs-patches next to romfs-index.bin if it has a manifest (tools/make_romfs_patches.py).
     // A game resolution that is not 16:9 takes romfs-patches-<w>x<h> instead when it is there (shaped_name: the exact
     // size, else the folder of its shape): the same overlay with the UI laid out for that shape
@@ -1500,6 +1510,12 @@ int romfs_arabic_installed(void) {
     char dir[2100], arabic[2100];
     index_folder(dir, sizeof dir);
     return arabic_folder(dir, arabic, sizeof arabic);
+}
+
+int romfs_arabic_available(void) {
+    char dir[2100], arabic[2100];
+    index_folder(dir, sizeof dir);
+    return arabic_pack(dir, arabic, sizeof arabic);
 }
 
 int romfs_folders_can_prepare(void) {

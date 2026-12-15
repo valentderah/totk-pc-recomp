@@ -743,16 +743,22 @@ static void row_gpu(void) {
     opt_choice_list("TOTK_GPU_INDEX", UI_MENU_GPU, vals, names, g_gpu_n + 1, UI_MENU_GPU_DESC);
 }
 
-// The game languages include the optional Arabic translation of USen on 1.4.3 (ui_text_game_langs).
-// A code that names no entry exactly (older "en", "fr-CA" on a build without it) selects the first entry
-// of the same catalog language.
+// The game languages include the optional Arabic translation of USen on 1.4.3 (ui_text_game_langs), listed only when
+// its pack is installed (romfs.c romfs_arabic_available). A code that names no entry exactly (older "en", "fr-CA" on a
+// build without it) selects the first entry of the same catalog language; "ar" without the pack plays US English
+// (ov_system.c ov_language), so the row shows that.
 static void row_game_lang(void) {
+    static int arabic = -1;   // looked up once: the pack is read at start, so one added later needs a restart anyway
+    if (arabic < 0) arabic = romfs_arabic_available();
     UiGameLang langs[16];
-    int n = ui_text_game_langs(rt_game_version, langs, 16);
+    int all = ui_text_game_langs(rt_game_version, langs, 16), n = 0;
+    for (int i = 0; i < all; i++)
+        if (arabic || strcmp(langs[i].code, "ar")) langs[n++] = langs[i];
     const char *vals[17], *names[17];
     vals[0] = "";
     names[0] = menu_text(UI_MENU_GAME_LANG_AUTO);
     const char *now = cfg_value("TOTK_LANG");
+    if (!arabic && !strcmp(now, "ar")) now = "en-US";
     int cur = *now ? -1 : 0;
     for (int i = 1; i <= n; i++) {
         vals[i] = langs[i - 1].code;
