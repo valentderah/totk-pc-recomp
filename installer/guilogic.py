@@ -11,6 +11,7 @@ import ctypes
 import json
 import os
 import queue
+import re
 import signal
 import subprocess
 import sys
@@ -39,7 +40,8 @@ LANG_PT_BR = 0x0416   # Portuguese (Brazil), the whole LANGID: Portugal's Portug
 PRIMARY_LANGS = {0x04: 'zh-Hans', 0x19: 'ru', 0x07: 'de', 0x0c: 'fr', 0x0a: 'es', 0x10: 'it', 0x13: 'nl', 0x11: 'ja',
                  0x12: 'ko', 0x2a: 'vi'}
 # window language -> the game language the form starts with (default_game_language)
-GAME_LANGUAGE_FOR_UI = {'ru': 'ru', 'de': 'de', 'fr': 'fr', 'es': 'es', 'it': 'it', 'nl': 'nl', 'ja': 'ja'}
+GAME_LANGUAGE_FOR_UI = {'ru': 'ru', 'pt-BR': 'pt-BR', 'de': 'de', 'fr': 'fr', 'es': 'es', 'it': 'it', 'nl': 'nl',
+                        'ja': 'ja'}
 
 
 def load_texts(lang):
@@ -86,6 +88,40 @@ def flat(value):
     return ', '.join(str(v) for v in value) if isinstance(value, (list, tuple)) else value
 
 
+def system_dark_mode():
+    """Read the application colour preference once, before drawing the installer."""
+    if sys.platform == 'win32':
+        try:
+            import winreg
+            path = r'Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path) as key:
+                value, kind = winreg.QueryValueEx(key, 'AppsUseLightTheme')
+            return kind == winreg.REG_DWORD and value == 0
+        except (ImportError, OSError):
+            return False
+    if not sys.platform.startswith('linux'):
+        return False
+
+    # Prefer the desktop portal (including KDE). Some desktops only expose GSettings.
+    # A missing or unresponsive session bus must not keep Setup waiting for a D-Bus timeout.
+    def read(*args):
+        try:
+            return subprocess.check_output(args, stderr=subprocess.DEVNULL, timeout=0.25).strip()
+        except (OSError, subprocess.SubprocessError):
+            return b''
+
+    if os.environ.get('DBUS_SESSION_BUS_ADDRESS'):
+        result = read('/usr/bin/gdbus', 'call', '--session', '--dest', 'org.freedesktop.portal.Desktop',
+                      '--object-path', '/org/freedesktop/portal/desktop',
+                      '--method', 'org.freedesktop.portal.Settings.Read',
+                      'org.freedesktop.appearance', 'color-scheme')
+        # Read wraps the uint32 in a variant inside a variant. 0 means no preference.
+        match = re.fullmatch(rb'\(<+uint32 ([012])>+,\)', result)
+        if match:
+            return match[1] == b'1'
+    return read('/usr/bin/gsettings', 'get', 'org.gnome.desktop.interface', 'color-scheme') == b"'prefer-dark'"
+
+
 def windows_ui_language():
     """The window language for the display language: the Windows one (ui_language_for_langid); elsewhere LC_ALL,
     LC_MESSAGES or LANG (ui_language_for_locale)."""
@@ -103,8 +139,16 @@ def ui_language_for_locale(loc):
     """The window language for a POSIX locale such as 'de_AT.UTF-8': its language, Brazilian Portuguese only for
     pt_BR, Simplified Chinese for every Chinese, else English."""
     loc = loc.lower().replace('-', '_')
-    if loc.startswith('pt_br'):
-        return 'pt-BR'
+    parts = loc.split('.')[0].split('@')[0].split('_')
+    if parts[0] == 'pt':
+        region = ''
+        for part in parts[1:]:
+            if len(part) == 1:   # extensions/private use do not select the region
+                break
+            if (len(part) == 2 and part.isalpha()) or (len(part) == 3 and part.isdigit()):
+                region = part
+                break
+        return 'pt-BR' if region == 'br' else 'en'
     lang = loc.split('_')[0].split('.')[0]
     if lang == 'zh':
         return 'zh-Hans'
@@ -123,7 +167,8 @@ def default_game_language(ui):
     """The game language the form starts with: the window's own when the game has it. A Chinese or Korean window
     still starts with English: that game text needs the Switch shared fonts (ini.NEED_SHARED_FONTS), which the setup
     extracts only from a firmware folder, and the game stops when they are missing; the player can still pick it.
-    The game has no Brazilian Portuguese, so that window starts with English too."""
+    A Brazilian Portuguese window starts with pt-BR: 1.4.3 has that text, and on an older build, which lacks it, the
+    game reads pt-BR as en-US (runtime/ov_system.c ov_language)."""
     return GAME_LANGUAGE_FOR_UI.get(ui, 'en-US')
 
 
@@ -187,7 +232,7 @@ class Form:
                     found.append(f'ui.need_{name}')
                 elif not Path(value).is_file():
                     found.append(f'ui.missing_{name}')
-            if self.lang not in ini.LANGUAGES:
+            if self.lang not in ini.LANGUAGE_CHOICES:
                 found.append('ui.need_lang')
         else:
             for name in ('base', 'update', 'keys'):

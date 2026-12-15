@@ -37,6 +37,7 @@ import unicorn as uc
 from unicorn import arm64_const as A
 
 from common import BUF, BUF_SIZE, MSYS_BIN, ROOT, Emu, compiler, diff_state, rand_fpcr, rand_v, rand_x, run_harness
+import flags
 import gen
 import patches
 import vlocals
@@ -164,6 +165,8 @@ def check_function(emitter, entry, end):
                 return None
             if ins.target <= a:
                 tags.add('loop')
+            if ins.kind == 'bcond' and k and flags.fcmp_cond(insns[k - 1].code or '', ins.cond):
+                tags.add('fcmp_bcond')   # a candidate for the direct FCMP condition (recomp/gen.py fcmp_cond)
         if ins.kind == 'br':
             jt = gen.jumptables.resolve(mod, a, entry, end)
             if jt:

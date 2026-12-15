@@ -2,8 +2,8 @@
 every chunk, a changed patch site, spin wait or function hook lifts only the chunk that holds it, a site two ordered
 sets contest tests its pick byte (recomp/patches.py `ordered`) while one ordered set alone is emitted as an unordered
 one, a chunk file or cache entry changed behind the cache's back is not taken, a cache that cannot be written only warns, TOTK_LIFT_CACHE=0 and a change to
-the generator's sources or options lift everything, and the output always equals a --no-cache lift's, folded.txt
-included. No game files.
+the generator's sources or options lift everything, a bound PLT stub (--plt-direct) keys its chunk, and the output
+always equals a --no-cache lift's, folded.txt included. No game files.
 
 Run with .venv (lz4 and numpy, as recomp/): python tests/lift_cache_test.py
 """
@@ -201,8 +201,8 @@ class LiftCache(unittest.TestCase):
         self.assertEqual(self.gen(patch_file(MOV_W8_200) + code(MOV_W8_300))['chunks_reused'], 2)
         text, h = self.chunk(2).read_text(), layout.FIRST_BASE + H
         self.assertIn(f'if (rt_patch_on[1]) {{ __attribute__((musttail)) return fw1_{h:x}(c); }}', text)
-        self.assertIn(f'static void fw1_{h:x}(Cpu *c) {{', text)
-        self.assertIn('x8 = (uint32_t)(0x300ull);', text[text.index(f'static void fw1_{h:x}(Cpu *c) {{'):])
+        self.assertIn(f'static void fw1_{h:x}(Cpu *c_) {{', text)
+        self.assertIn('x8 = (uint32_t)(0x300ull);', text[text.index(f'static void fw1_{h:x}(Cpu *c_) {{'):])
         self.assert_like_fresh(patch_file(MOV_W8_200) + code(MOV_W8_300))
         self.assertEqual(self.gen(patch_file(MOV_W8_200) + code(MOV_W8_200))['chunks_reused'], 2)
         self.assert_like_fresh(patch_file(MOV_W8_200) + code(MOV_W8_200))
@@ -268,6 +268,37 @@ class LiftCache(unittest.TestCase):
     def test_emitter_options_are_in_the_key(self):
         self.gen(patch_file(MOV_W8_200))
         self.assertEqual(self.gen(patch_file(MOV_W8_200), 'gen', '--reg-locals', '0')['chunks_reused'], 0)
+
+    def test_plt_direct(self):
+        """gen.py --plt-direct (the default) is in the generator key (this module has no PLT stub, so the text stays
+        the same as a --no-plt-direct lift and equals a fresh lift with the option); a bound stub inside a chunk's range is in its key, one outside is not;
+        plt_bindings takes the module's own definition, else the first module in load order that defines the symbol,
+        and binds only to a function start."""
+        self.gen(patch_file(MOV_W8_200), 'gen', '--no-plt-direct')
+        before = self.files()
+        self.assertEqual(self.gen(patch_file(MOV_W8_200), 'gen')['chunks_reused'], 0)
+        manifest = json.loads((self.d / 'gen' / 'main' / 'manifest.json').read_text())
+        self.assertEqual((manifest['plt_stubs'], manifest['plt_bound'], manifest['plt_direct']), (0, 0, 0))
+        self.assertEqual(self.files(), before)
+        self.assertEqual(self.gen(patch_file(MOV_W8_200), 'fresh', '--no-cache')['chunks_reused'], 0)
+        self.assertEqual(self.files(), self.files('fresh'))
+
+        import gen
+        fns = [(0x1000, 0x1010), (0x1010, 0x1020)]
+        args = ('m', 0, fns, {}, [], {}, [], None)
+        plain = gen.chunk_key(*args)
+        self.assertEqual(gen.chunk_key(*args, plt={}), plain)
+        self.assertEqual(gen.chunk_key(*args, plt={0x2000: 0x5000}), plain)
+        bound = gen.chunk_key(*args, plt={0x1010: 0x5000})
+        self.assertNotEqual(bound, plain)
+        self.assertNotEqual(gen.chunk_key(*args, plt={0x1010: 0x6000}), bound)
+
+        slots = {0x900: ('own', 0x1100), 0x908: ('ext', None), 0x910: ('nowhere', None), 0x918: ('data', None)}
+        defs = {'main': {'ext': 0x7000}, 'sdk': {'ext': 0x8000, 'data': 0x8800}}
+        stubs = [(0x10, 0x900), (0x20, 0x908), (0x30, 0x910), (0x40, 0x918), (0x50, 0x920)]
+        got = gen.plt_bindings(stubs, slots, defs, ['main', 'sdk'], {0x1100, 0x7000, 0x8000})
+        self.assertEqual(got, {0x10: 0x1100, 0x20: 0x7000})
+        self.assertEqual(gen.plt_bindings(stubs, slots, defs, ['sdk', 'main'], {0x1100, 0x7000, 0x8000})[0x20], 0x8000)
 
     def test_generator_sources_are_in_the_key(self):
         """A copy of the generator lifts everything again after a comment in its lifter.py changes, and nothing

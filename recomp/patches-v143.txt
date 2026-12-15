@@ -1190,6 +1190,44 @@ site grass  main a38ef4 52801002 @page:x2 b9408c42   # mov w2, #0x80      -> ldr
 site grass  main 2063454 52a84f48 @page:x8 b9408108  # mov w8, #62.5      -> ldr w8, [page+128]
 site grass  main 2063460 52a83f48 @page:x8 b9409108  # mov w8, #31.25     -> ldr w8, [page+144]
 
+# Grass distance. Blade patch selection (main+0xe6a184 and its cell builders) and the far grass fade rings
+# (main+0x1f08c58 and main+0xe797xx; the vertex shader fades by clamp(x - y/d)) all divide their distances by the
+# view's LOD factor f = [view+0x4c], clamped to at least 0.2454. Each site multiplies f by page +168 where the grass
+# code loads it (push x10 or x11 and q16; the original ldr; ldr s16, [page+168]; fmul; pop), so every grass distance
+# grows by 1 / [page+168]. runtime/resolution.c res_grass_range writes sqrt(100 / grass_range) there: 400 % doubles
+# the distances (the first far layer fades out at about 58-97 m instead of 31-51 m), 200 % gives 1.41x, 50 % 0.71x.
+# At 21:9 f is about 0.6, so even the halved factor stays above the clamp. Far grass draws roughly triple at 400 %.
+site grass  main e6a388 bd404d00 f81f0fea 3c9f0ff0 bd404d00 @page:x10 bd40a950 1e300800 3cc107f0 f84107ea
+site grass  main e6c43c bd404d00 f81f0fea 3c9f0ff0 bd404d00 @page:x10 bd40a950 1e300800 3cc107f0 f84107ea
+site grass  main e6ea8c bd404d00 f81f0fea 3c9f0ff0 bd404d00 @page:x10 bd40a950 1e300800 3cc107f0 f84107ea
+site grass  main e7109c bd404d00 f81f0fea 3c9f0ff0 bd404d00 @page:x10 bd40a950 1e300800 3cc107f0 f84107ea
+site grass  main e73748 bd404d41 f81f0feb 3c9f0ff0 bd404d41 @page:x11 bd40a970 1e300821 3cc107f0 f84107eb
+site grass  main e73fe0 bd404d41 f81f0feb 3c9f0ff0 bd404d41 @page:x11 bd40a970 1e300821 3cc107f0 f84107eb
+site grass  main e7577c bd404d40 f81f0feb 3c9f0ff0 bd404d40 @page:x11 bd40a970 1e300800 3cc107f0 f84107eb
+site grass  main e75aa8 bd404d08 f81f0fea 3c9f0ff0 bd404d08 @page:x10 bd40a950 1e300908 3cc107f0 f84107ea
+site grass  main e75d24 bd404d44 f81f0feb 3c9f0ff0 bd404d44 @page:x11 bd40a970 1e300884 3cc107f0 f84107eb
+site grass  main e77284 bd404d23 f81f0fea 3c9f0ff0 bd404d23 @page:x10 bd40a950 1e300863 3cc107f0 f84107ea
+site grass  main e77988 bd404d40 f81f0feb 3c9f0ff0 bd404d40 @page:x11 bd40a970 1e300800 3cc107f0 f84107eb
+site grass  main e797a0 bd404d00 f81f0fea 3c9f0ff0 bd404d00 @page:x10 bd40a950 1e300800 3cc107f0 f84107ea
+site grass  main 1f06158 bd404d01 f81f0fea 3c9f0ff0 bd404d01 @page:x10 bd40a950 1e300821 3cc107f0 f84107ea
+site grass  main 1f062ec bd404d40 f81f0feb 3c9f0ff0 bd404d40 @page:x11 bd40a970 1e300800 3cc107f0 f84107eb
+site grass  main 1f06dec bd404d01 f81f0fea 3c9f0ff0 bd404d01 @page:x10 bd40a950 1e300821 3cc107f0 f84107ea
+site grass  main 1f06f84 bd404d40 f81f0feb 3c9f0ff0 bd404d40 @page:x11 bd40a970 1e300800 3cc107f0 f84107eb
+site grass  main 1f0788c bd404d00 f81f0fea 3c9f0ff0 bd404d00 @page:x10 bd40a950 1e300800 3cc107f0 f84107ea
+site grass  main 1f07d54 bd404d40 f81f0feb 3c9f0ff0 bd404d40 @page:x11 bd40a970 1e300800 3cc107f0 f84107eb
+site grass  main 1f085fc bd404d01 f81f0fea 3c9f0ff0 bd404d01 @page:x10 bd40a950 1e300821 3cc107f0 f84107ea
+site grass  main 1f086b8 bd404d01 f81f0fea 3c9f0ff0 bd404d01 @page:x10 bd40a950 1e300821 3cc107f0 f84107ea
+site grass  main 1f08784 bd404d01 f81f0fea 3c9f0ff0 bd404d01 @page:x10 bd40a950 1e300821 3cc107f0 f84107ea
+site grass  main 1f08850 bd404d01 f81f0fea 3c9f0ff0 bd404d01 @page:x10 bd40a950 1e300821 3cc107f0 f84107ea
+site grass  main 1f08cb0 bd404d05 f81f0fea 3c9f0ff0 bd404d05 @page:x10 bd40a950 1e3008a5 3cc107f0 f84107ea
+# The first far grass ring reaches further still. The far grass uniform builder (main+0xe77284 above) reads each
+# ring's fade values from a table at main+0x3a20b70 (0x40 per ring, x22 the ring): fade-in at +0x2c, fade-out at
+# +0x34 (ring 0: 30.8 and 50.8, ring 1: 96 and 120); the uniform's distances grow as these shrink. The site multiplies
+# the fade-out pair by the float at page +172 + 4 * ring; res_grass_range puts sqrt(100 / grass_range) there for
+# ring 0 and 1 for the rest, so ring 0 moves out linearly with grass_range (4x at 400 %), inside the far grass map,
+# and ring 1 keeps sqrt. The fade-in stays, so no gap opens between the blades and ring 0.
+site grass  main e772a0 2d468101 f81f0fea 3c9f0ff0 2d468101 @page:x10 9102b14a bc767950 1e300821 1e300800 3cc107f0 f84107ea
+
 
 # Optional reference with an invalid value (#1005). main+0x1bd0138 reads an optional reference at object +0x6b0 (null or
 # a holder whose first word is the target, bit 0 a tag) and checks it only for null: ldr x8, [x19, #0x6b0]; cbz x8;
@@ -1323,3 +1361,63 @@ site lightning main 62b3d8 bd4ccd09 bd4ccd09 f001a52a f943e54a f940654a bd403942
 site lightning main 62b51c bd4ccd01 bd4ccd01 f001a52a f943e54a f940654a bd403942 1e2e1003 1e237842 1e220821   # ldr s1, [x8, #0xccc] (0.01)
 #   each: the game's load; adrp x10, main+0x3ad2000; ldr x10, [x10, #0x7c8]; ldr x10, [x10, #0xc8];
 #   ldr s3 (s2), [x10, #0x38] (ratio); fmov s4 (s3), #1.0; fminnm (ratio, 1.0); fmul (chance * ratio)
+
+# Horse spur recovery chime (issue #939). The horse gauge HUD update (main+0x215012c) walks the spur icons each frame
+# and, for an icon whose spur is back, calls Play(1.0, 0) (vtable +0xc8, main+0xaa83f4) on its Recover animation until
+# that reaches its last frame. The animation advances on its own (UpdateFrame, vtable +0x18, main+0x105d2f4: frame +=
+# speed * step); Play stores the speed (+0x50) and, with the animation's sound flag, sends "_play" with the integer
+# frame to the HUD's sound link (main+0xaa84b8). Frame 0 starts Sys_spur_revival, so every update before the frame
+# reaches 1 starts it again: once at 30 fps, four times at 120 fps, and twice at 30 fps when a measured step is below
+# 1. The site skips Play while frame (s9, loaded at 0x2150228) < speed: the speed is 0 after a reset (StopAtStart,
+# vtable +0xe0) and 1 after the first Play, so the first Play of a recovery runs, the later ones from frame 1 on run as
+# before, and only the repeats below frame 1 go. Each icon has its own animation, so two icons recovering at once
+# still chime once each. x9 and s0 are free: 0x2150290 sets s0 before the call and 0x2150264 sets w9; the skip goes
+# to 0x21502a4 (mov w22, wzr), as Play's return does. 0 runs the game's load.
+set spurchime TOTK_HORSE_SPUR_CHIME_FIX 1
+site spurchime main 215028c f9400d00 f9400d00 bd405000 1e203920 1e260009 37f800c9
+#   ldr x0, [x8, #0x18] (Recover); ldr s0, [x0, #0x50] (speed); fsub s0, s9, s0; fmov w9, s0;
+#   tbnz w9, #31, 0x21502a4 (frame < speed: skip Play)
+
+# Exit to Desktop on the System tab (runtime/exit_buttons.c): the slide list's hidden Nintendo Switch 2 Edition button
+# (Pa_Button_05, drawn above To Title Screen) shows, reads as Exit to Desktop and asks before closing the game. The
+# list's constructor stores +0xf1 = !upgrade purchased && running on Switch 2; its two calls become those constants here
+# only. The button's "seen" flag (GameData bool 0xa9dc3920, x1 points at the result byte) reads true, so no "New" tag
+# shows. The message lookup's calls go to a host function that gives the button's label and the yes/no window's question
+# (SystemWindow_00 0017) from the port's catalog and calls the lookup for every other text. Yes runs the game's action,
+# whose nn::ec::ShowShopApplicationInformationForUpgrade call the runtime observes. The title menu's slot of the same
+# button shows when the title's sequences ask SeqQueryIsOunce: the query's call goes to a host function that answers yes
+# for the title's modules only (the save-slot sequences ask it too). Off by default (exit_buttons).
+set exitbtn  TOTK_EXIT_BUTTONS  0
+# The layout's pane texts take another path: a pane's label ("<part>-<pane>-<text pane>") goes straight to the MSBT
+# label lookup (main+0x858e44, result through x8) from the layout message provider (main+0x858ca8).
+site exitbtn main b162c4 94000006 94bf26db            # SeqQueryIsOunce: bl 0xb162dc -> page+0xe30 (title modules only)
+site exitbtn main 858d24 94000048 94ca1c3f            # bl 0x858e44 (pane text) -> page+0xe20
+site exitbtn main b4d380 9400533b 52800000            # bl 0xb6206c (upgrade purchased) -> mov w0, #0
+site exitbtn main b4d388 97ff23d5 52800020            # bl 0xb162dc (running on Switch 2) -> mov w0, #1
+site exitbtn main 2118fb0 977cb19b 52800028 39000028  # bl 0x4561c (GameData bool) -> mov w8, #1; strb w8, [x1]
+site exitbtn main 21196bc 977cafd8 52800028 39000028  # bl 0x4561c (GameData bool) -> mov w8, #1; strb w8, [x1]
+site exitbtn main 3ce998 941dbe8a 94dc451e  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main 94c91c 9407c6a9 94c64d3d  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main b3e318 9400002a 94be86be  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main ba0254 97fe785b 94bcfeef  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main ba03a4 97fe7807 94bcfe9b  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main ba04a0 97fe77c8 94bcfe5c  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main ba04f0 97fe77b4 94bcfe48  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main ba0540 97fe77a0 94bcfe34  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main ba0590 97fe778c 94bcfe20  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main ba1b94 97fe720b 94bcf89f  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main ba1bfc 97fe71f1 94bcf885  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main ba20b0 97fe70c4 94bcf758  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main ba2170 97fe7094 94bcf728  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main ba2a44 97fe6e5f 94bcf4f3  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main ba42ec 97fe6835 94bceec9  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main ba43e8 97fe67f6 94bcee8a  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main cdada8 97f98d86 94b8141a  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main cdaed0 97f98d3c 94b813d0  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main d49764 97f7d317 94b659ab  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main eba5bc 97f20f81 94b09615  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main edd2f4 97f18433 94b00ac7  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main edd350 97f1841c 94b00ab0  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main 2192efc 97a6ad31 946533c5  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main 2193044 97a6acdf 94653373  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main 2b79e80 977f1150 943d97e4  # bl 0xb3e3c0 (message lookup) -> page+0xe10

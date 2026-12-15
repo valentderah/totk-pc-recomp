@@ -1,9 +1,18 @@
 // Sampling profiler (TOTK_PROFILE=<path>) and per-frame timing (TOTK_TRACE=perf). tools/prof_report.py reads the profile.
 // A host thread wakes every 1 ms and, for every other thread, suspends it, reads Rip and resumes it. The sampler never
-// allocates or takes a lock between SuspendThread and ResumeThread and never runs guest code. The profile is text:
-//   totk-prof 1 / base <hex> / period_us / samples N / thread <tid> <samples> <in-exe samples> / module <base> <size> <path> /
-//   rip <hex> <count> (the top PROF_TOP Rips) / stack <count> <rip> <caller> ... (TOTK_PROFILE_RENDER or
-//   TOTK_PROFILE_CHAINS only, the top PROF_STACKS call chains)
+// allocates or takes a lock between SuspendThread and ResumeThread and never runs guest code. The profile is text, and
+// every sample counted in `samples` is in exactly one `rip` line unless `dropped` counts it:
+//   totk-prof 1 / base <hex> / period_us / samples N / dropped N (Rip table full) /
+//   ticks N (sampling rounds in the window) / window_ns N / window_tsc N (rdtsc over the window) / window_frames N /
+//   chainless N (chains on: samples whose stack could not be copied, in no `stack` line) /
+//   thread <tid> <samples> <in-exe samples> /
+//   tinfo <tid> <role> <syscall samples> <cycles at window start> <cycles at window end> (role: main, render, replay,
+//     guest, host; a syscall sample has its Rip right after a `syscall` instruction: the thread was blocked or in the
+//     kernel; cycles: QueryThreadCycleTime, user + kernel, in rdtsc units) /
+//   module <base> <size> <path> / rip <hex> <count> <tid> (every Rip of every thread) /
+//   stack <count> <rip> <caller> ... (TOTK_PROFILE_RENDER or TOTK_PROFILE_CHAINS only, every call chain, threads summed)
+//   / stacks_dropped N (chain table full)
+// The window is TOTK_PROFILE_FRAMES (the whole run without it); a thread's cycles start at its first round in it.
 // With TOTK_PROFILE_RENDER (the render thread) or TOTK_PROFILE_CHAINS=1 (every thread, chains of all threads summed: for
 // short frame ranges, as each sample copies a stack) the sampler also copies up to STK_COPY bytes of the suspended
 // thread's stack and, after
@@ -17,6 +26,7 @@
 // that interval's samples (plus the 20 ms before) to <TOTK_PROFILE>.f<frame>: the profile format, one `stack 1` line per
 // sample, and `tstack <tid> <ms into the window> <rip>...` lines that keep the thread and the time. At most 64 dumps.
 #include <windows.h>
+#include <intrin.h>
 #include <psapi.h>
 #include <tlhelp32.h>
 #include <stdio.h>
@@ -34,27 +44,33 @@
 #define main_tid prof_main_tid
 #define replay_tid prof_replay_tid
 
-#define PROF_SLOTS (1u << 16)   // Rip hash table, open addressing; a full table drops new Rips
-#define PROF_TOP 4000           // more than the 200 asked for: the report sums per function
+#define PROF_SLOTS (1u << 18)   // (thread, Rip) hash table, open addressing; a full table drops new Rips (`dropped`)
 #define PROF_THREADS 512
-#define STK_SLOTS (1u << 15)      // call-chain hash table, open addressing; a full table drops new chains
-#define PROF_STACKS 6000
+#define STK_SLOTS (1u << 16)      // call-chain hash table, open addressing; a full table drops new chains
 #define STK_COPY (64u << 10)      // stack bytes copied per sample
 #define STK_SLACK (64u << 10)     // zeros after the copy: a frame reaching past it reads zeros, and a zero Rip ends the chain
 
-typedef struct { uint64_t rip, n; } RipCount;
+typedef struct { uint64_t rip, n; DWORD tid; int sys; } RipCount;   // sys: Rip follows a syscall instruction
 #define PROF_DEPTH 24             // frames kept per call chain, the sampled Rip first
-// cycles, depth, last: TOTK_PROFILE_SLOW only, the thread's cycle count and chain at its previous sample
-typedef struct { DWORD tid; HANDLE h; uint64_t n, in_exe, cycles; uint32_t depth; uint64_t last[PROF_DEPTH]; } ThreadSlot;
+// cycles, depth, last: TOTK_PROFILE_SLOW only, the thread's cycle count and chain at its previous sample.
+// sys: samples at a syscall return; c0, c1: cycles at the window's start (c0_set once read) and end; guest: listed by
+// kern_guest_tids.
+typedef struct {
+    DWORD tid; HANDLE h; uint64_t n, in_exe, cycles; uint32_t depth; uint64_t last[PROF_DEPTH];
+    uint64_t sys, c0, c1; int c0_set, guest;
+} ThreadSlot;
 
 static RipCount table[PROF_SLOTS];
 typedef struct { uint64_t hash, n; uint32_t depth; uint64_t rip[PROF_DEPTH]; } StackCount;
 static StackCount stacks[STK_SLOTS];
-static uint64_t stacks_dropped;
+static uint64_t stacks_dropped, chainless;
 static uint8_t stk_buf[STK_COPY + STK_SLACK] __attribute__((aligned(16)));   // the slack is never written
 static ThreadSlot threads[PROF_THREADS];
 static int n_threads;
 static uint64_t total, dropped;
+// The sampling window, summed over its open spans: rounds, wall ns, rdtsc ticks, presents
+static int win_open;
+static uint64_t win_ticks, win_ns, win_tsc, win_frames, win_t0, win_tsc0, win_f0;
 static const char *out_path;
 static HANDLE sampler;
 static volatile LONG stop, written;
@@ -77,16 +93,27 @@ static uint64_t stall_n;
 static uint64_t slow_ns;            // TOTK_PROFILE_SLOW in ns, 0 off
 static volatile LONG64 dump_lo, dump_hi, dump_frame;   // the render thread asks for a window, the sampler writes it
 
-static void count_rip(uint64_t rip) {
-    uint32_t i = (uint32_t)((rip * 0x9E3779B97F4A7C15ull) >> 48);
+// 1 when the two bytes before rip are `syscall` (0f 05): a thread stopped there is blocked or in the kernel, its user
+// context resumes after the instruction. ReadProcessMemory fails instead of faulting on a page that is gone.
+static int at_syscall_return(uint64_t rip) {
+    uint8_t op[2];
+    SIZE_T got = 0;
+    return ReadProcessMemory(GetCurrentProcess(), (void *)(uintptr_t)(rip - 2), op, 2, &got) && got == 2 && op[0] == 0x0f &&
+           op[1] == 0x05;
+}
+
+// Counts one sample of thread tid at rip; returns whether rip is a syscall return (looked up at the pair's first sample).
+static int count_rip(uint64_t rip, DWORD tid) {
+    uint32_t i = (uint32_t)(((rip ^ (uint64_t)tid << 40) * 0x9E3779B97F4A7C15ull) >> (64 - 18));
     for (uint32_t k = 0; k < 64; k++, i = (i + 1) & (PROF_SLOTS - 1)) {
-        if (table[i].rip == rip || !table[i].rip) {
-            table[i].rip = rip;
-            table[i].n++;
-            return;
-        }
+        RipCount *r = &table[i];
+        if (!r->rip) r->rip = rip, r->tid = tid, r->sys = at_syscall_return(rip);
+        else if (r->rip != rip || r->tid != tid) continue;
+        r->n++;
+        return r->sys;
     }
     dropped++;
+    return at_syscall_return(rip);
 }
 
 static void count_stack(const uint64_t *rip, uint32_t depth) {
@@ -159,6 +186,25 @@ static void refresh_threads(DWORD self) {
         if (threads[i].h) CloseHandle(threads[i].h);   // exited; its counts are lost with the slot
     memcpy(threads, next, sizeof(ThreadSlot) * n);
     n_threads = n;
+    static uint32_t guest[PROF_THREADS];
+    int ng = kern_guest_tids(guest, PROF_THREADS);
+    for (int i = 0; i < n_threads; i++)
+        for (int j = 0; j < ng && !threads[i].guest; j++) threads[i].guest = threads[i].tid == guest[j];
+}
+
+// The window opens at the first sampling round inside TOTK_PROFILE_FRAMES; a thread's start cycles are read at its
+// first round in the window (sampler_main). Closing reads every thread's end cycles.
+static void window_open(void) {
+    win_open = 1;
+    win_t0 = kern_now_ns(), win_tsc0 = __rdtsc(), win_f0 = cur_frame;
+}
+
+static void window_close(void) {
+    if (!win_open) return;
+    win_open = 0;
+    win_ns += kern_now_ns() - win_t0, win_tsc += __rdtsc() - win_tsc0, win_frames += cur_frame - win_f0;
+    for (int i = 0; i < n_threads; i++)
+        if (threads[i].c0_set) QueryThreadCycleTime(threads[i].h, &threads[i].c1);
 }
 
 static void write_modules(FILE *f) {
@@ -225,14 +271,21 @@ static DWORD WINAPI sampler_main(void *arg) {
         }
         if (tick % 64 == 0) refresh_threads(self);
         if (dump_hi) slow_dump();
-        if (frame_hi && (cur_frame < frame_lo || cur_frame >= frame_hi)) continue;
-        if (world_hi) {   // -1 before the world clock starts
+        int in_win = !frame_hi || (cur_frame >= frame_lo && cur_frame < frame_hi);
+        if (in_win && world_hi) {   // -1 before the world clock starts
             int64_t w = frame_step_world_us();
-            if (w < world_lo || w >= world_hi) continue;
+            in_win = w >= world_lo && w < world_hi;
         }
+        if (!in_win) {
+            window_close();
+            continue;
+        }
+        if (!win_open) window_open();
+        win_ticks++;
         uint64_t now = slow_ns ? kern_now_ns() : 0;
         for (int i = 0; i < n_threads; i++) {
             ThreadSlot *t = &threads[i];
+            if (!t->c0_set) t->c0_set = QueryThreadCycleTime(t->h, &t->c0);
             if ((only_render && t->tid != render_tid) || (only_main && t->tid != main_tid)) continue;
             uint64_t cyc = 0;
             if (slow_ns && t->depth && QueryThreadCycleTime(t->h, &cyc) && cyc == t->cycles) {   // still waiting
@@ -258,10 +311,12 @@ static DWORD WINAPI sampler_main(void *arg) {
             }
             ResumeThread(t->h);
             if (!ok) continue;
-            count_rip(ctx.Rip);
-            uint64_t chain[PROF_DEPTH] = {ctx.Rip};
+            uint64_t rip = ctx.Rip;   // unwind_copy rewrites ctx
+            t->sys += count_rip(rip, t->tid);
+            uint64_t chain[PROF_DEPTH] = {rip};
             uint32_t d = n ? unwind_copy(&ctx, ctx.Rsp, n, chain) : 0;
             if (d) count_stack(chain, d);
+            else if (chains) chainless++;
             if (slow_ns) {
                 Sample *s = &ring[ring_n++ & (SLOW_RING - 1)];
                 s->t = now, s->tid = t->tid, s->depth = d ? d : 1;
@@ -279,7 +334,7 @@ static DWORD WINAPI sampler_main(void *arg) {
             }
             total++;
             t->n++;
-            if (ctx.Rip >= exe_lo && ctx.Rip < exe_hi) t->in_exe++;
+            if (rip >= exe_lo && rip < exe_hi) t->in_exe++;
         }
     }
     return 0;
@@ -304,28 +359,41 @@ void prof_sampler_write(void) {
         rt_log("prof: cannot write %s", out_path);
         return;
     }
+    window_close();   // the sampler has stopped: its thread table is stable
     fprintf(f, "totk-prof 1\nbase %llx\nperiod_us 1000\nsamples %llu\ndropped %llu\n", (unsigned long long)(uintptr_t)GetModuleHandleW(NULL),
             (unsigned long long)total, (unsigned long long)dropped);
+    fprintf(f, "ticks %llu\nwindow_ns %llu\nwindow_tsc %llu\nwindow_frames %llu\n", (unsigned long long)win_ticks,
+            (unsigned long long)win_ns, (unsigned long long)win_tsc, (unsigned long long)win_frames);
+    if (chains) fprintf(f, "chainless %llu\n", (unsigned long long)chainless);
     for (int i = 0; i < n_threads; i++)
         fprintf(f, "thread %lu %llu %llu\n", threads[i].tid, (unsigned long long)threads[i].n, (unsigned long long)threads[i].in_exe);
+    for (int i = 0; i < n_threads; i++) {
+        const ThreadSlot *t = &threads[i];
+        const char *role = t->tid == main_tid ? "main" : t->tid == render_tid ? "render" : t->tid == replay_tid ? "replay"
+                         : t->guest ? "guest" : "host";
+        fprintf(f, "tinfo %lu %s %llu %llu %llu\n", t->tid, role, (unsigned long long)t->sys, (unsigned long long)t->c0,
+                (unsigned long long)(t->c0_set ? t->c1 : 0));
+    }
     write_modules(f);
     int cnt = 0;
     for (uint32_t i = 0; i < PROF_SLOTS; i++)
         if (table[i].rip) table[cnt++] = table[i];
     qsort(table, cnt, sizeof *table, cmp_desc);
-    for (int i = 0; i < cnt && i < PROF_TOP; i++) fprintf(f, "rip %llx %llu\n", (unsigned long long)table[i].rip, (unsigned long long)table[i].n);
+    for (int i = 0; i < cnt; i++)
+        fprintf(f, "rip %llx %llu %lu\n", (unsigned long long)table[i].rip, (unsigned long long)table[i].n, table[i].tid);
     int ns = 0;
     for (uint32_t i = 0; i < STK_SLOTS; i++)
         if (stacks[i].hash) stacks[ns++] = stacks[i];
     qsort(stacks, ns, sizeof *stacks, cmp_stack_desc);
-    for (int i = 0; i < ns && i < PROF_STACKS; i++) {
+    for (int i = 0; i < ns; i++) {
         fprintf(f, "stack %llu", (unsigned long long)stacks[i].n);
         for (uint32_t d = 0; d < stacks[i].depth; d++) fprintf(f, " %llx", (unsigned long long)stacks[i].rip[d]);
         fputc('\n', f);
     }
-    if (stacks_dropped) fprintf(f, "stacks_dropped %llu\n", (unsigned long long)stacks_dropped);
+    if (chains) fprintf(f, "stacks_dropped %llu\n", (unsigned long long)stacks_dropped);
     fclose(f);
-    rt_log("prof: %llu samples, %d Rips -> %s", (unsigned long long)total, cnt, out_path);
+    rt_log("prof: %llu samples (%llu dropped), %d Rip lines, %d chains -> %s", (unsigned long long)total,
+           (unsigned long long)dropped, cnt, ns, out_path);
 }
 
 int prof_sampler_start(void) {

@@ -62,6 +62,7 @@ typedef struct Tex {
     uint8_t listed;               // in owned[]
     uint8_t eager_cand;           // in eager_c[]: rendered by the value being recorded, snapshot not taken yet
     struct EagerSnap *eager;      // wb_eager: the staging copy of the image that value eager->value ended with
+    struct EagerSnap *previous;   // grass cut map: the preceding frame's copy while the next one is in flight
     uint64_t wb_last;             // wb_eager: gpu_fence of the newest render a write-back took (0: never written back)
     uint8_t *snap;                // a texture that fills no page: its storage bytes when the GPU write was recorded
     uint32_t wt_n;                // WriteTexels into the storage since the last upload
@@ -1074,14 +1075,65 @@ static void upload_cpu(Tex *e) {
 // 0 when not handled, before anything is recorded: the CPU path takes the texture.
 #define DESWZ_CHUNK (32ull << 20)
 
-// Uploads by path since the last perf summary (TOTK_TRACE=perf): 0 GPU, else why the CPU took it.
+// Uploads by path since the last perf summary (TOTK_TRACE=perf): the GPU paths (gpu, linear from pool), else why the CPU
+// took it.
 enum { UP_GPU, UP_MODE, UP_LINEAR, UP_RGB, UP_ASTC_CPU, UP_BPB, UP_NOT_LIVE, UP_GEOM, UP_LIMITS, UP_SCRATCH, UP_AHEAD,
-       UP_WHY };
+       UP_LINEAR_POOL, UP_LINEAR_FMT, UP_LINEAR_NOT_LIVE, UP_WHY };
 static const char *const up_why_name[UP_WHY] = {"gpu", "cpu mode", "linear", "rgb", "astc on cpu", "bytes per block",
                                                 "not an imported pool", "layout", "device limits", "scratch",
-                                                "frame ahead"};
+                                                "frame ahead", "linear from pool", "linear on cpu: format",
+                                                "linear on cpu: not a live aligned pool"};
 static uint64_t up_n[UP_WHY], up_bytes[UP_WHY], up_ns[UP_WHY];
-static int up_why;   // upload_gpu's reason for returning 0 (texture lock held)
+static int up_why;   // upload_gpu's path, or its reason for returning 0 (texture lock held)
+
+// TOTK_TEX_RAW (default 1): a linear texture is copied into its image on the GPU straight from the pool's buffer
+// (upload_linear), so the replay thread makes no row copy of it; on the fort town's load second that cut its linear
+// uploads from 16.9 to 1.2 ms. 0: on the CPU (upload_cpu), as before.
+static int tex_raw = -1;
+
+static int tex_raw_on(void) {
+    if (tex_raw < 0) {
+        tex_raw = cfg_bool("TOTK_TEX_RAW");
+        rt_log("vk: linear textures copied on the GPU from the pool: %s (TOTK_TEX_RAW)", tex_raw ? "on" : "off");
+    }
+    return tex_raw;
+}
+
+// A linear (pitch) texture, TOTK_TEX_RAW on: one copy of its rows into level 0, layer 0, as upload_cpu's linear case
+// makes it (nvn_deswizzle's linear move). The copy reads the pool's buffer when the batch runs, under the conditions
+// upload_gpu's pool reads have (an imported pool over guest memory, the offset a multiple of the texel block and of 4).
+// 0 when not handled, before anything is recorded; up_why says why.
+static int upload_linear(Tex *e) {
+    const tex_t *t = &e->t;
+    const nvn_texdesc *d = &t->d;
+    int bw, bh, bpb = nvn_fmt_bpb(d->format, &bw, &bh);
+    uint32_t stride = nvn_tex_linear_stride(d), w = d->width, h = e->pub.type == VK_IMAGE_TYPE_1D ? 1 : d->height;
+    uint64_t row = bpb ? (uint64_t)(w + bw - 1) / bw * bpb : 0, rows = d->target == 0 ? 1 : (h + bh - 1) / bh;
+    up_why = UP_LINEAR_FMT;
+    if (e->f.expand_rgb || e->f.astc_bw || !bpb || d->samples > 1 ||
+        (d->target != 0 && d->target != 1 && d->target != 7) || !row || stride < row || stride % bpb)
+        return 0;
+    uint64_t need = (rows - 1) * stride + row;
+    if (need > t->L.size) return 0;
+    VkMemSpan sp;
+    up_why = UP_LINEAR_NOT_LIVE;
+    if (!vk_mem_resolve(e->pub.addr, need, &sp) || !vk_mem_span_live(&sp) || sp.avail < need || sp.offset % 4 ||
+        sp.offset % (uint32_t)bpb)
+        return 0;
+    VkCommandBuffer cb = vk_upload_begin();
+    VkBufferImageCopy rg = {.bufferOffset = sp.offset, .bufferRowLength = stride / (uint32_t)bpb * (uint32_t)bw,
+                            .bufferImageHeight = (uint32_t)rows * (uint32_t)bh,
+                            .imageSubresource = {e->pub.aspect, 0, 0, 1}, .imageExtent = {w, h, 1}};
+    // Earlier GPU writes into the pool before the read; the image's earlier uses before its copy.
+    barrier(cb, ALL_RW, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    vkCmdCopyBufferToImage(cb, sp.buffer, e->pub.image, VK_IMAGE_LAYOUT_GENERAL, 1, &rg);
+    barrier(cb, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, ALL_RW);
+    vk_upload_end();
+    if (vk_upload_held() > UPLOAD_HELD_MAX) vk_upload_flush(0);
+    if (vk_ahead_on) vk_ahead_read(e->pub.addr, need, AH_DESWZ, 0);   // the batch reads the pool when it runs
+    up_why = UP_LINEAR_POOL;
+    return 1;
+}
 
 static int upload_gpu(Tex *e) {
     static volatile int32_t n_scratch_fail, n_undecoded, n_bad;
@@ -1090,11 +1142,14 @@ static int upload_gpu(Tex *e) {
     const nvn_texdesc *d = &t->d;
     int mode = vk_deswz_mode();
     up_why = mode == VK_DESWZ_CPU ? UP_MODE : nvn_tex_is_linear(d) ? UP_LINEAR : e->f.expand_rgb ? UP_RGB : UP_GPU;
-    if (up_why) return 0;
     // TOTK_SYNC_AHEAD=1 in place (vk_ahead.h): the batch reads the pool when the GPU runs it, which can be after the
     // game was told the frame is done and writes the storage again. A texture the CPU rewrote after its last upload is
-    // one the game writes while the game runs: deswizzled on the CPU now, from the bytes of this frame.
-    if (vk_ahead_g.deswz && e->uploaded) return up_why = UP_AHEAD, 0;
+    // one the game writes while the game runs: deswizzled (or, linear, copied) on the CPU now, from the bytes of this
+    // frame.
+    int ahead = vk_ahead_g.deswz && e->uploaded;
+    if (up_why == UP_LINEAR && !ahead && tex_raw_on()) return upload_linear(e);
+    if (up_why) return 0;
+    if (ahead) return up_why = UP_AHEAD, 0;
     int astc = e->f.astc_bw != 0, agpu = astc && vk_astc_gpu();
     if (astc && (!agpu || vk_astc_mode() == VK_ASTC_CHECK)) return up_why = UP_ASTC_CPU, 0;   // or ASTC's check mode
     int bw, bh, bpb = nvn_fmt_bpb(d->format, &bw, &bh);
@@ -1250,8 +1305,14 @@ static int upload_gpu(Tex *e) {
     if (vk_upload_held() > UPLOAD_HELD_MAX) vk_upload_flush(0);
     free(dr), free(rg), free(ar);
     if (vk_ahead_on) vk_ahead_read(e->pub.addr, t->L.size, AH_DESWZ, 0);   // the batch reads the pool when it runs
+    up_why = UP_GPU;
     return 1;
 }
+
+// Uploads made by this thread (vk_texture_uploads_here): TOTK_TEXCHK_PUSH=check tells whether a storage check it ran
+// uploaded.
+static _Thread_local uint32_t tex_uploads_here;
+uint32_t vk_texture_uploads_here(void) { return tex_uploads_here; }
 
 // Copies the whole storage into the image (every level and layer the image has): on the GPU where it can
 // (upload_gpu), else on the CPU.
@@ -1261,8 +1322,8 @@ static void upload(Tex *e) {
     int bw, bh;
     if (!nvn_fmt_bpb(d->format, &bw, &bh) || !t->mem) return;
     uint64_t p0 = perf_begin(), u0 = kern_now_ns();
-    int why = UP_GPU;
-    if (!upload_gpu(e)) why = up_why, upload_cpu(e);
+    if (!upload_gpu(e)) upload_cpu(e);
+    int why = up_why;
     uint64_t dt = kern_now_ns() - u0;
     up_n[why]++, up_bytes[why] += t->L.size, up_ns[why] += dt;
     if (e->uploaded) {
@@ -1281,6 +1342,7 @@ static void upload(Tex *e) {
     e->wt_n = 0;
     e->uploaded = 1;
     e->n_up++;
+    tex_uploads_here++;
     perf_end(PERF_TEX, p0);
 }
 
@@ -1532,6 +1594,22 @@ void vk_texture_debug(const VkTexImage *img, uint32_t *uploads, int *last_change
     unlock();
 }
 
+// use_seq changes on creation and on taking a released entry back. A reused address or Vulkan handle
+// cannot make a later frame sample another target in place of the one that was recorded.
+VkTextureRef vk_texture_ref(const VkTexImage *img) {
+    lock();
+    VkTextureRef ref = {img->addr, ((const Tex *)img)->use_seq};
+    unlock();
+    return ref;
+}
+
+const VkTexImage *vk_texture_resolve_locked(VkTextureRef ref) {
+    if (!ref.use_seq) return NULL;
+    for (Tex *e = nvn_hm_get(&by_addr, &ref.addr); e; e = e->next_at)
+        if (e->use_seq == ref.use_seq && !e->released) return &e->pub;
+    return NULL;
+}
+
 const VkTexImage *vk_texture_get(const tex_t *t) {
     if (!t || !t->mem) return NULL;
     lock();
@@ -1590,31 +1668,35 @@ static void wb_cfg_init(void) {
 // 192x192, 144 KiB, at 150; 256x256, 256 KiB, at 200); without this rule it would never go back, the CPU would keep
 // reading the map from before the first cut, and cut grass would react to every swing again (#1653). The rule takes
 // linear RGBA8 render targets of exactly that square. At 188 to 212 it also takes the game's other linear 256x256
-// RGBA8 target (one more 256 KiB copy a frame); that one does not change size with grass_range. grass_cut_px is 0 at
-// grass_range 112 and below, where this rule never holds.
+// RGBA8 target (one more 256 KiB copy a frame); that one does not change size with grass_range.
 static int grass_cut_map(const Tex *e) {
-    return grass_cut_px && e->t.d.width == grass_cut_px && e->t.d.height == grass_cut_px &&
+    uint32_t side = grass_cut_px ? grass_cut_px : 128;
+    return e->t.d.width == side && e->t.d.height == side &&
            e->t.d.format == NVN_FORMAT_RGBA8 && (e->t.d.flags & NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET);
 }
-static int wb_wanted(const Tex *e) { return e->t.L.size <= wb_limit || e->run < WB_RUN || grass_cut_map(e); }
+static int wb_wanted(const Tex *e) {
+    return e->t.L.size <= wb_limit || e->run < WB_RUN || (grass_cut_px && grass_cut_map(e));
+}
 
 // TOTK_WB_EAGER (wb_eager; 0, 1 or check, default 1). The fence write-back (write_back_n) read a target's image through
 // a staging copy submitted at that moment, which queued behind the frame already on the GPU and held the game thread
 // for 4.5 to 7 ms about every 9th frame. With wb_eager the copy is instead recorded at the end of the value that rendered
 // the target (vk_texture_eager_record), so when that value has passed the bytes are already in host-visible staging and
-// the write-back only copies them into the target's storage. Which targets go back, at which fence, and in which order
-// does not change. check also reads the old way and compares (slow, for validation).
+// the write-back only copies them into the target's storage. check also reads the old way and compares the current
+// image (slow, for validation). Only normal operation keeps the previous grass cut map for a lagged frame wait.
 // Only frame-ahead (sync_ahead on and not refused, nvn_sync_ahead_on) makes the game thread stall on these copies in a
 // way that costs frame time, so with it off wb_eager stays EAGER_OFF: no candidates, no staging, one branch per use.
 // A target is snapshotted only while it is being written back: one whose last write-back (wb_last) lies more than
 // EAGER_WINDOW timeline values behind the value being recorded gets none, and its first write-back takes the blocking
-// path. Only where the bytes come from changes, never what goes back to the game or when.
+// path.
 enum { EAGER_OFF, EAGER_ON, EAGER_CHECK, EAGER_WINDOW = 64 };
 static int wb_eager = -1;
+static int wb_grass_lag;   // wb_grass_lag (TOTK_WB_GRASS_LAG)=0 keeps only the newest copy for comparison
 static Tex **eager_c;   // candidates for the value being recorded (tex_lock)
 static int neager_c, ceager_c;
 static int neager_c_seen;   // neager_c, readable without tex_lock
 static uint64_t eager_allocs, eager_snapshots, eager_taken, eager_fallback, eager_compared, eager_differ;   // tex_lock
+static uint64_t grass_previous_taken;
 // Why a write-back did not use a snapshot (eager_state), counted in write_back_n.
 enum { EB_READY, EB_NONE, EB_OTHER_VALUE, EB_WR_FENCE, EB_NOT_DONE, EB_N };
 static uint64_t eager_why[EB_N];   // tex_lock
@@ -1632,6 +1714,7 @@ static void wb_eager_init(void) {
     int want = v && !strcmp(v, "0") ? EAGER_OFF : v && !strcmp(v, "check") ? EAGER_CHECK : EAGER_ON;
     wb_count_blocks = nvn_sync_ahead_on();
     wb_eager = want != EAGER_OFF && !wb_count_blocks ? EAGER_OFF : want;
+    wb_grass_lag = rt_knob("WB_GRASS_LAG", "1");
     if (want != EAGER_OFF && wb_eager == EAGER_OFF)
         rt_log("vk: wb_eager: off, frame-ahead (sync_ahead) is not in effect");
 }
@@ -1918,6 +2001,13 @@ int vk_texture_slot_moves(int id) {
     return __atomic_load_n(&arev[v & 0xffff], __ATOMIC_ACQUIRE) == __atomic_load_n(&submit_epoch, __ATOMIC_RELAXED);
 }
 
+int vk_texture_push_base(const VkTexImage *img, uint32_t *wg, uint64_t *addr, uint64_t *size) {
+    const Tex *e = (const Tex *)img;   // pub is the first member
+    *wg = e->wgen, *addr = e->pub.addr, *size = e->t.L.size;
+    if (!e->pub.mirrored || e->pub.gpu_owned) return VK_TEXCHK_NONE;   // make_fresh and make_fresh_snap return at once
+    return e->uploaded ? VK_TEXCHK_REGIONS : VK_TEXCHK_PULL;
+}
+
 int vk_texture_slot_checked(int id) {
     const uint32_t *e = __atomic_load_n(&sepoch, __ATOMIC_ACQUIRE);
     return e && id >= 0 && id < (1 << 20) &&
@@ -1991,12 +2081,12 @@ static int region_of(const tex_t *t, const view_t *v, const NVNcopyRegion *r, ui
 // Pool bytes <-> caller rows of the region alone (nvn_texels_box). MacNativeGames' nvn_mtl.m goes through a
 // linear copy of the whole level; for a small region of a large texture that cost tens of milliseconds while the guest
 // thread held its virtual core and the caller the texture lock (monsters2 replay, frames 765-790).
-static int storage_texels(const tex_t *t, const Region *g, const NVNcopyRegion *r, uint8_t *mem, int write) {
+static int storage_texels(const tex_t *t, const Region *g, const NVNcopyRegion *r, uint8_t *mem, int write, int fast_write) {
     for (int z = 0; z < g->nz; z++) {
         unsigned layer = g->is3d ? 0 : g->layer0 + (unsigned)r->zoffset + (unsigned)z;
         uint32_t slice = g->is3d ? (uint32_t)(r->zoffset + z) : 0;
         if (nvn_texels_box(&t->d, g->level, layer, (uint32_t)g->x0, (uint32_t)g->y0, slice, (uint32_t)g->wb,
-                           (uint32_t)g->hb, t->mem, mem + (size_t)z * g->img, g->row, !write))
+                           (uint32_t)g->hb, t->mem, mem + (size_t)z * g->img, g->row, !write, fast_write))
             return 0;
     }
     return 1;
@@ -2240,7 +2330,7 @@ void vk_read_texels(const tex_t *t, const view_t *v, const NVNcopyRegion *r, uin
     lock();
     Tex *e = entry_of(t);
     int ok = 0;
-    if (e && e->pub.mirrored && !e->pub.gpu_owned) ok = storage_texels(t, &g, r, dst, 0);
+    if (e && e->pub.mirrored && !e->pub.gpu_owned) ok = storage_texels(t, &g, r, dst, 0, 0);
     else if (e) {
         make_fresh(e);
         ok = image_texels(e, &g, r, dst, 0);
@@ -2262,7 +2352,7 @@ void vk_write_texels(const tex_t *t, const view_t *v, const NVNcopyRegion *r, co
     lock();
     Tex *e = entry_of(t);
     if (e && e->pub.mirrored) {
-        if (!storage_texels(t, &g, r, (uint8_t *)src, 1))
+        if (!storage_texels(t, &g, r, (uint8_t *)src, 1, 0))
             log_limited(&n_bad, "WriteTexels: region outside level %u of texture %#llx", g.level, (unsigned long long)e->pub.addr);
         vk_guest_written((uintptr_t)t->mem, t->L.size);
         if (e->pub.gpu_owned) image_texels(e, &g, r, (uint8_t *)src, 1);
@@ -2293,7 +2383,7 @@ VkTexWrite *vk_write_texels_begin(const tex_t *t, const view_t *v, const NVNcopy
     lock();
     Tex *e = entry_of(t);
     if (e && e->pub.mirrored) {
-        if (!storage_texels(t, &g, r, (uint8_t *)src, 1))
+        if (!storage_texels(t, &g, r, (uint8_t *)src, 1, 0))
             log_limited(&n_bad, "WriteTexels: region outside level %u of texture %#llx", g.level, (unsigned long long)e->pub.addr);
         vk_guest_written((uintptr_t)t->mem, t->L.size);
     }
@@ -2366,6 +2456,8 @@ static int wb_region(const Tex *e, uint32_t lv, uint32_t ly, Region *g, NVNcopyR
 // p has room for levels * layers parts (wb_dims of the target when it was made), np of them are in use.
 struct EagerSnap {
     uint64_t value;
+    uint64_t frame;
+    uint32_t gen;   // storage generation at the render, advanced past our own write-back of the preceding frame
     uint32_t levels, layers;
     int np;
     EagerPart *p;
@@ -2382,7 +2474,8 @@ static void eager_free_snap(struct EagerSnap *z) {
 // tex_lock held: frees e's snapshot, if any, through the deferred path.
 static void eager_release(Tex *e) {
     eager_free_snap(e->eager);
-    e->eager = NULL;
+    eager_free_snap(e->previous);
+    e->eager = e->previous = NULL;
 }
 
 // tex_lock held, from destroy_tex and vk_texture_release.
@@ -2422,6 +2515,16 @@ static void eager_sweep(uint64_t now) {
     }
 }
 
+// The game reads the grass cut map every frame. Keep the last render across the next one so that a wait for
+// frame N-1 can return N-1 even if replay already recorded N. Reuse the older slot under the usual fence check.
+static void eager_rotate_grass(Tex *e) {
+    if (wb_eager != EAGER_ON || !vk_ahead_g.oneshot || !e->eager || e->run < 2 ||
+        e->eager->frame + 1 != e->run_frame || !grass_cut_map(e) || !RT_KNOB_ON(wb_grass_lag)) return;
+    struct EagerSnap *old = e->previous;
+    e->previous = e->eager;
+    e->eager = old;
+}
+
 // tex_lock held, cb the recorder's command buffer of the value `fence` with no render pass open: copies e's image
 // into staging buffers. *open: the barrier before the copies is already in cb. When e's previous snapshot has the same
 // level and layer counts and the GPU is done with it (its value has passed on the timeline, so no copy still writes
@@ -2430,18 +2533,21 @@ static void eager_sweep(uint64_t now) {
 static void eager_snapshot(VkCommandBuffer cb, Tex *e, uint64_t fence, int *open) {
     uint32_t levels, layers;
     wb_dims(e, &levels, &layers);
+    eager_rotate_grass(e);
     struct EagerSnap *z = e->eager;
     int inplace = z && z->levels == levels && z->layers == layers && z->value <= vk_sync_fence_done();
     int old_np = inplace ? z->np : 0;
     uint64_t old_value = inplace ? z->value : 0;
     if (!inplace) {
-        eager_release(e);
+        eager_free_snap(z);
         z = calloc(1, sizeof *z);
         if (!z || !(z->p = calloc((size_t)levels * layers, sizeof *z->p))) rt_fatal("vk: out of memory for a write-back snapshot");
         z->levels = levels, z->layers = layers;
         e->eager = z;
     }
     z->value = fence;
+    z->frame = e->run_frame;
+    z->gen = e->wr_fence == fence ? e->gpu_gen : 0;
     z->np = 0;
     for (uint32_t lv = 0; lv < levels; lv++)
         for (uint32_t ly = 0; ly < layers; ly++) {
@@ -2499,6 +2605,8 @@ void vk_texture_eager_log(void) {
            (unsigned long long)wb_block_n, (double)wb_block_ns / 1e6, (double)wb_block_max_ns / 1e6,
            wb_eager == EAGER_CHECK ? "check, the compare reads included" : wb_eager == EAGER_ON ? "1" : "0");
     if (wb_eager <= EAGER_OFF) return;
+    if (grass_previous_taken)
+        rt_log("vk: grass cut map returned from the previous frame %llu times", (unsigned long long)grass_previous_taken);
     rt_log("vk: wb_eager: %llu snapshots, %llu taken without a wait, %llu fell back to the blocking path (%llu staging buffers allocated)",
            (unsigned long long)eager_snapshots, (unsigned long long)eager_taken, (unsigned long long)eager_fallback,
            (unsigned long long)eager_allocs);
@@ -2511,6 +2619,8 @@ void vk_texture_eager_log(void) {
 }
 
 static void write_back_n(Tex **v, int n) {
+    static int fast = -1;   // Both callers hold the texture lock.
+    if (fast < 0) fast = cfg_bool("TOTK_WB_FAST");
     int np = 0, cap = 0, nrec = 0;
     WbPart *p = NULL;
     for (int i = 0; i < n; i++) {
@@ -2560,6 +2670,15 @@ static void write_back_n(Tex **v, int n) {
     }
     for (int i = 0; i < np; i++) {
         WbPart *q = &p[i];
+        // A tightly packed staging copy already has the rows storage_texels
+        // needs. Keep the staging buffer alive until the last row is copied.
+        if (fast && !q->has_chk && !q->ep.t.ib && q->ep.g.row == q->ep.g.wb && q->ep.g.img == q->ep.t.slice) {
+            TexRead *t = &q->ep.t;
+            vmaInvalidateAllocation(vk_ctx()->vma, t->sa, 0, VK_WHOLE_SIZE);
+            storage_texels(&q->e->t, &q->ep.g, &q->ep.r, (uint8_t *)t->stg, 1, fast);
+            if (!q->snap) vmaDestroyBuffer(vk_ctx()->vma, t->sb, t->sa);
+            continue;
+        }
         size_t bytes = q->ep.g.img * (size_t)q->ep.g.nz;
         uint8_t *buf = malloc(bytes);
         if (!buf) {   // waits for memory with the texture lock held, after the release that needs no submit
@@ -2581,7 +2700,7 @@ static void write_back_n(Tex **v, int n) {
             }
             vmaDestroyBuffer(vk_ctx()->vma, q->chk.sb, q->chk.sa);
         }
-        storage_texels(&q->e->t, &q->ep.g, &q->ep.r, buf, 1);
+        storage_texels(&q->e->t, &q->ep.g, &q->ep.r, buf, 1, fast);
         free(buf);
     }
     free(p);
@@ -2609,6 +2728,8 @@ static int owned_dirty(uint64_t addr, uint64_t size, Tex **hit) {
 void vk_texture_storage_bound_locked(const VkTexImage *img) {
     Tex *e = (Tex *)img;   // pub is the first member
     uint64_t f = vk_exec_recording_fence();
+    // A storage write between renders would make the saved render stale even after the next draw advances wr_fence.
+    if (e->eager && e->eager->value < f) e->eager->gen = 0;
     if (f > e->wr_fence) e->wr_fence = f;
 }
 
@@ -2752,6 +2873,34 @@ static void wb_note(const Tex *e, int kind) {
            (unsigned long long)wb_limit);
 }
 
+// A newer render keeps gpu_dirty set. Without the completed copy the map would miss every lagged wait until
+// oneoff_streaming expires and forces a full wait. Count only real writes, so a gap still gets an exact wait.
+// Both texture locks are held. Leave ambiguous storage and the current image to the normal write-back path.
+static void write_previous_grass(Tex *e, uint64_t fence) {
+    const struct EagerSnap *z = e->previous;
+    if (!z || !z->gen || z->value <= e->wb_last || z->value > fence || z->frame + 1 != e->run_frame ||
+        !e->eager || e->eager->value != e->gpu_fence || e->wr_fence != e->gpu_fence ||
+        e->gpu_fence > nvn_sync_ahead_guard() || z->value > vk_sync_fence_done() || z->np != 1) return;
+    const EagerPart *p = z->p;
+    if (p->t.ib || p->g.row != p->g.wb || p->g.img != p->t.slice || p->g.nz != 1) return;
+    uint64_t addr = e->pub.addr, size = e->t.L.size;
+    for (int i = owned_lower(addr > max_owned ? addr - max_owned : 0); i < nowned && owned[i]->pub.addr < addr + size; i++) {
+        const Tex *other = owned[i];
+        if (other != e && other->pub.addr + other->t.L.size > addr) return;
+    }
+    uint32_t now;
+    if (vk_mem_changed(addr, size, z->gen, &now) != 0) return;
+    if (vmaInvalidateAllocation(vk_ctx()->vma, p->t.sa, 0, VK_WHOLE_SIZE) != VK_SUCCESS) return;
+    if (!storage_texels(&e->t, &p->g, &p->r, (uint8_t *)p->t.stg, 1, 0)) return;
+    // Write-watch sees this copy too. It must not discard the still pending render as a CPU rewrite.
+    vk_mem_changed(addr, size, 0, &e->gpu_gen);
+    e->eager->gen = e->gpu_gen;
+    e->wb_last = z->value;
+    oneoff_streaming(addr, __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), 1);
+    grass_previous_taken++;
+    perf_count(PERF_CNT_WB);
+}
+
 void vk_texture_write_back_small(uint64_t fence) {
     lock();
     wb_cfg_init();
@@ -2772,8 +2921,10 @@ void vk_texture_write_back_small(uint64_t fence) {
             }
             continue;
         }
-        if (e->gpu_fence > fence) later = 1;
-        else {
+        if (e->gpu_fence > fence) {
+            later = 1;
+            if (e->previous) write_previous_grass(e, fence);
+        } else {
             if (wb_trace && e->t.L.size > WB_SMALL_DEFAULT)
                 wb_note(e, e->t.L.size > wb_limit && e->run >= WB_RUN ? WBN_GRASS : WBN_OVER);
             hit[n++] = e;

@@ -2,6 +2,7 @@
 // keys to the key ids of input_map.h, the mouse camera's raw motion (raw input, WM_INPUT) and the cursor capture.
 // Keys and their map: docs/controls.md.
 #include <windows.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -88,6 +89,7 @@ static volatile LONG mouse_travel;          // raw counts moved in total, captur
 static volatile LONG mouse_wheel;           // wheel turned while captured or over the window, in WHEEL_DELTA units
                                            // (ikb_wheel_take)
 static volatile LONG cur_captured;         // cursor hidden and confined to the client area
+static volatile LONG capture_generation;   // a capture transition the input poll must see even after focus returns
 static volatile LONG cur_active;           // WM_ACTIVATEAPP: the window's application is active
 // Bits: CUR_REL, Esc or activation by a click on the title bar or border: until a client click; CUR_ESC, set with CUR_REL
 // by Esc (not when it was already set): closing the menu gives the capture back. One word, changed by one CAS.
@@ -111,10 +113,17 @@ static void cursor_update(HWND h) {
                GetForegroundWindow() == h && !IsIconic(h);
     RECT r;
     POINT tl = {0, 0};
+    int clipped = 0;
     if (want && GetClientRect(h, &r) && ClientToScreen(h, &tl)) {
         RECT clip = {tl.x, tl.y, tl.x + r.right, tl.y + r.bottom};
-        ClipCursor(&clip);
-        if (!cur_captured) { InterlockedExchange(&mouse_dx, 0); InterlockedExchange(&mouse_dy, 0); }
+        clipped = ClipCursor(&clip);
+    }
+    if (clipped) {
+        if (!cur_captured) {
+            InterlockedExchange(&mouse_dx, 0);
+            InterlockedExchange(&mouse_dy, 0);
+            InterlockedIncrement(&capture_generation);
+        }
         InterlockedExchange(&cur_captured, 1);
     } else {
         if (cur_captured) ClipCursor(NULL);
@@ -175,8 +184,12 @@ int input_window_msg(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *res) {
     case WM_INPUT: {
         RAWINPUT ri;
         UINT sz = sizeof ri;
-        if (GetRawInputData((HRAWINPUT)l, RID_INPUT, &ri, &sz, sizeof(RAWINPUTHEADER)) != (UINT)-1 &&
-            ri.header.dwType == RIM_TYPEMOUSE && !(ri.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE)) {
+        // With a buffer given, GetRawInputData returns the bytes it copied ((UINT)-1 on failure) and leaves sz alone.
+        UINT got = GetRawInputData((HRAWINPUT)l, RID_INPUT, &ri, &sz, sizeof(RAWINPUTHEADER));
+        if (got == (UINT)-1 || got < offsetof(RAWINPUT, data.mouse) + sizeof ri.data.mouse ||
+            ri.header.dwType != RIM_TYPEMOUSE)
+            break;   // DefWindowProc must see WM_INPUT for cleanup
+        if (!(ri.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE)) {
             LONG x = ri.data.mouse.lLastX, y = ri.data.mouse.lLastY;
             InterlockedAdd(&mouse_travel, (x < 0 ? -x : x) + (y < 0 ? -y : y));
             if (cur_captured) {
@@ -188,8 +201,7 @@ int input_window_msg(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *res) {
         // cursor is captured, or released over the client area: a game menu with the pointer (menu_cursor.c) takes it
         // as steps of its focus. input.c drops the notches where nothing takes them.
         float px, py;
-        if (ri.header.dwType == RIM_TYPEMOUSE && (ri.data.mouse.usButtonFlags & RI_MOUSE_WHEEL) &&
-            (cur_captured || ikb_pointer(&px, &py)))
+        if ((ri.data.mouse.usButtonFlags & RI_MOUSE_WHEEL) && (cur_captured || ikb_pointer(&px, &py)))
             InterlockedAdd(&mouse_wheel, (SHORT)ri.data.mouse.usButtonData);
         break;   // DefWindowProc must see WM_INPUT for cleanup
     }
@@ -260,7 +272,8 @@ int ikb_down(int key) {
 
 int ikb_escape(void) { return key_down(VK_ESCAPE); }
 
-int ikb_captured(void) { return cur_captured != 0; }
+int ikb_captured(void) { return __atomic_load_n(&cur_captured, __ATOMIC_ACQUIRE) != 0; }
+unsigned ikb_capture_generation(void) { return (unsigned)__atomic_load_n(&capture_generation, __ATOMIC_ACQUIRE); }
 
 int ikb_pointer(float *nx, float *ny) {
     HWND h = gfx_window_handle();

@@ -1022,6 +1022,11 @@ void plat_crash_hook(void (*fn)(const PlatCrash *c)) {
     fault_install();
 }
 
+uintptr_t plat_code_start(uintptr_t pc) {
+    (void)pc;   // dladdr knows exported symbols only, which would name the wrong function
+    return 0;
+}
+
 void plat_reexec(void) {
     static char args[16384];
     char *argv[256];

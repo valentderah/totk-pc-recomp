@@ -8,8 +8,9 @@ when the next step runs. `always` steps (check, cleanup) run every time.
 
 Update mode is the same rule with a newer release: the extraction's key depends only on the expected hashes, so a
 release that changes the lifter or the runtime keeps romfs/ and exefs/ and rebuilds from lift on. Before keeping the
-output of a step recorded by another release (or with --verify), the check step calls Step.verify (expensive: the full
-RomFS hash); a mismatch makes the step run again.
+output of a step recorded by another release (or with --verify), or whose cheap check could not confirm it
+(Step.unconfirmed: a RomFS copied to another file system with another timestamp), the check step calls Step.verify
+(expensive: the full RomFS hash); a mismatch makes the step run again.
 
 A failed or cancelled run leaves the finished steps recorded; the next run starts at the first step that is not.
 """
@@ -40,9 +41,14 @@ class Step:
         """True when the recorded output is still in place (cheap checks only)."""
         return True
 
+    def unconfirmed(self, ctx, record):
+        """True when current() kept the output but a cheap check differed in a way a copy explains (a timestamp):
+        the check step then confirms it with verify()."""
+        return False
+
     def verify(self, ctx, record):
         """True when the recorded output passes the full check (hashes); called before keeping another release's
-        output."""
+        output, or output that unconfirmed() could not confirm."""
         return True
 
     def run(self, ctx):
@@ -91,14 +97,14 @@ class Context:
         self.forced = set(forced)
 
     def verify_kept(self, progress_step):
-        """Full check of every kept step output that another release recorded (or of all with --verify). A step that
-        fails it is planned to run. Returns the ids that failed."""
+        """Full check of every kept step output that another release recorded, or that its cheap check could not
+        confirm (or of all with --verify). A step that fails it is planned to run. Returns the ids that failed."""
         failed = []
         for s in self.steps:
             rec = self.record(s.id)
             if self.runs[s.id] or self.reasons[s.id] != 'current' or s.always:
                 continue
-            if not (self.verify or rec.get('release') != self.layout.release):
+            if not (self.verify or rec.get('release') != self.layout.release or s.unconfirmed(self, rec)):
                 continue
             if not s.verify(self, rec):
                 failed.append(s.id)

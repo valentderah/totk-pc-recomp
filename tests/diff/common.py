@@ -207,7 +207,8 @@ def build_harness(work, bodies, jobs, cflags, prelude=''):
         with open(path, 'w') as f:
             f.write(prelude + '#include "cpu.h"\n')
             for k in range(j * per, min(len(bodies), (j + 1) * per)):
-                f.write(f'void t{k}(Cpu *c) {{ {bodies[k]} }}\n')
+                # the head of recomp/gen.py fn_head: the body works with the rebased Cpu pointer
+                f.write(f'void t{k}(Cpu *c_) {{ Cpu *const c = rt_cpu_rebase(c_); {bodies[k]} }}\n')
         srcs.append(path)
     with open(work / 'table.c', 'w') as f:
         f.write('#include "cpu.h"\n')

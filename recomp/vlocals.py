@@ -52,9 +52,14 @@ REG_PARAMS = ('d', 'n', 'm', 'a', 't')
 LANE_T = {'sa16': 'vu16', 'sa32': 'vu32', 'sa64': 'vu64', 'saf32': 'vf32', 'saf64': 'vf64', 'uint8_t': 'vu8',
           'uint16_t': 'vu16', 'uint32_t': 'vu32', 'uint64_t': 'vu64', 'float': 'vf32', 'double': 'vf64'}
 CALLEE_SAVED = frozenset(range(8, 16))
-PLAIN = '\n    const unsigned VMASK = 0; u128 *const vr = c->v; unsigned vd_ = 0, *const vdp = &vd_; (void)vr; (void)vdp;'
+# The base the syncs (runtime/simd.h VSYNC_IN/VSYNC_OUT) reach c->v through: c->v + 128 behind an empty asm, so clang
+# keeps it in a register and V0-V15 take an 8-bit displacement (c->v starts at 512, out of reach from c).
+VBASE = 'char *vb_ = (char *)c->v + 128; __asm__("" : "+r"(vb_));'
+PLAIN = ('\n    const unsigned VMASK = 0; u128 *const vr = c->v; unsigned vd_ = 0, *const vdp = &vd_; (void)vr; (void)vdp; '
+         + VBASE + ' (void)vb_;')
 
-FN = re.compile(r'^(?:static )?void (?:f|fb)_[0-9a-f]+\(Cpu \*c\) \{$', re.M)
+# The function heads of recomp/gen.py fn_head.
+FN = re.compile(r'^(?:static )?void (?:f|fb)_[0-9a-f]+\(Cpu \*c_\) \{ Cpu \*const c = rt_cpu_rebase\(c_\);$', re.M)
 CALL = re.compile(r'\b(?:f|fb)_[0-9a-f]+\(c\);|\brt_dispatch\(c\);|\brt_(?:svc|udf|brk|spin_gate)\(c,[^;]*;')
 RET = re.compile(r'(?:__attribute__\(\(musttail\)\)\s*)?\breturn\b[^;]*;')
 RET_BLOCK = re.compile(r'(\{ [^{}]*?(?:__attribute__\(\(musttail\)\) )?return\b[^;]*; \})')
@@ -227,7 +232,7 @@ def rewrite_one(body, k, trust, stats):
     parts = RET_BLOCK.split(body)
     body = ''.join(p if i % 2 else CALL.sub(at_call, p) for i, p in enumerate(parts))
     mask = sum(1 << r for r in local)
-    return (f'\n    const unsigned VMASK = {mask:#x}u; u128 vr[32]; unsigned vd_ = 0, *const vdp = &vd_; {load.rstrip()}'
+    return (f'\n    const unsigned VMASK = {mask:#x}u; u128 vr[32]; unsigned vd_ = 0, *const vdp = &vd_; {VBASE} {load.rstrip()}'
             + body + ('\n    ' + store.rstrip() if store else ''))
 
 
