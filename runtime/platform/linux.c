@@ -82,31 +82,50 @@ extern char **environ;
 // ---- threads
 
 struct PlatThread {
+    int refs;   // creator and worker, released independently on detach/join and worker exit
     pthread_t t;
+    void *alt;
     PlatThreadFn fn;
     void *arg;
     volatile int32_t tid;   // the kernel's id once the thread runs, for plat_thread_set_priority
     char name[16];          // the kernel keeps 15 characters
 };
 
-// A signal stack for the calling thread, so the fault and crash handlers still run when its own stack is exhausted.
-// Never freed: threads that end are few, and a stack freed while a handler might run on it would be worse.
-static void alt_stack(void) {
+static void thread_release(PlatThread *t) {
+    if (__atomic_sub_fetch(&t->refs, 1, __ATOMIC_ACQ_REL) == 0) free(t);
+}
+
+// Leave a caller's existing signal stack alone. Only the stack we install belongs to us.
+enum { ALT_STACK_SIZE = 64 << 10 };   // a signal frame with the AVX-512 state takes several KiB
+static void *alt_stack(void) {
     stack_t cur;
-    if (!sigaltstack(NULL, &cur) && !(cur.ss_flags & SS_DISABLE)) return;
-    size_t size = 64 << 10;   // a signal frame with the AVX-512 state takes several KiB
-    void *p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (p == MAP_FAILED) return;
-    stack_t ss = {.ss_sp = p, .ss_size = size};
-    sigaltstack(&ss, NULL);
+    if (sigaltstack(NULL, &cur) || !(cur.ss_flags & SS_DISABLE)) return NULL;
+    void *p = mmap(NULL, ALT_STACK_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED) return NULL;
+    stack_t ss = {.ss_sp = p, .ss_size = ALT_STACK_SIZE};
+    if (!sigaltstack(&ss, NULL)) return p;
+    munmap(p, ALT_STACK_SIZE);
+    return NULL;
+}
+
+static void thread_cleanup(void *arg) {
+    PlatThread *t = arg;
+    // A handler can still run on this thread until sigaltstack disables our stack. If the
+    // callback replaced it, leave the replacement alone.
+    stack_t cur, off = {.ss_flags = SS_DISABLE};
+    if (t->alt && !sigaltstack(NULL, &cur) && cur.ss_sp == t->alt && !sigaltstack(&off, NULL))
+        munmap(t->alt, ALT_STACK_SIZE);
+    thread_release(t);
 }
 
 static void *thread_main(void *p) {
     PlatThread *t = p;
-    alt_stack();
+    t->alt = alt_stack();
+    pthread_cleanup_push(thread_cleanup, t);
     __atomic_store_n(&t->tid, (int32_t)syscall(SYS_gettid), __ATOMIC_RELEASE);
     if (t->name[0]) pthread_setname_np(pthread_self(), t->name);
     t->fn(t->arg);
+    pthread_cleanup_pop(1);
     return NULL;
 }
 
@@ -142,6 +161,7 @@ static size_t thread_stack(size_t room) {
 PlatThread *plat_thread_new_ex(PlatThreadFn fn, void *arg, const char *name, size_t stack) {
     PlatThread *t = calloc(1, sizeof *t);
     if (!t) return NULL;
+    t->refs = 2;
     t->fn = fn;
     t->arg = arg;
     if (name) snprintf(t->name, sizeof t->name, "%s", name);
@@ -404,13 +424,14 @@ void plat_fiber_free(PlatFiber *f) {
 
 int plat_thread_spawn(PlatThreadFn fn, void *arg, const char *name, size_t stack) {
     PlatThread *t = plat_thread_new_ex(fn, arg, name, stack);
-    if (t) plat_thread_detach(t);
-    return t != NULL;
+    if (!t) return 0;
+    plat_thread_detach(t);
+    return 1;
 }
 
 void plat_thread_join(PlatThread *t) {
     pthread_join(t->t, NULL);
-    free(t);
+    thread_release(t);
 }
 
 int plat_thread_join_ns(PlatThread *t, uint64_t ns) {
@@ -419,12 +440,14 @@ int plat_thread_join_ns(PlatThread *t, uint64_t ns) {
     uint64_t end = (uint64_t)at.tv_sec * 1000000000u + (uint64_t)at.tv_nsec + ns;
     at.tv_sec = (time_t)(end / 1000000000u), at.tv_nsec = (long)(end % 1000000000u);
     if (pthread_timedjoin_np(t->t, NULL, &at)) return 0;
-    free(t);
+    thread_release(t);
     return 1;
 }
 
-// The thread keeps using t->fn and t->arg, so the struct stays allocated (a few bytes per detached thread).
-void plat_thread_detach(PlatThread *t) { pthread_detach(t->t); }
+void plat_thread_detach(PlatThread *t) {
+    pthread_detach(t->t);
+    thread_release(t);
+}
 
 uint64_t plat_thread_affinity(PlatThread *t, uint64_t mask) {
     pthread_t th = t ? t->t : pthread_self();
@@ -2173,7 +2196,7 @@ int plat_spawn(const char *const *argv, const char *cwd) {
     request->argv = argv;
     request->cwd = cwd;
     request->refs = 2;
-    // This OS-only worker needs no crash signal stack or PlatThread handle, both kept by the general thread wrapper.
+    // This OS-only worker needs no crash signal stack or PlatThread handle.
     pthread_attr_t attributes;
     int error = pthread_attr_init(&attributes);
     if (error) { free(request); return 0; }
