@@ -1249,7 +1249,27 @@ static int port_layout_loaded(void) {
     return 0;
 }
 
+// Keep every merged Arabic variant separate so switching back restores the stock overlays.
+static int arabic_folder(const char *root, char *dir, size_t cap) {
+    if (rt_game_version != 143 || strcmp(cfg_value("TOTK_LANG"), "ar") || cfg_get("TOTK_ROMFS_PATCHES"))
+        return 0;
+    // A partial copy must not redirect the overlay or switch the reader on.
+    // overlay_load checks sizes and hashes for the variant selected below.
+    static const char *const required[] = {
+        "manifest.tsv", "Mals/USen.Product.142.sarc.zs", "Font/Font.Nin_NX_NVN.bfarc.zs",
+        "UI/LayoutArchive/Common.Product.140.Nin_NX_NVN.blarc.zs",
+    };
+    if (snprintf(dir, cap, "%s/arabic", root) >= (int)cap) return 0;
+    char file[2400];
+    for (size_t i = 0; i < sizeof required / sizeof required[0]; i++)
+        if (snprintf(file, sizeof file, "%s/romfs-patches/%s", dir, required[i]) >= (int)sizeof file ||
+            !plat_file_exists(file)) return 0;
+    return 1;
+}
+
 static void overlay_init(void) {
+    char arabic[2100];
+    const char *folder = arabic_folder(index_dir, arabic, sizeof arabic) ? arabic : index_dir;
     // TOTK_ROMFS_PATCHES unset: romfs-patches next to romfs-index.bin if it has a manifest (tools/make_romfs_patches.py).
     // A game resolution that is not 16:9 takes romfs-patches-<w>x<h> instead when it is there (shaped_name: the exact
     // size, else the folder of its shape): the same overlay with the UI laid out for that shape
@@ -1274,8 +1294,8 @@ static void overlay_init(void) {
     cfg_shape_size(out[0], out[1], shape);
     if (!patches && res_wants_wide_overlay(out)) {
         char name[128];
-        if (selected_shape(index_dir, "romfs-patches", out[0], out[1], name, sizeof name, 1) &&
-            snprintf(def, sizeof def, "%s/%s", index_dir, name) < (int)sizeof def) {
+        if (selected_shape(folder, "romfs-patches", out[0], out[1], name, sizeof name, 1) &&
+            snprintf(def, sizeof def, "%s/%s", folder, name) < (int)sizeof def) {
             patches = def, wide = 1;
             rt_log("RomFS overlay: the UI layout for %ux%u from %s", out[0], out[1], name);
             const char *suffix = hud_suffix(out[0], out[1]);
@@ -1298,13 +1318,13 @@ static void overlay_init(void) {
         char *dir = prompts_folders[i].dir;
         prompts_folders[i].name = name;
         if (wide) {
-            prompts_folders[i].ready = selected_shape(index_dir, name, out[0], out[1], dir,
+            prompts_folders[i].ready = selected_shape(folder, name, out[0], out[1], dir,
                                                       sizeof prompts_folders[i].dir, 1);
             continue;
         }
         snprintf(dir, sizeof prompts_folders[i].dir, "%s", name);
         prompts_folders[i].ready =
-            snprintf(path, sizeof path, "%s/%s/manifest.tsv", index_dir, dir) < (int)sizeof path && plat_file_exists(path);
+            snprintf(path, sizeof path, "%s/%s/manifest.tsv", folder, dir) < (int)sizeof path && plat_file_exists(path);
     }
     const char *layout = cfg_value("TOTK_PAD_LAYOUT");
     int pick = romfs_prompts_pick();
@@ -1328,7 +1348,7 @@ static void overlay_init(void) {
     size_t first = noverlay;
     if (prompts_wanted && prompts_off == ROMFS_PROMPTS_OK) {
         // fits: its manifest path did
-        snprintf(path, sizeof path, "%s/%s", index_dir, wanted_dir);
+        snprintf(path, sizeof path, "%s/%s", folder, wanted_dir);
         if (overlay_load(path, 1, 0)) {
             prompts_loaded = prompts_wanted;
             rt_log("RomFS overlay: %s button prompts (%s)", style, path);
@@ -1362,7 +1382,7 @@ static void overlay_init(void) {
     romfs_folders_prepare(asked[0], asked[1], prompts_wanted);
     size_t prompts_end = noverlay;
     char plain[2100];   // romfs-patches, when it has a manifest
-    int plain_ok = snprintf(plain, sizeof plain, "%s/romfs-patches/manifest.tsv", index_dir) < (int)sizeof plain &&
+    int plain_ok = snprintf(plain, sizeof plain, "%s/romfs-patches/manifest.tsv", folder) < (int)sizeof plain &&
                    plat_file_exists(plain);
     if (plain_ok) plain[strlen(plain) - strlen("/manifest.tsv")] = 0;
     if (!patches && !prompts_loaded && plain_ok) patches = plain;
@@ -1430,7 +1450,9 @@ static void index_folder(char *dir, size_t cap) {
 static int shaped_folder_ready(const char *prefix, unsigned w, unsigned h, int fallback) {
     char dir[2100], name[128];
     index_folder(dir, sizeof dir);
-    return selected_shape(dir, prefix, w, h, name, sizeof name, fallback);
+    char arabic[2100];
+    const char *folder = arabic_folder(dir, arabic, sizeof arabic) ? arabic : dir;
+    return selected_shape(folder, prefix, w, h, name, sizeof name, fallback);
 }
 
 // 1 when the game resolution w x h has the UI layout of its shape: romfs-patches-<w>x<h> of that size or of its shape,
@@ -1492,9 +1514,10 @@ static int prepare_tools(char *python, size_t pcap, char *script, size_t scap, c
 
 // 1 when folder (a name next to romfs-index.bin) has a manifest.
 static int plain_folder_ready(const char *folder) {
-    char dir[2100], path[2400];
+    char dir[2100], path[2400], arabic[2100];
     index_folder(dir, sizeof dir);
-    return snprintf(path, sizeof path, "%s/%s/manifest.tsv", dir, folder) < (int)sizeof path && plat_file_exists(path);
+    const char *root = arabic_folder(dir, arabic, sizeof arabic) ? arabic : dir;
+    return snprintf(path, sizeof path, "%s/%s/manifest.tsv", root, folder) < (int)sizeof path && plat_file_exists(path);
 }
 
 int romfs_folders_missing(unsigned w, unsigned h, const char *prompts_folder) {
@@ -1507,7 +1530,16 @@ int romfs_folders_missing(unsigned w, unsigned h, const char *prompts_folder) {
     return need;
 }
 
+// Background setup lacks the translated source SARCs needed to create a new Arabic variant.
+int romfs_arabic_installed(void) {
+    if (rt_game_version != 143 || strcmp(cfg_value("TOTK_LANG"), "ar")) return 0;
+    char dir[2100], arabic[2100];
+    index_folder(dir, sizeof dir);
+    return arabic_folder(dir, arabic, sizeof arabic);
+}
+
 int romfs_folders_can_prepare(void) {
+    if (romfs_arabic_installed()) return 0;
     static int known = -1;
     if (known < 0) {
         char python[1024], script[1100], dir[2100];
@@ -1553,7 +1585,7 @@ int romfs_folders_prepare(unsigned w, unsigned h, const char *prompts_folder) {
     char python[1024], script[1100], dir[2100], romfs[2200], out[2300], reuse[2300], binds[2300], size[32], version[8],
         folder[160];
     int need = romfs_folders_missing(w, h, prompts_folder);
-    if (!need || !prepare_tools(python, sizeof python, script, sizeof script, dir, sizeof dir)) return 0;
+    if (!need || romfs_arabic_installed() || !prepare_tools(python, sizeof python, script, sizeof script, dir, sizeof dir)) return 0;
     unsigned s[2] = {w, h};
     int shaped = cfg_shape_size(w, h, s);
     snprintf(size, sizeof size, "%ux%u", s[0], s[1]);

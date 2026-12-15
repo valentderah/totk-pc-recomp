@@ -830,8 +830,8 @@ static void row_gpu(void) {
     opt_choice_list("TOTK_GPU_INDEX", UI_MENU_GPU, vals, names, g_gpu_n + 1, UI_MENU_GPU_DESC);
 }
 
-// The game language: one entry per Mals language file the running game build ships (ui_text_game_langs), each under
-// its own name. A code that names no entry exactly (older "en", "fr-CA" on a build without it) selects the first entry
+// The game languages include the optional Arabic translation of USen on 1.4.3 (ui_text_game_langs).
+// A code that names no entry exactly (older "en", "fr-CA" on a build without it) selects the first entry
 // of the same catalog language.
 static void row_game_lang(void) {
     UiGameLang langs[16];

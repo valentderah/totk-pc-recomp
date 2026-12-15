@@ -1443,3 +1443,15 @@ site exitbtn main 2b79e80 977f1150 943d97e4  # bl 0xb3e3c0 (message lookup) -> p
 # x0 holds mgr, x30 is already saved in the prologue, and NZCV is dead around the site.
 set cubemap_div TOTK_CUBEMAP_DIV 0
 site cubemap_div main bf360 3954c108 94e882f8   # ldrb w8, [x8, #0x530] -> bl page+0xf40
+
+# Logical Arabic in the US English slot. runtime/arabic.cpp wraps the displaced calls.
+set arabic TOTK_LANG 0
+site arabic main 10bbaec f9400009 @host:arabic d65f03c0  # UTF-16 reader, return directly
+site arabic main 10baf50 97fff17a @host:arabic d503201f  # CharWriter::Print
+site arabic main 1d89a4  943b7b96 @host:arabic d503201f  # StartPrint
+site arabic main 1d89f4  943b7b85 @host:arabic d503201f  # EndPrint
+site arabic main 9a0d4c  941c6709 @host:arabic d503201f  # PrintImpl
+site arabic main 10ba930 94000010 @host:arabic d503201f
+site arabic main 1d8ab0  94000029 @host:arabic d503201f  # RegisterGlyphs
+site arabic main 2d9f5c  97fbfafe @host:arabic d503201f
+site arabic main cf56dc  97d38d1e @host:arabic d503201f

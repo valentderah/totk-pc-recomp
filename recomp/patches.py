@@ -94,6 +94,10 @@ test). gen.py makes each one a function start of the module's lift: the function
 into it by a tail jump, as at any function boundary, so the game's own path through the code does not change.
 tools/exefs_plugins.py writes them when a service run calls such an address (installer/steps.py lifts again).
 
+The main-only `@host:arabic` uses the inline hook's register spill and reload for a host call.
+The wrapper receives the module base and site offset and runs the displaced BL via rt_dispatch.
+Follow it with a nop for a call site or ret for a function replacement.
+
 A replacement word `@call:<module>+<offset>` is a call of the function there that writes no x30: every register in
 the Cpu at the call and all read back after it (the callback may change any of them, as exlaunch's hook context
 allows); the flags are published before it and taken back after it, since exlaunch's hook impl saves no NZCV and the
@@ -209,6 +213,8 @@ class Table:
         def word(a, w):
             if not isinstance(w, tuple):
                 return w
+            if w[0] == 'host':
+                return w
             if w[0] == 'page':
                 return adrp(a, self.page, w[1])
             known = bases or self.bases
@@ -259,7 +265,9 @@ def load(path, mods):
             off, orig = int(f[3], 16), int(f[4], 16)
             repl = []
             for w in f[5:]:
-                if w.startswith('@page:x'):
+                if w == '@host:arabic' and f[2] == 'main':
+                    repl.append(('host', 'arabic'))
+                elif w.startswith('@page:x'):
                     repl.append(('page', int(w[7:])))
                 elif w.startswith('@call:') and '+' in w:
                     target, at = w[6:].split('+', 1)

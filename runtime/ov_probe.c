@@ -1098,12 +1098,14 @@ static void probe_menu_text(void) {
         UiGameLang gl[16];
         int n121 = ui_text_game_langs(121, gl, 16), has[16] = {0};
         for (int i = 0; i < n121; i++) CHECK(strcmp(gl[i].code, "pt-BR"), "1.2.1 game language list offers pt-BR");
-        int n143 = ui_text_game_langs(143, gl, 16), pt = 0;
+        for (int i = 0; i < n121; i++) CHECK(strcmp(gl[i].code, "ar"), "1.2.1 game language list offers Arabic");
+        int n143 = ui_text_game_langs(143, gl, 16), pt = 0, ar = 0;
         for (int i = 0; i < n143; i++) {
             pt |= !strcmp(gl[i].code, "pt-BR");
+            ar |= !strcmp(gl[i].code, "ar") && gl[i].name == UI_MENU_LANGNAME_AR;
             for (int j = 0; j < i; j++) CHECK(strcmp(gl[i].code, gl[j].code), "duplicate game language %s", gl[i].code);
         }
-        CHECK(pt && n143 == n121 + 1, "1.4.3 game language list lacks pt-BR");
+        CHECK(pt && ar && n143 == n121 + 2, "1.4.3 game language list lacks pt-BR or Arabic");
         static const char *const want[] = {"en-GB", "fr-CA", "es-419"};
         for (int w = 0; w < 3; w++)
             for (int i = 0; i < n143; i++) has[w] |= !strcmp(gl[i].code, want[w]);
