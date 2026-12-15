@@ -1675,7 +1675,7 @@ static int grass_cut_map(const Tex *e) {
            e->t.d.format == NVN_FORMAT_RGBA8 && (e->t.d.flags & NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET);
 }
 static int wb_wanted(const Tex *e) {
-    return e->t.L.size <= wb_limit || e->run < WB_RUN || (grass_cut_px && grass_cut_map(e));
+    return e->t.L.size <= wb_limit || e->run < WB_RUN || (grass_cut_px > 128 && grass_cut_map(e));
 }
 
 // TOTK_WB_EAGER (wb_eager; 0, 1 or check, default 1). The fence write-back (write_back_n) read a target's image through
