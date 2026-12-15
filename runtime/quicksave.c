@@ -70,6 +70,14 @@ static uint64_t req_flags;           // the request flags' byte AUTOSAVE_REQ set
 static int save_key = KEY_F6, load_key = KEY_F7;   // KEY_NONE: that key is off
 static PlatMutex qs_lock = PLAT_MUTEX_INIT;          // the pad-reading thread that steps quick save / quick load
 
+// A profile restart must also wait for the quick save copy, which can outlive the game's commit.
+int quicksave_saving(void) {
+    if (!plat_mutex_trylock(&qs_lock)) return 1;
+    int pending = __atomic_load_n(&saving, __ATOMIC_ACQUIRE) || __atomic_load_n(&g_request, __ATOMIC_RELAXED) == REQ_SAVE;
+    plat_mutex_unlock(&qs_lock);
+    return pending;
+}
+
 static int key_id(const char *name) {
     for (int k = KEY_A; k < KEY_COUNT; k++)
         if (input_key_name(k) && !strcasecmp(name, input_key_name(k))) return k;
