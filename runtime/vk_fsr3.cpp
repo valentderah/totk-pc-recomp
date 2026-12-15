@@ -242,7 +242,8 @@ extern "C" int fsr3_dispatch(VkCommandBuffer cb, const Fsr3Frame *f) {
     dd.dilatedDepth = F.iface.fpGetResource(&F.iface, F.shared[0]);
     dd.dilatedMotionVectors = F.iface.fpGetResource(&F.iface, F.shared[1]);
     dd.reconstructedPrevNearestDepth = F.iface.fpGetResource(&F.iface, F.shared[2]);
-    // (no reactive or transparency mask, no exposure: the SDK's defaults, zero and exposure 1)
+    if (f->reactive)
+        dd.reactive = res(f->reactive, VK_FORMAT_R8_UNORM, f->w, f->h, false, L"FSR3_Characters");
     dd.jitterOffset = {f->jx, f->jy};
     dd.motionVectorScale = {1.0f, 1.0f};   // render pixels already
     dd.renderSize = {f->w, f->h};

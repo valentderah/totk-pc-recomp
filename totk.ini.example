@@ -388,6 +388,9 @@
 # replaces, so at 0 FSR's picture is softer than the game's own. Only with scene_upscaler = fsr3 or fsr4. Changes while
 # the game runs take effect at once.
 # fsr_sharpness = 80
+# FSR 3.1 only. Character reactive mask strength (0 to 100 percent, 0 off). Try 35 or 65 if moving
+# characters leave trails. Higher values can make thin edges shimmer. Applies while the game runs.
+# fsr3_char_mask = 0
 # The DLSS model: default (NVIDIA's advice per mode: K for dlaa, quality and balanced, M for performance, L for
 # ultra_performance), k (K in every mode) or j (the other transformer model: slightly less ghosting behind moving
 # characters, a little more flicker). Any other model by its letter, a to m: on slower RTX cards the older model e is
