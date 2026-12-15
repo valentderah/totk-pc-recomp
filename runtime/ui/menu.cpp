@@ -68,7 +68,7 @@ int audio_output_devices(char (*names)[AUDIO_DEVICE_NAME_MAX], int max);
 int playtime_get(uint64_t *total_s, uint64_t *session_s);   // playtime.c
 bool amiibo_check_font_rebuild(void);  // ui/amiibo_page.cpp; check and clear font rebuild request
 }
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__linux__)
 #include "renhdrum_recomp_bridge.h"
 #endif
 
@@ -1237,7 +1237,7 @@ static void rows_standard_rumble(void) {
     opt_toggle("TOTK_RUMBLE_TRIGGERS", UI_MENU_RUMBLE_TRIGGERS, UI_MENU_RUMBLE_TRIGGERS_DESC);
 }
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__linux__)
 static void hd_rumble_option_row(int idx, int scope_id, uint32_t active_dev, int active_link,
                                  bool master_off, const char *master_note) {
     const RenHdcOption *opt = rh_option_at(idx);

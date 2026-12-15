@@ -1,7 +1,9 @@
-/* renhdrum_recomp_bridge.h - Generic RenHDrum 0.6.0 bridge for static recompilations
+/* renhdrum_recomp_bridge.h - Generic RenHDrum 0.8.0 bridge for static recompilations
    Supports Pro Controller (USB & BT), Switch 2 Pro Controller (USB, experimental),
-   DualSense / Edge (USB HD Haptics + BT 0x36 Opus), Xbox One S (4 motors + Direct mode),
-   and Steam Controller 2026 grips (experimental).
+   DualSense / Edge (USB HD Haptics + BT 0x36 Opus), Xbox One S (4 motors, trigger motors playing situation
+   accents, + Direct mode), two-motor pads (Xbox 360, trigger-less Xbox pads, DualShock 4: the core folds the
+   triggers into the grips), synthesized effects (rh_fx_*, off by default), and Steam Controller 2026 grips
+   (experimental).
    MIT OR Apache-2.0 / GPL-3.0 compatibility */
 #pragma once
 #include <stddef.h>
@@ -28,7 +30,20 @@ void rh_set_switch_gen(int gen);
 const char *rh_status_line(void);
 int rh_ds_render_frames(float *out, int frames);
 
-/* Fallback trigger preset IDs when compiling against an older host/renhdrum.h (v0.5.0). */
+/* Synthesized effects (renhdrum_fx_*, core 0.8.0+). Off by default: rh_vibration then pushes the game's rumble
+   straight to the controller as before. On (and the core has the fx functions): the game's rumble is mixed with
+   effects every 5 ms. rh_fx_play / rh_fx_loop send to every live effect block (front = 0); the return is how many
+   accepted. rh_fx_gate: 1 = allowed (cooldown starts), 0 = cooling down or no effect block. All may be called from
+   any thread; they take only the bridge's innermost fx lock. flags: RENHDRUM_FX_STATE_*, report every frame. */
+void rh_fx_enable(int on);
+int rh_fx_play(uint32_t kind, float strength, float pan);
+int rh_fx_loop(uint32_t loop_kind, float level, float pan);
+void rh_fx_state(uint32_t flags);
+int rh_fx_gate(uint32_t key, uint32_t cooldown_ms);
+/* 1 when effects are on and a connected controller receives them (Steam grips, Xbox Direct and DualSense Standard do not). */
+int rh_fx_active_for_current(void);
+
+/* Fallback trigger preset IDs when compiling against an older host/renhdrum.h (before 0.6.0). */
 #ifndef RENHDRUM_TRIG_OFF
 #define RENHDRUM_TRIG_OFF          0  /* Forced release: smooth free trigger */
 #define RENHDRUM_TRIG_TENSION      1  /* Progressive pull: bow, slingshot, charge (caps after 10 s) */
@@ -42,7 +57,7 @@ int rh_ds_render_frames(float *out, int frames);
 #define RENHDRUM_TRIG_WHEELSPIN    9  /* Wheelspin / drift vibration (stops after 5 s) */
 #define RENHDRUM_TRIG_THROTTLE     10 /* Throttle pedal: light continuous curve (capped at strength 4) */
 #define RENHDRUM_TRIG_HEAVY_LOAD   11 /* Heavy load: carrying weight / raised shield (caps after 12 s) */
-#define RENHDRUM_TRIG_IMPACT_PULSE 12 /* One-shot 100 ms impact pulse overlay (>= 80 ms gap) */
+#define RENHDRUM_TRIG_IMPACT_PULSE 12 /* One-shot 150 ms impact pulse overlay (>= 80 ms gap) */
 #define RENHDRUM_TRIG_ENGINE_ROUGH 13 /* Engine / rough surface vibration (caps after 10 s) */
 #define RENHDRUM_TRIG_KNOCK        14 /* One-shot 50 ms feedback push-back (shield block) */
 typedef struct RenHdcTriggerPreset RenHdcTriggerPreset;
