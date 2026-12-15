@@ -49,6 +49,7 @@ def interp(venv):
 #   name: the script below tests/, without .py (diff/simd is tests/diff/simd.py)
 TESTS = {
     # ---- no game files, no build ----
+    'arabic_test':              ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the synthetic text writer with clang'),
     'flags_check':              ('.venv', 'cc', [], 'compiles the CPU flag helpers with clang'),
     'fpform_check':             ('.venv', 'cc', [], 'compiles the FP helpers in both forms with clang'),
     'vk_fault_report_test':     ('system', 'cc+vkheaders', ['--cc', '<cc>'], 'checks device loss with a mock driver'),

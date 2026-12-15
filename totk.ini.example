@@ -442,6 +442,7 @@
 [language]
 # Language: a Windows locale such as de-DE, or a Switch code (en-US, ja, zh-Hant, ...). Default: the Windows locale.
 # locale = en-US
+# Use ar for the optional Arabic pack on 1.4.3. Restart after changing the language.
 # lang = en-US
 # System mode reported to the game: docked or handheld.
 # operation_mode = docked

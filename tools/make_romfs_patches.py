@@ -127,7 +127,10 @@ ap.add_argument('--archive', type=Path,
                 help='a mod\'s UI/LayoutArchive/Common archive (.blarc.zs) to edit instead of the game\'s: an edit '
                      'is made where the mod kept the game\'s value and skipped (listed in the summary) where it changed '
                      'it. The manifest\'s original SHA-256 is the mod file\'s')
+ap.add_argument('--arabic', type=Path, help='v143 directory with uncompressed Arabic Common, USen and Font SARCs')
 args = ap.parse_args()
+if args.arabic and (args.version != 'v143' or args.archive):
+    ap.error('--arabic requires v143 and cannot be combined with --archive')
 args.romfs = args.romfs or root / 'build/extracted' / args.version / 'romfs'
 if args.archive and args.prompts: ap.error('--archive takes no --prompts: the prompts replace the archive as a whole')
 if args.archive and not args.archive.is_file(): ap.error(f'--archive {args.archive}: no such file')
@@ -148,7 +151,7 @@ if not args.out:
     name = f'romfs-patches-{args.prompts}' if args.prompts else 'romfs-patches'
     if args.aspect: name += '-' + args.aspect
     if args.hud != 'full': name += '-hud' + args.hud.replace(':', 'x')
-    args.out = root / 'build' / args.version / name
+    args.out = root / 'build' / args.version / ('arabic' if args.arabic else '') / name
 PART_STALE_S = 3600   # a .part folder untouched this long belongs to a run that was stopped
 
 
@@ -490,7 +493,21 @@ with (args.romfs / 'romfs.bin').open('rb') as image:
         dictionaries[d.dict_id] = d
     prompt_files = (FONTS + (MALS if letter_panes else []) + [RESTBL]) if args.prompts else []
     ai_packs = [pack for packs, *_ in AI_FIXES for pack in packs]
-    originals = {path: read(path) for path in [ARCHIVE] + prompt_files + ai_packs}
+    translations = {}
+    if args.arabic:
+        english = [p for p in MALS if p.startswith('Mals/USen.')]
+        if len(english) != 1:
+            ap.error('expected one current USen archive')
+        for path in (ARCHIVE, 'Font/Font.Nin_NX_NVN.bfarc.zs', english[0]):
+            data = (args.arabic / Path(path).stem).read_bytes()
+            base = read(path)
+            if not data.startswith(b'SARC') or len(data) > zstd.get_frame_info(base).decompressed_size:
+                ap.error(f'{path}: expected a SARC fitting the original resource budget')
+            # Verify the container before merging the frame fix or drawing prompt glyphs.
+            if not sarc_members(data):
+                ap.error(f'{path}: empty Arabic archive')
+            translations[path] = data
+    originals = {path: read(path) for path in dict.fromkeys([ARCHIVE] + prompt_files + ai_packs + list(translations))}
 if args.archive:   # a mod's copy (runtime/romfs.c layout_overlay); its frame may carry no dictionary or content size
     originals[ARCHIVE] = args.archive.read_bytes()
 raw = originals[ARCHIVE]
@@ -500,8 +517,9 @@ if args.archive and info.dictionary_id and dictionary is None:
     raise SystemExit(f'--archive {args.archive}: compressed with dictionary {info.dictionary_id}, which '
                      f'Pack/ZsDic.pack.zs lacks')
 original = zstd.decompress(raw, zstd_dict=dictionary) if dictionary else zstd.decompress(raw)
+assert args.archive or len(original) == info.decompressed_size
+original = translations.get(ARCHIVE, original)
 blarc = bytearray(original)
-assert args.archive or len(blarc) == info.decompressed_size
 assert blarc[:4] == b'SARC', f'{args.archive or ARCHIVE}: not a SARC archive'
 members = sarc_members(blarc)
 patched, skipped = {}, []   # skipped: the edits a mod's archive (--archive) has other values for
@@ -532,16 +550,17 @@ if args.aspect:
 diff = [i for i in range(len(original)) if original[i] != blarc[i]]
 touched = [members[m] for m in (*MEMBERS, *layout) if m in members]
 assert (diff or args.archive) and all(any(lo <= i < hi for lo, hi in touched) for i in diff), diff
-outputs = {ARCHIVE: bytes(blarc)}   # RomFS path -> new contents (before compression)
+outputs = {**translations, ARCHIVE: bytes(blarc)}   # RomFS path -> new contents (before compression)
 prompts = None
 if args.prompts:
-    sizes = {ARCHIVE: len(original)}   # RomFS path -> size of the original's contents
+    sizes = {p: zstd.get_frame_info(originals[p]).decompressed_size for p in translations}
+    sizes[ARCHIVE] = len(original)   # RomFS path -> size of the original's contents
 
     def unpack(path):
         frame = zstd.get_frame_info(originals[path])
         data = zstd.decompress(originals[path], zstd_dict=dictionaries.get(frame.dictionary_id))
         sizes[path] = len(data)
-        return data
+        return translations.get(path, data)
     archives = {path: unpack(path) for path in FONTS}
     text = sarc_members(archives[icons.TEXT_ARCHIVE])
     missing = [name for name in icons.TEXT_FONTS if name not in text]

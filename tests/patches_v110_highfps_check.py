@@ -83,6 +83,8 @@ def gating_check(work, table):
 #include <string.h>
 static _Alignas(16) unsigned char test_page[4096];
 static int real_on, climb_on, high_on;
+// The 1.1.0 table has no Arabic sites and must never query a 1.4.3 overlay.
+static int romfs_arabic_installed(void) { abort(); }
 static const char *cfg_get(const char *e) {
  if (!strcmp(e,"TOTK_REALTIME")) return real_on<0?NULL:real_on?"1":"0";
  if (!strcmp(e,"TOTK_CLIMB_FIX")) return climb_on<0?NULL:climb_on?"1":"0";

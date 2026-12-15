@@ -491,6 +491,28 @@ class PromptsTest(unittest.TestCase):
         return [(self.romfs[v], style, out, summary) for (v, style), (out, summary) in self.outs.items()
                 if style in styles]
 
+    def test_arabic_inputs_survive_prompt_edits(self):
+        romfs = self.romfs['v143']
+        folder = self.base / 'arabic'
+        folder.mkdir()
+        us = romfs.mals[1]
+        for path in (romfs.common, DEFAULT_FONT, us):
+            data = romfs.contents[path]
+            if path == DEFAULT_FONT:
+                data = data.replace(sarc_files(data)['fnt/rest.bin'], b'Z' * 700)
+            if path == us:
+                data = data.replace(sarc_files(data)['LayoutMsg/Other_00.msbt'], msbt({'T_A_00': '\u0628'}))
+            (folder / Path(path).stem).write_bytes(data)
+        for style in ('plain', 'xbox', 'xbox-label'):
+            out = folder / style
+            flags = [] if style == 'plain' else ['--prompts', style]
+            proc = romfs.run(out, '--arabic', str(folder), *flags)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(sarc_files(romfs.read(out, DEFAULT_FONT))['fnt/rest.bin'], b'Z' * 700)
+            self.assertEqual(sarc_files(romfs.read(out, us))['LayoutMsg/Other_00.msbt'], msbt({'T_A_00': '\u0628'}))
+            self.assertEqual(romfs.read(out, romfs.common), romfs.read(self.outs['v143', style][0], romfs.common))
+        self.assertNotEqual(self.romfs['v121'].run(folder / 'old', '--arabic', str(folder)).returncode, 0)
+
     def test_plain_overlay_has_only_the_frame_rate_patch(self):
         for romfs, _, out, summary in self.each(('plain',)):
             with self.subTest(version=romfs.version, style="plain"):

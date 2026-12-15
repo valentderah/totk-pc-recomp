@@ -738,6 +738,11 @@ class Emitter:
                 # a call that writes no x30, the whole Cpu current before it and read back after it: the stub saves and
                 # restores x30 itself, and the callback may change any register through exlaunch's hook context
                 # exlaunch's hook impl saves no NZCV: the callback sees the flags and the site goes on with its own
+                if r.target == 'arabic':
+                    # Like an inline plugin hook, but the host wrapper makes the original call itself.
+                    off = a - self.mod.base
+                    return (f'{give(i)}{spill}extern void rt_arabic(Cpu *, uint64_t, unsigned); '
+                            f'rt_arabic(c, {hx(self.mod.base)}, {hx(off)});{reload}{take(i)}')
                 refs.add(r.target)
                 self.stats['plugin_hook_calls'] += 1
                 return f'{give(i)}{spill}{fname(r.target)}(c);{reload}{take(i)}'
