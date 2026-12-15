@@ -646,9 +646,9 @@ static void row_hud_width(void) {
 }
 
 // The 3D scene upscaler (vk_dlaa.c): off, NVIDIA DLSS, AMD FSR 3.1, AMD FSR 4 or DittoSR. An engine that cannot run
-// here is left out of the steps, and the note under the value says why; a totk.ini that names it anyway shows it,
-// with the same note. FSR 4 and DittoSR are Windows only (their libraries are Windows DLLs): elsewhere they are left
-// out without a note.
+// here is left out of the steps; a totk.ini that names it anyway shows it, with a note saying why. Only the engine
+// in use gets a note (the others' missing libraries are no one's business until one is picked). FSR 4 and DittoSR
+// are Windows only (their libraries are Windows DLLs): elsewhere they are left out without a note.
 // Returns the value the settings name ("off", "dlss", "fsr3", "fsr4", "dittosr"; without scene_upscaler, dlaa = 1 is
 // "dlss").
 // The note for an engine that cannot run here, from vk_upscaler_missing's reason.
@@ -675,7 +675,8 @@ static const char *row_scene_upscaler(void) {
     int n = 0, cur = -1;
     for (int i = 0; i < N; i++) {
         int why = vk_upscaler_missing(engines[i]);
-        if (why && (why != UPSCALER_MISSING_OS || !strcmp(now, all[i]))) {
+        // (a note only for the engine in use: the others' missing libraries would otherwise show under every value)
+        if (why && !strcmp(now, all[i])) {
             UiTextId t = scene_upscaler_note(engines[i], why);
             size_t k = strlen(note);
             snprintf(note + k, sizeof note - k, "%s%s", k ? "; " : "", menu_text(t));
