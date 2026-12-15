@@ -98,13 +98,6 @@ void icon_draw(struct nk_command_buffer *c, Icon icon, struct nk_rect r, struct 
         rect(&p, 0.16f, 0.74f, 0.84f, 0.90f, 0.08f);
         break;
     }
-    case ICON_MENU:
-        for (int i = 0; i < 3; i++) {
-            float v = 0.26f + 0.24f * (float)i;
-            dot(&p, 0.16f, v, 0.06f);
-            line(&p, 0.32f, v, 0.88f, v);
-        }
-        break;
     case ICON_ADVANCED: {
         static const float knob[3] = {0.34f, 0.68f, 0.48f};
         for (int i = 0; i < 3; i++) {

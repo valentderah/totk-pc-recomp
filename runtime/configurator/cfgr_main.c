@@ -25,7 +25,7 @@
 #endif
 
 static const char *const kTabs[CR_TAB_COUNT] = {"screen", "game", "sound", "controls", "amiibo",
-                                                "menu", "advanced", "mods", "expert", "other"};
+                                                "advanced", "mods", "expert", "other"};
 static const char *const kPresets[PRESET_COUNT] = {"current", "defaults", "quality", "performance", "potato", "deck"};
 
 static void usage(void) {

@@ -1016,15 +1016,14 @@ static void draw_other(void) {
 
 static const char *tab_name(int t) {
     static const UiTextId ids[CR_TAB_COUNT] = {UI_MENU_TAB_SCREEN, UI_MENU_TAB_GAME, UI_MENU_TAB_SOUND,
-                                               UI_MENU_TAB_CONTROLS, UI_MENU_TAB_AMIIBO, UI_MENU_TAB_MENU,
-                                               UI_MENU_TAB_ADVANCED, UI_MENU_TAB_MODS, UI_CFG_TAB_EXPERT,
-                                               UI_CFG_TAB_OTHER};
+                                               UI_MENU_TAB_CONTROLS, UI_MENU_TAB_AMIIBO, UI_MENU_TAB_ADVANCED,
+                                               UI_MENU_TAB_MODS, UI_CFG_TAB_EXPERT, UI_CFG_TAB_OTHER};
     return cr_text(ids[t]);
 }
 
 static Icon tab_icon(int t) {
     static const Icon icons[CR_TAB_COUNT] = {ICON_SCREEN, ICON_GAME, ICON_SOUND, ICON_CONTROLS, ICON_AMIIBO,
-                                             ICON_MENU, ICON_ADVANCED, ICON_MODS, ICON_EXPERT, ICON_OTHER};
+                                             ICON_ADVANCED, ICON_MODS, ICON_EXPERT, ICON_OTHER};
     return icons[t];
 }
 
