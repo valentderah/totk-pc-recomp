@@ -10265,6 +10265,11 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
     [UI_MENU_PREWARM_XLATE_DESC] = "Số luồng dịch các bộ đổ bóng đã biết khi khởi động; Tự động lấy một nửa số luồng CPU, tối đa 16.",
     [UI_MENU_GPL] = "Thư viện đường ống đồ họa",
     [UI_MENU_GPL_DESC] = "Dùng phần mở rộng thư viện đường ống của Vulkan; hãy tắt nếu trình điều khiển của bạn hoạt động sai với nó.",
+    [UI_MENU_PIPE_FAST_ONLY] = "Đường ống nhanh",
+    [UI_MENU_PIPE_FAST_ONLY_DESC] = "Dựng mỗi đường ống đồ họa thành liên kết nhanh của các thư viện giai đoạn thay vì bản dựng "
+                                    "tối ưu: bước dựng trước giảm từ 37 giây xuống 2,9 giây trên GPU AMD đã cho ra những con số "
+                                    "này, hình ảnh và tốc độ khung hình không đổi. Với bộ nhớ đệm đường ống đã ấm, khởi động "
+                                    "có thể chậm hơn.",
     [UI_MENU_ASTC] = "Giải mã họa tiết ASTC", [UI_MENU_ASTC_DESC] = "Nơi giải mã họa tiết ASTC đã nén.",
     [UI_MENU_ASTC_AUTO] = "Tự động", [UI_MENU_ASTC_GPU] = "Bộ đổ bóng GPU", [UI_MENU_ASTC_NATIVE] = "Gốc",
     [UI_MENU_ASTC_CPU] = "CPU",
