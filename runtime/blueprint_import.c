@@ -401,6 +401,36 @@ static int find_fav_by_shape(uint64_t anchor, uint32_t *out) {
     return fav_by_shape_in(anchor > radius ? anchor - radius : 0, anchor + radius, out);
 }
 
+// The newest entry of the live Index array at `at`, repairing it in guest memory first when it is nearly but not quite a
+// permutation (bp_normalize_ages). -1 when it cannot be read or is not the Index array.
+static int settle_live_ages(uint64_t at, uint32_t fav_bits) {
+    int32_t live[N];
+    if (!at || !guest_read(at, live, sizeof live)) return -1;
+    int in[N], fixed[N];
+    for (int i = 0; i < N; i++) in[i] = live[i];
+    const int r = bp_normalize_ages(in, fav_bits, fixed);
+    if (r < 0) return -1;
+    if (r > 0) {
+        int32_t w[N];
+        char was[N * 4], now[N * 4];
+        int a = 0, b = 0;
+        for (int i = 0; i < N; i++) {
+            w[i] = fixed[i];
+            a += snprintf(was + a, sizeof was - (size_t)a, "%s%d", i ? "," : "", (int)live[i]);
+            b += snprintf(now + b, sizeof now - (size_t)b, "%s%d", i ? "," : "", fixed[i]);
+        }
+        if (!guest_write(at, w, sizeof w)) {
+            rt_log("blueprint: Index at %#llx is not a permutation and cannot be rewritten", (unsigned long long)at);
+            return -1;
+        }
+        rt_log("blueprint: Index at %#llx was not a permutation (the game reordered the history); renumbered in the "
+               "order the page shows: [%s] -> [%s]", (unsigned long long)at, was, now);
+    }
+    for (int i = 0; i < N; i++)
+        if (fixed[i] == 0) return i;
+    return -1;
+}
+
 // The position the save's Index array calls 0 (the card drawn first), or -1 when it cannot be read.
 //
 // Every save slot has its own Index array, and only one of them belongs to the save the game has loaded; the others are
@@ -413,21 +443,11 @@ static int newest_position_from_save(void) {
     // and silently falls back to replacing the first card. Reading the live array directly is both faster and correct
     // for a run of successive imports.
     if (g_ages_at) {
-        int32_t live[N];
-        if (guest_read(g_ages_at, live, sizeof live)) {
-            int newest = -1;
-            uint32_t seen = 0;
-            int ok = 1;
-            for (int i = 0; i < N; i++) {
-                if (live[i] < 0 || live[i] >= N || (seen >> live[i] & 1u)) { ok = 0; break; }
-                seen |= 1u << live[i];
-                if (live[i] == 0) newest = i;
-            }
-            if (ok && newest >= 0) {
-                rt_log("blueprint: Index: cached live array at %#llx, newest entry %d",
-                       (unsigned long long)g_ages_at, newest);
-                return newest;
-            }
+        const int newest = settle_live_ages(g_ages_at, g_fav_bits);
+        if (newest >= 0) {
+            rt_log("blueprint: Index: cached live array at %#llx, newest entry %d", (unsigned long long)g_ages_at,
+                   newest);
+            return newest;
         }
         // The address went stale (the save was reloaded): re-locate it below.
         g_ages_at = 0;
@@ -517,18 +537,13 @@ static int newest_position_from_save(void) {
                 if (hash != 0xD27F8651u || (uint64_t)off + 4 + 4 * N > (uint64_t)id.size) continue;
                 if (rd32(d + off) != N) continue;
                 memcpy(ages, d + off + 4, sizeof ages);
-                uint32_t seen = 0;
-                int ok = 1;
-                for (int i = 0; i < N; i++) {
-                    if (ages[i] < 0 || ages[i] >= N || (seen >> ages[i] & 1u)) {
-                        ok = 0;
-                        break;
-                    }
-                    seen |= 1u << ages[i];
-                }
-                if (!ok) continue;
+                // A permutation, or one bp_normalize_ages can repair: a save written after the game reordered the
+                // history on its own holds a repeated age, and refusing it made every later import fail.
+                int in[N], fixed[N];
+                for (int i = 0; i < N; i++) in[i] = ages[i];
+                if (bp_normalize_ages(in, 0, fixed) < 0) continue;
                 for (int i = 0; i < N; i++)
-                    if (ages[i] == 0) found = i;
+                    if (fixed[i] == 0) found = i;
             }
         }
         free(d);
@@ -549,11 +564,52 @@ static int newest_position_from_save(void) {
     g_ages_at = best_ages_at;
     g_fav_bits = best_fav_bits;
     g_fav_seen = best_fav_seen;
+    if (g_ages_at) {
+        // The file located the live array; the live array decides, repaired if the game left it out of order.
+        const int newest = settle_live_ages(g_ages_at, g_fav_bits);
+        if (newest >= 0) best = newest;
+        else g_ages_at = 0;
+    }
     rt_log("blueprint: Index: newest entry %d, live array %s%#llx, %d favorite(s)%s", best,
            best_ages_at ? "at " : "not in guest memory ", (unsigned long long)best_ages_at,
            __builtin_popcount(best_fav_bits),
            best_fav_seen ? "" : " (the save carries no IsFavorite array)");
     return best;
+}
+
+// The repair for an Index that is no longer a permutation (blueprint_import.h). Ranks by (age, favourite last, entry), so
+// the cards keep the order the page draws them in and only the tied / skipped ages are renumbered.
+int bp_normalize_ages(const int ages[BP_SLOTS], uint32_t fav_bits, int normalized[BP_SLOTS]) {
+    if (!ages || !normalized) return -1;
+    int count[BP_SLOTS] = {0};
+    int dups = 0;
+    for (int i = 0; i < BP_SLOTS; i++) {
+        if (ages[i] < 0 || ages[i] >= BP_SLOTS) return -1;   // not the Index array, or damaged beyond a reorder
+        if (count[ages[i]]++) dups++;
+    }
+    if (dups > BP_NORMALIZE_MAX_DUP) return -1;
+    if (!dups) {
+        for (int i = 0; i < BP_SLOTS; i++) normalized[i] = ages[i];
+        return 0;
+    }
+    int order[BP_SLOTS];
+    for (int i = 0; i < BP_SLOTS; i++) order[i] = i;
+    // Insertion sort: 30 entries, and a stable, obvious order matters more than speed here.
+    for (int i = 1; i < BP_SLOTS; i++) {
+        const int e = order[i];
+        int j = i - 1;
+        while (j >= 0) {
+            const int o = order[j];
+            const int fe = (int)((fav_bits >> e) & 1u), fo = (int)((fav_bits >> o) & 1u);
+            const int after = ages[o] > ages[e] || (ages[o] == ages[e] && (fo > fe || (fo == fe && o > e)));
+            if (!after) break;
+            order[j + 1] = o;
+            j--;
+        }
+        order[j + 1] = e;
+    }
+    for (int rank = 0; rank < BP_SLOTS; rank++) normalized[order[rank]] = rank;
+    return 1;
 }
 
 // The history rotation a new creation causes (blueprint_import.h). Kept free of save-memory access so the rule can be
