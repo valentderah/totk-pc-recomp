@@ -401,17 +401,22 @@ static int backup_cmp(const void *a, const void *b) {
     return x == y ? strcmp(a, b) : x < y ? -1 : 1;
 }
 
-// The backups' folder names (digits first), sorted: oldest first, as rotate_backup names them in creation order.
-static int backup_names(char (*names)[48]) {
-    int n = 0;
+// A restored archive can contain more than 64 backups. Include every valid name when picking the newest
+// and pruning, regardless of the order the filesystem returns them in.
+typedef char BackupName[48];
+static BackupName *backup_names(int *count) {
     Listing l;
     list_dir(backup_root, &l);
+    BackupName *names = calloc((size_t)l.n + 1, sizeof *names);
+    need(names != NULL, "save backup names");
+    int n = 0;
     for (int i = 0; i < l.n; i++)
-        if (l.e[i].kind == PLAT_FS_DIR && n < 64 && backup_name(l.e[i].name))
+        if (l.e[i].kind == PLAT_FS_DIR && backup_name(l.e[i].name))
             strcpy(names[n++], l.e[i].name);
     listing_free(l.e, l.n);
     qsort(names, (size_t)n, sizeof *names, backup_cmp);
-    return n;
+    *count = n;
+    return names;
 }
 
 // Move old to save-backup/<UTC time> and delete all backups but the newest SAVE_BACKUPS. The name always sorts after
@@ -419,8 +424,8 @@ static int backup_names(char (*names)[48]) {
 // time and the next -NNN suffix. A name that sorted lower would be the first one pruned, losing the backup just made.
 static void rotate_backup(void) {
     if (!exists(old_root)) return;
-    static char names[64][48];
-    int n = backup_names(names);
+    int n;
+    BackupName *names = backup_names(&n);
     uint64_t ns = plat_unix_time_ns();
     struct tm t;
     plat_gmtime((int64_t)(ns / 1000000000u), &t);
@@ -437,12 +442,14 @@ static void rotate_backup(void) {
         remove_tree(old_root);
     }
     free(dst);
-    n = backup_names(names);
+    free(names);
+    names = backup_names(&n);
     for (int i = 0; i + SAVE_BACKUPS < n; i++) {
         char *p = join(backup_root, names[i]);
         remove_tree(p);
         free(p);
     }
+    free(names);
 }
 
 // The newest save: the finished commit waiting to be swapped in, else the committed save.
@@ -2402,6 +2409,14 @@ static void probe_save_tx(const uint64_t *uid) {
     char *renamed = join(backup_root, "20000101-000000-000-manual");
     make_dirs(manual);
     make_dirs(renamed);
+    // A restored archive may contain more automatic backups than one directory listing batch.
+    for (int i = 0; i < 70; i++) {
+        char name[48];
+        snprintf(name, sizeof name, "20000101-000000-%03d", i);
+        char *path = join(backup_root, name);
+        make_dirs(path);
+        free(path);
+    }
 
     // a Commit writes the changed file and links the unchanged one to the committed save it replaces
     int kept = committed;
@@ -2416,11 +2431,15 @@ static void probe_save_tx(const uint64_t *uid) {
     free(renamed);
 
     // a Commit that changed no byte (the game rewrites its files at start) makes no new save and no backup
-    static char backups_before[64][48], backups_after[64][48];
-    int nbefore = backup_names(backups_before);
-    CHECK(tx_write(a, committed) && tx_commit() == 0 && tx_read_committed("tx_a.sav") == committed &&
-          backup_names(backups_after) == nbefore && !memcmp(backups_before, backups_after, sizeof backups_before),
+    int nbefore, nafter;
+    BackupName *before = backup_names(&nbefore);
+    CHECK(tx_write(a, committed) && tx_commit() == 0 && tx_read_committed("tx_a.sav") == committed,
+          "Commit of unchanged bytes");
+    BackupName *after = backup_names(&nafter);
+    CHECK(nafter == nbefore && !memcmp(before, after, (size_t)nbefore * sizeof *before),
           "a Commit of unchanged bytes made a backup");
+    free(before);
+    free(after);
 
     // the background commit: a write right after Commit waits for it and stays out of it; an Unmount right after
     // Commit waits for it and keeps it
