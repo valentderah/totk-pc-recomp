@@ -455,6 +455,27 @@ static unsigned ready_number(const char *name) {
     return n > 0xffffffffu ? 0 : (unsigned)n;
 }
 
+// Sequence zero is not recoverable. Before reusing low numbers, make sure no older directory
+// can outrank them. If the last commit still waits, rename it atomically so either name recovers it.
+static int restart_ready_sequence(void) {
+    Listing l;
+    int bad = list_dir(tx_root, &l);
+    for (int i = 0; i < l.n && !bad; i++) {
+        unsigned n = ready_number(l.e[i].name);
+        if (l.e[i].kind == PLAT_FS_DIR && n && (!*ready_root || n != ready_seq)) bad = 1;
+    }
+    listing_free(l.e, l.n);
+    if (bad) return -1;
+    if (*ready_root) {
+        char first[1100];
+        snprintf(first, sizeof first, "%s/ready-0000000001", tx_root);
+        if (move_dir(ready_root, first, MOVE_TRIES)) return -1;
+        snprintf(ready_root, sizeof ready_root, "%s", first);
+    }
+    ready_seq = *ready_root ? 1 : 0;
+    return 0;
+}
+
 // Startup: the newest finished commit into ready_root; the older ones, which it supersedes, are deleted.
 static void ready_scan(void) {
     Listing l;
@@ -541,6 +562,11 @@ static uint32_t save_commit_locked(void) {
         rt_log("fs commit save: %d files, none changed, in %.0f ms%s", nfiles, (plat_now_ns() - t0) / 1e6,
                waits ? "; the newest save waits in save-tx" : "");
         return 0;
+    }
+    if (ready_seq == 0xffffffffu && restart_ready_sequence()) {
+        rt_log("fs: save commit: cannot restart the ready sequence; the newest save is unchanged");
+        remove_tree(new_root);
+        return FS_R_INVALID_ARGUMENT;
     }
     char ready[1100];
     snprintf(ready, sizeof ready, "%s/ready-%010u", tx_root, ready_seq + 1);
@@ -2336,10 +2362,31 @@ static void probe_save_tx(const uint64_t *uid) {
     probe_restart(uid);
     CHECK(tx_read(a) == 1 && tx_read("save:/tx_c.sav") == -1, "an uncommitted write survived a restart");
 
-    // committed changes survive a restart; an Unmount without Commit drops changes
-    CHECK(tx_write(a, 3) && tx_write(b, 3) && tx_commit() == 0, "Commit of generation 3");
+    // Recover the highest valid sequence. Interrupt the next commit just after its ready rename.
+    char *last = join(tx_root, "ready-4294967295");
+    CHECK(!move_dir(save_root, last, MOVE_TRIES), "stage the last ready sequence");
+    probe_restart(uid);
+    CHECK(tx_write(a, 3) && tx_write(b, 3), "write generation 3");
+    tx_crash_at = 4;   // two files, staging complete, ready rename
+    tx_commit();
+    CHECK(tx_dead && *ready_root, "interrupt generation 3 at the commit point");
     probe_restart(uid);
     CHECK(tx_read(a) == 3 && tx_read(b) == 3, "a commit lost in a restart");
+
+    // A still-pending commit must also survive a restart immediately after renumbering.
+    CHECK(!move_dir(save_root, last, MOVE_TRIES), "stage a pending last sequence");
+    ready_scan();
+    char *stale = join(tx_root, "ready-0000000008");
+    CHECK(!plat_fs_mkdir(stale) && restart_ready_sequence() && exists(last),
+          "refuse to renumber past another pending commit");
+    CHECK(!remove_tree(stale) && !restart_ready_sequence() && ready_seq == 1 && exists(ready_root),
+          "renumber the only pending commit");
+    free(stale);
+    free(last);
+    probe_restart(uid);
+    CHECK(tx_read(a) == 3 && tx_read(b) == 3, "renumbering lost the pending commit");
+
+    // An Unmount without Commit drops changes.
     CHECK(tx_write(a, 4), "write before Unmount");
     CALL(S_UNMOUNT, U("save"));
     CHECK(RES(S_MOUNT_SAVE, U("save"), U(uid)) == 0 && tx_read(a) == 3, "Unmount without Commit kept the change");
