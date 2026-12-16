@@ -45,6 +45,18 @@ enum BpImport {
 // this arithmetic can, and it is the part that decides what the player sees.
 int bp_rotate_ages(const int ages[BP_SLOTS], uint32_t fav_bits, int rotated[BP_SLOTS]);
 
+// After an import, a later save has been seen holding an Index that is no longer a permutation: two entries with the same
+// age and one age missing (a 0.5.1 save, 2026-11-30: 26 twice, 28 absent, after the game reordered the history on its
+// own). bp_rotate_ages refuses such an array, so every later import failed with "the Autobuild history is not in memory".
+//
+// bp_normalize_ages turns an array that is NEARLY a permutation back into one, keeping the order the page shows: entries
+// are ranked by their age, a tie puts the non-favourite first (the favourites sit at the old end) and then the lower
+// entry. Returns 0 when ages already is a permutation (normalized is a copy), 1 when it was repaired, and -1 when it is
+// too far from one to be the Index array (an age outside 0..BP_SLOTS-1, or more than BP_NORMALIZE_MAX_DUP repeats) - in
+// which case nothing must be written. Pure, like bp_rotate_ages, so the rule is testable without a running game.
+#define BP_NORMALIZE_MAX_DUP 3
+int bp_normalize_ages(const int ages[BP_SLOTS], uint32_t fav_bits, int normalized[BP_SLOTS]);
+
 // Adds the blueprint in the file at path as the newest draft of the Autobuild history. The write happens at once, in
 // guest memory; the caller must not call it while the game saves (it would be harmless but the game may overwrite it
 // with the same data). The page calls it only when the player presses its import row.
