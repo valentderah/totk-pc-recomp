@@ -147,6 +147,7 @@ typedef struct { uint64_t base, size; uint32_t state, attr, perm, ipc, device, p
 void mem_init(void);                                       // reserve every region; on a collision re-run the process
                                                            // (up to 20 times, TOTK_REEXEC), then fatal
 const RtGuestLayout *mem_layout(void);
+void mem_reserve_fixed(uint64_t base, uint64_t size, const char *what);   // startup only: may re-run the process
 uint32_t mem_set_heap_size(uint64_t size, uint64_t *addr);                      // 0x01
 uint32_t mem_set_permission(uint64_t a, uint64_t n, uint32_t perm);             // 0x02
 extern int mem_plugin_writes;   // plugin_init.c plugins_start: a mod plugin is on; read-only module data stays writable
@@ -231,7 +232,7 @@ const char *ldr_describe(uint64_t a, char *buf, int n);    // "main+0x1234 (symb
 const char *ldr_label(uint64_t a, int *plugin);            // the name of the module holding a ("main", "plugin0 (<mod>)"),
                                                            // NULL outside every module; plugin: it is a mod's plugin
 int ldr_plugin_count(void);                                // mod plugins loaded
-uint64_t ldr_nso_size(const char *dir, const char *file);   // image size of an ExeFS NSO (SHA-256 checked)
+uint64_t ldr_nso_size(const char *dir, const char *file, int early);   // verified size; early returns 0 on read/hash failure
 void ldr_map_image(const char *dir, const char *file, uint64_t base, uint64_t *text_end, uint64_t *data_off);
                                                            // its segments at base (reserved by the caller), not
                                                            // linked: the plugin service run's rtld (plugin_init.c)
@@ -420,6 +421,7 @@ const RtConfig *rt_config(void);
 void rt_boot_event(const char *what, Cpu *c, const char *detail);   // checkpoint log; "nvn" ends --boot
 void rt_boot(void);                                        // boot.c
 void rt_boot_plugin_init(void);                            // boot.c: --plugin-init, the plugin service run
+void plugins_reserve_rtld(void);                           // plugin_init.c: after path selection, before the loading window
 void plugin_init_setup(void);                              // plugin_init.c: before ldr_load
 void plugin_init_run(Cpu *c, const RtLoaded *sdk);         // plugin_init.c: from the module-init callback; exits
 void plugins_setup(void);                                  // plugin_init.c: rt_boot, before ldr_load; nothing

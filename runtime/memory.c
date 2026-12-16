@@ -330,6 +330,10 @@ static void reexec_or_fail(const char *what) {
     plat_reexec();
 }
 
+void mem_reserve_fixed(uint64_t base, uint64_t size, const char *what) {
+    if (!reserve_at(base, size, 0)) reexec_or_fail(what);
+}
+
 void mem_init(void) {
     if (L.pool) return;
     // Fixed window: modules, kernel region, host-function addresses.
@@ -337,9 +341,9 @@ void mem_init(void) {
     mods_hi = align_up(rt_layout[rt_layout_count - 1].base + rt_layout[rt_layout_count - 1].size, 0x10000);
     if (mods_hi > RT_KERNEL_BASE) rt_fatal("memory: modules end at %#llx, inside the kernel region",
                                            (unsigned long long)mods_hi);
-    if (!reserve_at(mods_lo, mods_hi - mods_lo, 0)) reexec_or_fail("the module window");
-    if (!reserve_at(RT_KERNEL_BASE, RT_KERNEL_SIZE, 0)) reexec_or_fail("the kernel region");
-    if (!reserve_at(RT_HOSTFN_BASE, RT_HOSTFN_SIZE, 0)) reexec_or_fail("the host-function window");
+    mem_reserve_fixed(mods_lo, mods_hi - mods_lo, "the module window");
+    mem_reserve_fixed(RT_KERNEL_BASE, RT_KERNEL_SIZE, "the kernel region");
+    mem_reserve_fixed(RT_HOSTFN_BASE, RT_HOSTFN_SIZE, "the host-function window");
 
     // totk.ini is read here, once the fixed windows are claimed and before the first setting: the stack and heap block
     // below and the pool size depend on the texture heap extra, which reads tex_heap_extra_mb, mods_dir and
