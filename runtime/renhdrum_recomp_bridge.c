@@ -385,6 +385,8 @@ static struct {
 
     /* SDL3 audio */
     void (*pump_events)(void);
+    const char *(*get_error)(void);
+    const char *(*get_audio_driver)(void);
     uint32_t *(*get_playback_devs)(int *);
     const char *(*get_dev_name)(uint32_t);
     int (*get_dev_format)(uint32_t, void *, int *);
@@ -452,6 +454,8 @@ static void init_sdl(void) {
         rh_load_proc(&sdl.hid_free_enumeration, m, "SDL_hid_free_enumeration");
 
         rh_load_proc(&sdl.pump_events, m, "SDL_PumpEvents");
+        rh_load_proc(&sdl.get_error, m, "SDL_GetError");
+        rh_load_proc(&sdl.get_audio_driver, m, "SDL_GetCurrentAudioDriver");
         rh_load_proc(&sdl.get_playback_devs, m, "SDL_GetAudioPlaybackDevices");
         rh_load_proc(&sdl.get_dev_name, m, "SDL_GetAudioDeviceName");
         rh_load_proc(&sdl.get_dev_format, m, "SDL_GetAudioDeviceFormat");
@@ -871,6 +875,9 @@ typedef struct RhDsSlot {
     int64_t next_audio_retry_us;
     int64_t next_audio_check_us;
     void *bt_hid;
+    void *usb_hid;
+    int usb_effect_warned;
+    int audio_logged;
     HANDLE bt_thread;
     volatile LONG bt_run;
     volatile LONG bt_warned;
@@ -1069,6 +1076,24 @@ static void SDLCALL ds_audio_stream_cb(void *userdata, void *stream, int additio
     while (frames_needed > 0) {
         int cur_frames = frames_needed < DS_CHUNK_FRAMES ? frames_needed : DS_CHUNK_FRAMES;
         rh_ds_render_slot_frames(slot_idx, chunk, cur_frames);
+        if (slot_idx >= 0 && slot_idx < RH_MAX_PADS && !rh_ds_slots[slot_idx].audio_logged) {
+            float vcm_peak = 0.0f, spk_peak = 0.0f;
+            for (int f = 0; f < cur_frames; f++) {
+                float a0 = chunk[f * 4 + 0]; if (a0 < 0.0f) a0 = -a0;
+                float a1 = chunk[f * 4 + 1]; if (a1 < 0.0f) a1 = -a1;
+                float a2 = chunk[f * 4 + 2]; if (a2 < 0.0f) a2 = -a2;
+                float a3 = chunk[f * 4 + 3]; if (a3 < 0.0f) a3 = -a3;
+                if (a0 > spk_peak) spk_peak = a0;
+                if (a1 > spk_peak) spk_peak = a1;
+                if (a2 > vcm_peak) vcm_peak = a2;
+                if (a3 > vcm_peak) vcm_peak = a3;
+            }
+            if (vcm_peak > 0.001f || spk_peak > 0.001f) {
+                rh_ds_slots[slot_idx].audio_logged = 1;
+                hos_log("renhdrum: dualsense audio active (first non-zero haptics: vcm_peak=%.3f, spk_peak=%.3f)",
+                        vcm_peak, spk_peak);
+            }
+        }
         if (sdl.put_audio_data) {
             sdl.put_audio_data(stream, chunk, cur_frames * bytes_per_frame);
         }
@@ -1138,6 +1163,45 @@ static void rh_game_audio_sync_all(void) {
     for (int i = 0; i < RH_MAX_PADS; i++) {
         rh_ds_sync_game_audio_slot(i);
     }
+}
+
+static int rh_ds_send_usb_effects(RhDsSlot *slot, void *joy, const uint8_t blk[RENHDRUM_DS5_EFFECTS_SIZE]) {
+    if (!slot || !blk) return 0;
+    if (joy && sdl.send_effect && sdl_ok(sdl.send_effect(joy, blk, RENHDRUM_DS5_EFFECTS_SIZE))) {
+        return 1;
+    }
+    if (!slot->usb_hid && sdl.hid_write) {
+        char path[512];
+        uint16_t vid = 0, pid = 0;
+        AcquireSRWLockShared(&slot->lock);
+        memcpy(path, slot->hid_path, sizeof(path));
+        vid = slot->vid;
+        pid = slot->pid;
+        ReleaseSRWLockShared(&slot->lock);
+        void *hid = rh_open_hid_by_path_or_enum(path, vid, pid);
+        if (hid) {
+            AcquireSRWLockExclusive(&slot->lock);
+            if (!slot->usb_hid) {
+                slot->usb_hid = hid;
+                hid = NULL;
+            }
+            ReleaseSRWLockExclusive(&slot->lock);
+            if (hid && sdl.hid_close) sdl.hid_close(hid);
+        }
+        if (!slot->usb_effect_warned) {
+            slot->usb_effect_warned = 1;
+            const char *err = sdl.get_error ? sdl.get_error() : "";
+            hos_log("renhdrum: dualsense send_effect failed (%s); direct hidraw USB report 0x02 %s",
+                    err ? err : "", slot->usb_hid ? "active" : "unavailable");
+        }
+    }
+    if (slot->usb_hid && sdl.hid_write) {
+        uint8_t rep48[1 + RENHDRUM_DS5_EFFECTS_SIZE];
+        rep48[0] = 0x02;
+        memcpy(rep48 + 1, blk, RENHDRUM_DS5_EFFECTS_SIZE);
+        return sdl.hid_write(slot->usb_hid, rep48, sizeof(rep48)) >= 0 ? 1 : 0;
+    }
+    return 0;
 }
 
 static int rh_has_hd_haptics_api(void) {
@@ -1246,21 +1310,21 @@ static void rh_ds_sync_hd_haptics_slot(int slot_idx) {
         AcquireSRWLockExclusive(&slot->dsp_lock);
         memset(slot->bt_effect_set, 0, sizeof(slot->bt_effect_set));
         ReleaseSRWLockExclusive(&slot->dsp_lock);
-        if (rh.hd_trigger_block && sdl.send_effect) {
+        if (rh.hd_trigger_block) {
             for (int is_right = 0; is_right <= 1; is_right++) {
                 uint8_t blk[RENHDRUM_DS5_EFFECTS_SIZE];
                 if (rh.hd_trigger_block(is_right, NULL, blk) == RENHDRUM_OK) {
-                    sdl.send_effect(joy, blk, RENHDRUM_DS5_EFFECTS_SIZE);
+                    rh_ds_send_usb_effects(slot, joy, blk);
                 }
             }
         }
     }
     ReleaseSRWLockExclusive(&slot->tri_lock);
 
-    if (open_speaker && rh.hd_speaker_block && sdl.send_effect) {
+    if (open_speaker && rh.hd_speaker_block) {
         uint8_t blk[RENHDRUM_DS5_EFFECTS_SIZE];
         if (rh.hd_speaker_block(1, blk) == RENHDRUM_OK) {
-            sdl.send_effect(joy, blk, RENHDRUM_DS5_EFFECTS_SIZE);
+            rh_ds_send_usb_effects(slot, joy, blk);
         }
         if (log_speaker) {
             hos_log("renhdrum: dualsense speaker on (%d%%)", RENHDRUM_HD_HAPTICS_SPEAKER_PERCENT);
@@ -1269,10 +1333,10 @@ static void rh_ds_sync_hd_haptics_slot(int slot_idx) {
     if (log_trigger) {
         hos_log("renhdrum: dualsense trigger kick on");
     }
-    if (close_speaker && rh.hd_speaker_block && sdl.send_effect) {
+    if (close_speaker && rh.hd_speaker_block) {
         uint8_t blk[RENHDRUM_DS5_EFFECTS_SIZE];
         if (rh.hd_speaker_block(0, blk) == RENHDRUM_OK) {
-            sdl.send_effect(joy, blk, RENHDRUM_DS5_EFFECTS_SIZE);
+            rh_ds_send_usb_effects(slot, joy, blk);
         }
     }
 }
@@ -1355,8 +1419,9 @@ static void rh_ds_try_open_audio(int slot_idx) {
             sdl.rumble_pad(pad, 0, 0, 0);
         }
         rh_pads_set_claimed(pad, 1);
-        hos_log("renhdrum: dualsense audio opened on \"%s\" (4 ch, 48000 Hz, attempt %d)",
-                matched_name ? matched_name : "DualSense", attempts);
+        const char *drv = sdl.get_audio_driver ? sdl.get_audio_driver() : NULL;
+        hos_log("renhdrum: dualsense audio opened on \"%s\" (4 ch, 48000 Hz, driver=%s, attempt %d)",
+                matched_name ? matched_name : "DualSense", drv ? drv : "unknown", attempts);
         rh_ds_sync_hd_haptics_slot(slot_idx);
     } else {
         if (!sdl.get_num_audio_devs || !sdl.get_audio_dev_name || !sdl.open_audio_device) return;
@@ -1780,10 +1845,10 @@ static void rh_ds_trigger_step(int slot_idx, int64_t now_us, int is_right,
             memcpy(slot->bt_effect[is_right], effect11, 11);
             slot->bt_effect_set[is_right] = 1;
             ReleaseSRWLockExclusive(&slot->dsp_lock);
-        } else if (joy && rh.hd_trigger_block && sdl.send_effect) {
+        } else if (joy && rh.hd_trigger_block) {
             uint8_t blk[RENHDRUM_DS5_EFFECTS_SIZE];
             if (rh.hd_trigger_block(is_right, effect11, blk) == RENHDRUM_OK) {
-                sdl.send_effect(joy, blk, RENHDRUM_DS5_EFFECTS_SIZE);
+                rh_ds_send_usb_effects(slot, joy, blk);
             }
         }
     }
@@ -1810,6 +1875,7 @@ static int rh_ds_detach_slot(int slot_idx, int untrack_pad) {
     uint32_t audio_dev = slot->audio_device;
     uint32_t dev2 = slot->dev2;
     void *bt_hid = slot->bt_hid;
+    void *usb_hid = slot->usb_hid;
     HANDLE bt_th = slot->bt_thread;
     int speaker_on = slot->speaker_on;
     RenHdcTriTrigger *tri0 = slot->tri[0];
@@ -1843,6 +1909,9 @@ static int rh_ds_detach_slot(int slot_idx, int untrack_pad) {
     slot->audio_device = 0;
     slot->dev2 = 0;
     slot->bt_hid = NULL;
+    slot->usb_hid = NULL;
+    slot->usb_effect_warned = 0;
+    slot->audio_logged = 0;
     slot->bt_thread = NULL;
     slot->speaker_on = 0;
     slot->bt_report36 = 0;
@@ -1864,20 +1933,20 @@ static int rh_ds_detach_slot(int slot_idx, int untrack_pad) {
     if (tri1 && rh.tri_destroy) rh.tri_destroy(tri1);
     if (preset0 && rh.preset_destroy) rh.preset_destroy(preset0);
     if (preset1 && rh.preset_destroy) rh.preset_destroy(preset1);
-    if (had_tri && joy && rh.hd_trigger_block && sdl.send_effect) {
+    if (had_tri && joy && rh.hd_trigger_block) {
         for (int is_right = 0; is_right <= 1; is_right++) {
             uint8_t blk[RENHDRUM_DS5_EFFECTS_SIZE];
             if (rh.hd_trigger_block(is_right, NULL, blk) == RENHDRUM_OK) {
-                sdl.send_effect(joy, blk, RENHDRUM_DS5_EFFECTS_SIZE);
+                rh_ds_send_usb_effects(slot, joy, blk);
             }
         }
     }
     ReleaseSRWLockExclusive(&slot->tri_lock);
 
-    if (speaker_on && joy && rh.hd_speaker_block && sdl.send_effect) {
+    if (speaker_on && joy && rh.hd_speaker_block) {
         uint8_t blk[RENHDRUM_DS5_EFFECTS_SIZE];
         if (rh.hd_speaker_block(0, blk) == RENHDRUM_OK) {
-            sdl.send_effect(joy, blk, RENHDRUM_DS5_EFFECTS_SIZE);
+            rh_ds_send_usb_effects(slot, joy, blk);
         }
     }
     if (dev2) {
@@ -1895,6 +1964,7 @@ static int rh_ds_detach_slot(int slot_idx, int untrack_pad) {
         }
     }
     if (bt_hid && sdl.hid_close) sdl.hid_close(bt_hid);
+    if (usb_hid && sdl.hid_close) sdl.hid_close(usb_hid);
     if (dsp && rh.ds_destroy) rh.ds_destroy(dsp);
 
     ReleaseSRWLockExclusive(&slot->restart_lock);
@@ -3560,7 +3630,13 @@ void rh_attach(void *pad) {
         slot->vid = vid;
         slot->pid = pid;
         slot->is_bt = 0;
-        slot->hid_path[0] = '\0';
+        {
+            const char *hp = rh_pad_hid_path(pad);
+            snprintf(slot->hid_path, sizeof(slot->hid_path), "%s", hp ? hp : "");
+        }
+        slot->usb_hid = NULL;
+        slot->usb_effect_warned = 0;
+        slot->audio_logged = 0;
         slot->dsp = dsp;
         slot->dsp_vol = u.dualsense_volume;
         slot->dsp_crisp = u.dualsense_crisp_notes;
