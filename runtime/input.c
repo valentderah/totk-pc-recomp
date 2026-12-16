@@ -110,7 +110,8 @@ static const struct { const char *name; int bit; } script_buttons[] = {
 };
 static ScriptEv *script_ev;
 static int script_n, script_state;   // 0 not loaded, 1 loaded
-static int script_mixed;             // the script has timed lines: its untimed ones end where the world clock starts
+static int script_mixed;             // untimed events end where the world clock starts
+static const char world_marker[] = "# TOTK_INPUT_RECORD world clock started";
 static int32_t script_mouse[2];      // one-shot raw counts, consumed by the camera hook; under lock
 static int32_t script_wheel;         // one-shot wheel notches, taken with the real ones (wheel_stick); under lock
 
@@ -126,6 +127,9 @@ static void script_load(void) {
         ln++;
         // Editors may save the script as UTF-8 with a BOM; it is not part of the first event's time.
         if (ln == 1 && !strncmp(line, "\xef\xbb\xbf", 3)) memmove(line, line + 3, strlen(line + 3) + 1);
+        // A recording may have no timed input at all. Still stop its menu inputs on a faster load.
+        if (strcspn(line, "\r\n") == sizeof world_marker - 1 && !strncmp(line, world_marker, sizeof world_marker - 1))
+            script_mixed = 1;
         char *h = strchr(line, '#');
         if (h) *h = 0;
         char name[32];
@@ -266,19 +270,20 @@ static void rec_apply(uint64_t b, const int32_t sl[2], const int32_t sr[2]) {
     uint64_t fr = frame_step_ticks();
     int64_t w = frame_step_world_us();
     int wrote = 0;
-    if (w >= 0 && rec_last_w < 0) {   // the world clock starts: what is held goes on as timed events from @0
+    if (w >= 0 && rec_last_w < 0) {
+        // End menu holds here. Let the ordinary poll below start only what is still down, using
+        // the current axes. Reopening the old state first would replay a release as a 1 ms tap.
+        fprintf(rec, "%s\n", world_marker);
         for (int i = 0; i < 16; i++)
             if (rec_down[i]) {
                 rec_line(rec_down[i] - 1, -1, fr, -1, script_buttons[i].name);
-                rec_down[i] = fr + 1, rec_down_w[i] = w;
-                wrote = 1;
+                rec_down[i] = 0;
             }
-        for (int s = 0; s < 2; s++)
-            if (rec_stick_from[s]) {
-                rec_close_stick(s, fr, -1);
-                rec_stick_from[s] = fr + 1, rec_stick_w[s] = w;
-                wrote = 1;
-            }
+        for (int s = 0; s < 2; s++) {
+            rec_close_stick(s, fr, -1);
+            rec_stick[s][0] = rec_stick[s][1] = 0;
+        }
+        wrote = 1;
     }
     rec_last_w = w;
     for (int i = 0; i < 16; i++) {
