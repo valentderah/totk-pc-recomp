@@ -426,6 +426,23 @@ def collect_licenses(out, sysroot):
         (lic / 'libvpx-PATENTS.txt').write_bytes(t.extractfile('libvpx-1.17.0/PATENTS').read())
     head = (out / 'runtime' / 'deps' / 'include' / 'vma' / 'vk_mem_alloc.h').read_text(encoding='utf-8').split('*/')[0]
     (lic / 'vulkan-memory-allocator-LICENSE.txt').write_text(head.lstrip('/*') + '\n', encoding='utf-8')
+    rh_so = build_game._renhdrum_so()
+    rh_dirs = [p for p in (
+        Path(os.environ['RENHDRUM_LICENSES_DIR']) if os.environ.get('RENHDRUM_LICENSES_DIR') else None,
+        rh_so.parent if rh_so else None,
+        rh_so.parent / 'RenHDrum-main' if rh_so else None,
+        ROOT / 'licenses',
+        ROOT.parent.parent / 'RenHDrum',
+    ) if p and p.is_dir()]
+    for dst_name, src_names in (
+        ('RenHDrum-LICENSE-MIT.txt', ('RenHDrum-LICENSE-MIT.txt', 'LICENSE-MIT', 'LICENSE-MIT.txt')),
+        ('RenHDrum-LICENSE-APACHE.txt', ('RenHDrum-LICENSE-APACHE.txt', 'LICENSE-APACHE', 'LICENSE-APACHE.txt')),
+    ):
+        for d in rh_dirs:
+            found = next((d / n for n in src_names if (d / n).is_file()), None)
+            if found:
+                shutil.copy2(found, lic / dst_name)
+                break
 
 
 def sys_version(out):

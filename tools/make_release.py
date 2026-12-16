@@ -382,6 +382,23 @@ def collect_licenses(out):
             (lic / name).write_bytes(t.extractfile(member).read())
     for name in ('LICENSE.TXT',):
         shutil.copy2(out / 'llvm' / name, lic / 'llvm-mingw-LICENSE.txt')
+    rh_dll = build_game._renhdrum_dll()
+    rh_dirs = [p for p in (
+        Path(os.environ['RENHDRUM_LICENSES_DIR']) if os.environ.get('RENHDRUM_LICENSES_DIR') else None,
+        rh_dll.parent if rh_dll else None,
+        rh_dll.parent / 'RenHDrum-main' if rh_dll else None,
+        ROOT / 'licenses',
+        ROOT.parent.parent / 'RenHDrum',
+    ) if p and p.is_dir()]
+    for dst_name, src_names in (
+        ('RenHDrum-LICENSE-MIT.txt', ('RenHDrum-LICENSE-MIT.txt', 'LICENSE-MIT', 'LICENSE-MIT.txt')),
+        ('RenHDrum-LICENSE-APACHE.txt', ('RenHDrum-LICENSE-APACHE.txt', 'LICENSE-APACHE', 'LICENSE-APACHE.txt')),
+    ):
+        for d in rh_dirs:
+            found = next((d / n for n in src_names if (d / n).is_file()), None)
+            if found:
+                shutil.copy2(found, lic / dst_name)
+                break
 
 
 # ---- runtime/, recomp/, tools/, data/ ---------------------------------------------------------------------------------
