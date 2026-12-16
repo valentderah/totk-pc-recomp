@@ -154,7 +154,11 @@ static void main_range(void) {
 }
 static uint64_t screen_mgr(void) {
     main_range();
-    uint64_t slot = MOD_MAIN_BASE + SCREEN_MGR_V143, sm = rd64(slot);
+    // The blueprint import asks from the present thread, which also runs in --probe-vkexec and --probe-window, before
+    // any game is loaded: the slot is read only once the main module's memory is there.
+    uint64_t slot = MOD_MAIN_BASE + SCREEN_MGR_V143;
+    if (!ok_at(slot, 8)) return 0;
+    uint64_t sm = rd64(slot);
     return game_object(sm, SM_BOX_MGR + 8) ? sm : 0;
 }
 // The focused node of an open screen, from the draw targets' box cursors (all 0: none, as in gameplay)
