@@ -63,6 +63,39 @@ class ProfileTest(unittest.TestCase):
             self.assertEqual(error.exception.code, 2)
         self.assertEqual((self.profile / 'marker').read_text(), 'original profile')
 
+    def test_parallel_run_cannot_replace_a_live_profile(self):
+        build = self.folder / 'build'
+        live = build / 'prof-run' / 'in-use'
+        log = build / 'logs' / 'run.log'
+        args = ['run_game.py', str(build), '--seconds', '1', '--show', '--load-timeout', '0']
+
+        def launch(*a, **kw):
+            child = unittest.mock.Mock()
+            child.poll.return_value = 0
+            child.wait.return_value = 0
+            if start.call_count == 1:
+                live.write_text('running')
+                with self.assertRaises(SystemExit) as busy:
+                    run.main()
+                self.assertTrue(live.is_file(), 'second run removed the live profile')
+                self.assertEqual(live.read_text(), 'running')
+                self.assertEqual(busy.exception.code, 2)
+                with patch.object(sys, 'argv', args + ['--tag', 'other']), self.assertRaises(SystemExit) as other:
+                    run.main()
+                self.assertEqual(other.exception.code, 0)
+                self.assertTrue(live.is_file())
+                self.assertNotIn('rc=', log.read_text())
+            return child
+
+        with patch.object(sys, 'argv', args), patch.object(run, 'take_slot', return_value=None), \
+             patch.object(run, 'count', return_value=0), patch.object(run.subprocess, 'Popen', side_effect=launch) as start, \
+             contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            for _ in range(2):   # the same tag is available again after the first run
+                with self.assertRaises(SystemExit) as done:
+                    run.main()
+                self.assertEqual(done.exception.code, 0)
+                self.assertFalse(live.parent.exists())
+
     def test_normal_run_cleans_its_copy_and_keeps_the_source(self):
         build = self.folder / 'build'
         proc = unittest.mock.Mock()
