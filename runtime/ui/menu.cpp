@@ -1190,21 +1190,33 @@ static void restart_confirm(bool footer, bool profiles) {
         if (ImGui::IsWindowAppearing()) player = save_profile_active();
         ImGui::TextColored(ImVec4(0.93f, 0.76f, 0.33f, 1), "%s", menu_text(UI_MENU_SAVE_PROFILE));
         ImGui::Separator();
+        char labels[SAVE_PROFILES][128];
+        float max_w = 0;
         for (int i = 1; i <= SAVE_PROFILES; i++) {
             if (!save_profile_available(i)) continue;
-            char name[64], current[128];
+            char name[64];
             snprintf(name, sizeof name, menu_text(UI_MENU_PLAYER), i);
-            snprintf(current, sizeof current, menu_text(UI_MENU_PRESENT_IN_USE), name);
-            ImGui::RadioButton(i == save_profile_active() ? current : name, &player, i);
+            if (i == save_profile_active())
+                snprintf(labels[i - 1], sizeof labels[i - 1], menu_text(UI_MENU_PRESENT_IN_USE), name);
+            else snprintf(labels[i - 1], sizeof labels[i - 1], "%s", name);
+            max_w = fmaxf(max_w, ImGui::CalcTextSize(labels[i - 1]).x);
+        }
+        const ImGuiStyle &style = ImGui::GetStyle();
+        float fs = ImGui::GetFontSize();
+        float time_x = fmaxf(fs * 14, style.WindowPadding.x + ImGui::GetFrameHeight() + style.ItemInnerSpacing.x +
+                                          max_w + fs * 1.5f);
+        for (int i = 1; i <= SAVE_PROFILES; i++) {
+            if (!save_profile_available(i)) continue;
+            ImGui::RadioButton(labels[i - 1], &player, i);
             uint64_t t;
-            ImGui::SameLine(ImGui::GetFontSize() * 14);
+            ImGui::SameLine(time_x);
             if (save_profile_time(i, &t))
                 ImGui::TextDisabled(menu_text(UI_MENU_PLAY_TIME_HM), (unsigned long long)(t / 3600),
                                     (unsigned)(t / 60 % 60));
             else ImGui::TextDisabled("--");
         }
         ImGui::Separator();
-        ImGui::PushTextWrapPos(ImGui::GetFontSize() * 26);
+        ImGui::PushTextWrapPos(fmaxf(fs * 26, time_x + fs * 7));
     }
     ImGui::TextUnformatted(menu_text(UI_MENU_RESTART_CONFIRM));
     if (profiles) ImGui::PopTextWrapPos();
