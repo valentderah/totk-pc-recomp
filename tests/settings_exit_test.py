@@ -45,15 +45,17 @@ def main():
     failures = 0
     checks = 0
     for restart in (0, 1):
-        for mode in ("scalar", "reset", "binding", "clean", "failed", "elapsed"):
+        for mode in ("scalar", "reset", "binding", "clean", "failed", "elapsed", "deck"):
             case = out / f"{mode}-restart{restart}"
             case.mkdir()
             ini = case / "totk.ini"
-            ini.write_bytes(initial)
+            env["TOTK_DEVICE_PROFILE"] = "deck" if mode == "deck" else "desktop"
+            data = initial + b"[display]\r\noutput_res = auto\r\n" if mode == "deck" else initial
+            ini.write_bytes(data)
             child = subprocess.run([str(exe), mode, str(restart)], cwd=case, env=env)
             expected = initial
-            if mode in ("scalar", "elapsed"):
-                expected = initial.replace(b"volume = 35", b"volume = 62")
+            if mode in ("scalar", "elapsed", "deck"):
+                expected = data.replace(b"volume = 35", b"volume = 62")
             elif mode == "reset":
                 expected = keep + b"bind_a = key:f,pad:west\r\n" + tail
             elif mode == "binding":

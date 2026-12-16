@@ -118,6 +118,13 @@ int main(int argc, char **argv) {
     g_restart = atoi(argv[2]);
     if (!cfg_load("totk.ini")) return 2;
     check(cfg_int("TOTK_VOLUME") == 35, "loaded scalar before edit");
+    if (!strcmp(mode, "deck")) {
+        check(!strcmp(cfg_value("TOTK_OUTPUT_RES"), "auto"), "loaded auto output");
+        cfg_deck_output(1);
+        check(!strcmp(cfg_value("TOTK_OUTPUT_RES"), "1280x720"), "Deck on a 16:9 display");
+        cfg_deck_output(0);
+        check(!strcmp(cfg_value("TOTK_OUTPUT_RES"), "1280x800"), "Deck fallback");
+    }
     if (!strcmp(mode, "clean")) {
         expect_pending = 0;
         expect_writes = 0;

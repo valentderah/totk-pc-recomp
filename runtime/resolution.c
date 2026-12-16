@@ -36,6 +36,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <strings.h>
+#endif
 #include <zstd.h>
 
 #include "cfg.h"
@@ -209,6 +212,13 @@ static void decide(void) {
     R.decided = 1;
     R.ow = R.aw = BASE_W;
     R.oh = R.ah = BASE_H;
+#ifndef _WIN32
+    // Settle the output before heap sizing. Keep the literal auto in the ini for the next launch.
+    if (!strcmp(cfg_device_profile(), "deck") && !strcasecmp(cfg_value("TOTK_OUTPUT_RES"), "auto")) {
+        cfg_deck_output(gfx_window_primary_16x9());
+        rt_log("resolution: Deck auto output %s", cfg_value("TOTK_OUTPUT_RES"));
+    }
+#endif
     const char *o = cfg_value("TOTK_OUTPUT_RES");
     unsigned w = 0, h = 0;
     char tail;

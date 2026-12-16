@@ -35,6 +35,8 @@ int cfg_shape_size(unsigned w, unsigned h, unsigned out[2]);
 int cfg_screen_size(unsigned out[2]);
 // The device profile in use, "deck" or "desktop" (TOTK_DEVICE_PROFILE, else what the machine is).
 const char *cfg_device_profile(void);
+// Resolve the Deck's explicit output_res = auto for this launch only.
+void cfg_deck_output(int widescreen);
 // Writes the keys cfg_set changed since the last save into totk.ini next to totk.exe (cfg_save_to: the file at path).
 // Only those lines change: the last line of a changed key gets the new value, a missing key goes under its section
 // (after the commented example line of the key when the section has one; the section is added at the end of the file
