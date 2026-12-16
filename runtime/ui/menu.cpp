@@ -1467,8 +1467,9 @@ static void hd_rumble_draw_dev_advanced(int opt_n, uint32_t dev, uint32_t active
 }
 
 static void rows_hd_rumble(float scale) {
-    int opt_n = rh_option_count();
-    bool dll_ok = (rh_load() != 0 && opt_n > 0);
+    bool dll_ok = input_hd_available() != 0;
+    int opt_n = dll_ok ? rh_option_count() : 0;
+    dll_ok = (dll_ok && opt_n > 0);
     const char *hd_status = input_hd_status();
     bool master_on = dll_ok && cfg_bool("TOTK_HD_RUMBLE") != 0;
     const char *master_note = menu_text(UI_MENU_OFF);
@@ -1485,7 +1486,6 @@ static void rows_hd_rumble(float scale) {
     if (!master_on) {
         rows_standard_rumble();
         opt_text_str(hd_status, false);
-        opt_text(UI_MENU_HD_CREDIT, false);
         return;
     }
 

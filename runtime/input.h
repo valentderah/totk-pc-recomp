@@ -165,6 +165,7 @@ int input_hd_vibration(int side, float al, float fl, float ah, float fh);
 void input_hd_permit(int on);
 void input_hd_set_enabled(int on);
 int input_hd_active(void);
+int input_hd_available(void);
 const char *input_hd_status(void);
 void input_hd_pad_info(uint32_t *dev_mask, int *link, char *name, size_t name_cap);
 uint32_t input_hd_connected_devs(void);

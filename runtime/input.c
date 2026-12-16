@@ -1780,6 +1780,14 @@ int input_hd_active(void) {
 #endif
 }
 
+int input_hd_available(void) {
+#if defined(_WIN32) || defined(__linux__)
+    return rh_load() != 0;
+#else
+    return 0;
+#endif
+}
+
 const char *input_hd_status(void) {
 #if defined(_WIN32) || defined(__linux__)
     return rh_status_line();
