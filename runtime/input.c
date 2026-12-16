@@ -977,7 +977,7 @@ static void pad_follow(void) {
     SDL_Gamepad *old = pad;
     pad = spare[to];
     spare[to] = old;
-    spare_used[to] = 1;
+    spare_used[to] = (uint8_t)pad_in_use(old);
     // Leave a separate Steam motion source running. sensors_ready selects the new pad's bias if it takes over.
     if (sensor_pad == SDL_GetGamepadID(old)) {
         if (has_motion(old)) {
@@ -996,7 +996,15 @@ static void pad_follow(void) {
 // Under sdl_lock, on the gamepad thread: the open gamepad read into s (scanning for one when none is open, or while the
 // open one is a controller Steam hid); 0 without a connected gamepad.
 static int pad_sample(PadState *s) {
-    if ((!pad || !SDL_GamepadConnected(pad) || pad_hidden) && plat_now_ns() / 1000000u >= next_scan) { next_scan = plat_now_ns() / 1000000u + RESCAN_MS; scan_pads(); }
+    int disconnected = pad && !SDL_GamepadConnected(pad);
+    if (!pad || disconnected || pad_hidden) {
+        // A known spare can take over immediately, even if the previous scan just opened the lost pad.
+        uint64_t now = plat_now_ns() / 1000000u;
+        if (now >= next_scan || (disconnected && spare_n)) {
+            next_scan = now + RESCAN_MS;
+            scan_pads();
+        }
+    }
     spares_scan();
     SDL_UpdateGamepads();
     pad_follow();
