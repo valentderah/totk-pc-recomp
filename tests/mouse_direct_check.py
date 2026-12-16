@@ -939,6 +939,7 @@ int ikb_down(int key) {
     if(key==KEY_MOUSE_L && capture_during_sample) { capture_generation++; capture_during_sample=0; }
     return (item_key && key==item_key) || (key==KEY_MOUSE_L && live_click);
 }
+int ikb_sample(int key, int taps) { (void)taps; return ikb_down(key); }
 int ikb_pointer(float *x,float *y) { (void)x;(void)y;return 0; }
 uint32_t ikb_mouse_travel(void) { return 0; }
 int32_t ikb_wheel_take(void) { return 0; }

@@ -1102,8 +1102,9 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
             unsigned capture = ikb_capture_generation();
             float pointer_x, pointer_y;
             int menu_pointer = !cap && menu_cursor_pointer() && ikb_pointer(&pointer_x, &pointer_y);
+            int taps = !g_menu && !g_block;
             for (int k = 1; k < KEY_COUNT; k++) {
-                down[k] = ikb_down(k);
+                down[k] = ikb_sample(k, taps);
                 kbm_used |= down[k];
                 if (k < KEY_MOUSE_L || k > KEY_MOUSE_X2) continue;
                 if (cap && capture != capture_seen) mouse_ignore[k] = down[k];

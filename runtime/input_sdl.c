@@ -22,7 +22,32 @@
 #include "platform/platform.h"
 
 static SDL_Window *win;
-static volatile uint8_t key_held[KEY_COUNT];
+// SDL can deliver down and up together after a slow frame. Keep the press until the game samples
+// it once. Other readers (binding capture, mouse wheel modifiers) see only the physical state.
+enum { KEY_HELD_BIT = 1, KEY_PRESS_BIT = 2 };
+static uint8_t key_state[KEY_COUNT];
+
+static void key_event(int key, int down, int repeat) {
+    if (!key || repeat) return;
+    if (down) __atomic_store_n(&key_state[key], KEY_HELD_BIT | KEY_PRESS_BIT, __ATOMIC_RELAXED);
+    else __atomic_fetch_and(&key_state[key], KEY_PRESS_BIT, __ATOMIC_RELAXED);
+}
+
+static void clear_keys(void) {
+    for (int i = 0; i < KEY_COUNT; i++) __atomic_store_n(&key_state[i], 0, __ATOMIC_RELAXED);
+}
+
+int ikb_down(int key) {
+    return key > 0 && key < KEY_COUNT && (__atomic_load_n(&key_state[key], __ATOMIC_RELAXED) & KEY_HELD_BIT);
+}
+
+int ikb_sample(int key, int taps) {
+    if (key <= 0 || key >= KEY_COUNT) return 0;
+    uint8_t state = __atomic_load_n(&key_state[key], __ATOMIC_RELAXED);
+    if (state & KEY_PRESS_BIT) state = __atomic_fetch_and(&key_state[key], KEY_HELD_BIT, __ATOMIC_RELAXED);
+    return taps ? state != 0 : (state & KEY_HELD_BIT) != 0;
+}
+
 static volatile int32_t esc_held, f8_held, focused;
 static volatile int32_t mouse_dx, mouse_dy;   // relative motion since the last ikb_mouse_take, whole counts
 static volatile int32_t mouse_wheel;          // wheel turned while captured or over the window, in 1/120 notches
@@ -259,15 +284,14 @@ void input_sdl_event(const SDL_Event *e) {
             if (down && !e->key.repeat && !(cur_rel & CUR_REL)) plat_xchg32(&cur_rel, CUR_REL | CUR_ESC);
         }
         if (e->key.scancode == SDL_SCANCODE_F8) plat_xchg32(&f8_held, down);
-        int k = key_of_sc(e->key.scancode);
-        if (k) key_held[k] = (uint8_t)down;
+        if (focused) key_event(key_of_sc(e->key.scancode), down, e->key.repeat);
         break;
     }
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
     case SDL_EVENT_MOUSE_BUTTON_UP: {
         int down = e->type == SDL_EVENT_MOUSE_BUTTON_DOWN;
         int k = mouse_key(e->button.button);
-        if (k) key_held[k] = (uint8_t)down;
+        if (k) __atomic_store_n(&key_state[k], (uint8_t)down, __ATOMIC_RELAXED);
         if (down && (cur_rel & CUR_REL)) plat_xchg32(&cur_rel, 0);   // a click in the window captures again
         if (!captured) pointer_store(e->button.x, e->button.y);   // a click can come without a motion first
         break;
@@ -318,7 +342,7 @@ void input_sdl_event(const SDL_Event *e) {
     case SDL_EVENT_WINDOW_FOCUS_LOST:
         plat_xchg32(&focused, 0);
         plat_xchg32(&cur_rel, 0);   // coming back (Alt+Tab) captures again
-        memset((void *)key_held, 0, sizeof key_held);   // the key-ups go elsewhere
+        clear_keys();   // the key-ups go elsewhere
         plat_xchg32(&esc_held, 0);
         plat_xchg32(&f8_held, 0);
         __atomic_store_n(&ptr_have, 0, __ATOMIC_RELEASE);   // the pointer left with the focus, leave or not
@@ -330,7 +354,6 @@ void input_sdl_event(const SDL_Event *e) {
 
 // ---- input_wsys.h
 int ikb_foreground(void) { return focused != 0; }
-int ikb_down(int key) { return key > 0 && key < KEY_COUNT && key_held[key]; }
 int ikb_escape(void) { return esc_held != 0; }
 int ikb_captured(void) { return __atomic_load_n(&captured, __ATOMIC_ACQUIRE) != 0; }
 unsigned ikb_capture_generation(void) { return __atomic_load_n(&capture_generation, __ATOMIC_ACQUIRE); }
