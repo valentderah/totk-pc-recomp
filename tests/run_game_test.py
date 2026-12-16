@@ -43,6 +43,26 @@ class ProfileTest(unittest.TestCase):
         self.assertEqual((target / 'marker').read_text(), 'original profile')
         self.assertFalse((target / 'stale').exists())
 
+    def test_explicit_save_does_not_replay_the_original_profiles_pending_commit(self):
+        user = Path('save') / 'uid'
+        (self.profile / user).mkdir(parents=True)
+        pending = Path('save-tx') / 'ready-0000000001' / 'progress'
+        (self.profile / pending).parent.mkdir(parents=True)
+        (self.profile / pending).write_text('pending')
+        backup = self.folder / 'backup'
+        backup.mkdir()
+        (backup / 'progress').write_text('requested')
+        target = self.folder / 'prof-test'
+
+        with patch.object(run, 'SAVES', self.folder):
+            run.profile_copy(target, 'backup')
+        self.assertEqual((target / user / 'progress').read_text(), 'requested')
+        self.assertFalse((target / 'save-tx').exists())
+        self.assertEqual((self.profile / pending).read_text(), 'pending')
+
+        run.profile_copy(target, None)
+        self.assertEqual((target / pending).read_text(), 'pending')
+
     def test_path_like_tags_are_rejected_before_files_or_locks_are_touched(self):
         for tag in ('../escape', '../../profile', '../../../profile', '..\\escape', 'nested/run', '/absolute'):
             with self.subTest(tag=tag), \
