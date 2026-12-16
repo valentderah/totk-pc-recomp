@@ -69,6 +69,22 @@ included. A separate RESTBL mod is not needed. The table tells the game how much
 outgrew its entry crashes the game when it loads, which can be long after the start, when the game first needs it. The
 log line `RomFS: resource size table: ...` says how many entries were raised and names the first files inside packs.
 
+### Check a merged GameDataList
+
+If a mod changes which files the game saves, compare the final GameDataList from a working merge with the one
+that has the problem. The resource size table sets allocation sizes. It does not check the hashes in GameDataList.
+
+From the repository with Python 3.14, run this once per file, using your own paths and the mod's actual filename.
+
+```
+python tools/check_gamedata.py path/to/GameDataList.Product.110.byml.zs --romfs path/to/romfs
+```
+
+The tool reads the compression dictionary from the installed `romfs` folder when needed. For uncompressed BYML,
+omit `--romfs`. It lists row counts per `SaveFileIndex` and shows the first ten repeated hashes within a data type.
+Use `--all` for every repeat. Row numbers start at zero. A repeat is a reason to check the merge inputs. It does
+not prove why a save failed. The tool leaves the mod and saves untouched.
+
 ## Code patches (ExeFS)
 
 A mod with `.ips` or `.pchtxt` files patches the game's code. A patch is for one game update: an `.ips` file is named
