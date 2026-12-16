@@ -119,6 +119,10 @@ const char *input_prompts_folder(int prompts, const char *pad_layout);
 // down[pad] != 0 for the gamepad inputs held. Returns the Switch button bits (0..15) the layout's pad table presses.
 uint64_t input_map_pad_buttons(const uint8_t down[PAD_COUNT], int layout);
 
+// Keyboard and mouse only. Keep the physical edge while inactive so a held key cannot rearm the toggle.
+typedef struct { int held, latched; unsigned capture; } InputZlToggle;
+uint64_t input_toggle_zl(InputZlToggle *state, uint64_t keys, int active, unsigned capture);
+
 // down[key] != 0 for the keys held. Returns the Switch button bits (0..15) the table presses.
 uint64_t input_map_buttons(const uint8_t down[KEY_COUNT]);
 // 1 when a key of action is held.

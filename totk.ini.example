@@ -591,6 +591,10 @@
 # reads as a partial tilt only.
 # walk_key = lshift
 # walk_scale = 0.51
+# Toggle ZL for keyboard and mouse. Press a ZL binding (Z or right click by default) once to hold
+# ZL and again to release it. This also affects shielding and targeting. Switching to a gamepad,
+# opening settings or leaving the game window clears the hold. Gamepad triggers keep their usual behavior.
+# toggle_zl = 0
 # Free camera (game 1.4.3): 1 puts its hook in the game's camera update; 0, the default, runs the game's camera code
 # as shipped and the combo and key below do nothing. Read at start.
 # freecam_patch = 0
