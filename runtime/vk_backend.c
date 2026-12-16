@@ -1025,7 +1025,6 @@ static void vk_be_guest_read(uint64_t addr, uint64_t size) {
 // its targets with a later fence, which write_back_small leaves alone. No drain.
 static void vk_be_cpu_synced(uint64_t fence) {
     if (!vk_texture_small_dirty()) return;
-    NVN_BLOCKING();   // release the virtual core before any drain or blocking write-back fallback
     vk_sync_start();
     if (pending_stale(PD_FINI)) replay_drain(DR_FINI_WB);   // as in vk_be_guest_read, for every target written back
     if (pending_stale(PD_WRITE)) replay_drain(DR_WT_WB);
