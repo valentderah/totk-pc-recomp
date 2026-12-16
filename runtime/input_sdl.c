@@ -138,6 +138,22 @@ static int key_of_sc(SDL_Scancode sc) {
     return sc > 0 && sc < SDL_SCANCODE_COUNT ? map[sc] : 0;
 }
 
+// Focus loss clears every key, and a repeat is not a new press. A key still held when the
+// window comes back has no fresh down event, so restore the held bits from what SDL sees.
+// Pending taps stay as they are: coming back must not invent a press.
+static void sync_held_keys(void) {
+    int n = 0;
+    const bool *ks = SDL_GetKeyboardState(&n);
+    if (!ks) return;
+    for (int key = 1; key < KEY_COUNT; key++) {
+        if (key >= KEY_MOUSE_L && key <= KEY_MOUSE_X2) continue;
+        SDL_Scancode sc = key_sc(key);
+        if (sc == SDL_SCANCODE_UNKNOWN || (int)sc >= n) continue;
+        if (ks[sc]) __atomic_fetch_or(&key_state[key], KEY_HELD_BIT, __ATOMIC_RELAXED);
+        else __atomic_fetch_and(&key_state[key], (uint8_t)~KEY_HELD_BIT, __ATOMIC_RELAXED);
+    }
+}
+
 static int mouse_key(uint8_t button) {
     switch (button) {
     case SDL_BUTTON_LEFT: return KEY_MOUSE_L;
@@ -262,7 +278,9 @@ void input_sdl_window(SDL_Window *w) {
     win = w;
     art_cursor(w);
     wake_event = SDL_RegisterEvents(1);
-    plat_xchg32(&focused, (SDL_GetWindowFlags(w) & SDL_WINDOW_INPUT_FOCUS) != 0);
+    int focus = (SDL_GetWindowFlags(w) & SDL_WINDOW_INPUT_FOCUS) != 0;
+    plat_xchg32(&focused, focus);
+    if (focus) sync_held_keys();
     __atomic_store_n(&ptr_have, 0, __ATOMIC_RELEASE);   // the pointer's place is unknown until it enters or moves
     cursor_apply();
 }
@@ -338,6 +356,7 @@ void input_sdl_event(const SDL_Event *e) {
         break;
     case SDL_EVENT_WINDOW_FOCUS_GAINED:
         plat_xchg32(&focused, 1);
+        sync_held_keys();
         break;
     case SDL_EVENT_WINDOW_FOCUS_LOST:
         plat_xchg32(&focused, 0);

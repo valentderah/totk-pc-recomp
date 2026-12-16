@@ -58,8 +58,10 @@ static void check_keys(void) {
     key_event(KEY_Z, 1, 0);
     assert(ikb_down(KEY_Z) && ikb_sample(KEY_Z, 1) && ikb_sample(KEY_Z, 1));
     key_event(KEY_Z, 1, 1);
+    assert(ikb_down(KEY_Z));  // a repeat keeps a held key, it does not add another press
     key_event(KEY_Z, 0, 0);
-    assert(!ikb_sample(KEY_Z, 1));  // auto-repeat cannot add a press after release
+    key_event(KEY_Z, 1, 1);
+    assert(!ikb_down(KEY_Z) && !ikb_sample(KEY_Z, 1));  // a repeat after release does not resurrect the key
     key_event(KEY_Z, 1, 0);
     key_event(KEY_Z, 0, 0);
     assert(!ikb_sample(KEY_Z, 0) && !ikb_sample(KEY_Z, 1));  // menu consumes the tap
