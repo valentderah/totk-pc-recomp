@@ -2470,15 +2470,7 @@ static void mirror_mode(int discrete, int host_import) {
     if (!mirror_retry && mode)
         rt_log("mem: pools refused a mirror for room stay imported for the session (TOTK_MEM_MIRROR_RETRY=0)");
     const char *fi = cfg_get("TOTK_FREEZE_IDLE");
-#ifdef _WIN32
-    // On Windows with a grown texture heap (e.g. 4K texture packs), VirtualProtect(PAGE_READONLY) on
-    // VK_EXT_external_memory_host / MEM_WRITE_WATCH regions contends on the kernel VAD/working-set lock across threads
-    // and causes 24-100 ms done-publish and texture-lock hitches. Default TOTK_FREEZE_IDLE to 0 only when the texture
-    // heap is grown; vanilla heaps and non-Windows keep 60.
-    freeze_idle = fi && *fi ? atoi(fi) : (res_tex_heap_extra_bytes() > 0 ? 0 : 60);
-#else
     freeze_idle = fi && *fi ? atoi(fi) : 60;
-#endif
     if (freeze_idle < 0) freeze_idle = 0;
     const char *sh = cfg_get("TOTK_SHADOW");
 #ifdef _WIN32
