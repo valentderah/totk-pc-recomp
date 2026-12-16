@@ -210,7 +210,8 @@ static void script_apply(uint64_t *b, int32_t sl[2], int32_t sr[2]) {
 // TOTK_INPUT_RECORD=<file>: writes the merged input as TOTK_INPUT_SCRIPT lines, one per button press and per stick
 // segment, so a played session replays as a script. A stick segment ends when an axis moves by more than REC_STICK_STEP.
 // An event that begins on the world clock is written timed ("@<ms>", hold in ms), one before it in ticks
-// (frame_step_ticks). When the world clock starts, held buttons and sticks are cut there and go on as timed events.
+// (frame_step_ticks). When the world clock starts, menu holds are closed and only what is still down continues
+// as a timed event. The marker line makes a replay stop those menu holds there even when nothing continues.
 enum { REC_STICK_STEP = 2048 };
 static FILE *rec;
 static int rec_state;                // 0 not opened, 1 recording, -1 off
