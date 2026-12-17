@@ -137,7 +137,7 @@ enum { PAD_LABEL_NONE, PAD_LABEL_A, PAD_LABEL_B, PAD_LABEL_X, PAD_LABEL_Y, PAD_L
        PAD_LABEL_SQUARE, PAD_LABEL_TRIANGLE };
 int input_pad_label(int pad);
 // The kind of controller in use, from the ids and type of the real controller (also behind Steam Input's virtual pad):
-// the Steam Deck's own controls (28de:1205/12fe), PlayStation, Nintendo, anything else Xbox. NONE without a gamepad.
+// the Steam Deck's own controls (28de:1205, or 12f0-12ff on handhelds that present one), PlayStation, Nintendo, anything else Xbox. NONE without a gamepad.
 // Any thread (ov_font.c picks the prompts' icons by it).
 // Steam Controllers (any other Valve controller) are STEAM; they name their buttons as the Deck does.
 enum { PAD_FAMILY_NONE, PAD_FAMILY_NINTENDO, PAD_FAMILY_XBOX, PAD_FAMILY_PLAYSTATION, PAD_FAMILY_DECK, PAD_FAMILY_STEAM };

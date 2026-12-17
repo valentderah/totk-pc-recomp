@@ -578,7 +578,7 @@ static int pad_family_of(int type, unsigned vendor, unsigned product, const char
         type == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT || type == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR)
         return PAD_FAMILY_NINTENDO;
     if (vendor == 0x28de) {
-        if (product == 0x1205 || product == 0x12fe || (name && strstr(name, "Steam Deck"))) return PAD_FAMILY_DECK;
+        if (product == 0x1205 || (product >= 0x12f0 && product <= 0x12ff) || (name && strstr(name, "Steam Deck"))) return PAD_FAMILY_DECK;   // 12f0-12ff: handhelds' own controls that InputPlumber presents as a Deck
         if (product != 0x11ff || (name && strstr(name, "Steam Controller"))) return PAD_FAMILY_STEAM;
     }
     return PAD_FAMILY_XBOX;
