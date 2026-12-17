@@ -939,6 +939,7 @@ int ikb_down(int key) {
     if(key==KEY_MOUSE_L && capture_during_sample) { capture_generation++; capture_during_sample=0; }
     return (item_key && key==item_key) || (key==KEY_MOUSE_L && live_click);
 }
+int ikb_sample(int key, int taps) { (void)taps; return ikb_down(key); }
 int ikb_pointer(float *x,float *y) { (void)x;(void)y;return 0; }
 uint32_t ikb_mouse_travel(void) { return 0; }
 int32_t ikb_wheel_take(void) { return 0; }
@@ -980,8 +981,12 @@ int main(int argc,char **argv) {
     assert(!input_direct_mouse_selector_active() && !right[0] && !right[1]);
     char record_name[2048]; snprintf(record_name,sizeof record_name,"%s.record",script_path);
     record_path=record_name; rec_state=0;
-    test_tick=30; test_world=100000;
     int32_t held_left[2]={32767,0},held_right[2]={0,-32767};
+    // Release B and reverse the right stick on the first world poll. A and the left stick stay held.
+    test_tick=25; test_world=-1;
+    int32_t reversed[2]={0,32767};
+    rec_apply(3,held_left,reversed);
+    test_tick=30; test_world=100000;
     rec_apply(1,held_left,held_right);
     test_tick=40; test_world=200000;
     input_record_save();
@@ -991,10 +996,25 @@ int main(int argc,char **argv) {
     FILE *recorded=fopen(record_path,"r"); assert(recorded);
     char recorded_text[1024]={0}; size_t recorded_n=fread(recorded_text,1,sizeof recorded_text-1,recorded);
     fclose(recorded);
+    assert(strstr(recorded_text,"25 B 5\n") && !strstr(recorded_text,"@100.0 B "));
+    assert(strstr(recorded_text,"25 RSTICK 0 32767 5\n") && !strstr(recorded_text,"@100.0 RSTICK 0 32767 "));
     assert(strstr(recorded_text,"@100.0 A 100.0\n"));
     assert(strstr(recorded_text,"@100.0 LSTICK 32767 0 100.0\n"));
     assert(strstr(recorded_text,"@100.0 RSTICK 0 -32767 100.0\n"));
     assert(recorded_n==strlen(recorded_text));
+    // With no timed actions, replay on a faster load must still stop the menu stick.
+    rec_state=0; rec_last_w=-1; memset(rec_stick,0,sizeof rec_stick);
+    test_tick=50; test_world=-1;
+    int32_t neutral[2]={0};
+    rec_apply(0,held_left,neutral);
+    test_tick=60; test_world=20000;
+    rec_apply(0,neutral,neutral);
+    input_record_save();
+    free(script_ev); script_ev=NULL; script_n=script_state=script_mixed=0; script_path=record_path;
+    test_tick=51; test_world=-1;
+    script_apply(&buttons,left,right); assert(left[0]==32767 && script_n==1);
+    test_tick=52; test_world=20000; left[0]=0;
+    script_apply(&buttons,left,right); assert(!left[0]);
     puts("input recording: held button and both sticks saved once at shutdown; late polls stay disabled");
     // A backend reports a new capture even if the foreground/capture loss fell between polls.
     state=2; capture_test=1; script_state=1; script_n=0; binds_ready=1; binds_seen=cfg_version();

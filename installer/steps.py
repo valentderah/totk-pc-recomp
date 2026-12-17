@@ -76,7 +76,8 @@ def file_sha256(path, progress=None):
     total = path.stat().st_size
     done = 0
     with open(path, 'rb', buffering=0) as f:
-        buf = bytearray(8 << 20)
+        # Fingerprinting walks many small headers. Keep a nonempty buffer even if the file grows after stat.
+        buf = bytearray(max(1, min(total, 8 << 20)))
         view = memoryview(buf)
         while n := f.readinto(buf):
             h.update(view[:n])

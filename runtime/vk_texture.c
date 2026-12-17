@@ -959,6 +959,112 @@ static void astc_check(const Tex *e, const uint8_t *raw, const VkAstcRegion *ar,
 // images) and lets the GPU finish and return the buffers sooner.
 #define UPLOAD_HELD_MAX (48ull << 20)
 
+// Deferred CPU deswizzles on helper threads (TOTK_TEX_ASYNC, default 1), ported from xc2-recomp runtime/vk_texture.c @ 0ffb4b8
+// (MIT, Copyright (c) 2026 Akshar Patel). upload_cpu records the copy from staging into the image at once and hands the
+// deswizzle of each level >= TJ_MIN into staging to helper threads; vk_upload_flush waits for them before submitting
+// the batch, and vk_texture_range_gone / write-back / texel accessors / shutdown wait before touching storage or tearing down.
+#define TJ_MIN (16u << 10)
+#define TJ_THREADS 3
+typedef struct { nvn_texdesc d; unsigned lv, ly; const void *mem; uint8_t *dst; uint32_t rb; size_t raw; uint64_t addr; } TexJob;
+static struct {
+    PlatOnce once;
+    PlatMutex lock;
+    PlatCond work, done;
+    TexJob *q;
+    int n, cap, head, busy, threads;
+} TJ = {PLAT_ONCE_INIT, .lock = PLAT_MUTEX_INIT, .work = PLAT_COND_INIT, .done = PLAT_COND_INIT};
+
+static void tj_run(const TexJob *j) {
+    static volatile int32_t n_bad;
+    if (nvn_deswizzle(&j->d, j->lv, j->ly, j->mem, j->dst, j->rb)) {
+        log_limited(&n_bad, "texture %#llx fmt %#x target %d: level %u layer %u has no CPU layout; uploaded as zeros",
+                    (unsigned long long)j->addr, j->d.format, j->d.target, j->lv, j->ly);
+        memset(j->dst, 0, j->raw);
+    }
+}
+
+static int tj_take(TexJob *j) {
+    if (TJ.head == TJ.n) return 0;
+    *j = TJ.q[TJ.head++];
+    TJ.busy++;
+    return 1;
+}
+
+static void tj_finish_locked(void) {
+    TJ.busy--;
+    if (TJ.head == TJ.n && !TJ.busy) {
+        TJ.n = TJ.head = 0;
+        plat_cond_broadcast(&TJ.done);
+    }
+}
+
+static void tj_worker(void *arg) {
+    (void)arg;
+    plat_mutex_lock(&TJ.lock);
+    for (;;) {
+        TexJob j;
+        while (!tj_take(&j)) plat_cond_wait(&TJ.work, &TJ.lock);
+        plat_mutex_unlock(&TJ.lock);
+        tj_run(&j);
+        plat_mutex_lock(&TJ.lock);
+        tj_finish_locked();
+    }
+}
+
+static void tj_init(void *arg) {
+    (void)arg;
+    uint32_t u = plat_cpu_usable();
+    int want = u <= 2 ? 0 : u <= 4 ? 1 : u <= 6 ? 2 : TJ_THREADS;
+    int started = 0;
+    for (int i = 0; i < want; i++) {
+        if (!plat_thread_spawn(tj_worker, NULL, "tex", 0)) break;
+        started++;
+    }
+    __atomic_store_n(&TJ.threads, started, __ATOMIC_RELEASE);
+    rt_log("vk: %d texture deswizzle helpers (TOTK_TEX_ASYNC)", started);
+}
+
+static int tj_enabled(void) {
+    static int tj_mode = -1;
+    if (tj_mode < 0) tj_mode = rt_knob("TEX_ASYNC", "1");
+    if (!RT_KNOB_ON(tj_mode)) return 0;
+    plat_once(&TJ.once, tj_init, NULL);
+    return __atomic_load_n(&TJ.threads, __ATOMIC_ACQUIRE) > 0;
+}
+
+static void tj_add(const nvn_texdesc *d, unsigned lv, unsigned ly, const void *mem, uint8_t *dst, uint32_t rb, size_t raw,
+                   uint64_t addr) {
+    TexJob j = {*d, lv, ly, mem, dst, rb, raw, addr};
+    if (raw < TJ_MIN || !tj_enabled()) {
+        tj_run(&j);
+        return;
+    }
+    plat_mutex_lock(&TJ.lock);
+    if (TJ.n == TJ.cap) {
+        int cap = TJ.cap ? TJ.cap * 2 : 64;
+        TexJob *q = realloc(TJ.q, sizeof *q * (size_t)cap);
+        if (!q) rt_fatal("vk: out of memory for texture jobs");
+        TJ.q = q, TJ.cap = cap;
+    }
+    TJ.q[TJ.n++] = j;
+    plat_cond_signal(&TJ.work);
+    plat_mutex_unlock(&TJ.lock);
+}
+
+void vk_texture_jobs_wait(void) {
+    if (!__atomic_load_n(&TJ.threads, __ATOMIC_ACQUIRE)) return;
+    plat_mutex_lock(&TJ.lock);
+    TexJob j;
+    while (tj_take(&j)) {
+        plat_mutex_unlock(&TJ.lock);
+        tj_run(&j);
+        plat_mutex_lock(&TJ.lock);
+        tj_finish_locked();
+    }
+    while (TJ.busy) plat_cond_wait(&TJ.done, &TJ.lock);
+    plat_mutex_unlock(&TJ.lock);
+}
+
 static int upload_gpu(Tex *e);
 
 // The CPU side of upload: deswizzles (and decodes or expands) into staging buffers, then copies them into the image.
@@ -1007,7 +1113,9 @@ static void upload_cpu(Tex *e) {
             size_t raw = (size_t)rb * rows * sl;
             rg[k].bufferOffset -= base;
             uint8_t *dst = stg + rg[k].bufferOffset, *tmp = (astc && !agpu) || rgb ? malloc(raw) : NULL;
-            if (nvn_deswizzle(d, lv, ly, t->mem, tmp ? tmp : dst, rb)) {
+            if (!tmp && !acheck) {
+                tj_add(d, lv, ly, t->mem, dst, rb, raw, e->pub.addr);
+            } else if (nvn_deswizzle(d, lv, ly, t->mem, tmp ? tmp : dst, rb)) {
                 log_limited(&n_bad, "texture %#llx fmt %#x target %d: level %u layer %u has no CPU layout; uploaded as zeros",
                             (unsigned long long)e->pub.addr, d->format, d->target, lv, ly);
                 memset(tmp ? tmp : dst, 0, raw);
@@ -1795,6 +1903,7 @@ void vk_texture_release(const tex_t *t) {
 }
 
 void vk_texture_range_gone(uint64_t lo, uint64_t size, VmaAllocation alloc) {
+    vk_texture_jobs_wait();
     lock();
     Tex **list = malloc(sizeof *list * (size_t)(by_key.n + 1));
     int n = 0;
@@ -2327,6 +2436,7 @@ void vk_read_texels(const tex_t *t, const view_t *v, const NVNcopyRegion *r, uin
                     r->zoffset, r->width, r->height, r->depth, t->d.format);
         return;
     }
+    vk_texture_jobs_wait();
     lock();
     Tex *e = entry_of(t);
     int ok = 0;
@@ -2349,6 +2459,7 @@ void vk_write_texels(const tex_t *t, const view_t *v, const NVNcopyRegion *r, co
                     r->yoffset, r->zoffset, r->width, r->height, r->depth, t->d.format);
         return;
     }
+    vk_texture_jobs_wait();
     lock();
     Tex *e = entry_of(t);
     if (e && e->pub.mirrored) {
@@ -2380,6 +2491,7 @@ VkTexWrite *vk_write_texels_begin(const tex_t *t, const view_t *v, const NVNcopy
     }
     VkTexWrite *w = calloc(1, sizeof *w);
     if (!w) rt_fatal("vk: out of memory (replay queue)");
+    vk_texture_jobs_wait();
     lock();
     Tex *e = entry_of(t);
     if (e && e->pub.mirrored) {
@@ -2819,6 +2931,7 @@ uint64_t vk_texture_oneshot(uint64_t lo, uint64_t hi) {
 // back, since a write-back is itself a CPU write to storage another hit may share; the hits then go back oldest render
 // first, so where two descriptors share storage the newer render wins.
 void vk_texture_write_back(uint64_t addr, uint64_t size) {
+    vk_texture_jobs_wait();
     lock();
     Tex **hit = malloc(sizeof *hit * (size_t)(nowned + 1));
     if (!hit) rt_fatal("vk: out of memory for a texture write-back");
@@ -2902,6 +3015,7 @@ static void write_previous_grass(Tex *e, uint64_t fence) {
 }
 
 void vk_texture_write_back_small(uint64_t fence) {
+    vk_texture_jobs_wait();
     lock();
     wb_cfg_init();
     __atomic_store_n(&small_pending, 0, __ATOMIC_RELAXED);
@@ -3272,6 +3386,7 @@ void vk_texture_released_log(uint64_t frame) {
 }
 
 void vk_texture_shutdown(void) {
+    vk_texture_jobs_wait();
     VkCtx *c = vk_ctx();
     lock();
     Tex **list = malloc(sizeof *list * (size_t)(by_key.n + 1));
