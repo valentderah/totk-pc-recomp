@@ -44,6 +44,7 @@ int ikb_down(int key) {
 int ikb_sample(int key, int taps) {
     if (key <= 0 || key >= KEY_COUNT) return 0;
     uint8_t state = __atomic_load_n(&key_state[key], __ATOMIC_RELAXED);
+    // Menus consume queued taps too, so they cannot leak into gameplay.
     if (state & KEY_PRESS_BIT) state = __atomic_fetch_and(&key_state[key], KEY_HELD_BIT, __ATOMIC_RELAXED);
     return taps ? state != 0 : (state & KEY_HELD_BIT) != 0;
 }
@@ -309,7 +310,7 @@ void input_sdl_event(const SDL_Event *e) {
     case SDL_EVENT_MOUSE_BUTTON_UP: {
         int down = e->type == SDL_EVENT_MOUSE_BUTTON_DOWN;
         int k = mouse_key(e->button.button);
-        if (k) __atomic_store_n(&key_state[k], (uint8_t)down, __ATOMIC_RELAXED);
+        key_event(k, down, 0);
         if (down && (cur_rel & CUR_REL)) plat_xchg32(&cur_rel, 0);   // a click in the window captures again
         if (!captured) pointer_store(e->button.x, e->button.y);   // a click can come without a motion first
         break;
