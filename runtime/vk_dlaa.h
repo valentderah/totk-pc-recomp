@@ -7,6 +7,7 @@
 // output renders 640 wide, smaller windows less.
 #define DLAA_SCENE_MIN_W 320u
 
+void vk_dlaa_off(void);   // probes only, before vk_init
 int vk_dlaa_wanted(void);   // DLSS is the scene upscaler picked at start (the device may still lack it)
 // vk_device.c: NGX's instance and device extensions join the lists (room for max names); vk_dlaa_init after the
 // device exists brings NGX up and checks that DLSS is available.

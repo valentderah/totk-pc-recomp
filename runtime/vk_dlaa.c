@@ -155,11 +155,15 @@ int vk_upscaler_on(void) {
 // device creation, and loading the driver's NGX core on every NVIDIA machine would cost start time and change the device
 // with DLSS off. So the choice applies after a restart; with DLSS not picked (off or FSR), nothing of NGX runs. FSR
 // 4's device extensions are chosen at device creation as well (vk_ffx_device_exts).
+static int dlss_wanted = -1;
 int vk_dlaa_wanted(void) {
-    static int wanted = -1;
-    if (wanted < 0) wanted = vk_upscaler_engine() == UPSCALER_DLSS;
-    return wanted;
+    if (dlss_wanted < 0) dlss_wanted = vk_upscaler_engine() == UPSCALER_DLSS;
+    return dlss_wanted;
 }
+
+// Synthetic probes create no DLSS feature. Keep NGX from starting background
+// work on their short-lived Vulkan device, even with DLSS enabled at startup.
+void vk_dlaa_off(void) { dlss_wanted = 0; }
 
 static int core_load(void) {
     if (N.tried) return N.loaded;

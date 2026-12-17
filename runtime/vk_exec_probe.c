@@ -15,6 +15,7 @@
 #include "nvn_api.h"
 #include "nvn_tex.h"
 #include "vk.h"
+#include "vk_dlaa.h"
 #include "vk_exec.h"
 #include "platform/platform.h"
 
@@ -1127,6 +1128,7 @@ static int test_empty_pool(const GfxBackend *b, uint8_t *guest) {
 }
 
 int probe_vkexec(void) {
+    vk_dlaa_off();
     vk_hdr_off();   // the present checks read 8-bit swapchain pixels
     layouts_equal = 0;
     main_tid = plat_thread_id();
