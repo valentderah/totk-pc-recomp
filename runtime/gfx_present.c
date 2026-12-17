@@ -1214,6 +1214,9 @@ void gfx_window_release_vk(void) {
             __atomic_store_n(&g_src[i].img, 0, __ATOMIC_RELAXED);
             vkDestroySemaphore(c->device, g_acquire[i], NULL);
             vkDestroyFence(c->device, g_fence[i], NULL);
+            g_acquire[i] = VK_NULL_HANDLE;
+            g_fence[i] = VK_NULL_HANDLE;
+            g_src[i].busy = 0;
         }
         for (uint32_t i = 0; i < g_sc_n; i++) {
             vkDestroySemaphore(c->device, g_render_done[i], NULL);
