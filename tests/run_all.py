@@ -45,7 +45,7 @@ def interp(venv):
 
 # name: (venv, needs, args, why the need is there)
 #   venv: .venv | .venv-py314 | system (the standalone base interpreter)
-#   needs: None | needs joined by '+' (exefs | exe | romfs | embed | gui | cc | ninja)
+#   needs: None | needs joined by '+' (exefs | exe | romfs | embed | gui | cc | ninja | user_site)
 #   name: the script below tests/, without .py (diff/simd is tests/diff/simd.py)
 TESTS = {
     # ---- no game files, no build ----
@@ -67,7 +67,7 @@ TESTS = {
     'ncz_test':                 ('.venv-py314', None, [], ''),
     'romfs_prompts_test':       ('.venv-py314', None, [], ''),
     'hud_layout_test':          ('.venv-py314', None, [], ''),
-    'release_linux_apprun_test': ('system', None, [], ''),
+    'release_linux_apprun_test': ('system', 'user_site', [], ''),
     'exefs_patches_test':       ('.venv', None, [], ''),
     'exefs_plugins_test':       ('.venv', None, [], ''),
     'lift_cache_test':          ('.venv', None, [], ''),
@@ -197,6 +197,11 @@ def resolve(needs):
             p = find_embed()
             if p is None: missing.append('no build/py314-embed (tools/make_release.py makes it)')
             else: vals['<embed>'] = str(p)
+        elif need == 'user_site':
+            probe = subprocess.run([interp('system'), '-c', 'import sys; print(sys.flags.isolated)'],
+                                   capture_output=True, text=True, check=True)
+            if probe.stdout.strip() == '1':
+                missing.append('isolated Python ignores user-site packages; use standalone Python for AppRun')
         elif need == 'cc':
             p = find_cc()
             if p is None: missing.append('no clang (MSYS2 UCRT64 on Windows)')
