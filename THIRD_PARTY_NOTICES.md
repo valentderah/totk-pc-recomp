@@ -56,6 +56,7 @@ Code copied or adapted from another project is listed here with its source, the 
 | totk-android SPIR-V NaN-safe min / max / clamp: in-place `GLSL.std.450` opcode rewrite (`FMin`/`FMax`/`FClamp` to `NMin`/`NMax`/`NClamp`) | https://github.com/AurelioB/totk-android @ `c3c2da0c4b2596894915e8a793504ad72ae086c1` (`games/totk/android/gfx/vk_position.h`), Copyright (c) 2026 Dorkington | MIT | `runtime/vk_pipeline.c` (`spirv_nan_minmax`) |
 | mkw-recomp released GPU-written texture preservation across count-cap sweeps and alias replacement | https://github.com/adriadam10/mkw-recomp @ `0d5cabe98881edbc1da679b6e0b20e287a58e58e` (`runtime/gfx/vk/tex/vk_tex_evict.c`, `vk_tex_alias.c`), Copyright (c) 2026 wazerxo | MIT | `runtime/vk_texture.c` (`sweep_released`, `entry_of`, `inherit_released`) |
 | Metroid Prime 4 Recomp vertex-only set 0 descriptor offset fix when set 1 has no bindings | https://github.com/jaigner-hub/metroid-prime-4-recomp @ `7e562fedeca06e2324d2e75c5b6f5f306a7648f6` (`runtime/vk_exec_draw.c` `bind_resources`), Copyright (c) 2026 Jeff Aigner | MIT | `runtime/vk_exec_draw.c` (`bind_resources`) |
+| MacNativeGames TotK single-lock file handle close check and slot release | https://github.com/ly05010419/MacNativeGames @ `dc53be38cee3c4de091297ab9e69e1aa5ceb2638` (`games/totk/runtime/fs_host.c`, `romfs.c`), Copyright (c) 2026 MacNativeGames contributors | MIT | `runtime/fs_host.c` (`close_file`), `runtime/romfs.c` (`romfs_close`) |
 
 ## Compiler runtime in a source build
 
