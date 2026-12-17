@@ -1305,6 +1305,7 @@ typedef struct {
     uint32_t wpos_i, wpos_end;           // its writing draws and dispatches in SC.wpos
     VkExec st;                           // queue state at its start
     VkCommandBuffer cb;                  // recorded, ended, submitted in its turn
+    int timestamp_pair;                  // published with done, stamped in submission order
     VkDeferred defer;                    // its completion callbacks
     VkExec *by;                          // the context that recorded it
     uint64_t ns, start;                  // its recording time, and when it began after SC.t0
@@ -1574,6 +1575,7 @@ static void chunk_record(Rec *r, int k) {
     vk_exec_oq_flush(ex);
     ex->chunked = 0, ex->njobs = ex->job_i = 0;
     views_release(ex);
+    c->timestamp_pair = ts;
     vk_sync_ts_close(ex->cb, ts, RP.fence);
     vk_completion_defer(NULL);
     vk_mem_count_local(NULL);
@@ -1642,7 +1644,7 @@ static void chunks_submit(int wait) {
             plat_mutex_unlock(&RP.m);
         }
         vk_completion_flush(&c->defer);
-        vk_sync_part(c->cb);
+        vk_sync_part(c->cb, c->timestamp_pair);
         uint64_t t = kern_now_ns() - SC.t0;
         if (!SC.sub) SC.first_ns += t, SC.start0_ns += c->start;
         SC.last_ns += SC.sub == SC.nch - 1 ? t : 0;
@@ -1996,7 +1998,7 @@ int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t 
             int o = 0;
             for (int i = 0; i < SC.nch && o < 700; i++)
                 o += snprintf(b + o, sizeof b - o, " %d:%.2f@%.2f%s", SC.ch[i].draws, SC.ch[i].ns / 1e6, SC.ch[i].start / 1e6,
-                              SC.holds >> i & 1 ? "h" : "");
+                              i < 64 && (SC.holds >> i & 1) ? "h" : "");
             rt_log("perf: chunked replay: the last submission's chunks (draws:ms@begun, h held)%s", b);
         }
         n_subs = n_parts = 0;

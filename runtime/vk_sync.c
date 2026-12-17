@@ -87,7 +87,7 @@ static PFN_vkGetCalibratedTimestampsKHR cal_fn;
 
 // On the first submission that wants timing (perf_gpu_timing: TOTK_TRACE=perf or the full performance overlay).
 static void ts_setup(VkCtx *c) {
-    ts_state = -1;
+    __atomic_store_n(&ts_state, -1, __ATOMIC_RELEASE);
     uint32_t nq = 0;
     vkGetPhysicalDeviceQueueFamilyProperties(c->phys, &nq, NULL);
     VkQueueFamilyProperties *qp = calloc(nq ? nq : 1, sizeof *qp);
@@ -109,7 +109,7 @@ static void ts_setup(VkCtx *c) {
     }
     ts_period = period;
     ts_mask = bits >= 64 ? ~0ull : (1ull << bits) - 1;
-    ts_state = 1;
+    __atomic_store_n(&ts_state, 1, __ATOMIC_RELEASE);
 }
 
 typedef struct { uint32_t pair; } TsRead;
@@ -157,7 +157,7 @@ static void ts_submitted(void) {
     ts_n_unsent = 0;
 }
 
-uint64_t vk_gpu_last_end_ns(void) { return ts_last_end_ns > 0 ? (uint64_t)ts_last_end_ns : 0; }
+uint64_t vk_gpu_last_end_ns(void) { return __atomic_load_n(&ts_last_end_ns, __ATOMIC_RELAXED); }
 
 static void ts_read_cb(void *arg) {   // completion thread, in submission order
     TsRead *t = arg;
@@ -168,15 +168,16 @@ static void ts_read_cb(void *arg) {   // completion thread, in submission order
         if (e >= s) {
             if (cal_refresh(c)) {
                 int64_t sn = tick_ns(s), en = tick_ns(e), sub = (int64_t)ts_sub_ns[t->pair];
-                if (ts_last_end_ns && sn > ts_last_end_ns) {
-                    int64_t gap = sn - ts_last_end_ns, late = sub - ts_last_end_ns;
+                int64_t last = (int64_t)vk_gpu_last_end_ns();
+                if (last && sn > last) {
+                    int64_t gap = sn - last, late = sub - last;
                     plat_add64(&ts_idle_ns, gap);
                     if (late > 0) plat_add64(&ts_starved_ns, late < gap ? late : gap);
                     if (gap > 500000) plat_inc64(&ts_gaps);
                     max64(&ts_max_gap_ns, gap);
                 }
                 if (sub && sn > sub) plat_add64(&ts_queued_ns, sn - sub);
-                if (en > ts_last_end_ns) ts_last_end_ns = en;
+                if (en > last) __atomic_store_n(&ts_last_end_ns, en, __ATOMIC_RELAXED);
             }
             uint64_t from = s > ts_last_end ? s : ts_last_end;
             if (e > from) {
@@ -200,11 +201,10 @@ static int ts_take(void) {
 
 // At the start of a command buffer (sub_lock held): the pair it times, -1 untimed.
 static int ts_open(VkCommandBuffer cb) {
-    if (ts_state != 1 || !perf_gpu_timing()) {
-        if (ts_state || !perf_gpu_timing()) return -1;
+    if (!perf_gpu_timing()) return -1;
+    if (!__atomic_load_n(&ts_state, __ATOMIC_ACQUIRE))
         ts_setup(vk_ctx());   // the overlay turned full: timestamps from now on
-        if (ts_state != 1) return -1;
-    }
+    if (__atomic_load_n(&ts_state, __ATOMIC_ACQUIRE) != 1) return -1;
     int t = ts_take();
     if (t < 0) return -1;
     uint32_t p = (uint32_t)t;
@@ -218,7 +218,6 @@ static void ts_close(VkCommandBuffer cb, int pair, uint64_t fence) {
     if (pair < 0) return;
     vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, ts_pool, 2 * (uint32_t)pair + 1);
     ts_sub_ns[pair] = 0;
-    if (ts_n_unsent < 4) ts_unsent[ts_n_unsent++] = pair;
     TsRead *t = malloc(sizeof *t);
     if (!t) rt_fatal("vk: out of memory");
     t->pair = (uint32_t)pair;
@@ -236,11 +235,18 @@ int vk_sync_ts_open(VkCommandBuffer cb) {
 
 void vk_sync_ts_close(VkCommandBuffer cb, int pair, uint64_t fence) { ts_close(cb, pair, fence); }
 
+// Only the submitter touches ts_unsent. Chunk workers close queries in parallel and
+// pass their pair to vk_sync_part with the completed command buffer.
+static void ts_pending(int pair) {
+    if (pair >= 0 && ts_n_unsent < 4) ts_unsent[ts_n_unsent++] = pair;
+}
+
 // The pair of the part being recorded.
 static void ts_begin(VkCommandBuffer cb) { ts_cur = ts_open(cb); }
 
 static void ts_end(VkCommandBuffer cb, uint64_t fence) {
     ts_close(cb, ts_cur, fence);
+    ts_pending(ts_cur);
     ts_cur = -1;
 }
 
@@ -252,7 +258,7 @@ static void ts_drop(void) {
 }
 
 static void gpu_stats(PerfGpu *g) {
-    g->have_gpu = ts_state == 1;
+    g->have_gpu = __atomic_load_n(&ts_state, __ATOMIC_ACQUIRE) == 1;
     g->gpu_ns = (uint64_t)plat_xchg64(&ts_busy_ns, 0);
     g->gpu_parts = (uint64_t)plat_xchg64(&ts_parts, 0);
     g->gpu_missed = (uint64_t)plat_xchg64(&ts_missed, 0);
@@ -502,7 +508,7 @@ void vk_sync_start(void) {
                                       .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
                                       .queueFamilyIndex = c->gfx_family};
         if (vkCreateCommandPool(c->device, &pi, NULL, &cmd_pool) != VK_SUCCESS) rt_fatal("vk: submission command pool");
-        if (!ts_state && perf_gpu_timing()) ts_setup(c);
+        if (!__atomic_load_n(&ts_state, __ATOMIC_ACQUIRE) && perf_gpu_timing()) ts_setup(c);
         perf_gpu_stats = gpu_stats;
         uint64_t now = 0;
         vkGetSemaphoreCounterValue(c->device, c->timeline, &now);
@@ -603,6 +609,7 @@ static VkCommandBuffer prologue(VkCtx *c, uint64_t fence, int direct) {
     vk_mem_shadow_prologue(cb, fence);   // before the mirror copies, which read the shadow these bring up to date
     vk_mem_mirror_prologue(cb, fence);
     ts_close(cb, pair, fence);
+    ts_pending(pair);
     if (direct || !rec_end_cb(cb, 0, 0)) vkEndCommandBuffer(cb);
     return cb;
 }
@@ -611,11 +618,13 @@ static VkCommandBuffer prologue(VkCtx *c, uint64_t fence, int direct) {
 // recorder begins, records, ends and submits the parts it owns (vk_rec.c rec_end_cb), so the prologue stays off it:
 // the recorder is made idle first, as the part pool allows one thread at a time, and the prologue is recorded, ended
 // and submitted here without taking the recorder's part away.
-void vk_sync_part(VkCommandBuffer cb) {
+void vk_sync_part(VkCommandBuffer cb, int pair) {
     VkCtx *c = vk_ctx();
     vk_upload_flush(0);
     rec_drain();
     VkCommandBuffer pro = prologue(c, cur_fence, 1);
+    ts_pending(pair);
+    if (ts_n_unsent) ts_submitted();
     VkCommandBufferSubmitInfo cbi[2] = {{.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = pro},
                                         {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = cb}};
     VkLatencySubmissionPresentIdNV lsid = {.sType = VK_STRUCTURE_TYPE_LATENCY_SUBMISSION_PRESENT_ID_NV,
@@ -942,7 +951,7 @@ void vk_sync_shutdown(void) {
         part_sem = VK_NULL_HANDLE;
         if (c && drain_sem) vkDestroySemaphore(c->device, drain_sem, NULL);
         drain_sem = VK_NULL_HANDLE;
-        ts_state = 0;
+        __atomic_store_n(&ts_state, 0, __ATOMIC_RELEASE);
         ts_last_end = 0;
         memset((void *)ts_busy, 0, sizeof ts_busy);
         cmd_pool = VK_NULL_HANDLE;
