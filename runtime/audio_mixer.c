@@ -614,7 +614,7 @@ static void splitters_update(AudioRenderer *r, const uint8_t *p, uint32_t n) {
         for (uint32_t k = 0; k < h[3]; k++) if (s->ids[k] < 0 || s->ids[k] >= m->ndest) rt_fatal("audio splitter destination id");
     }
     for (uint32_t i = 0; i < nd; i++) {
-        unsigned rev=(r->revision>>24)-'0',stride=rev>=15?0xa8:rev>=12?0x90:0x70;
+        unsigned rev=audio_revision(r),stride=rev>=15?0xa8:rev>=12?0x90:0x70;
         uint8_t e[0xa8]={0}; if (at>n||stride>n-at) rt_fatal("audio splitter destination overruns section");
         memcpy(e, p + at, stride); at += stride;
         uint32_t magic, id; int32_t dst; memcpy(&magic, e, 4); memcpy(&id, e + 4, 4); memcpy(&dst, e + 0x68, 4);

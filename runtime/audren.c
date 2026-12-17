@@ -416,7 +416,13 @@ static void renderer_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *r
     case 0: { int32_t v = r->param.sample_rate; IPC_OUT(rs, v); return; }       // GetSampleRate
     case 1: { int32_t v = r->param.sample_count; IPC_OUT(rs, v); return; }      // GetSampleCount
     case 2: { int32_t v = r->param.mix_buffer_count; IPC_OUT(rs, v); return; }  // GetMixBufferCount
-    case 3: { uint32_t v = r->state; IPC_OUT(rs, v); return; }                  // GetState
+    case 3: {
+        plat_mutex_lock(&r->lock);
+        uint32_t v = r->state;
+        plat_mutex_unlock(&r->lock);
+        IPC_OUT(rs, v);
+        return;
+    }                  // GetState
     case 4: case 10: {   // RequestUpdate(Auto): out(output), out(performance), in(input)
         IpcBuffer in = pick(rq->a, rq->na, rq->x, rq->nx, 0);
         IpcBuffer out = pick(rq->b, rq->nb, rq->c, rq->nc, 0), perf = pick(rq->b, rq->nb, rq->c, rq->nc, 1);
