@@ -1472,7 +1472,7 @@ typedef struct {
 typedef struct { FsFail *slot; uint32_t cap; volatile int32_t count; } FailRing;
 
 static FsFail fail_slots[FAIL_RING], plugin_slots[PLUGIN_RING];
-static FailRing fail_all = {fail_slots, FAIL_RING}, fail_plugin = {plugin_slots, PLUGIN_RING};
+static FailRing fail_all = {fail_slots, FAIL_RING, 0}, fail_plugin = {plugin_slots, PLUGIN_RING, 0};
 static volatile int32_t fail_opens, fail_plugin_opens;
 static uint32_t fail_logged[FAIL_LOGGED];
 static int fail_nlogged, fail_closed;
