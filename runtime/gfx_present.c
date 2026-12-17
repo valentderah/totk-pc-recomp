@@ -1112,8 +1112,8 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
                         .pSignalSemaphoreInfos = &sig};
     vk_queue_lock();
     r = vkQueueSubmit2(c->gfx_queue, 1, &si, g_fence[slot]);
-    vk_queue_unlock();
     if (r == VK_SUCCESS) {
+        vk_queue_unlock();
         __atomic_store_n(&g_src[slot].img, (uint64_t)(uintptr_t)src, __ATOMIC_RELAXED);
         __atomic_store_n(&g_src[slot].frame, (uint64_t)g_frame, __ATOMIC_RELAXED);
         __atomic_store_n(&g_src[slot].tl_after, vk_sync_issued() + 1, __ATOMIC_RELAXED);
@@ -1125,11 +1125,21 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
         done = 1;
         if (!defer) flip_locked();
     } else {
+        // vkResetFences ran before the submit; drain g_acquire[slot] and signal g_fence[slot] with an empty submit
+        // so the next use of slot does not hang on an unsignalled fence or reuse a wait-pending semaphore.
+        VkSubmitInfo2 recover = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
+                                 .waitSemaphoreInfoCount = 1,
+                                 .pWaitSemaphoreInfos = &wait};
+        VkResult rr = vkQueueSubmit2(c->gfx_queue, 1, &recover, g_fence[slot]);
+        vk_queue_unlock();
+        g_th_pending[slot] = 0;
+        plat_xchg32(&g_dirty, 1);
         vk_device_fault_report(r);
-        rt_log("gfx: present submit failed (%d)", (int)r);
+        if (rr != VK_SUCCESS) vk_device_fault_report(rr);
+        rt_log("gfx: present submit failed (%d; recovery submit %d)", (int)r, (int)rr);
     }
     g_frame++;
-    if (cap) {
+    if (done && cap) {
         vkWaitForFences(c->device, 1, &g_fence[slot], VK_TRUE, 5000000000ull);
         vmaInvalidateAllocation(c->vma, g_cap_alloc, 0, VK_WHOLE_SIZE);
         g_cap_w = (int)g_sc_ext.width;
