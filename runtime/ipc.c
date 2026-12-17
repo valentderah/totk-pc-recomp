@@ -136,6 +136,12 @@ static void parse(const uint32_t *m, IpcRequest *rq, const uint32_t **data_words
     unsigned recv_mode = (m[1] >> 10) & 0xf, special = m[1] >> 31;
     if (rq->nx > IPC_MAX_BUF || rq->na > IPC_MAX_BUF || rq->nb > IPC_MAX_BUF || rq->nw > IPC_MAX_BUF)
         rt_fatal("ipc: too many buffers (x%u a%u b%u w%u)", rq->nx, rq->na, rq->nb, rq->nw);
+    // Check the whole frame before forming a pointer to any descriptor or receive list.
+    rq->nc = recv_mode == 2 ? 1 : recv_mode > 2 ? recv_mode - 2 : 0;
+    if (rq->nc > IPC_MAX_BUF) rt_fatal("ipc: %u receive buffers", rq->nc);
+    unsigned extra = special ? 1 + 2 * (m[2] & 1) + ((m[2] >> 1) & 15) + ((m[2] >> 5) & 15) : 0;
+    unsigned total = 2 + extra + 2 * rq->nx + 3 * (rq->na + rq->nb + rq->nw) + *ndata + 2 * rq->nc;
+    if (total > IPC_MSG_BYTES / sizeof *m) rt_fatal("ipc: message exceeds the message buffer");
     const uint32_t *p = m + 2;
     if (special) {
         uint32_t h = *p++;
@@ -157,11 +163,8 @@ static void parse(const uint32_t *m, IpcRequest *rq, const uint32_t **data_words
         for (unsigned i = 0; i < counts[k]; i++, p += 3) lists[k][i] = (IpcBuffer){buffer_addr(p), buffer_size(p), i};
     *data_words = p;
     const uint32_t *recv = p + *ndata;
-    rq->nc = recv_mode == 2 ? 1 : recv_mode > 2 ? recv_mode - 2 : 0;
-    if (rq->nc > IPC_MAX_BUF) rt_fatal("ipc: %u receive buffers", rq->nc);
     for (unsigned i = 0; i < rq->nc; i++, recv += 2)
         rq->c[i] = (IpcBuffer){recv[0] | ((uint64_t)(recv[1] & 0xffff) << 32), recv[1] >> 16, i};
-    if ((const uint8_t *)recv - (const uint8_t *)m > IPC_MSG_BYTES) rt_fatal("ipc: request exceeds the message buffer");
 }
 
 static void respond(uint32_t *m, int tipc, const IpcResponse *rs) {
@@ -226,14 +229,15 @@ static void dispatch(IpcSession *s, uint32_t *m) {
     } else if (rq.type == T_REQUEST || rq.type == T_REQUEST_CTX || rq.type == T_CONTROL || rq.type == T_CONTROL_CTX) {
         const uint8_t *payload = (const uint8_t *)m + (((bytes - (const uint8_t *)m) + 15) & ~15);
         uint32_t h[4];
-        memcpy(h, payload, 16);
+        if (payload > end || (size_t)(end - payload) < sizeof h) rt_fatal("ipc: truncated CMIF header");
+        memcpy(h, payload, sizeof h);
         if (h[0] != CMIF_IN_MAGIC) {
             ipc_backtrace();
             rt_fatal("ipc: %s: CMIF magic %#x (domain sessions are not served)", s->name, h[0]);
         }
         rq.cmd = h[2];
         rq.data = payload + 16;
-        rq.data_size = payload + 16 <= end ? (uint32_t)(end - payload - 16) : 0;
+        rq.data_size = (uint32_t)(end - payload - 16);
     } else {
         fflush(stdout);
         rt_logf("ipc: %s message type %u:", s->name, rq.type);
