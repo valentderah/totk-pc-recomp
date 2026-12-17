@@ -676,17 +676,20 @@ static void barrier_to(VkExec *ex, const VkImage *want, const VkImageAspectFlags
 
 void vk_exec_barrier(VkExec *ex) { barrier_to(ex, NULL, NULL, 0); }
 
-// TOTK_NULL_ATTACH=1 (null_attach, default 0; vk_caps.null_attach): colour slots of a pass that hold no target get a
-// view of a dummy image instead of VK_NULL_HANDLE. Leaving a slot's imageView null is valid Vulkan, but Intel's legacy
-// Windows driver for 6th-10th generation graphics (HD 520, UHD 620; driver 101.21xx, Vulkan 1.3.215) faulted inside
-// vkCmdBeginRendering reading an attachment entry of the pass, at the first scene passes after the logo (issue #1343);
-// whether the empty slots are the cause is untested on that driver. The pipelines then name NULL_ATTACH_FMT for those
-// slots, with their writes masked off (vk_pipeline.c gkey_fill, target_wmask), so the views match the pipelines'
-// formats. Only slots below the last one with a target get a dummy: the pipelines' colorAttachmentCount ends there
-// (vk_pipeline.c target_count), and a pass without colour targets keeps none. All empty slots of a pass share one
-// view; an image serves every pass it covers (size, layers) with its sample count, so TotK makes one or two per scene
-// resolution. Each is moved to GENERAL in the upload batch and kept until the device goes (vk_exec_null_attach_release);
-// loads and stores are DONT_CARE, so the slots cost no bandwidth.
+// TOTK_NULL_ATTACH=auto/0/1 (null_attach, default auto; vk_caps.null_attach): colour slots of a pass that hold no
+// target get a view of a dummy image instead of VK_NULL_HANDLE. Leaving a slot's imageView null is valid Vulkan, but
+// two drivers misbehave with it: Intel's legacy Windows driver for 6th-10th generation graphics (HD 520, UHD 620;
+// driver 101.21xx, Vulkan 1.3.215) faulted inside vkCmdBeginRendering reading an attachment entry at the first scene
+// passes after the logo (issue #1343; whether empty slots are the cause is untested on that driver), and AMD's LLPC
+// drivers drop fragment shader location-1 exports to s_endpgm in monolithic/LTO pipelines when slot 0 has
+// VK_FORMAT_UNDEFINED and EDS3 dynamic colour blend enable or equation is active, breaking the Ultrahand/Fuse/Ascend
+// object-ID pass (issue #1971; enabled automatically by auto). The pipelines then name NULL_ATTACH_FMT for those slots,
+// with their writes masked off (vk_pipeline.c gkey_fill, target_wmask), so the views match the pipelines' formats. Only
+// slots below the last one with a target get a dummy: the pipelines' colorAttachmentCount ends there (vk_pipeline.c
+// target_count), and a pass without colour targets keeps none. All empty slots of a pass share one view; an image
+// serves every pass it covers (size, layers) with its sample count, so TotK makes one or two per scene resolution. Each
+// is moved to GENERAL in the upload batch and kept until the device goes (vk_exec_null_attach_release); loads and
+// stores are DONT_CARE, so the slots cost no bandwidth.
 #define NULL_ATTACH_MAX 24
 typedef struct { uint32_t w, h, layers, samples; VkImage img; VmaAllocation alloc; VkImageView view; } NullAttach;
 static NullAttach null_att[NULL_ATTACH_MAX];
@@ -714,9 +717,11 @@ static VkImageView null_attach_view(uint32_t w, uint32_t h, uint32_t layers, uin
             return v;
         }
     }
-    static int warned;
+    static int warned_max, warned_img, warned_view;
     if (nnull_att == NULL_ATTACH_MAX) {
-        if (!warned++) rt_log("vk_exec: more than %d dummy attachment shapes: further empty slots stay empty", NULL_ATTACH_MAX);
+        if (!warned_max++)
+            rt_log("vk_exec: more than %d dummy attachment shapes: further empty slots stay empty (may break location-1 outputs on AMD LLPC)",
+                   NULL_ATTACH_MAX);
         plat_mutex_unlock(&null_att_lock);
         return VK_NULL_HANDLE;
     }
@@ -729,7 +734,9 @@ static VkImageView null_attach_view(uint32_t w, uint32_t h, uint32_t layers, uin
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
     VmaAllocationInfo info = {0};
     if (vmaCreateImage(c->vma, &ci, &ai, &a.img, &a.alloc, &info) != VK_SUCCESS) {
-        if (!warned++) rt_log("vk_exec: a %ux%u x %u dummy attachment could not be created: the slot stays empty", w, h, layers);
+        if (!warned_img++)
+            rt_log("vk_exec: a %ux%u x %u dummy attachment could not be created: the slot stays empty (may break location-1 outputs on AMD LLPC)",
+                   w, h, layers);
         plat_mutex_unlock(&null_att_lock);
         return VK_NULL_HANDLE;
     }
@@ -739,7 +746,8 @@ static VkImageView null_attach_view(uint32_t w, uint32_t h, uint32_t layers, uin
                                 .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, layers}};
     if (vkCreateImageView(c->device, &vi, NULL, &a.view) != VK_SUCCESS) {
         vmaDestroyImage(c->vma, a.img, a.alloc);
-        if (!warned++) rt_log("vk_exec: a dummy attachment view could not be created: the slot stays empty");
+        if (!warned_view++)
+            rt_log("vk_exec: a dummy attachment view could not be created: the slot stays empty (may break location-1 outputs on AMD LLPC)");
         plat_mutex_unlock(&null_att_lock);
         return VK_NULL_HANDLE;
     }
