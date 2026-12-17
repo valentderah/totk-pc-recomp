@@ -944,8 +944,12 @@ class Kit(Step):
             return {}
         new, old = kit.with_name(layouts.KIT + '.new'), kit.with_name(layouts.KIT + '.old')
         try:
+            # A previous swap may have stopped between renames. Restore the installed tools before cleanup can fail.
+            if kit.exists():
+                retrying(lambda: remove(old), rep, f'delete {old}')
+            elif old.exists():
+                retrying(lambda: os.replace(old, kit), rep, f'put back {kit}')
             retrying(lambda: remove(new), rep, f'delete {new}')   # what a cancelled or failed run left
-            retrying(lambda: remove(old), rep, f'delete {old}')
         except OSError as e:
             raise InstallError('kit.in_use', path=str(e.filename or old)) from None
         files = []
