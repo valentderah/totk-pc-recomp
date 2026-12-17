@@ -119,8 +119,29 @@ static uint32_t follow_binding(uint32_t code, int style) {
     return code;   // a paddle or the touchpad: no glyph of its own
 }
 
-// For ov_hudtex.c: the block in use and a button's glyph in a block after the bindings
+// For ov_hudtex.c and ov_diamond.c: the block in use and a button's glyph in a block after the bindings; whether the
+// live prompts' folder is loaded
 int ov_prompt_style(void) { return prompt_style(); }
+int ov_prompts_live(void) { return live_loaded(); }
+
+// For ov_diamond.c: which of the action diamond's slot pairs trade places (bit 0 A and B, bit 1 X and Y). A slot
+// follows the place of the pad button its action is bound to (the first one, in the layout of the style's block, as
+// follow_binding reads it): east is A's slot on a Switch, south B's, north X's, west Y's. A pair trades only when
+// each of its two actions sits on the other's corner (A on south and B on east; X on west and Y on north); any other
+// binding (a stick, a shoulder, one action alone on another corner) keeps the pair in the Switch's places. Only the
+// pad styles the live prompts draw (blocks 1, 2, 3, 4, 6, 7): 0 for the game's own (a Nintendo pad), the keyboard,
+// and without the live prompts.
+static int first_pad(int action, int layout) {
+    uint8_t b[INPUT_PAD_BINDING_MAX];
+    return input_map_pads_of(&input_map, action, layout, b, INPUT_PAD_BINDING_MAX) > 0 ? b[0] : PAD_NONE;
+}
+int ov_diamond_swaps(void) {
+    int style = prompt_style();
+    if (style <= 0 || style == 5 || style >= STYLES) return 0;   // (5: the keyboard, KEY_STYLE below)
+    int layout = style_layout(style);
+    return (first_pad(B_A, layout) == PAD_SOUTH && first_pad(B_B, layout) == PAD_EAST ? 1 : 0) |
+           (first_pad(B_X, layout) == PAD_WEST && first_pad(B_Y, layout) == PAD_NORTH ? 2 : 0);
+}
 uint32_t ov_follow_binding(uint32_t code, int style) { return follow_binding(code, style); }
 
 static uint64_t main_base(void) {

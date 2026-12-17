@@ -621,7 +621,7 @@ int menu_ui_open(const char *layout) {
     return 0;
 }
 
-int menu_ui_panes(const char *layout, void (*fn)(void *arg, uint64_t pane, const char *name), void *arg) {
+uint64_t menu_ui_root(const char *layout) {
     main_range();
     uint64_t sm = screen_mgr();
     if (!sm) return 0;
@@ -636,6 +636,11 @@ int menu_ui_panes(const char *layout, void (*fn)(void *arg, uint64_t pane, const
         uint64_t lyt = rd64(scr + SCR_LAYOUT);
         if (!strcmp(nm, layout) && ok_at(lyt, LYT_ROOT + 8)) root = rd64(lyt + LYT_ROOT);
     }
+    return root;
+}
+
+int menu_ui_panes(const char *layout, void (*fn)(void *arg, uint64_t pane, const char *name), void *arg) {
+    uint64_t root = menu_ui_root(layout);
     static uint64_t todo[1024];   // game thread only
     int left = 0, seen = 0;
     if (root) todo[left++] = root;

@@ -1422,6 +1422,7 @@ uint16_t rumble_motor(float a, float curve, float strength) {
     return v >= 65535.0f ? 65535 : (uint16_t)v;
 }
 
+    ov_diamond_poll();
 int input_pad_layout(void) {
     return (int)plat_cas32(&pad_layout_shown, 0, 0);
 }

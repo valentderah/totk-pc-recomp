@@ -69,8 +69,17 @@ int menu_ui_focus(char *screen, size_t n, uint64_t *node);
 // menu_cursor.c, for ov_controls.c (game thread, 1.4.3): fn for every pane of the open screen of that layout; the
 // number of panes, 0 when it is not open or its tree does not read as one (fn may have had some of it then)
 int menu_ui_panes(const char *layout, void (*fn)(void *arg, uint64_t pane, const char *name), void *arg);
+// menu_cursor.c, for ov_diamond.c (game thread, 1.4.3): the root pane of the open screen of that layout, 0 none
+uint64_t menu_ui_root(const char *layout);
 // ov_controls.c: once per pad read on the game thread, moves the open Special Controls tip's callouts after a switch
 void ov_controls_poll(void);
+// ov_diamond.c: once per pad read on the game thread, lays the live prompts' action diamond out as the pad in use's
+// face buttons sit
+void ov_diamond_poll(void);
+// ov_font.c, for ov_diamond.c: the live prompts are loaded; which of the diamond's slot pairs trade places after the
+// bindings (bit 0 A and B, bit 1 X and Y)
+int ov_prompts_live(void);
+int ov_diamond_swaps(void);
 uint64_t menu_ui_button(const char *parts, const char *root, int *usable_out);
 uint64_t menu_ui_first_save(void);
 int menu_ui_focus_to(uint64_t node);
