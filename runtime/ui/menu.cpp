@@ -1238,12 +1238,87 @@ static void rows_standard_rumble(void) {
 }
 
 #if defined(_WIN32) || defined(__linux__)
+static void hd_rumble_opt_text(const char *key, UiTextId *label_id, UiTextId *desc_id, UiTextId *choices_id) {
+    *label_id = UI_TEXT_COUNT;
+    *desc_id = UI_TEXT_COUNT;
+    *choices_id = UI_TEXT_COUNT;
+    if (!key) return;
+    static const struct { const char *key; UiTextId label, desc, choices; } map[] = {
+        {"gain", UI_MENU_HD_OPT_GAIN, UI_MENU_HD_OPT_GAIN_DESC, UI_TEXT_COUNT},
+        {"low_boost", UI_MENU_HD_OPT_LOW_BOOST, UI_MENU_HD_OPT_LOW_BOOST_DESC, UI_TEXT_COUNT},
+        {"switch_bt_mode", UI_MENU_HD_OPT_SWITCH_BT_MODE, UI_MENU_HD_OPT_SWITCH_BT_MODE_DESC,
+         UI_MENU_HD_OPT_SWITCH_BT_MODE_CHOICES},
+        {"dualsense_volume", UI_MENU_HD_OPT_DS_VOLUME, UI_MENU_HD_OPT_DS_VOLUME_DESC, UI_TEXT_COUNT},
+        {"xbox_enabled", UI_MENU_HD_OPT_XBOX_ENABLED, UI_MENU_HD_OPT_XBOX_ENABLED_DESC, UI_TEXT_COUNT},
+        {"ds4_enabled", UI_MENU_HD_OPT_DS4_ENABLED, UI_MENU_HD_OPT_DS4_ENABLED_DESC, UI_TEXT_COUNT},
+        {"usb_no_queue", UI_MENU_HD_OPT_USB_NO_QUEUE, UI_TEXT_COUNT, UI_TEXT_COUNT},
+        {"envelope_5ms", UI_MENU_HD_OPT_ENVELOPE_5MS, UI_TEXT_COUNT, UI_TEXT_COUNT},
+        {"frequency_in_packet", UI_MENU_HD_OPT_FREQ_LOW, UI_TEXT_COUNT, UI_TEXT_COUNT},
+        {"frequency_both_bands", UI_MENU_HD_OPT_FREQ_BOTH, UI_TEXT_COUNT, UI_TEXT_COUNT},
+        {"crisp_notes", UI_MENU_HD_OPT_CRISP_NOTES, UI_TEXT_COUNT, UI_TEXT_COUNT},
+        {"bt_crisp_notes", UI_MENU_HD_OPT_CRISP_NOTES, UI_TEXT_COUNT, UI_TEXT_COUNT},
+        {"dualsense_crisp_notes", UI_MENU_HD_OPT_CRISP_NOTES, UI_TEXT_COUNT, UI_TEXT_COUNT},
+        {"usb_interval_ms", UI_MENU_HD_OPT_USB_INTERVAL, UI_MENU_HD_OPT_USB_INTERVAL_DESC, UI_TEXT_COUNT},
+        {"usb_auto_slow", UI_MENU_HD_OPT_USB_AUTO_SLOW, UI_TEXT_COUNT, UI_TEXT_COUNT},
+        {"bt_after_input", UI_MENU_HD_OPT_BT_AFTER_INPUT, UI_TEXT_COUNT, UI_TEXT_COUNT},
+        {"xbox_mode", UI_MENU_HD_OPT_XBOX_MODE, UI_TEXT_COUNT, UI_MENU_HD_OPT_XBOX_MODE_CHOICES},
+        {"xbox_strength", UI_MENU_HD_OPT_MOTOR_STRENGTH, UI_MENU_HD_OPT_MOTOR_STRENGTH_DESC, UI_TEXT_COUNT},
+        {"ds4_strength", UI_MENU_HD_OPT_MOTOR_STRENGTH, UI_MENU_HD_OPT_MOTOR_STRENGTH_DESC, UI_TEXT_COUNT},
+        {"xbox_detail", UI_MENU_HD_OPT_XBOX_DETAIL, UI_TEXT_COUNT, UI_TEXT_COUNT},
+        {"xbox_accents", UI_MENU_HD_OPT_XBOX_ACCENTS, UI_TEXT_COUNT, UI_TEXT_COUNT},
+        {"xbox_trigger_mix", UI_MENU_HD_OPT_XBOX_TRIGGER_MIX, UI_TEXT_COUNT, UI_TEXT_COUNT},
+    };
+    for (const auto &m : map) {
+        if (!strcmp(key, m.key)) {
+            *label_id = m.label;
+            *desc_id = m.desc;
+            *choices_id = m.choices;
+            return;
+        }
+    }
+}
+
+static const char *hd_rumble_localize_status(const char *raw, char *buf, size_t cap) {
+    if (!raw || !*raw) return "";
+    if (!strcmp(raw, "HD Rumble is off: using normal rumble")) return menu_text(UI_MENU_HD_STATUS_OFF);
+    if (!strcmp(raw, "No controller HD Rumble supports: normal rumble")) return menu_text(UI_MENU_HD_STATUS_NO_PAD);
+    if (!strcmp(raw, "renhdrum.dll not found beside exe: normal rumble") ||
+        !strcmp(raw, "librenhdrum.so not found beside exe: normal rumble"))
+        return menu_text(UI_MENU_HD_STATUS_MISSING_LIB);
+    if (!strcmp(raw, "Connected: Pro Controller (Bluetooth), HD Rumble")) {
+        snprintf(buf, cap, menu_text(UI_MENU_HD_STATUS_CONNECTED_HD), "Pro Controller", menu_text(UI_MENU_HD_LINK_BT));
+        return buf;
+    }
+    if (!strcmp(raw, "Connected: Pro Controller (USB), HD Rumble")) {
+        snprintf(buf, cap, menu_text(UI_MENU_HD_STATUS_CONNECTED_HD), "Pro Controller", menu_text(UI_MENU_HD_LINK_USB));
+        return buf;
+    }
+    if (!strcmp(raw, "Connected: Switch 2 Pro Controller (USB, experimental), HD Rumble"))
+        return menu_text(UI_MENU_HD_STATUS_SWITCH2_USB);
+    if (!strcmp(raw, "Connected: DualSense (Bluetooth), HD Rumble")) {
+        snprintf(buf, cap, menu_text(UI_MENU_HD_STATUS_CONNECTED_HD), "DualSense", menu_text(UI_MENU_HD_LINK_BT));
+        return buf;
+    }
+    if (!strcmp(raw, "Connected: DualSense (USB), HD Rumble")) {
+        snprintf(buf, cap, menu_text(UI_MENU_HD_STATUS_CONNECTED_HD), "DualSense", menu_text(UI_MENU_HD_LINK_USB));
+        return buf;
+    }
+    if (!strcmp(raw, "Connected: DualShock 4, HD Rumble (2 motors)")) return menu_text(UI_MENU_HD_STATUS_DS4);
+    if (!strcmp(raw, "Connected: Xbox controller, HD Rumble (2 motors)")) return menu_text(UI_MENU_HD_STATUS_XBOX_2M);
+    if (!strcmp(raw, "Connected: Xbox One S, HD Rumble (4 motors)")) return menu_text(UI_MENU_HD_STATUS_XBOX_4M);
+    if (!strcmp(raw, "Steam Controller: HD Rumble (experimental)")) return menu_text(UI_MENU_HD_STATUS_STEAM);
+    return raw;
+}
+
 static void hd_rumble_option_row(int idx, int scope_id, uint32_t active_dev, int active_link,
                                  bool master_off, const char *master_note) {
     const RenHdcOption *opt = rh_option_at(idx);
     if (!opt || !opt->key) return;
     int val = opt->def;
     rh_option_get(opt->key, &val);
+
+    UiTextId label_id = UI_TEXT_COUNT, desc_id = UI_TEXT_COUNT, choices_id = UI_TEXT_COUNT;
+    hd_rumble_opt_text(opt->key, &label_id, &desc_id, &choices_id);
 
     bool disabled = master_off;
     const char *dnote = master_off ? master_note : nullptr;
@@ -1269,7 +1344,8 @@ static void hd_rumble_option_row(int idx, int scope_id, uint32_t active_dev, int
     if (opt->kind == 0) {
         snprintf(vbuf, sizeof vbuf, "%s", menu_text(val ? UI_MENU_ON : UI_MENU_OFF));
     } else if (opt->kind == 2 && opt->choices && *opt->choices) {
-        snprintf(choice_buf, sizeof choice_buf, "%s", opt->choices);
+        const char *choices_src = choices_id < UI_TEXT_COUNT ? menu_text(choices_id) : opt->choices;
+        snprintf(choice_buf, sizeof choice_buf, "%s", choices_src);
         for (char *p = choice_buf; *p && n_choices < 16;) {
             choice_ptrs[n_choices++] = p;
             char *bar = strchr(p, '|');
@@ -1289,8 +1365,10 @@ static void hd_rumble_option_row(int idx, int scope_id, uint32_t active_dev, int
     bool arrows = (opt->kind != 0);
     bool is_def = (val == opt->def);
     bool held = false;
-    const char *label = (opt->label && *opt->label) ? opt->label : opt->key;
-    const char *desc = (opt->help && *opt->help) ? opt->help : label;
+    const char *label = label_id < UI_TEXT_COUNT ? menu_text(label_id)
+                                                 : ((opt->label && *opt->label) ? opt->label : opt->key);
+    const char *desc = desc_id < UI_TEXT_COUNT ? menu_text(desc_id)
+                                               : ((opt->help && *opt->help) ? opt->help : label);
     int step = opt_value_row(id, label, vbuf, nullptr, desc, arrows, is_def, &held);
     if (step == 0 || disabled) return;
 
@@ -1470,7 +1548,9 @@ static void rows_hd_rumble(float scale) {
     bool dll_ok = input_hd_available() != 0;
     int opt_n = dll_ok ? rh_option_count() : 0;
     dll_ok = (dll_ok && opt_n > 0);
-    const char *hd_status = input_hd_status();
+    const char *hd_status_raw = input_hd_status();
+    char hd_status_loc[192];
+    const char *hd_status = hd_rumble_localize_status(hd_status_raw, hd_status_loc, sizeof hd_status_loc);
     bool master_on = dll_ok && cfg_bool("TOTK_HD_RUMBLE") != 0;
     const char *master_note = menu_text(UI_MENU_OFF);
 
@@ -1502,8 +1582,8 @@ static void rows_hd_rumble(float scale) {
 
     char status_buf[192];
     if (active_dev != 0 && !input_hd_active() &&
-        !strcmp(hd_status, "No controller HD Rumble supports: normal rumble")) {
-        snprintf(status_buf, sizeof status_buf, "Connected: %s (%s), standard rumble",
+        !strcmp(hd_status_raw, "No controller HD Rumble supports: normal rumble")) {
+        snprintf(status_buf, sizeof status_buf, menu_text(UI_MENU_HD_STATUS_CONNECTED_STD),
                  pad_name[0] ? pad_name : "Controller",
                  menu_text(active_link == INPUT_HD_LINK_BT ? UI_MENU_HD_LINK_BT : UI_MENU_HD_LINK_USB));
         hd_status = status_buf;
