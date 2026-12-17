@@ -34,6 +34,7 @@ import json
 import os
 import re
 import shutil
+import tempfile
 import signal
 import subprocess
 import sys
@@ -153,9 +154,21 @@ def retrying(action, rep, what, seconds=None):
 
 def replace_file(src, dst):
     """Copy src over dst through a temporary name, so a cancelled copy never leaves half a file under dst's name."""
-    tmp = dst.with_name(dst.name + '.tmp')
-    shutil.copy2(src, tmp)
-    os.replace(tmp, dst)
+    with tempfile.NamedTemporaryFile(dir=dst.parent, prefix=dst.name + '.', suffix='.tmp', delete=False) as f:
+        tmp = Path(f.name)
+    try:
+        shutil.copy2(src, tmp)
+        os.replace(tmp, dst)
+    except BaseException:
+        try:
+            tmp.unlink(missing_ok=True)
+        except PermissionError:
+            if os.name != 'nt':
+                raise
+            # copy2 can propagate the Windows read-only attribute to the temporary file.
+            tmp.chmod(0o600)
+            tmp.unlink(missing_ok=True)
+        raise
 
 
 def kill_tree(proc):
@@ -597,6 +610,7 @@ class Check(Step):
             raise InstallError('check.no_display')
         ctx.lang = lang
         ctx.temp.mkdir(parents=True, exist_ok=True)
+        rep.open_log()
 
         rep.progress('check', 'host', force=True)
         self.host(ctx)

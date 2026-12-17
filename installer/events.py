@@ -42,26 +42,39 @@ def render(catalog, id, params=None):
 
 
 class Reporter:
-    def __init__(self, out=None, log_path=None):
+    def __init__(self, out=None, log_path=None, *, defer_log=False):
         self.out = out or sys.stdout
         self.t0 = time.monotonic()
         self.catalog = load_catalog()
         self.lock = threading.Lock()
         self.log_file = None
         self.last_progress = {}
-        if log_path:
-            Path(log_path).parent.mkdir(parents=True, exist_ok=True)
-            self.log_file = open(log_path, 'a', encoding='utf-8', buffering=1)
         self.log_path = log_path
+        self.pending_log = []
+        if log_path and not defer_log:
+            self.open_log()
+
+    def open_log(self):
+        with self.lock:
+            if not self.log_path or self.log_file:
+                return
+            Path(self.log_path).parent.mkdir(parents=True, exist_ok=True)
+            self.log_file = open(self.log_path, 'a', encoding='utf-8', buffering=1)
+            self.log_file.writelines(self.pending_log)
+            self.pending_log.clear()
 
     def elapsed(self):
         return time.monotonic() - self.t0
 
     def log(self, text):
         """A line for the log file only."""
-        if self.log_file:
+        if self.log_path:
             with self.lock:
-                self.log_file.write(f'[{self.elapsed():8.1f}] {text}\n')
+                line = f'[{self.elapsed():8.1f}] {text}\n'
+                if self.log_file:
+                    self.log_file.write(line)
+                else:
+                    self.pending_log.append(line)
 
     def emit(self, type, **fields):
         event = {'type': type, 't': round(self.elapsed(), 2), **fields}

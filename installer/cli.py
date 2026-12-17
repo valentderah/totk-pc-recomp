@@ -67,7 +67,7 @@ def main(argv=None):
     temp = layouts.temp_for(layout, dest, args.temp)
     adopted = adopt_old_temp(layout, dest, temp)
     log = temp / 'logs' / time.strftime('install-%Y%m%d-%H%M%S.log')
-    rep = Reporter(log_path=log)
+    rep = Reporter(log_path=log, defer_log=True)
     if adopted:
         rep.log(adopted)
     t0 = time.monotonic()

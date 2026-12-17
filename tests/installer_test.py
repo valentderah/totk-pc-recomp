@@ -1910,6 +1910,29 @@ class FontsTest(unittest.TestCase):
 
 
 class EventsTest(unittest.TestCase):
+    def test_deferred_log(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / 'unchecked' / 'install.log'
+            rep = Reporter(out=io.StringIO(), log_path=path, defer_log=True)
+            rep.step('check', 'started')
+            self.assertFalse(path.parent.exists())
+            path.parent.mkdir()
+            rep.open_log()
+            rep.close()
+            self.assertTrue(path.read_text().strip())
+
+    def test_replace_failure_preserves_existing_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            src, dst, other = (Path(d) / name for name in ('source', 'target', 'target.tmp'))
+            for p in (src, dst, other):
+                p.write_text(p.name)
+            for op in ('shutil.copy2', 'os.replace'):
+                with mock.patch(op, side_effect=OSError('fixture')), self.assertRaises(OSError):
+                    steps.replace_file(src, dst)
+                self.assertEqual(set(Path(d).iterdir()), {src, dst, other})
+                self.assertEqual(dst.read_text(), dst.name)
+                self.assertEqual(other.read_text(), other.name)
+
     def test_lines_are_json_and_the_log_is_english(self):
         with tempfile.TemporaryDirectory() as d:
             out = io.StringIO()
