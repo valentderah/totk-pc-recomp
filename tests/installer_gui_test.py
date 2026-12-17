@@ -42,7 +42,7 @@ from installer.steps import Fonts, all_steps  # noqa: E402
 from installer.guilogic import (DONE, FAILED, PENDING, RUNNING, SKIPPED, UI_LANGUAGE_LABELS,  # noqa: E402
                                 UI_LANGUAGES, Catalog, Form, Model, Process, amount, default_game_language,
                                 describe_event, fsr_default, parse_line, ui_language_for_langid,
-                                ui_language_for_locale, windows_ui_language)
+                                system_dark_mode, ui_language_for_locale, windows_ui_language)
 
 INSTALLED = ROOT / 'build' / 'install-test'
 FIXTURE = ROOT / 'build' / 'inst-gui' / 'e2e-install'
@@ -56,6 +56,33 @@ def fold(*events):
     for e in events:
         m.apply(e)
     return m
+
+
+class ThemeTest(unittest.TestCase):
+    @unittest.mock.patch.object(sys, 'platform', 'win32')
+    def test_windows_app_preference(self):
+        registry = unittest.mock.MagicMock(REG_DWORD=4)
+        with unittest.mock.patch.dict(sys.modules, winreg=registry):
+            for value, expected in ((0, True), (1, False)):
+                registry.QueryValueEx.return_value = (value, 4)
+                self.assertEqual(system_dark_mode(), expected)
+                self.assertEqual(registry.QueryValueEx.call_args.args[1], 'AppsUseLightTheme')
+            registry.OpenKey.side_effect = FileNotFoundError
+            self.assertFalse(system_dark_mode())
+
+    @unittest.mock.patch.object(sys, 'platform', 'linux')
+    @unittest.mock.patch.dict(os.environ, DBUS_SESSION_BUS_ADDRESS='test')
+    @unittest.mock.patch.object(subprocess, 'check_output')
+    def test_linux_desktop(self, read):
+        for reply, dark in ((b'(<<uint32 1>>,)\n', True), (b'(<uint32 2>,)', False), (b'(<<uint32 0>>,)', False)):
+            read.reset_mock()
+            read.return_value = reply
+            self.assertEqual(system_dark_mode(), dark)
+            self.assertEqual(read.call_count, 1)
+        read.side_effect = [FileNotFoundError, b"'prefer-dark'\n"]
+        self.assertTrue(system_dark_mode())
+        read.side_effect = subprocess.TimeoutExpired('theme', 0.25)
+        self.assertFalse(system_dark_mode())
 
 
 class ParseTest(unittest.TestCase):

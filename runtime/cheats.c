@@ -594,6 +594,12 @@ static void rebuild_if_needed(const char *dir) {
     plat_exit(0);
 }
 
+static void log_switch(const Cheat *c, int on) {
+    char suffix[16] = "";
+    if (c->dup > 1) snprintf(suffix, sizeof suffix, "#%d", c->dup);
+    rt_log("cheats: %s/%s%s %s", c->info.mod, c->info.name, suffix, on ? "on" : "off");
+}
+
 void cheats_init(void) {
     const RtLoaded *m = ldr_count() ? ldr_module(0) : NULL;
     char dir[PLAT_PATH_MAX], bid[17], path[2400];   // path: a mod's cheats folder (ModInfo.cheats) + the file
@@ -673,7 +679,15 @@ void cheats_init(void) {
     rebuild_if_needed(dir);
     for (int i = 0; i < g_n; i++) plain_name((char *)g_cheats[i].info.name);   // the hashes above read the file's bytes
     int on = 0;
-    for (int i = 0; i < g_n; i++) on += g_cheats[i].on && g_cheats[i].info.kind != CHEAT_HEADING;
+    // Saved switches survive a mod update that makes a cheat unavailable. Report only enabled
+    // entries the game can use, including masters and armed button cheats.
+    for (int i = 0; i < g_n; i++) {
+        const Cheat *c = &g_cheats[i];
+        CheatKind k = c->info.kind;
+        if (!c->on || (k != CHEAT_CODE && k != CHEAT_KEY && k != CHEAT_DATA && k != CHEAT_MASTER)) continue;
+        on++;
+        log_switch(c, 1);
+    }
     rt_log("cheats: %s in %d mods: %d cheats, %d on; %d code, %d while buttons are held, %d data, %d master, "
            "%d restore, %d headings, %d wait for a rebuild, %d not supported%s",
            g_file, g_files, g_n, on, counts[CHEAT_CODE], counts[CHEAT_KEY], counts[CHEAT_DATA], counts[CHEAT_MASTER],
@@ -711,7 +725,7 @@ void cheats_set(int i, int on) {
     plat_xchg32(&c->on, on != 0);
     if (c->info.kind == CHEAT_CODE) rt_patch_switch(c->set, on);   // CHEAT_KEY: cheats_frame follows the buttons
     cfg_set(c->info.key, on ? "1" : "0");
-    rt_log("cheats: %s/%s %s", c->info.mod, c->info.name, on ? "on" : "off");
+    log_switch(c, on);
 }
 
 void cheats_frame(uint64_t frame) {
