@@ -783,18 +783,10 @@ static VkExecDraw *draw_new(VkExec *ex) {
     return ex->draw = D;
 }
 
-// Split cb_done so vk_gpu_written runs ahead of `done` publish while descriptor pool resets and scratch chunk
-// recycling run after `done` publish (vk_completion_add_free) when TOTK_DEFER_COMPLETION_FREE=1 (default).
-static int cb_defer_free = -1;
-
-static void cb_done_writes(void *arg) {   // completion thread, before done publish
-    CbRes *r = arg;
-    for (int i = 0; i < r->nwritten; i++) vk_gpu_written(r->written[i].addr, r->written[i].size);
-}
-
-static void cb_done_free(void *arg) {   // completion thread, after done publish
+static void cb_done(void *arg) {   // completion thread
     CbRes *r = arg;
     VkCtx *c = vk_ctx();
+    for (int i = 0; i < r->nwritten; i++) vk_gpu_written(r->written[i].addr, r->written[i].size);
     int chk = __atomic_load_n(&desc_chk, __ATOMIC_RELAXED);
     for (int i = 0; i < r->npools; i++) {
         if (chk) pool_unlive(r->pools[i]);   // before the reset: a recorder write still running sees it
@@ -869,10 +861,7 @@ static CbRes *cb_res(VkExec *ex) {
     pj_add(PJ_CBRES, VK_NULL_HANDLE, D->cur->serial, ex->fence);
     D->cur_fence = ex->fence;
     memset(&D->B, 0, sizeof D->B);
-    if (cb_defer_free < 0) cb_defer_free = rt_knob("DEFER_COMPLETION_FREE", "1") != 0;
-    vk_completion_add(ex->fence, cb_done_writes, D->cur);
-    if (cb_defer_free) vk_completion_add_free(ex->fence, cb_done_free, D->cur);
-    else vk_completion_add(ex->fence, cb_done_free, D->cur);
+    vk_completion_add(ex->fence, cb_done, D->cur);
     return D->cur;
 }
 
