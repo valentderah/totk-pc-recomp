@@ -166,8 +166,6 @@ static inline void FreeLibrary(HMODULE m) {
 }
 #endif
 
-#define RH_MIN_COMPAT_VERSION 0x000700u
-
 #define RH_STALE_US 250000LL
 #define RH_RESEND_US 40000LL
 #define RH_MAX_PADS 8
@@ -3139,10 +3137,7 @@ int rh_load(void) {
 #else
         const char *arch_so = "librenhdrum-linux-x64.so";
 #endif
-        const char *env_so = getenv("RENHDRUM_SO");
-        if (!env_so || !*env_so) env_so = getenv("RENHDRUM_DLL");
-        if (env_so && *env_so) rh.dll = dlopen(env_so, RTLD_NOW | RTLD_LOCAL);
-        if (!rh.dll && rh_has_exe_dir) {
+        if (rh_has_exe_dir) {
             const char *sibs[] = {"librenhdrum.so", arch_so, "renhdrum.so"};
             for (size_t i = 0; !rh.dll && i < sizeof(sibs) / sizeof(sibs[0]); i++) {
                 char cand[PATH_MAX];
@@ -3151,11 +3146,9 @@ int rh_load(void) {
                 }
             }
         }
-        if (!rh.dll) rh.dll = dlopen("librenhdrum.so", RTLD_NOW | RTLD_LOCAL);
-        if (!rh.dll) rh.dll = dlopen(arch_so, RTLD_NOW | RTLD_LOCAL);
         if (!rh.dll) {
-            hos_log("renhdrum: off (librenhdrum.so not found)");
-            snprintf(rh_load_err, sizeof(rh_load_err), "librenhdrum.so not found: normal rumble");
+            hos_log("renhdrum: off (librenhdrum.so not found beside exe)");
+            snprintf(rh_load_err, sizeof(rh_load_err), "librenhdrum.so not found beside exe: normal rumble");
             InterlockedExchange(&rh_load_tried_fast, 1);
             ReleaseSRWLockExclusive(&rh_init_lock);
             return 0;
@@ -3187,13 +3180,12 @@ int rh_load(void) {
     }
 
     uint32_t ver = rh.version();
-    if ((((uint32_t)ver) >> 16) != ((uint32_t)RENHDRUM_VERSION >> 16) ||
-        (uint32_t)ver < (uint32_t)RH_MIN_COMPAT_VERSION) {
-        hos_log("renhdrum: off (incompatible library version 0x%06x, expected >= 0x%06x)",
-                (unsigned)ver, (unsigned)RH_MIN_COMPAT_VERSION);
+    if (!RENHDRUM_ABI_COMPATIBLE(ver)) {
+        hos_log("renhdrum: off (incompatible ABI version 0x%06x, expected >= 0x%06x)",
+                (unsigned)ver, (unsigned)RENHDRUM_VERSION);
         snprintf(rh_load_err, sizeof(rh_load_err),
-                 "Incompatible RenHDrum (0x%06x, need >= 0x%06x): normal rumble",
-                 (unsigned)ver, (unsigned)RH_MIN_COMPAT_VERSION);
+                 "Incompatible RenHDrum ABI (0x%06x, need >= 0x%06x): normal rumble",
+                 (unsigned)ver, (unsigned)RENHDRUM_VERSION);
         FreeLibrary(rh.dll);
         memset(&rh, 0, sizeof(rh));
         rh.tried = 1;

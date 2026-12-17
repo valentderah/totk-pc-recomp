@@ -43,8 +43,11 @@ typedef struct { const char *lang; const char *const *text; } Row;
 #define HD_RUMBLE_EN_TEXTS \
     [UI_MENU_GROUP_HD_RUMBLE] = "Rumble", \
     [UI_MENU_HD_RUMBLE] = "HD Rumble", \
-    [UI_MENU_HD_RUMBLE_DESC] = "Plays the game's HD Rumble in full detail on Switch Pro, DualSense (with HD Haptics), " \
-                               "Xbox One S and Steam Controller (2026). Off uses the standard two-motor rumble.", \
+    [UI_MENU_HD_RUMBLE_DESC] = "Supports game HD Rumble across compatible controllers, including Switch Pro Controller, " \
+                               "DualSense, and experimental support for Steam Controller (2026) and Switch 2 Pro Controller, " \
+                               "and translates HD Rumble for controllers with traditional rotating-weight vibration motors. " \
+                               "Requires renhdrum.dll next to totk.exe, falling back to standard rumble when missing. " \
+                               "Off uses the standard two-motor rumble.", \
     [UI_MENU_HD_TEST] = "Test rumble", \
     [UI_MENU_HD_TEST_DESC] = "Sends a short test pulse to the connected controller.", \
     [UI_MENU_HD_NO_CONTROLLER] = "Connect a controller to see its settings.", \
