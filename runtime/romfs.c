@@ -58,8 +58,7 @@ _Static_assert(sizeof(Entry) == 24, "index entry layout");
 typedef struct { uint32_t volume, pad; uint64_t file_id, size, write_time, create_time; } Identity;   // no padding
 // prio: which overlay serves a path two of them give (the higher); romfs-patches 0, the TOTK_ROMFS_MODS manifest 1, a
 // player mod 2 + its distance from the bottom of the order. mod: its index in mods_at + 1, 0 for any other overlay.
-// scan_state: 0 opened/verified, 1 fast-scanned from directory metadata (not opened yet), 2 left out after first open failed.
-typedef struct { uint64_t index, size; char *path, *name; Identity id; int prio, mod; uint8_t scan_state; } Overlay;
+typedef struct { uint64_t index, size; char *path, *name; Identity id; int prio, mod; } Overlay;
 
 static uint8_t *index_bytes;
 static size_t index_size;
@@ -403,13 +402,30 @@ static void restbl_collect(void) {
         if (restbl_rel[0] && !strcmp(overlays[k].name, restbl_rel)) shipped_add(overlays[k].path, overlays[k].mod, 0);
 }
 
-typedef struct { int k, prio, fast; const char *dir, *rel; } ModWalk;
+typedef struct {
+    uint64_t index;
+    char *file, *rp;
+    Identity id;
+    int prio, mod;
+    uint8_t ok, id_fail;
+} ModCand;
 
-static void mod_walk(int k, int prio, const char *dir, const char *rel);
+typedef struct {
+    ModCand *e;
+    size_t n, cap;
+} ModCandList;
 
-// One entry of a mod's RomFS folder (mod_walk). With TOTK_MOD_SCAN_FAST=1 (default), captures size and timestamps from
-// directory enumeration without opening each file at startup.
-static int mod_walk_cb(const char *leaf, int kind, const PlatFileId *fid, void *ctx) {
+typedef struct {
+    int k, prio;
+    const char *dir, *rel;
+    ModCandList *cands;   // non-NULL when TOTK_MOD_SCAN_FAST=1 defers open/stat to parallel workers
+} ModWalk;
+
+static void mod_walk(int k, int prio, const char *dir, const char *rel, ModCandList *cands);
+
+// One entry of a mod's RomFS folder (mod_walk).
+static int mod_walk_cb(const char *leaf, int kind, uint64_t size, void *ctx) {
+    (void)size;
     const ModWalk *w = ctx;
     ModInfo *m = mods_at(w->k);
     char file[4200], path[4200];
@@ -419,7 +435,7 @@ static int mod_walk_cb(const char *leaf, int kind, const PlatFileId *fid, void *
         return 1;
     }
     if (kind == PLAT_FS_DIR) {
-        mod_walk(w->k, w->prio, file, path);
+        mod_walk(w->k, w->prio, file, path, w->cands);
         return 1;
     }
     if (kind != PLAT_FS_FILE) return 1;
@@ -442,28 +458,64 @@ static int mod_walk_cb(const char *leaf, int kind, const PlatFileId *fid, void *
         // unversioned file only. A sound mod that ships its pack under all those names stayed silent while this file
         // was left out.
     }
-    Identity id;
-    if (w->fast) {
-        id = (Identity){(uint32_t)fid->volume, 0, fid->file_id, fid->size, fid->write_time, fid->create_time};
-    } else {
-        PlatFile *f = open_read(file);
-        if (!f) {
-            rt_log("mods: %s: cannot open %s; left out", m->name, file);
-            return 1;
+    if (w->cands) {
+        ModCandList *cl = w->cands;
+        if (cl->n == cl->cap) {
+            cl->cap = cl->cap ? cl->cap * 2 : 256;
+            cl->e = realloc(cl->e, cl->cap * sizeof *cl->e);
+            need(cl->e != NULL, "mod scan list");
         }
-        id = identity_of(f);
-        plat_file_close(f);
+        char *copy = strdup(file), *rp = strdup(i == UINT64_MAX ? path : entry_name(entry(i)));
+        need(copy && rp, "overlay path copy");
+        cl->e[cl->n++] = (ModCand){i == UINT64_MAX ? ADDED : i, copy, rp, {0}, w->prio, w->k + 1, 0, 0};
+        return 1;
     }
+    PlatFile *f = open_read(file);
+    if (!f) {
+        rt_log("mods: %s: cannot open %s; left out", m->name, file);
+        return 1;
+    }
+    Identity id = identity_of(f);
+    plat_file_close(f);
     char *copy = strdup(file), *rp = strdup(i == UINT64_MAX ? path : entry_name(entry(i)));
     need(copy && rp, "overlay path copy");
-    overlay_push((Overlay){i == UINT64_MAX ? ADDED : i, id.size, copy, rp, id, w->prio, w->k + 1, (uint8_t)(w->fast ? 1 : 0)});
+    overlay_push((Overlay){i == UINT64_MAX ? ADDED : i, id.size, copy, rp, id, w->prio, w->k + 1});
     return 1;
 }
 
 // The files under dir (a mod's RomFS root; rel: the RomFS path of dir, "" at the root) as overlays of mod k.
-static void mod_walk(int k, int prio, const char *dir, const char *rel) {
-    ModWalk w = {k, prio, rt_knob("MOD_SCAN_FAST", "1") != 0, dir, rel};
-    plat_fs_list_id(dir, mod_walk_cb, &w);
+static void mod_walk(int k, int prio, const char *dir, const char *rel, ModCandList *cands) {
+    ModWalk w = {k, prio, dir, rel, cands};
+    plat_fs_list(dir, mod_walk_cb, &w);
+}
+
+typedef struct {
+    ModCand *cands;
+    size_t n, next;
+} ModOpenPool;
+
+// Opens each collected mod file and reads its handle-based identity (GetFileInformationByHandle / fstat) in parallel so
+// large packs avoid serial CreateFile latency while keeping exact startup validation and handle identities.
+static void mod_open_worker(void *arg) {
+    ModOpenPool *p = arg;
+    for (;;) {
+        size_t base = __atomic_fetch_add(&p->next, 16, __ATOMIC_RELAXED);
+        if (base >= p->n) break;
+        size_t end = base + 16 < p->n ? base + 16 : p->n;
+        for (size_t k = base; k < end; k++) {
+            ModCand *c = &p->cands[k];
+            PlatFile *f = open_read(c->file);
+            if (!f) continue;
+            PlatFileId fid;
+            if (plat_file_id(f, &fid)) {
+                c->id = (Identity){(uint32_t)fid.volume, 0, fid.file_id, fid.size, fid.write_time, fid.create_time};
+                c->ok = 1;
+            } else {
+                c->id_fail = 1;
+            }
+            plat_file_close(f);
+        }
+    }
 }
 
 // What overlays compete on: the RomFS index, an added file's path; the higher prio first.
@@ -510,11 +562,40 @@ static void overlay_contest(void) {
 static void mods_overlay_init(void) {
     mods_scan();
     int n = mods_count();
+    int fast = rt_knob("MOD_SCAN_FAST", "1") != 0;
+    ModCandList cands = {0};
     for (int k = 0; k < n; k++) {
         const ModInfo *m = mods_at(k);
         // a mod with ExeFS patches waits for the rebuild that applies them: half of a mod is worse than none
-        if (m->enabled && (m->kind & MOD_ROMFS) && m->problem == MOD_OK) mod_walk(k, 2 + (n - k), m->romfs, "");
+        if (m->enabled && (m->kind & MOD_ROMFS) && m->problem == MOD_OK)
+            mod_walk(k, 2 + (n - k), m->romfs, "", fast ? &cands : NULL);
     }
+    if (!cands.n) return;
+    uint32_t nw = cands.n < 64 ? 1 : plat_cpu_usable();
+    if (nw < 1) nw = 1;
+    if (nw > 16) nw = 16;
+    if ((size_t)nw > (cands.n + 15) / 16) nw = (uint32_t)((cands.n + 15) / 16);
+    ModOpenPool pool = {cands.e, cands.n, 0};
+    PlatThread *threads[15] = {0};
+    uint32_t spawned = 0;
+    for (uint32_t t = 1; t < nw; t++) {
+        PlatThread *th = plat_thread_new_ex(mod_open_worker, &pool, "mod-scan", 256u << 10);
+        if (th) threads[spawned++] = th;
+    }
+    mod_open_worker(&pool);
+    for (uint32_t t = 0; t < spawned; t++) plat_thread_join(threads[t]);
+    for (size_t k = 0; k < cands.n; k++) {
+        ModCand *c = &cands.e[k];
+        need(!c->id_fail, "file information");
+        if (!c->ok) {
+            rt_log("mods: %s: cannot open %s; left out", mods_at(c->mod - 1)->name, c->file);
+            free(c->file);
+            free(c->rp);
+            continue;
+        }
+        overlay_push((Overlay){c->index, c->id.size, c->file, c->rp, c->id, c->prio, c->mod});
+    }
+    free(cands.e);
 }
 
 static void mods_overlay_log(void) {
@@ -793,8 +874,7 @@ static int restbl_packs(Restbl *out, const Restbl *base, int *packs, int *lines)
 // what the build gave (a table or none) and the SHA-256 of the table it wrote; it is replaced atomically after the
 // table is written. A key file of another size, magic or version, another key, or a table of another SHA-256 is a
 // miss: the table is built again and both files are replaced, so the cache stays two files.
-// Version 4 accounts for directory-entry mod identities where volume and file_id may be 0 on Windows.
-#define RESTBL_CACHE_VERSION 4
+#define RESTBL_CACHE_VERSION 3
 typedef struct { char magic[8]; uint32_t version, outcome; uint8_t key[32], table[32]; } RestblCache;
 enum { RESTBL_NONE = 1, RESTBL_TABLE = 2 };
 
@@ -1919,34 +1999,12 @@ uint32_t romfs_open(uint64_t *out, const char *path, int mode) {
     uint32_t ov = overlay_slot(i);
     PlatFile *f = NULL;
     if (ov) {
-        Overlay *o = &overlays[ov - 1];
-        uint8_t st = __atomic_load_n(&o->scan_state, __ATOMIC_ACQUIRE);
-        if (st == 2) {
-            if (i >= file_count) return FS_R_PATH_NOT_FOUND;
-            ov = 0;
-        } else {
-            f = open_read(o->path);
-            if (!f && st == 1 && o->mod && plat_fs_kind(o->path) == PLAT_FS_FILE) {
-                // Fast-scanned from directory metadata without opening at start, and cannot be opened now (e.g.
-                // locked or unreadable): leave it out with the startup-check message instead of crashing mid-game.
-                if (__atomic_exchange_n(&o->scan_state, 2, __ATOMIC_ACQ_REL) == 1)
-                    rt_log("mods: %s: cannot open %s; left out", mods_at(o->mod - 1)->name, o->path);
-                if (i >= file_count) return FS_R_PATH_NOT_FOUND;
-                ov = 0;
-            } else {
-                Identity id;
-                if (f) id = identity_of(f);
-                // Directory-entry scans on Windows do not open each file, leaving volume and file_id 0; compare size
-                // and timestamps when they were not recorded at startup.
-                int same = f && (o->id.volume || o->id.file_id
-                                     ? !memcmp(&id, &o->id, sizeof id)
-                                     : id.size == o->id.size && id.write_time == o->id.write_time &&
-                                           id.create_time == o->id.create_time);
-                if (!same)
-                    rt_fatal("RomFS overlay %s is missing or changed since the start check (restart the game)", o->path);
-                if (st == 1) __atomic_store_n(&o->scan_state, 0, __ATOMIC_RELEASE);
-            }
-        }
+        const Overlay *o = &overlays[ov - 1];
+        f = open_read(o->path);
+        Identity id;
+        if (f) id = identity_of(f);
+        if (!f || memcmp(&id, &o->id, sizeof id))
+            rt_fatal("RomFS overlay %s is missing or changed since the start check (restart the game)", o->path);
     }
     // The handle keeps its sound category (audio_cat.c) even while the volume settings are at 100, so a stream opened
     // before a setting moves is classified by its later reads. A stream may start reading past its header (the
