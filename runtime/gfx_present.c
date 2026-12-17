@@ -1210,6 +1210,8 @@ void gfx_window_release_vk(void) {
         free_capture();
         free_thumbs();
         for (int i = 0; i < FRAMES; i++) {
+            // A fault during the next window start must not query this device's fence.
+            __atomic_store_n(&g_src[i].img, 0, __ATOMIC_RELAXED);
             vkDestroySemaphore(c->device, g_acquire[i], NULL);
             vkDestroyFence(c->device, g_fence[i], NULL);
         }
@@ -1237,18 +1239,31 @@ void gfx_window_start(void) {
         g_surface = wsys_surface(c->instance);
         if (!g_surface) rt_fatal("gfx: no Vulkan surface for the window");
 
+        // Every present needs all of these handles. On memory pressure give back the spare blocks and retry once.
+#define PRESENT_CREATE(fn, ...) do {                                                                                   \
+    VkResult r = fn(__VA_ARGS__);                                                                                     \
+    if (r == VK_ERROR_OUT_OF_HOST_MEMORY || r == VK_ERROR_OUT_OF_DEVICE_MEMORY) {                                       \
+        vk_headroom_release();                                                                                        \
+        r = fn(__VA_ARGS__);                                                                                          \
+    }                                                                                                                 \
+    if (r != VK_SUCCESS) {                                                                                            \
+        vk_device_fault_report(r);                                                                                    \
+        rt_fatal("gfx: present " #fn " failed (%d)", (int)r);                                                         \
+    }                                                                                                                 \
+} while (0)
         VkCommandPoolCreateInfo pci = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
                                        .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, .queueFamilyIndex = c->gfx_family};
-        vkCreateCommandPool(c->device, &pci, NULL, &g_pool);
+        PRESENT_CREATE(vkCreateCommandPool, c->device, &pci, NULL, &g_pool);
         VkCommandBufferAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = g_pool,
                                           .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = FRAMES};
-        vkAllocateCommandBuffers(c->device, &ai, g_cb);
+        PRESENT_CREATE(vkAllocateCommandBuffers, c->device, &ai, g_cb);
         VkFenceCreateInfo fi = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, .flags = VK_FENCE_CREATE_SIGNALED_BIT};
         VkSemaphoreCreateInfo semi = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
         for (int i = 0; i < FRAMES; i++) {
-            vkCreateFence(c->device, &fi, NULL, &g_fence[i]);
-            vkCreateSemaphore(c->device, &semi, NULL, &g_acquire[i]);
+            PRESENT_CREATE(vkCreateFence, c->device, &fi, NULL, &g_fence[i]);
+            PRESENT_CREATE(vkCreateSemaphore, c->device, &semi, NULL, &g_acquire[i]);
         }
+#undef PRESENT_CREATE
         g_frame = 0;
         g_started = 1;
         plat_rmutex_lock(&g_pl);
