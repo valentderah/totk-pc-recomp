@@ -270,6 +270,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
                                   "window loses focus, as on the Switch when Home is pressed; a load interrupted that "
                                   "way can stop for good.",
 
+    [UI_MENU_SAVE_PROFILE] = "Save profile", [UI_MENU_PLAYER] = "Player %d",
+    [UI_MENU_SAVE_PROFILE_DESC] = "Each player has separate saves, quick saves and play time. Switching restarts the game.",
     [UI_MENU_PLAY_TIME] = "Play time",
     [UI_MENU_PLAY_TIME_DESC] = "Time in the game over all runs, counted while the game window has the focus and the game "
                                "draws frames. Kept in playtime.txt in the profile folder, next to the saves.",
@@ -990,6 +992,8 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
                                   "когда окно теряет фокус, как на Switch при нажатии Home; прерванная так загрузка "
                                   "может остановиться насовсем.",
 
+    [UI_MENU_SAVE_PROFILE] = "Профиль сохранений", [UI_MENU_PLAYER] = "Игрок %d",
+    [UI_MENU_SAVE_PROFILE_DESC] = "У каждого игрока свои сохранения, быстрые сохранения и время игры. При смене профиля игра перезапустится.",
     [UI_MENU_PLAY_TIME] = "Время в игре",
     [UI_MENU_PLAY_TIME_DESC] = "Время в игре за все запуски. Считается, пока окно игры в фокусе и игра рисует кадры. "
                                "Хранится в playtime.txt в папке профиля, рядом с сохранениями.",
@@ -1494,6 +1498,8 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_TAB_SCREEN] = "Tela", [UI_MENU_TAB_GAME] = "Jogo", [UI_MENU_TAB_SOUND] = "Som",
     [UI_MENU_TAB_CONTROLS] = "Controles", [UI_MENU_TAB_AMIIBO] = "Amiibo", [UI_MENU_TAB_ADVANCED] = "Avançado",
     [UI_MENU_TAB_MODS] = "Mods",
+    [UI_MENU_SAVE_PROFILE] = "Perfil de salvamento", [UI_MENU_PLAYER] = "Jogador %d",
+    [UI_MENU_SAVE_PROFILE_DESC] = "Cada jogador tem seus próprios salvamentos, salvamentos rápidos e tempo de jogo. Trocar de perfil reinicia o jogo.",
     [UI_MENU_PLAY_TIME] = "Tempo de jogo",
     [UI_MENU_PLAY_TIME_DESC] = "Tempo no jogo somando todas as sessões, contado enquanto a janela do jogo está em foco e o "
                                "jogo desenha quadros. Fica em playtime.txt na pasta do perfil, junto dos saves.",
@@ -2264,6 +2270,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_TAB_AMIIBO] = "amiibo",
     [UI_MENU_TAB_ADVANCED] = "高级",
     [UI_MENU_TAB_MODS] = "模组",
+    [UI_MENU_SAVE_PROFILE] = "存档管理", [UI_MENU_PLAYER] = "玩家 %d",
+    [UI_MENU_SAVE_PROFILE_DESC] = "每位玩家的存档、快速存档和游戏时长互相独立。切换玩家会重启游戏。",
     [UI_MENU_PLAY_TIME] = "游戏时间",
     [UI_MENU_PLAY_TIME_DESC] = "所有运行累计的游戏时间，仅在游戏窗口处于焦点且游戏正在绘制画面时计时。"
                                "保存在配置文件夹的 playtime.txt 中，与存档放在一起。",
@@ -3339,6 +3347,8 @@ static const char *const text_de[UI_TEXT_COUNT] = {
                                   "und die Tastatur bleibt still, bis das Fenster wieder vorne ist. Aus: Es pausiert, "
                                   "wenn sein Fenster den Fokus verliert, wie auf der Switch beim Drücken von Home; "
                                   "ein so unterbrochener Ladevorgang kann dauerhaft hängen bleiben.",
+    [UI_MENU_SAVE_PROFILE] = "Speicherprofil", [UI_MENU_PLAYER] = "Spieler %d",
+    [UI_MENU_SAVE_PROFILE_DESC] = "Jeder Spieler hat eigene Spielstände, Schnellspeicherstände und Spielzeit. Ein Wechsel startet das Spiel neu.",
     [UI_MENU_PLAY_TIME] = "Spielzeit",
     [UI_MENU_PLAY_TIME_DESC] = "Zeit im Spiel über alle Sitzungen, gezählt, solange das Spielfenster den Fokus hat "
                                "und das Spiel Bilder zeichnet. Gespeichert in playtime.txt im Profilordner, neben den "
@@ -4315,6 +4325,8 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
                                   "et le clavier reste muet jusqu'au retour de la fenêtre au premier plan. Désactivé, "
                                   "il se met en pause quand sa fenêtre perd le focus, comme sur la Switch quand on "
                                   "appuie sur Home ; un chargement interrompu ainsi peut se bloquer définitivement.",
+    [UI_MENU_SAVE_PROFILE] = "Profil de sauvegarde", [UI_MENU_PLAYER] = "Joueur %d",
+    [UI_MENU_SAVE_PROFILE_DESC] = "Chaque joueur a ses propres sauvegardes, sauvegardes rapides et temps de jeu. Changer de profil relance le jeu.",
     [UI_MENU_PLAY_TIME] = "Temps de jeu",
     [UI_MENU_PLAY_TIME_DESC] = "Le temps passé dans le jeu sur toutes les sessions, compté tant que la fenêtre du jeu "
                                "a le focus et que le jeu dessine des images. Conservé dans playtime.txt dans le "
@@ -5308,6 +5320,8 @@ static const char *const text_es[UI_TEXT_COUNT] = {
                                   "no responde hasta que la ventana vuelve al frente. No: se pausa cuando su ventana "
                                   "pierde el foco, como en Switch al pulsar Home; una carga interrumpida así puede "
                                   "quedarse bloqueada.",
+    [UI_MENU_SAVE_PROFILE] = "Perfil de guardado", [UI_MENU_PLAYER] = "Jugador %d",
+    [UI_MENU_SAVE_PROFILE_DESC] = "Cada jugador tiene sus propias partidas guardadas, guardados rápidos y tiempo de juego. Cambiar de perfil reinicia el juego.",
     [UI_MENU_PLAY_TIME] = "Tiempo de juego",
     [UI_MENU_PLAY_TIME_DESC] = "Tiempo en el juego en todas las sesiones, contado mientras la ventana del juego tiene "
                                "el foco y el juego dibuja fotogramas. Se guarda en playtime.txt en la carpeta del "
@@ -6285,6 +6299,8 @@ static const char *const text_it[UI_TEXT_COUNT] = {
                                   "resta inattiva finché la finestra non torna in primo piano. No: si mette in pausa "
                                   "quando la finestra perde il focus, come su Switch premendo Home; un caricamento "
                                   "interrotto così può bloccarsi per sempre.",
+    [UI_MENU_SAVE_PROFILE] = "Profilo di salvataggio", [UI_MENU_PLAYER] = "Giocatore %d",
+    [UI_MENU_SAVE_PROFILE_DESC] = "Ogni giocatore ha i propri salvataggi, salvataggi rapidi e tempo di gioco. Il cambio di profilo riavvia il gioco.",
     [UI_MENU_PLAY_TIME] = "Tempo di gioco",
     [UI_MENU_PLAY_TIME_DESC] = "Tempo passato nel gioco in tutte le sessioni, contato mentre la finestra del gioco ha "
                                "il focus e il gioco disegna fotogrammi. Salvato in playtime.txt nella cartella del "
@@ -7267,6 +7283,8 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
                                   "toetsenbord blijft stil tot het venster weer voorop staat. Uit: het pauzeert als "
                                   "zijn venster de focus verliest, zoals op de Switch bij het indrukken van Home; een "
                                   "zo onderbroken laadactie kan voorgoed vastlopen.",
+    [UI_MENU_SAVE_PROFILE] = "Opslagprofiel", [UI_MENU_PLAYER] = "Speler %d",
+    [UI_MENU_SAVE_PROFILE_DESC] = "Elke speler heeft eigen opgeslagen spellen, snelle opslag en speeltijd. Bij het wisselen start het spel opnieuw.",
     [UI_MENU_PLAY_TIME] = "Speeltijd",
     [UI_MENU_PLAY_TIME_DESC] = "Tijd in het spel over alle sessies, geteld zolang het spelvenster de focus heeft en "
                                "het spel beelden tekent. Bewaard in playtime.txt in de profielmap, naast de "
@@ -8177,6 +8195,8 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_ASSUME_FOCUS] = "フォーカスがなくても動かす",
     [UI_MENU_ASSUME_FOCUS_DESC] = "オン (既定) では、別のウィンドウにいる間もゲームは動き続け、ウィンドウが前面に戻るまでキーボードは反応しません。オフでは、Switch で HOME "
                                   "ボタンを押したときのように、ウィンドウがフォーカスを失うと一時停止します。この方法で中断された読み込みは止まったままになることがあります。",
+    [UI_MENU_SAVE_PROFILE] = "セーブプロフィール", [UI_MENU_PLAYER] = "プレイヤー %d",
+    [UI_MENU_SAVE_PROFILE_DESC] = "セーブデータ、クイックセーブ、プレイ時間はプレイヤーごとに記録されます。切り替えるとゲームが再起動します。",
     [UI_MENU_PLAY_TIME] = "プレイ時間",
     [UI_MENU_PLAY_TIME_DESC] = "すべての起動を合計したゲーム内の時間です。ゲームウィンドウにフォーカスがあり、ゲームがフレームを描いている間だけ数えます。プロファイルフォルダーの "
                                "playtime.txt (セーブデータと同じ場所) に保存されます。",
@@ -8992,6 +9012,8 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_ASSUME_FOCUS] = "포커스 없이도 실행",
     [UI_MENU_ASSUME_FOCUS_DESC] = "켜면(기본값) 다른 창에 있는 동안에도 게임이 계속 실행되며, 창이 다시 앞으로 올 때까지 키보드는 반응하지 않습니다. 끄면 Switch에서 "
                                   "HOME 버튼을 누른 것처럼 창이 포커스를 잃을 때 일시 정지합니다. 이렇게 중단된 로딩은 멈춘 채로 남을 수 있습니다.",
+    [UI_MENU_SAVE_PROFILE] = "저장 프로필", [UI_MENU_PLAYER] = "플레이어 %d",
+    [UI_MENU_SAVE_PROFILE_DESC] = "플레이어마다 저장 데이터, 빠른 저장, 플레이 시간이 따로 기록됩니다. 전환하면 게임이 다시 시작됩니다.",
     [UI_MENU_PLAY_TIME] = "플레이 시간",
     [UI_MENU_PLAY_TIME_DESC] = "모든 실행에 걸친 게임 시간으로, 게임 창에 포커스가 있고 게임이 프레임을 그리는 동안 셉니다. 프로필 폴더의 저장 데이터 옆 playtime.txt에 "
                                "보관됩니다.",
@@ -9792,6 +9814,8 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
                                   "sổ game lên trước lại. Tắt: game tạm dừng khi cửa sổ mất focus, như trên Switch khi nhấn "
                                   "Home; lần tải bị ngắt theo cách đó có thể dừng hẳn.",
 
+    [UI_MENU_SAVE_PROFILE] = "Hồ sơ lưu game", [UI_MENU_PLAYER] = "Người chơi %d",
+    [UI_MENU_SAVE_PROFILE_DESC] = "Mỗi người chơi có bản lưu, bản lưu nhanh và thời gian chơi riêng. Đổi hồ sơ sẽ khởi động lại trò chơi.",
     [UI_MENU_PLAY_TIME] = "Thời gian chơi",
     [UI_MENU_PLAY_TIME_DESC] = "Thời gian trong game qua mọi lần chạy, chỉ tính khi cửa sổ game có focus và game đang vẽ "
                                "khung hình. Lưu trong playtime.txt ở thư mục hồ sơ, cạnh các tệp save.",

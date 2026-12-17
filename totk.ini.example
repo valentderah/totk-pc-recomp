@@ -573,6 +573,9 @@
 # The keys of quick save and quick load: a key name of the bind_ lines below (f2-f7 f9 f12, letters, mouse buttons,
 # ...) or none; the Controls tab sets them by pressing the key. An unknown name is logged and the default is used.
 # Changes while the game runs.
+# While waiting for a quick save, let the next pad read check again if a disk commit is busy.
+# Set to 0 to wait for the commit on the reading thread instead. Read at the start of each quick save.
+# quicksave_poll = 1
 # quicksave_key = f6
 # quickload_key = f7
 # Exit to Desktop in the game's own menus, 1.4.3 only. 1: the System tab of the pause menu shows Exit to Desktop above

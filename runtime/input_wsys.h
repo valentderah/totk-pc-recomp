@@ -6,6 +6,7 @@
 // ---- what the back end provides
 int ikb_foreground(void);                     // the game window is in front: keys count
 int ikb_down(int key);                        // key id (input_map.h KEY_*) held, mouse buttons included
+int ikb_sample(int key, int taps);                      // gameplay poll: also consume a short press between polls on SDL
 int ikb_escape(void);                         // Esc held (no key id: it belongs to the menu)
 // The pointer in the client area, 0..1 from its top left; 0 when the window is not in front or the pointer is outside
 int ikb_pointer(float *nx, float *ny);

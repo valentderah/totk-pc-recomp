@@ -754,14 +754,19 @@ int plat_append_write(PlatAppend *f, const void *data, size_t n) {
     return k == (ssize_t)n;
 }
 
-// Flushes the directory holding path, so a rename into it survives a crash.
-static void sync_dir_of(const char *path) {
-    char dir[PATH_MAX];
-    if (snprintf(dir, sizeof dir, "%s", path) >= (int)sizeof dir) return;
+static int parent_path(const char *path, char dir[PATH_MAX]) {
+    if (snprintf(dir, PATH_MAX, "%s", path) >= PATH_MAX) return 0;
     char *slash = strrchr(dir, '/');
     if (slash == dir) slash[1] = 0;
     else if (slash) *slash = 0;
     else strcpy(dir, ".");
+    return 1;
+}
+
+// Flushes the directory holding path, so a rename into it survives a crash.
+static void sync_dir_of(const char *path) {
+    char dir[PATH_MAX];
+    if (!parent_path(path, dir)) return;
     int fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd >= 0) {
         fsync(fd);
@@ -780,11 +785,36 @@ int plat_file_write_atomic(const char *path, const void *data, size_t n) {
     // player made read-only stays as it is on both.
     if (access(path, W_OK) && errno != ENOENT) return 0;
     char tmp[PATH_MAX + 48];
-    int len = snprintf(tmp, sizeof tmp, "%s.%u.%u.tmp", path, plat_process_id(), plat_thread_id());
+    // A previous run in the same PID namespace may have left its old staging name behind.
+    uint32_t nonce = 0;
+    plat_random(&nonce, sizeof nonce);
+    int len = snprintf(tmp, sizeof tmp, "%s.%u.%u.%08x.tmp", path, plat_process_id(), plat_thread_id(), nonce);
     if (len < 0 || len >= (int)sizeof tmp) return 0;
-    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-    if (fd < 0) return 0;
-    int ok = write_all(fd, data, n) && fsync(fd) == 0;
+    // Steam can stop the game during a large pipeline cache write. Keep the file unnamed until
+    // the flush finishes so the kernel drops it if the writer exits (#1951).
+    char dir[PATH_MAX];
+    if (!parent_path(path, dir)) return 0;
+    int fd = open(dir, O_WRONLY | O_TMPFILE | O_CLOEXEC, 0644);
+    if (fd >= 0) {
+        if (!write_all(fd, data, n) || fsync(fd)) {
+            close(fd);
+            return 0;
+        }
+        char source[64];
+        snprintf(source, sizeof source, "/proc/self/fd/%d", fd);
+        if (linkat(AT_FDCWD, source, AT_FDCWD, tmp, AT_SYMLINK_FOLLOW)) {
+            int err = errno;
+            close(fd);
+            if (err == EEXIST) return 0;
+            fd = -1;
+        }
+    }
+    int ok = 1;
+    if (fd < 0) {   // filesystems without O_TMPFILE or sandboxes without /proc/self/fd
+        fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+        if (fd < 0) return 0;
+        ok = write_all(fd, data, n) && fsync(fd) == 0;
+    }
     ok = close(fd) == 0 && ok;
     if (ok && !rename(tmp, path)) {
         sync_dir_of(path);

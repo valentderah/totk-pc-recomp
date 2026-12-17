@@ -586,6 +586,14 @@ uint32_t fs_save_commits(char *slot, size_t cap) {
     return n;
 }
 
+int fs_save_try_commits(uint32_t *count, char *slot, size_t cap) {
+    if (!plat_mutex_trylock(&tx_lock)) return 0;
+    *count = commits;
+    snprintf(slot, cap, "%s", last_slot);
+    plat_mutex_unlock(&tx_lock);
+    return 1;
+}
+
 // The folder slot of the newest save to dst (replaced). 0 on success.
 static int slot_name_ok(const char *slot) {
     return slot[0] && slot[0] != '.' && !strchr(slot, '/') && !strchr(slot, '\\') && !strchr(slot, ':');
