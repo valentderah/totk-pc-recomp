@@ -356,15 +356,16 @@ static void init_image(Tex *e, VkCommandBuffer cb) {
     }
 }
 
-// The first transition of a new image, in the upload batch, which runs ahead of the submission being recorded. A chunk
-// of a chunked replay records it into its own command buffer at its op instead when the image is bound into pool
-// memory: the chunks before it may be on the GPU already, and a clear of the new image (its depth) there would land on
-// what they rendered into the same storage for the chunks after them to read. The inventory and the quick weapon menu
-// render the items' icons into new targets at the storage the frame's other targets share, and a black strip showed
-// right of the quick menu for a frame where its new depth targets were cleared.
+// The first transition of a new image, in the upload batch, which runs ahead of the submission or part being recorded.
+// During replay, an image bound into pool memory records its transition and initial depth/stencil clear inline at its op
+// instead (both in chunked replay and in split parts from vk_sync_split): earlier parts or passes may already have
+// rendered into the same pool storage for later passes in this part to read, so flushing an UNDEFINED transition or
+// depth clear ahead of the part in vk_upload_begin would overwrite live data. The inventory, quick weapon menu, and
+// Purah Pad create new targets over shared pool storage; outside replay vk_exec_inline_begin returns VK_NULL_HANDLE and
+// falls back to the upload batch.
 static void init_new(Tex *e) {
     int reopen = 0;
-    VkCommandBuffer cb = e->bound_to && vk_exec_replay_pos() != UINT32_MAX ? vk_exec_inline_begin(&reopen) : VK_NULL_HANDLE;
+    VkCommandBuffer cb = e->bound_to ? vk_exec_inline_begin(&reopen) : VK_NULL_HANDLE;
     if (cb) {
         init_image(e, cb);
         vk_exec_inline_end(reopen);
