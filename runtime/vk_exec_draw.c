@@ -716,6 +716,19 @@ typedef struct {
 
 #define FK_MAX 32   // TOTK_FB_KEY: texture handles a feedback scan keeps; a shader that samples more scans in full
 
+// feedback_split's per-context 2-way cache (keyed by index and position buffers; kept while write-watch sees no writes).
+enum { FB_SPLIT_SETS = 256, FB_SPLIT_WAYS = 2 };
+typedef struct {
+    uint64_t ibuf, vb_addr, vb_size, vb_lo, vb_len, pool_gen;
+    uint32_t count, itype, vattr0, vb_stride, ib_gen, vb_gen, epoch, nbatch, batched;
+    int32_t base_vertex;
+    uint32_t *ends;
+} FbSplitEnt;
+typedef struct {
+    FbSplitEnt e[FB_SPLIT_SETS][FB_SPLIT_WAYS];
+    uint8_t rr[FB_SPLIT_SETS];
+} FbSplitCache;
+
 // The memos and command buffer state of one recording context (VkExec.draw). Nothing in it is shared: the context's
 // thread reads and writes it without a lock.
 typedef struct VkExecDraw {
@@ -734,6 +747,9 @@ typedef struct VkExecDraw {
     const VkPipeInfo *rs_last;           // the last lookup
     const RsList *rs_last_l;
     uint32_t c0_dim[3], c0_binst;        // the dispatch size and base instance of the draw or dispatch being bound
+    uint32_t fb_self, fb_wr;             // the draw being prepared: colour attachments it samples in the feedback layout
+                                         // and also writes; colour attachments it writes (feedback_split)
+    int fb_pos;                          // with fb_self: its vertex shader reads location 0 as 3 or 4 floats
     uint64_t bind_gen;                   // bumped by every bind op that changes ex->prog, ubo, ssbo, tex or img
     uint64_t fs_gen;                     // the same, for the fragment stage's ubo, ssbo, tex and img only (frag_sig)
     uint64_t fs_n[4];                    // TOTK_FRAGSKIP counters not yet added to FSC (draws, whole, kept, built)
@@ -771,6 +787,7 @@ typedef struct VkExecDraw {
     uint64_t bf_e0;
     int sld_side;                        // TOTK_SLOT_DESC: the side of the draw being prepared (0 off, 1 on, 3 check)
     SlotDesc SD;
+    FbSplitCache *FBS;                   // feedback_split's, allocated at its first split
 } VkExecDraw;
 
 static VkExecDraw *draw_new(VkExec *ex) {
@@ -1076,6 +1093,11 @@ static void rs_forget(VkExec *ex) {   // the pipeline infos the lists are keyed 
     ex->draw->rs_last = NULL, ex->draw->rs_last_l = NULL;
     for (int i = 0; i < PC_N; i++) free(ex->draw->PC[i].vi);
     memset(ex->draw->PC, 0, sizeof ex->draw->PC), ex->draw->PM.valid = 0, ex->draw->PM.pc = NULL;
+    if (ex->draw->FBS) {
+        for (int s = 0; s < FB_SPLIT_SETS; s++)
+            for (int w = 0; w < FB_SPLIT_WAYS; w++) free(ex->draw->FBS->e[s][w].ends);
+        free(ex->draw->FBS), ex->draw->FBS = NULL;
+    }
 }
 
 // Releases the stand-ins and the depth twins. The device must be idle; the game path leaves them to process exit like
@@ -2514,29 +2536,375 @@ static uint32_t feedback_prepare(VkExec *ex, const GfxShader *fs) {
     return mode == VK_FEEDBACK_LAYOUT ? m & ex->fbl_mask : 0;
 }
 
-// By-region barrier inside the pass: earlier attachment writes become visible to this draw's fragment shader reads.
-static void feedback_barrier(VkExec *ex) {
+// By-region barrier inside the pass: earlier writes of the attachments m (bit 8 depth/stencil) become visible to this
+// draw's fragment shader reads. It waits only for the kind of attachment output m names: with the depth writes waited
+// for as well, the barriers feedback_split adds in Hyrule Castle's dining hall cost 2.4 ms of GPU time a frame on an
+// RTX 5070 at 3840x2160 instead of 0.9 ms.
+static void feedback_barrier(VkExec *ex, uint32_t m) {
     VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
-                           .srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT |
-                                           VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
-                           .srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
                            .dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                            .dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT};
+    uint32_t covered = 0;
+    if (m & 0xff) {
+        mb.srcStageMask |= VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+        mb.srcAccessMask |= VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+        covered |= 0xff;
+    }
+    if (m & 0x100) {
+        mb.srcStageMask |= VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+        mb.srcAccessMask |= VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        covered |= 0x100;
+    }
     VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT,
                            .memoryBarrierCount = 1, .pMemoryBarriers = &mb};
     vkCmdPipelineBarrier2(ex->cb, &di);
     ex->recorded++;
-    ex->fb_dirty = 0;
+    ex->fb_dirty &= ~covered;
     ex->fr.fb_barriers++;
 }
 
 // Marks the attachments the draw with state s writes: colour targets with a nonzero effective write mask, depth with
-// depth writes or the stencil test on.
-static void feedback_written(VkExec *ex, const VkPipeState *s) {
-    if (vk_ctx()->feedback == VK_FEEDBACK_OFF) return;
+// depth writes or the stencil test on. With fbl, the draw's sampled attachments in the feedback layout, nonzero it
+// returns every colour target the draw writes (feedback_split needs them); otherwise it skips the targets already
+// marked and returns 0.
+static uint32_t feedback_written(VkExec *ex, const VkPipeState *s, uint32_t fbl) {
+    if (vk_ctx()->feedback == VK_FEEDBACK_OFF) return 0;
     if (ex->depth.image && !(ex->fb_dirty & 0x100) && ((s->ds.dt && s->ds.dw) || s->ds.st)) ex->fb_dirty |= 0x100;
+    uint32_t w = 0;
     for (uint32_t i = 0; i < ex->pass_ncolor; i++)
-        if (ex->color[i].image && !(ex->fb_dirty >> i & 1) && vk_pipeline_target_wmask(s, (int)i)) ex->fb_dirty |= 1u << i;
+        if (ex->color[i].image && (fbl || !(ex->fb_dirty >> i & 1)) && vk_pipeline_target_wmask(s, (int)i))
+            w |= 1u << i;
+    ex->fb_dirty |= w;
+    return fbl ? w : 0;
+}
+
+// ---- feedback within one draw
+// TotK's G-buffer decals (Hyrule Castle's floors: fragment shaders eca3008f8dd6b919, 9227b162aca00d33,
+// adcdc043c21ff486) blend in the shader: each fragment samples the albedo and normal targets at its own pixel and
+// writes them back with blending off, depth test LEQUAL and no depth writes. A decal mesh is several pieces in one
+// indexed draw, and pieces overlap: where they do, the later piece has to read what the earlier one wrote, as with
+// blending. Vulkan orders such a read only behind a barrier, so on an RTX 5070 the later piece read the earlier one's
+// result in some 16x16 pixel tiles and the floor under it in others: tile and dirt swapping in screen-aligned squares
+// that changed from frame to frame. Depth-writing draws (such as cave/terrain meshes, shader 7952156a8ff8a724, which
+// otherwise split into 6,000-7,200 barriers a frame) are not decals and are recorded whole.
+//
+// feedback_split records such a draw as runs of pieces in draw order, a piece being the triangles joined through
+// shared vertex indices, with a feedback_barrier between runs. With the depth test on and LESS, LEQUAL or EQUAL a
+// fragment survives only at the surface already in the depth buffer, so two pieces meet at a pixel only where they
+// meet in 3D: the runs are then grouped into batches, and a barrier goes in only before a run whose position bounds
+// meet those of an earlier run of another piece in its batch (boxes_meet). Pieces that share positions but not
+// indices, such as dirt laid over a tile with the same corners, stay different pieces and get their barrier. Without
+// that depth test, or when the positions cannot be read, every run gets a barrier. The result is cached per recording
+// context (VkExecDraw.FBS) while write-watch sees no writes to the index or position buffers.
+//
+// The bounds tolerance eps is the draw's largest extent over FB_SPLIT_EPS_DIV, so it means the same for positions in
+// floats and in 16-bit integers. In Hyrule Castle's dining hall (3840x2160, RTX 5070) the largest decal draw has 23,924
+// triangles in 12,298 runs, mostly two-triangle quads, which batch into 1,545 with this eps (1,427 with none, 8,255
+// with an eps of a 64th); the frame records 282 feedback barriers on average, 3,102 at most.
+//
+// Limits keep the CPU work of a draw bounded: a batch holds at most FB_SPLIT_SCAN runs, so the bounds test of each run
+// looks at no more than that many before it; a draw of more than FB_SPLIT_TRIS triangles or FB_SPLIT_MAX batches is
+// recorded whole, as is one of more than FB_SPLIT_UNWATCHED_TRIS triangles whose indices are not write-watched (it
+// would be split again at every draw); positions that are not write-watched over that size give a barrier per run.
+enum {
+    FB_SPLIT_MAX = 4096, FB_SPLIT_SCAN = 256, FB_SPLIT_TRIS = 1 << 16, FB_SPLIT_UNWATCHED_TRIS = 1 << 12,
+    FB_SPLIT_EPS_DIV = 4096
+};
+
+static uint32_t find_root(uint32_t *par, uint32_t a) {
+    while (par[a] != a) a = par[a] = par[par[a]];
+    return a;
+}
+
+// The slot of key v among 2^(64 - shift) open-addressing slots: the top bits of a 64-bit multiplicative hash, which
+// every bit of the key reaches.
+static inline uint32_t hash_slot(uint32_t v, int shift) {
+    return (uint32_t)((uint64_t)v * 0x9E3779B97F4A7C15ull >> shift);
+}
+
+static inline uint32_t read_index(const void *ib, int itype, uint32_t i) {
+    return itype == NVN_INDEX_TYPE_UNSIGNED_BYTE    ? ((const uint8_t *)ib)[i]
+           : itype == NVN_INDEX_TYPE_UNSIGNED_SHORT ? ((const uint16_t *)ib)[i]
+                                                    : ((const uint32_t *)ib)[i];
+}
+
+// The pieces of the triangle list whose 3 * ntri indices of type itype are at ib, as runs of one piece in draw order:
+// the triangle after each run into end[] and its piece into comp[], each with room for ntri. Returns the number of
+// runs, 0 when memory runs out.
+static uint32_t piece_runs(const void *ib, int itype, uint32_t ntri, uint32_t *end, uint32_t *comp) {
+    uint32_t n = 3 * ntri, hn = 1;
+    while (hn < 2 * n) hn <<= 1;
+    int shift = 64 - __builtin_ctz(hn);
+    uint32_t *key = malloc(sizeof *key * hn), *node = malloc(sizeof *node * hn), *par = malloc(sizeof *par * n),
+             *tri = malloc(sizeof *tri * n);
+    uint32_t runs = 0;
+    if (key && node && par && tri) {
+        memset(node, 0xff, sizeof *node * hn);
+        uint32_t nodes = 0;
+        for (uint32_t i = 0; i < n; i++) {   // vertex index -> union-find node, by open addressing
+            uint32_t v = read_index(ib, itype, i), h = hash_slot(v, shift);
+            while (node[h] != UINT32_MAX && key[h] != v) h = (h + 1) & (hn - 1);
+            if (node[h] == UINT32_MAX) key[h] = v, node[h] = nodes, par[nodes] = nodes, nodes++;
+            tri[i] = node[h];
+        }
+        for (uint32_t t = 0; t < ntri; t++)
+            for (int k = 1; k < 3; k++) {
+                uint32_t a = find_root(par, tri[3 * t]), b = find_root(par, tri[3 * t + k]);
+                if (a != b) par[b] = a;
+            }
+        for (uint32_t t = 1; t <= ntri; t++) {
+            uint32_t c = find_root(par, tri[3 * t - 3]);
+            if (t < ntri && find_root(par, tri[3 * t]) == c) continue;
+            comp[runs] = c, end[runs++] = t;
+        }
+    }
+    free(key), free(node), free(par), free(tri);
+    return runs;
+}
+
+static float half_to_float(uint16_t h) {
+    uint32_t s = (uint32_t)(h >> 15) << 31, e = (h >> 10) & 31, m = h & 1023;
+    if (e == 0) return m ? (s ? -1.0f : 1.0f) * (float)m * (1.0f / 16777216.0f) : 0.0f;
+    uint32_t u = e == 31 ? (s | (255u << 23) | (m << 13)) : (s | ((e + 112) << 23) | (m << 13));
+    float f;
+    memcpy(&f, &u, sizeof f);
+    return f;
+}
+
+static uint32_t pos_attr_bytes(uint32_t fmt) {
+    switch (fmt) {
+    case 0x22: case 0x2e: return 12;
+    case 0x1d: case 0x29: case 0x1e: case 0x2a: case 0x20: case 0x2c: case 0x1f: case 0x2b: case 0x21: case 0x2d:
+        return 6;
+    default: return 0;
+    }
+}
+
+static int decode_pos3(const uint8_t *p, uint32_t fmt, float out[3]) {
+    switch (fmt) {
+    case 0x22: case 0x2e:
+        memcpy(out, p, 12);
+        break;
+    case 0x1d: case 0x29: {
+        uint16_t h[3];
+        memcpy(h, p, 6);
+        out[0] = half_to_float(h[0]), out[1] = half_to_float(h[1]), out[2] = half_to_float(h[2]);
+        break;
+    }
+    case 0x1e: case 0x2a: case 0x20: case 0x2c: {
+        uint16_t u[3];
+        memcpy(u, p, 6);
+        out[0] = (float)u[0], out[1] = (float)u[1], out[2] = (float)u[2];
+        break;
+    }
+    case 0x1f: case 0x2b: case 0x21: case 0x2d: {
+        int16_t s[3];
+        memcpy(s, p, 6);
+        out[0] = (float)s[0], out[1] = (float)s[1], out[2] = (float)s[2];
+        break;
+    }
+    default:
+        return 0;
+    }
+    for (int c = 0; c < 3; c++)
+        if (!(out[c] == out[c]) || out[c] > 1e30f || out[c] < -1e30f) return 0;
+    return 1;
+}
+
+// The position bounds of each of the draw's nruns runs (they end at end[]) from vertex attribute 0, which the vertex
+// shader reads as a position (VkExecDraw.fb_pos): min x, y, z then max x, y, z in box[], and the largest extent of the
+// whole draw in *ext. Returns 0 when the attribute cannot be read on the host, or is not write-watched and the draw
+// has more than FB_SPLIT_UNWATCHED_TRIS triangles; else the range read goes to *vb_lo and *vb_len and its write-watch
+// generation to *vb_gen (*vb_tracked 0: not write-watched).
+static int run_boxes(const VkExec *ex, const p_draw_idx *d, uint32_t nruns, const uint32_t *end, float (*box)[6],
+                     float *ext, uint32_t ep, uint64_t *vb_lo, uint64_t *vb_len, uint32_t *vb_gen, int *vb_tracked) {
+    va_st va;
+    memcpy(&va, &ex->pipe.vattr[0], sizeof va);
+    uint32_t need = pos_attr_bytes(va.fmt);
+    if (!need || va.stream >= 16) return 0;
+    uint32_t stride = ex->pipe.vstream[va.stream].stride;
+    if (!stride || ex->pipe.vstream[va.stream].divisor) return 0;
+    const NVNbufferRange *r = &ex->vbuf[va.stream];
+    if (!r->address) return 0;
+    const void *ib = (const void *)(uintptr_t)d->ibuf;
+    uint32_t n = 3 * end[nruns - 1];
+    int64_t min_v = INT64_MAX, max_v = INT64_MIN;
+    for (uint32_t i = 0; i < n; i++) {
+        int64_t vi = (int64_t)read_index(ib, d->itype, i) + d->base_vertex;
+        if (vi < min_v) min_v = vi;
+        if (vi > max_v) max_v = vi;
+    }
+    if (min_v < 0) return 0;
+    uint64_t off_lo = (uint64_t)min_v * stride + va.offset, off_hi = (uint64_t)max_v * stride + va.offset + need;
+    if (off_hi > r->size || off_hi < off_lo) return 0;
+    uint64_t lo = r->address + off_lo, len = off_hi - off_lo;
+    VkMemSpan sp;
+    if (!vk_mem_resolve(lo, len, &sp) || sp.alloc) return 0;
+    uint32_t gen = 0;
+    int tracked = vk_mem_changed_snap(lo, len, 0, ep, &gen) >= 0;
+    if (!tracked && n / 3 > FB_SPLIT_UNWATCHED_TRIS) return 0;
+    float all[6] = {1e30f, 1e30f, 1e30f, -1e30f, -1e30f, -1e30f};
+    for (uint32_t rr = 0, i = 0; rr < nruns; rr++) {
+        float *b = box[rr];
+        b[0] = b[1] = b[2] = 1e30f, b[3] = b[4] = b[5] = -1e30f;
+        for (; i < 3 * end[rr]; i++) {
+            int64_t vi = (int64_t)read_index(ib, d->itype, i) + d->base_vertex;
+            float p[3];
+            if (!decode_pos3((const uint8_t *)(uintptr_t)(r->address + (uint64_t)vi * stride + va.offset), va.fmt, p))
+                return 0;
+            for (int c = 0; c < 3; c++) {
+                if (p[c] < b[c]) b[c] = p[c];
+                if (p[c] > b[3 + c]) b[3 + c] = p[c];
+            }
+        }
+        for (int c = 0; c < 3; c++) {
+            if (b[c] < all[c]) all[c] = b[c];
+            if (b[3 + c] > all[3 + c]) all[3 + c] = b[3 + c];
+        }
+    }
+    *ext = fmaxf(all[3] - all[0], fmaxf(all[4] - all[1], all[5] - all[2]));
+    *vb_lo = lo, *vb_len = len, *vb_gen = gen, *vb_tracked = tracked;
+    return 1;
+}
+
+// Whether the boxes a and b (min x, y, z then max x, y, z) may hold a point of both pieces: on an axis along which
+// either piece is flat (its extent at most eps) their ranges come within eps; on any other axis their ranges overlap
+// by more than a point, since two pieces whose ranges only touch there meet at most on the plane between them, along
+// an edge that the rasterizer gives to one of them.
+static int boxes_meet(const float *a, const float *b, float eps) {
+    for (int c = 0; c < 3; c++) {
+        if (a[3 + c] - a[c] <= eps || b[3 + c] - b[c] <= eps) {
+            if (a[c] > b[3 + c] + eps || b[c] > a[3 + c] + eps) return 0;
+        } else if (a[c] >= b[3 + c] || b[c] >= a[3 + c]) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+// Groups the nruns runs that end at end[] into batches in draw order: a run starts a new batch when its box comes
+// within eps of the box of an earlier run of another piece in the batch, or when the batch holds FB_SPLIT_SCAN runs.
+// Writes the triangle after each batch over end[] and returns their number.
+static uint32_t batch_runs(uint32_t nruns, uint32_t *end, const uint32_t *comp, float (*box)[6], float eps) {
+    uint32_t nbatch = 0, bstart = 0;
+    for (uint32_t rr = 1; rr < nruns; rr++) {
+        if (rr - bstart == FB_SPLIT_SCAN) {
+            end[nbatch++] = end[rr - 1], bstart = rr;
+            continue;
+        }
+        for (uint32_t q = bstart; q < rr; q++) {
+            if (comp[q] != comp[rr] && boxes_meet(box[rr], box[q], eps)) {
+                end[nbatch++] = end[rr - 1], bstart = rr;
+                break;
+            }
+        }
+    }
+    end[nbatch++] = end[nruns - 1];
+    return nbatch;
+}
+
+// The indexed draw being recorded (op_draw_idx), its indices bound: when its fragment shader samples a colour target
+// it writes (D->fb_self), depth writes are off (decal draws), and it is a list of triangles whose indices the CPU can
+// read, records it as runs of pieces with a feedback_barrier between them, as the comment above says. Returns 0 when
+// it does not, and the caller records the draw whole.
+static int feedback_split(VkExec *ex, const p_draw_idx *d, int host_readable) {
+    VkExecDraw *D = ex->draw;
+    if (!D->fb_self || (D->B.st.ds.dt && D->B.st.ds.dw) || d->prim != NVN_DRAW_PRIMITIVE_TRIANGLES ||
+        d->instances > 1 || !host_readable || d->count < 6 || (uint32_t)d->count / 3 > FB_SPLIT_TRIS)
+        return 0;
+    if (!D->FBS && !(D->FBS = calloc(1, sizeof *D->FBS))) return 0;
+    static const uint32_t isize[3] = {1, 2, 4};
+    uint32_t ntri = (uint32_t)d->count / 3;
+    uint64_t ib_bytes = (uint64_t)d->count * isize[d->itype];
+    int df = D->B.st.ds.df;
+    uint32_t batched = D->fb_pos && ex->depth.image && D->B.st.ds.dt &&
+                       (df == NVN_DEPTH_FUNC_LESS || df == NVN_DEPTH_FUNC_EQUAL || df == NVN_DEPTH_FUNC_LEQUAL);
+    va_st va;
+    memcpy(&va, &ex->pipe.vattr[0], sizeof va);
+    uint32_t vb_stride = va.stream < 16 && !ex->pipe.vstream[va.stream].divisor ? ex->pipe.vstream[va.stream].stride : 0;
+    uint64_t vb_addr = va.fmt && va.stream < 16 && vb_stride ? ex->vbuf[va.stream].address : 0;
+    uint64_t vb_size = vb_addr ? ex->vbuf[va.stream].size : 0;
+    uint32_t ep = vk_texture_epoch();
+    uint64_t pgen = vk_mem_pool_gen();
+    uint64_t kh = d->ibuf * 0x9E3779B97F4A7C15ull ^ vb_addr * 0xBF58476D1CE4E5B9ull ^
+                  ((uint64_t)(uint32_t)d->count << 32) ^ ((uint64_t)ex->pipe.vattr[0] << 16) ^
+                  ((uint64_t)vb_stride << 8) ^ (uint64_t)(uint32_t)d->base_vertex ^ (uint64_t)d->itype ^ batched << 4;
+    uint32_t set = (uint32_t)((kh ^ (kh >> 32)) & (FB_SPLIT_SETS - 1));
+    FbSplitEnt *e = NULL;
+    int hit = 0;
+    for (int w = 0; w < FB_SPLIT_WAYS; w++) {
+        FbSplitEnt *cand = &D->FBS->e[set][w];
+        if (cand->ibuf == d->ibuf && cand->vb_addr == vb_addr && cand->vb_size == vb_size &&
+            cand->count == (uint32_t)d->count && cand->itype == (uint32_t)d->itype &&
+            cand->base_vertex == d->base_vertex && cand->vattr0 == ex->pipe.vattr[0] &&
+            cand->vb_stride == vb_stride && cand->pool_gen == pgen && cand->batched == batched) {
+            e = cand, hit = 1;
+            break;
+        }
+    }
+    if (hit && e->epoch != ep) {
+        uint32_t ib_now = 0, vb_now = 0;
+        int ok = vk_mem_changed_snap(e->ibuf, ib_bytes, e->ib_gen, ep, &ib_now) == 0;
+        if (ok && e->vb_len) ok = vk_mem_changed_snap(e->vb_lo, e->vb_len, e->vb_gen, ep, &vb_now) == 0;
+        if (ok) e->ib_gen = ib_now, e->vb_gen = vb_now, e->epoch = ep;
+        else hit = 0;
+    }
+    const uint32_t *ends = NULL;
+    uint32_t nbatch = 0;
+    uint32_t *tmp_end = NULL;
+    if (hit) {
+        nbatch = e->nbatch, ends = e->ends;
+    } else {
+        uint32_t ib_gen = 0;
+        int ib_tracked = vk_mem_changed_snap(d->ibuf, ib_bytes, 0, ep, &ib_gen) >= 0;
+        if (!ib_tracked && ntri > FB_SPLIT_UNWATCHED_TRIS) return 0;
+        tmp_end = malloc(sizeof *tmp_end * ntri);
+        uint32_t *comp = malloc(sizeof *comp * ntri);
+        if (!tmp_end || !comp) return free(tmp_end), free(comp), 0;
+        nbatch = piece_runs((const void *)(uintptr_t)d->ibuf, d->itype, ntri, tmp_end, comp);
+        uint64_t vb_lo = 0, vb_len = 0;
+        uint32_t vb_gen = 0;
+        int vb_tracked = 1;
+        if (nbatch >= 2 && batched) {
+            float (*box)[6] = malloc(sizeof *box * nbatch);
+            float ext = 0;
+            if (box && run_boxes(ex, d, nbatch, tmp_end, box, &ext, ep, &vb_lo, &vb_len, &vb_gen, &vb_tracked))
+                nbatch = batch_runs(nbatch, tmp_end, comp, box, ext / FB_SPLIT_EPS_DIV);
+            else
+                vb_lo = 0, vb_len = 0, vb_gen = 0, vb_tracked = 1;
+            free(box);
+        }
+        free(comp);
+        if (ib_tracked && vb_tracked) {
+            if (!e) {
+                int w = D->FBS->rr[set]++ & (FB_SPLIT_WAYS - 1);
+                for (int k = 0; k < FB_SPLIT_WAYS; k++)
+                    if (!D->FBS->e[set][k].ibuf) { w = k; break; }
+                e = &D->FBS->e[set][w];
+            }
+            free(e->ends);
+            e->ends = nbatch >= 2 && nbatch <= FB_SPLIT_MAX ? malloc(sizeof *e->ends * nbatch) : NULL;
+            if (e->ends) memcpy(e->ends, tmp_end, sizeof *e->ends * nbatch);
+            e->ibuf = d->ibuf, e->vb_addr = vb_addr, e->vb_size = vb_size, e->vb_lo = vb_lo, e->vb_len = vb_len;
+            e->pool_gen = pgen, e->count = (uint32_t)d->count, e->itype = (uint32_t)d->itype;
+            e->base_vertex = d->base_vertex, e->vattr0 = ex->pipe.vattr[0], e->vb_stride = vb_stride;
+            e->ib_gen = ib_gen, e->vb_gen = vb_gen, e->epoch = ep, e->nbatch = nbatch, e->batched = batched;
+            ends = e->ends;
+            free(tmp_end), tmp_end = NULL;
+        } else {
+            ends = tmp_end;
+        }
+    }
+    if (nbatch < 2 || nbatch > FB_SPLIT_MAX || !ends) return free(tmp_end), 0;
+    for (uint32_t r = 0, start = 0; r < nbatch; start = ends[r++]) {
+        if (r) feedback_barrier(ex, D->fb_self);
+        vkCmdDrawIndexed(ex->cb, 3 * (ends[r] - start), 1, 3 * start, d->base_vertex, (uint32_t)d->base_instance);
+        ex->recorded++;
+    }
+    free(tmp_end);
+    ex->fb_dirty |= D->fb_wr;   // the last batch wrote them after the barrier before it
+    ex->fr.fb_splits++;
+    return 1;
 }
 
 static void tex_info_full(VkExec *ex, const GfxShaderRes *r, uint64_t h, int storage, int separate,
@@ -6095,10 +6463,15 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     if (!ex->chunked) BW.draws++;   // TOTK_TRACE=perf's bind fast census (drawcut_perf_lines)
     if (bim) bind_draw(ex, info, bf, bgt, bgb);
     else bind_resources(ex, info, NULL, bgb);
-    if (fbl & ex->fb_dirty) feedback_barrier(ex);
+    if (fbl & ex->fb_dirty) feedback_barrier(ex, fbl & ex->fb_dirty);
     else if (ex->in_pass && anv_vs_barrier() && gfx_shader_resources(vs, GFX_RES_SSBO, &(const GfxShaderRes *){0}))
-        { uint32_t keep = ex->fb_dirty; feedback_barrier(ex); ex->fb_dirty = keep; }   // keep fb_dirty: feedback_prepare learns from it
-    feedback_written(ex, sp);
+        { uint32_t keep = ex->fb_dirty; feedback_barrier(ex, 0x1ff); ex->fb_dirty = keep; }   // keep fb_dirty: feedback_prepare learns from it
+    D->fb_wr = feedback_written(ex, sp, fbl);
+    D->fb_self = fbl & D->fb_wr;
+    if (D->fb_self) {
+        GfxShaderIo io[32];
+        D->fb_pos = (gfx_shader_inputs(vs, io) & 1) && io[0].type == GFX_TYPE_FLOAT && io[0].comps >= 3;
+    }
     bind_vertex_buffers(ex);
     if (vk_dump_armed) vk_dump_draw(ex, sp, p, info);
     if (vk_hdr_track) vk_hdr_draw(ex, info);
@@ -7000,9 +7373,11 @@ static void op_draw_idx(VkExec *ex, const p_draw_idx *d) {
         vk_mem_count(sp.cls, VK_MUSE_IB, bytes);
         VK_MEM_BOUND(sp);
     }
-    vkCmdDrawIndexed(ex->cb, (uint32_t)d->count, d->instances > 0 ? (uint32_t)d->instances : 1, 0, d->base_vertex,
-                     (uint32_t)d->base_instance);
-    ex->recorded++;
+    if (!feedback_split(ex, d, !sp.alloc)) {
+        vkCmdDrawIndexed(ex->cb, (uint32_t)d->count, d->instances > 0 ? (uint32_t)d->instances : 1, 0, d->base_vertex,
+                         (uint32_t)d->base_instance);
+        ex->recorded++;
+    }
     if (d->itype != NVN_INDEX_TYPE_UNSIGNED_BYTE) mvobj_draw(ex, d, sp.buffer, sp.offset);
 }
 
