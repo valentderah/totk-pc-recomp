@@ -1976,6 +1976,7 @@ int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t 
     if (vk_dlaa_fg_on) vk_dlaa_sub_end(ex);
     x_cur = NULL;
     if (ex->recorded) vk_exec_barrier(ex);   // later submissions see this one's writes
+    vk_exec_oq_flush(ex);   // submit this submission's batched occlusion query ops as one callback
     vk_exec_draw_flush(ex);
     if (n) ex->recorded += vk_mem_mirror_end(ex->cb, fence), vk_usnap_end(fence);   // VRAM mirror bytes the GPU wrote go back to guest memory
     views_release(ex);
