@@ -169,6 +169,10 @@ static int g_flip_head, g_flip_n;
 static uint32_t g_flip_idx[MAX_FLIPS];
 static uint64_t g_flip_tag[MAX_FLIPS];
 static int g_flip_gen[MAX_FLIPS];  // that blit shows a generated picture: its present carries no present ID
+// Signalled by flip_one() so present_image() can yield g_pl on VK_NOT_READY without busy-spinning.
+static PlatMutex g_flip_wait_l = PLAT_MUTEX_INIT;
+static PlatCond g_flip_wait_cv = PLAT_COND_INIT;
+static uint64_t g_flip_done_seq;
 static volatile int64_t g_shown;   // presents queued since the start (gfx_presents_shown)
 static int g_overlay_on;           // the pair's generated picture laid the menu out: the game's frame draws it again
 static int g_fg_images = -1;       // the swapchain was built with frame generation's extra image (build_swapchain)
@@ -572,6 +576,10 @@ static void flip_one(void) {
     vk_device_fault_report(r);
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) plat_xchg32(&g_dirty, 1);
     __atomic_add_fetch(&g_shown, 1, __ATOMIC_RELAXED);
+    plat_mutex_lock(&g_flip_wait_l);
+    g_flip_done_seq++;
+    plat_cond_broadcast(&g_flip_wait_cv);
+    plat_mutex_unlock(&g_flip_wait_l);
 }
 
 uint64_t gfx_presents_shown(void) { return (uint64_t)__atomic_load_n(&g_shown, __ATOMIC_RELAXED); }
@@ -667,11 +675,12 @@ static int build_swapchain(void) {
     for (uint32_t i = 0; i < nf && !found; i++)
         if (fmts[i].format == VK_FORMAT_R8G8B8A8_UNORM && fmts[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) { sf = fmts[i]; found = 1; }
     free(fmts);
-    // Frame generation's pair holds two images acquired at once; with async flip pacing (TOTK_FG_ASYNC_FLIP=1) up
-    // to two pairs (4 images) may be acquired while flip_main paces the earlier pair, so request minImageCount + 3
-    // images so vkAcquireNextImageKHR never blocks on g_pl waiting for flip_main.
+    // Frame generation's pair holds two images acquired at once; with async flip pacing (TOTK_FG_ASYNC_FLIP=1),
+    // frame N's unflipped tag1 (1) overlaps frame N+1's pair (2) plus presented image(s) queued in FIFO and the
+    // on-screen image, so request minImageCount + 4 images (6 on a standard minImageCount=2 DXGI swapchain) for
+    // FIFO headroom without stalling vkAcquireNextImageKHR.
     int fg_images = vk_fg_engine() != VK_FG_OFF;
-    uint32_t extra = fg_images ? (rt_knob("FG_ASYNC_FLIP", "1") ? 3u : 2u) : 1u;
+    uint32_t extra = fg_images ? (rt_knob("FG_ASYNC_FLIP", "1") ? 4u : 2u) : 1u;
     uint32_t count = caps.minImageCount + extra;
     if (caps.maxImageCount && count > caps.maxImageCount) count = caps.maxImageCount;
     if (count > 8) count = 8;
@@ -724,7 +733,7 @@ static int build_swapchain(void) {
         static uint32_t said;
         if (said != g_sc_n)
             said = g_sc_n, rt_log("gfx: swapchain of %u images (minimum %u; %s)", g_sc_n, caps.minImageCount,
-                                  extra == 3u ? "two more for frame generation's async flip"
+                                  extra == 4u ? "three more for frame generation's async flip"
                                               : "one more for frame generation's pair");
     }
     // The Reflex sleep mode belongs to the swapchain: a new one (resize, fullscreen, out of date) starts with low
@@ -971,11 +980,41 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
     }
     __atomic_store_n(&g_src[slot].busy, 0, __ATOMIC_RELEASE);
     uint32_t idx = 0;
-    VkResult r = vkAcquireNextImageKHR(c->device, g_sc, 1000000000ull, g_acquire[slot], VK_NULL_HANDLE, &idx);
-    if (r == VK_ERROR_OUT_OF_DATE_KHR) {
-        plat_xchg32(&g_dirty, 1);
-        if (!create_swapchain()) goto out;
-        r = vkAcquireNextImageKHR(c->device, g_sc, 1000000000ull, g_acquire[slot], VK_NULL_HANDLE, &idx);
+    VkResult r = VK_NOT_READY;
+    uint64_t acq_t0 = 0;
+    int rebuilt = 0;
+    for (;;) {
+        if (plat_cas32(&g_hold, 0, 0) || wsys_minimized() || !g_sc) goto out;
+        // When deferred flips are waiting for flip_main (TOTK_FG_ASYNC_FLIP), do not hold g_pl across a blocking
+        // acquire: try non-blocking first and yield g_pl so flip_main can call vkQueuePresentKHR and return an image.
+        uint64_t timeout = defer && g_flip_n > 0 ? 0ull : 1000000000ull;
+        uint64_t seq = 0;
+        if (timeout == 0ull) {
+            plat_mutex_lock(&g_flip_wait_l);
+            seq = g_flip_done_seq;
+            plat_mutex_unlock(&g_flip_wait_l);
+        }
+        r = vkAcquireNextImageKHR(c->device, g_sc, timeout, g_acquire[slot], VK_NULL_HANDLE, &idx);
+        if (r == VK_ERROR_OUT_OF_DATE_KHR && !rebuilt) {
+            rebuilt = 1;
+            plat_xchg32(&g_dirty, 1);
+            if (!create_swapchain()) goto out;
+            continue;
+        }
+        if ((r == VK_NOT_READY || r == VK_TIMEOUT) && timeout == 0ull) {
+            if (!acq_t0) acq_t0 = plat_now_ns();
+            if (plat_now_ns() - acq_t0 >= 1000000000ull) break;
+            plat_rmutex_unlock(&g_pl);
+            plat_mutex_lock(&g_flip_wait_l);
+            if (g_flip_done_seq == seq) plat_cond_wait_ns(&g_flip_wait_cv, &g_flip_wait_l, 1000000ull);
+            plat_mutex_unlock(&g_flip_wait_l);
+            plat_rmutex_lock(&g_pl);
+            if (!g_sc || plat_cas32(&g_dirty, 0, 0)) {
+                if (!wsys_minimized() && !create_swapchain() && !g_sc) goto out;
+            }
+            continue;
+        }
+        break;
     }
     vk_device_fault_report(r);
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) goto out;     // lost, not ready: skip the frame
@@ -1227,12 +1266,16 @@ void vk_present_flip_tag(uint64_t tag) {
 }
 
 // Vulkan guarantees (imageCount - minImageCount + 1) simultaneously acquirable swapchain images without blocking.
-// Async flip pacing overlaps two frame-generation pairs (4 acquired images at once).
+// Async flip pacing overlaps frame N's unflipped tag1 (1) and frame N+1's pair (2) = 3 unflipped images; FIFO also
+// holds already-presented images until VBlank, so require 5 acquirable images in FIFO (e.g. 6 images when
+// minImageCount == 2) and 4 in mailbox/immediate.
 int vk_present_can_async_flip(void) {
     plat_rmutex_lock(&g_pl);
     uint32_t acquirable = g_sc && g_sc_n >= g_sc_min ? g_sc_n - g_sc_min + 1 : 0;
+    const char *mode = gfx_window_present_mode();
+    uint32_t need = (!strcmp(mode, "mailbox") || !strcmp(mode, "immediate")) ? 4u : 5u;
     plat_rmutex_unlock(&g_pl);
-    return acquirable >= 4u;
+    return acquirable >= need;
 }
 
 void gfx_window_resize(int cw, int chh) {
