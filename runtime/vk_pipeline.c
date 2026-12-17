@@ -2532,9 +2532,10 @@ static void lib_wait(const VkPipeState *s, const GKey *k, Layout *l, double end)
         if (U.tail) U.tail->next = j;
         else U.head = j;
         U.tail = j;
-        U.queued++, queued++;
+        U.queued++;
+        // Wake workers on the first enqueue even if the second half cannot be built.
+        if (!queued++) plat_cond_broadcast(&work_cv);
     }
-    if (queued) plat_cond_broadcast(&work_cv);
     double steal_at = now_ms() + 1.0;
     for (;;) {
         if (!b[0]->building && !b[1]->building) return;
