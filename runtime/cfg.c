@@ -763,7 +763,7 @@ static const CfgMeta metas[] = {
     {"MOTION", "1", "0|1", LIVE},
     {"GYRO_CALIBRATION", "1", "0|1", LIVE},
     {"GYRO_AUTO_BIAS", "0", "0|1", LIVE},
-    {"DECK_GYRO", "0", "0|1", LIVE},   // input.c deck_source: the Steam Deck's sensors from its hidraw node (Linux)
+    {"DECK_GYRO", "0", "0|1", LIVE},   // input.c deck_source: Deck/Steam Controller sensors from hidraw (Linux)
     {"RUMBLE_STRENGTH", "130", "0..300", LIVE},
     {"RUMBLE_CURVE", "0.6", "0.2..1.5", LIVE},
     // Written by the Calibrate gyro row (motion_fusion.c save_bias), not by hand; read by input.c pad_bias_select when a
