@@ -702,6 +702,40 @@ static void other_pads_check(void) {
     }
 }
 
+// Under sdl_lock, after SDL_UpdateGamepads: the identity the open gamepad reports, looked at again every WATCH_MS.
+// Steam's virtual gamepad takes the name, ids and type of the controller behind it, and Steam writes those again
+// when another controller is used on it (a PlayStation controller or a Steam Controller after the Steam Deck's
+// own controls), so the prompts follow the family it reports now, not the one it reported when it was opened.
+// Every change of what it reports is logged, for a report of prompts that stay on another controller.
+static void pad_family_watch(void) {
+    enum { WATCH_MS = 250 };
+    static uint64_t next;
+    static uint16_t seen_v, seen_p;
+    static int seen_t = -1;
+    static char seen_name[64];
+    uint64_t now = plat_now_ns() / 1000000u;
+    if (!pad || !SDL_GamepadConnected(pad) || now < next) return;
+    next = now + WATCH_MS;
+    uint16_t v = SDL_GetGamepadVendor(pad), p = SDL_GetGamepadProduct(pad);
+    int t = (int)SDL_GetGamepadType(pad);
+    const char *name = SDL_GetGamepadName(pad);
+    if (!name) name = "";
+    if (v == seen_v && p == seen_p && t == seen_t && !strncmp(name, seen_name, sizeof seen_name - 1)) return;
+    int first = seen_t < 0;
+    seen_v = v, seen_p = p, seen_t = t;
+    snprintf(seen_name, sizeof seen_name, "%s", name);
+    if (first) return;   // (what pad_adopt just read)
+    int f = pad_family_of(t, v, p, name);
+    int was = (int)plat_cas32(&pad_family_now, 0, 0);
+    rt_log("input: the gamepad in use reports \"%s\" %04x:%04x, SDL type %d%s", name, v, p, t,
+           f != was ? " (its prompts change)" : "");
+    if (f == was) return;
+    plat_xchg32(&pad_family_now, f);
+    rt_log("input: button prompts for a%s controller", f == PAD_FAMILY_DECK ? " Steam Deck"
+           : f == PAD_FAMILY_STEAM ? " Steam Controller" : f == PAD_FAMILY_PLAYSTATION ? " PlayStation"
+           : f == PAD_FAMILY_NINTENDO ? " Nintendo" : "n Xbox-style");
+}
+
 // Open the first gamepad when none is open or the open one went away; logs once per change. A controller Steam hid
 // (steam_hidden) is taken only when no other gamepad is there, e.g. while Steam's virtual pad is not up yet, and gives
 // way to the virtual pad once it is (pad_physical looks again every RESCAN_MS while pad_hidden): otherwise Steam's
@@ -1015,6 +1049,7 @@ static int pad_sample(PadState *s) {
     if ((!pad || !SDL_GamepadConnected(pad) || pad_hidden) && plat_now_ns() / 1000000u >= next_scan) { next_scan = plat_now_ns() / 1000000u + RESCAN_MS; scan_pads(); }
     SDL_UpdateGamepads();
     other_pads_check();
+    pad_family_watch();
     if (!pad || !SDL_GamepadConnected(pad)) return 0;
     for (int a = 0; a < SDL_GAMEPAD_AXIS_COUNT; a++) s->axis[a] = SDL_GetGamepadAxis(pad, (SDL_GamepadAxis)a);
     for (int p = PAD_SOUTH; p < PAD_ZL; p++) s->pd[p] = SDL_GetGamepadButton(pad, pad_sdl[p]);
@@ -1387,6 +1422,7 @@ static int blocked(volatile int32_t *flag, volatile uint64_t *closed, const char
 void input_poll(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
     poll_merged(buttons, lx, ly, rx, ry);
     ov_controls_poll();
+    ov_diamond_poll();
     // While quick load drives the game's load menu the pointer leaves it alone and the game gets only its presses
     if (!g_block && !g_menu && !quicksave_busy()) menu_cursor_poll(buttons);
     // A quick load under way goes on while the settings menu or a text entry opens: the held picture ends with it
@@ -1422,7 +1458,6 @@ uint16_t rumble_motor(float a, float curve, float strength) {
     return v >= 65535.0f ? 65535 : (uint16_t)v;
 }
 
-    ov_diamond_poll();
 int input_pad_layout(void) {
     return (int)plat_cas32(&pad_layout_shown, 0, 0);
 }
