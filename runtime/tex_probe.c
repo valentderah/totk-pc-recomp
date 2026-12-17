@@ -612,6 +612,7 @@ int probe_vkmem(void) {
            "%u unsupported by the GPU, %u unmapped, %u with a fallback)\n",
            g_cases, g_astc_blocks, n_mapped, n_supported, n_unsupported, n_unmapped, n_fallback);
     int bad = test_gpu();
+    vk_sync_shutdown();   // pool teardown can start the completion thread for a queue marker
     vk_mem_shutdown();
     vk_shutdown();
     long errors = vk_validation_errors_total();
