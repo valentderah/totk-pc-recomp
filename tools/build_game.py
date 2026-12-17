@@ -1158,6 +1158,10 @@ def main():
                     help='compile the generated code with RT_FPFORM: cheaper exact forms of the FP result check and '
                          'FPCR tests (runtime/simd_fp.h, runtime/simd.h), bit-identical results; on by default, '
                          '--no-fpform builds the plain forms for A/B builds')
+    ap.add_argument('--fpnative', action=argparse.BooleanOptionalAction, default=True,
+                    help='compile the generated code with RT_FPNATIVE: skip FP result checks for IEEE add/sub/mul/div/'
+                         'sqrt/madd/abd (runtime/simd_fp.h); on by default, --no-fpnative keeps the exact checks for '
+                         'A/B builds')
     ap.add_argument('--expected', type=Path,
                     help='expected hashes (default tools/data/expected-<display version>.json)')
     ap.add_argument('--portable', action='store_true',
@@ -1180,6 +1184,8 @@ def main():
         GEN_FLAGS[GEN_FLAGS.index('-O1')] = '-O2'
     if args.fpform:   # exact forms of runtime/simd_fp.h and simd.h, bit for bit the plain ones (tests/fpform_check.py)
         GEN_FLAGS.append('-DRT_FPFORM')
+    if args.fpnative:
+        GEN_FLAGS.append('-DRT_FPNATIVE')
     extracted = None if args.exefs and args.romfs else work_dir() / 'extracted' / args.version
     paths = {'exefs': (args.exefs or extracted / 'exefs').resolve(),
              'romfs': (args.romfs or extracted / 'romfs').resolve(),
