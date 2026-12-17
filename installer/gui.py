@@ -310,6 +310,7 @@ class App:
                 # Automatic updates keep existing optional libraries and shortcuts without opting into downloads.
                 self.dlss_var.set(False)
                 self.fsr_var.set(False)
+                self.renhdrum_var.set(False)
             self.recorded = {n: last[n] for n in ('base', 'update') if n in last and not self.vars[n].get().strip()}
             for name in ('base', 'update', 'keys', 'firmware', 'dest'):
                 if name in last and not self.vars[name].get().strip():
@@ -550,6 +551,10 @@ class App:
         fsr = ttk.Checkbutton(content, variable=self.fsr_var)
         self.bind_text(fsr, 'text', 'ui.fsr')
         fsr.pack(anchor='w', pady=(dpi.px(4), 0))
+        self.renhdrum_var = tk.BooleanVar(value=True)
+        renhdrum = ttk.Checkbutton(content, variable=self.renhdrum_var)
+        self.bind_text(renhdrum, 'text', 'ui.renhdrum')
+        renhdrum.pack(anchor='w', pady=(dpi.px(4), 0))
         if os.name == 'nt' or sys.platform == 'linux':
             self.desktop_var = tk.BooleanVar(value=True)
             desktop = ttk.Checkbutton(content, variable=self.desktop_var)
@@ -563,7 +568,7 @@ class App:
         self.details_toggle.pack(anchor='w', pady=(dpi.px(8), 0))
         self.details = ttk.Frame(content)   # packed after the link when open; no holder frame, as an emptied Tk frame keeps
         # the height its last child gave it
-        for id in ('ui.dlss_help', 'ui.fsr_help', 'ui.formats_help', 'ui.compressed_help', 'ui.firmware_help',
+        for id in ('ui.dlss_help', 'ui.fsr_help', 'ui.renhdrum_help', 'ui.formats_help', 'ui.compressed_help', 'ui.firmware_help',
                    'ui.keys_private'):
             self.label(self.details, id, style='Muted.TLabel', wraplength=WRAP - dpi.px(16),
                        justify='left').pack(anchor='w', pady=(dpi.px(6), 0))
@@ -647,7 +652,7 @@ class App:
     def form(self):
         return Form(base=self.vars['base'].get(), update=self.vars['update'].get(), keys=self.vars['keys'].get(),
                     firmware=self.vars['firmware'].get(), lang=self.selected_lang(), dest=self.vars['dest'].get(),
-                    dlss=self.dlss_var.get(), fsr=self.fsr_var.get())
+                    dlss=self.dlss_var.get(), fsr=self.fsr_var.get(), renhdrum=self.renhdrum_var.get())
 
     def set_prefill(self, name, value):
         self.programmatic = True
@@ -936,7 +941,7 @@ class App:
 # ---- self test ---------------------------------------------------------------------------------------------------
 
 SAMPLE_START = {'type': 'start', 'release': 'selftest', 'mode': 'install', 'dest': 'Z:/selftest/TotK', 'log': 'D:\\log.txt',
-                'steps': ['check', 'fonts', 'extract', 'lift', 'compile', 'prepare', 'pc_prompts', 'shapes', 'dlss', 'fsr', 'cleanup']}
+                'steps': ['check', 'fonts', 'extract', 'lift', 'compile', 'prepare', 'pc_prompts', 'shapes', 'dlss', 'fsr', 'renhdrum', 'cleanup']}
 SAMPLE_RUN = [
     SAMPLE_START,
     {'type': 'plan', 'run': ['check', 'fonts', 'extract'], 'skip': {}},

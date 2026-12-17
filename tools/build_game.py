@@ -69,6 +69,7 @@ import ctypes.wintypes as wt   # the job-object structures below; importing it w
 import hashlib
 import json
 import os
+import platform
 import re
 import shlex
 import shutil
@@ -103,7 +104,49 @@ def on_path(name):
 
 CLANG = UCRT / 'clang.exe' if WIN else on_path('clang')
 NINJA = UCRT / 'ninja.exe' if WIN else on_path('ninja')
-SDL3_DLLS = [UCRT / 'SDL3.dll', UCRT / 'libiconv-2.dll', UCRT / 'libopus-0.dll'] if WIN else []
+
+
+def _renhdrum_dll():
+    candidates = []
+    if os.environ.get('RENHDRUM_DLL'):
+        candidates.append(Path(os.environ['RENHDRUM_DLL']))
+    candidates += [
+        ROOT / 'bin' / 'renhdrum.dll',   # the release folder (tools/make_release.py)
+        ROOT / 'runtime' / 'renhdrum.dll',
+        ROOT / 'toolchain' / 'deps-mingw' / 'bin' / 'renhdrum.dll',
+        ROOT.parent.parent / 'RenHDrum' / 'target' / 'release' / 'renhdrum.dll',
+        UCRT / 'renhdrum.dll',
+    ]
+    for p in candidates:
+        if p.is_file():
+            return p
+    return None
+
+
+def _renhdrum_so():
+    arch = 'arm64' if platform.machine().lower() in ('aarch64', 'arm64') else 'x64'
+    arch_name = f'librenhdrum-linux-{arch}.so'
+    candidates = []
+    for env_key in ('RENHDRUM_SO', 'RENHDRUM_DLL'):
+        if os.environ.get(env_key):
+            candidates.append(Path(os.environ[env_key]))
+    for name in ('librenhdrum.so', arch_name):
+        candidates += [
+            ROOT / 'bin' / name,
+            ROOT / 'runtime' / name,
+            ROOT.parent.parent / 'RenHDrum' / 'target' / 'release' / name,
+        ]
+    for p in candidates:
+        if p.is_file():
+            return p
+    return None
+
+
+_RH_DLL = _renhdrum_dll() if WIN else _renhdrum_so()
+SDL3_DLLS = (
+    [UCRT / 'SDL3.dll', UCRT / 'libiconv-2.dll', UCRT / 'libopus-0.dll', *([_RH_DLL] if _RH_DLL else [])]
+    if WIN else ([_RH_DLL] if _RH_DLL else [])
+)
 
 # Flags for generated code as LAS Recomp builds it (Makefile GENFLAGS, Windows), plus -march for the FP/SIMD lowering.
 # --cpu v2 replaces the level for CPUs without AVX2/FMA; runtime/fma.c then supplies the correctly rounded fma the
@@ -1217,6 +1260,14 @@ def main():
     if args.toolchain and WIN or args.deps and (args.toolchain or not WIN):   # Linux: --deps only, never deps-mingw
         DEPS = (args.deps or DEFAULT_DEPS).resolve()
         dlls = sorted((DEPS / 'bin').glob('*.dll')) if WIN else []
+        if WIN and not any(d.name.lower() == 'renhdrum.dll' for d in dlls):
+            rh = _renhdrum_dll()
+            if rh and rh.is_file():
+                dlls.append(rh)
+        elif not WIN:
+            rh = _renhdrum_so()
+            if rh and rh.is_file():
+                dlls.append(rh)
     if DEPS and not WIN:
         # A release (--deps): Opus, libvpx and zstd go into the executable, so it needs no more than libc, Vulkan and
         # the libSDL3.so.0 beside it
@@ -1346,8 +1397,9 @@ def main():
     if args.make_runtime_lib:
         print(f'{below_root(exe)}: {mib(exe.stat().st_size)}')
         return
-    for dll in dlls:   # dynamic SDL3 (zlib) and its libiconv (LGPL, unmodified DLL), found next to totk.exe
-        shutil.copy2(dll, exe.parent / dll.name)
+    for dll in dlls:   # dynamic SDL3 (zlib), its libiconv (LGPL, unmodified DLL), and optional RenHDrum beside totk
+        dst_name = 'librenhdrum.so' if (not WIN and dll.name.startswith('librenhdrum')) else dll.name
+        shutil.copy2(dll, exe.parent / dst_name)
     sections, image = pe_sections(exe) if WIN else elf_sections(exe)
     print(f'{below_root(exe)}: file {mib(exe.stat().st_size)}, '
           f'image {mib(image)}; ' + ', '.join(f'{k} {mib(v)}' for k, v in sections.items() if k.startswith('.') and v))

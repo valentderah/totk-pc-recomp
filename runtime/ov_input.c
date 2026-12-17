@@ -206,9 +206,12 @@ static void rumble_cfg(void) {
     rumble_cfg_seen = v;
     rumble_strength = cfg_float("TOTK_RUMBLE_STRENGTH", 0, 300) / 100;
     rumble_curve = cfg_float("TOTK_RUMBLE_CURVE", 0.2f, 1.5f);
+    int hd_on = cfg_bool("TOTK_HD_RUMBLE");
+    input_hd_set_enabled(hd_on);
     int trig = input_rumble_triggers_enabled();
     if (!plat_xchg32(&rumble_cfg_logged, 1))
-        rt_log("hid: rumble strength %.0f%%, curve %.2f, triggers %s", rumble_strength * 100, rumble_curve, trig ? "on" : "off");
+        rt_log("hid: rumble strength %.0f%%, curve %.2f, triggers %s, hd rumble %s", rumble_strength * 100, rumble_curve,
+               trig ? "on" : "off", hd_on ? "on" : "off");
 }
 static uint16_t motor(float a) { return rumble_motor(a, rumble_curve, rumble_strength); }
 
@@ -337,7 +340,19 @@ static void play(int side, const VibrationValue *v) {
     plat_mutex_lock(&vib_lock);
     vib_last[side] = c;
     vib_at[side] = now;
-    rumble_update(now);
+    rumble_cfg();
+    /* Pass raw unscaled nn::hid amplitudes to rh_vibration(); TOTK_RUMBLE_STRENGTH/CURVE apply only to the SDL fallback below. */
+    int hd = input_hd_vibration(side, vib_allowed ? c.amp_low : 0.0f, vib_allowed ? c.freq_low : 160.0f,
+                                vib_allowed ? c.amp_high : 0.0f, vib_allowed ? c.freq_high : 320.0f);
+    if (hd) {
+        if (sent_low || sent_high) {
+            input_rumble(0, 0, 0);
+            sent_low = sent_high = 0;
+            sent_at = 0;
+        }
+    } else {
+        rumble_update(now);
+    }
     plat_mutex_unlock(&vib_lock);
 }
 
@@ -411,7 +426,8 @@ static void ov_vib_permit(Cpu *c) {
     int on = (arg_x(c, 0) & 0xff) != 0;
     plat_mutex_lock(&vib_lock);
     vib_allowed = on;
-    rumble_update(kern_now_ns());
+    input_hd_permit(on);
+    if (!input_hd_active() || sent_low || sent_high) rumble_update(kern_now_ns());
     plat_mutex_unlock(&vib_lock);
     ret_x(c, 0);
 }

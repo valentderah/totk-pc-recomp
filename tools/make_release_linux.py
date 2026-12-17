@@ -202,6 +202,9 @@ def build_bin(out, llvm, sysroot):
     shutil.copy2(xl / 'totk_xlate.id', b / 'totk_xlate.id')
     sdl = (sysroot / 'usr' / 'lib' / 'x86_64-linux-gnu' / 'libSDL3.so.0').resolve()
     shutil.copy2(sdl, b / 'libSDL3.so.0')
+    rh_so = build_game._renhdrum_so()
+    if rh_so and rh_so.is_file():
+        shutil.copy2(rh_so, b / 'librenhdrum.so')
 
 
 # ---- runtime/ ----------------------------------------------------------------------------------------------------------
@@ -423,6 +426,23 @@ def collect_licenses(out, sysroot):
         (lic / 'libvpx-PATENTS.txt').write_bytes(t.extractfile('libvpx-1.17.0/PATENTS').read())
     head = (out / 'runtime' / 'deps' / 'include' / 'vma' / 'vk_mem_alloc.h').read_text(encoding='utf-8').split('*/')[0]
     (lic / 'vulkan-memory-allocator-LICENSE.txt').write_text(head.lstrip('/*') + '\n', encoding='utf-8')
+    rh_so = build_game._renhdrum_so()
+    rh_dirs = [p for p in (
+        Path(os.environ['RENHDRUM_LICENSES_DIR']) if os.environ.get('RENHDRUM_LICENSES_DIR') else None,
+        rh_so.parent if rh_so else None,
+        rh_so.parent / 'RenHDrum-main' if rh_so else None,
+        ROOT / 'licenses',
+        ROOT.parent.parent / 'RenHDrum',
+    ) if p and p.is_dir()]
+    for dst_name, src_names in (
+        ('RenHDrum-LICENSE-MIT.txt', ('RenHDrum-LICENSE-MIT.txt', 'LICENSE-MIT', 'LICENSE-MIT.txt')),
+        ('RenHDrum-LICENSE-APACHE.txt', ('RenHDrum-LICENSE-APACHE.txt', 'LICENSE-APACHE', 'LICENSE-APACHE.txt')),
+    ):
+        for d in rh_dirs:
+            found = next((d / n for n in src_names if (d / n).is_file()), None)
+            if found:
+                shutil.copy2(found, lic / dst_name)
+                break
 
 
 def sys_version(out):
@@ -575,6 +595,8 @@ def prove(out, cpu='v3'):
         env=env)
     print(f'prove: build {time.time() - t0:.0f} s')
     shutil.copy2(out / 'bin' / 'libSDL3.so.0', chk / 'libSDL3.so.0')
+    if (out / 'bin' / 'librenhdrum.so').is_file():
+        shutil.copy2(out / 'bin' / 'librenhdrum.so', chk / 'librenhdrum.so')
     needed = subprocess.run(['readelf', '-d', str(chk / 'totk')], capture_output=True, text=True).stdout
     print('prove: needs', ', '.join(re.findall(r'\[(lib[^\]]+)\]', needed)))
     glibc = sorted(set(re.findall(r'GLIBC_(\d+\.\d+)', subprocess.run(['readelf', '-V', str(chk / 'totk')],
