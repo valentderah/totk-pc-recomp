@@ -529,6 +529,7 @@ static void present_mode_created(VkPresentModeKHR got) {
 }
 
 const char *gfx_window_present_mode(void) { return __atomic_load_n(&g_present_got, __ATOMIC_ACQUIRE); }
+int vk_present_is_immediate(void) { return !strcmp(gfx_window_present_mode(), "immediate"); }
 
 // Queues the present of the oldest blit vk_present_blit left waiting (g_pl held).
 static void flip_one(void) {
@@ -604,6 +605,33 @@ static void destroy_swapchain_locked(VkCtx *c) {
     __atomic_store_n(&g_present_got, "", __ATOMIC_RELEASE);
 }
 
+// The driver can return more images than requested. Every acquired index needs an image and a signal
+// semaphore. Keep g_sc_n at the initialized prefix so the usual teardown also handles a partial failure.
+static int setup_swapchain_images(VkCtx *c, VkFormat format) {
+    uint32_t count = MAX_IMAGES;
+    VkResult r = vkGetSwapchainImagesKHR(c->device, g_sc, &count, g_sc_img);
+    if (r != VK_SUCCESS || !count || count > MAX_IMAGES) {
+        rt_log("gfx: cannot enumerate all swapchain images (%d, capacity %u)", (int)r, (unsigned)MAX_IMAGES);
+        return 0;
+    }
+    VkSemaphoreCreateInfo semi = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    for (uint32_t i = 0; i < count; i++) {
+        VkSemaphore done;
+        r = vkCreateSemaphore(c->device, &semi, NULL, &done);
+        if (r != VK_SUCCESS) {
+            rt_log("gfx: swapchain semaphore %u of %u failed (%d)", i + 1, count, (int)r);
+            return 0;
+        }
+        g_render_done[i] = done;
+        g_sc_n = i + 1;
+        VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = g_sc_img[i],
+                                    .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = format,
+                                    .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+        if (vkCreateImageView(c->device, &vi, NULL, &g_sc_view[i]) != VK_SUCCESS) g_sc_view[i] = VK_NULL_HANDLE;
+    }
+    return 1;
+}
+
 static int build_swapchain(void) {
     flip_locked();   // the acquired image goes out before its swapchain is replaced
     VkCtx *c = vk_ctx();
@@ -663,6 +691,11 @@ static int build_swapchain(void) {
     }
     destroy_swapchain_locked(c);
     g_sc = replacement;
+    if (!setup_swapchain_images(c, sf.format)) {
+        destroy_swapchain_locked(c);
+        vk_queue_unlock();
+        return 0;
+    }
     g_fg_images = fg_images;
     present_mode_created(ci.presentMode);
     g_sc_fmt = sf.format;
@@ -670,16 +703,6 @@ static int build_swapchain(void) {
     vk_hdr_set_active(hdr);
     if (hdr) vk_hdr_metadata(g_sc, 1);
     g_sc_ext = ext;
-    g_sc_n = MAX_IMAGES;
-    vkGetSwapchainImagesKHR(c->device, g_sc, &g_sc_n, g_sc_img);
-    VkSemaphoreCreateInfo semi = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-    for (uint32_t i = 0; i < g_sc_n; i++) {
-        vkCreateSemaphore(c->device, &semi, NULL, &g_render_done[i]);
-        VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = g_sc_img[i],
-                                    .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = sf.format,
-                                    .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
-        if (vkCreateImageView(c->device, &vi, NULL, &g_sc_view[i]) != VK_SUCCESS) g_sc_view[i] = VK_NULL_HANDLE;
-    }
     free_capture();
     vk_queue_unlock();
     if (fg_images) {

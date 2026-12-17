@@ -43,6 +43,7 @@
 // MacNativeGames games/totk/third_party/d2r_gfx/gfx/nvn/nvn_mtl.m pso_key_fill / pso_desc / msl_varyings and its vfmt
 // table @ b75be8cf (MIT, Copyright (c) 2026 jhaizhou); the binding conventions are those of Ryujinx's shader translator
 // (MIT, tools/vendor/ryujinx).
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -83,6 +84,7 @@ static struct {
     struct { uint64_t links, wlinks, dlinks, requeued, link_fail, defer, lib_n[4], lib_fail, swaps, slow, pre_used[4]; double link_ms, link_max, lib_ms[4], lib_max[4], dlink_ms, dlink_max; } g;
     int vs_outs_all;                   // TOTK_VS_OUTS: 0 union of paired fragment inputs, 1 (all) all 32 output locations
     int dyn_vi, dyn_clamp, dyn_poly, dyn_blend_en, dyn_blend_eq, dyn_wmask, dyn_a2c;
+    uint32_t spv_mark;                 // nonzero: the value of the constant make_module adds (spirv_mark)
     int f_logic_op, f_depth_clamp, f_fill_non_solid, f_dual_src;
     int pv_last;                       // provokingVertexLast enabled: NVN's default is the last vertex
     VkShaderStageFlags sg32_stages;    // stages that accept requiredSubgroupSize = 32 (0: not available)
@@ -186,6 +188,13 @@ static void cache_path_init(void) {
 }
 
 // Cache data whose header names another device or driver is dropped before Vulkan sees it.
+// The driver's serialized size of P.cache when it was last written to the file, or after the load: a save whose size
+// query returns no more than this is skipped, as LASRecomp's vk_pipeline_cache_save does. Without it every start
+// rewrote the whole file (66 MB on the 1.4.3 fairy save) once, since the prewarm's pipelines, all found in the loaded
+// cache, counted as new; and each autosave rewrote it for the few new pipelines (about 57 KB a save in one 97-save
+// session, 5.7 GB written). The caches only grow, so an equal size means nothing new.
+static size_t saved_size;
+
 static void cache_load(VkCtx *c) {
     cache_path_init();
     void *data = NULL;
@@ -215,6 +224,9 @@ static void cache_load(VkCtx *c) {
         if (vkCreatePipelineCache(c->device, &ci, NULL, &P.cache) != VK_SUCCESS) P.cache = VK_NULL_HANDLE;
     }
     free(data);
+    size_t now = 0;   // the driver's own size for the loaded data, which need not equal the file's
+    if (P.cache && ci.initialDataSize && vkGetPipelineCacheData(c->device, P.cache, &now, NULL) == VK_SUCCESS)
+        saved_size = now;
 }
 
 static void keys_open(void);
@@ -307,6 +319,18 @@ static int ensure_init(void) {
                dv && *dv      ? "TOTK_VK_DYN_VERTEX=0"
                : intel_legacy ? "Intel's older Windows driver draws nothing with it"
                               : "Intel's Windows driver for integrated GPUs draws black patches with it");
+    // AMD's own driver keeps the shaders it compiles in caches of its own, keyed by program path (Windows' D3DSCache
+    // folder for the exe, %LOCALAPPDATA%\AMD\VkCache), which outlive our pipeline cache, and finds them by the SPIR-V
+    // without the vertex input mode: a vertex shader compiled for dynamic vertex input is handed to a pipeline with
+    // fixed vertex input and the other way round, and the first frame after a change of TOTK_VK_DYN_VERTEX draws black
+    // or loses the device. Metroid Dread Recomp measured it on a Ryzen 9900X's Radeon iGPU
+    // (runtime/snxvk/src_new/nx/gpu/vk/pipeline.c spv_marked, vk_create_module): a copy of the folder at a new path
+    // drew right both ways, and one constant more in the SPIR-V body ended it where a changed header word did not. So
+    // with dynamic vertex input off on that driver every module gets one unused constant (spirv_mark), and neither
+    // mode's compiled shaders match the other's. The default mode stays unmarked, so the caches of players who never
+    // change it stay valid.
+    P.spv_mark = vk_caps.amd_prop && !P.dyn_vi && c->has_vertex_input_dynamic_state ? 0x544b0001u : 0;
+    if (P.spv_mark) rt_log("vk_pipeline: AMD's driver with dynamic vertex input off: shader modules marked for this mode");
     if (c->has_eds3) {
         P.dyn_clamp = e3.extendedDynamicState3DepthClampEnable && P.f_depth_clamp && PROC(set_clamp, "vkCmdSetDepthClampEnableEXT");
         P.dyn_poly = e3.extendedDynamicState3PolygonMode && PROC(set_poly, "vkCmdSetPolygonModeEXT");
@@ -358,7 +382,7 @@ static int ensure_init(void) {
     save_quiet = rt_knob("PIPE_SAVE_QUIET", "1") != 0;
     rt_log("vk_pipeline: cache autosave %s builds (TOTK_PIPE_CACHE_LOCK=%s), %s (TOTK_PIPE_SAVE_QUIET=%d)",
            cache_lock ? "holds back" : "runs beside", cl_auto ? "auto" : cl,
-           save_quiet ? "after 3 s without a new pipeline and 30 s since the last save, or after 120 s"
+           save_quiet ? "at exit, and after 3 s without a new pipeline and 30 min since the last save, or after 32 min"
                       : "every 20 s after new pipelines", save_quiet);
     rt_log("vk_pipeline: max push descriptors %u; dynamic vertex input %d, depth clamp %d, polygon mode %d, blend enable %d, "
            "blend equation %d, write mask %d, alpha to coverage %d; cache %s",
@@ -1041,6 +1065,35 @@ static void pin_subgroup32(VkPipelineShaderStageCreateInfo *st, VkPipelineShader
     st->pNext = rq;
 }
 
+// w with one unused OpConstant of value P.spv_mark (a new id, the bound grows by one) placed just before the first
+// OpFunction, where the global types, constants and variables end; its type is a 32-bit integer or float type the
+// module declares. NULL without a mark, without such a type or without a function. Every module of a game shader goes
+// through make_module, so all of them carry it: the full pipelines, the pipeline library stages, compute, and the
+// builds of the boot prewarm and --warm-shaders. Our own keys (pipeline-keys.bin, the shader cache) name the shader
+// input, not the module, so they hold for both modes; the driver's pipeline cache misses once per marked module.
+static uint32_t *spirv_mark(const uint32_t *w, uint64_t n, uint64_t *out_n) {
+    enum { OP_TYPE_INT = 21, OP_TYPE_FLOAT = 22, OP_CONSTANT = 43, OP_FUNCTION = 54 };
+    if (!P.spv_mark || n < 6) return NULL;
+    uint32_t type = 0;
+    uint64_t at = 0;   // the first OpFunction
+    for (uint64_t i = 5; i < n && !at;) {
+        uint32_t len = w[i] >> 16, op = w[i] & 0xffff;
+        if (!len || i + len > n) return NULL;
+        if (op == OP_FUNCTION) at = i;
+        else if (!type && len >= 3 && w[i + 2] == 32 && (op == OP_TYPE_INT || op == OP_TYPE_FLOAT)) type = w[i + 1];
+        i += len;
+    }
+    if (!type || !at) return NULL;
+    uint32_t *m = malloc((n + 4) * sizeof *m);
+    if (!m) return NULL;
+    memcpy(m, w, at * sizeof *m);
+    m[3] = w[3] + 1;
+    m[at] = 4u << 16 | OP_CONSTANT, m[at + 1] = type, m[at + 2] = w[3], m[at + 3] = P.spv_mark;
+    memcpy(m + at + 4, w + at, (n - at) * sizeof *m);
+    *out_n = n + 4;
+    return m;
+}
+
 static VkShaderModule make_module(const uint32_t *w, uint64_t words) {
     uint64_t fixed_n = 0;
     uint32_t *fixed = spirv_fixup(w, words, &fixed_n);
@@ -1048,6 +1101,9 @@ static VkShaderModule make_module(const uint32_t *w, uint64_t words) {
     uint64_t demoted_n = 0;
     uint32_t *demoted = spirv_demote(w, words, &demoted_n);
     if (demoted) free(fixed), fixed = demoted, w = demoted, words = demoted_n;
+    uint64_t marked_n = 0;
+    uint32_t *marked = spirv_mark(w, words, &marked_n);
+    if (marked) free(fixed), fixed = marked, w = marked, words = marked_n;
     VkShaderModuleCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = (size_t)words * 4, .pCode = w};
     VkShaderModule m = VK_NULL_HANDLE;
     VkResult r = vkCreateShaderModule(P.device, &ci, NULL, &m);
@@ -2055,6 +2111,7 @@ typedef struct {
 } KeyRec;
 static struct {
     char path[PLAT_PATH_MAX * 2];
+    int stopped;                       // under P.lock: no more writes until the next boot checks the tail
     int header_ok;                     // the file exists with our header: append
     uint64_t *seen;                    // open addressing set of record hashes (0 empty)
     uint32_t seen_cap, seen_n;
@@ -2112,7 +2169,7 @@ static void rec_fill(KeyRec *r, const VkPipeState *s) {
 
 // A pipeline was built for a draw: queue its record for the file. Caller holds P.lock.
 static void keys_note(const VkPipeState *s) {
-    if (!A.on || !K.path[0]) return;
+    if (!A.on || !K.path[0] || K.stopped) return;
     static const uint8_t none[32];
     if (s->fs && !memcmp(gfx_shader_input_id(s->fs), none, 32)) return;   // the runtime's own shader (gfx_shader_own)
     KeyRec r;
@@ -2133,7 +2190,7 @@ static void keys_flush(void) {
     plat_mutex_lock(&K.io);
     plat_mutex_lock(&P.lock);
     KeyRec *r = K.pend;
-    uint32_t n = K.pend_n;
+    uint32_t n = K.stopped ? 0 : K.pend_n;
     K.pend = NULL, K.pend_n = K.pend_cap = 0;
     plat_mutex_unlock(&P.lock);
     if (n) {
@@ -2147,7 +2204,13 @@ static void keys_flush(void) {
         if (ok) ok = plat_file_sync(f);   // appended records on the disk before the next append
         if (f) ok = !fclose(f) && ok;
         if (ok) K.header_ok = 1;
-        else rt_log("vk_pipeline: cannot write %s", K.path);
+        else {
+            // Later appends would turn a partial tail into a misaligned record in the middle of the file.
+            plat_mutex_lock(&P.lock);
+            K.stopped = 1;
+            plat_mutex_unlock(&P.lock);
+            rt_log("vk_pipeline: cannot write %s; key recording stopped for this run", K.path);
+        }
     }
     free(r);
     plat_mutex_unlock(&K.io);
@@ -2162,28 +2225,45 @@ static void keys_open(void) {
     snprintf(slash ? slash + 1 : K.path, sizeof K.path - (size_t)(slash ? slash + 1 - K.path : 0), "pipeline-keys.bin");
     gfx_shader_record_at(K.path);   // shader-answers.bin next to it (gfx_shader.c)
     FILE *f = fopen(K.path, "rb");
-    if (!f) return;
+    if (!f && errno == ENOENT) return;
     KeysHeader h;
-    fseek(f, 0, SEEK_END);
-    long len = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (len >= (long)sizeof h && fread(&h, sizeof h, 1, f) == 1 && !memcmp(h.magic, "TOTKPKEY", 8) &&
-        h.version == KEYS_VERSION && h.rec_size == sizeof(KeyRec)) {
-        K.header_ok = 1;
-        size_t n = ((size_t)len - sizeof h) / sizeof(KeyRec);
-        if (n && (K.file = malloc(n * sizeof(KeyRec))) && fread(K.file, sizeof(KeyRec), n, f) == n) K.file_n = n;
-        else free(K.file), K.file = NULL;
-        for (size_t i = 0; i < K.file_n; i++) seen_add(rec_hash((const KeyRec *)K.file + i));
-        if (len != (long)(sizeof h + n * sizeof(KeyRec)))   // a torn append: rewrite the file from what was read
-            K.header_ok = 0;
-    } else {
+    long len;
+    if (!f || fseek(f, 0, SEEK_END) || (len = ftell(f)) < 0 || fseek(f, 0, SEEK_SET)) goto failed;
+    if (len >= (long)sizeof h && fread(&h, sizeof h, 1, f) != 1) goto failed;
+    if (len < (long)sizeof h || memcmp(h.magic, "TOTKPKEY", 8) ||
+        h.version != KEYS_VERSION || h.rec_size != sizeof(KeyRec)) {
+        fclose(f);
         rt_log("vk_pipeline: %s has another format or version; it is rewritten", K.path);
+        return;
+    }
+    size_t n = ((size_t)len - sizeof h) / sizeof(KeyRec);
+    if (n) {
+        K.file = malloc(n * sizeof(KeyRec));
+        if (!K.file || fread(K.file, sizeof(KeyRec), n, f) != n) goto failed;
     }
     fclose(f);
-    if (!K.header_ok && K.file_n) {   // keep the whole records of a torn file
-        KeyRec *t = malloc(K.file_n * sizeof *t);
-        if (t) memcpy(t, K.file, K.file_n * sizeof *t), K.pend = t, K.pend_n = K.pend_cap = (uint32_t)K.file_n;
+    K.file_n = n;
+    K.header_ok = 1;
+    for (size_t i = 0; i < n; i++) seen_add(rec_hash((const KeyRec *)K.file + i));
+
+    // Keep the complete prefix in place. Rewriting it with "wb" could lose it on a second interrupted write.
+    size_t whole = sizeof h + n * sizeof(KeyRec);
+    if (whole != (size_t)len) {
+        if (plat_file_truncate(K.path, whole))
+            rt_log("vk_pipeline: trimmed incomplete tail of %s to %zu bytes", K.path, whole);
+        else {
+            K.stopped = 1;
+            rt_log("vk_pipeline: cannot trim %s; key recording stopped for this run", K.path);
+        }
     }
+    return;
+
+failed:
+    if (f) fclose(f);
+    free(K.file);
+    K.file = NULL;
+    K.stopped = 1;
+    rt_log("vk_pipeline: cannot read %s; key recording stopped for this run", K.path);
 }
 
 static double now_ms(void) { return (double)plat_now_ns() / 1e6; }
@@ -3652,6 +3732,13 @@ static void cache_save(int wait) {
     for (int tries = 0; tries < 4 && !ok; tries++) {
         size_t need = 0;
         if (vkGetPipelineCacheData(P.device, P.cache, &need, NULL) != VK_SUCCESS || !need) break;
+        if (!tries && need <= saved_size) {   // nothing new since the last write or the load
+            if (locked) plat_mutex_unlock(&cache_use);
+            rt_log("vk_pipeline: cache %s skipped: %.1f MB, not grown since the last write", wait ? "save" : "autosave",
+                   (double)need / 1e6);
+            plat_mutex_unlock(&save_lock);
+            return;
+        }
         size = locked ? need : need + need / 16;
         free(data);
         if (!(data = malloc(size))) break;
@@ -3670,18 +3757,25 @@ static void cache_save(int wait) {
            locked ? "" : " (builds not held back)", ok ? "" : short_n ? ": the cache kept growing, not written" : ": failed");
     if (short_n) rt_log("vk_pipeline: cache copy came up short %d times (VK_INCOMPLETE)", short_n);
     if (ok && !plat_file_write_atomic(P.cache_path, data, size)) rt_log("vk_pipeline: cannot write %s", P.cache_path);
+    else if (ok) saved_size = size;
     free(data);
     plat_mutex_unlock(&save_lock);
 }
 
 void vk_pipeline_save(void) { cache_save(1); }
 
-// The game never shuts the device down (boot.c and the window end the process), so the cache is saved while it
-// runs, only after new pipelines were built. TOTK_PIPE_SAVE_QUIET=1 (default) saves in a quiet window: 3 s without a
-// new pipeline and 30 s since the last save (the first counts from the autosave thread's start, so it misses the
-// boot's builds), or 120 s since it whatever the builds do, as Savage Wind Recomp device.c pc_saver does; a save
-// during a burst of builds is the one a build meets. 0 saves every 20 s after new pipelines, as before. New pipeline
-// keys are appended every 2 s either way. The 500 ms poll is the resolution of "without a new pipeline".
+// The game never shuts the device down (boot.c and the window end the process), so the cache is saved at exit (the
+// window closed, the guest's ExitProcess) and, as a safety copy, while it runs. TOTK_PIPE_SAVE_QUIET=1 (default) saves
+// in a quiet window: 3 s without a new pipeline and SAVE_MIN_MS since the last save (the first counts from the autosave
+// thread's start), or SAVE_CAP_MS since it whatever the builds do; a save during a burst of builds is the one a build
+// meets. Every save writes the whole cache (vkGetPipelineCacheData has no delta), 56-66 MB on 1.4.3 and over 300 MB on
+// NVIDIA (#1708), while a session adds a few MB to it, so the running saves are rare. The cache file matters little
+// to the next start: the driver keeps its own disk cache of compiled pipelines, and on machine A (RX 9070) the start's
+// prewarm took 7.8 s without pipeline-cache.bin and 8.1 s with it. A crash loses at most those minutes of cache data,
+// not the pipelines: their keys are appended every 2 s and the next start's prewarm builds them again before play.
+// 0 saves every 20 s after new pipelines, as before. The 500 ms poll is the resolution of "without a new pipeline".
+#define SAVE_MIN_MS 1800000ull
+#define SAVE_CAP_MS 1920000ull
 static void autosave_once(void) {
     static uint64_t last_n, last_ms, last_keys, seen_n, last_new_ms;
     if (!P.ready) return;
@@ -3704,7 +3798,7 @@ static void autosave_once(void) {
     if (n != seen_n) seen_n = n, last_new_ms = now;
     if (n == last_n) return;
     uint64_t since = now - last_ms;
-    if (since < 120000 && (since < 30000 || now - last_new_ms < 3000)) return;
+    if (since < SAVE_CAP_MS && (since < SAVE_MIN_MS || now - last_new_ms < 3000)) return;
     last_n = n, last_ms = now;
     cache_save(0);
 }
@@ -3980,12 +4074,14 @@ int vk_pipeline_selftest(void) {
     VkPipeStats st;
     vk_pipeline_stats(&st);
     long errors = vk_validation_errors_total() - err0;
+    char validation[64];
+    vk_validation_summary(validation, errors);
     printf("vk_pipeline selftest: graphics %d/%d census pairs (%d needed vertex outputs added), compute %d/%d, "
            "%d shaders failed to translate; layouts %llu (%llu push); cache hits %llu; dynamic state recorded %d; "
-           "validation errors %ld\n",
+           "%s\n",
            built, tried, varying_fix, cbuilt, ctried, shader_fail, (unsigned long long)(st.layouts - st0.layouts),
            (unsigned long long)(st.push_layouts - st0.push_layouts), (unsigned long long)(st.hits - st0.hits), recorded,
-           errors);
+           validation);
     free(pairs), free(cs), free(e), free(jobs);
     int ok = built > 0 && cbuilt > 0 && cached && recorded && errors == 0;
     printf("vk_pipeline selftest: %s\n", ok ? "passed" : "FAILED");

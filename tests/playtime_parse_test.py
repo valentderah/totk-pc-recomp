@@ -43,7 +43,7 @@ class PlaytimeParseTest(unittest.TestCase):
         source = Path(os.environ.get('PLAYTIME_TEST_SOURCE', str(ROOT / 'runtime/playtime.c'))).read_text(encoding='utf-8')
         cap = re.search(r'^#define TOTAL_CAP_S .*$', source, re.MULTILINE).group(0)
         start = source.index('static int parse(')
-        end = source.index('// Holding lock.', start)
+        end = source.index('\n}', start) + 2
         cfile = cls.folder / 'parse.c'
         cfile.write_text('#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n' + cap + '\n' + source[start:end] + DRIVER, encoding='utf-8')
         cls.exe = cls.folder / ('parse.exe' if os.name == 'nt' else 'parse')

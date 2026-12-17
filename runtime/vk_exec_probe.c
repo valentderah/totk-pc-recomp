@@ -474,7 +474,7 @@ int vk_exec_pool_journal_selftest(void);                                     // 
 
 static volatile int sb_stop;
 static volatile int32_t sb_empty;
-static int sb_batches, sb_parts, sb_skipped, sb_validated;
+static int sb_batches, sb_parts, sb_skipped;
 
 static void sb_present(void *arg) {
     (void)arg;
@@ -531,7 +531,7 @@ static int test_batches(const GfxBackend *b, prog_t *prog, const pool_t *pool, t
     // Each submission that drew made a CbRes and took at least one pool, and the pools of the earlier ones were reset.
     CHECK(journal - journal0 >= 2 * SB_SUBMITS, "the descriptor pool journal took %llu events over %d submissions",
           (unsigned long long)(journal - journal0), SB_SUBMITS);
-    sb_batches = (int)(batches - batches0), sb_validated = vk_ctx()->validation != 0;
+    sb_batches = (int)(batches - batches0);
     sb_skipped = !sb_batches;
     CHECK(sb_skipped || sb_parts >= SB_SUBMITS, "%d parts over %d submissions: the replay did not split", sb_parts, SB_SUBMITS);
     return 0;
@@ -975,7 +975,7 @@ static int test_mirror(const GfxBackend *b, uint8_t *guest, int *bytes) {
     uint8_t *m = pool.mem;
     for (int i = 0; i < 4096; i++) m[i] = (uint8_t)(i * 13 + 1);
     memset(m + 0x1000, 0xEE, 0x5000);
-    CHECK(vk_mem_mirror_probe((uint64_t)(uintptr_t)m), "the pool got no VRAM mirror");
+    CHECK(vk_mem_mirror_probe((uint64_t)(uintptr_t)m, 0), "the pool got no VRAM mirror");
     static _Alignas(8) uint8_t stream[1024];
     uint64_t a = (uint64_t)(uintptr_t)m;
     // 1: B2B in the mirror after its first-use copy, and a fill; both written back.
@@ -1026,7 +1026,40 @@ static int test_mirror(const GfxBackend *b, uint8_t *guest, int *bytes) {
               (unsigned long long)up);
     b->pool_fini(&pool);
     *bytes = 4096 + 0x1000 + 4096 + 0x1000;
-    // 5: a pool refused its mirror for room is used in place: a fill lands in guest memory, submitted without a wait.
+    // 6 (lazy mirrors, TOTK_MIRROR_LAZY): a first use of one granule copies that granule, not the pool; a granule
+    // first used later starts from guest memory, with the CPU writes it took while the mirror skipped it.
+    if (vk_mem_mirror_lazy()) {
+        pool_t lp = {.magic = NVN_POOL_MAGIC, .flags = 0x22, .mem = guest + 0xD00000, .size = 0x100000,
+                     .game_mem = guest + 0xD00000};
+        CHECK(b->pool_init(&lp), "pool_init of a CPU-visible pool for the lazy mirror part");
+        uint8_t *l = lp.mem;
+        uint64_t la = (uint64_t)(uintptr_t)l;
+        for (int i = 0; i < 4096; i++) l[i] = (uint8_t)(i * 5 + 1);
+        memset(l + 0x30000, 0x21, 0x1000);
+        CHECK(vk_mem_mirror_probe(la, 0x1000), "the lazy pool got no VRAM mirror");
+        uint64_t lu0 = vk_mem_mirror_uploaded();
+        const p_copy_b2b c7 = {la, la + 0x2000, 4096};
+        p = put(stream, OP_BEGIN, NULL, 0);
+        p = put(p, OP_COPY_B2B, &c7, sizeof c7);
+        CHECK(xf_submit(b, stream, p), "fence_wait of the first lazy mirror submission timed out");
+        for (int i = 0; i < 4096; i++)
+            CHECK(l[0x2000 + i] == l[i], "lazy mirror B2B byte %d is %02x, expected %02x", i, l[0x2000 + i], l[i]);
+        memset(l + 0x30800, 0x42, 0x800);   // into granule 3, not used yet: its mirror bytes are not kept
+        const p_copy_b2b c8 = {la + 0x30000, la + 0x4000, 4096};
+        p = put(stream, OP_BEGIN, NULL, 0);
+        p = put(p, OP_COPY_B2B, &c8, sizeof c8);
+        CHECK(xf_submit(b, stream, p), "fence_wait of the lazy mirror submission reading granule 3 timed out");
+        for (int i = 0; i < 4096; i++)
+            CHECK(l[0x4000 + i] == (i < 0x800 ? 0x21 : 0x42), "byte %#x copied from a granule first used late is %02x",
+                  i, l[0x4000 + i]);
+        CHECK(xf_submit(b, stream, p), "fence_wait of the lazy mirror submission that counts the uploads timed out");
+        uint64_t lu = vk_mem_mirror_uploaded() - lu0;
+        CHECK(lu >= 0x20000 && lu < 0x40000, "two used granules uploaded %#llx bytes, 0x20000 to 0x40000 expected "
+              "(0x100000: the whole pool)", (unsigned long long)lu);
+        b->pool_fini(&lp);
+        *bytes += 4096 + 4096;
+    }
+    // 5:a pool refused its mirror for room is used in place: a fill lands in guest memory, submitted without a wait.
     // The retry pass gives it its mirror between submissions; a copy in the next submission reads the mirror, which
     // must start from guest memory after the fill (its whole-range copy runs after it in queue order).
     pool_t rp = {.magic = NVN_POOL_MAGIC, .flags = 0x22, .mem = guest + 0xD00000, .size = 0x100000,
@@ -1126,6 +1159,8 @@ int probe_vkexec(void) {
     vk_exec_xfer_shutdown();
     vk_backend_shutdown();
     long errors = vk_validation_errors_total();
+    char validation[64];
+    vk_validation_summary(validation, errors);
     int oom_left[3] = {rt_oom_forced_left(RT_OOM_STAGING), rt_oom_forced_left(RT_OOM_IMAGE), rt_oom_forced_left(RT_OOM_CHUNK)};
     if (!bad && !errors && (oom_left[0] || oom_left[1] || oom_left[2])) {
         printf("probe-vkexec: FAILED (forced allocation failures never reached: staging %d, image %d, chunk %d)\n",
@@ -1133,20 +1168,20 @@ int probe_vkexec(void) {
         return 1;
     }
     if (bad || errors) {
-        printf("probe-vkexec: FAILED (%s, %ld validation errors)\n",
-               sync_bad ? "a sync check failed" : draw_bad ? "a draw check failed" : bad ? "a clear or xfer check failed" : "checks passed", errors);
+        printf("probe-vkexec: FAILED (%s, %s)\n",
+               sync_bad ? "a sync check failed" : draw_bad ? "a draw check failed" : bad ? "a clear or xfer check failed" : "checks passed", validation);
         return 1;
     }
     printf("probe-vkexec: sync part passed (%d submissions, fences %llu..%llu, %d completion callbacks in submit order "
            "on the completion thread, guest word visible after fence_wait, finish drained, present %dx%d exact, "
-           "0 validation errors)\n",
-           SUBMITS + TAIL + 1, (unsigned long long)first, (unsigned long long)last, SUBMITS + TAIL, w, h);
+           "%s)\n",
+           SUBMITS + TAIL + 1, (unsigned long long)first, (unsigned long long)last, SUBMITS + TAIL, w, h, validation);
     printf("probe-vkexec: clear part passed (RGBA8 + D32 %dx%d: image clears outside a pass, scissored attachment "
-           "clears in a pass on %d texels, read back exact, 0 validation errors)\n",
-           TEX_W, TEX_H, inside);
+           "clears in a pass on %d texels, read back exact, %s)\n",
+           TEX_W, TEX_H, inside, validation);
     printf("probe-vkexec: draw part passed (pipeline self-test; one triangle of census pair %d changed %d of %d texels of the "
-           "cleared RGBA8 target; %d census compute shaders dispatched; 0 validation errors)\n",
-           tries, drawn, TEX_W * TEX_H, dispatched);
+           "cleared RGBA8 target; %d census compute shaders dispatched; %s)\n",
+           tries, drawn, TEX_W * TEX_H, dispatched, validation);
     if (layouts_equal)
         printf("probe-vkexec: layout part passed (the same draw through independent sets 0 and 1 and the shared set 0: "
                "%d of %d texels equal)\n", layouts_equal, TEX_W * TEX_H);
@@ -1154,8 +1189,8 @@ int probe_vkexec(void) {
         printf("probe-vkexec: layout part skipped (no graphics pipeline library: shared set 0 only)\n");
     printf("probe-vkexec: xfer part passed (B2B between CPU-visible pools, B2T + T2B round trip and T2T of a %dx%d RGBA8 "
            "texture exact, CLEAR_TEX exact, event WRITE + ADD, timestamp and samples-passed reports in guest memory after "
-           "fence_wait, %d bytes compared, 0 validation errors)\n",
-           XF_W, XF_H, xfer_bytes);
+           "fence_wait, %d bytes compared, %s)\n",
+           XF_W, XF_H, xfer_bytes, validation);
     printf("probe-vkexec: indirect part passed (DrawElementsIndirect with GPU-copied arguments: count 3 texel-equal to the "
            "direct draw, count 0 draws nothing, %d texels compared; %d census compute shaders dispatched indirectly)\n",
            ind_draw_texels, ind_dispatches);
@@ -1184,7 +1219,7 @@ int probe_vkexec(void) {
         printf("probe-vkexec: set batch part passed (%d submissions of %d draws, each writing a new set: %d batches, %d "
                "parts, %d empty submissions from a second thread, no stale pool, %s)\n",
                SB_SUBMITS, SB_PASSES * SB_DRAWS, sb_batches, sb_parts, sb_empty,
-               sb_validated ? "0 validation errors" : "validation layer off: TOTK_VK_VALIDATION=1 checks the binds");
+               validation);
     printf("probe-vkexec: empty pool part passed (a zero-byte pool at the start of another: no Vulkan objects, lookups "
            "there find the other pool before and after its Finalize)\n");
     printf("probe-vkexec: out-of-memory part passed (2 failed staging buffers waited for, 1 failed texture image retried, "

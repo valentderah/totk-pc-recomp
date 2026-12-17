@@ -294,8 +294,31 @@ static void ov_result_ok(Cpu *c) { ret_x(c, 0); }   // RequestImmediateTransmiss
 
 // nn::nfp: NFC reader & amiibo support
 static volatile int32_t nfp_state;
-static void ov_nfp_initialize(Cpu *c) { plat_xchg32(&nfp_state, 1); ret_x(c, 0); }
+static uint64_t nfp_activate_ev;
+static uint64_t nfp_deactivate_ev;
+
+// amiibo.c calls these from the menu thread, the frame's amiibo timer and StartDetection. The game destroys and
+// attaches these events again before a detection, so the kept pointer may name a destroyed event: the kernel drops
+// such a signal instead of signalling a closed handle.
+static void nfp_signal_activate(void) {
+    uint64_t ev = __atomic_load_n(&nfp_activate_ev, __ATOMIC_ACQUIRE);
+    if (ev) kern_signal_bound_system_event(ev);
+}
+
+static void nfp_signal_deactivate(void) {
+    uint64_t ev = __atomic_load_n(&nfp_deactivate_ev, __ATOMIC_ACQUIRE);
+    if (ev) kern_signal_bound_system_event(ev);
+}
+
+static void ov_nfp_initialize(Cpu *c) {
+    plat_xchg32(&nfp_state, 1);
+    amiibo_set_event_callbacks(nfp_signal_activate, nfp_signal_deactivate);
+    ret_x(c, 0);
+}
 static void ov_nfp_finalize(Cpu *c) {
+    __atomic_store_n(&nfp_activate_ev, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&nfp_deactivate_ev, 0, __ATOMIC_RELEASE);
+    amiibo_set_event_callbacks(NULL, NULL);
     plat_xchg32(&nfp_state, 0);
     amiibo_stop_detection();
     amiibo_unmount();
@@ -325,7 +348,11 @@ static void ov_nfp_list(Cpu *c) {
 static void ov_nfp_availability(Cpu *c) {
     uint64_t ev = arg_x(c, 0);
     if (!ev) rt_fatal("nn::nfp::AttachAvailabilityChangeEvent: null event");
-    kern_bind_system_event(c, ev, 0);
+    // The SDK's nn::nfp::Attach*Event attach the three nfp events with EventClearMode 1, auto clear. The game polls
+    // them with TryWaitSystemEvent on each pass of its reader state machine and imports no ClearSystemEvent: a manual-clear availability event
+    // stayed set and made each poll stop and start detection again, and a set activate event mounted the tag again
+    // on every poll.
+    kern_bind_system_event(c, ev, 1);
     kern_signal_system_event(ev);
     ret_x(c, 0);
 }
@@ -358,8 +385,12 @@ static void ov_nfp_get_npad_id(Cpu *c) {
 static void ov_nfp_attach_activate(Cpu *c) {
     uint64_t ev = arg_x(c, 0);
     if (ev) {
-        kern_bind_system_event(c, ev, 0);
+        kern_bind_system_event(c, ev, 1);
+        __atomic_store_n(&nfp_activate_ev, ev, __ATOMIC_RELEASE);
+        amiibo_set_event_callbacks(nfp_signal_activate, nfp_signal_deactivate);
         if (amiibo_has_tag()) kern_signal_system_event(ev);
+    } else {
+        __atomic_store_n(&nfp_activate_ev, 0, __ATOMIC_RELEASE);
     }
     ret_x(c, 0);
 }
@@ -368,7 +399,11 @@ static void ov_nfp_attach_activate(Cpu *c) {
 static void ov_nfp_attach_deactivate(Cpu *c) {
     uint64_t ev = arg_x(c, 0);
     if (ev) {
-        kern_bind_system_event(c, ev, 0);
+        kern_bind_system_event(c, ev, 1);
+        __atomic_store_n(&nfp_deactivate_ev, ev, __ATOMIC_RELEASE);
+        amiibo_set_event_callbacks(nfp_signal_activate, nfp_signal_deactivate);
+    } else {
+        __atomic_store_n(&nfp_deactivate_ev, 0, __ATOMIC_RELEASE);
     }
     ret_x(c, 0);
 }
