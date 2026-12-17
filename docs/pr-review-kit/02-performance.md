@@ -50,9 +50,20 @@ out is.
   same frame count at another fps is another scene.
 - **Check a scripted run reached the world.** Title menus on a slow boot eat button presses; confirm the run is in the
   world before trusting its numbers.
-- **Whole runs off and on, two each at least.** An in-run A/B on a moving scene lies: the A and B blocks land on the
-  same game seconds every run, so a content difference repeats. One in-run A/B showed "-11% replay"; whole runs gave
-  5.84/5.73 against 5.76/5.73 ms, nothing. In-run A/B only on a static scene (standing still).
+- **Whole runs off and on, two each at least, or a counterbalanced pair.** An in-run A/B with one block order on a
+  moving scene lies: the A and B blocks land on the same game seconds every run, so a content difference repeats. One
+  in-run A/B showed "-11% replay"; whole runs gave 5.84/5.73 against 5.76/5.73 ms, nothing. A pair of in-run runs, one
+  in order A B B A and one in B A A B (`tools/ab_series.py`), cancels the bias; the pair mean has a floor of about
+  0.1 to 0.3 ms, a single order up to 1.3 ms with nothing switched.
+- **Chains, not just the interval.** The frame is the longest of the replay, the game threads (main plus workers on
+  three virtual cores), the GPU and the pacing waits. When two chains are tied, a cut on one alone leaves the interval
+  unchanged; the gain is the smaller cut. Ask for each chain's own ms next to the interval. An interval that did not
+  move with an own chain that shrank is a lead, not "no gain"; an interval-only "no gain" is below the method's floor.
+  A set of small cuts is shown whole first, then member by member on top of the set.
+- **Default-on gates.** A `check` mode proves only the paths it runs. Before a switch defaults on: the `on` path under
+  `TOTK_VK_VALIDATION=1` in the world, a second machine, bounded memory by design, a named failure mode. 0.4.1 shipped
+  bind_inc on "check: 0 differences on 13 scenes"; check allocated descriptor sets one way and on another, the sets
+  outlived their pool reset, and the device was lost on a GTX 1050 Ti.
 - **Spread.** One script on near-identical builds gave 1% lows from 31.5 to 50 fps. Compare medians of three runs,
   never one run against one run.
 - **A quiet machine.** `tools/run_game.py --quiet` takes the machine-wide lock; no other `totk.exe`, build or test runs

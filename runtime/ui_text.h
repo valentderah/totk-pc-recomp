@@ -13,13 +13,17 @@ typedef enum {
     UI_SWKBD_SDL_KEYS_HINT,  // the SDL window's key line; English only: its debug font draws ASCII (swkbd_sdl.c)
     UI_SWKBD_SDL_PAD_HINT1,  // the SDL window's controller lines, formats over the pad's button labels (swkbd_sdl.c draw)
     UI_SWKBD_SDL_PAD_HINT2,
+    // The game's own menus (exit_buttons.c), in the game's language: the System tab's Exit to Desktop button and the
+    // question of its yes/no window
+    UI_GAME_EXIT, UI_GAME_EXIT_CONFIRM, UI_GAME_EXIT_CONFIRM_TITLE, UI_GAME_EXIT_YES,
+    UI_GAME_EXIT_CLOSING,
 
     // Menu: window, tabs, bottom row. UI_MENU_FIRST..UI_MENU_LAST_ID carry English, Russian, Brazilian Portuguese,
     // Simplified Chinese, German, French, Spanish, Italian, Dutch, Japanese, Korean and Vietnamese texts.
     UI_MENU_FIRST,
     UI_MENU_TITLE = UI_MENU_FIRST,
     UI_MENU_TAB_SCREEN, UI_MENU_TAB_GAME, UI_MENU_TAB_MODS, UI_MENU_TAB_SOUND, UI_MENU_TAB_CONTROLS, UI_MENU_TAB_AMIIBO,
-    UI_MENU_TAB_MENU, UI_MENU_TAB_ADVANCED,
+    UI_MENU_TAB_ADVANCED,
     UI_MENU_CONTINUE, UI_MENU_QUIT,
     UI_MENU_ON, UI_MENU_OFF, UI_MENU_AUTO, UI_MENU_DEFAULT_MARK,      // "default" beside the default value
     UI_MENU_AFTER_RESTART,    // note on a setting that is read at start
@@ -27,6 +31,10 @@ typedef enum {
     UI_MENU_SAVE_FAILED,
     UI_MENU_VERSION,          // "TotK Recomp %s, game %s": the port version and the game update, beside the title
 
+    UI_MENU_UPDATES, UI_MENU_UPDATE_DESC, UI_MENU_UPDATE_CHECK,
+    UI_MENU_UPDATE_STABLE, UI_MENU_UPDATE_PREVIEW,
+    UI_MENU_UPDATE_CHECKING, UI_MENU_UPDATE_CURRENT, UI_MENU_UPDATE_AVAILABLE, UI_MENU_UPDATE_FAILED,
+    UI_MENU_UPDATE_INSTALL, UI_MENU_UPDATE_WARNING, UI_MENU_UPDATE_DOWNLOAD, UI_MENU_UPDATE_NOTES,
     // Screen
     UI_MENU_FULLSCREEN, UI_MENU_FULLSCREEN_DESC,
     UI_MENU_WINDOW_SIZE, UI_MENU_WINDOW_SIZE_DESC, UI_MENU_WINDOW_SIZE_CUSTOM,
@@ -74,8 +82,8 @@ typedef enum {
     UI_MENU_SCENE_UPSCALER_NO_FSR4_DLL, UI_MENU_SCENE_UPSCALER_NO_FSR4_OS,
 
     // Game
-    UI_MENU_FPS_LIMIT, UI_MENU_FPS_LIMIT_DESC, UI_MENU_FPS_30, UI_MENU_FPS_40, UI_MENU_FPS_45, UI_MENU_FPS_60, UI_MENU_FPS_90,
-    UI_MENU_FPS_120, UI_MENU_FPS_144,
+    UI_MENU_FPS_LIMIT, UI_MENU_FPS_LIMIT_DESC, UI_MENU_FPS_30, UI_MENU_FPS_40, UI_MENU_FPS_45, UI_MENU_FPS_60,
+    UI_MENU_FPS_72, UI_MENU_FPS_80, UI_MENU_FPS_90, UI_MENU_FPS_120, UI_MENU_FPS_144,
     UI_MENU_FPS_DISPLAY, UI_MENU_FPS_DISPLAY_HZ,
     UI_MENU_FRAME_QUEUE, UI_MENU_FRAME_QUEUE_DESC,
     UI_MENU_FRAME_GEN, UI_MENU_FRAME_GEN_OFF, UI_MENU_FRAME_GEN_FSR3, UI_MENU_FRAME_GEN_DESC,
@@ -86,6 +94,7 @@ typedef enum {
     UI_MENU_GAME_LANG, UI_MENU_GAME_LANG_DESC, UI_MENU_GAME_LANG_AUTO,
     UI_MENU_OPERATION_MODE, UI_MENU_OPERATION_MODE_DESC, UI_MENU_MODE_DOCKED, UI_MENU_MODE_HANDHELD,
     UI_MENU_ASSUME_FOCUS, UI_MENU_ASSUME_FOCUS_DESC,
+    UI_MENU_SAVE_PROFILE, UI_MENU_SAVE_PROFILE_DESC, UI_MENU_PLAYER,   // "Player %d"
     UI_MENU_PLAY_TIME, UI_MENU_PLAY_TIME_DESC,
     UI_MENU_PLAY_TIME_HM,        // hours and minutes: "%llu h %02u min" (unsigned long long hours, unsigned minutes)
     UI_MENU_PLAY_TIME_SESSION,   // note under the total: "this run: %s" (the hours and minutes above)
@@ -160,6 +169,7 @@ typedef enum {
     UI_MENU_MAP_CLICK, UI_MENU_MAP_CLICK_DESC,
     UI_MENU_DIALOGUE_CLICK, UI_MENU_DIALOGUE_CLICK_DESC,
     UI_MENU_POINTER_IMAGE, UI_MENU_POINTER_IMAGE_DESC,
+    UI_MENU_EXIT_BUTTONS, UI_MENU_EXIT_BUTTONS_DESC,
     UI_MENU_QUICKSAVE, UI_MENU_QUICKSAVE_DESC, UI_MENU_QUICKSAVE_KEY, UI_MENU_QUICKLOAD_KEY, UI_MENU_QUICKSAVE_KEY_DESC,
     UI_QS_SAVED, UI_QS_LOADING, UI_QS_NOT_NOW, UI_QS_NONE, UI_QS_FAILED, UI_QS_LOAD_FAILED,
     UI_MENU_MOUSE_SENS, UI_MENU_MOUSE_SENS_DESC,
@@ -225,7 +235,7 @@ typedef enum {
     UI_MENU_AMIIBO_READY, UI_MENU_AMIIBO_TAPPED, UI_MENU_AMIIBO_LOAD_FAILED, UI_MENU_AMIIBO_REMOVED,
     UI_MENU_AMIIBO_STATUS,
 
-    // Menu tab
+    // Menu language and Discord presence on the Game tab
     UI_MENU_MENU_LANG, UI_MENU_MENU_LANG_DESC, UI_MENU_MENU_LANG_AUTO,
     UI_MENU_DISCORD_RPC, UI_MENU_DISCORD_RPC_DESC,
 
@@ -315,7 +325,9 @@ typedef enum {
     UI_LW_FAILED, UI_LW_FAILED_HINT, UI_LW_VERSION /* "v%s, game %s" */, UI_LW_COUNT, UI_LW_LEFT_ITEMS,
     UI_LW_LEFT_SEC, UI_LW_LEFT_MIN, UI_LW_LEFT_FEW, UI_LW_ALSO, UI_LW_GAME_SEC, UI_LW_GAME_MIN, UI_LW_GAME_SOON,
     UI_LW_ELAPSED, UI_LW_DETAILS, UI_LW_HIDE, UI_LW_COPY, UI_LW_COPIED, UI_LW_CLOSE, UI_LW_THOUSANDS,
-    UI_MENU_LAST_ID = UI_LW_THOUSANDS,
+    UI_MENU_DRAW_DISTANCE, UI_MENU_DRAW_DISTANCE_DESC,
+    UI_MENU_DRAW_DISTANCE_SUBTLE, UI_MENU_DRAW_DISTANCE_BALANCED, UI_MENU_DRAW_DISTANCE_EXTENDED,
+    UI_MENU_LAST_ID = UI_MENU_DRAW_DISTANCE_EXTENDED,
     UI_TEXT_COUNT
 } UiTextId;
 
@@ -329,6 +341,9 @@ const char *ui_text(UiTextId id);
 // The same for an explicit catalog language ("en", "ja", "fr", "de", "it", "es", "nl", "pt", "ru", "zh-Hans",
 // "zh-Hant", "ko", "pt-BR"); an empty entry gives the English text.
 const char *ui_text_in(const char *lang, UiTextId id);
+// The catalog language the menu is drawn in (the row menu_text uses): the font builder merges that language's system
+// font first, so its glyphs win on the code points two system fonts share (ui/menu.cpp fonts_up).
+const char *menu_text_lang(void);
 // Calls visit(ctx, text) for every string the row of lang has its own text for (an id that falls back to English is not
 // visited): the font builder covers the glyphs of the text a language shows (ui/menu.cpp).
 void ui_text_visit(const char *lang, void (*visit)(void *ctx, const char *text), void *ctx);

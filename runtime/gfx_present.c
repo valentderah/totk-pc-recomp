@@ -23,6 +23,7 @@
 #include "gfx.h"
 #include "gfx_wsys.h"
 #include "host.h"
+#include "input.h"
 #include "nvn_api.h"
 #include "platform/platform.h"
 #include "ui/menu.h"
@@ -38,13 +39,23 @@
 // The recorder queues the parts it records and submits them later (vk_rec.c rec_submit): the first lock of a thread
 // waits until the parts queued before it are submitted, so whatever it puts on the queue comes after them, as when
 // the submitting thread submitted them itself. Not inside a held lock: the recorder takes this lock to submit.
+// A contended lock is timed for the `waits:` line (VKW_QL); ql_fini marks a pool teardown holding it (VKW_QL_FINI).
 static PlatRMutex g_ql;
 static _Thread_local int ql_depth;
+static volatile int32_t ql_fini;
 void vk_queue_lock(void) {
     if (!ql_depth) rec_queue_wait();
-    plat_rmutex_lock(&g_ql);
+    if (!plat_rmutex_trylock(&g_ql)) {
+        uint64_t t0 = plat_now_ns();
+        int fini = __atomic_load_n(&ql_fini, __ATOMIC_RELAXED);
+        plat_rmutex_lock(&g_ql);
+        uint64_t ns = plat_now_ns() - t0;
+        vk_wait_note(VKW_QL, ns);
+        if (fini) vk_wait_note(VKW_QL_FINI, ns);
+    }
     ql_depth++;
 }
+void vk_queue_fini_hold(int on) { __atomic_store_n(&ql_fini, on, __ATOMIC_RELAXED); }
 void vk_queue_unlock(void) {
     ql_depth--;
     plat_rmutex_unlock(&g_ql);
@@ -85,8 +96,10 @@ void gfx_window_closed(void) {
     rt_log("gfx: window closed; %s", restart ? "restarting" : "exiting");
     fs_failed_summary();
     fs_save_flush();
+    cfg_save();   // a menu edit may still be inside its 400 ms write debounce
     vk_pipeline_save();
     playtime_save();
+    input_record_save();
     prof_write();   // plat_exit runs no atexit handlers
     if (restart) {
         plat_setenv("TOTK_REEXEC", NULL);   // the new process counts its own address-space retries (memory.c)
@@ -138,6 +151,10 @@ static VkCommandPool g_pool;
 static VkCommandBuffer g_cb[FRAMES];
 static VkFence g_fence[FRAMES];
 static VkSemaphore g_acquire[FRAMES];
+// Per fence slot, what its last submission read, for vk_present_reads and vk_present_fault_log without g_pl: the
+// source image, the frame, the timeline value after it (the next submission's signal follows the blit in queue order),
+// and 1 until the slot's fence wait has seen it done.
+static struct { uint64_t img, frame, tl_after; int busy; } g_src[FRAMES];
 static unsigned g_frame;
 static int g_capture;
 static VkBuffer g_cap_buf;
@@ -496,6 +513,12 @@ static VkPresentModeKHR pick_present_mode(VkPhysicalDevice pd) {
     vkGetPhysicalDeviceSurfacePresentModesKHR(pd, g_surface, &n, m);
     VkPresentModeKHR got = VK_PRESENT_MODE_FIFO_KHR;
     for (uint32_t i = 0; i < n; i++) if (m[i] == want) got = want;
+    return got;
+}
+
+// Publish only a mode whose swapchain was created: a failed replacement leaves no usable swapchain.
+static void present_mode_created(VkPresentModeKHR got) {
+    const char *e = cfg_value("TOTK_VK_PRESENT");
     const char *name = got == VK_PRESENT_MODE_MAILBOX_KHR ? "mailbox" : got == VK_PRESENT_MODE_IMMEDIATE_KHR ? "immediate" : "fifo";
     __atomic_store_n(&g_present_got, name, __ATOMIC_RELEASE);
     static int logged = -1;   // the mode last logged: a change from the menu shows in the log
@@ -503,10 +526,10 @@ static VkPresentModeKHR pick_present_mode(VkPhysicalDevice pd) {
         logged = (int)got;
         rt_log("gfx: present mode %s (TOTK_VK_PRESENT=%s)", name, e);
     }
-    return got;
 }
 
 const char *gfx_window_present_mode(void) { return __atomic_load_n(&g_present_got, __ATOMIC_ACQUIRE); }
+int vk_present_is_immediate(void) { return !strcmp(gfx_window_present_mode(), "immediate"); }
 
 // Queues the present of the oldest blit vk_present_blit left waiting (g_pl held).
 static void flip_one(void) {
@@ -566,6 +589,49 @@ static void free_capture(void) {
     g_cap_valid = 0;
 }
 
+// The queue is idle and g_pl is held. A replacement create retires its oldSwapchain even on failure
+// (VkSwapchainCreateInfoKHR, oldSwapchain), so neither its images nor its handle can be acquired/reused afterwards.
+static void destroy_swapchain_locked(VkCtx *c) {
+    for (uint32_t i = 0; i < g_sc_n; i++) {
+        vkDestroySemaphore(c->device, g_render_done[i], NULL);
+        if (g_sc_view[i]) vkDestroyImageView(c->device, g_sc_view[i], NULL);
+        g_sc_view[i] = VK_NULL_HANDLE;
+        g_render_done[i] = VK_NULL_HANDLE;
+        g_sc_img[i] = VK_NULL_HANDLE;
+    }
+    g_sc_n = 0;
+    if (g_sc) vkDestroySwapchainKHR(c->device, g_sc, NULL);
+    g_sc = VK_NULL_HANDLE;
+    __atomic_store_n(&g_present_got, "", __ATOMIC_RELEASE);
+}
+
+// The driver can return more images than requested. Every acquired index needs an image and a signal
+// semaphore. Keep g_sc_n at the initialized prefix so the usual teardown also handles a partial failure.
+static int setup_swapchain_images(VkCtx *c, VkFormat format) {
+    uint32_t count = MAX_IMAGES;
+    VkResult r = vkGetSwapchainImagesKHR(c->device, g_sc, &count, g_sc_img);
+    if (r != VK_SUCCESS || !count || count > MAX_IMAGES) {
+        rt_log("gfx: cannot enumerate all swapchain images (%d, capacity %u)", (int)r, (unsigned)MAX_IMAGES);
+        return 0;
+    }
+    VkSemaphoreCreateInfo semi = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    for (uint32_t i = 0; i < count; i++) {
+        VkSemaphore done;
+        r = vkCreateSemaphore(c->device, &semi, NULL, &done);
+        if (r != VK_SUCCESS) {
+            rt_log("gfx: swapchain semaphore %u of %u failed (%d)", i + 1, count, (int)r);
+            return 0;
+        }
+        g_render_done[i] = done;
+        g_sc_n = i + 1;
+        VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = g_sc_img[i],
+                                    .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = format,
+                                    .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+        if (vkCreateImageView(c->device, &vi, NULL, &g_sc_view[i]) != VK_SUCCESS) g_sc_view[i] = VK_NULL_HANDLE;
+    }
+    return 1;
+}
+
 static int build_swapchain(void) {
     flip_locked();   // the acquired image goes out before its swapchain is replaced
     VkCtx *c = vk_ctx();
@@ -591,7 +657,7 @@ static int build_swapchain(void) {
         if (fmts[i].format == VK_FORMAT_R8G8B8A8_UNORM && fmts[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) { sf = fmts[i]; found = 1; }
     // Frame generation's pair holds two images acquired at once (the generated picture's blit waits while the game's
     // frame is blitted): one image more, while frame_gen names a generator
-    int fg_images = g_fg_images = vk_fg_engine() != VK_FG_OFF;
+    int fg_images = vk_fg_engine() != VK_FG_OFF;
     uint32_t count = caps.minImageCount + 1 + (fg_images ? 1u : 0u);
     if (caps.maxImageCount && count > caps.maxImageCount) count = caps.maxImageCount;
     if (count > 8) count = 8;
@@ -613,34 +679,30 @@ static int build_swapchain(void) {
         .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE, .preTransform = caps.currentTransform,
         .compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, .presentMode = pick_present_mode(c->phys), .clipped = VK_TRUE,
         .oldSwapchain = old};
-    VkResult r = vkCreateSwapchainKHR(c->device, &ci, NULL, &g_sc);
+    VkSwapchainKHR replacement = VK_NULL_HANDLE;
+    VkResult r = vkCreateSwapchainKHR(c->device, &ci, NULL, &replacement);
     if (r != VK_SUCCESS) {
         rt_log("gfx: vkCreateSwapchainKHR failed (%d)", (int)r);
-        g_sc = old;
+        // old was retired by this call. Drop it and retry with oldSwapchain = NULL at the next present, rather
+        // than acquiring its released images or passing the retired handle into another create.
+        destroy_swapchain_locked(c);
         vk_queue_unlock();
         return 0;
     }
-    for (uint32_t i = 0; i < g_sc_n; i++) {
-        vkDestroySemaphore(c->device, g_render_done[i], NULL);
-        if (g_sc_view[i]) vkDestroyImageView(c->device, g_sc_view[i], NULL);
-        g_sc_view[i] = VK_NULL_HANDLE;
+    destroy_swapchain_locked(c);
+    g_sc = replacement;
+    if (!setup_swapchain_images(c, sf.format)) {
+        destroy_swapchain_locked(c);
+        vk_queue_unlock();
+        return 0;
     }
-    if (old) vkDestroySwapchainKHR(c->device, old, NULL);
+    g_fg_images = fg_images;
+    present_mode_created(ci.presentMode);
     g_sc_fmt = sf.format;
     g_sc_hdr = hdr;
     vk_hdr_set_active(hdr);
     if (hdr) vk_hdr_metadata(g_sc, 1);
     g_sc_ext = ext;
-    g_sc_n = MAX_IMAGES;
-    vkGetSwapchainImagesKHR(c->device, g_sc, &g_sc_n, g_sc_img);
-    VkSemaphoreCreateInfo semi = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-    for (uint32_t i = 0; i < g_sc_n; i++) {
-        vkCreateSemaphore(c->device, &semi, NULL, &g_render_done[i]);
-        VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = g_sc_img[i],
-                                    .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = sf.format,
-                                    .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
-        if (vkCreateImageView(c->device, &vi, NULL, &g_sc_view[i]) != VK_SUCCESS) g_sc_view[i] = VK_NULL_HANDLE;
-    }
     free_capture();
     vk_queue_unlock();
     if (fg_images) {
@@ -882,10 +944,16 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
     if (wsys_minimized() || !g_sc) goto out;
 
     unsigned slot = g_frame % FRAMES;
-    if (vkWaitForFences(c->device, 1, &g_fence[slot], VK_TRUE, 5000000000ull) != VK_SUCCESS) {
+    VkResult fr = vkWaitForFences(c->device, 1, &g_fence[slot], VK_TRUE, 5000000000ull);
+    if (fr == VK_TIMEOUT) {
         rt_log("gfx: present fence wait timed out");
         goto out;
     }
+    if (fr != VK_SUCCESS) {
+        vk_device_fault_report(fr);
+        rt_fatal("gfx: present fence wait failed (%d; device lost?)", (int)fr);
+    }
+    __atomic_store_n(&g_src[slot].busy, 0, __ATOMIC_RELEASE);
     uint32_t idx = 0;
     VkResult r = vkAcquireNextImageKHR(c->device, g_sc, 1000000000ull, g_acquire[slot], VK_NULL_HANDLE, &idx);
     if (r == VK_ERROR_OUT_OF_DATE_KHR) {
@@ -1037,6 +1105,10 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
     r = vkQueueSubmit2(c->gfx_queue, 1, &si, g_fence[slot]);
     vk_queue_unlock();
     if (r == VK_SUCCESS) {
+        __atomic_store_n(&g_src[slot].img, (uint64_t)(uintptr_t)src, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_src[slot].frame, (uint64_t)g_frame, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_src[slot].tl_after, vk_sync_issued() + 1, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_src[slot].busy, 1, __ATOMIC_RELEASE);
         if (g_flip_n == 2) flip_one();   // (not reached: every blit but a pair's second flushes the waiting ones)
         g_flip_pid[g_flip_n] = g_blit_pid;   // the frame this blit shows (vk_reflex_present_frame)
         g_flip_gen[g_flip_n] = pair == 1;
@@ -1061,6 +1133,29 @@ out:
     return done;
 }
 
+int vk_present_reads(VkImage img, uint64_t *frame) {
+    uint64_t done = vk_sync_fence_done();
+    for (int i = 0; i < FRAMES; i++)
+        if (__atomic_load_n(&g_src[i].busy, __ATOMIC_ACQUIRE) && __atomic_load_n(&g_src[i].img, __ATOMIC_RELAXED) ==
+            (uint64_t)(uintptr_t)img && done < __atomic_load_n(&g_src[i].tl_after, __ATOMIC_RELAXED)) {
+            *frame = __atomic_load_n(&g_src[i].frame, __ATOMIC_RELAXED);
+            return 1;
+        }
+    return 0;
+}
+
+void vk_present_fault_log(void) {
+    VkCtx *c = vk_ctx();
+    for (int i = 0; i < FRAMES; i++) {
+        if (!__atomic_load_n(&g_src[i].img, __ATOMIC_RELAXED)) continue;
+        VkResult r = c && g_fence[i] ? vkGetFenceStatus(c->device, g_fence[i]) : VK_SUCCESS;
+        rt_log("gfx: present slot %d at the fault: frame %llu, source image %#llx, followed by value %llu, fence %s", i,
+               (unsigned long long)g_src[i].frame, (unsigned long long)g_src[i].img,
+               (unsigned long long)g_src[i].tl_after,
+               r == VK_SUCCESS ? "signalled" : r == VK_NOT_READY ? "not signalled" : "lost");
+    }
+}
+
 void vk_present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4]) {
     present_image(src, layout, fmt, w, h, crop, 0, 0);
 }
@@ -1069,9 +1164,9 @@ void vk_present_blit(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int
     present_image(src, layout, fmt, w, h, crop, 1, 0);
 }
 
-int vk_present_blit_pair(VkImage gen, VkImage src, VkFormat fmt, int w, int h, const int crop[4]) {
+int vk_present_blit_pair(VkImage gen, VkFormat gen_fmt, VkImage src, VkFormat fmt, int w, int h, const int crop[4]) {
     // without the first blit (no swapchain, minimised, held) the game's frame goes alone, as any present
-    if (!present_image(gen, VK_IMAGE_LAYOUT_GENERAL, VK_FORMAT_R8G8B8A8_UNORM, w, h, crop, 1, 1)) {
+    if (!present_image(gen, VK_IMAGE_LAYOUT_GENERAL, gen_fmt, w, h, crop, 1, 1)) {
         present_image(src, VK_IMAGE_LAYOUT_GENERAL, fmt, w, h, crop, 1, 0);
         return 0;
     }

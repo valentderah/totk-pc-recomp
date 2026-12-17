@@ -36,7 +36,8 @@
   on the hardware at hand, say so; the fix is then taken only on strong static evidence in the code. Where a repro is
   risky (device lost or a TDR can hang the machine), write the recipe and let the owner decide.
 - **Frame-path changes** get whole runs of the heavy scene with the switch off and on, at least two each
-  ([02-performance.md](02-performance.md)). Zero new slow frames is a hard bar.
+  ([02-performance.md](02-performance.md)), with the replay and game-thread ms beside the interval. Zero new slow
+  frames is a hard bar.
 - **A switch.** A change on the hot path or in rendering sits behind an env or `totk.ini` switch, so a player can turn
   it off and we can compare.
 - **Nothing changes for players outside the feature.** The DLSS PRs touched shared code; they went in once every

@@ -75,8 +75,15 @@ __attribute__((weak)) void nvn_submit_prepare(const uint64_t *handles, int n) { 
 __attribute__((weak)) void nvn_submit_prepare_async(const uint64_t *handles, uint64_t *out, int n) {
     memcpy(out, handles, sizeof *out * (size_t)n);
 }
+__attribute__((weak)) void nvn_submit_ubo_log(int on) { (void)on; }
+__attribute__((weak)) int nvn_submit_ubo_binds(const uint64_t *handles, int n, const p_bind_buf **binds, uint32_t *count) {
+    (void)handles, (void)n, (void)binds, (void)count;
+    return 0;
+}
+__attribute__((weak)) void nvn_submit_prepare_ns(uint64_t *ns, uint64_t *calls) { *ns = *calls = 0; }
 __attribute__((weak)) int gfx_replay_async(void) { return 0; }
 __attribute__((weak)) uint64_t gfx_replayed_submits(void) { return nvn_submit_count(); }
+__attribute__((weak)) void gfx_replay_job_stats(uint64_t out[3]) { out[0] = out[1] = out[2] = 0; }
 
 // ---------- pools: GPU window (section 3.1) and the address index
 static PlatMutex pool_lock = PLAT_MUTEX_INIT;   // guards gva and index
@@ -551,6 +558,52 @@ void nvn_sync_ahead_present(void) {
 uint64_t nvn_sync_ahead_guard(void) { return __atomic_load_n(&pa_guard, __ATOMIC_ACQUIRE); }
 int nvn_sync_ahead_on(void) { return sync_ahead(); }
 
+
+// TOTK_INJ_REPLAY / TOTK_INJ_GUEST (causal test of which chain limits the frame interval): TOTK_INJECT_US microseconds
+// (default 1000) of busy spin once per frame, on the render thread at the start of the replay of the first submission
+// after a present (nvn_inject_replay, vk_exec_record), or on the game's main thread right after its frame wait returns
+// (nvnSyncWait at frame_wait_lr, with the virtual core held). Both take "ab" (spin in the B blocks only).
+static int inj_rep_mode, inj_gst_mode, inj_ready;
+static uint64_t inj_ns, inj_rep_n, inj_gst_n, inj_rep_prev, inj_gst_prev, inj_presents;
+static uint32_t inj_pending;
+static void inj_init(void) {
+    if (inj_ready) return;
+    const char *v = cfg_get("TOTK_INJECT_US");
+    int us = v ? atoi(v) : 1000;
+    if (us < 0) us = 0;
+    inj_ns = (uint64_t)us * 1000;
+    inj_rep_mode = rt_knob("INJ_REPLAY", "0");
+    inj_gst_mode = rt_knob("INJ_GUEST", "0");
+    if (inj_rep_mode) rt_log("inject: TOTK_INJ_REPLAY (mode %d): %d us of spin per frame at the start of the replay of the first submission after a present", inj_rep_mode, us);
+    if (inj_gst_mode) rt_log("inject: TOTK_INJ_GUEST (mode %d): %d us of spin per frame after the game's frame wait returns", inj_gst_mode, us);
+    __atomic_store_n(&inj_ready, 1, __ATOMIC_RELEASE);
+}
+static void inj_spin(void) {
+    uint64_t end = kern_now_ns() + inj_ns;
+    while (kern_now_ns() < end) plat_pause();
+}
+void nvn_inject_present(void) {
+    inj_init();
+    if (inj_rep_mode) __atomic_store_n(&inj_pending, 1, __ATOMIC_RELEASE);
+    if ((inj_rep_mode || inj_gst_mode) && ++inj_presents % 60 == 0) {
+        rt_log("inject: last 60 presents: replay spins %llu, guest spins %llu (B blocks %d)",
+               (unsigned long long)(inj_rep_n - inj_rep_prev), (unsigned long long)(inj_gst_n - inj_gst_prev), rt_ab());
+        inj_rep_prev = inj_rep_n;
+        inj_gst_prev = inj_gst_n;
+    }
+}
+void nvn_inject_replay(void) {
+    if (!__atomic_load_n(&inj_ready, __ATOMIC_ACQUIRE) || !inj_rep_mode) return;
+    if (!__atomic_exchange_n(&inj_pending, 0, __ATOMIC_ACQ_REL)) return;
+    if (!RT_KNOB_ON(inj_rep_mode)) return;
+    __atomic_add_fetch(&inj_rep_n, 1, __ATOMIC_RELAXED);
+    inj_spin();
+}
+static void inj_guest(void) {
+    if (!__atomic_load_n(&inj_ready, __ATOMIC_ACQUIRE) || !inj_gst_mode || !RT_KNOB_ON(inj_gst_mode)) return;
+    __atomic_add_fetch(&inj_gst_n, 1, __ATOMIC_RELAXED);
+    inj_spin();
+}
 // NVNsyncWaitResult nvnSyncWait(const NVNsync *s, uint64_t timeout_ns): a sync never fenced reports a timeout at once;
 // a fenced one is released only after the back end completed that fence value
 NVN_API(nvnSyncWait) {
@@ -560,7 +613,8 @@ NVN_API(nvnSyncWait) {
     const GfxBackend *b = gfx_backend();
     uint64_t want = s->fence, lag = s->fence;
     // Only the game's per-frame wait lags, and not a poll (timeout 0).
-    int mode = timeout && c->x[30] == frame_wait_lr() ? sync_mode() : 0, behind = b->fence_done() < want;
+    int frame_wait = timeout && c->x[30] == frame_wait_lr();
+    int mode = frame_wait ? sync_mode() : 0, behind = b->fence_done() < want;
     // The detector (vk_ahead.c): check mode, or the switch on with TOTK_SYNC_AHEAD_CHECK=1.
     int det = mode && vk_ahead_on;
     if (det) vk_ahead_frame_entry();
@@ -590,6 +644,7 @@ NVN_API(nvnSyncWait) {
         b->cpu_synced(want == s->fence ? s->fence : b->fence_done());
         if (det) vk_ahead_frame_done(1);
         if (mode == 1) vk_counter_frame();
+        if (frame_wait) inj_guest();
         ret_x(c, NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED);
         return;
     }
@@ -602,6 +657,7 @@ NVN_API(nvnSyncWait) {
     if (ok) b->cpu_synced(want == s->fence ? s->fence : b->fence_done());
     if (det) vk_ahead_frame_done(ok);
     if (mode == 1) vk_counter_frame();
+    if (frame_wait) inj_guest();
     ret_x(c, ok ? NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED : NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED);
 }
 // void nvnEventBuilderSetDefaults(NVNeventBuilder *b)

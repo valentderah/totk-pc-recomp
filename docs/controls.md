@@ -272,6 +272,19 @@ With `map_click = 1` (off by default, so each key presses one controller button 
 
 With `dialogue_click = 1` (off by default, so each key presses one controller button as everywhere else), on game 1.4.3, while a dialogue box is open (the layout `MessageDialog_00`: a character's lines and the game's own messages), the left mouse button presses B and the right one A, instead of the buttons they are bound to. B continues the text as A does and also shows the rest of a line that is still scrolling in; the left button's default, Y, would open the dialogue log there, and the log stays in the way until B closes it. Dialogue choices are a menu with the focus box, so the pointer above takes their clicks and a left click is A on the choice under it: clicking through a conversation fast does not pick the choice the focus starts on. A press is the dialogue's button or the binding from the moment the button goes down until it is released: the click that closes the last box does not become an attack while it is still held, and a button held when the box opens does not skip its first line. Between two lines of a conversation the game closes the box and opens it again, so both buttons stay B and A for 500 ms after the box was last open (`DIALOGUE_GAP_MS`); the first clicks after a conversation fall in that time too, as they do for a player who taps the button through the last line. `TOTK_MENU_CURSOR_LOG=1` logs how long each such gap was. The dialogue window has no focus box of its own: the scan of `eui::ScreenMgr`'s open screens (every 100 ms) finds its screen, and from then on that screen's state is read at every pad read (`dialogue_shown` in `runtime/menu_cursor.c`), so the first click after a box opens is already the dialogue's. `dialogue_click = 1` (`TOTK_DIALOGUE_CLICK=1`, live; the *Clicks in dialogue* row of the Controls tab) turns it on and `0`, the default, leaves both buttons on their bindings; the setting does not depend on `menu_cursor`. The log names the first box it sees (`menu_cursor: a dialogue box is open ...`).
 
+## Save profiles
+
+To share an installation or start another playthrough, save in the game first. Open **F1 → Game → Save profile**,
+pick a player and choose **Restart**. Progress since the last save is lost. Cancel or B leaves the player unchanged.
+The time beside each player counts time played on that profile. A dash means no time was readable.
+
+Player 1 keeps the original `profile` folder. Players 2 to 4 use `profile/player-2`, `profile/player-3` and
+`profile/player-4` beside the original saves. Each has a separate account, saves, backups, quick save and play time.
+Settings and installed mods are shared. Back up the whole `profile` folder to keep all four players.
+
+The menu remembers the choice in `profile_dir` in `totk.ini`. It appears on portable installs with these paths,
+unless launched with `--profile`, `TOTK_PROFILE_DIR` or `--seconds`. A custom folder stays as set.
+
 ## Quick save
 
 With `quicksave = 1` (off by default; the *Quick save and load* row of the Controls tab, live), on game 1.4.3, one key saves the game at once and another loads that save: F6 and F7 by default, the keys Half-Life has for them. No menu shows on the screen (`runtime/quicksave.c`). It is for the keyboard and the mouse only (a gamepad has no quick save button yet) and for game 1.4.3 only (the addresses below are 1.4.3's; on 1.2.1 the setting does nothing).
@@ -298,6 +311,10 @@ With `gameplay_tweaks_enabled = 1` (`TOTK_GAMEPLAY_TWEAKS_ENABLED=1`, live; off 
 
 All sub-toggles default to 1 and sensitivities to 1 (range 0.25 to 4.0), so enabling `gameplay_tweaks_enabled` activates the full suite immediately while allowing individual features to be toggled or tuned.
 
+For keyboard-only item selection with a free pointer, set `mouse_sens = 0` under `[input]`. Enable gameplay tweaks
+and leave `gameplay_item_ad = 1`. Set `gameplay_ultrahand_rotate`, `gameplay_ultrahand_distance`, `gameplay_item_wheel`,
+`gameplay_weapon_wheel` and `gameplay_map_zoom` to 0. Each of those wheel controls requires mouse capture.
+
 ## Nintendo Switch 2 controllers
 
 Windows does not present the Switch 2 Pro Controller as a gamepad SDL can open (the log says `input: no gamepad`), so it needs a bridge program that wakes it and creates a virtual gamepad. The DS4Windows fork by hbashton ([github.com/hbashton/DS4Windows](https://github.com/hbashton/DS4Windows), tested with release VIIPERRC4.5.1, a pre-release) with the output set to an emulated DualSense gives buttons, rumble, gyro and accelerometer, and reads the sticks through the controller's calibration (they rest at 0 to 2%). The game reads its virtual DualSense directly; the log then shows `input: gamepad "DualSense Wireless Controller" (rumble, gyro and accelerometer, ...)` and `input: motion sensors on`. Its release notes also list Joy-Con 2 support, which is untested here.
@@ -309,7 +326,7 @@ Bridges that output a ViGEm DualShock 4 (ProCon2Windows, connectyourpro as teste
 A game Steam starts sees Steam's virtual gamepad in place of the controllers Steam Input reads (Steam lists them in
 `SDL_GAMECONTROLLER_IGNORE_DEVICES`), and that virtual pad has no gyro or accelerometer. With `motion = 1` the game
 clears that list before SDL starts (`runtime/input.c`, `steam_reveal`): buttons and sticks still come from the virtual
-pad, so Steam's remapping applies and nothing is read twice, and when the virtual pad has no sensors the motion thread
+pad, so Steam's remapping applies and nothing is read twice, and when the virtual pad has no sensors the gamepad thread
 opens the real controller behind it for its gyro and accelerometer only (`motion_source`). The log then shows
 `input: motion from "<name>" (<vendor>:<product>), the controller behind Steam Input's virtual gamepad`. This covers the
 Steam Controller and the Steam Deck's built-in controls, which Steam Input cannot be turned off for, and other
@@ -350,7 +367,7 @@ own games and for non-Steam shortcuts; the log then says `input: the gamepad pau
 
 `<frame>` counts 60 Hz ticks of game time since the first frame (presented frames at 60 fps), so the title menus get the presses at the same game time at any frame limit. `@<ms>` counts milliseconds of the world clock: game time stepped since the end of the first save load (the player leaves the title screen's origin), so a timed event lands at the same game time at any frame rate and load length. A later load, such as fast travel, still shifts what follows. In a script with timed lines the untimed ones stop when the world clock starts, as the load ends at another tick in each run. Each event logs once (`input: script frame N tick T: A`). `tools/input/load_save.txt` loads the first save from the title screen.
 
-`TOTK_INPUT_RECORD=<file>` (`input_record` in `totk.ini`, or Input recording in the menu) writes the merged input in the same format, one line per button press and per stick segment: events before the world clock starts by tick, the rest timed; a button or stick held when the world clock starts is cut there and goes on as a timed event. The file replays as a script, which makes it the repro to attach to a bug report.
+`TOTK_INPUT_RECORD=<file>` (`input_record` in `totk.ini`, or Input recording in the menu) writes the merged input in the same format, one line per button press and per stick segment: events before the world clock starts by tick, the rest timed; a button or stick held when the world clock starts is cut there and goes on as a timed event. The recorder writes a `# TOTK_INPUT_RECORD world clock started` line so menu input stops on load even if you make no further inputs. The file replays as a script, which makes it the repro to attach to a bug report.
 
 In direct mouse mode the recording also writes one `MOUSE` event per consumed raw displacement. These are one-shot
 displacements rather than held stick segments. They replay without cursor capture, including with `input = none`;
@@ -360,6 +377,13 @@ lines move the right stick as the mouse would, also without cursor capture or wi
 each line (`mouse_camera` in `runtime/input.c`); spread a turn over lines a frame apart, as a real mouse moves.
 
 `TOTK_TEST_PAD=<lx>,<ly>,<rx>,<ry>` attaches an SDL virtual gamepad at start whose sticks rest at these raw SDL axis values (-32768 to 32767, down is +y), so a drifting or held stick can be tested without a controller: the values go through the gamepad mapping and `TOTK_STICK_DEADZONE` like a real pad's, and `TOTK_INPUT_RECORD` shows what reached the game.
+
+All SDL gamepad calls run on the gamepad thread (`pad_main` in `runtime/input.c`), which reads the controller every
+2 ms; the game's nn::hid poll takes the state that thread last read and never waits for SDL. SDL's device detection
+(a controller connecting or dropping, a Switch Pro Controller's handshake, HID enumeration after any device change)
+can take hundreds of milliseconds; on the game's thread it froze a frame for that long (#1768, #740).
+`TOTK_TEST_PAD_STALL=<ms>,<s>` with `TOTK_TEST_PAD` makes one update of the test gamepad take `<ms>` ms every `<s>`
+seconds, to check that no frame waits for it.
 
 ## RenderDoc capture (blocked)
 

@@ -6,8 +6,13 @@
 #include <string.h>
 
 typedef struct __attribute__((aligned(16))) Cpu {
-    uint64_t x[32];          // x0-x30 (x[31] unused; sp is separate)
-    uint64_t sp;             // 256
+    // x0-x30, then sp at 248 in x[31]'s slot: generated code addresses the Cpu from c + 128 (rt_cpu_rebase), so every
+    // general register and sp sit within an 8-bit displacement. x[31] is sp; a copy of c->x copies sp too.
+    union {
+        uint64_t x[32];
+        struct { uint64_t xlo_[31]; uint64_t sp; };   // 248
+    };
+    uint64_t _pad_sp;        // 256: sp's old slot, kept so pc and every later offset stay as they were
     uint64_t pc;             // 264: target for indirect dispatch
     uint64_t nzcv;           // 272: flags in bits 31..28
     uint64_t tpidr;          // 280
@@ -26,7 +31,7 @@ typedef struct __attribute__((aligned(16))) Cpu {
     __uint128_t v[32];       // 512
 } Cpu;
 
-_Static_assert(offsetof(Cpu, sp) == 256, "sp");
+_Static_assert(offsetof(Cpu, sp) == 248 && offsetof(Cpu, sp) == offsetof(Cpu, x[31]), "sp");
 _Static_assert(offsetof(Cpu, pc) == 264, "pc");
 _Static_assert(offsetof(Cpu, nzcv) == 272, "nzcv");
 _Static_assert(offsetof(Cpu, fpcr) == 320, "fpcr");
@@ -36,6 +41,16 @@ _Static_assert(offsetof(Cpu, fp_arg) == 384, "fp_arg");
 _Static_assert(offsetof(Cpu, v) == 512, "v");
 
 typedef void (*GuestFn)(Cpu *);
+
+// The Cpu pointer a generated function works with (recomp/gen.py fn_head: `Cpu *const c = rt_cpu_rebase(c_);`). It is
+// the same address, but clang sees it only as an opaque c_ + 128 minus 128, so it keeps c_ + 128 in a register and
+// reaches fields 0..255 (x0-x30, sp) with an 8-bit displacement instead of a 32-bit one: 3 bytes less per access.
+// Callers still pass and receive the plain pointer.
+static inline __attribute__((always_inline)) Cpu *rt_cpu_rebase(Cpu *p) {
+    char *b = (char *)p + 128;
+    __asm__("" : "+r"(b));
+    return (Cpu *)(b - 128);
+}
 
 // ---- runtime services (runtime/*.c)
 void rt_dispatch(Cpu *c);                 // call function at c->pc

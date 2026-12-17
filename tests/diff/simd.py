@@ -9,7 +9,10 @@ or QC.
 
 Adapted from LAS Recomp tools/test_simd.py @ da35b83 (MIT, Copyright (c) 2026 Peiikai).
 
-Usage: simd.py [--encodings N] [--cases K] [--seed S] [--jobs J] [--no-validity] [--filter HEX/MASK]
+--v-locals K compiles each test the way gen.py --v-locals K emits it (recomp/vlocals.py, RT_VLOCALS), so the
+register accessors of runtime/simd.h's locals path run too; the game and mod plugin builds use that path.
+
+Usage: simd.py [--encodings N] [--cases K] [--seed S] [--jobs J] [--no-validity] [--filter HEX/MASK] [--v-locals K]
 """
 import argparse
 import functools
@@ -28,6 +31,7 @@ from unicorn import arm64_const as A
 from common import BUF, BUF_SIZE, ROOT, UC_INVALID, Emu, build_harness, diff_state, dis, mnemonic, rand_fpcr, \
     rand_v, rand_x, run_harness
 from lifter import Lifter, Unsupported
+import vlocals
 
 print = functools.partial(print, flush=True)
 BASE_AREA = BUF + 0x8000
@@ -129,6 +133,7 @@ def main():
     ap.add_argument('--no-validity', action='store_true', help='skip the full validity enumeration')
     ap.add_argument('--filter', help='only encodings with (w & MASK) == VAL, as VAL/MASK in hex')
     ap.add_argument('--show', type=int, default=40)
+    ap.add_argument('--v-locals', type=int, default=0, help='gen.py --v-locals: V registers per test in locals')
     ap.add_argument('--cflags', default='-march=x86-64-v3' if platform.machine().lower() in ('amd64', 'x86_64') else '')
     args = ap.parse_args()
     r = random.Random(args.seed)
@@ -177,10 +182,16 @@ def main():
             pick[i] = (w & ~(0x7FFFF << 5)) | ((((tgt - pc) >> 2) & 0x7FFFF) << 5)
     code_bytes = struct.pack(f'<{len(pick)}I', *pick) + bytes(0x1000 + 64)
     bodies = [lifter.lift(w, CODE + 4 * i).code for i, w in enumerate(pick)]
-    work = ROOT / 'build' / 'test' / 'simd'
+    prelude = ''
+    if args.v_locals:
+        stats = Counter()
+        bodies = [vlocals.rewrite_one(b, args.v_locals, False, stats) for b in bodies]
+        prelude = '#define RT_VLOCALS 1\n'
+        print(f'v-locals {args.v_locals}: {dict(stats)}')
+    work = ROOT / 'build' / 'test' / ('simd-vloc' if args.v_locals else 'simd')
     work.mkdir(parents=True, exist_ok=True)
     t1 = time.time()
-    exe = build_harness(work, bodies, args.jobs, args.cflags)
+    exe = build_harness(work, bodies, args.jobs, args.cflags, prelude)
     print(f'compiled {len(bodies)} tests ({time.time() - t1:.0f}s)')
 
     mu = emu.mu

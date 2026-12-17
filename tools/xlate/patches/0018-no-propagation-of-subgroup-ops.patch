@@ -1,0 +1,54 @@
+--- a/src/Ryujinx.Graphics.Shader/StructuredIr/AstOptimizer.cs
++++ b/src/Ryujinx.Graphics.Shader/StructuredIr/AstOptimizer.cs
+@@ -29,6 +29,13 @@
+                         bool sideEffects = HasSideEffects(assignment.Source);
+                         bool isWorthPropagating = !sideEffects && (propVar.Uses.Count == 1 || IsWorthPropagating(assignment.Source));
+ 
++                        // TOTK: a ballot, vote or shuffle reads the set of active invocations where it runs. Propagated, it
++                        // runs again at each use, and a use inside a branch sees fewer lanes. The warp-aggregated atomic
++                        // (leader = findMSB(ballot(true)); the leader adds bitCount(ballot(true))) then added 1 per wave
++                        // instead of the wave's lane count: TotK's active camera alpha counted 4 of 44 player pixels and
++                        // faded an actor in front of Link out completely.
++                        isWorthPropagating &= !ReadsActiveLanes(assignment.Source);
++
+                         // TOTK: SPIR-V passes call arguments by pointer to a variable (StructuredProgram copies them
+                         // into temporaries); folding an expression into a call argument breaks GenerateCall.
+                         bool usedByCall = propVar.Uses.Any(u => u is AstOperation op && op.Inst == Instruction.Call);
+@@ -51,6 +58,37 @@
+             RemoveEmptyBlocks(mainBlock);
+         }
+ 
++        private static bool ReadsActiveLanes(IAstNode source)
++        {
++            if (source is not AstOperation op)
++            {
++                return false;
++            }
++
++            switch (op.Inst & Instruction.Mask)
++            {
++                case Instruction.Ballot:
++                case Instruction.Shuffle:
++                case Instruction.ShuffleDown:
++                case Instruction.ShuffleUp:
++                case Instruction.ShuffleXor:
++                case Instruction.VoteAll:
++                case Instruction.VoteAllEqual:
++                case Instruction.VoteAny:
++                    return true;
++            }
++
++            for (int index = 0; index < op.SourcesCount; index++)
++            {
++                if (ReadsActiveLanes(op.GetSource(index)))
++                {
++                    return true;
++                }
++            }
++
++            return false;
++        }
++
+         private static bool HasSideEffects(IAstNode source)
+         {
+             if (source is AstOperation op)

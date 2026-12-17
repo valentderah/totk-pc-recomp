@@ -50,7 +50,7 @@ def make_repo(base):
     shutil.copy(ROOT / 'tools' / 'worktree.py', main / 'tools' / 'worktree.py')
     (main / '.gitignore').write_text(IGNORED)
     (main / 'README.md').write_text('x\n')
-    git(main, 'init', '-b', 'main')
+    git(main, 'init', '-b', worktree.BASE_BRANCH)
     git(main, 'config', 'user.email', 't@t')
     git(main, 'config', 'user.name', 't')
     git(main, 'add', '.')

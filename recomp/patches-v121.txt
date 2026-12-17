@@ -1181,6 +1181,15 @@ set ability  TOTK_ABILITY_GUARD  1
 site ability main 1622bf0 f9400115 94c424dc            # ldr x21, [x8] -> bl page+0xf60
 site ability main 1622bf4 b4000155 aa0903f5 b4000155   # cbz x21 -> mov x21, x9; cbz x21 (x9 dead after it)
 
+# Autobuild preview of an actor build (issue #571, a blueprint holding Enemy_Ganondorf): the function at main+0xaefd34
+# ORs a bit into [[this + 0x28] + 0x880] for list entries that pass its object checks (the load at 0xaefe50, the
+# atomic write at 0xaefeb8). The pointer at this+0x28 can be null: the same function tests it at 0xaefd84, and the
+# other writers of that field test it too (0xaf01f4, 0xaf0234, 0xaf0b6c), but this one does not, and the game crashes
+# reading 0x880. With a null pointer the loop goes on to its next entry (0xaefec8), as for an entry with nothing to flag.
+# x8 is dead there: every path from 0xaefec8 loads it again or leaves the function.
+set autobuild TOTK_AUTOBUILD_GUARD 1
+site autobuild main aefe50 f9401668 f9401668 b40003c8   # ldr x8, [x19, #0x28] -> the same load; cbz x8, 0xaefec8
+
 # Sound command lists above 200 updates a second (issue #337). The game thread hands its sound commands to the audio
 # thread in lists: 16 of them, of which 4 are always held (one being filled by the game thread, the others on the audio
 # thread's side), so at most 12 wait in the command ring. The game thread submits at most one list per update

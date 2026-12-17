@@ -972,7 +972,9 @@ class SimdC:
         sf, t, rmode, opc, n, d = bits(w, 31, 1), bits(w, 22, 2), bits(w, 19, 2), bits(w, 16, 3), bits(w, 5, 5), bits(w, 0, 5)
         if opc in (6, 7):  # FMOV
             if t == 2 and sf and rmode == 1:
-                return set_reg(1, d, f'VHI64({n})') if opc == 6 else f'VHI64({d}) = {X(n)};'
+                # the write stays in the lane form: recomp/vlocals.py turns it into VLSET, while VHI64 under
+                # RT_VLOCALS reads a lane of a vector value and cannot be assigned
+                return set_reg(1, d, f'VHI64({n})') if opc == 6 else f'((sa64 *)&c->v[{d}])[1] = {X(n)};'
             if rmode or t != sf or t > 1:
                 raise Unsupported('fmov general')
             if opc == 6:

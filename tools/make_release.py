@@ -465,6 +465,24 @@ def build_sources(out, pgo):
     (out / 'VERSION').write_text(version() + '\n', encoding='utf-8')
 
 
+# RecompLauncher runs this for recomplauncher.json's "prepare": the setup without its window (installer/recomplauncher.py)
+RECOMPLAUNCHER_CMD = '''@echo off
+rem RecompLauncher's setup step (recomplauncher.json, "prepare"): the setup without its window, on game\\ in this folder.
+"%~dp0python\\python.exe" -m installer.recomplauncher %*
+exit /b %errorlevel%
+'''
+
+
+def write_recomplauncher(out):
+    """recomplauncher.json and the command its setup step runs, at the top of the release folder, where RecompLauncher
+    reads them (docs/installer.md, "RecompLauncher"). Neither goes into the build kit (KIT_ITEMS). Windows release
+    only: the AppImage writes its own recomplauncher.json (make_release_linux.py build_entry), and a
+    recomplauncher.cmd in the unpacked AppImage would be the program RecompLauncher picks for the setup step, which it
+    then runs under Proton instead of AppRun."""
+    shutil.copy2(ROOT / 'recomplauncher.json', out / 'recomplauncher.json')
+    (out / 'recomplauncher.cmd').write_text(RECOMPLAUNCHER_CMD, encoding='ascii', newline='\r\n')
+
+
 def version():
     """The port version from VERSION with the commit as build metadata: 0.1.0+973c626. The commit keeps two releases of
     one version apart, so the installer reruns the steps an earlier release made."""
@@ -623,6 +641,7 @@ def main():
     pgo = profiles()
     runtime_lib(out, llvm, pgo)
     build_sources(out, pgo)
+    write_recomplauncher(out)
     build_launcher(out, llvm)
     collect_licenses(out)
     check_folder(out)

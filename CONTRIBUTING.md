@@ -91,7 +91,9 @@ A change on the frame path, in timing or in scheduling carries these numbers, or
    `--quiet` waits until no other game or build runs. Close everything heavy on the machine. Before reading the numbers, check that each run reached the world and showed the same scene.
 5. **Report per run**: average fps, 1% low or worst frame, the number of `perf: slow frame` lines, VRAM; `tools/perf_summary.py` condenses the log. Add CPU, GPU, driver, RAM, resolution and the settings you changed.
 
-A switch toggled inside one run on a moving scene gives false results: compare whole runs. Zero new slow frames is a hard bar; an fps gain does not buy back new hitches. Background and the reasons behind each rule: [docs/pr-review-kit/02-performance.md](docs/pr-review-kit/02-performance.md).
+Beyond that, a performance pull request reports the replay and game-thread time next to the frame interval, uses a counterbalanced pair per switch (`tools/ab_series.py`) when the switch takes `ab`, and names the failure modes it ruled out. Why a frame number alone can hide a cut or a cost, and what is rejected: [docs/performance.md](docs/performance.md).
+
+A switch toggled inside one block order on a moving scene gives false results: use a counterbalanced pair or whole runs. Zero new slow frames is a hard bar; an fps gain does not buy back new hitches. Background and the reasons behind each rule: [docs/pr-review-kit/02-performance.md](docs/pr-review-kit/02-performance.md).
 
 ### Description and commits
 

@@ -1,7 +1,7 @@
 """Git worktrees for agent tasks: .worktrees/<tag> on branch task/<tag>, linked to the main checkout's ignored data.
 
-  worktree.py new <tag> [--base REF]       create the worktree and the links, print its path
-  worktree.py list                         worktrees with branch, ahead/behind main, dirty or not
+  worktree.py new <tag> [--base REF]       create the worktree (from dev by default) and the links, print its path
+  worktree.py list                         worktrees with branch, ahead/behind dev, dirty or not
   worktree.py remove <tag> [--delete-branch] [--force]
 
 A worktree holds tracked files only. build/, generated/, refs/, toolchain/, .venv/, .venv-py314/, game/, and the local
@@ -19,7 +19,8 @@ from pathlib import Path
 
 LINK_DIRS = ['build', 'generated', 'refs', 'toolchain', '.venv', '.venv-py314', 'game', '.claude', 'notes']
 LINK_FILES = ['config.local.toml', 'CLAUDE.local.md']
-MAIN_BRANCH = 'main'
+# Task branches start from and merge into dev; main moves only at a release.
+BASE_BRANCH = 'dev'
 TAG_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]*$')
 
 
@@ -122,7 +123,7 @@ def cmd_list(a):
     for w in worktrees(main):
         path = Path(w['worktree'])
         branch = w.get('branch', '(detached)').removeprefix('refs/heads/')
-        r = git(path, 'rev-list', '--left-right', '--count', f'{MAIN_BRANCH}...HEAD', check=False)
+        r = git(path, 'rev-list', '--left-right', '--count', f'{BASE_BRANCH}...HEAD', check=False)
         behind, ahead = r.stdout.split() if r.returncode == 0 else ('?', '?')
         dirty = bool(git(path, 'status', '--porcelain', check=False).stdout.strip())
         print(f'{path}  {branch}  ahead {ahead} behind {behind}  {"dirty" if dirty else "clean"}')
@@ -137,9 +138,9 @@ def cmd_remove(a):
     if git(wt, 'status', '--porcelain').stdout.strip() and not a.force:
         sys.exit(f'{wt} has uncommitted changes; commit them or pass --force')
     if a.delete_branch and not a.force:
-        merged = git(main, 'branch', '--merged', MAIN_BRANCH, '--format=%(refname:short)').stdout.split()
+        merged = git(main, 'branch', '--merged', BASE_BRANCH, '--format=%(refname:short)').stdout.split()
         if branch not in merged:
-            sys.exit(f'{branch} is not merged into {MAIN_BRANCH}; pass --force to delete it anyway')
+            sys.exit(f'{branch} is not merged into {BASE_BRANCH}; pass --force to delete it anyway')
     unlink_data(wt)
     git(main, 'worktree', 'remove', *(['--force'] if a.force else []), str(wt))
     print(f'removed {wt}')
@@ -153,7 +154,7 @@ def main():
     sub = ap.add_subparsers(dest='cmd', required=True)
     p = sub.add_parser('new')
     p.add_argument('tag')
-    p.add_argument('--base', default=MAIN_BRANCH)
+    p.add_argument('--base', default=BASE_BRANCH)
     p.set_defaults(fn=cmd_new)
     sub.add_parser('list').set_defaults(fn=cmd_list)
     p = sub.add_parser('remove')

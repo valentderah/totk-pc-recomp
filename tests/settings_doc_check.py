@@ -4,7 +4,8 @@
 
 Fails when a name of known[] (runtime/cfg.c) is in neither file, when docs/settings.md lists a name the runtime does
 not know, or when a default written in docs/settings.md differs from the one the code holds: the metas[] table of
-runtime/cfg.c or an rt_knob(name, default) call. No game files, no build.
+runtime/cfg.c or an rt_knob(name, default) call. Also fails when known[] is not one key per line in strcmp order
+without duplicates, the layout that keeps changes adding different keys off each other's lines. No game files, no build.
 """
 import re
 import sys
@@ -14,8 +15,36 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def known_names(cfg):
+    """The names of known[] in source order, duplicates kept."""
     start = cfg.index('static const char *const known[]')
-    return set(re.findall(r'"([A-Z0-9_]+)"', cfg[start:cfg.index('};', start)]))
+    return re.findall(r'"([A-Z0-9_]+)"', cfg[start:cfg.index('};', start)])
+
+
+def known_problems(cfg):
+    """known[] holds one key per line (blank and // lines aside), each key once, in strcmp order: Python compares
+    these ASCII names byte by byte, as strcmp does."""
+    lines = cfg.splitlines()
+    first = next(i for i, line in enumerate(lines) if line.startswith('static const char *const known[]'))
+    problems, seen, previous = [], set(), None
+    for number, line in enumerate(lines[first + 1:], first + 2):
+        text = line.strip()
+        if text == '};':
+            break
+        if not text or text.startswith('//'):
+            continue
+        match = re.fullmatch(r'"([A-Z0-9_]+)",\s*(//.*)?', text)
+        if not match:
+            problems.append(f'runtime/cfg.c:{number}: known[] holds one quoted key per line: {text}')
+            continue
+        name = match.group(1)
+        if name in seen:
+            problems.append(f'runtime/cfg.c:{number}: {name} is in known[] twice')
+        elif previous is not None and name < previous:
+            problems.append(f'runtime/cfg.c:{number}: {name} comes after {previous} in known[], strcmp order puts it '
+                            f'before')
+        seen.add(name)
+        previous = name
+    return problems
 
 
 def code_defaults(cfg):
@@ -33,7 +62,7 @@ def main():
     cfg = (ROOT / 'runtime' / 'cfg.c').read_text(encoding='utf-8')
     example = (ROOT / 'totk.ini.example').read_text(encoding='utf-8')
     doc = (ROOT / 'docs' / 'settings.md').read_text(encoding='utf-8')
-    known = known_names(cfg)
+    known = set(known_names(cfg))
     in_example = {name.upper() for name in re.findall(r'^#? ?([a-z][a-z0-9_]*) = ', example, re.M)}
     rows = re.findall(r'^\| `([a-z0-9_<>]+)`(?: \(default ([^)]*)\))? \|(.*)$', doc, re.M)
     in_doc = {name.upper() for name, _, _ in rows if '<' not in name}
@@ -42,8 +71,9 @@ def main():
         if '<' in name:
             in_doc |= {key.upper() for key in re.findall(r'`(bind_[a-z_]+)`', text)}
 
-    problems = [f'{name}: in runtime/cfg.c known[], described in neither totk.ini.example nor docs/settings.md'
-                for name in sorted(known - in_example - in_doc)]
+    problems = known_problems(cfg)
+    problems += [f'{name}: in runtime/cfg.c known[], described in neither totk.ini.example nor docs/settings.md'
+                 for name in sorted(known - in_example - in_doc)]
     problems += [f'{name}: in docs/settings.md, not in runtime/cfg.c known[]' for name in sorted(in_doc - known)]
     # cfg_value and the cfg_int/cfg_double/cfg_bool over it stop the game when the key is unset and metas[] has no row;
     # a line that tests cfg_get of the same key first reads it only when it is set

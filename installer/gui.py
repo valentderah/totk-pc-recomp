@@ -10,6 +10,8 @@ display's DPI (installer/dpi.py): fonts and paddings grow with the scale, so Win
     --lang en|ru|pt-BR|zh-Hans|de|fr|es|it|nl|ja|ko window language (default: the Windows display language)
     --rebuild DIR              rebuild the install folder DIR for its mods (totk.exe starts this, build-cache/rebuild.txt):
                                the run starts at once with that folder, and the game starts again when it succeeds
+    --self-update DIR [--wait-pid PID]
+                               wait for the game to exit, update its installation and relaunch on success
 """
 import argparse
 import json
@@ -41,13 +43,17 @@ from . import recent
 from . import screens
 from .guilogic import (DONE, FAILED, PENDING, RUNNING, SKIPPED, UI_LANGUAGE_LABELS, UI_LANGUAGES, Catalog, Form, Model,
                        Process, amount, default_game_language, describe_event, fsr_default, parse_line,
-                       windows_ui_language)
+                       system_dark_mode, windows_ui_language)
 
 POLL_MS = 100
 GLYPH = {PENDING: '\u25cb', RUNNING: '\u25b6', DONE: '\u2714', SKIPPED: '\u2013', FAILED: '\u2716'}
 COLOR = {PENDING: '#808080', RUNNING: '#1a5fb4', DONE: '#26a269', SKIPPED: '#808080', FAILED: '#c01c28'}
-HEADING = '#303030'  # section titles, the details link and the update line: dark grey, no accent colour
-MUTED = '#6b6b6b'    # secondary text: the details and the footer notice
+HEADING = '#e6e6e6'  # section titles, the details link and the update line
+MUTED = '#a6a6a6'    # secondary text: the details and the footer notice
+DARK_FIELD = '#303030'
+DARK_BORDER = '#3b3b3b'
+NOTICE_BG = '#3a3020'
+NOTICE_FG = '#f0cf82'
 # The window's pixels at 100%: Tk scales the fonts by itself (tk scaling), these through installer/dpi.py.
 PAD = dpi.px(14)      # padding of the window and its frames
 WRAP = dpi.px(620)    # wrap width of the long labels
@@ -76,45 +82,57 @@ def fix_tcl_paths():
                 os.environ[var] = str(tcl / lib)
 
 
-def use_sun_valley(root, ui_font):
-    """Switch the window to the light Sun Valley theme; False leaves the platform theme when it does not load.
+def use_sun_valley(root, ui_font, dark=True):
+    """Switch between the dark and light Sun Valley themes.
 
-    The theme sizes its fonts in pixels, which Tk does not scale with the display; they are turned into points (96 DPI
-    pixels * 0.75) so they grow with tk scaling like the rest of the window. Its Segoe UI Variable families exist on
-    Windows 11 only; elsewhere the fonts take `ui_font`, bold where the theme asked for Semibold. The theme's images
-    (check boxes, button and field borders) stay at their 100% pixel size.
-
-    sv.tcl answers <<ThemeChanged>> with configure_colors, whose tk_setPalette writes the theme's text and background
-    colour into every widget and into the option database, over the colours of our label styles (errors, notices,
-    muted text). The binding is dropped before the switch and the ttk half of configure_colors is done here."""
+    Sun Valley's theme files are loaded once. Switching themes afterwards only changes the active ttk theme; this avoids
+    recreating its named fonts and repeatedly converting their pixel sizes for Tk scaling.
+    """
+    loaded = getattr(root, '_sun_valley_loaded', False)
     try:
-        root.tk.call('source', str(SUN_VALLEY))
-        root.bind_class('Tk', '<<ThemeChanged>>', '')
+        if not loaded:
+            root.tk.call('source', str(SUN_VALLEY))
+            # Prevent sv.tcl's global Tk palette handler from overwriting our per-widget colours.
+            root.bind_class('Tk', '<<ThemeChanged>>', '')
         style = ttk.Style(root)
-        style.theme_use('sun-valley-light')
-        c = {k: root.tk.call('set', f'ttk::theme::sv_light::colors(-{k})') for k in ('fg', 'bg', 'disfg', 'selfg', 'selbg')}
+        theme = 'sun-valley-dark' if dark else 'sun-valley-light'
+        namespace = 'sv_dark' if dark else 'sv_light'
+        style.theme_use(theme)
+        c = {k: root.tk.call('set', f'ttk::theme::{namespace}::colors(-{k})')
+             for k in ('fg', 'bg', 'disfg', 'selfg', 'selbg')}
+        field = DARK_FIELD if dark else c['bg']
         style.configure('.', background=c['bg'], foreground=c['fg'], troughcolor=c['bg'], focuscolor=c['selbg'],
                         selectbackground=c['selbg'], selectforeground=c['selfg'], insertwidth=1, insertcolor=c['fg'],
-                        fieldbackground=c['bg'], font='SunValleyBodyFont', borderwidth=0, relief='flat')
+                        fieldbackground=field, font='SunValleyBodyFont', borderwidth=0, relief='flat')
         style.map('.', foreground=[('disabled', c['disfg'])])
+        style.configure('TFrame', background=c['bg'])
+        style.configure('TLabel', background=c['bg'], foreground=c['fg'])
+        style.configure('TEntry', fieldbackground=field, foreground=c['fg'])
+        style.configure('TCombobox', fieldbackground=field, foreground=c['fg'],
+                        selectbackground=c['selbg'], selectforeground=c['selfg'])
+        style.map('TCombobox', fieldbackground=[('readonly', field), ('disabled', field)])
+        style.configure('TCheckbutton', background=c['bg'], foreground=c['fg'])
+        style.configure('TProgressbar', background='#3b82f6' if dark else '#0078d4', troughcolor=field)
         root.configure(background=c['bg'])
-        for cls in ('TEntry', 'TCombobox'):   # config_entry_font sets this only on fields that exist at the switch
+        for cls in ('TEntry', 'TCombobox'):
             root.option_add(f'*{cls}.font', 'SunValleyBodyFont')
     except (tk.TclError, OSError):
-        return False
-    families = set(root.tk.splitlist(root.tk.call('font', 'families')))
-    for name in root.tk.splitlist(root.tk.call('font', 'names')):
-        if not str(name).startswith('SunValley'):
-            continue
-        f = tkfont.nametofont(str(name), root=root)
-        size = int(f.cget('size'))
-        if size < 0:
-            f.configure(size=round(-size * 0.75))
-        family = f.cget('family')
-        if family not in families:
-            f.configure(family=ui_font, weight='bold' if 'Semibold' in family else 'normal')
-    return True
+        return None
 
+    if not loaded:
+        families = set(root.tk.splitlist(root.tk.call('font', 'families')))
+        for name in root.tk.splitlist(root.tk.call('font', 'names')):
+            if not str(name).startswith('SunValley'):
+                continue
+            f = tkfont.nametofont(str(name), root=root)
+            size = int(f.cget('size'))
+            if size < 0:
+                f.configure(size=round(-size * 0.75))
+            family = f.cget('family')
+            if family not in families:
+                f.configure(family=ui_font, weight='bold' if 'Semibold' in family else 'normal')
+        root._sun_valley_loaded = True
+    return c
 
 class ScrollArea(ttk.Frame):
     """A screen's content scrolls while its action bar stays outside the viewport."""
@@ -183,14 +201,45 @@ class ScrollArea(ttk.Frame):
         return 'break'
 
 
+def game_exited(pid, timeout_ms=30000):
+    """Wait for the game to release its files. It may have exited before Setup opened the process."""
+    try:
+        if os.name == 'nt':
+            import _winapi
+            try:
+                handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE, False, pid)
+            except OSError as e:
+                return e.winerror == 87  # ERROR_INVALID_PARAMETER for a PID that no longer exists
+            try:
+                return _winapi.WaitForSingleObject(handle, timeout_ms) == _winapi.WAIT_OBJECT_0
+            finally:
+                _winapi.CloseHandle(handle)
+        import select
+        fd = os.pidfd_open(pid)
+        try:
+            poll = select.poll()
+            poll.register(fd, select.POLLIN)
+            return bool(poll.poll(timeout_ms))
+        finally:
+            os.close(fd)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+
+
 class App:
-    def __init__(self, root, ui_lang, layout, run_args=None, rebuild=None):
+    def __init__(self, root, ui_lang, layout, run_args=None, rebuild=None, self_update=None):
         self.root, self.layout = root, layout
         self.rebuild = rebuild           # the install folder of --rebuild, or None
+        self.self_update = self_update
         self.cat = Catalog(ui_lang)
         self.model = Model()
         self.process = None
         self.closing = False
+        self.dark_var = tk.BooleanVar(root, value=system_dark_mode())
+        self.colors = {'steps': COLOR}
+        self.scroll_areas = {}
         self.run_args = run_args or {}   # extra CLI options for tests: temp, verify
         self.log_entries = []            # events and raw lines of the run, rendered by render_log
         self.bound = []                  # (widget, option, id, params) retranslated on a language switch
@@ -216,22 +265,10 @@ class App:
         root.protocol('WM_DELETE_WINDOW', self.on_close)
         self.ui_font = 'Segoe UI' if os.name == 'nt' else 'DejaVu Sans'
         self.mono_font = 'Consolas' if os.name == 'nt' else 'DejaVu Sans Mono'
-        self.sun_valley = use_sun_valley(root, self.ui_font)
         # A read-only combobox selects its text when a value is picked (ttk::combobox::SelectEntry), which draws the
         # value as highlighted text; the pick clears that selection once ttk has made it
         root.bind_class('TCombobox', '<<ComboboxSelected>>',
                         lambda e: e.widget.after_idle(e.widget.selection_clear), add='+')
-        style = ttk.Style(root)
-        style.configure('Title.TLabel', font=(self.ui_font, 15, 'bold'))
-        style.configure('Notice.TLabel', background='#fff3cd', foreground='#664d03', padding=dpi.px(8))
-        style.configure('Err.TLabel', foreground='#c01c28')
-        style.configure('Version.TLabel', foreground='#808080')
-        style.configure('Section.TLabel', foreground=HEADING, font=(self.ui_font, 10, 'bold'))
-        style.configure('Muted.TLabel', foreground=MUTED)
-        style.configure('Link.TLabel', foreground=HEADING)
-        style.configure('Status.TLabel', foreground=HEADING)
-        style.configure('Main.TButton', padding=(dpi.px(16), dpi.px(4)))   # Start: the native button, larger
-
         top = ttk.Frame(root, padding=(PAD, PAD, PAD, 0))
         top.pack(fill='x')
         self.title = self.label(top, 'ui.title', style='Title.TLabel')
@@ -241,6 +278,9 @@ class App:
         version.pack(side='left', padx=(dpi.px(10), 0), pady=(dpi.px(6), 0))
         sw = ttk.Frame(top)
         sw.pack(side='right')
+        self.dark_toggle = ttk.Checkbutton(sw, variable=self.dark_var, command=self.toggle_theme)
+        self.bind_text(self.dark_toggle, 'text', 'ui.dark_mode')
+        self.dark_toggle.pack(side='left', padx=(0, dpi.px(8)))
         self.ui_var = tk.StringVar(value=self.cat.lang)   # the window language code; the box shows its name
         labels = [UI_LANGUAGE_LABELS[c] for c in UI_LANGUAGES]
         self.ui_box = ttk.Combobox(sw, values=labels, state='readonly', width=max(map(len, labels)) + 1)
@@ -249,8 +289,8 @@ class App:
         self.ui_box.pack(side='left')
         self.body = ttk.Frame(root, padding=PAD)
         self.body.pack(fill='both', expand=True)
-        self.scroll_areas = {}
         self.frames = {'form': self.build_form(), 'run': self.build_run(), 'finish': self.build_finish()}
+        self.apply_theme()
         self.vars['lang'].set(self.lang_label(self.lang_code))
         self.vars['dest'].trace_add('write', lambda *_: self.refresh_form())
         self.show('form')
@@ -263,10 +303,19 @@ class App:
             # recorded language). In update mode filled files are harmless: Extract.current hashes one only when its
             # size or mtime differ from the recorded ones.
             last = load_recent()
+            if self_update:
+                if Path(last.get('dest', '')) != self_update:
+                    last = {}
+                last['dest'] = str(self_update)
+                # Automatic updates keep existing optional libraries and shortcuts without opting into downloads.
+                self.dlss_var.set(False)
+                self.fsr_var.set(False)
             self.recorded = {n: last[n] for n in ('base', 'update') if n in last and not self.vars[n].get().strip()}
             for name in ('base', 'update', 'keys', 'firmware', 'dest'):
                 if name in last and not self.vars[name].get().strip():
                     self.set_prefill(name, last[name])
+            if self_update and self.form().update_mode():
+                self.start()
 
     # ---- text -----------------------------------------------------------------------------------------------------
 
@@ -306,18 +355,74 @@ class App:
         self.vars['lang'].set(self.lang_label(code))
         self.fit(shrink=True)
 
+    def apply_theme(self):
+        """Apply the selected Sun Valley theme and keep the custom Tk widgets in sync."""
+        dark = self.dark_var.get()
+        c = use_sun_valley(self.root, self.ui_font, dark=dark)
+        if c is None:
+            self.dark_var.set(False)
+            self.dark_toggle.state(['disabled'])
+            self.colors = {'steps': COLOR}
+            return
+
+        if dark:
+            steps = {PENDING: '#888888', RUNNING: '#70a7ff', DONE: '#63c78b',
+                     SKIPPED: '#888888', FAILED: '#ff7474'}
+            heading, muted = HEADING, MUTED
+            notice_bg, notice_fg = NOTICE_BG, NOTICE_FG
+            error, version = '#ff7474', '#888888'
+            field, border = DARK_FIELD, DARK_BORDER
+            log_select_bg, log_select_fg = '#315a91', '#ffffff'
+            log_focus, warning = '#70a7ff', '#e5c07b'
+        else:
+            steps = {PENDING: '#808080', RUNNING: '#1a5fb4', DONE: '#26a269',
+                     SKIPPED: '#808080', FAILED: '#c01c28'}
+            heading, muted = '#303030', '#6b6b6b'
+            notice_bg, notice_fg = '#fff3cd', '#664d03'
+            error, version = '#c01c28', '#808080'
+            field, border = c['bg'], '#d0d0d0'
+            log_select_bg, log_select_fg = c['selbg'], c['selfg']
+            log_focus, warning = '#0078d4', '#8a5a00'
+
+        self.colors = {'steps': steps}
+        style = ttk.Style(self.root)
+        style.configure('Title.TLabel', font=(self.ui_font, 15, 'bold'))
+        style.configure('Notice.TLabel', background=notice_bg, foreground=notice_fg, padding=dpi.px(8))
+        style.configure('Err.TLabel', foreground=error)
+        style.configure('Version.TLabel', foreground=version)
+        style.configure('Section.TLabel', foreground=heading, font=(self.ui_font, 10, 'bold'))
+        style.configure('Muted.TLabel', foreground=muted)
+        style.configure('Link.TLabel', foreground=heading)
+        style.configure('Status.TLabel', foreground=heading)
+        style.configure('Main.TButton', padding=(dpi.px(16), dpi.px(4)))
+
+        for area in self.scroll_areas.values():
+            area.canvas.configure(background=c['bg'])
+        warn_label = getattr(self, 'warn_label', None)
+        if warn_label is not None:
+            warn_label.configure(foreground=warning)
+        log = getattr(self, 'log', None)
+        if log is not None:
+            log.configure(background=field, foreground=c['fg'], insertbackground=c['fg'],
+                          selectbackground=log_select_bg, selectforeground=log_select_fg,
+                          highlightbackground=border, highlightcolor=log_focus)
+
+    def toggle_theme(self):
+        self.apply_theme()
+        self.fit(shrink=True)
+
     def lang_label(self, code):
         return self.cat('lang.' + code)
 
     def fill_languages(self):
         code = self.selected_lang()
-        self.lang_box.configure(values=[self.lang_label(c) for c in ini.LANGUAGES])
+        self.lang_box.configure(values=[self.lang_label(c) for c in ini.LANGUAGE_CHOICES])
         self.vars['lang'].set(self.lang_label(code))
 
     def selected_lang(self):
         """The game language code behind the combobox text (kept when it is not one of the labels)."""
         shown = self.vars['lang'].get()
-        for code in ini.LANGUAGES:
+        for code in ini.LANGUAGE_CHOICES:
             for lang in UI_LANGUAGES:
                 if shown == Catalog(lang)('lang.' + code):
                     return code
@@ -445,6 +550,11 @@ class App:
         fsr = ttk.Checkbutton(content, variable=self.fsr_var)
         self.bind_text(fsr, 'text', 'ui.fsr')
         fsr.pack(anchor='w', pady=(dpi.px(4), 0))
+        if os.name == 'nt' or sys.platform == 'linux':
+            self.desktop_var = tk.BooleanVar(value=True)
+            desktop = ttk.Checkbutton(content, variable=self.desktop_var)
+            self.bind_text(desktop, 'text', 'ui.desktop_shortcut')
+            desktop.pack(anchor='w', pady=(dpi.px(4), 0))
         # The explanations stay out of the way until asked for: a link opens them under it
         self.details_toggle = ttk.Label(content, style='Link.TLabel', cursor='hand2', takefocus=True)
         self.bind_text(self.details_toggle, 'text', 'ui.more_details')
@@ -498,10 +608,11 @@ class App:
             bar_holder.configure(height=dpi.px(22))
         self.space_label = ttk.Label(content, wraplength=WRAP, justify='left')
         self.space_label.pack(anchor='w')
-        self.warn_label = ttk.Label(content, wraplength=WRAP, justify='left', foreground='#9a6700')
+        self.warn_label = ttk.Label(content, wraplength=WRAP, justify='left')
         self.warn_label.pack(anchor='w')
         self.log_frame = ttk.Frame(content)
-        self.log = tk.Text(self.log_frame, height=10, wrap='word', state='disabled', font=(self.mono_font, 9))
+        self.log = tk.Text(self.log_frame, height=10, wrap='word', state='disabled', font=(self.mono_font, 9),
+                           relief='flat', borderwidth=0, highlightthickness=1)
         scroll = ttk.Scrollbar(self.log_frame, command=self.log.yview)
         self.log.configure(yscrollcommand=scroll.set)
         scroll.pack(side='right', fill='y')
@@ -547,7 +658,7 @@ class App:
 
     def match_prefill(self, state):
         """Prefilled base/update stay only while the chosen install recorded the same file (name and size, one stat);
-        another install would otherwise extract again from them. Fields the user touched are left alone."""
+        automatic updates also check modification times. Fields the user touched are left alone."""
         for name, value in self.recorded.items():
             if name in self.touched:
                 continue
@@ -555,8 +666,11 @@ class App:
             if state is not None:
                 known = (state.get('inputs') or {}).get(name)
                 try:
+                    stat = Path(value).stat()
                     keep = (isinstance(known, dict) and Path(value).name == known.get('name')
-                            and Path(value).stat().st_size == known.get('size'))
+                            and stat.st_size == known.get('size'))
+                    if keep and getattr(self, 'self_update', None):
+                        keep = stat.st_mtime_ns == known.get('mtime_ns')
                 except (OSError, ValueError):
                     keep = False
             want = value if keep else ''
@@ -569,8 +683,8 @@ class App:
         self.match_prefill(state)
         if state is not None:
             self.update_hint.configure(text=self.cat('ui.update_mode'))
-            recorded = ini.canonical_language(state.get('lang'))
-            if recorded in ini.LANGUAGES and not self.lang_touched:
+            recorded = ini.installed_language(form.dest.strip(), state)
+            if recorded in ini.LANGUAGE_CHOICES and not self.lang_touched:
                 self.vars['lang'].set(self.lang_label(recorded))
         else:
             self.update_hint.configure(text='')
@@ -656,12 +770,22 @@ class App:
             return
         self.model.finish(code)
         self.process = None
-        if self.rebuild and self.model.result == 'ok' and not self.closing:
+        if (self.rebuild or self.self_update) and self.model.result == 'ok' and not self.closing:
             self.start_game()
+            return
+        if self.self_update and not self.closing and self.model.error and self.model.error[0] == 'check.inputs_needed':
+            self.form_error.configure(text=self.cat('check.inputs_needed'))
+            self.show('form')
             return
         self.refresh_run()
         self.refresh_finish()
         self.show('finish')
+        if (os.name == 'nt' or sys.platform == 'linux') and not self.rebuild and not self.closing and self.model.result == 'ok':
+            from .shortcuts import create_shortcuts
+            errors = create_shortcuts(Path(self.model.dest), start_menu=True, desktop=self.desktop_var.get())
+            if errors:
+                messagebox.showwarning(self.cat('ui.title'), self.cat('ui.shortcut_warning') + '\n\n' + '\n'.join(errors),
+                                       parent=self.root)
         if self.closing:
             self.root.destroy()
 
@@ -684,7 +808,7 @@ class App:
         m = self.model
         for s, (glyph, name) in self.step_rows.items():
             state = m.states.get(s, PENDING)
-            glyph.configure(text=GLYPH[state], foreground=COLOR[state])
+            glyph.configure(text=GLYPH[state], foreground=self.colors['steps'][state])
             name.configure(text=self.cat('step.' + s) + (f'  ({self.cat("ui.state_" + state)})'
                                                           if state in (SKIPPED, FAILED) else ''),
                            font=(self.ui_font, 10, 'bold') if state == RUNNING else (self.ui_font, 10))
@@ -700,7 +824,7 @@ class App:
         else:
             text = ''
         self.phase_label.configure(text=text)
-        frac = m.fraction()
+        frac = m.fraction() if m.result is None else float(m.result == 'ok')
         if frac is None:
             if str(self.bar.cget('mode')) != 'indeterminate':
                 self.bar.configure(mode='indeterminate')
@@ -783,7 +907,7 @@ class App:
         for s in m.steps:
             state = m.states.get(s, PENDING)
             ttk.Label(self.finish_steps, text=f'{GLYPH[state]}  {self.cat("step." + s)}',
-                      foreground=COLOR[state]).pack(anchor='w')
+                      foreground=self.colors['steps'][state]).pack(anchor='w')
         if result == 'ok':
             self.open_button.state(['!disabled'])
         else:
@@ -859,7 +983,7 @@ def selftest(layout, shots=None):
     root = tk.Tk()
     root.geometry('+60+40')
     app = App(root, 'en', layout)
-    steps, mixed = [], []
+    steps, mixed, toggle_labels = [], [], []
 
     def shot(name):
         root.update()
@@ -868,9 +992,16 @@ def selftest(layout, shots=None):
             grab(root, Path(shots) / f'{name}.png')
 
     def run_all():
+        app.dark_var.set(False)
+        app.toggle_theme()
+        shot('theme-light')
+        app.dark_var.set(True)
+        app.toggle_theme()
+        shot('theme-dark')
         for lang in UI_LANGUAGES:
             app.ui_var.set(lang)
             app.switch_language()
+            toggle_labels.append(app.dark_toggle.cget('text') == app.cat('ui.dark_mode'))
             tag = lang
             app.vars['dest'].set('Z:/selftest/TotK')
             app.vars['base'].set('Z:/selftest/totk.xci')
@@ -926,7 +1057,7 @@ def selftest(layout, shots=None):
     root.after(200, run_all)
     root.after(60000, root.destroy)   # never leaves a window open
     root.mainloop()
-    return 0 if len(steps) == len(UI_LANGUAGES) and all(steps) and mixed == [False] else 1
+    return 0 if len(steps) == len(UI_LANGUAGES) and all(steps) and mixed == [False] and all(toggle_labels) else 1
 
 
 def main(argv=None):
@@ -935,16 +1066,28 @@ def main(argv=None):
     ap.add_argument('--shots', type=Path)
     ap.add_argument('--lang', choices=UI_LANGUAGES)
     ap.add_argument('--root', type=Path)
-    ap.add_argument('--rebuild', type=Path)
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument('--rebuild', type=Path)
+    mode.add_argument('--self-update', type=Path)
+    ap.add_argument('--wait-pid', type=int)
     args = ap.parse_args(argv)
+    if args.wait_pid is not None and (not args.self_update or not 0 < args.wait_pid <= 0x7fffffff):
+        ap.error('--wait-pid requires --self-update and a positive process ID')
     layout = layouts.find(args.root)
     if args.selftest:
         return selftest(layout, args.shots)
     fix_tcl_paths()
+    ui_lang = args.lang or windows_ui_language()
+    self_update = args.self_update.resolve() if args.self_update else None
+    if args.wait_pid and not game_exited(args.wait_pid):
+        cat = Catalog(ui_lang)
+        exe = self_update / ('totk.exe' if os.name == 'nt' else 'totk')
+        messagebox.showerror(cat('ui.title'), cat('compile.exe_in_use', path=str(exe)))
+        return 1
     root = tk.Tk()
     # resolved now: the game starts the build kit's rebuild with the install folder as '.' and the working folder
     rebuild = args.rebuild.resolve() if args.rebuild else None
-    App(root, args.lang or windows_ui_language(), layout, rebuild=rebuild)
+    App(root, ui_lang, layout, rebuild=rebuild, self_update=self_update)
     root.mainloop()
     return 0
 

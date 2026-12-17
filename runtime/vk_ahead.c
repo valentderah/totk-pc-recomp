@@ -115,10 +115,13 @@ void vk_ahead_init(void) {
         // goes 1 -> 2 or 3 at one update, 2 -> 3 at the next, and the report is read in state 3), by then the frame
         // wait one frame late has covered that frame. Savage Wind (BOTW reads them right after the wait) has it on Mali.
         g->queries = rt_knob("SYNC_AHEAD_QUERIES", "0");
+        g->parts = rt_knob("SYNC_AHEAD_PARTS", "1");
+        g->mask = rt_knob("SYNC_AHEAD_MASK", "1");
         rt_log("sync-ahead: in place (no shadow storage), memory %s; guards: mirror syncs staged %d, write-backs "
                "merged %d, deswizzle of rewritten textures on the CPU %d, invalidates wait for the writer %d, one-off "
-               "small targets %d, samples-passed reports %d", vk_mirror_on ? "mirror" : "import", g->msync, g->wbmerge,
-               g->deswz, g->reads, g->oneshot, g->queries);
+               "small targets %d, samples-passed reports %d; waits for the writing part %d; staged syncs past change "
+               "masks %d", vk_mirror_on ? "mirror" : "import", g->msync, g->wbmerge, g->deswz, g->reads, g->oneshot,
+               g->queries, g->parts, g->mask);
     }
     vk_ahead_on = check || (vk_ahead_g.lag && rt_knob("SYNC_AHEAD_CHECK", "0"));
     if (!vk_ahead_on) return;

@@ -140,7 +140,13 @@ typedef struct { int32_t value; } p_flag;   // TOTK: single boolean render state
 typedef struct { int32_t mode; int32_t pad; uint64_t addr; } p_render_cond;   // TOTK: SetRenderEnableConditional: mode 0 = render if the two NVNcounterData.counter values at addr / addr+16 are equal, 1 = if not equal
 typedef struct { int32_t enable; uint32_t index; } p_prim_restart;   // SetPrimitiveRestart: indexed strips restart at index
 typedef struct { float n, f; } p_depth_range;
-typedef struct { const prog_t *prog; int32_t stages; } p_bind_program;
+// A vertex, fragment or compute stage (NVN stages 0, 1, 5) of a bound program: its control section, code, code length
+// (control +0x704) and the offset of the compiler constants c1 after the code (+0x700); ctl NULL when the program has
+// none. Taken at the bind (nvn_bind_program), as the hardware takes the shader addresses into the command memory there:
+// the replay reads no program object, and a program set again after the bind leaves the commands before it alone.
+typedef struct { const uint8_t *ctl, *code; uint32_t len, c1; } p_prog_stage;
+typedef struct { const prog_t *prog; int32_t stages; uint32_t pad; uint64_t serial; p_prog_stage st[3]; } p_bind_program;
+void nvn_bind_program(p_bind_program *b, const prog_t *p, int stages);   // nvn_api_cmd.c
 typedef struct { int32_t kind; uint8_t bytes[0x18]; } p_bind_state;      // kind: 0 blend 1 color 2 chmask 3 ms 4 poly 5 ds 6 point size (float)
 typedef struct { int32_t first, n; uint32_t st[16]; } p_bind_vattr;
 typedef struct { int32_t first, n; vs_st st[16]; } p_bind_vstream;

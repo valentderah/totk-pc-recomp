@@ -1,15 +1,21 @@
 #version 450
-// Write-back merge of a VRAM mirror (vk_memory.c, wb_merge_record): copies a 32-bit word of what the GPU left in the
-// mirror into the pool's imported buffer (guest memory) only where it differs from the snapshot taken before the
-// submission's GPU work, so words the GPU did not change keep what the CPU wrote meanwhile.
-// One invocation per word of the listed ranges; ranges are sorted by their first invocation (x: word offset in the
-// mirror and imported bindings, y: word offset in the snapshot binding, z: words, w: first invocation).
+// Word merges of a VRAM mirror (vk_memory.c). One invocation per 32-bit word of the listed ranges; ranges are sorted by
+// their first invocation (x: word offset in the mirror-side binding, y: word offset in the other side's binding, z:
+// words, w: first invocation). Change-mask bit b covers the pool's word b; wbase is the pool word at x = 0.
+// - Write-back (mode 0, 1: wb_merge_record): copies a word of what the GPU left in the mirror (Post) into the pool's
+//   imported buffer (Dst, guest memory) only where it differs from the snapshot taken before the GPU work (Pre), so
+//   words the GPU did not change keep what the CPU wrote meanwhile. Mode 1 also sets the word's bit in the value's
+//   change mask.
+// - Staged sync (mode 2: stage_masked): copies the CPU's staged words (Post) into the mirror (Dst), except the words an
+//   earlier value's write-back changed (their bit in that value's change mask): the staging read guest memory before
+//   that write-back landed, and the mirror already holds those GPU words.
 layout(local_size_x = 64) in;
 layout(std430, set = 0, binding = 0) readonly buffer Post { uint post[]; };
 layout(std430, set = 0, binding = 1) readonly buffer Pre { uint pre[]; };
 layout(std430, set = 0, binding = 2) buffer Dst { uint dst[]; };
 layout(std430, set = 0, binding = 3) readonly buffer Ranges { uvec4 rng[]; };
-layout(push_constant) uniform Push { uint nranges, total; } pc;
+layout(std430, set = 0, binding = 4) buffer Mask { uint mask[]; };
+layout(push_constant) uniform Push { uint nranges, total, mode, wbase; } pc;
 
 void main() {
     uint i = gl_GlobalInvocationID.x;
@@ -21,7 +27,14 @@ void main() {
         else hi = m;
     }
     uvec4 r = rng[lo];
-    uint k = i - r.w;
-    uint v = post[r.x + k];
-    if (v != pre[r.y + k]) dst[r.x + k] = v;
+    uint k = i - r.w, x = r.x + k, b = pc.wbase + x;
+    if (pc.mode == 2u) {
+        if ((mask[b >> 5] & (1u << (b & 31u))) == 0u) dst[x] = post[r.y + k];
+        return;
+    }
+    uint v = post[x];
+    if (v != pre[r.y + k]) {
+        dst[x] = v;
+        if (pc.mode == 1u) atomicOr(mask[b >> 5], 1u << (b & 31u));
+    }
 }
