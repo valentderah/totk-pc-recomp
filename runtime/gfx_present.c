@@ -642,12 +642,20 @@ static int build_swapchain(void) {
     VkExtent2D ext = caps.currentExtent.width != UINT32_MAX ? caps.currentExtent
                                                             : (VkExtent2D){(uint32_t)cw, (uint32_t)ch};
     if (!ext.width || !ext.height) return 0;
+    // Read the full surface format list rather than capping at 64: NVIDIA lists each format per colour space and
+    // HDR10 pairs appear late (from mkw-recomp, runtime/gfx/nvn/host/gfx_present.c, create_swapchain).
     uint32_t nf = 0;
-    vkGetPhysicalDeviceSurfaceFormatsKHR(c->phys, g_surface, &nf, NULL);
-    VkSurfaceFormatKHR fmts[64];
-    if (nf > 64) nf = 64;
-    vkGetPhysicalDeviceSurfaceFormatsKHR(c->phys, g_surface, &nf, fmts);
-    if (!nf) return 0;
+    if (vkGetPhysicalDeviceSurfaceFormatsKHR(c->phys, g_surface, &nf, NULL) != VK_SUCCESS || !nf) return 0;
+    VkSurfaceFormatKHR *fmts = malloc((size_t)nf * sizeof *fmts);
+    if (!fmts) {
+        rt_log("gfx: out of memory for %u surface formats", nf);
+        return 0;
+    }
+    VkResult fr = vkGetPhysicalDeviceSurfaceFormatsKHR(c->phys, g_surface, &nf, fmts);
+    if ((fr != VK_SUCCESS && fr != VK_INCOMPLETE) || !nf) {
+        free(fmts);
+        return 0;
+    }
     // UNORM: the blit writes the bytes the game wrote (no sRGB encode). TOTK_HDR: HDR10 when the surface offers it.
     VkSurfaceFormatKHR sf = fmts[0];
     int hdr = vk_hdr_surface_format(fmts, nf, &sf), found = hdr;
@@ -655,6 +663,7 @@ static int build_swapchain(void) {
         if (fmts[i].format == VK_FORMAT_B8G8R8A8_UNORM && fmts[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) { sf = fmts[i]; found = 1; }
     for (uint32_t i = 0; i < nf && !found; i++)
         if (fmts[i].format == VK_FORMAT_R8G8B8A8_UNORM && fmts[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) { sf = fmts[i]; found = 1; }
+    free(fmts);
     // Frame generation's pair holds two images acquired at once (the generated picture's blit waits while the game's
     // frame is blitted): one image more, while frame_gen names a generator
     int fg_images = vk_fg_engine() != VK_FG_OFF;
@@ -1103,8 +1112,8 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
                         .pSignalSemaphoreInfos = &sig};
     vk_queue_lock();
     r = vkQueueSubmit2(c->gfx_queue, 1, &si, g_fence[slot]);
-    vk_queue_unlock();
     if (r == VK_SUCCESS) {
+        vk_queue_unlock();
         __atomic_store_n(&g_src[slot].img, (uint64_t)(uintptr_t)src, __ATOMIC_RELAXED);
         __atomic_store_n(&g_src[slot].frame, (uint64_t)g_frame, __ATOMIC_RELAXED);
         __atomic_store_n(&g_src[slot].tl_after, vk_sync_issued() + 1, __ATOMIC_RELAXED);
@@ -1116,11 +1125,21 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
         done = 1;
         if (!defer) flip_locked();
     } else {
+        // vkResetFences ran before the submit; drain g_acquire[slot] and signal g_fence[slot] with an empty submit
+        // so the next use of slot does not hang on an unsignalled fence or reuse a wait-pending semaphore.
+        VkSubmitInfo2 recover = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
+                                 .waitSemaphoreInfoCount = 1,
+                                 .pWaitSemaphoreInfos = &wait};
+        VkResult rr = vkQueueSubmit2(c->gfx_queue, 1, &recover, g_fence[slot]);
+        vk_queue_unlock();
+        g_th_pending[slot] = 0;
+        plat_xchg32(&g_dirty, 1);
         vk_device_fault_report(r);
-        rt_log("gfx: present submit failed (%d)", (int)r);
+        if (rr != VK_SUCCESS) vk_device_fault_report(rr);
+        rt_log("gfx: present submit failed (%d; recovery submit %d)", (int)r, (int)rr);
     }
     g_frame++;
-    if (cap) {
+    if (done && cap) {
         vkWaitForFences(c->device, 1, &g_fence[slot], VK_TRUE, 5000000000ull);
         vmaInvalidateAllocation(c->vma, g_cap_alloc, 0, VK_WHOLE_SIZE);
         g_cap_w = (int)g_sc_ext.width;

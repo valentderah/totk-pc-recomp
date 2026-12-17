@@ -4513,6 +4513,11 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
     want[0] = w2[0], want[1] = w2[1];
     D->BS.dirty_pass2++;
     }
+    // A pipeline without fragment bindings (no fragment shader: depth, shadow and capture passes) has an empty set 1 that
+    // the loop above never reaches, so d0[1] stayed 0, set 0's size (d0[1] - d0[0]) came out 0 in the bind loop below and
+    // set 0 was neither pushed nor bound: the draw read the descriptors of the draw before it, under another layout.
+    // The empty set 1 starts where the descriptors end.
+    if (n_sets == 2 && lo[1] >= nb) d0[1] = nd;
     if (why) bw_sets(ex, info, d, d0, nd, n_sets, lo, hi);
     if (fbuilt) {
         D->RS.frec = 0, D->RS.fvol = D->RS.volatile_;
