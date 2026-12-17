@@ -63,6 +63,7 @@ enum { REQ_NONE, REQ_SAVE, REQ_LOAD };
 static volatile int32_t g_request;   // REQ_*, set by the keys or a script, taken by quicksave_guest
 static int saving;                   // 1 waiting for the commit of the requested autosave, 2 copying it
 static uint32_t commits_before;
+static int poll_mode;
 static uint64_t save_started;
 static uint64_t req_flags;           // the request flags' byte AUTOSAVE_REQ set, 0 when the game had set it already
 
@@ -71,6 +72,14 @@ static PlatMutex qs_lock = PLAT_MUTEX_INIT;          // the pad-reading thread t
 
 // The copy worker clears saving outside qs_lock once the slot and its note are published.
 static int save_state(void) { return __atomic_load_n(&saving, __ATOMIC_ACQUIRE); }
+
+// A profile restart must also wait for the quick save copy, which can outlive the game's commit.
+int quicksave_saving(void) {
+    if (!plat_mutex_trylock(&qs_lock)) return 1;
+    int pending = save_state() || __atomic_load_n(&g_request, __ATOMIC_RELAXED) == REQ_SAVE;
+    plat_mutex_unlock(&qs_lock);
+    return pending;
+}
 
 static int key_id(const char *name) {
     for (int k = KEY_A; k < KEY_COUNT; k++)
@@ -181,6 +190,7 @@ static void save_start(Cpu *c) {
     }
     if (timer > 0) rt_log("quicksave: the game's autosave wait (%.0f s left) skipped", timer);
     char slot[64];
+    poll_mode = rt_knob("QUICKSAVE_POLL", "1");
     commits_before = fs_save_commits(slot, sizeof slot);
     uint64_t flags = LD64(mgr + REQ_FLAGS) + 5;
     if (!readable(flags, 1)) { say(UI_QS_FAILED, "quicksave", "the AutoSaveMgr has no request flags"); return; }
@@ -214,7 +224,14 @@ static void copy_main(void *arg) {
 static void save_wait(void) {
     if (save_state() != 1) return;   // 2: the copy runs
     char slot[64];
-    uint32_t n = fs_save_commits(slot, sizeof slot);
+    uint32_t n;
+    // A commit holds tx_lock across file flushes and rename retries. Let the next pad read check the
+    // result before applying the timeout: the requested save may already be on disk.
+    if (RT_KNOB_ON(poll_mode)) {
+        if (!fs_save_try_commits(&n, slot, sizeof slot)) return;
+    } else {
+        n = fs_save_commits(slot, sizeof slot);
+    }
     if (n == commits_before || !slot[0]) {
         // The game can take the request and still hold the autosave back (a fight in the Depths did): quick save then
         // takes its request back, so the game does not save some time later on its own, and says so

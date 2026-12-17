@@ -70,7 +70,8 @@ def main():
     lo = int(sys.argv[2]) if len(sys.argv) > 2 else 1560
     hi = int(sys.argv[3]) if len(sys.argv) > 3 else 10**9
     fr, fps, mx, gpu, vram, ram, bound = None, [], [], [], [], [], {}
-    frame_counts = []
+    frame_counts, gpu_counts = [], []
+    interval_frame = None
     dirty, dframes, dlast = [], [], None
     for line in open(sys.argv[1], encoding='utf-8', errors='replace'):
         if line.startswith('run_game:'):
@@ -87,6 +88,7 @@ def main():
         elif m := PERF.search(line):
             f = int(m[1])
             if lo < f <= hi:
+                interval_frame = f
                 fps.append(float(m[4]))
                 count = FRAME_COUNT.search(line)
                 frame_counts.append(int(count[1]) if count else 60)   # assume full windows when older logs omit the count
@@ -97,6 +99,8 @@ def main():
             if lo < f <= hi:
                 if m[2]:
                     gpu.append(float(m[2]))
+                    # perf_gpu_line divides busy time by the preceding interval's frame count.
+                    gpu_counts.append(frame_counts[-1] if f == interval_frame else 60)
                 if m[5]:
                     vram.append((float(m[5]), float(m[6])))
                 ram.append((float(m[7]), float(m[8])))
@@ -118,8 +122,11 @@ def main():
         print(f'SUMMARY frames {lo}-{hi}: mean fps {mean_fps:.1f}, min window fps {min(fps):.1f}, '
               f'max frame {max(mx):.1f} ms')
     if ram:
-        g = f'gpu mean {statistics.mean(gpu):.2f} ms' if gpu else 'gpu n/a'
-        v = f'vram max {max(u for u, _ in vram):.0f} of {vram[-1][1]:.0f} MiB' if vram else 'vram n/a'
+        g = f'gpu mean {statistics.fmean(gpu, weights=gpu_counts):.2f} ms' if gpu else 'gpu n/a'
+        v = 'vram n/a'
+        if vram:
+            used, budget = max(vram, key=lambda sample: sample[0])
+            v = f'vram max {used:.0f} of {budget:.0f} MiB'
         b = ', '.join(f'{k} {n}' for k, n in sorted(bound.items()))
         print(f'SUMMARY gpu: {g}, {v}, ram ws max {max(w for w, _ in ram):.0f} MiB, '
               f'private max {max(p for _, p in ram):.0f} MiB; bound windows: {b}')

@@ -25,6 +25,8 @@ float opt_bottom(void);
 void opt_custom_item(const char *id, const char *description);
 // The next page's first row takes the controller's cursor (opening the menu, switching tabs).
 void opt_focus_first(void);
+// Reopening the menu: the row that had the cursor takes it again, scrolled into view; the first row if none did.
+void opt_focus_restore(void);
 // The row of key (or button id) takes the cursor, scrolled into view, when it is next drawn.
 void opt_focus_key(const char *key);
 // The next row is greyed out like one the environment fixes, with note under its label and in its description.
