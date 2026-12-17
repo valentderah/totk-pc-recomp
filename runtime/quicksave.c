@@ -95,7 +95,9 @@ static int key_setting(const char *var, const char *ini) {
 }
 
 // The keys are read with the switch, so with it off nothing is logged
-int quicksave_on(void) {
+static PlatMutex config_lock = PLAT_MUTEX_INIT;
+
+static int quicksave_on_locked(void) {
     static unsigned seen = ~0u;
     static int on;
     unsigned v = cfg_version();
@@ -117,6 +119,13 @@ int quicksave_on(void) {
     return on;
 }
 
+int quicksave_on(void) {
+    plat_mutex_lock(&config_lock);
+    int on = quicksave_on_locked();
+    plat_mutex_unlock(&config_lock);
+    return on;
+}
+
 void quicksave_request(int load) {
     if (!quicksave_on()) return;
     plat_cas32(&g_request, load ? REQ_LOAD : REQ_SAVE, REQ_NONE);
@@ -124,11 +133,15 @@ void quicksave_request(int load) {
 
 void quicksave_keys(uint8_t *down, int act) {
     static int held_s, held_l;
-    int s = save_key && down[save_key], l = load_key && down[load_key];
-    if (act && s && !held_s) quicksave_request(0);
-    if (act && l && !held_l) quicksave_request(1);
+    plat_mutex_lock(&config_lock);
+    int sk = save_key, lk = load_key;
+    int s = sk && down[sk], l = lk && down[lk];
+    int save = act && s && !held_s, load = act && l && !held_l;
     held_s = s, held_l = l;
-    down[save_key] = down[load_key] = 0;   // KEY_NONE is slot 0, never a key
+    plat_mutex_unlock(&config_lock);
+    if (save) quicksave_request(0);
+    if (load) quicksave_request(1);
+    down[sk] = down[lk] = 0;   // KEY_NONE is slot 0, never a key
 }
 
 // Why play is not at a point where quick save or load may start, NULL when it is
@@ -266,7 +279,13 @@ static struct {
     char focus[48];
 } m;
 
-int quicksave_busy(void) { return m.state != ST_IDLE; }
+// Readers that miss qs_lock must never inspect the state machine mid-transition.
+// Keep the last completed poll available without waiting for the guest work under qs_lock.
+static PlatMutex snapshot_lock = PLAT_MUTEX_INIT;
+static int poll_active, poll_busy;
+static uint64_t poll_until, poll_bit;
+
+int quicksave_busy(void) { return __atomic_load_n(&poll_busy, __ATOMIC_ACQUIRE); }
 
 static void enter(int state, uint64_t now) { m.state = state, m.state_at = now, m.tries = 0; }
 
@@ -439,13 +458,24 @@ static int poll_locked(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx,
 }
 
 int quicksave_poll(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
-    if (!m.reading && m.state == ST_IDLE && __atomic_load_n(&g_request, __ATOMIC_RELAXED) != REQ_LOAD) return 0;
+    if (!__atomic_load_n(&poll_active, __ATOMIC_ACQUIRE) && __atomic_load_n(&g_request, __ATOMIC_RELAXED) != REQ_LOAD) return 0;
     if (!plat_mutex_trylock(&qs_lock)) {   // another pad read steps it: this one gets the same presses
-        if (m.state == ST_IDLE) return 0;
-        *buttons = plat_now_ms() < m.press_until ? m.press_bit : 0, *lx = *ly = *rx = *ry = 0;
+        plat_mutex_lock_shared(&snapshot_lock);
+        int busy = quicksave_busy();
+        uint64_t until = poll_until, bit = poll_bit;
+        plat_mutex_unlock_shared(&snapshot_lock);
+        if (!busy) return 0;
+        *buttons = plat_now_ms() < until ? bit : 0;
+        *lx = *ly = *rx = *ry = 0;
         return 1;
     }
     int r = poll_locked(buttons, lx, ly, rx, ry);
+    plat_mutex_lock(&snapshot_lock);
+    poll_until = m.press_until;
+    poll_bit = m.press_bit;
+    __atomic_store_n(&poll_busy, m.state != ST_IDLE, __ATOMIC_RELEASE);
+    __atomic_store_n(&poll_active, m.reading || m.state != ST_IDLE, __ATOMIC_RELEASE);
+    plat_mutex_unlock(&snapshot_lock);
     plat_mutex_unlock(&qs_lock);
     return r;
 }
