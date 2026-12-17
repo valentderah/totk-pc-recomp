@@ -4,7 +4,7 @@
 # Copyright (c) 2026 Peiikai), drawn here in TotK's greys.
 # The bodies and the places of the controls: the Xbox Series controller's are traced from Kjaskren's photo "Black Xbox
 # Controller" (CC0 1.0, https://commons.wikimedia.org/wiki/File:Black_Xbox_Controller.jpg), the DualSense's and the
-# Steam Deck's from the contributor's own photos. The Steam Controller's are our own arrangement, not measured.
+# Steam Deck's from the contributor's own photos. The Steam Controller's outline and controls are traced off our own photos of one.
 """The Controls page's controller picture for the device in use: the Steam Deck, an Xbox controller, a DualSense or a
 Steam Controller drawn in the style of TotK's own (Controller_Pro of the Common layout archive: a flat dark body,
 lighter controls, a dark outline about 3 texels wide, on a transparent background, 580 x 340), for
@@ -487,28 +487,104 @@ PS5 = (ps5, FIT, {
     {'CrossKey': 72, 'ABXY': 91})
 
 
+# The Steam Controller (2026), traced off a straight-down photo of one (levelled; its left and right halves averaged,
+# the inner edges of the grips from the right one, as the left lies in a shadow) in the picture's coordinates, as the
+# other devices are: the controller and its bumpers fill the box's height (73 % of TotK's box in its width: it is
+# 1.37 times as wide as tall, the box 1.44), centred on x = 289.5. Its controls are measured off the same photo and
+# drawn with the same parts as the Pro Controller's.
+def _chaikin(poly, rounds):
+    """Chaikin's corner cutting on a closed polygon: each pass replaces every corner by two points a quarter and three
+    quarters along its edges, so the grips' straight runs become smooth curves without moving the outline much."""
+    for _ in range(rounds):
+        out = []
+        n = len(poly)
+        for i in range(n):
+            (ax, ay), (bx, by) = poly[i], poly[(i + 1) % n]
+            out.append((0.75 * ax + 0.25 * bx, 0.75 * ay + 0.25 * by))
+            out.append((0.25 * ax + 0.75 * bx, 0.25 * ay + 0.75 * by))
+        poly = out
+    return poly
+
+
+# The flat top, its rounded corners under the bumpers, the sides widening to the grips (widest 406.6 across, at
+# y 232-244), the grips' round ends (lowest at y 321.3) and the flat-floored notch between them (y 262.7)
+STEAM_OUTLINE_CORNERS = [
+    (289.5, 25.3), (249.8, 25.6), (218.0, 26.4), (182.3, 28.1), (171.8, 29.1), (162.1, 30.4), (153.3, 32.3),
+    (145.6, 34.9), (139.6, 38.1), (135.1, 41.6), (128.1, 49.1), (123.1, 57.0), (121.4, 61.0), (113.4, 84.8),
+    (102.7, 124.5), (97.2, 148.4), (92.3, 172.2), (88.1, 203.9), (86.4, 223.8), (86.2, 231.7), (86.4, 251.6),
+    (87.6, 267.5), (90.2, 279.4), (92.7, 287.3), (96.1, 295.2), (100.8, 303.2), (104.3, 307.1), (110.7, 312.8),
+    (116.7, 316.5), (125.9, 319.6), (130.7, 320.5), (140.2, 321.3), (145.0, 320.9), (149.7, 319.6), (154.3, 317.3),
+    (162.7, 311.2), (166.1, 308.0), (168.7, 304.8), (170.6, 301.6), (177.6, 285.7), (184.3, 273.0), (186.9, 269.8),
+    (190.5, 266.8), (195.2, 264.4), (205.3, 263.1), (289.5, 262.7), (373.7, 263.1), (383.8, 264.4), (388.5, 266.8),
+    (392.1, 269.8), (394.7, 273.0), (401.4, 285.7), (408.4, 301.6), (410.3, 304.8), (412.9, 308.0), (416.3, 311.2),
+    (424.7, 317.3), (429.3, 319.6), (434.0, 320.9), (438.8, 321.3), (448.3, 320.5), (453.1, 319.6), (462.3, 316.5),
+    (468.3, 312.8), (474.7, 307.1), (478.2, 303.2), (482.9, 295.2), (486.3, 287.3), (488.8, 279.4), (491.4, 267.5),
+    (492.6, 251.6), (492.8, 231.7), (492.6, 223.8), (490.9, 203.9), (486.7, 172.2), (481.8, 148.4), (476.3, 124.5),
+    (465.6, 84.8), (457.6, 61.0), (455.9, 57.0), (450.9, 49.1), (443.9, 41.6), (439.4, 38.1), (433.4, 34.9),
+    (425.7, 32.3), (416.9, 30.4), (407.2, 29.1), (396.7, 28.1), (361.0, 26.4), (329.2, 25.6),
+]
+STEAM_OUTLINE = _chaikin(STEAM_OUTLINE_CORNERS, 2)
+# The left bumper: a low crescent over the top corner, rising about 5 texels above the body (its lower edge lies under
+# the body); the right one is its mirror image
+STEAM_BUMPER = _chaikin([
+    (194.2, 27.1), (190.2, 24.9), (182.3, 23.5), (176.4, 23.3), (170.4, 23.7), (162.5, 24.7), (152.5, 26.9),
+    (147.8, 29.3), (142.6, 32.4), (137.4, 38.4), (135.5, 41.2), (140.6, 43.5), (158.5, 36.8), (186.3, 31.6),
+], 2)
+STEAM_BUMPER_R = [(579 - x, y) for x, y in STEAM_BUMPER]
+STEAM_PAD_TILT = 8.7   # degrees each trackpad is turned, the left clockwise, the right the other way (as measured)
+
+
+def rounded_poly(cx, cy, hw, hh, r, deg):
+    """A rounded rectangle centred on (cx, cy), half sizes hw x hh, corner radius r, turned by deg (clockwise on
+    screen)."""
+    c, s = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+    pts = []
+    for ex, ey, a0 in ((hw - r, hh - r, 0), (-(hw - r), hh - r, 90), (-(hw - r), -(hh - r), 180),
+                       (hw - r, -(hh - r), 270)):
+        for k in range(7):
+            a = math.radians(a0 + 90 * k / 6)
+            x, y = ex + r * math.cos(a), ey + r * math.sin(a)
+            pts.append((cx + x * c - y * s, cy + x * s + y * c))
+    return pts
+
+
 def steam(p):
-    """The Steam Controller (2026): the Steam Deck's controls without its screen, in a controller's body: the d-pad and
-    the face buttons high on the outside, the sticks inboard of them, a square trackpad under each stick; View and Menu
-    at the top centre, the Steam button and the ... button between the trackpads; the bumpers over the top edge."""
-    p.paint(p.box(176, 34, 40, 10, 9), DARK), p.paint(p.box(400, 34, 40, 10, 9), DARK)   # the bumpers, behind the top
-    p.body([p.box(288, 116, 192, 88, 58), p.seg(140, 150, 160, 236, 40), p.seg(436, 150, 416, 236, 40)], 30,
-           p.ellipse(288, 268, 92, 74))
-    dpad(p, 146, 82), stick(p, 214, 88), trackpad(p, 204, 156)
-    for x, y, t in ((430, 69, 'Y'), (417, 82, 'X'), (443, 82, 'B'), (430, 95, 'A')):
-        face_button(p, x, y, t)
-    stick(p, 362, 88), trackpad(p, 372, 156)
-    pill(p, 258, 58, 6, 4), pill(p, 318, 58, 6, 4)   # View, Menu
-    p.paint(p.box(288, 118, 13, 5.5, 2.5), BUTTON)   # Steam
-    p.paint(p.box(288, 138, 9, 4, 2), BUTTON)   # ...
-    for i in (-1, 0, 1):
-        p.paint(p.circle(288 + i * 3.5, 138, 1), MARK)
+    """The Steam Controller (2026): the d-pad and the face buttons high on the outside, the sticks above two square
+    trackpads, the Steam button at the top centre between the sticks, View and Menu either side of it, and the ...
+    button between the trackpads; the bumpers over the top corners."""
+    for poly in (STEAM_BUMPER, STEAM_BUMPER_R):
+        fill_polys(p, [poly], OUTLINE), fill_polys(p, [_inset(poly, 2.5)], 72)
+    traced_body(p, STEAM_OUTLINE)
+    # the trackpads are square, turned in opposite directions, as on the controller
+    for x, deg in ((207.0, STEAM_PAD_TILT), (372.0, -STEAM_PAD_TILT)):
+        fill_polys(p, [rounded_poly(x, 193.4, 46.0, 47.3, 8, deg)], OUTLINE)
+        fill_polys(p, [rounded_poly(x, 193.4, 44.0, 45.3, 6, deg)], PAD)
+    pro_stick(p, 226.8, 109.8, 29), pro_stick(p, 352.2, 109.8, 29)
+    steam_dpad(p, 158.7, 81.9)
+    for x, y, t in ((422.3, 56.6, 'Y'), (397.5, 80.6, 'X'), (447.1, 80.6, 'B'), (422.3, 104.6, 'A')):
+        pro_face(p, x, y, t, r=11.2)
+    small_button(p, 289.5, 80.1, 12.7)   # the Steam button
+    pill_button(p, 213.3, 51.5, 11.9, 3.4), pill_button(p, 365.7, 51.5, 11.9, 3.4)   # View, Menu
+    pill_button(p, 289.5, 193.6, 16.3, 5.5)   # ...
+    for dx in (-5, 0, 5):
+        p.paint(p.circle(289.5 + dx, 193.6, 1.2), MARK)
 
 
-STEAM = (steam, (100, 24, 476, 276), {
-    'ZL': (160, 30), 'ZR': (416, 30), 'L': (190, 36), 'R': (386, 36), 'Minus': (258, 58), 'Plus': (318, 58),
-    'LStick': (214, 88), 'RStick': (362, 88), 'CrossKey': (146, 82), 'ABXY': (430, 82)},
-    {'CrossKey': 34, 'ABXY': 41})
+def steam_dpad(p, x, y):
+    """The d-pad: a plus of broad, round-ended arms."""
+    p.paint(p.box(x, y, 32.6, 11.9, 4.5), OUTLINE), p.paint(p.box(x, y, 11.9, 32.6, 4.5), OUTLINE)
+    p.paint(p.box(x, y, 30.6, 9.9, 3.5), BUTTON), p.paint(p.box(x, y, 9.9, 30.6, 3.5), BUTTON)
+    for dx, dy in ((0, -21), (0, 21), (-21, 0), (21, 0)):
+        p.paint(p.circle(x + dx, y + dy, 2.2), 72)
+
+
+STEAM = (steam, FIT, {
+    'ZL': (152.5, 29.7), 'ZR': (426.5, 29.7),
+    'L': (176.4, 25.8), 'R': (402.6, 25.8),
+    'Minus': (213.3, 51.5), 'Plus': (365.7, 51.5),
+    'LStick': (226.8, 109.8), 'RStick': (352.2, 109.8), 'CrossKey': (158.7, 81.9), 'ABXY': (422.3, 80.6)},
+    {'CrossKey': 65, 'ABXY': 76})
+
 
 DEVICES = {'deck': DECK, 'xbox': XBOX, 'ps5': PS5, 'steam': STEAM}
 
@@ -526,8 +602,8 @@ DETAIL = {
              'South': (415, 142), 'Home': (290, 61), 'Capture': (290, 135)},
     'ps5': {**_dpad_arms(158, 97, 22), 'North': (422, 65), 'West': (390, 97), 'East': (454, 97),
             'South': (422, 129), 'Home': (290, 154), 'Capture': (290, 97)},
-    'steam': {**_dpad_arms(146, 82, 10.5), 'North': (430, 69), 'West': (417, 82), 'East': (443, 82),
-              'South': (430, 95), 'Home': (288, 118), 'Capture': (288, 138)},
+    'steam': {**_dpad_arms(158.7, 81.9, 21), 'North': (422.3, 56.6), 'West': (397.5, 80.6), 'East': (447.1, 80.6),
+              'South': (422.3, 104.6), 'Home': (289.5, 80.1), 'Capture': (289.5, 193.6)},
 }
 
 
