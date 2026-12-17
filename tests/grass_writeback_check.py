@@ -35,6 +35,7 @@ static uint64_t vk_sync_fence_done(void) { return completed; }
 #define wb_cfg_init() ((void)0)
 #define wb_note(e, kind) ((void)0)
 #define eager_sweep(fence) ((void)0)
+#define vk_texture_jobs_wait() ((void)0)
 #define perf_count(kind) ((void)0)
 #define vk_ahead_small(addr, fence) ((void)0)
 #define rt_fatal(msg) abort()
