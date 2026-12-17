@@ -329,6 +329,9 @@ static void flip_main(void *arg) {
         FlipJob fj = fjob;
         fpending = 0;
         fbusy = 1;
+        // fwait_gpu tracks the currently running job's phase-1 GPU wait; setting it here when popping fj ensures
+        // finishing frame N never clobbers frame N+1's fwait_gpu.
+        fwait_gpu = fj.pair;
         plat_cond_broadcast(&fcv);
         plat_mutex_unlock(&fl);
         flip_run(&fj);
@@ -398,7 +401,6 @@ static void present_main(void *arg) {
             plat_mutex_lock(&fl);
             fjob = fj;
             fpending = 1;
-            fwait_gpu = pair;
             plat_cond_broadcast(&fcv);
             plat_mutex_unlock(&fl);
         }
@@ -474,7 +476,7 @@ static void present_image(const tex_t *t, const int crop[4], uint64_t at_ns, uin
     p_queued++;
     plat_cond_broadcast(&pcv);
     plat_mutex_unlock(&pl);
-    if (rdoc_active()) { vk_present_drain(); rdoc_after_present(frame); }
+    if (rdoc_active()) { vk_present_drain(); flip_drain(); rdoc_after_present(frame); }
 }
 
 // ---- Asynchronous replay
@@ -891,7 +893,7 @@ static uint64_t vk_be_submit(const uint64_t *handles, int n) {
     }
     return replay_enqueue(&it);
 }
-static void vk_be_finish(void) { vk_sync_start(); replay_drain(DR_FINISH); vk_present_drain(); vk_sync_finish(); }
+static void vk_be_finish(void) { vk_sync_start(); replay_drain(DR_FINISH); vk_present_drain(); flip_drain(); vk_sync_finish(); }
 static int replay_check(void) {
     static int on = -1;
     if (on < 0) {
@@ -1055,9 +1057,9 @@ const GfxBackend gfx_vulkan_backend = {
 
 void vk_backend_shutdown(void) {
     replay_drain(DR_FINISH);
-    gfx_exit_log();
     vk_present_drain();
     flip_drain();
+    gfx_exit_log();
     vk_sync_shutdown();
     vk_mem_shutdown();
     vk_shutdown();
