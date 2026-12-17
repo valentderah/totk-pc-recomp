@@ -102,6 +102,7 @@ static nvn_hmap samplers = {.klen = sizeof(samp_par)};
 static int nreleased;
 static uint64_t rel_bytes_total;   // own memory of the released entries
 static Tex *rel_head, *rel_tail;   // released entries in release order (sweep_released drops from the head)
+static Tex *rel_scan;              // cursor into rel_head..rel_tail for skipping GPU-written entries in sweep_released
 static uint64_t n_uploads, n_reuploads;
 // Re-uploads since the last perf line (tex_lock): all, and those of textures a WriteTexels wrote since their last upload.
 static uint64_t ru_n, ru_bytes, ru_ns, ru_wt_n, ru_wt_bytes, ru_wt_ns;
@@ -605,6 +606,7 @@ static void own_remove(Tex *e) {
 static uint64_t own_bytes(const Tex *e);
 
 static void rel_append(Tex *e) {
+    if (!rel_scan) rel_scan = e;
     e->rel_bytes = own_bytes(e);
     rel_bytes_total += e->rel_bytes;
     e->rel_next = NULL;
@@ -615,6 +617,7 @@ static void rel_append(Tex *e) {
 }
 
 static void rel_unlink(Tex *e) {
+    if (rel_scan == e) rel_scan = e->rel_next;
     rel_bytes_total -= e->rel_bytes;
     e->rel_bytes = 0;
     if (e->rel_prev) e->rel_prev->rel_next = e->rel_next;
@@ -702,12 +705,19 @@ static void destroy_tex(Tex *e) {
 }
 
 // Released entries with another descriptor at the same address are replaced; past RELEASED_MAX released entries the
-// oldest one goes at each release (it comes back on demand, a mirrored one re-uploaded from its storage). TotK
-// finalizes and initializes transient textures every frame, so a released entry is mostly taken back within frames.
+// oldest recreatable one goes first (it comes back on demand, a mirrored one re-uploaded from its storage), keeping
+// GPU-written renders intact unless more than RELEASED_MAX non-recreatable entries accumulate (mkw-recomp @ 0d5cabe, MIT).
 // Dropping all of them at once when the count passed 4096 destroyed thousands of images in one frame: 333-422 ms
 // frames every 40-50 s on a GTX 1050 Ti, then the textures still in use were created and uploaded again.
 #define RELEASED_MAX 2048
+static int tex_recreatable(const Tex *e) { return e->pub.mirrored && !e->pub.gpu_owned && !e->gpu_dirty; }
+
 static void sweep_released(void) {
+    while (rel_scan && nreleased > RELEASED_MAX) {
+        Tex *e = rel_scan;
+        rel_scan = e->rel_next;
+        if (tex_recreatable(e)) destroy_tex(e);
+    }
     while (nreleased > RELEASED_MAX && rel_head) destroy_tex(rel_head);
 }
 
@@ -832,7 +842,7 @@ static uint64_t drop_overwritten(uint64_t need, int *dropped, int step) {
 static uint64_t drop_clean(uint64_t need, uint64_t freed, int *dropped, int step) {
     for (Tex *e = rel_head, *next; e && freed < need && *dropped < step && coarse_ms - e->rel_ms >= CLEAN_AGE_MS; e = next) {
         next = e->rel_next;
-        if (!e->pub.mirrored || e->pub.gpu_owned || e->gpu_dirty) continue;
+        if (!tex_recreatable(e)) continue;
         freed += own_bytes(e);
         dropped_note(e);
         destroy_tex(e);
@@ -1617,6 +1627,13 @@ static int alias_candidate(const TexKey *k, const tex_t *t, uint32_t pos) {
     return 0;
 }
 
+static int released_match(const Tex *e, const Tex *src, uint32_t pos) {
+    return e->pub.levels == src->pub.levels && e->pub.layers == src->pub.layers &&
+           e->pub.mirrored == src->pub.mirrored && alias_compatible(e, src) && alias_has_gpu_content(src, pos);
+}
+
+static void inherit_released(Tex *e, Tex *src);
+
 static Tex *entry_of(const tex_t *t) {
     TexKey k;
     make_key(t, &k);
@@ -1652,22 +1669,35 @@ static Tex *entry_of(const tex_t *t) {
         dropped_check(&k);
         e->use_seq = ++use_counter;
         // released entries of another descriptor at this address are replaced by the new one; a live one holding
-        // GPU-written content is the alias source, preferring the one that differs only in swizzle (same_but_swizzle)
+        // GPU-written content is the alias source, preferring the one that differs only in swizzle (same_but_swizzle),
+        // falling back to a compatible released GPU-written entry before destroying it (mkw-recomp @ 0d5cabe, MIT).
         int alias = 0;
-        Tex *src = NULL;
+        Tex *src = NULL, *rel_src = NULL;
         for (Tex *p = nvn_hm_get(&by_addr, &k.addr), *nx; p; p = nx) {
             nx = p->next_at;
-            if (p->released) { destroy_tex(p); continue; }
+            if (p->released) {
+                if (tex_alias && (!rel_src || (same_but_swizzle(&p->key, &k) && !same_but_swizzle(&rel_src->key, &k))) &&
+                    released_match(e, p, pos)) {
+                    if (rel_src) destroy_tex(rel_src);
+                    rel_src = p;
+                } else {
+                    destroy_tex(p);
+                }
+                continue;
+            }
             alias = 1;
             if (!live_at(p, pos)) continue;   // the scan revives it at a later op: released at this chunk's
             if (tex_alias && (!src || (same_but_swizzle(&p->key, &k) && !same_but_swizzle(&src->key, &k))) &&
                 alias_compatible(e, p) && alias_has_gpu_content(p, pos))
                 src = p;
         }
+        int from_rel = !src && rel_src != NULL;
+        if (from_rel) src = rel_src;
         if (alias) perf_count(PERF_CNT_TEX_ALIAS);
         if (tex_alias) {
             if (src && alias_copy(e, src)) {
                 n_alias_copied++;
+                if (from_rel) inherit_released(e, src);
                 if (e->pub.mirrored) {   // the content is src's GPU render, newer than the storage bytes
                     vk_mem_changed(e->pub.addr, e->t.L.size, 0, &e->wgen);
                     e->uploaded = 1;
@@ -1681,6 +1711,7 @@ static Tex *entry_of(const tex_t *t) {
                 }
             }
         }
+        if (rel_src) destroy_tex(rel_src);
         e->next_at = nvn_hm_get(&by_addr, &k.addr);
         nvn_hm_put(&by_addr, &k.addr, e);
         nvn_hm_put(&by_key, &k, e);
@@ -1843,6 +1874,31 @@ static void eager_candidate(Tex *e) {
     eager_c[neager_c++] = e;
     e->eager_cand = 1;
     __atomic_store_n(&neager_c_seen, neager_c, __ATOMIC_RELEASE);
+}
+
+static void inherit_released(Tex *e, Tex *src) {
+    e->pub.gpu_owned = 1;
+    uint64_t f = vk_exec_recording_fence();
+    if (f > e->wr_fence) e->wr_fence = f;
+    if (!e->pub.mirrored) return;
+    // Preserve the original render order and CPU baseline (mkw-recomp @ 0d5cabe, MIT).
+    if (src->gpu_dirty) {
+        e->gpu_dirty = 1;
+        e->gpu_gen = src->gpu_gen;
+        e->gpu_seq = src->gpu_seq;
+        e->gpu_fence = f;
+        e->wb_last = src->wb_last;
+        e->snap = src->snap;
+        src->snap = NULL;
+        e->run = src->run;
+        e->run_frame = src->run_frame;
+        wb_cfg_init();
+        if (wb_wanted(e)) {
+            __atomic_store_n(&small_pending, 1, __ATOMIC_RELEASE);
+            eager_candidate(e);
+        }
+    }
+    own_add(e);
 }
 
 void vk_texture_gpu_written(const tex_t *t) {
@@ -3407,7 +3463,7 @@ void vk_texture_shutdown(void) {
     samplers = (nvn_hmap){.klen = sizeof(samp_par)};
     free(tslots), free(sslots);
     tslots = NULL, sslots = NULL, ntslots = nsslots = 0, nreleased = 0, rel_bytes_total = 0;
-    rel_head = rel_tail = NULL;
+    rel_head = rel_tail = rel_scan = NULL;
     if (sinfo) memset(sinfo, 0, sizeof *sinfo << 20), memset(sepoch, 0, sizeof *sepoch << 20);   // no slot is registered: tokens 0
     unlock();
 }
