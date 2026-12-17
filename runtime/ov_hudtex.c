@@ -20,7 +20,7 @@
 #include "ov_hudtex.h"
 
 int ov_prompt_style(void);               // ov_font.c
-uint32_t ov_follow_binding(uint32_t code);
+uint32_t ov_follow_binding(uint32_t code, int style);
 int ov_bound_key(uint32_t code);
 
 enum { NVN_R8 = 0x1, MAX_IMAGES = 32 };
@@ -136,7 +136,7 @@ static int wanted(uint32_t code, int style) {
         if (key > 0 && (uint32_t)key < hud.n_keys && hud.key_drawn && hud.key_drawn[key])
             return (int)(hud.n_styles * hud.n_codes) + key;
     }
-    uint32_t bound = style == 5 ? code : ov_follow_binding(code);
+    uint32_t bound = style == 5 ? code : ov_follow_binding(code, style);
     if (style == 0 && bound == code) return -1;
     int c = code_index(bound);
     if (c < 0) c = code_index(code);

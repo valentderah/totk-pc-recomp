@@ -39,6 +39,12 @@ static int live_loaded(void) {
     return live;
 }
 
+// The pad layout in effect: the open gamepad's, else the one the setting picks for a pad without Nintendo labels
+static int layout_now(void) {
+    int layout = input_pad_layout();
+    return layout >= 0 && layout < PAD_LAYOUT_COUNT ? layout : input_pad_layout_pick(cfg_get("TOTK_PAD_LAYOUT"), 0);
+}
+
 static int prompt_style(void) {
     static int test = -1;
     if (test < 0) test = getenv("TOTK_PFONT_TEST") ? atoi(getenv("TOTK_PFONT_TEST")) : 0;
@@ -57,9 +63,7 @@ static int prompt_style(void) {
                : !strcmp(v, "steamdeck") ? PAD_FAMILY_DECK : -1;
     }
     if (forced == 99 || (forced < 0 && input_kbm_last())) return 5;
-    int layout = input_pad_layout();
-    int by_position = layout >= 0 ? layout == PAD_LAYOUT_NINTENDO
-                                  : input_pad_layout_pick(cfg_get("TOTK_PAD_LAYOUT"), 0) == PAD_LAYOUT_NINTENDO;
+    int by_position = layout_now() == PAD_LAYOUT_NINTENDO;
     switch (forced >= 0 ? forced : input_pad_family()) {
     case PAD_FAMILY_DECK: case PAD_FAMILY_STEAM: return by_position ? 6 : 7;   // Valve's names
     case PAD_FAMILY_PLAYSTATION: return by_position ? 3 : 4;
@@ -83,13 +87,27 @@ static const uint16_t button_code[B_DOWN + 1] = {
 // button that, by default, sits where the button now bound to it is. Each style's block draws every button by the
 // default layout, so that glyph shows the pad button the player presses. Keyboard prompts keep their own (drawn from
 // the keys by make_romfs_patches.py --binds).
-static uint32_t follow_binding(uint32_t code) {
+//
+// A block draws the face buttons by one layout: 1, 3 and 6 by position (the Nintendo layout), 2, 4 and 7 by label
+// (the Xbox layout), and prompt_style shows it only while that layout is in effect. Its glyphs are looked up in that
+// layout, not the one in effect when the game plotted them: a cell held from before the pad was open (no layout yet)
+// or from another layout would otherwise keep the other layout's answer, which for face buttons bound away from
+// their defaults (bind_X = pad:north on the Xbox layout) names X for Y. The game's own block (0) is shown on either
+// layout (a Nintendo pad), so it takes the layout in effect.
+static int style_layout(int style) {
+    switch (style) {
+    case 1: case 3: case 6: return PAD_LAYOUT_NINTENDO;
+    case 2: case 4: case 7: return PAD_LAYOUT_XBOX;
+    default: return layout_now();
+    }
+}
+
+static uint32_t follow_binding(uint32_t code, int style) {
     int action = -1;
     for (int a = 0; a <= B_DOWN && action < 0; a++)
         if (button_code[a] == code) action = a;
     if (action < 0) return code;
-    int layout = input_pad_layout();
-    if (layout < 0 || layout >= PAD_LAYOUT_COUNT) layout = PAD_LAYOUT_NINTENDO;
+    int layout = style_layout(style);
     uint8_t now[INPUT_PAD_BINDING_MAX], def[INPUT_PAD_BINDING_MAX];
     if (input_map_pads_of(&input_map, action, layout, now, INPUT_PAD_BINDING_MAX) < 1) return code;
     const InputMap *d = input_map_defaults();
@@ -101,9 +119,9 @@ static uint32_t follow_binding(uint32_t code) {
     return code;   // a paddle or the touchpad: no glyph of its own
 }
 
-// For ov_hudtex.c: the block in use and a button's glyph after the bindings
+// For ov_hudtex.c: the block in use and a button's glyph in a block after the bindings
 int ov_prompt_style(void) { return prompt_style(); }
-uint32_t ov_follow_binding(uint32_t code) { return follow_binding(code); }
+uint32_t ov_follow_binding(uint32_t code, int style) { return follow_binding(code, style); }
 
 static uint64_t main_base(void) {
     static uint64_t base;
@@ -148,7 +166,7 @@ int ov_bound_key(uint32_t code) { return bound_key(code, 0); }
 
 // The style's own glyph of code: the default drawing of its block
 static uint32_t style_code(uint32_t code, int style) {
-    if (style != KEY_STYLE) code = follow_binding(code);
+    if (style != KEY_STYLE) code = follow_binding(code, style);
     return code + LIVE_BLOCK * (uint32_t)style;
 }
 
@@ -526,13 +544,15 @@ static int show_all(int style) {
 // cache + 0x1880), linked through node + 0x10.
 enum { C_ROWS = 0x80, C_ROW_STRIDE = 0x18, C_ROW_COUNT = 0x1880, N_ROW_LINK = 0x10 };
 
-static unsigned cells_cfg;   // cfg_version the held cells were rasterized at (the bindings in them)
+static unsigned cells_cfg;    // cfg_version the held cells were rasterized at (the bindings in them)
+static int cells_layout = -1;  // and the pad layout then (the game's own block follows it, style_layout)
 
 static int capture_cache(Cpu *c, uint64_t cache) {
     int added = 0, rows = (int)U32(cache + C_ROW_COUNT);
     unsigned ver = cfg_version();
-    if (ver != cells_cfg) {   // the bindings may have changed: every held cell is drawn again
-        cells_cfg = ver;
+    int layout = layout_now();
+    if (ver != cells_cfg || layout != cells_layout) {   // the bindings may have changed: every held cell is drawn again
+        cells_cfg = ver, cells_layout = layout;
         int n = 0;
         for (int i = 0; i < cell_count; i++)
             if (cells[i].node && cells[i].cache == cache && still_there(&cells[i])) {
