@@ -300,7 +300,8 @@ static void oq_batch_cb(void *arg) {
 // TOTK_OQ_BATCH=0).
 static void oq_segment(VkExec *ex, uint64_t addr, int reset) {
     oq_close(ex);
-    if (oq_batch_on < 0) oq_batch_on = rt_knob("OQ_BATCH", "1") != 0;
+    int batch = __atomic_load_n(&oq_batch_on, __ATOMIC_RELAXED);
+    if (batch < 0) __atomic_store_n(&oq_batch_on, batch = rt_knob("OQ_BATCH", "1") != 0, __ATOMIC_RELAXED);
     if (ex->oq_nops == ex->oq_capops) {
         ex->oq_capops = ex->oq_capops ? ex->oq_capops * 2 : 64;
         ex->oq_ops = realloc(ex->oq_ops, sizeof(OqOp) * ex->oq_capops);
@@ -309,7 +310,7 @@ static void oq_segment(VkExec *ex, uint64_t addr, int reset) {
     ((OqOp *)ex->oq_ops)[ex->oq_nops++] = (OqOp){addr, ex->oq_seg_base, ex->oq_nseg - ex->oq_seg_base, (uint8_t)reset, (uint8_t)ex->oq_lost};
     ex->oq_seg_base = ex->oq_nseg;
     ex->oq_lost = 0;
-    if (!oq_batch_on) oq_flush_ops(ex);
+    if (!batch) oq_flush_ops(ex);
 }
 
 static void reset_counter(VkExec *ex, const p_reset_counter *p) {

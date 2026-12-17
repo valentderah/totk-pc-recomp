@@ -112,9 +112,7 @@ static void ts_setup(VkCtx *c) {
     ts_state = 1;
 }
 
-// ts_read_cb passes the pair index directly in arg (no heap alloc) and runs after `done` publish via
-// vk_completion_add_free when TOTK_DEFER_COMPLETION_FREE=1 (default).
-static int ts_defer_free = -1;
+// ts_read_cb passes the pair index directly in arg to avoid a heap allocation per timestamp submission.
 
 // Completion thread: refresh the GPU tick / CPU clock pair every 250 ms; 0 when there is no calibration. The host
 // domain is the clock plat_now_ns reads (QPC on Windows, CLOCK_MONOTONIC elsewhere), plat_counter_hz ticks a second.
@@ -220,9 +218,7 @@ static void ts_close(VkCommandBuffer cb, int pair, uint64_t fence) {
     vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, ts_pool, 2 * (uint32_t)pair + 1);
     ts_sub_ns[pair] = 0;
     if (ts_n_unsent < 4) ts_unsent[ts_n_unsent++] = pair;
-    if (ts_defer_free < 0) ts_defer_free = rt_knob("DEFER_COMPLETION_FREE", "1") != 0;
-    if (ts_defer_free) vk_completion_add_free(fence, ts_read_cb, (void *)(uintptr_t)(uint32_t)pair);
-    else vk_completion_add(fence, ts_read_cb, (void *)(uintptr_t)(uint32_t)pair);
+    vk_completion_add(fence, ts_read_cb, (void *)(uintptr_t)(uint32_t)pair);
 }
 
 int vk_sync_ts_open(VkCommandBuffer cb) {
