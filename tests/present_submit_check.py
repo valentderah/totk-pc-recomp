@@ -10,9 +10,12 @@ HARNESS = r"""
 #include <setjmp.h>
 #include <stdio.h>
 enum { VK_SUCCESS, VK_ERROR_OUT_OF_HOST_MEMORY, VK_ERROR_OUT_OF_DEVICE_MEMORY, VK_ERROR_DEVICE_LOST };
-typedef int VkResult, VkFence, VkSubmitInfo2;
+typedef int VkResult, VkFence;
+enum { VK_STRUCTURE_TYPE_SUBMIT_INFO_2 = 7 };
+typedef struct { int sType, waitSemaphoreInfoCount, pWaitSemaphoreInfos, commandBufferInfoCount; } VkSubmitInfo2;
 typedef struct { int device, gfx_queue; } VkCtx;
-static VkSubmitInfo2 work;
+static VkSubmitInfo2 work = {7, 1, 42, 1};
+static int drain, drains;
 static jmp_buf stop;
 static int reset, first, second, locked, submits, resets, reported, recovered;
 
@@ -23,25 +26,32 @@ static int vkResetFences(int dev, int n, const int *f) {
 }
 static void vk_queue_lock(void) { assert(!locked); locked = 1; }
 static void vk_queue_unlock(void) { assert(locked); locked = 0; }
-static int vkQueueSubmit2(int queue, int count, const int *si, int fence) {
-    assert(locked && queue == 2 && count == 1 && si == &work && fence == 3);
+static int vkQueueSubmit2(int queue, int count, const VkSubmitInfo2 *si, int fence) {
+    assert(locked && queue == 2 && count == 1 && fence == 3);
+    if (si != &work) {
+        assert(si->sType == 7 && si->waitSemaphoreInfoCount == 1 && si->pWaitSemaphoreInfos == 42);
+        assert(!si->commandBufferInfoCount);
+        drains++;
+        return drain;
+    }
     assert(resets == 1 && submits < 2);
     return submits++ ? second : first;
 }
 static void vk_device_fault_report(int result) { assert(!locked); reported = result; }
 static void rt_fatal(const char *fmt, int result) { assert(result == reported && !locked); longjmp(stop, 1); }
-static void rt_log(const char *fmt, int result) { assert(result == first && !locked); recovered++; }
+static void rt_log(const char *fmt, int result) { assert(!locked); if (!drains) { assert(result == first); recovered++; } }
 
 PRODUCTION
 
 static void check(int fence, int a, int b, int calls, int error) {
     VkCtx c = {1, 2};
     reset = fence; first = a; second = b;
-    submits = resets = reported = recovered = 0;
+    drains = submits = resets = reported = recovered = 0;
     if (!setjmp(stop)) {
-        submit_present(&c, &work, 3);
-        assert(!error);
-    } else assert(error);
+        assert(submit_present(&c, &work, 3) == error);
+        assert(!fence && !drain);
+    } else assert(fence || drain);
+    assert(drains == (error && !fence));
     assert(reported == error && !locked && submits == calls && resets == 1);
     assert(recovered == (calls == 2 && !error));
 }
@@ -53,6 +63,8 @@ int main(void) {
     check(0, VK_ERROR_OUT_OF_HOST_MEMORY, VK_ERROR_DEVICE_LOST, 2, VK_ERROR_DEVICE_LOST);
     check(0, VK_ERROR_OUT_OF_DEVICE_MEMORY, VK_ERROR_OUT_OF_DEVICE_MEMORY, 2, VK_ERROR_OUT_OF_DEVICE_MEMORY);
     check(VK_ERROR_DEVICE_LOST, 0, 0, 0, VK_ERROR_DEVICE_LOST);
+    drain = VK_ERROR_DEVICE_LOST;
+    check(0, VK_ERROR_OUT_OF_HOST_MEMORY, VK_ERROR_OUT_OF_HOST_MEMORY, 2, VK_ERROR_DEVICE_LOST);
     puts("present submit: reset, retry, queue ownership and terminal errors passed");
 }
 """
@@ -63,7 +75,7 @@ def main():
     parser.add_argument("--cc", default="clang")
     args = parser.parse_args()
     source = (ROOT / "runtime/gfx_present.c").read_text(encoding="utf-8")
-    start = source.index("static void submit_present(")
+    start = source.index("static VkResult submit_present(")
     end = source.index("\n}", start) + 2
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "check.c"
