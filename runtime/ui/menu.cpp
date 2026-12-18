@@ -1187,7 +1187,7 @@ static void restart_confirm(bool footer, bool profiles) {
     g_modal = true;
     static int player;
     if (profiles) {
-        if (ImGui::IsWindowAppearing()) player = save_profile_active();
+        if (ImGui::IsWindowAppearing() || !save_profile_available(player)) player = save_profile_active();
         ImGui::TextColored(ImVec4(0.93f, 0.76f, 0.33f, 1), "%s", menu_text(UI_MENU_SAVE_PROFILE));
         ImGui::Separator();
         char labels[SAVE_PROFILES][128];

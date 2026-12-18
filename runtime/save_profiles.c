@@ -10,8 +10,15 @@
 
 static const char *const folders[SAVE_PROFILES] = {"profile", "profile/player-2", "profile/player-3", "profile/player-4"};
 static int active;
-static int available[SAVE_PROFILES];
+static char paths[SAVE_PROFILES][PLAT_PATH_MAX];
 static uint64_t times[SAVE_PROFILES];
+
+// A player subfolder that points back to another player would share their saves.
+static int check_folder(char *path) {
+    int kind = plat_fs_kind(path);
+    if (kind != PLAT_FS_DIR && kind != PLAT_FS_MISSING) path[0] = 0;
+    return kind;
+}
 
 void save_profiles_init(const char *dir) {
     if (cfg_from_env("TOTK_PROFILE_DIR")) return;
@@ -22,16 +29,16 @@ void save_profiles_init(const char *dir) {
     if (!active) return;
 
     for (int i = 0; i < SAVE_PROFILES; i++) {
-        available[i] = i + 1 == active;
-        if (available[i]) continue;
-        char path[1100];
-        int len = snprintf(path, PLAT_PATH_MAX, "%s/%s", dir, folders[i]);
-        if (len < 0 || len >= PLAT_PATH_MAX) continue;
-        int kind = plat_fs_kind(path);
-        // A player subfolder that points back to another player would share their saves.
-        if (kind != PLAT_FS_DIR && kind != PLAT_FS_MISSING) continue;
-        available[i] = 1;
-        strcpy(path + len, "/playtime.txt");
+        if (i + 1 == active) continue;
+        int len = snprintf(paths[i], sizeof paths[i], "%s/%s", dir, folders[i]);
+        if (len < 0 || len >= PLAT_PATH_MAX) {
+            paths[i][0] = 0;
+            continue;
+        }
+        int kind = check_folder(paths[i]);
+        if (!paths[i][0]) continue;
+        char path[PLAT_PATH_MAX + sizeof "/playtime.txt"];
+        snprintf(path, sizeof path, "%s/playtime.txt", paths[i]);
         if (kind == PLAT_FS_MISSING || !playtime_preview(path, &times[i])) times[i] = UINT64_MAX;
     }
 }
@@ -39,7 +46,7 @@ void save_profiles_init(const char *dir) {
 int save_profile_active(void) { return active; }
 
 int save_profile_available(int player) {
-    return active && player >= 1 && player <= SAVE_PROFILES && available[player - 1];
+    return active && player >= 1 && player <= SAVE_PROFILES && (player == active || paths[player - 1][0]);
 }
 
 int save_profile_time(int player, uint64_t *seconds) {
@@ -54,6 +61,10 @@ int save_profile_time(int player, uint64_t *seconds) {
 
 int save_profile_select(int player) {
     if (!save_profile_available(player) || player == active) return 0;
+    // A restore or sync can replace the directory while the game is running. Check again
+    // on confirmation, before writing profile_dir, without doing file I/O on every menu frame.
+    check_folder(paths[player - 1]);
+    if (!paths[player - 1][0]) return 0;
     const char *old = cfg_get("TOTK_PROFILE_DIR");
     const char *next = folders[player - 1];
     cfg_set("TOTK_PROFILE_DIR", next);
