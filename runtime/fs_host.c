@@ -1089,11 +1089,18 @@ static void close_file(uint64_t h) {
         romfs_close(h);
         return;
     }
-    if (!file_of(h, NULL, NULL)) rt_fatal("fs: close of invalid file handle %#llx", (unsigned long long)h);
+    if (h < FILE_BASE || h >= FILE_BASE + NFILES)
+        rt_fatal("fs: close of invalid file handle %#llx", (unsigned long long)h);
+    // Validate and free under one lock so concurrent closes of the same handle cannot both pass.
     plat_mutex_lock(&lock);
-    PlatFile *f = files[h - FILE_BASE].h;
-    int save = files[h - FILE_BASE].save;
-    files[h - FILE_BASE] = (File){0};
+    File *slot = &files[h - FILE_BASE];
+    PlatFile *f = slot->h;
+    if (!f) {
+        plat_mutex_unlock(&lock);
+        rt_fatal("fs: close of invalid file handle %#llx", (unsigned long long)h);
+    }
+    int save = slot->save;
+    *slot = (File){0};
     plat_mutex_unlock(&lock);
     plat_file_close(f);
     if (save) {
