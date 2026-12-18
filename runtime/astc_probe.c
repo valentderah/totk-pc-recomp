@@ -15,7 +15,6 @@
 #include "host.h"
 #include "tex.h"
 #include "vk.h"
-#include "vk_dlaa.h"
 
 static uint64_t g_rng = 0x2545F4914F6CDD1Dull;
 static uint64_t rnd64(void) {
@@ -356,7 +355,6 @@ static void timing(VkCtx *c, uint32_t bw, uint32_t bh) {
 }
 
 int probe_astc(void) {
-    vk_dlaa_off();
     plat_setenv("TOTK_ASTC_BC", "1");   // also builds the BC3 encoder; the RGBA8 cases pass bc 0 and do not use it
     if (!vk_init()) { printf("probe-astc: FAIL vk_init\n"); return 1; }
     VkCtx *c = vk_ctx();

@@ -468,14 +468,25 @@ static int create_device(void) {
     if (g_vk.has_amd_antilag) rt_log("Anti-Lag: AMD Anti-Lag 2 on (VK_AMD_anti_lag)");
     g_vk.has_astc_ldr = h->textureCompressionASTC_LDR;
     {
+        // Intel GPUs (both integrated and discrete Arc) render glitches with attachment feedback loop layouts—such as
+        // flickering text, sky slivers, and orange triangle seams—so default them to pass restarts instead unless
+        // TOTK_FEEDBACK explicitly overrides it (SavageWindRecomp, runtime/nvn/vulkan/device.c, create_device).
         const char *e = cfg_get("TOTK_FEEDBACK");
+        int explicit = e && *e;
+        int want_off = explicit && !strcmp(e, "0");
+        int want_restart = explicit && !strcmp(e, "restart");
+        int intel_gpu = g_vk.props.vendorID == 0x8086;
         int layout_ok = has_fbl && has_lr && c->fbl.attachmentFeedbackLoopLayout && c->lr.dynamicRenderingLocalRead;
-        g_vk.feedback = e && !strcmp(e, "0") ? VK_FEEDBACK_OFF
-                      : layout_ok && !(e && !strcmp(e, "restart")) ? VK_FEEDBACK_LAYOUT : VK_FEEDBACK_RESTART;
+        g_vk.feedback = want_off ? VK_FEEDBACK_OFF
+                      : want_restart || (intel_gpu && !explicit) || !layout_ok ? VK_FEEDBACK_RESTART
+                      : VK_FEEDBACK_LAYOUT;
+        const char *mode = g_vk.feedback == VK_FEEDBACK_OFF ? "off (TOTK_FEEDBACK=0)"
+                         : g_vk.feedback == VK_FEEDBACK_LAYOUT ? "feedback layout + by-region barrier"
+                         : want_restart ? "pass restart + full barrier (TOTK_FEEDBACK=restart)"
+                         : !layout_ok ? "pass restart + full barrier (missing extension/feature)"
+                         : "pass restart + full barrier (default on Intel GPUs)";
         rt_log("vk: feedback loops: %s (attachmentFeedbackLoopLayout %d, dynamicRenderingLocalRead %d)",
-               g_vk.feedback == VK_FEEDBACK_LAYOUT ? "feedback layout + by-region barrier"
-               : g_vk.feedback == VK_FEEDBACK_RESTART ? "pass restart + full barrier" : "off (TOTK_FEEDBACK=0)",
-               has_fbl && c->fbl.attachmentFeedbackLoopLayout, has_lr && c->lr.dynamicRenderingLocalRead);
+               mode, has_fbl && c->fbl.attachmentFeedbackLoopLayout, has_lr && c->lr.dynamicRenderingLocalRead);
     }
 
     float prio = 1.0f;
@@ -534,6 +545,7 @@ static void destroy_all(void) {
     gfx_window_release_vk();
     if (g_vk.device) vkDeviceWaitIdle(g_vk.device);
     if (g_vk.device) vk_fg_release();
+    if (g_vk.device) vk_dlaa_shutdown(g_vk.device);
     if (g_vk.device) fsr3_release();
     if (g_vk.device) vk_ffx_release();
     if (g_vk.device) vk_astc_release();
