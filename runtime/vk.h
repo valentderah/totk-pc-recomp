@@ -68,7 +68,7 @@ typedef struct {
     int anv_discrete;                  // Mesa's Intel driver (ANV, Linux) on a discrete GPU (Arc)
     int intel_igpu_win;                // Intel's Windows driver on an integrated GPU (UHD, Iris Xe, Core Ultra graphics)
     int demote;                        // shaderDemoteToHelperInvocation enabled: modules may use OpDemoteToHelperInvocation
-    int null_attach;                   // TOTK_NULL_ATTACH=1: empty colour slots get a dummy attachment (vk_exec.c null_attach_view)
+    int null_attach;                   // TOTK_NULL_ATTACH=auto/0/1: empty colour slots get a dummy attachment (vk_exec.c null_attach_view)
 } VkCaps;
 extern VkCaps vk_caps;
 void vk_caps_driver(VkPhysicalDevice p);             // first, before vkCreateDevice: vk_caps.amd, amd_sc, amd_prop, mesa, anv_discrete, intel_igpu_win

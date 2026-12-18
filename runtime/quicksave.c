@@ -67,7 +67,7 @@ static int poll_mode;
 static uint64_t save_started;
 static uint64_t req_flags;           // the request flags' byte AUTOSAVE_REQ set, 0 when the game had set it already
 
-static int save_key = KEY_F6, load_key = KEY_F7;   // KEY_NONE: that key is off
+static uint32_t hotkeys = KEY_F6 | (KEY_F7 << 16);   // KEY_NONE: that key is off
 static PlatMutex qs_lock = PLAT_MUTEX_INIT;          // the pad-reading thread that steps quick save / quick load
 
 // A profile restart must also wait for the quick save copy, which can outlive the game's commit.
@@ -97,33 +97,39 @@ static int key_setting(const char *var, const char *ini) {
 // The keys are read with the switch, so with it off nothing is logged
 static PlatMutex config_lock = PLAT_MUTEX_INIT;
 
-static int quicksave_on_locked(void) {
-    static unsigned seen = ~0u;
-    static int on;
-    unsigned v = cfg_version();
-    if (v == seen) return on;
-    int was = on, want = cfg_bool("TOTK_QUICKSAVE");
+static unsigned seen = ~0u;
+static int on;
+
+static int refresh_config(void) {
+    int was = __atomic_load_n(&on, __ATOMIC_RELAXED), want = cfg_bool("TOTK_QUICKSAVE");
     static int told;
-    seen = v, on = RT_V143 && want;
+    int enabled = RT_V143 && want;
     // The game's addresses below are 1.4.3's: on 1.1.0 and 1.2.1 the setting is refused once, and no call is made
     if (want && !RT_V143 && !told) told = 1, rt_log("quicksave: game 1.4.3 only; quick save and quick load stay off");
-    if (!on) return 0;
+    if (!enabled) return 0;
     int s = key_setting("TOTK_QUICKSAVE_KEY", "quicksave_key"), l = key_setting("TOTK_QUICKLOAD_KEY", "quickload_key");
     if (l == s && l != KEY_NONE) {
         rt_log("quicksave: quickload_key is the quick save key %s: it saves, no key loads", input_key_name(l));
         l = KEY_NONE;
     }
-    if (!was || s != save_key || l != load_key)
+    uint32_t pair = (uint32_t)s | ((uint32_t)l << 16);
+    if (!was || pair != __atomic_load_n(&hotkeys, __ATOMIC_RELAXED))
         rt_log("quicksave: %s saves, %s loads", s ? input_key_name(s) : "no key", l ? input_key_name(l) : "no key");
-    save_key = s, load_key = l;
-    return on;
+    __atomic_store_n(&hotkeys, pair, __ATOMIC_RELEASE);
+    return 1;
 }
 
 int quicksave_on(void) {
-    plat_mutex_lock(&config_lock);
-    int on = quicksave_on_locked();
-    plat_mutex_unlock(&config_lock);
-    return on;
+    if (cfg_version() != __atomic_load_n(&seen, __ATOMIC_ACQUIRE)) {
+        plat_mutex_lock(&config_lock);
+        unsigned v = cfg_version();
+        if (v != __atomic_load_n(&seen, __ATOMIC_RELAXED)) {
+            __atomic_store_n(&on, refresh_config(), __ATOMIC_RELEASE);
+            __atomic_store_n(&seen, v, __ATOMIC_RELEASE);
+        }
+        plat_mutex_unlock(&config_lock);
+    }
+    return __atomic_load_n(&on, __ATOMIC_ACQUIRE);
 }
 
 void quicksave_request(int load) {
@@ -132,13 +138,12 @@ void quicksave_request(int load) {
 }
 
 void quicksave_keys(uint8_t *down, int act) {
-    static int held_s, held_l;
-    plat_mutex_lock(&config_lock);
-    int sk = save_key, lk = load_key;
+    static int held;
+    uint32_t pair = __atomic_load_n(&hotkeys, __ATOMIC_ACQUIRE);
+    int sk = pair & 0xffff, lk = pair >> 16;
     int s = sk && down[sk], l = lk && down[lk];
-    int save = act && s && !held_s, load = act && l && !held_l;
-    held_s = s, held_l = l;
-    plat_mutex_unlock(&config_lock);
+    int prev = __atomic_exchange_n(&held, s | (l << 1), __ATOMIC_RELAXED);
+    int save = act && s && !(prev & 1), load = act && l && !(prev & 2);
     if (save) quicksave_request(0);
     if (load) quicksave_request(1);
     down[sk] = down[lk] = 0;   // KEY_NONE is slot 0, never a key
