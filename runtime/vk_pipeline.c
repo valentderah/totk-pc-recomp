@@ -48,6 +48,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "adreno_terrain_spv.h"
 #include "cfg.h"
 #include "gfx.h"
 #include "host.h"
@@ -88,6 +89,7 @@ static struct {
     uint32_t spv_mark;                 // nonzero: the value of the constant make_module adds (spirv_mark)
     int f_logic_op, f_depth_clamp, f_fill_non_solid, f_dual_src;
     int pv_last;                       // provokingVertexLast enabled: NVN's default is the last vertex
+    int adreno_terrain;                // pass Depths terrain triangles through a geometry stage
     VkShaderStageFlags sg32_stages;    // stages that accept requiredSubgroupSize = 32 (0: not available)
     VkDynamicState dyn[32];
     uint32_t n_dyn;
@@ -276,6 +278,9 @@ static int ensure_init(void) {
     VkPhysicalDeviceFeatures2 f2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &v13};
     vkGetPhysicalDeviceFeatures2(c->phys, &f2);
     P.pv_last = c->has_provoking_vertex && pvf.provokingVertexLast;
+    const char *terrain = cfg_get("TOTK_ADRENO_TERRAIN");
+    // 0x36334330: the Adreno X1-85. Other Adreno GPUs were not tested.
+    P.adreno_terrain = vk_caps.qualcomm_win && c->props.deviceID == 0x36334330 && (!terrain || strcmp(terrain, "0"));
     if (!P.pv_last) rt_log("vk_pipeline: provokingVertexLast unavailable: flat outputs come from the first vertex (NVN: last)");
     // Maxwell warps have 32 lanes; the translator assumes it (maxwell.md 3.4). Pin 32 where the driver allows it.
     if (v13.subgroupSizeControl) {
@@ -1632,8 +1637,24 @@ static uint32_t vs_union_missing(const VkPipeState *s, GfxShaderIo fin[32]) {
     return missing;
 }
 
+// Adreno X1-85 on Windows (148.0, 178.0 and 183.0) drops whole triangles from both depth and colour
+// with the Depths' close terrain material. The vertex positions are correct. Passing the same vertices
+// through a geometry stage restores coverage without changing the game's texture samples. Match the
+// terrain pointer (vk_exec_draw.c ubo_ptr), G-buffer outputs and the six vec4s the stage passes through.
+static int adreno_terrain(const GKey *k) {
+    if (!P.adreno_terrain || k->topo_class != 2 || !k->fs || gfx_shader_outputs(k->fs, NULL) != 0x8a) return 0;
+    const GfxShaderRes *r;
+    if (gfx_shader_resources(k->vs, GFX_RES_SSBO, &r) != 1 || r->cbuf_slot != 6 || r->handle != 0) return 0;
+    GfxShaderIo out[32], in[32];
+    if (gfx_shader_outputs(k->vs, out) != 0x3f || gfx_shader_inputs(k->fs, in) != 0x3f) return 0;
+    for (int i = 0; i < 6; i++)
+        if (out[i].packed || out[i].type != GFX_TYPE_FLOAT || out[i].comps != 4 ||
+            in[i].packed || in[i].type != GFX_TYPE_FLOAT || in[i].comps != 4) return 0;
+    return 1;
+}
+
 static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Layout *l, uint32_t fs_off) {
-    VkShaderModule vm = VK_NULL_HANDLE, fm = VK_NULL_HANDLE;
+    VkShaderModule vm = VK_NULL_HANDLE, fm = VK_NULL_HANDLE, gm = VK_NULL_HANDLE;
     uint64_t vw, fw;
     const uint32_t *vcode = gfx_shader_spirv(s->vs, &vw);
     uint32_t *vpatched = NULL, *fpatched = NULL;
@@ -1682,9 +1703,15 @@ static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Lay
     VkPipeline pipe = VK_NULL_HANDLE;
     if (!vm || (s->fs && !fm)) goto out;
 
-    VkPipelineShaderStageCreateInfo stages[2] = {
+    if (adreno_terrain(k)) {
+        gm = make_module(adreno_terrain_spv, sizeof adreno_terrain_spv / sizeof *adreno_terrain_spv);
+        if (!gm) goto out;
+        LOG_ONCE("vk_pipeline: Adreno X1 terrain geometry pass-through on (TOTK_ADRENO_TERRAIN=0 turns it off)");
+    }
+    VkPipelineShaderStageCreateInfo stages[3] = {
         {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = vm, .pName = "main"},
-        {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = fm, .pName = "main"}};
+        {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = fm, .pName = "main"},
+        {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_GEOMETRY_BIT, .module = gm, .pName = "main"}};
     VkPipelineShaderStageRequiredSubgroupSizeCreateInfo rqv, rqf;
     uint64_t sw;
     const uint32_t *scode = gfx_shader_spirv(s->vs, &sw);   // vcode may be a patched copy that is freed by now
@@ -1742,7 +1769,7 @@ static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Lay
                                         .pColorAttachmentFormats = (const VkFormat *)k->color,
                                         .depthAttachmentFormat = (VkFormat)k->depth, .stencilAttachmentFormat = (VkFormat)k->stencil};
     VkGraphicsPipelineCreateInfo pi = {.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &ri,
-                                       .stageCount = s->fs ? 2 : 1, .pStages = stages, .pVertexInputState = &vi,
+                                       .stageCount = gm ? 3 : s->fs ? 2 : 1, .pStages = stages, .pVertexInputState = &vi,
                                        .pInputAssemblyState = &ia, .pViewportState = &vp, .pRasterizationState = &rs,
                                        .pMultisampleState = &ms, .pDepthStencilState = &ds, .pColorBlendState = &cb,
                                        .pDynamicState = &dy, .layout = l->layout};
@@ -1762,6 +1789,7 @@ static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Lay
 out:
     if (vm) vkDestroyShaderModule(P.device, vm, NULL);
     if (fm) vkDestroyShaderModule(P.device, fm, NULL);
+    if (gm) vkDestroyShaderModule(P.device, gm, NULL);
     return pipe;
 }
 
@@ -2071,7 +2099,8 @@ static void lib_keys(const VkPipeState *s, const GKey *k, ViKey *v, PrKey *pk, F
 static VkPipeline gpl_link(const VkPipeState *s, const GKey *k, const Layout *lc, int build, int *final) {
     Layout *l = (Layout *)lc;
     *final = 1;
-    if (!l->set1 || k->fbl) return VK_NULL_HANDLE;
+    // The pre-rasterization library holds only a vertex shader, not the terrain geometry stage.
+    if (!l->set1 || k->fbl || adreno_terrain(k)) return VK_NULL_HANDLE;
     uint64_t t0 = qpc();
     ViKey vk_;
     PrKey pk;
