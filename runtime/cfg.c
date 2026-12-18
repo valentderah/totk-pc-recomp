@@ -169,7 +169,9 @@ static const char *const known[] = {
     "FREECAM_KEY",
     "FREECAM_PAD",
     "FREECAM_PATCH",
+    "FREEZE_ASYNC",
     "FREEZE_IDLE",
+    "FREEZE_PACE_MS",
     "FREE_CORES",
     "FSR3_DEBUG",
     "FSR3_VIEW",
@@ -851,6 +853,8 @@ static const CfgMeta metas[] = {
     {"MEMORY", "auto", "auto|import|mirror|verify", RESTART},
     // vk_memory.c lazy granules: 1 copies only the 64 KiB granules of a mirror the replay uses; count and poison test it
     {"MIRROR_LAZY", "0", "0|1|count|poison", RESTART},
+    {"FREEZE_ASYNC", "0", "0|1|ab", RESTART},
+    {"FREEZE_PACE_MS", "16", "0..250", RESTART},
     {"TEX_ALIAS", "1", "0|1", RESTART},
     {"TEX_VRAM_PRESSURE", "90", "0..100", RESTART},
     {"TEX_RELEASED_MIB", "256", "0..65536", RESTART},
