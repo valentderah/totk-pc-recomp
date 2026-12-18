@@ -30,6 +30,7 @@
 int swkbd_sdl_event(const SDL_Event *e);   // swkbd_sdl.c: the text entry window's events
 
 static SDL_Window *g_win;
+static int primary_16x9;                 // published together with g_video_ok
 static uint32_t g_ev_base;               // SDL_RegisterEvents: the user events below
 enum { EV_RUN, EV_SETTINGS, EV_CLOSE, EV_COUNT };
 static PlatEvent g_video_ready;          // manual-reset: SDL video is up (or failed)
@@ -209,6 +210,9 @@ static void window_main(void *arg) {
         rt_log("gfx: SDL cannot load Vulkan (%s)", SDL_GetError());
         g_video_ok = 0;
     } else {
+        SDL_DisplayID id = SDL_GetPrimaryDisplay();
+        const SDL_DisplayMode *mode = id ? SDL_GetCurrentDisplayMode(id) : NULL;
+        primary_16x9 = mode && mode->w > 0 && mode->h > 0 && res_is_16x9(mode->w, mode->h);
         g_ev_base = SDL_RegisterEvents(EV_COUNT);
         rt_log("gfx: SDL %d.%d.%d, video driver %s", SDL_VERSIONNUM_MAJOR(SDL_GetVersion()),
                SDL_VERSIONNUM_MINOR(SDL_GetVersion()), SDL_VERSIONNUM_MICRO(SDL_GetVersion()), SDL_GetCurrentVideoDriver());
@@ -232,6 +236,10 @@ static void video_start(void *arg) {
 static int video_up(void) {
     plat_once(&g_thread_once, video_start, NULL);
     return g_video_ok;
+}
+
+int gfx_window_primary_16x9(void) {
+    return video_up() && primary_16x9;
 }
 
 int gfx_window_vk_extensions(const char **out, int max) {

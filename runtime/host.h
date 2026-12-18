@@ -446,6 +446,9 @@ int probe_loader(void), probe_kernel(void), probe_ipc(void), probe_services(void
 int probe_gfx_abi(void);                                   // gfx_abi_probe.c
 int probe_vkdevice(void);                                 // vk_device.c
 int probe_nvn(void), probe_nvn_tex(void);                  // nvn_probe.c, nvn_tex_probe.c
+#ifndef _WIN32
+int gfx_window_primary_16x9(void);                         // SDL startup display, before the window is created
+#endif
 int probe_window(void);                                    // gfx_window_probe.c
 int probe_shader(void);                                    // gfx_shader.c
 int probe_census_dir(char *dir, size_t n);                 // gfx_shader_probe.c: build/<version>/shaders for the probes
