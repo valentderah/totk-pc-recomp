@@ -904,6 +904,11 @@ int vk_pipeline_async_on(void);   // 1 after vk_pipeline_async_enable: graphics 
 // cached under the current translator from their stored inputs, and builds every recorded pipeline, on all cores.
 // No-op without vk_pipeline_async_enable, with TOTK_PIPE_PREBUILD=0 or with TOTK_GPU=null.
 void vk_pipeline_prewarm(void);
+// Non-blocking boot prewarm handoff so the guest starts once shaders, compute prebuild, and pipeline keys are queued.
+struct PlatThread;
+int vk_pipeline_prewarm_blocking(void);
+void vk_pipeline_prewarm_wait_ready(void);
+void vk_pipeline_prewarm_set_thread(struct PlatThread *t);
 VkPipeline vk_pipeline_compute(const GfxShader *cs, const VkPipeInfo **info);
 // Records every dynamic state that VkPipeState determines, after binding a graphics pipeline: cull mode, front face,
 // topology, depth and stencil tests and ops, depth bias enable, rasterizer discard, vertex input, and, where the GPU

@@ -10,6 +10,9 @@ int vk_ffx_wanted(void);
 // the list when the device has them; their feature structures are chained there.
 void vk_ffx_device_exts(const VkExtensionProperties *have, uint32_t nhave, const char **ext, uint32_t *n, uint32_t max);
 void vk_ffx_init(void);      // vk_dlaa.c vk_dlaa_init, after the device exists: loads the loader and pins FSR 4
+// Pre-creates the FSR 4 upscaler context on a background thread at boot (TOTK_FSR4_PREWARM=0 disables) so the first
+// scene frame does not stall compiling its ML pipelines.
+void vk_ffx_prewarm(void);
 int vk_ffx_tried(void);      // vk_ffx_init ran (FSR 4 picked at start, on Windows)
 int vk_ffx_available(void);  // vk_ffx_init found FSR 4 for this device
 
