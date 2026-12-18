@@ -84,6 +84,7 @@ static struct {
     struct { uint64_t links, wlinks, dlinks, requeued, link_fail, defer, lib_n[4], lib_fail, swaps, slow, pre_used[4]; double link_ms, link_max, lib_ms[4], lib_max[4], dlink_ms, dlink_max; } g;
     int vs_outs_all;                   // TOTK_VS_OUTS: 0 union of paired fragment inputs, 1 (all) all 32 output locations
     int dyn_vi, dyn_clamp, dyn_poly, dyn_blend_en, dyn_blend_eq, dyn_wmask, dyn_a2c;
+    int nan_minmax;                    // TOTK_NAN_MINMAX (default 1)
     uint32_t spv_mark;                 // nonzero: the value of the constant make_module adds (spirv_mark)
     int f_logic_op, f_depth_clamp, f_fill_non_solid, f_dual_src;
     int pv_last;                       // provokingVertexLast enabled: NVN's default is the last vertex
@@ -331,6 +332,10 @@ static int ensure_init(void) {
     // change it stay valid.
     P.spv_mark = vk_caps.amd_prop && !P.dyn_vi && c->has_vertex_input_dynamic_state ? 0x544b0001u : 0;
     if (P.spv_mark) rt_log("vk_pipeline: AMD's driver with dynamic vertex input off: shader modules marked for this mode");
+    const char *nm = cfg_get("TOTK_NAN_MINMAX");
+    P.nan_minmax = !(nm && !strcmp(nm, "0"));
+    rt_log("vk_pipeline: NaN-safe FMin/FMax/FClamp %s (TOTK_NAN_MINMAX=%d)",
+           P.nan_minmax ? "on" : "off", P.nan_minmax);
     if (c->has_eds3) {
         P.dyn_clamp = e3.extendedDynamicState3DepthClampEnable && P.f_depth_clamp && PROC(set_clamp, "vkCmdSetDepthClampEnableEXT");
         P.dyn_poly = e3.extendedDynamicState3PolygonMode && PROC(set_poly, "vkCmdSetPolygonModeEXT");
@@ -1094,6 +1099,52 @@ static uint32_t *spirv_mark(const uint32_t *w, uint64_t n, uint64_t *out_n) {
     return m;
 }
 
+// NaN-safe min / max / clamp (totk-android vk_position.h @ c3c2da0, MIT): Maxwell FMNMX returns the non-NaN operand
+// and .SAT clamps NaN to 0, while Ryujinx emits GLSL.std.450 FMin / FMax / FClamp whose NaN result is undefined.
+// NMin (79), NMax (80) and NClamp (81) match Maxwell's rule with identical operands and word counts.
+static uint64_t nan_minmax_mods, nan_minmax_ops;
+
+static uint32_t *spirv_nan_minmax(const uint32_t *w, uint64_t n, uint64_t *out_n) {
+    enum { OP_EXT_INST_IMPORT = 11, OP_EXT_INST = 12, GLSL_FMIN = 37, GLSL_FMAX = 40, GLSL_FCLAMP = 43,
+           GLSL_NMIN = 79, GLSL_NMAX = 80, GLSL_NCLAMP = 81 };
+    if (!P.nan_minmax || n < 5 || w[0] != 0x07230203u) return NULL;
+    uint32_t glsl = 0;
+    uint64_t hits = 0;
+    for (uint64_t i = 5; i < n;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (!len || i + len > n) return NULL;
+        if (op == OP_EXT_INST_IMPORT && len >= 6 && !strncmp((const char *)&w[i + 2], "GLSL.std.450", (len - 2) * 4))
+            glsl = w[i + 1];
+        else if (glsl && op == OP_EXT_INST && len >= 5 && w[i + 3] == glsl) {
+            uint32_t ext = w[i + 4];
+            if ((ext == GLSL_FMIN && len == 7) || (ext == GLSL_FMAX && len == 7) || (ext == GLSL_FCLAMP && len == 8))
+                hits++;
+        }
+        i += len;
+    }
+    if (!glsl || !hits) return NULL;
+    uint32_t *o = malloc((size_t)n * sizeof *o);
+    if (!o) return NULL;
+    memcpy(o, w, (size_t)n * sizeof *o);
+    for (uint64_t i = 5; i < n;) {
+        uint32_t op = o[i] & 0xffff, len = o[i] >> 16;
+        if (op == OP_EXT_INST && len >= 5 && o[i + 3] == glsl) {
+            uint32_t *e = &o[i + 4];
+            if (*e == GLSL_FMIN && len == 7) *e = GLSL_NMIN;
+            else if (*e == GLSL_FMAX && len == 7) *e = GLSL_NMAX;
+            else if (*e == GLSL_FCLAMP && len == 8) *e = GLSL_NCLAMP;
+        }
+        i += len;
+    }
+    uint64_t m = __atomic_add_fetch(&nan_minmax_mods, 1, __ATOMIC_RELAXED);
+    uint64_t ops = __atomic_add_fetch(&nan_minmax_ops, hits, __ATOMIC_RELAXED);
+    if (!(m & (m - 1)))
+        rt_log("vk_pipeline: spirv_nan_minmax patched %llu ops across %llu shader modules",
+               (unsigned long long)ops, (unsigned long long)m);
+    *out_n = n;
+    return o;
+}
+
 static VkShaderModule make_module(const uint32_t *w, uint64_t words) {
     uint64_t fixed_n = 0;
     uint32_t *fixed = spirv_fixup(w, words, &fixed_n);
@@ -1101,6 +1152,9 @@ static VkShaderModule make_module(const uint32_t *w, uint64_t words) {
     uint64_t demoted_n = 0;
     uint32_t *demoted = spirv_demote(w, words, &demoted_n);
     if (demoted) free(fixed), fixed = demoted, w = demoted, words = demoted_n;
+    uint64_t nan_n = 0;
+    uint32_t *nan_fixed = spirv_nan_minmax(w, words, &nan_n);
+    if (nan_fixed) free(fixed), fixed = nan_fixed, w = nan_fixed, words = nan_n;
     uint64_t marked_n = 0;
     uint32_t *marked = spirv_mark(w, words, &marked_n);
     if (marked) free(fixed), fixed = marked, w = marked, words = marked_n;
@@ -2521,10 +2575,14 @@ static void lib_wait(const VkPipeState *s, const GKey *k, Layout *l, double end)
     for (int i = 0; i < 2; i++) {
         uint64_t h = key_hash(key[i], size[i]);
         if ((b[i] = lib_find(h, key[i], size[i]))) continue;
-        if (!half_layout(l, i)) return;   // gpl_link reports it
+        if (!half_layout(l, i)) {
+            if (queued) plat_cond_broadcast(&work_cv);
+            return;   // gpl_link reports it
+        }
         LibJob *j = calloc(1, sizeof *j);
         if (!j || !(b[i] = lib_new(h, key[i], size[i]))) {
             free(j);
+            if (queued) plat_cond_broadcast(&work_cv);
             return;
         }
         *j = (LibJob){.b = b[i], .kind = i ? LIB_FS : LIB_PR, .l = l, .s = *s, .k = *k};
@@ -2532,10 +2590,9 @@ static void lib_wait(const VkPipeState *s, const GKey *k, Layout *l, double end)
         if (U.tail) U.tail->next = j;
         else U.head = j;
         U.tail = j;
-        U.queued++;
-        // Wake workers on the first enqueue even if the second half cannot be built.
-        if (!queued++) plat_cond_broadcast(&work_cv);
+        U.queued++, queued++;
     }
+    if (queued) plat_cond_broadcast(&work_cv);
     double steal_at = now_ms() + 1.0;
     for (;;) {
         if (!b[0]->building && !b[1]->building) return;
@@ -3824,6 +3881,7 @@ void vk_pipeline_autosave(void) {
 
 void vk_pipeline_shutdown(void) {
     if (!P.ready) return;
+    nan_minmax_mods = nan_minmax_ops = 0;
     lb_stop();
     workers_drain();   // jobs point at layouts and Pipe entries freed below
     vk_pipeline_save();

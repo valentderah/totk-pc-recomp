@@ -60,7 +60,9 @@ static void obs_upgrade_shop(Cpu *c) {
     // The window thread ends the process (gfx_window_closed: the save flush, the settings, then exit), and the game's
     // thread waits here meanwhile, so the action does not go on to open its next window. Should the close not come,
     // the call returns after 3 s and that window says the game is closing.
-    for (int ms = 0; ms < 3000; ms += 10) plat_sleep_ms(10);
+    int away = kern_core_away();
+    plat_sleep_ms(3000);
+    kern_core_back(&away);
     rt_log("exit buttons: the game is still running 3 s after the close request");
     c->x[0] = 0;
 }
