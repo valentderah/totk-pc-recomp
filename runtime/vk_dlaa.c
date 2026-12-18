@@ -1003,7 +1003,13 @@ static int zc_alloc(VkCommandBuffer cb, uint32_t w, uint32_t h) {
     if (D.zc && D.zc_w == w && D.zc_h == h) return 1;
     const VkCtx *c = vk_ctx();
     if (D.zc) {
-        vkDeviceWaitIdle(c->device);   // another scene size: the old copy may still be read
+        vk_queue_lock();
+        VkResult idle = vkDeviceWaitIdle(c->device);
+        vk_queue_unlock();
+        if (idle != VK_SUCCESS) {
+            vk_device_fault_report(idle);
+            return 0;
+        }
         vkDestroyImageView(c->device, D.zc_view, NULL);
         vmaDestroyImage(c->vma, D.zc, D.zc_mem);
         D.zc = VK_NULL_HANDLE, D.zc_view = VK_NULL_HANDLE;
@@ -1355,6 +1361,9 @@ static int cam_offset(uint64_t blk, float *sx, float *sy) {
 // the block's bytes as the snapshot holds them) into buf at off, the block's place there. keep: the rows as they are,
 // with the offset (rejit). 0: no room.
 static int unj_rows(VkCommandBuffer cb, const float *blk, float sx, float sy, VkBuffer buf, VkDeviceSize off, int keep) {
+    // Publish the mapping and allocation together, including on a retry after allocation failure.
+    static PlatMutex unj_lock = PLAT_MUTEX_INIT;
+    plat_mutex_lock(&unj_lock);
     if (!CJ.unj) {
         VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = UNJ_SLOTS * 64u,
                                  .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
@@ -1362,9 +1371,14 @@ static int unj_rows(VkCommandBuffer cb, const float *blk, float sx, float sy, Vk
                                       .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
                                                VMA_ALLOCATION_CREATE_MAPPED_BIT};
         VmaAllocationInfo inf;
-        if (vmaCreateBuffer(vk_ctx()->vma, &bi, &ai, &CJ.unj, &CJ.unj_mem, &inf) != VK_SUCCESS) return CJ.unj = 0, 0;
+        if (vmaCreateBuffer(vk_ctx()->vma, &bi, &ai, &CJ.unj, &CJ.unj_mem, &inf) != VK_SUCCESS) {
+            CJ.unj = VK_NULL_HANDLE;
+            plat_mutex_unlock(&unj_lock);
+            return 0;
+        }
         CJ.unj_map = inf.pMappedData;
     }
+    plat_mutex_unlock(&unj_lock);
     uint32_t sl = __atomic_fetch_add(&CJ.unj_slot, 1, __ATOMIC_RELAXED) % UNJ_SLOTS;
     float v[16];
     for (int k = 0; k < 4; k++) v[k] = blk[12 + k] - sx * blk[24 + k], v[4 + k] = blk[16 + k] - sy * blk[24 + k];
