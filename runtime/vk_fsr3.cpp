@@ -44,7 +44,7 @@ static struct {
     void *scratch;
     FfxUInt32 shared_id;
     FfxResourceInternal shared[3];
-    uint32_t ow, oh;
+    uint32_t ow, oh, last_ow, last_oh;
     // the timeline values of the last dispatches: the backend reuses its descriptor sets, constant buffers and image
     // views after FFX_MAX_QUEUED_FRAMES dispatches (wait_ring)
     uint64_t ring[FFX_MAX_QUEUED_FRAMES];
@@ -55,8 +55,11 @@ static struct {
 extern "C" int vk_fsr3_blob(uint32_t pass, uint32_t options, void *out) {
     if (pass >= sizeof ffx_fu_blobs[0] / sizeof ffx_fu_blobs[0][0] || !ffx_fu_blobs[0][pass].data) return 0;
     // the 16-bit version where the SDK asks for it (the backend found shaderFloat16) and the device has what its
-    // SPIR-V declares (Float16, Int16), which the runtime's device enables wherever the driver reports it
-    int half = (options & FU_PERM_FP16) && F.fp16;
+    // SPIR-V declares (Float16, Int16), which the runtime's device enables wherever the driver reports it.
+    // Never use FP16 for the SPD luma / shading-change pyramids: SDK 1.1.4's 16-bit SPD callbacks are stubs returning 0
+    // and their f16 quad swaps broke legacy AMD drivers.
+    int half = (options & FU_PERM_FP16) && F.fp16 && pass != FFX_FSR3UPSCALER_PASS_LUMA_PYRAMID &&
+               pass != FFX_FSR3UPSCALER_PASS_SHADING_CHANGE_PYRAMID;
     memcpy(out, &ffx_fu_blobs[half][pass], sizeof(FfxShaderBlob));
     return 1;
 }
@@ -111,6 +114,7 @@ static void destroy(void) {
     scratch_free(F.scratch);
     F.scratch = nullptr;
     F.live = false;
+    F.last_ow = F.last_oh = 0;
 }
 
 static int fp16_usable(VkPhysicalDevice phys) {
@@ -208,7 +212,10 @@ static bool wait_ring(uint64_t fence) {
 extern "C" int fsr3_dispatch(VkCommandBuffer cb, const Fsr3Frame *f) {
     if (F.failed) return 0;
     VkCtx *c = vk_ctx();
-    if (!F.live || f->ow != F.ow || f->oh != F.oh) {
+    // Keep the context when output shrinks; grow to max when larger.
+    if (!F.live || f->ow > F.ow || f->oh > F.oh) {
+        uint32_t ow = F.live && F.ow > f->ow ? F.ow : f->ow;
+        uint32_t oh = F.live && F.oh > f->oh ? F.oh : f->oh;
         if (F.live) {
             // what the old context recorded is queued or submitted; the idle wait needs every queue's lock, since the
             // present thread and upload batches submit meanwhile
@@ -218,14 +225,17 @@ extern "C" int fsr3_dispatch(VkCommandBuffer cb, const Fsr3Frame *f) {
             destroy();
         }
         F.fp16 = fp16_usable(c->phys);
-        if (!create(c, f->ow, f->oh)) {
+        if (!create(c, ow, oh)) {
             destroy();
             F.failed = true;
             return 0;
         }
     }
-    if (f->w > F.ow || f->h > F.oh) {
-        rt_log("fsr3: a %ux%u scene is larger than the %ux%u output: FSR 3.1 off for this run", f->w, f->h, F.ow, F.oh);
+    // Output dimension change invalidates upscaler history; DRS render-size changes keep it.
+    bool resized = F.last_ow && (f->ow != F.last_ow || f->oh != F.last_oh);
+    F.last_ow = f->ow, F.last_oh = f->oh;
+    if (f->w > f->ow || f->h > f->oh) {
+        rt_log("fsr3: a %ux%u scene is larger than the %ux%u output: FSR 3.1 off for this run", f->w, f->h, f->ow, f->oh);
         F.failed = true;
         return 0;
     }
@@ -253,7 +263,7 @@ extern "C" int fsr3_dispatch(VkCommandBuffer cb, const Fsr3Frame *f) {
     dd.sharpness = f->sharpness > 1.0f ? 1.0f : f->sharpness;
     dd.frameTimeDelta = f->dt_ms;
     dd.preExposure = 1.0f;
-    dd.reset = f->reset != 0;
+    dd.reset = f->reset != 0 || resized;
     dd.cameraNear = f->near_m;
     dd.cameraFar = f->far_m;
     dd.cameraFovAngleVertical = f->fov_y;
