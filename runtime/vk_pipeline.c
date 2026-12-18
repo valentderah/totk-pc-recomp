@@ -279,8 +279,10 @@ static int ensure_init(void) {
     vkGetPhysicalDeviceFeatures2(c->phys, &f2);
     P.pv_last = c->has_provoking_vertex && pvf.provokingVertexLast;
     const char *terrain = cfg_get("TOTK_ADRENO_TERRAIN");
-    // 0x36334330: the Adreno X1-85. Other Adreno GPUs were not tested.
-    P.adreno_terrain = vk_caps.qualcomm_win && c->props.deviceID == 0x36334330 && (!terrain || strcmp(terrain, "0"));
+    // On for every GPU under Qualcomm's Windows driver. The holes were seen and the fix tested only on the
+    // Adreno X1-85; other Adreno GPUs on this driver are untested. The stage passes triangles on unchanged,
+    // so where the driver draws them correctly it only adds the stage's cost.
+    P.adreno_terrain = vk_caps.qualcomm_win && (!terrain || strcmp(terrain, "0"));
     if (!P.pv_last) rt_log("vk_pipeline: provokingVertexLast unavailable: flat outputs come from the first vertex (NVN: last)");
     // Maxwell warps have 32 lanes; the translator assumes it (maxwell.md 3.4). Pin 32 where the driver allows it.
     if (v13.subgroupSizeControl) {
@@ -1706,7 +1708,7 @@ static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Lay
     if (adreno_terrain(k)) {
         gm = make_module(adreno_terrain_spv, sizeof adreno_terrain_spv / sizeof *adreno_terrain_spv);
         if (!gm) goto out;
-        LOG_ONCE("vk_pipeline: Adreno X1 terrain geometry pass-through on (TOTK_ADRENO_TERRAIN=0 turns it off)");
+        LOG_ONCE("vk_pipeline: Qualcomm terrain geometry pass-through on (TOTK_ADRENO_TERRAIN=0 turns it off)");
     }
     VkPipelineShaderStageCreateInfo stages[3] = {
         {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = vm, .pName = "main"},
