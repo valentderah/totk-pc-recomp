@@ -1966,6 +1966,27 @@ class FontsTest(unittest.TestCase):
 
 
 class EventsTest(unittest.TestCase):
+    def test_locked_temporary_file_keeps_original_error(self):
+        with tempfile.TemporaryDirectory() as d:
+            src = Path(d) / 'source'
+            src.write_text('fixture')
+            with mock.patch('os.replace', side_effect=OSError('replace failed')), \
+                    mock.patch.object(Path, 'unlink', side_effect=PermissionError('locked')), \
+                    self.assertRaisesRegex(OSError, 'replace failed'):
+                steps.replace_file(src, Path(d) / 'target')
+
+    def test_replace_failure_preserves_existing_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            src, dst, other = (Path(d) / name for name in ('source', 'target', 'target.tmp'))
+            for p in (src, dst, other):
+                p.write_text(p.name)
+            for op in ('shutil.copy2', 'os.replace'):
+                with mock.patch(op, side_effect=OSError('fixture')), self.assertRaises(OSError):
+                    steps.replace_file(src, dst)
+                self.assertEqual(set(Path(d).iterdir()), {src, dst, other})
+                self.assertEqual(dst.read_text(), dst.name)
+                self.assertEqual(other.read_text(), other.name)
+
     def test_lines_are_json_and_the_log_is_english(self):
         with tempfile.TemporaryDirectory() as d:
             out = io.StringIO()

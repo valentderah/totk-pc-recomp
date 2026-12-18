@@ -34,6 +34,7 @@ import json
 import os
 import re
 import shutil
+import tempfile
 import signal
 import subprocess
 import sys
@@ -153,9 +154,20 @@ def retrying(action, rep, what, seconds=None):
 
 def replace_file(src, dst):
     """Copy src over dst through a temporary name, so a cancelled copy never leaves half a file under dst's name."""
-    tmp = dst.with_name(dst.name + '.tmp')
-    shutil.copy2(src, tmp)
-    os.replace(tmp, dst)
+    with tempfile.NamedTemporaryFile(dir=dst.parent, prefix=dst.name + '.', suffix='.tmp', delete=False) as f:
+        tmp = Path(f.name)
+    try:
+        shutil.copy2(src, tmp)
+        os.replace(tmp, dst)
+    except BaseException:
+        try:
+            if os.name == 'nt':
+                # copy2 can propagate a read-only attribute on Windows.
+                tmp.chmod(0o600)
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass   # Preserve the copy or replacement error even if cleanup fails.
+        raise
 
 
 def kill_tree(proc):
