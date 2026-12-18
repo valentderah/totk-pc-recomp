@@ -316,11 +316,21 @@ static int create_device(void) {
     const char *ext[52];
     uint32_t n_ext = 0;
     for (size_t i = 0; i < sizeof k_required_ext / sizeof *k_required_ext; i++) ext[n_ext++] = k_required_ext[i];
+    vk_caps_driver(g_vk.phys);
     // VK_EXT_external_memory_host is optional: without it (or with TOTK_VK_NO_HOST_IMPORT=1, which tests that path on
     // any GPU) CPU-visible pools get shadow storage (vk_memory.c mirror_mode).
+    // Adreno X1-85 (Windows 31.0.178.0) advertises host imports, but VirtualFree(MEM_DECOMMIT) fails with error 87
+    // on the imported pages even after vkFreeMemory. The guest can unmap them as soon as vk_memory.c pool_fini returns,
+    // before the next submission retires the import (retire_value), and a save load does: memory.c decommit stops the
+    // game (#1124). Qualcomm's Windows driver therefore gets shadow storage unless TOTK_VK_NO_HOST_IMPORT=0 asks for
+    // imports, to test whether another driver still has the bug (--probe-vkmem test_pool_unmap).
     const char *no_import = cfg_get("TOTK_VK_NO_HOST_IMPORT");
     g_vk.has_external_memory_host = has_ext(ep, ne, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME) &&
                                    !(no_import && *no_import && strcmp(no_import, "0"));
+    if (g_vk.has_external_memory_host && vk_caps.qualcomm_win && !(no_import && *no_import)) {
+        rt_log("vk: host import off on Qualcomm's Windows driver: imported pages refuse decommit (TOTK_VK_NO_HOST_IMPORT=0 keeps it)");
+        g_vk.has_external_memory_host = 0;
+    }
     if (g_vk.has_external_memory_host) ext[n_ext++] = VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME;
     vk_mem_class_log(&g_vk.props, &g_vk.mem_props, g_vk.has_external_memory_host);
 
@@ -425,7 +435,6 @@ static int create_device(void) {
     // The driver fills the chain with what it supports; the same chain then enables all of it (robustBufferAccess
     // stays on: guest shaders index constant buffers freely and out-of-range reads must stay harmless).
     vkGetPhysicalDeviceFeatures2(g_vk.phys, &c->f2);
-    vk_caps_driver(g_vk.phys);
     vk_caps_features(&c->f2.features);
     if (gpl_link) {
         VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT gp = {

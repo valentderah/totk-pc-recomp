@@ -50,6 +50,18 @@ void vk_caps_driver(VkPhysicalDevice p) {
                            p2.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
     vk_caps.intel_igpu_win = drv.driverID == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS &&
                              p2.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+#ifdef _WIN32
+    vk_caps.qualcomm_win = drv.driverID == VK_DRIVER_ID_QUALCOMM_PROPRIETARY;
+#endif
+    // Qualcomm's Windows driver (Adreno X1-85: drivers 31.0.98.1 and 31.0.178.0) fails a command buffer that holds a
+    // vkCmdFillBuffer writing at or past byte 512 MiB of its buffer: vkEndCommandBuffer returns VK_INCOMPLETE and the
+    // submit fails (VK_ERROR_VALIDATION_FAILED, VK_ERROR_UNKNOWN on the newer driver). Splitting the fill does not help;
+    // copies and updates there work. The boot zeroes a 973 MiB physical pool (vk_memory.c alloc_physical), so the game
+    // stopped at its first upload. vk_cmd_fill fills past the limit by copies. TOTK_VK_FILL_LIMIT_MIB sets the limit
+    // on any driver (0: none), to try that path elsewhere.
+    const char *fl = cfg_get("TOTK_VK_FILL_LIMIT_MIB");
+    vk_caps.fill_limit = fl && *fl ? (VkDeviceSize)strtoull(fl, NULL, 0) << 20
+                         : vk_caps.qualcomm_win ? (VkDeviceSize)512 << 20 : 0;
 }
 
 // TOTK_GPL=0 turns graphics pipeline libraries off; they are on wherever the driver has fast linking. AMD's RDNA 1/2
@@ -174,5 +186,8 @@ void vk_caps_init(VkCtx *c) {
     rt_log("vk caps: fallbacks: float64 %s, storage buffers %s %u, subgroup pin %u on stages %#x, translator subgroup vs/fs/cs %u/%u/%u",
            vk_caps.float64 ? "native" : "softfloat64", vk_caps.sbuf_align ? "rounded down to" : "exact, alignment",
            (unsigned)l->minStorageBufferOffsetAlignment, want, (unsigned)vk_caps.sg_pin_stages, told[0], told[1], told[2]);
+    if (vk_caps.fill_limit)
+        rt_log("vk caps: buffer fills reach %llu MiB; past it they are copies (TOTK_VK_FILL_LIMIT_MIB)",
+               (unsigned long long)(vk_caps.fill_limit >> 20));
     free(ep);
 }

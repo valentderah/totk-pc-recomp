@@ -418,6 +418,7 @@ static const char *const known[] = {
     "VERT_PLUS",
     "VK_DYN_A2C",
     "VK_DYN_VERTEX",
+    "VK_FILL_LIMIT_MIB",
     "VK_NO_FLOAT64",
     "VK_NO_HOST_IMPORT",
     "VK_PRESENT",
