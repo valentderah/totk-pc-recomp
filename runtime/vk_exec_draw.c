@@ -461,12 +461,12 @@ typedef struct {
 } BiSparse;
 // TOTK_BIND_FAST (bind_fast_ok): whether a draw of this pipeline may skip bind_resources when nothing it reads changed
 // (ok: every binding of the vertex or fragment stage, a dirty map, sets with templates, a non-empty set 0, no binding
-// built on every draw but the support buffer), the support buffer's descriptor index (sup, UINT16_MAX: none) and per set
-// the packed bytes bind_resources' set step compares (0: the set has no bindings).
+// built on every draw other than up to two support-buffer bindings — set 0 VS and set 1 FS under GPL two-set layouts),
+// their descriptor indices (sup[0..nsup-1]) and per set the packed bytes bind_resources' set step compares (0: empty).
 // why: when not ok, the first reason bf_info found (BFL_*, the TOTK_TRACE=perf census of bind_draw).
-typedef struct { uint8_t ok, why; uint16_t sup; uint32_t bytes[2]; } BfInfo;
-// BFL_ALWAYS*: a binding other than one support buffer is built on every draw (bi_tests' BT_ALWAYS): a storage buffer
-// the shader writes, one whose address is not in c0's table (a user uniform block holds it, ssbo_slot -1), or else.
+typedef struct { uint8_t ok, why, nsup; uint16_t sup[2]; uint32_t bytes[2]; } BfInfo;
+// BFL_ALWAYS*: a binding other than up to two support buffers is built on every draw (bi_tests' BT_ALWAYS): a storage
+// buffer the shader writes, one whose address is not in c0's table (a user uniform block holds it, ssbo_slot -1), or else.
 enum { BFL_NOTGFX, BFL_SPARSE, BFL_SIZE, BFL_ALWAYS_WRITTEN, BFL_ALWAYS_UBOADDR, BFL_ALWAYS, BFL_EMPTY0, BFL_NOTPL, BFL_N };
 typedef struct { uint32_t n, bytes; uint8_t sup, c0, ok, np; RsPtr p[RS_PTRS]; BiMask m; BiTest *t; BiSparse *sp; RsFrag f; BfInfo bf; RsRange r[]; } RsList;
 // (program, stage, answers) -> shader, 4-way set-associative, most recently used first. A miss costs a SHA-256 of the
@@ -3451,7 +3451,6 @@ static inline uint32_t bi_next(const uint64_t want[2], uint32_t i, uint32_t n) {
 static void bf_info(const VkPipeInfo *info, RsList *l) {
     BfInfo *f = &l->bf;
     memset(f, 0, sizeof *f);
-    f->sup = UINT16_MAX;
     const BiSparse *x = l->sp;
     uint32_t n_sets = info->n_sets ? info->n_sets : 1, lo[2] = {0, 0}, hi[2] = {0, 0};
     f->why = !l->m.gfx ? BFL_NOTGFX : !x->ok ? BFL_SPARSE : BFL_SIZE;
@@ -3461,14 +3460,14 @@ static void bf_info(const VkPipeInfo *info, RsList *l) {
     for (uint32_t i = 0; i < info->n_bindings; i++) {
         if (!(l->t[i].f & BT_ALWAYS)) continue;
         const VkPipeBinding *b = &info->bindings[i];
-        if (b->kind != VK_PIPE_SUPPORT || b->count > 1 || f->sup != UINT16_MAX) {
+        if (b->kind != VK_PIPE_SUPPORT || b->count > 1 || f->nsup >= 2) {
             int ubo = 0, st = nvn_stage_of(b->stage), slot = 0;
             if (b->kind == GFX_RES_SSBO) slot = ssbo_slot(b->res, st >= 0 && st < 6 ? st : 0, &ubo);
             f->why = b->kind != GFX_RES_SSBO ? BFL_ALWAYS : (b->res->flags & 1) ? BFL_ALWAYS_WRITTEN
                    : slot < 0 || ubo ? BFL_ALWAYS_UBOADDR : BFL_ALWAYS;
             return;
         }
-        f->sup = x->doff[i];
+        f->sup[f->nsup++] = x->doff[i];
     }
     uint32_t d1 = n_sets == 2 ? (lo[1] < info->n_bindings ? x->doff[lo[1]] : x->nd) : x->nd;
     for (uint32_t s = 0; s < n_sets; s++) {
@@ -4514,6 +4513,11 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
     want[0] = w2[0], want[1] = w2[1];
     D->BS.dirty_pass2++;
     }
+    // A pipeline without fragment bindings (no fragment shader: depth, shadow and capture passes) has an empty set 1 that
+    // the loop above never reaches, so d0[1] stayed 0, set 0's size (d0[1] - d0[0]) came out 0 in the bind loop below and
+    // set 0 was neither pushed nor bound: the draw read the descriptors of the draw before it, under another layout.
+    // The empty set 1 starts where the descriptors end.
+    if (n_sets == 2 && lo[1] >= nb) d0[1] = nd;
     if (why) bw_sets(ex, info, d, d0, nd, n_sets, lo, hi);
     if (fbuilt) {
         D->RS.frec = 0, D->RS.fvol = D->RS.volatile_;
@@ -5223,12 +5227,13 @@ static const RsList *bind_fast_ok(VkExec *ex, const VkPipeInfo *info, const uint
         if (dt->ssbo[st] && (x->c0ss[s][0] | x->c0ss[s][1])) BF_FAIL(BFW_C0SS);
     }
     if (bind_why_on() || bind_stats_on() || drawtrim() == 3) BF_FAIL(BFW_MODES);   // their counts need the build
-    if (l->bf.sup != UINT16_MAX) {   // the support buffer's build: the same inputs give the buffer the last build bound
+    if (l->bf.nsup) {   // the support buffer's build: the same inputs give the buffer the last build bound
         float in[SUP_IN];
         support_in(ex, in);
         if (!D->B.sup_valid || MX_NE(in, D->B.sup_in, sizeof in)) BF_FAIL(BFW_SUPPORT);
         VkDescriptorBufferInfo sb = {D->B.sup_buf, D->B.sup_off, SUPPORT_BYTES};
-        if (memcmp(&D->BI.d[l->bf.sup].buffer, &sb, sizeof sb)) BF_FAIL(BFW_SUPPORT);
+        for (uint8_t k = 0; k < l->bf.nsup; k++)
+            if (memcmp(&D->BI.d[l->bf.sup[k]].buffer, &sb, sizeof sb)) BF_FAIL(BFW_SUPPORT);
     }
     if (info->layout != D->B.ds_layout) BF_FAIL(BFW_LAYOUT);
     uint32_t n_sets = info->n_sets ? info->n_sets : 1;

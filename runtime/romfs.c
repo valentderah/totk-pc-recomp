@@ -2001,12 +2001,15 @@ uint32_t romfs_size(int64_t *out, uint64_t h) {
 }
 
 void romfs_close(uint64_t h) {
-    PlatFile *f;
-    uint64_t base, size;
-    if (!handle_source(h, &f, &base, &size))
+    if (!romfs_handle(h))
         rt_fatal("RomFS: close of invalid file handle %#llx", (unsigned long long)h);
     uint64_t j = h - ROMFS_HANDLE_BASE;
+    // Validate and free under one lock so concurrent closes of the same handle cannot both pass.
     plat_mutex_lock(&lock);
+    if (!handles[j]) {
+        plat_mutex_unlock(&lock);
+        rt_fatal("RomFS: close of invalid file handle %#llx", (unsigned long long)h);
+    }
     PlatFile *of = handle_ovl[j] ? handle_file[j] : NULL;
     handles[j] = 0;
     handle_ovl[j] = 0;
