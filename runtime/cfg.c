@@ -304,6 +304,7 @@ static const char *const known[] = {
     "PLUGIN_TICK_OFFSET",
     "PLUGIN_TRACE",
     "POINTER_IMAGE",
+    "POOL_FINI_IMPORT_LAST",
     "POOL_FINI_MARKER",
     "PRESENT_READY",
     "PREWARM_XLATE",
@@ -851,6 +852,7 @@ static const CfgMeta metas[] = {
     {"MEMORY", "auto", "auto|import|mirror|verify", RESTART},
     // vk_memory.c lazy granules: 1 copies only the 64 KiB granules of a mirror the replay uses; count and poison test it
     {"MIRROR_LAZY", "0", "0|1|count|poison", RESTART},
+    {"POOL_FINI_IMPORT_LAST", "0", "0|1|ab", RESTART},
     {"TEX_ALIAS", "1", "0|1", RESTART},
     {"TEX_VRAM_PRESSURE", "90", "0..100", RESTART},
     {"TEX_RELEASED_MIB", "256", "0..65536", RESTART},
