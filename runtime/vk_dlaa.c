@@ -69,8 +69,6 @@ typedef NgxResult (*PFN_Release)(NgxHandle *);
 static struct {
     void *core;   // the NGX core library (an HMODULE on Windows)
     PFN_Init init;
-    NgxResult (*shutdown)(VkDevice);
-    int initialized;
     PFN_ReqExt req_ext;
     PFN_Params caps, alloc_params;
     PFN_DestroyParams destroy_params;
@@ -179,7 +177,6 @@ static int core_load(void) {
         return 0;
     }
 #define FN(f, name) N.f = plat_lib_sym(N.core, name)
-    FN(shutdown, "NVSDK_NGX_VULKAN_Shutdown1");
     FN(init, "NVSDK_NGX_VULKAN_Init_Ext2");
     FN(req_ext, "NVSDK_NGX_VULKAN_RequiredExtensions");
     FN(caps, "NVSDK_NGX_VULKAN_GetCapabilityParameters");
@@ -189,7 +186,7 @@ static int core_load(void) {
     FN(evaluate, "NVSDK_NGX_VULKAN_EvaluateFeature");
     FN(release, "NVSDK_NGX_VULKAN_ReleaseFeature");
 #undef FN
-    if (!N.init || !N.shutdown || !N.destroy_params || !N.req_ext || !N.caps || !N.alloc_params || !N.create || !N.evaluate || !N.release) {
+    if (!N.init || !N.req_ext || !N.caps || !N.alloc_params || !N.create || !N.evaluate || !N.release) {
         rt_log("dlaa: the NGX core %s lacks Vulkan entry points: DLAA off", path);
         return 0;
     }
@@ -257,6 +254,11 @@ void vk_dlaa_init(void) {
         objmv = vk_ffx_available();
         return;
     }
+}
+
+// NGX starts workers that retain the Vulkan device. Tie its lifetime to the game renderer,
+// not the short-lived devices used for shader preparation and Vulkan diagnostics.
+void vk_dlss_start(void) {
     if (!vk_dlaa_wanted() || !core_load()) return;
     // The executable's folder, where NGX looks for the DLSS model library and writes its logs.
     wchar_t wdir[PLAT_PATH_MAX];
@@ -272,7 +274,6 @@ void vk_dlaa_init(void) {
         rt_log("dlaa: NGX init failed (%08x): DLAA off", (unsigned)r);
         return;
     }
-    N.initialized = 1;   // Even a failed capability check must be paired with shutdown.
     if (!vtable_ok()) return;
     NgxParam *caps = NULL;
     int avail = 0, driver = 0;
@@ -280,7 +281,6 @@ void vk_dlaa_init(void) {
         p_geti(caps, "SuperSampling.Available", &avail);
         p_geti(caps, "SuperSampling.NeedsUpdatedDriver", &driver);
     }
-    if (caps) N.destroy_params(caps);
     N.available = avail != 0;
     objmv = N.available;   // vk_dlaa_available: wanted, and DLSS came up
     rt_log("dlaa: NGX up; DLSS %s%s", avail ? "available" : "NOT available (is " DLSS_MODEL " next to the executable?)",
@@ -492,20 +492,6 @@ static void free_size(struct Size *e) {
         N.release(e->feat);
     }
     memset(e, 0, sizeof *e);
-}
-
-// The device is idle and still valid. Release the feature handles before shutting down NGX.
-void vk_dlaa_shutdown(VkDevice device) {
-    if (!N.initialized) return;
-    for (size_t i = 0; i < DLSS_SIZES; ++i) {
-        if (D.sizes[i].feat) N.release(D.sizes[i].feat);
-        D.sizes[i].feat = NULL;
-    }
-    if (D.params) N.destroy_params(D.params);
-    D.params = NULL;
-    NgxResult r = N.shutdown(device);
-    if (!NGX_OK(r)) rt_log("dlaa: NGX shutdown failed (%08x)", (unsigned)r);
-    N.initialized = N.available = 0;
 }
 
 // The entry for a scene and output size: its output (RGBA16F at the output size, written by DLSS, then blitted into

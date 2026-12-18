@@ -545,7 +545,6 @@ static void destroy_all(void) {
     gfx_window_release_vk();
     if (g_vk.device) vkDeviceWaitIdle(g_vk.device);
     if (g_vk.device) vk_fg_release();
-    if (g_vk.device) vk_dlaa_shutdown(g_vk.device);
     if (g_vk.device) fsr3_release();
     if (g_vk.device) vk_ffx_release();
     if (g_vk.device) vk_astc_release();
