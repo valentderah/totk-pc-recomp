@@ -107,6 +107,7 @@ static const char *const known[] = {
     "CORE_DIAG",
     "CRIT",
     "CRIT_OUT",
+    "CUBEMAP_DIV",
     "DEMOTE",
     "DESC_TEMPLATE",
     "DESWIZZLE",
@@ -610,6 +611,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"ASTC", "performance"},
     {"MEMORY", "performance"},
     {"MIRROR_LAZY", "performance"},
+    {"CUBEMAP_DIV", "performance"},
     {"TEX_ALIAS", "performance"},
     {"TEX_VRAM_PRESSURE", "performance"},
     {"TEX_RELEASED_MIB", "performance"},
@@ -851,6 +853,7 @@ static const CfgMeta metas[] = {
     {"MEMORY", "auto", "auto|import|mirror|verify", RESTART},
     // vk_memory.c lazy granules: 1 copies only the 64 KiB granules of a mirror the replay uses; count and poison test it
     {"MIRROR_LAZY", "0", "0|1|count|poison", RESTART},
+    {"CUBEMAP_DIV", "0", "0|1|ab", RESTART},   // frame_rate.c: throttle 1.4.3 cubemap/IBL probe updates to 30 Hz
     {"TEX_ALIAS", "1", "0|1", RESTART},
     {"TEX_VRAM_PRESSURE", "90", "0..100", RESTART},
     {"TEX_RELEASED_MIB", "256", "0..65536", RESTART},

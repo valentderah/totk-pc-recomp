@@ -211,6 +211,9 @@
 # prog_trim = 1
 # bind_fast = 1
 # rec_copy = 1
+# Throttle cubemap/IBL environment probe updates to 30 Hz (console rate) above 30 fps (1.4.3 only). 0 (default) leaves
+# them updating every frame. Read at start.
+# cubemap_div = 0
 # Submit GPU work in parts every N draws between passes so the GPU starts earlier (0 to 1000; 0 = off), each part at
 # least split_us microseconds long (0 to 20000).
 # split_draws = 64
