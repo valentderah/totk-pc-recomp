@@ -73,7 +73,7 @@ typedef struct {
     VkDeviceSize fill_limit;           // nonzero: vkCmdFillBuffer writes only below this buffer offset (vk_cmd_fill)
 } VkCaps;
 extern VkCaps vk_caps;
-void vk_caps_driver(VkPhysicalDevice p);             // first, before vkCreateDevice: vk_caps.amd, amd_sc, amd_prop, mesa, anv_discrete, intel_igpu_win, qualcomm_win, fill_limit
+void vk_caps_driver(VkPhysicalDevice p);             // first, before choosing device extensions: vk_caps.amd, amd_sc, amd_prop, mesa, anv_discrete, intel_igpu_win, qualcomm_win, fill_limit
 // vkCmdFillBuffer of [off, off + size) of b (size a multiple of 4, never VK_WHOLE_SIZE) that keeps to vk_caps.fill_limit:
 // the part at or past it is filled by copies from a buffer holding the value (vk_memory.c). Every runtime fill goes
 // through it; the FidelityFX SDK's own clears (vk_fsr3.cpp) are of its small resources.

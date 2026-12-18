@@ -630,6 +630,27 @@ static int test_fill_limit(void) {
     return 0;
 }
 
+// A save load can unmap a pool's guest pages before the next submission retires its buffer. On Adreno an import
+// prevented that decommit (#1124). Runs on Qualcomm's Windows driver whatever the memory path, so with
+// TOTK_VK_NO_HOST_IMPORT=0 it shows whether that driver still refuses; elsewhere only with shadow storage.
+static int test_pool_unmap(void) {
+    if (!vk_caps.qualcomm_win && !vk_mem_shadow_on()) return 0;
+    uint64_t a = mem_layout()->alias.base, n = 0x10000;
+    GCHECK(!mem_map_physical(a, n), "map physical memory for a pool");
+    uint8_t *m = (uint8_t *)(uintptr_t)a;
+    m[0] = 1;
+    pool_t pool = {.magic = NVN_POOL_MAGIC, .flags = 0x24, .mem = m, .size = n, .game_mem = m};
+    VkMemSpan sp;
+    GCHECK(vk_pool_init(&pool) && vk_mem_resolve(a, n, &sp) && sp.buffer, "pool over physical memory");
+    vk_pool_fini(&pool);
+    GCHECK(!mem_unmap_physical(a, n), "unmap physical memory immediately after pool teardown");
+    GCHECK(!mem_map_physical(a, n) && !m[0], "remapped pool storage is not zeroed");
+    GCHECK(!mem_unmap_physical(a, n), "release remapped pool storage");
+    printf("probe-vkmem: physical memory unmapped after pool teardown and remapped zeroed\n");
+    g_gpu_checks++;
+    return 0;
+}
+
 static int test_gpu(void) {
     uint64_t heap = 0;
     GCHECK(mem_set_heap_size(16ull << 20, &heap) == 0 && heap, "SetHeapSize 16 MiB");
@@ -652,7 +673,7 @@ static int test_gpu(void) {
     vk_mem_stats(&st);
     GCHECK(!st.imported_pools && !st.physical_pools && !st.virtual_pools, "pools left after fini");
     g_gpu_checks += 2;
-    return 0;
+    return test_pool_unmap();
 }
 
 int probe_vkmem(void) {

@@ -2478,9 +2478,9 @@ static void mirror_mode(int discrete, int host_import) {
 #else
     shadow_on = !sh || !*sh || strcmp(sh, "0");
 #endif
-    // Without VK_EXT_external_memory_host (Qualcomm Adreno's Windows driver, some mobile and older drivers, or
-    // TOTK_VK_NO_HOST_IMPORT=1) guest memory cannot be imported: every CPU-visible pool gets shadow storage, the path
-    // Wine already takes (import_pool -> shadow_pool), whatever TOTK_SHADOW says.
+    // Without VK_EXT_external_memory_host (some mobile and older drivers), with it disabled (Qualcomm's Windows driver,
+    // vk_device.c create_device) or with TOTK_VK_NO_HOST_IMPORT=1, guest memory is not imported: every CPU-visible pool
+    // gets shadow storage, the path Wine already takes (import_pool -> shadow_pool), whatever TOTK_SHADOW says.
     if (!host_import) {
         if (!shadow_on) rt_log("mem: no host import (VK_EXT_external_memory_host): shadow storage%s",
                                sh && *sh ? ", TOTK_SHADOW=0 overridden" : "");
@@ -2492,7 +2492,8 @@ static void mirror_mode(int discrete, int host_import) {
     if (shadow_on) rt_log("mem: shadow storage: CPU-visible pools are host-visible copies of guest memory, not imports%s",
                           sh && *sh ? " (TOTK_SHADOW)" : "");
     rt_log("mem: mode %s (%s): %s", mode == 2 ? "verify" : mode ? "mirror" : "import", why,
-           mode ? "pools used as buffers get a device-local mirror" : "every CPU-visible pool is imported host memory");
+           mode ? "pools used as buffers get a device-local mirror" :
+           shadow_on ? "every CPU-visible pool uses shadow storage" : "every CPU-visible pool is imported host memory");
     vk_ahead_init();
     // Import is the integrated-GPU mode. On a discrete card every draw reads the pools over PCIe (the comment above
     // this section has the measurements), which is the difference between playable and 5 fps when it is not intended.
