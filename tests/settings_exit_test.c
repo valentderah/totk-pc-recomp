@@ -57,7 +57,9 @@ int plat_file_write_atomic(const char *path, const void *data, size_t n) {
 }
 int plat_exe_path(char *out, size_t cap) { return snprintf(out, cap, "./fixture.exe") < (int)cap; }
 // Player 2 is new, 3 and 4 would collide with an existing file and a link.
+static int player2_kind = PLAT_FS_MISSING;
 int plat_fs_kind(const char *path) {
+    if (!strcmp(path, "./profile/player-2")) return player2_kind;
     if (!strcmp(path, "./profile/player-3")) return PLAT_FS_FILE;
     if (!strcmp(path, "./profile/player-4")) return PLAT_FS_LINK;
     return PLAT_FS_MISSING;
@@ -127,7 +129,15 @@ int main(int argc, char **argv) {
     g_restart = atoi(argv[2]);
     if (!cfg_load("totk.ini")) return 2;
     check(cfg_int("TOTK_VOLUME") == 35, "loaded scalar before edit");
-    if (!strcmp(mode, "profile") || !strcmp(mode, "profile-failed")) {
+    if (!strcmp(mode, "profile-link") || !strcmp(mode, "profile-file")) {
+        save_profiles_init(".");
+        check(save_profile_available(2), "new player was selectable at startup");
+        player2_kind = !strcmp(mode, "profile-link") ? PLAT_FS_LINK : PLAT_FS_FILE;
+        check(!save_profile_select(2) && !writes && !cfg_get("TOTK_PROFILE_DIR"),
+              "a file or link created during play must not change the next profile");
+        check(!save_profile_available(2), "the invalid player is no longer offered");
+        expect_pending = expect_writes = 0;
+    } else if (!strcmp(mode, "profile") || !strcmp(mode, "profile-failed")) {
         save_profiles_init(".");
         check(save_profile_active() == 1, "original saves are player 1");
         check(!save_profile_select(1) && !save_profile_select(3) && !save_profile_select(4) && !writes,
