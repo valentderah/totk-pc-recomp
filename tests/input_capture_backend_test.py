@@ -63,6 +63,12 @@ static void check_keys(void) {
     button(&click);
     click.type = SDL_EVENT_MOUSE_BUTTON_UP;
     button(&click);
+    focused = 1;
+    assert(!ikb_sample(KEY_MOUSE_L, 1));  // unfocused presses cannot survive focus gain
+    click.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+    button(&click);
+    click.type = SDL_EVENT_MOUSE_BUTTON_UP;
+    button(&click);
     assert(!ikb_down(KEY_MOUSE_L));
     assert(ikb_sample(KEY_MOUSE_L, 1) && !ikb_sample(KEY_MOUSE_L, 1));
     key_event(KEY_Z, 1, 0);

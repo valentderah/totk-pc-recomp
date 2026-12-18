@@ -310,7 +310,7 @@ void input_sdl_event(const SDL_Event *e) {
     case SDL_EVENT_MOUSE_BUTTON_UP: {
         int down = e->type == SDL_EVENT_MOUSE_BUTTON_DOWN;
         int k = mouse_key(e->button.button);
-        key_event(k, down, 0);
+        if (focused) key_event(k, down, 0);
         if (down && (cur_rel & CUR_REL)) plat_xchg32(&cur_rel, 0);   // a click in the window captures again
         if (!captured) pointer_store(e->button.x, e->button.y);   // a click can come without a motion first
         break;
