@@ -2575,10 +2575,14 @@ static void lib_wait(const VkPipeState *s, const GKey *k, Layout *l, double end)
     for (int i = 0; i < 2; i++) {
         uint64_t h = key_hash(key[i], size[i]);
         if ((b[i] = lib_find(h, key[i], size[i]))) continue;
-        if (!half_layout(l, i)) return;   // gpl_link reports it
+        if (!half_layout(l, i)) {
+            if (queued) plat_cond_broadcast(&work_cv);
+            return;   // gpl_link reports it
+        }
         LibJob *j = calloc(1, sizeof *j);
         if (!j || !(b[i] = lib_new(h, key[i], size[i]))) {
             free(j);
+            if (queued) plat_cond_broadcast(&work_cv);
             return;
         }
         *j = (LibJob){.b = b[i], .kind = i ? LIB_FS : LIB_PR, .l = l, .s = *s, .k = *k};
