@@ -318,6 +318,20 @@ static int block_views_ok(const VkImageCreateInfo *ci) {
            ci->arrayLayers <= q->maxArrayLayers;
 }
 
+static int image_never_fits(const VkCtx *c, const VkImageCreateInfo *ci) {
+    VkDeviceImageMemoryRequirements q = {.sType = VK_STRUCTURE_TYPE_DEVICE_IMAGE_MEMORY_REQUIREMENTS, .pCreateInfo = ci};
+    VkMemoryRequirements2 r = {.sType = VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2};
+    vkGetDeviceImageMemoryRequirements(c->device, &q, &r);
+    if (!r.memoryRequirements.size) return 0;
+    VkDeviceSize largest = 0;
+    for (uint32_t i = 0; i < c->mem_props.memoryTypeCount; i++)
+        if (r.memoryRequirements.memoryTypeBits >> i & 1) {
+            uint32_t h = c->mem_props.memoryTypes[i].heapIndex;
+            if (c->mem_props.memoryHeaps[h].size > largest) largest = c->mem_props.memoryHeaps[h].size;
+        }
+    return largest && r.memoryRequirements.size > largest;
+}
+
 // The memory the device wants for an image made from ci: 0 when it cannot lay it out. RADV on GFX9 (Vega, Renoir)
 // hands back a 0-byte image for a mipmapped block-compressed 3D image at least as deep as it is wide in blocks, with
 // COLOR_ATTACHMENT usage and no STORAGE: that usage asks for a thin 3D layout (Mesa radv_image.c), for which the GFX9
@@ -519,7 +533,8 @@ static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init) {
         // Out of memory: one more try after the headroom blocks and the finished deferred objects are freed
         // (vk_oom_release, which takes cmd_lock after the texture lock held here); released textures go at the next
         // submit. No wait: the texture is asked for again at its next use, while a wait would hold the texture lock.
-        if (r == VK_ERROR_OUT_OF_HOST_MEMORY || r == VK_ERROR_OUT_OF_DEVICE_MEMORY) {
+        // Skip relief when the image itself exceeds every compatible Vulkan heap.
+        if ((r == VK_ERROR_OUT_OF_HOST_MEMORY || r == VK_ERROR_OUT_OF_DEVICE_MEMORY) && !image_never_fits(c, &ci)) {
             static volatile int32_t n_retried;
             vk_oom_release();
             VkResult again = vk_texture_image(&ci, &img, &e->alloc);

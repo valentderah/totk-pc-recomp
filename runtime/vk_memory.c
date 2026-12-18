@@ -1175,22 +1175,64 @@ static void stamp_range(uint64_t lo, uint64_t hi, uint32_t g) {
     for (uint64_t a = lo; a < hi; a += 1ull << GEN_PAGE_SHIFT) stamp_page(a, g);
 }
 
+typedef struct { uint64_t lo, hi; } GStamp;
+static GStamp *gstamp, *gdrain;
+static int ngstamp, cgstamp, cgdrain;
+static volatile int32_t gstamp_n;
+static PlatMutex gstamp_lock = PLAT_MUTEX_INIT;   // taken after gen_lock
+
+static void gen_drain(void) {   // gen_lock held exclusively
+    if (!__atomic_load_n(&gstamp_n, __ATOMIC_ACQUIRE)) return;
+    // Double-buffered swap under gstamp_lock so vk_guest_written never waits behind stamp_range loops.
+    plat_mutex_lock(&gstamp_lock);
+    GStamp *a = gstamp;
+    int n = ngstamp, cap = cgstamp;
+    gstamp = gdrain, cgstamp = cgdrain, ngstamp = 0;
+    gdrain = a, cgdrain = cap;
+    __atomic_store_n(&gstamp_n, 0, __ATOMIC_RELEASE);
+    plat_mutex_unlock(&gstamp_lock);
+    for (int i = 0; i < n; i++) stamp_range(a[i].lo, a[i].hi, ++gen_now);
+}
+
+static void gen_lock_x(void) {
+    plat_mutex_lock(&gen_lock);
+    gen_drain();
+}
+
+static void gen_lock_s(void) {
+    for (;;) {
+        plat_mutex_lock_shared(&gen_lock);
+        if (!__atomic_load_n(&gstamp_n, __ATOMIC_ACQUIRE)) return;
+        plat_mutex_unlock_shared(&gen_lock);
+        gen_lock_x();
+        plat_mutex_unlock(&gen_lock);
+    }
+}
+
 void vk_guest_written(uint64_t addr, uint64_t size) {
     if (!size || nvn_gpu_only(addr)) return;
     uint64_t lo = addr & ~0xfffull, hi = (addr + size + 0xfff) & ~0xfffull;
-    if (!plat_mutex_trylock(&gen_lock)) {
-        uint64_t t0 = plat_now_ns();
-        plat_mutex_lock(&gen_lock);
-        vk_wait_note(VKW_GENLOCK, plat_now_ns() - t0);
+    if (plat_mutex_trylock(&gen_lock)) {
+        gen_drain();
+        stamp_range(lo, hi, ++gen_now);
+        plat_mutex_unlock(&gen_lock);
+        return;
     }
-    stamp_range(lo, hi, ++gen_now);
-    plat_mutex_unlock(&gen_lock);
+    plat_mutex_lock(&gstamp_lock);
+    if (ngstamp && gstamp[ngstamp - 1].lo == lo && gstamp[ngstamp - 1].hi == hi) {
+        plat_mutex_unlock(&gstamp_lock);
+        return;
+    }
+    if (ngstamp == cgstamp) grow((void **)&gstamp, &cgstamp, sizeof *gstamp);
+    gstamp[ngstamp++] = (GStamp){lo, hi};
+    __atomic_store_n(&gstamp_n, ngstamp, __ATOMIC_RELEASE);
+    plat_mutex_unlock(&gstamp_lock);
 }
 
 int vk_mem_changed(uint64_t addr, uint64_t size, uint32_t since, uint32_t *now) {
     if (!size) { *now = since; return 0; }
     uint64_t lo = addr & ~0xfffull, hi = (addr + size + 0xfff) & ~0xfffull;
-    plat_mutex_lock(&gen_lock);
+    gen_lock_x();
     uint32_t g = ++gen_now;
     int tracked = 1, frozen = 1;
     for (uint64_t a = lo & ~((1ull << REG_SHIFT) - 1); a < hi && frozen; a += 1ull << REG_SHIFT) frozen = mem_frozen(a);
@@ -1267,12 +1309,12 @@ int vk_mem_changed_snap(uint64_t addr, uint64_t size, uint32_t since, uint32_t e
     uint64_t r0 = lo >> SNAP_SHIFT, r1 = (hi - 1) >> SNAP_SHIFT;
     if (!epoch || r1 >= SNAP_REGIONS) return vk_mem_changed(addr, size, since, now);
     int excl = 0;
-    plat_mutex_lock_shared(&gen_lock);
+    gen_lock_s();
     for (uint64_t r = r0; r <= r1; r++)
         if (snap_at[r] != epoch) { excl = 1; break; }
     if (excl) {
         plat_mutex_unlock_shared(&gen_lock);
-        plat_mutex_lock(&gen_lock);
+        gen_lock_x();
         n_snap_calls += snap_regions(r0, r1, epoch);
     }
     int untracked = 0, changed = 0;
@@ -1303,6 +1345,7 @@ int vk_mem_changed_snap(uint64_t addr, uint64_t size, uint32_t since, uint32_t e
 // Returns VK_SNAP_CLEAN or the first reason a check is needed.
 int vk_mem_snap_clean(uint32_t r0, uint32_t n, uint32_t since, uint32_t epoch) {
     if ((uint64_t)r0 + n > SNAP_REGIONS) return VK_SNAP_UNSNAPPED;
+    if (__atomic_load_n(&gstamp_n, __ATOMIC_ACQUIRE)) return VK_SNAP_WRITTEN;
     for (uint32_t r = r0; r < r0 + n; r++) {
         if (__atomic_load_n(&snap_at[r], __ATOMIC_ACQUIRE) != epoch) return VK_SNAP_UNSNAPPED;
         if (__atomic_load_n(&snap_untracked[r], __ATOMIC_RELAXED)) return VK_SNAP_UNTRACKED;
@@ -1316,7 +1359,7 @@ uint32_t vk_mem_gen_now(void) { return __atomic_load_n(&gen_now, __ATOMIC_ACQUIR
 uint32_t vk_mem_newest(uint64_t addr, uint64_t size) {
     uint64_t lo = addr & ~0xfffull, hi = (addr + size + 0xfff) & ~0xfffull;
     uint32_t m = 0;
-    plat_mutex_lock_shared(&gen_lock);
+    gen_lock_s();
     for (uint64_t a = lo; a < hi && a < RT_ADDRESS_LIMIT; a += 1ull << GEN_PAGE_SHIFT) {
         const uint32_t *s = gen_slot(a, 0);
         if (s && *s > m) m = *s;
@@ -1395,7 +1438,7 @@ int vk_mem_span_inplace(const VkMemSpan *sp) {
 }
 
 uint32_t vk_mem_ahead_observe(const uint64_t (*iv)[2], int n, uint8_t *untracked) {
-    plat_mutex_lock(&gen_lock);
+    gen_lock_x();
     uint32_t g = ++gen_now;
     for (int i = 0; i < n; i++) {
         uint64_t lo = iv[i][0] & ~0xfffull, hi = (iv[i][1] + 0xfff) & ~0xfffull;
@@ -1412,7 +1455,7 @@ uint64_t vk_mem_ahead_written(uint64_t lo, uint64_t hi, uint32_t since, void (*f
                               void *arg) {
     uint64_t bytes = 0;
     if (hi <= lo || hi > RT_ADDRESS_LIMIT) return 0;
-    plat_mutex_lock_shared(&gen_lock);
+    gen_lock_s();
     for (uint64_t r = lo >> REG_SHIFT; r <= (hi - 1) >> REG_SHIFT; r++) {
         if (reg_max[r] <= since) continue;
         uint64_t a = r << REG_SHIFT > lo ? r << REG_SHIFT : lo & ~0xfffull;
@@ -1496,7 +1539,7 @@ static int shadow_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
         return 0;
     }
     r->smap = info.pMappedData;
-    plat_mutex_lock(&gen_lock);
+    gen_lock_x();
     r->sgen = gen_now;   // the copy below holds every write stamped so far; later stamps are copied again
     plat_mutex_unlock(&gen_lock);
     memcpy(r->smap, (const void *)(uintptr_t)r->import_lo, n);
@@ -2078,7 +2121,7 @@ void vk_mem_shadow_sync(uint64_t fence) {
     if (!defer_on && nstouch) shadow_wait_guard(fence, &g, &done);
     uint64_t t0 = qpc();
     if (nstouch) {
-        plat_mutex_lock(&gen_lock);
+        gen_lock_x();
         for (int i = 0; i < nstouch; i++) {
             PoolRec *r = stouch[i];
             sdefer_now = defer_on && fence && shadow_defers(r, g, done);
@@ -2217,7 +2260,7 @@ void vk_mem_dirty_submit(void) {
         PoolRec *r = pool_index.e[i].buf;
         if (r->kind == POOL_IMPORT && r->bufbound) dlist[n++] = r;
     }
-    plat_mutex_lock(&gen_lock);
+    gen_lock_x();
     uint32_t g = ++gen_now, since = dirty_gen;
     dirty_gen = g;
     for (int i = 0; i < n;) {   // one query per run of pools (sorted by address)
@@ -2753,7 +2796,7 @@ static void mirror_create(PoolRec *r) {
     mirror_room(&room);
     char why[256];
     if (!mirror_fits(c, &room, n, 0, 1, why, sizeof why)) return refuse(r, MR_BUDGET, why);
-    plat_mutex_lock(&gen_lock);
+    gen_lock_x();
     mrep.sync_queries += snap_regions(r0, r1, mepoch);
     int untracked = 0;
     for (uint64_t k = r0; k <= r1; k++) untracked |= snap_untracked[k];
@@ -2919,12 +2962,12 @@ static void mirror_sync(PoolRec *r) {
     uint64_t lo = r->import_lo, hi = r->import_hi;
     uint64_t r0 = lo >> SNAP_SHIFT, r1 = (hi - 1) >> SNAP_SHIFT;
     int excl = 0;
-    plat_mutex_lock_shared(&gen_lock);
+    gen_lock_s();
     for (uint64_t k = r0; k <= r1; k++)
         if (snap_at[k] != mepoch) { excl = 1; break; }
     if (excl) {
         plat_mutex_unlock_shared(&gen_lock);
-        plat_mutex_lock(&gen_lock);
+        gen_lock_x();
         mrep.sync_queries += snap_regions(r0, r1, mepoch);
     }
     uint32_t since = r->mgen;
@@ -3679,7 +3722,7 @@ void vk_mem_mirror_begin(void) {
         // makes it resolve them again in each, as mirror mode does.
         if (vk_ahead_on) __atomic_add_fetch(&mirror_gen, 1, __ATOMIC_RELEASE), vk_bind_epoch_bump();
         if (!freeze_idle) return;
-        plat_mutex_lock(&gen_lock);
+        gen_lock_x();
         ww_ep++;
         freeze_pass();
         plat_mutex_unlock(&gen_lock);
@@ -3701,7 +3744,7 @@ void vk_mem_mirror_begin(void) {
     uint64_t q = 0, run0 = 0, run1 = 0;
     int have = 0;
     plat_mutex_lock_shared(&pool_lock);
-    plat_mutex_lock(&gen_lock);
+    gen_lock_x();
     ww_ep++;
     uint64_t b0 = ww_bytes;
     for (int i = 0; i < nm; i++) {
@@ -4045,7 +4088,7 @@ static int page_dirty(uint64_t a, uint32_t mgen) {
 // reads of page_dirty, unlocked, makes a page the CPU wrote look clean. No fence wait happens under gen_lock, so the
 // completion thread may take it.
 static int page_dirty_locked(uint64_t a, uint32_t mgen) {
-    plat_mutex_lock_shared(&gen_lock);
+    gen_lock_s();
     int d = page_dirty(a, mgen);
     plat_mutex_unlock_shared(&gen_lock);
     return d;
@@ -4235,7 +4278,7 @@ int vk_mem_mirror_part_end(VkCommandBuffer cb, uint64_t fence) {
 // One summary line: with TOTK_TRACE=perf every 60 frames, else at frames 600 and 1800.
 static void mirror_log(uint64_t frame) {
     static uint64_t last, ww_last;
-    plat_mutex_lock(&gen_lock);
+    gen_lock_x();
     uint64_t wc = ww_calls, wb = ww_bytes, wt = ww_ticks, dc = ww_dirty_calls, dt = ww_dirty_ticks, wp = ww_pages;
     ww_pages = 0;
     uint64_t nr = n_frz_refused;
@@ -5050,7 +5093,13 @@ void vk_mem_shutdown(void) {
     GEN_BUMP(4);
     nphys = 0;
     plat_mutex_unlock(&pool_lock);
-    plat_mutex_lock(&gen_lock);
+    gen_lock_x();
     for (uint64_t i = 0; i < GEN_CHUNKS; i++) free(gen_chunk[i]), gen_chunk[i] = NULL;
+    plat_mutex_lock(&gstamp_lock);
+    free(gstamp), free(gdrain);
+    gstamp = gdrain = NULL;
+    ngstamp = cgstamp = cgdrain = 0;
+    __atomic_store_n(&gstamp_n, 0, __ATOMIC_RELEASE);
+    plat_mutex_unlock(&gstamp_lock);
     plat_mutex_unlock(&gen_lock);
 }

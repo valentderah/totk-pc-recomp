@@ -57,7 +57,7 @@ static struct {
     uint64_t version_id;
     char version[48];
     ffxContext ctx;               // the live context, made for ow x oh
-    uint32_t ow, oh;
+    uint32_t ow, oh, last_ow, last_oh;
     uint64_t ring[FFX_QUEUED], n, waits;   // the fences of the last dispatches (wait_ring)
 } F;
 
@@ -197,6 +197,7 @@ static int create(uint32_t ow, uint32_t oh) {
 static void destroy(void) {
     if (F.ctx) F.destroy(&F.ctx, NULL);
     F.ctx = NULL;
+    F.last_ow = F.last_oh = 0;
 }
 
 static uint32_t surface_format(VkFormat f) {
@@ -246,7 +247,10 @@ static int wait_ring(uint64_t fence) {
 int vk_ffx_dispatch(VkCommandBuffer cb, const VkFfxDispatch *d) {
     if (!F.available || F.failed) return 0;
     uint32_t ow = d->out.width, oh = d->out.height;
-    if (!F.ctx || ow != F.ow || oh != F.oh) {
+    // Keep the context when output shrinks; grow to max when larger.
+    if (!F.ctx || ow > F.ow || oh > F.oh) {
+        uint32_t mow = F.ctx && F.ow > ow ? F.ow : ow;
+        uint32_t moh = F.ctx && F.oh > oh ? F.oh : oh;
         if (F.ctx) {
             // what the old context recorded is queued or submitted; the idle wait needs every queue's lock, since the
             // present thread and upload batches submit meanwhile
@@ -255,11 +259,14 @@ int vk_ffx_dispatch(VkCommandBuffer cb, const VkFfxDispatch *d) {
             vk_queue_unlock();
             destroy();
         }
-        if (!create(ow, oh)) return F.failed = 1, 0;
+        if (!create(mow, moh)) return F.failed = 1, 0;
     }
-    if (d->color.width > F.ow || d->color.height > F.oh) {
+    // Output dimension change invalidates upscaler history; DRS render-size changes keep it.
+    int resized = F.last_ow && (ow != F.last_ow || oh != F.last_oh);
+    F.last_ow = ow, F.last_oh = oh;
+    if (d->color.width > ow || d->color.height > oh) {
         rt_log("fsr4: a %ux%u scene is larger than the %ux%u output: FSR 4 off for this run", d->color.width,
-               d->color.height, F.ow, F.oh);
+               d->color.height, ow, oh);
         return F.failed = 1, 0;
     }
     if (!wait_ring(d->fence)) return F.failed = 1, 0;
@@ -280,7 +287,7 @@ int vk_ffx_dispatch(VkCommandBuffer cb, const VkFfxDispatch *d) {
     u.sharpness = d->sharpness > 1.0f ? 1.0f : d->sharpness;
     u.frameTimeDelta = d->dt_ms;
     u.preExposure = 1.0f;
-    u.reset = d->reset != 0;
+    u.reset = d->reset != 0 || resized;
     u.cameraNear = d->cam_near;
     u.cameraFar = d->cam_far;
     u.cameraFovAngleVertical = d->fov_y;
