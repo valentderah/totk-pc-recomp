@@ -94,9 +94,11 @@ void vk_caps_init(VkCtx *c) {
                                                       .pNext = &p13};
     VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &pd};
     vkGetPhysicalDeviceProperties2(c->phys, &p2);
-    VkPhysicalDeviceProvokingVertexFeaturesEXT pvf = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_FEATURES_EXT};
+    VkPhysicalDeviceExtendedDynamicState3FeaturesEXT e3 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT};
+    VkPhysicalDeviceProvokingVertexFeaturesEXT pvf = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_FEATURES_EXT,
+                                                      .pNext = c->has_eds3 ? &e3 : NULL};
     VkPhysicalDeviceVulkan13Features f13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
-                                            .pNext = c->has_provoking_vertex ? &pvf : NULL};
+                                            .pNext = c->has_provoking_vertex ? (void *)&pvf : (c->has_eds3 ? (void *)&e3 : NULL)};
     VkPhysicalDeviceFeatures2 f2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &f13};
     vkGetPhysicalDeviceFeatures2(c->phys, &f2);
     uint32_t ne = 0;
@@ -126,9 +128,24 @@ void vk_caps_init(VkCtx *c) {
     uint32_t zero_locals = env_u32("TOTK_ZERO_LOCALS", (uint32_t)vk_caps.mesa);
     gfx_shader_set_host(vk_caps.float64, vk_caps.sbuf_align, told, gather, zero_locals != 0);
     if (gather) rt_log("vk caps: gather coordinates biased for %u sub-texel bits (TOTK_GATHER_BIAS)", gather);
-    // Read here, before any pipeline key is made: the pipelines' colour formats depend on it (vk_pipeline.c gkey_fill)
-    vk_caps.null_attach = rt_knob("NULL_ATTACH", "0") == 1;
-    if (vk_caps.null_attach) rt_log("vk caps: empty colour slots get a dummy attachment (TOTK_NULL_ATTACH=1)");
+    // TOTK_NULL_ATTACH=auto/0/1 (default auto): give empty colour slots below the last bound target a dummy attachment
+    // and format (vk_exec.c null_attach_view, vk_pipeline.c gkey_fill). Read here before any pipeline key is made,
+    // because pipeline colour formats depend on it. On AMD's LLPC drivers (Windows RDNA 3/4 proprietary and AMDVLK
+    // open-source), monolithic/LTO pipelines drop fragment shader location-1 exports to s_endpgm when slot 0 has
+    // VK_FORMAT_UNDEFINED and EDS3 dynamic colour blend enable or equation is active, breaking TotK's Ultrahand, Fuse
+    // and Ascend object-ID pass (issue #1971).
+    const char *na = cfg_get("TOTK_NULL_ATTACH");
+    int na_auto = !na || !*na || !strcmp(na, "auto");
+    if (!na_auto && strcmp(na, "0") && strcmp(na, "1"))
+        rt_log("vk caps: TOTK_NULL_ATTACH=%s is not auto, 0 or 1: auto", na), na_auto = 1;
+    int amd_llpc = (drv.driverID == VK_DRIVER_ID_AMD_PROPRIETARY && !vk_caps.amd_sc) || drv.driverID == VK_DRIVER_ID_AMD_OPEN_SOURCE;
+    int dyn_blend = c->has_eds3 && (e3.extendedDynamicState3ColorBlendEnable || e3.extendedDynamicState3ColorBlendEquation);
+    vk_caps.null_attach = na_auto ? (amd_llpc && dyn_blend) : !strcmp(na, "1");
+    if (vk_caps.null_attach)
+        rt_log("vk caps: empty colour slots get a dummy attachment (%s)",
+               na_auto ? "TOTK_NULL_ATTACH=auto: AMD LLPC with dynamic colour blend" : "TOTK_NULL_ATTACH=1");
+    else if (!na_auto && amd_llpc && dyn_blend)
+        rt_log("vk caps: empty colour slots stay empty (TOTK_NULL_ATTACH=0, overriding AMD LLPC workaround)");
 
     char dv[32];
     driver_version(dv, sizeof dv, c->props.vendorID, c->props.driverVersion);

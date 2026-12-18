@@ -46,7 +46,7 @@ static AudioRenderer *renderer_new(const AudrenParameter *p) {
     need(r->voices && r->pools && r->mixes && r->sinks && r->effects && r->channels, "renderer tables");
     plat_mutex_init(&r->lock);
     r->event = kern_event_new();
-    r->state = 1;   // stopped
+    __atomic_store_n(&r->state, 1, __ATOMIC_RELAXED);   // stopped
     return r;
 }
 
@@ -386,7 +386,7 @@ static void render_thread(void *p) {
         }
         last = kern_now_ns();
         plat_mutex_lock(&r->lock);
-        if (r->state == 0) {
+        if (__atomic_load_n(&r->state, __ATOMIC_RELAXED) == 0) {
             voices_prepare(r);
             audio_mixer_render(r, frame);
             for (int i = 0; i < r->param.voice_count; i++) advance_voice(r, &r->voices[i]);
@@ -416,13 +416,7 @@ static void renderer_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *r
     case 0: { int32_t v = r->param.sample_rate; IPC_OUT(rs, v); return; }       // GetSampleRate
     case 1: { int32_t v = r->param.sample_count; IPC_OUT(rs, v); return; }      // GetSampleCount
     case 2: { int32_t v = r->param.mix_buffer_count; IPC_OUT(rs, v); return; }  // GetMixBufferCount
-    case 3: {
-        plat_mutex_lock(&r->lock);
-        uint32_t v = r->state;
-        plat_mutex_unlock(&r->lock);
-        IPC_OUT(rs, v);
-        return;
-    }                  // GetState
+    case 3: { uint32_t v = __atomic_load_n(&r->state, __ATOMIC_RELAXED); IPC_OUT(rs, v); return; }                  // GetState
     case 4: case 10: {   // RequestUpdate(Auto): out(output), out(performance), in(input)
         IpcBuffer in = pick(rq->a, rq->na, rq->x, rq->nx, 0);
         IpcBuffer out = pick(rq->b, rq->nb, rq->c, rq->nc, 0), perf = pick(rq->b, rq->nb, rq->c, rq->nc, 1);
@@ -440,13 +434,13 @@ static void renderer_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *r
     }
     case 5:   // Start
         plat_mutex_lock(&r->lock);
-        r->state = 0;
+        __atomic_store_n(&r->state, 0, __ATOMIC_RELAXED);
         audio_mixer_set_running(r, 1);
         plat_mutex_unlock(&r->lock);
         return;
     case 6:   // Stop
         plat_mutex_lock(&r->lock);
-        r->state = 1;
+        __atomic_store_n(&r->state, 1, __ATOMIC_RELAXED);
         audio_mixer_set_running(r, 0);
         plat_mutex_unlock(&r->lock);
         return;
