@@ -640,7 +640,7 @@ static void clear_buf(VkExec *ex, const p_clear_buf *p) {
         if (!started) vk_exec_pass_end(ex), vk_exec_barrier(ex), started = 1;
         VK_MEM_PICK(d, n);
         VK_AHEAD_READ(d, dst, n, VK_MUSE_GPU_WRITE);
-        vkCmdFillBuffer(ex->cb, d.buffer, d.offset, n, p->value);
+        vk_cmd_fill(ex->cb, d.buffer, d.offset, n, p->value);
         vk_mem_gpu_wrote(&d, n);
         ex->recorded++;
         vk_mem_count(d.cls, VK_MUSE_GPU_WRITE, n);

@@ -267,7 +267,7 @@ static int alloc_physical(VkCtx *c, PoolRec *r) {
     }
     if (vk_fix_zero()) {   // Switch pool memory starts zeroed; once per pool, not per image placed in it
         VkCommandBuffer cb = vk_upload_begin();
-        vkCmdFillBuffer(cb, r->buf, 0, VK_WHOLE_SIZE, 0);
+        vk_cmd_fill(cb, r->buf, 0, r->size & ~3ull, 0);
         VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
                                .srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT, .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
                                .dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT};
@@ -2556,6 +2556,53 @@ static void mbarrier(VkCommandBuffer cb, VkPipelineStageFlags2 ss, VkAccessFlags
     vkCmdPipelineBarrier2(cb, &di);
 }
 
+// ---- fills past vk_caps.fill_limit (vk_caps.c vk_caps_driver says which drivers have one)
+// The part of a fill at or past the limit is copied from fill_src, which a fill below the limit sets to the value first.
+// fill_src serves every command buffer of the one queue the runtime submits to: the barrier before its refill waits
+// for the copies out of it that earlier commands in submission order made, from this command buffer or another.
+#define FILL_SRC_SIZE ((VkDeviceSize)16 << 20)
+static VkBuffer fill_src;
+static VmaAllocation fill_src_alloc;
+static PlatOnce fill_once = PLAT_ONCE_INIT;
+
+static void fill_src_init(void *arg) {
+    (void)arg;
+    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = FILL_SRC_SIZE,
+                             .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+    VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+    VkResult r = vmaCreateBuffer(vk_ctx()->vma, &bi, &ai, &fill_src, &fill_src_alloc, NULL);
+    if (r != VK_SUCCESS) rt_fatal("vk: fill source buffer of %llu MiB: vmaCreateBuffer failed (%d)",
+                                  (unsigned long long)(FILL_SRC_SIZE >> 20), (int)r);
+    rt_log("vk: fills past %llu MiB of a buffer are copies from a %llu MiB source (TOTK_VK_FILL_LIMIT_MIB)",
+           (unsigned long long)(vk_caps.fill_limit >> 20), (unsigned long long)(FILL_SRC_SIZE >> 20));
+}
+
+void vk_cmd_fill(VkCommandBuffer cb, VkBuffer b, VkDeviceSize off, VkDeviceSize size, uint32_t value) {
+    VkDeviceSize lim = vk_caps.fill_limit;
+    if (!lim || off + size <= lim) {
+        vkCmdFillBuffer(cb, b, off, size, value);
+        return;
+    }
+    if (off < lim) {
+        vkCmdFillBuffer(cb, b, off, lim - off, value);
+        size -= lim - off;
+        off = lim;
+    }
+    plat_once(&fill_once, fill_src_init, NULL);
+    mbarrier(cb, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, 0, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+             VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    vkCmdFillBuffer(cb, fill_src, 0, size < FILL_SRC_SIZE ? size : FILL_SRC_SIZE, value);
+    mbarrier(cb, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+             VK_ACCESS_2_TRANSFER_READ_BIT);
+    VkBufferCopy rg[64];
+    uint32_t k = 0;
+    for (VkDeviceSize o = 0; o < size; o += FILL_SRC_SIZE) {
+        rg[k++] = (VkBufferCopy){0, off + o, size - o < FILL_SRC_SIZE ? size - o : FILL_SRC_SIZE};
+        if (k == sizeof rg / sizeof *rg) vkCmdCopyBuffer(cb, fill_src, b, k, rg), k = 0;
+    }
+    if (k) vkCmdCopyBuffer(cb, fill_src, b, k, rg);
+}
+
 // pool_lock: r's position in pool_index, -1 when it is not there (finalized).
 static int index_of(const PoolRec *r) {
     int i = pidx_upper(&pool_index, r->lo) - 1;
@@ -3243,7 +3290,7 @@ static int mask_take(VkCommandBuffer cb, PoolRec *r, uint64_t fence) {
     }
     int k = (int)(fence % MASK_SLOTS);
     if (r->kstamp[k] != fence) {
-        vkCmdFillBuffer(cb, r->kbuf, r->kslot * (uint64_t)k, r->kslot, 0);
+        vk_cmd_fill(cb, r->kbuf, r->kslot * (uint64_t)k, r->kslot, 0);
         r->kstamp[k] = fence;
     }
     return 1;
@@ -3288,7 +3335,7 @@ int vk_mem_merge_selftest(void) {
     memcpy(r2, l2, sizeof l2);
     vmaFlushAllocation(c->vma, a, 0, VK_WHOLE_SIZE);
     VkCommandBuffer cb = vk_upload_begin();
-    vkCmdFillBuffer(cb, b, off[MASK], sec, 0);
+    vk_cmd_fill(cb, b, off[MASK], sec, 0);
     mbarrier(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
              VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, WM.pipe);
@@ -3997,7 +4044,8 @@ void vk_mem_mirror_prologue(VkCommandBuffer cb, uint64_t fence) {
                  (staged ? VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT : 0));
     // TOTK_MIRROR_LAZY=poison: the fills go before every copy into these mirrors, which are sealed with them or later
     if (pois_seal) {
-        for (int i = 0; i < pois_seal; i++) vkCmdFillBuffer(cb, pois[i]->mbuf, 0, VK_WHOLE_SIZE, MIRROR_POISON);
+        for (int i = 0; i < pois_seal; i++)
+            vk_cmd_fill(cb, pois[i]->mbuf, 0, (pois[i]->import_hi - pois[i]->import_lo) & ~3ull, MIRROR_POISON);
         mbarrier(cb, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
                  VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
         memmove(pois, pois + pois_seal, sizeof *pois * (size_t)(npois - pois_seal));
@@ -5027,6 +5075,9 @@ void vk_mem_shutdown(void) {
     if (tex_pool) vmaDestroyPool(c->vma, tex_pool);   // textures went with vk_texture_shutdown, deferred ones above
     tex_pool = NULL;
     tex_pool_tried = 0;
+    if (fill_src) vmaDestroyBuffer(c->vma, fill_src, fill_src_alloc);   // the device is idle: no copy reads it
+    fill_src = VK_NULL_HANDLE, fill_src_alloc = NULL;
+    fill_once = (PlatOnce)PLAT_ONCE_INIT;   // a device made again (probes) makes its own on first use
     plat_rmutex_unlock(&cmd_lock);
     plat_mutex_unlock(&reap_lock);
     plat_mutex_lock(&pool_lock);
