@@ -1363,29 +1363,34 @@ static int cam_offset(uint64_t blk, float *sx, float *sy) {
 static int unj_rows(VkCommandBuffer cb, const float *blk, float sx, float sy, VkBuffer buf, VkDeviceSize off, int keep) {
     // Publish the mapping and allocation together, including on a retry after allocation failure.
     static PlatMutex unj_lock = PLAT_MUTEX_INIT;
-    plat_mutex_lock(&unj_lock);
-    if (!CJ.unj) {
-        VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = UNJ_SLOTS * 64u,
-                                 .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
-        VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
-                                      .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
-                                               VMA_ALLOCATION_CREATE_MAPPED_BIT};
-        VmaAllocationInfo inf;
-        if (vmaCreateBuffer(vk_ctx()->vma, &bi, &ai, &CJ.unj, &CJ.unj_mem, &inf) != VK_SUCCESS) {
-            CJ.unj = VK_NULL_HANDLE;
-            plat_mutex_unlock(&unj_lock);
-            return 0;
+    uint8_t *map = __atomic_load_n(&CJ.unj_map, __ATOMIC_ACQUIRE);
+    if (!map) {
+        plat_mutex_lock(&unj_lock);
+        map = CJ.unj_map;
+        if (!map) {
+            VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = UNJ_SLOTS * 64u,
+                                     .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
+            VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
+                                          .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
+                                                   VMA_ALLOCATION_CREATE_MAPPED_BIT};
+            VmaAllocationInfo inf;
+            if (vmaCreateBuffer(vk_ctx()->vma, &bi, &ai, &CJ.unj, &CJ.unj_mem, &inf) != VK_SUCCESS) {
+                CJ.unj = VK_NULL_HANDLE;
+                plat_mutex_unlock(&unj_lock);
+                return 0;
+            }
+            map = inf.pMappedData;
+            __atomic_store_n(&CJ.unj_map, map, __ATOMIC_RELEASE);
         }
-        CJ.unj_map = inf.pMappedData;
+        plat_mutex_unlock(&unj_lock);
     }
-    plat_mutex_unlock(&unj_lock);
     uint32_t sl = __atomic_fetch_add(&CJ.unj_slot, 1, __ATOMIC_RELAXED) % UNJ_SLOTS;
     float v[16];
     for (int k = 0; k < 4; k++) v[k] = blk[12 + k] - sx * blk[24 + k], v[4 + k] = blk[16 + k] - sy * blk[24 + k];
     memcpy(v + 8, blk + 28, 32);
     if (keep) memcpy(v, blk + 12, 32);
     else v[10] = 0.0f, v[14] = 0.0f;
-    memcpy(CJ.unj_map + (size_t)sl * 64, v, sizeof v);
+    memcpy(map + (size_t)sl * 64, v, sizeof v);
     vmaFlushAllocation(vk_ctx()->vma, CJ.unj_mem, (VkDeviceSize)sl * 64, 64);
     VkBufferCopy r[2] = {{(VkDeviceSize)sl * 64, off + 0x30, 32}, {(VkDeviceSize)sl * 64 + 32, off + 0x70, 32}};
     vkCmdCopyBuffer(cb, CJ.unj, buf, 2, r);
