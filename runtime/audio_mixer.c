@@ -543,7 +543,7 @@ void audio_mixer_open(AudioRenderer *r) {
     }
     m->channels = output_channels();
     r->mixer = m;
-    atomic_store(&m->playing, r->state == 0);
+    atomic_store(&m->playing, __atomic_load_n(&r->state, __ATOMIC_RELAXED) == 0);
     output_open(m, r->param.sample_rate);
 }
 
