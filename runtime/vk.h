@@ -416,8 +416,8 @@ static inline uint32_t vk_mv_slot(uint64_t addr) {
 int vk_mv_addr_slot(void);
 void vk_mem_mirror_begin(void);
 int vk_mem_mirror_end(VkCommandBuffer cb, uint64_t fence);
-// At a split (vk_exec.c maybe_split), before vk_sync_split, outside a render pass: TOTK_SYNC_AHEAD in place merges
-// the mirror ranges the part wrote into guest memory at the part's end; returns the commands recorded.
+// At a split (vk_exec.c maybe_split), before vk_sync_split, outside a render pass: merge mirror writes into guest
+// memory and make directly written imports or shadows visible to host readers. Returns the commands recorded.
 int vk_mem_mirror_part_end(VkCommandBuffer cb, uint64_t fence);
 int vk_mem_parts_on(void);   // the part being recorded is tracked: its writes count as landing at its end
 void vk_mem_mirror_seal(void);   // before vk_mem_shadow_sync: the copies the next vk_mem_mirror_prologue takes
@@ -425,7 +425,8 @@ int vk_mem_mirror_pending(void);
 void vk_mem_mirror_prologue(VkCommandBuffer cb, uint64_t fence);   // fence: the value of the part it precedes
 // Shadow storage (vk_memory.c): vk_sync.c calls vk_mem_shadow_sync right before each submit; the replay notes every GPU
 // write into CPU-visible memory at record time (vk_mem_gpu_pending) and reports it at the fence with vk_gpu_written,
-// which copies the bytes back into guest memory before telling the texture cache (vk_guest_written).
+// which copies the bytes back into guest memory before telling the texture cache (vk_guest_written). An
+// invalidate can already have copied a single writer's result at its part signal; the callback then retires it.
 void vk_mem_shadow_sync(uint64_t fence);   // fence: the value of the part about to be submitted (0 untracked)
 // TOTK_SHADOW_DEFER: shadow updates that may not be written by the CPU while the GPU still reads the shadow are queued
 // by vk_mem_shadow_sync as ranges of guest memory. vk_mem_shadow_deferred says whether there are any;

@@ -84,6 +84,7 @@ typedef struct {
     int npools, cpools;
     Range *written;
     int nwritten, cwritten;
+    int write_part, first_write;         // shadow readbacks: coalesce writes only within the same part
     uint64_t fence;                      // the value cb_done waits for
     uint64_t serial;                     // unique per CbRes, for the descriptor pool journal
 } CbRes;
@@ -933,7 +934,13 @@ static void ub_written(VkExec *ex, uint64_t addr, uint64_t n);
 
 static void note_written(VkExec *ex, uint64_t addr, uint64_t size) {
     CbRes *r = cb_res(ex);
-    for (int i = 0; i < r->nwritten; i++)
+    // A second writer in a later part must reach vk_mem_gpu_pending too: otherwise the first part's
+    // signal could let the game read the shadow while that later part still writes it.
+    if (r->write_part != ex->part_start) {
+        r->write_part = ex->part_start;
+        if (vk_mem_shadow_on() && vk_mem_parts_on()) r->first_write = r->nwritten;
+    }
+    for (int i = r->first_write; i < r->nwritten; i++)
         if (r->written[i].addr == addr && r->written[i].size == size) return;
     if (r->nwritten == r->cwritten) r->written = grow(r->written, &r->cwritten, sizeof *r->written);
     r->written[r->nwritten++] = (Range){addr, size};
