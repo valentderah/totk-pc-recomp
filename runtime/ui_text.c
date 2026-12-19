@@ -342,6 +342,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Lower values make weak vibration stronger.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Trigger vibration (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Vibrates the triggers of an Xbox controller too.",
+    [UI_MENU_GAMEPAD_ONLY] = "Gamepad only",
+    [UI_MENU_GAMEPAD_ONLY_DESC] = "Ignore keyboard and mouse input in the game while a controller is connected. F1 and F10 still work.",
     [UI_MENU_PAD_LAYOUT] = "Button layout",
     [UI_MENU_PAD_LAYOUT_DESC] = "Which button is A. Nintendo: the right one, as on a Switch. Xbox: the bottom one, as "
                                 "labelled on an Xbox controller (cross on a PlayStation controller). Automatic picks "
@@ -1061,6 +1063,8 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Чем ниже значение, тем сильнее слабая вибрация.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Вибрация триггеров (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Вибрация и в триггерах контроллера Xbox.",
+    [UI_MENU_GAMEPAD_ONLY] = "Только геймпад",
+    [UI_MENU_GAMEPAD_ONLY_DESC] = "Пока подключён геймпад, игра игнорирует клавиатуру и мышь. F1 и F10 по-прежнему работают.",
     [UI_MENU_PAD_LAYOUT] = "Раскладка кнопок",
     [UI_MENU_PAD_LAYOUT_DESC] = "Какая кнопка работает как A. Nintendo: правая, как на Switch. Xbox: нижняя, как "
                                 "подписано на контроллере Xbox (крест на контроллере PlayStation). Автоматически: "
@@ -1672,6 +1676,8 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Valores menores deixam a vibração fraca mais forte.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Vibração dos gatilhos (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Também vibra os gatilhos de um controle de Xbox.",
+    [UI_MENU_GAMEPAD_ONLY] = "Apenas controle",
+    [UI_MENU_GAMEPAD_ONLY_DESC] = "Ignora o teclado e o mouse no jogo enquanto um controle estiver conectado. F1 e F10 continuam funcionando.",
     [UI_MENU_PAD_LAYOUT] = "Layout dos botões",
     [UI_MENU_PAD_LAYOUT_DESC] = "Qual botão é o A. Nintendo: o da direita, como no Switch. Xbox: o de baixo, como "
                                 "indicado no controle de Xbox (cruz no controle de PlayStation). Automático escolhe "
@@ -2470,6 +2476,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "数值越低，弱振动越强。",
     [UI_MENU_RUMBLE_TRIGGERS] = "扳机振动（Xbox）",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Xbox 手柄的扳机也会振动。",
+    [UI_MENU_GAMEPAD_ONLY] = "仅使用手柄",
+    [UI_MENU_GAMEPAD_ONLY_DESC] = "连接手柄时，游戏会忽略键盘和鼠标输入。F1 和 F10 仍然可用。",
     [UI_MENU_PAD_LAYOUT] = "按键布局",
     [UI_MENU_PAD_LAYOUT_DESC] = "哪个按键是 A。Nintendo：右侧按键，与 Switch 相同。Xbox：下方按键，"
                                 "与 Xbox 手柄上的标注一致（PlayStation 手柄上为叉键）。自动："
@@ -3422,6 +3430,8 @@ static const char *const text_de[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Niedrigere Werte verstärken schwache Vibration.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Trigger-Vibration (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Lässt auch die Trigger eines Xbox-Controllers vibrieren.",
+    [UI_MENU_GAMEPAD_ONLY] = "Nur Controller",
+    [UI_MENU_GAMEPAD_ONLY_DESC] = "Solange ein Controller verbunden ist, ignoriert das Spiel Tastatur und Maus. F1 und F10 bleiben aktiv.",
     [UI_MENU_PAD_LAYOUT] = "Tastenbelegung",
     [UI_MENU_PAD_LAYOUT_DESC] = "Welche Taste A ist. Nintendo: die rechte, wie auf der Switch. Xbox: die untere, wie "
                                 "auf einem Xbox-Controller beschriftet (Kreuz auf einem PlayStation-Controller). "
@@ -4400,6 +4410,8 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Des valeurs plus basses renforcent les vibrations faibles.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Vibration des gâchettes (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Fait aussi vibrer les gâchettes d'une manette Xbox.",
+    [UI_MENU_GAMEPAD_ONLY] = "Manette uniquement",
+    [UI_MENU_GAMEPAD_ONLY_DESC] = "Le jeu ignore le clavier et la souris tant qu’une manette est connectée. F1 et F10 restent disponibles.",
     [UI_MENU_PAD_LAYOUT] = "Disposition des boutons",
     [UI_MENU_PAD_LAYOUT_DESC] = "Quel bouton est A. Nintendo : celui de droite, comme sur une Switch. Xbox : celui du "
                                 "bas, comme indiqué sur une manette Xbox (croix sur une manette PlayStation). "
@@ -5390,6 +5402,8 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Los valores bajos refuerzan la vibración débil.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Vibración de gatillos (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Hace vibrar también los gatillos de un mando Xbox.",
+    [UI_MENU_GAMEPAD_ONLY] = "Solo mando",
+    [UI_MENU_GAMEPAD_ONLY_DESC] = "El juego ignora el teclado y el ratón mientras haya un mando conectado. F1 y F10 siguen funcionando.",
     [UI_MENU_PAD_LAYOUT] = "Distribución de botones",
     [UI_MENU_PAD_LAYOUT_DESC] = "Qué botón es A. Nintendo: el derecho, como en Switch. Xbox: el inferior, como está "
                                 "rotulado en un mando Xbox (cruz en un mando PlayStation). Automático elige Nintendo "
@@ -6369,6 +6383,8 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Valori più bassi rendono più forte la vibrazione debole.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Vibrazione dei grilletti (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Fa vibrare anche i grilletti di un controller Xbox.",
+    [UI_MENU_GAMEPAD_ONLY] = "Solo controller",
+    [UI_MENU_GAMEPAD_ONLY_DESC] = "Il gioco ignora mouse e tastiera quando è collegato un controller. F1 e F10 restano attivi.",
     [UI_MENU_PAD_LAYOUT] = "Disposizione dei pulsanti",
     [UI_MENU_PAD_LAYOUT_DESC] = "Quale pulsante è A. Nintendo: quello a destra, come su Switch. Xbox: quello in "
                                 "basso, come indicato su un controller Xbox (croce su un controller PlayStation). "
@@ -7346,6 +7362,8 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Lagere waarden maken zwak trillen sterker.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Triggertrilling (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Laat ook de triggers van een Xbox-controller trillen.",
+    [UI_MENU_GAMEPAD_ONLY] = "Alleen controller",
+    [UI_MENU_GAMEPAD_ONLY_DESC] = "Het spel negeert het toetsenbord en de muis zolang er een controller is aangesloten. F1 en F10 blijven werken.",
     [UI_MENU_PAD_LAYOUT] = "Knopindeling",
     [UI_MENU_PAD_LAYOUT_DESC] = "Welke knop A is. Nintendo: de rechter, zoals op een Switch. Xbox: de onderste, zoals "
                                 "gelabeld op een Xbox-controller (kruis op een PlayStation-controller). Automatisch "
@@ -8243,6 +8261,8 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "値を下げると弱い振動が強くなります。",
     [UI_MENU_RUMBLE_TRIGGERS] = "トリガーの振動 (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Xbox コントローラーのトリガーも振動させます。",
+    [UI_MENU_GAMEPAD_ONLY] = "コントローラーのみ",
+    [UI_MENU_GAMEPAD_ONLY_DESC] = "コントローラー接続中はゲーム内のキーボードとマウスの入力を無視します。F1 と F10 は引き続き使えます。",
     [UI_MENU_PAD_LAYOUT] = "ボタン配置",
     [UI_MENU_PAD_LAYOUT_DESC] = "どのボタンを A にするかです。Nintendo: Switch と同じく右のボタン。Xbox: Xbox コントローラーの表記どおり下のボタン "
                                 "(PlayStation コントローラーでは ×)。自動は、Nintendo 表記のコントローラーには Nintendo を、それ以外には Xbox "
@@ -9057,6 +9077,8 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "값을 낮추면 약한 진동이 강해집니다.",
     [UI_MENU_RUMBLE_TRIGGERS] = "트리거 진동 (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Xbox 컨트롤러의 트리거도 진동시킵니다.",
+    [UI_MENU_GAMEPAD_ONLY] = "게임패드만 사용",
+    [UI_MENU_GAMEPAD_ONLY_DESC] = "게임패드가 연결된 동안 게임에서 키보드와 마우스 입력을 무시합니다. F1과 F10은 계속 사용할 수 있습니다.",
     [UI_MENU_PAD_LAYOUT] = "버튼 배치",
     [UI_MENU_PAD_LAYOUT_DESC] = "어느 버튼을 A로 할지입니다. Nintendo: Switch처럼 오른쪽 버튼. Xbox: Xbox 컨트롤러 표기대로 아래 버튼(PlayStation "
                                 "컨트롤러에서는 ×). 자동은 Nintendo 표기 컨트롤러에는 Nintendo를, 그 외에는 Xbox를 고릅니다. 게임의 버튼 표시에 어느 컨트롤러를 "
@@ -9860,6 +9882,8 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Giá trị thấp hơn làm rung yếu mạnh lên.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Rung cò (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Rung cả các cò của tay cầm Xbox.",
+    [UI_MENU_GAMEPAD_ONLY] = "Chỉ dùng tay cầm",
+    [UI_MENU_GAMEPAD_ONLY_DESC] = "Bỏ qua bàn phím và chuột trong trò chơi khi có kết nối tay cầm. F1 và F10 vẫn hoạt động.",
     [UI_MENU_PAD_LAYOUT] = "Bố cục nút",
     [UI_MENU_PAD_LAYOUT_DESC] = "Nút nào là A. Nintendo: nút bên phải, như trên Switch. Xbox: nút phía dưới, như ghi trên tay "
                                 "cầm Xbox (dấu X trên tay cầm PlayStation). Tự động chọn Nintendo cho tay cầm có nhãn "
