@@ -284,6 +284,7 @@ Many rows below are developer tools that only act together with another setting 
 | `tex_released_mib` (default `256`) | MiB of textures the game released that are kept for reuse; older ones beyond it are dropped. `0` keeps up to 2048 of them, whatever their size. | A larger value keeps more device memory and process commit; a smaller one makes the game create more textures again. | Caution |
 | `tex_raw` (default `1`) | A linear (not block-linear) texture is copied into its image on the GPU straight from the game's memory pool. `0` copies its rows on the CPU of the render thread, as before. A linear texture the game rewrote while `sync_ahead` answers the frame wait one frame late, or one outside an imported pool, is still copied on the CPU. | Less render-thread work per linear texture upload; the GPU reads the rows over the bus instead. | Caution |
 | `vma_block_mib` (default `64`) | Block size in MiB that the Vulkan memory allocator takes from the driver for buffers and other images on heaps over 1 GiB; larger allocations than half a block get memory of their own. `0` uses the allocator's 256. | Larger blocks hold more memory that nothing uses; smaller ones mean more allocations from the driver. | Caution |
+| `volume` (default `100`) | Master volume in percent (0 to 200). At 200 the mixer doubles the amplitude. | Above 100, loud peaks may clip. Music, effects and voice controls stay at 0 to 100. | Caution |
 
 ## Generated-code patches
 
