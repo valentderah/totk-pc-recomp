@@ -107,7 +107,8 @@
 # and the log says so.
 # sync_ahead = 1
 # Shadow storage, 0 or 1: each CPU-visible memory pool of the game gets a host-visible copy that the GPU reads, in
-# place of importing the game's memory. Default: on under Linux and Wine, off on native Windows.
+# place of importing the game's memory. Default: on under Linux and Wine, off on native Windows. Always on when
+# host imports are unavailable or disabled, including on Qualcomm's Windows driver to prevent save-load crashes.
 # Costs about 0.2 ms a frame and doubles the memory of those pools (about 1.1 GB; docs/building.md). Read at start.
 # shadow = 0
 # With sync_ahead = 1: when the game changes memory the GPU still reads, queue the copy into the GPU's shadow of that
@@ -211,6 +212,9 @@
 # prog_trim = 1
 # bind_fast = 1
 # rec_copy = 1
+# Throttle cubemap/IBL environment probe updates to 30 Hz (console rate) above 30 fps (1.4.3 only). 0 (default) leaves
+# them updating every frame. Read at start.
+# cubemap_div = 0
 # Submit GPU work in parts every N draws between passes so the GPU starts earlier (0 to 1000; 0 = off), each part at
 # least split_us microseconds long (0 to 20000).
 # split_draws = 64
@@ -577,6 +581,9 @@
 # The keys of quick save and quick load: a key name of the bind_ lines below (f2-f7 f9 f12, letters, mouse buttons,
 # ...) or none; the Controls tab sets them by pressing the key. An unknown name is logged and the default is used.
 # Changes while the game runs.
+# While waiting for a quick save, let the next pad read check again if a disk commit is busy.
+# Set to 0 to wait for the commit on the reading thread instead. Read at the start of each quick save.
+# quicksave_poll = 1
 # quicksave_key = f6
 # quickload_key = f7
 # Exit to Desktop in the game's own menus, 1.4.3 only. 1: the System tab of the pause menu shows Exit to Desktop above

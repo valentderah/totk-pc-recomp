@@ -183,7 +183,7 @@ typedef struct VkExec {
     uint8_t bmerge, pass_storage, pass_merged;
     const void *bm_vs;                   // merge_guard's memo: vertex shader, texture bind serial, pass serial, answer
     uint32_t bm_serial, bm_pass, bm_hit;
-    uint32_t tex_serial, pass_serial;    // bumped by every texture or image bind and pass begin
+    uint32_t tex_serial, fs_tex_serial, pass_serial;    // bumped by texture/image binds, FS texture binds and pass begin
     // TOTK_BIND_INC (vk_exec_draw.c): the slots the bind ops changed since this context's last prepared draw, cleared
     // by that draw; vk_exec_draw_new_cb and copy_state set every bit. pipe_gen: bumped by every write that changes
     // pipe (the state object and vertex input binds, OP_DEPTH_CLAMP, OP_RASTER_DISCARD, the target formats of

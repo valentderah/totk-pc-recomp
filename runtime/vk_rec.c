@@ -134,6 +134,10 @@ static void rec_main(void *arg) {
         for (int k = 0; t != h; k++) {
             uint64_t w = ring[t % RING_WORDS];
             uint32_t op = (uint32_t)(w & 0xffff), n = (uint32_t)(w >> 32);
+            if (t + n < h) {
+                __builtin_prefetch(&ring[(t + n) % RING_WORDS]);
+                if (t + n + 8 < h) __builtin_prefetch(&ring[(t + n + 8) % RING_WORDS]);
+            }
             if (op != R_PAD) exec_packet(op, &ring[t % RING_WORDS + 1]);
             t += n;
             if ((k & 63) == 63) publish_tail(t);

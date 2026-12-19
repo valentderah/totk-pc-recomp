@@ -46,6 +46,7 @@ extern "C" {
 #include "mods.h"
 #include "perfmon.h"
 #include "platform/platform.h"
+#include "save_profiles.h"
 #include "sysinfo.h"
 #include "ui/menu.h"
 #include "ui_text.h"
@@ -977,6 +978,8 @@ static void update_card(const updates::State &u, float scale) {
     opt_custom_item("##updates", details);
 }
 
+static void restart_confirm(bool footer = false, bool profiles = false);
+
 static void tab_game(float scale, const updates::State &u) {
     opt_begin("##game", scale);
     row_fps_limit();
@@ -994,9 +997,17 @@ static void tab_game(float scale, const updates::State &u) {
     opt_choice("TOTK_OPERATION_MODE", UI_MENU_OPERATION_MODE, mode, 2, UI_MENU_OPERATION_MODE_DESC);
     opt_toggle("TOTK_ASSUME_FOCUS", UI_MENU_ASSUME_FOCUS, UI_MENU_ASSUME_FOCUS_DESC);
     opt_toggle("TOTK_DISCORD_RPC", UI_MENU_DISCORD_RPC, UI_MENU_DISCORD_RPC_DESC);
+    bool pick = false;
+    if (int active = save_profile_active()) {
+        char player[64];
+        snprintf(player, sizeof player, menu_text(UI_MENU_PLAYER), active);
+        pick = opt_button("##profiles", UI_MENU_SAVE_PROFILE, UI_MENU_SAVE_PROFILE_DESC, player);
+    }
     row_play_time();
     update_card(u, scale);
     opt_end();
+    if (pick) ImGui::OpenPopup("##profiles");
+    restart_confirm(false, true);
 }
 
 // The output device row: System default (TOTK_AUDIO_DEVICE unset) and the playback devices SDL lists, by name. The list
@@ -1168,14 +1179,48 @@ static const char *prompts_note(bool *restart) {
 // the game stays when totk.ini cannot be written, as the new prompts would not come back. From the Cheats tab
 // (restart_rebuild) Restart also lets the next start rebuild for cheats whose last rebuild failed (cheats_rebuild_allow).
 static bool restart_rebuild;
-static void restart_confirm(bool footer = false) {
+static void restart_confirm(bool footer, bool profiles) {
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    if (!ImGui::BeginPopupModal(footer ? "##footer_restart" : "##restart_confirm", nullptr,
-                                ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize))
+    const char *id = profiles ? "##profiles" : footer ? "##footer_restart" : "##restart_confirm";
+    if (!ImGui::BeginPopupModal(id, nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize))
         return;
     g_modal = true;
+    static int player;
+    if (profiles) {
+        if (ImGui::IsWindowAppearing() || !save_profile_available(player)) player = save_profile_active();
+        ImGui::TextColored(ImVec4(0.93f, 0.76f, 0.33f, 1), "%s", menu_text(UI_MENU_SAVE_PROFILE));
+        ImGui::Separator();
+        char labels[SAVE_PROFILES][128];
+        float max_w = 0;
+        for (int i = 1; i <= SAVE_PROFILES; i++) {
+            if (!save_profile_available(i)) continue;
+            char name[64];
+            snprintf(name, sizeof name, menu_text(UI_MENU_PLAYER), i);
+            if (i == save_profile_active())
+                snprintf(labels[i - 1], sizeof labels[i - 1], menu_text(UI_MENU_PRESENT_IN_USE), name);
+            else snprintf(labels[i - 1], sizeof labels[i - 1], "%s", name);
+            max_w = fmaxf(max_w, ImGui::CalcTextSize(labels[i - 1]).x);
+        }
+        const ImGuiStyle &style = ImGui::GetStyle();
+        float fs = ImGui::GetFontSize();
+        float time_x = fmaxf(fs * 14, style.WindowPadding.x + ImGui::GetFrameHeight() + style.ItemInnerSpacing.x +
+                                          max_w + fs * 1.5f);
+        for (int i = 1; i <= SAVE_PROFILES; i++) {
+            if (!save_profile_available(i)) continue;
+            ImGui::RadioButton(labels[i - 1], &player, i);
+            uint64_t t;
+            ImGui::SameLine(time_x);
+            if (save_profile_time(i, &t))
+                ImGui::TextDisabled(menu_text(UI_MENU_PLAY_TIME_HM), (unsigned long long)(t / 3600),
+                                    (unsigned)(t / 60 % 60));
+            else ImGui::TextDisabled("--");
+        }
+        ImGui::Separator();
+        ImGui::PushTextWrapPos(fmaxf(fs * 26, time_x + fs * 7));
+    }
     ImGui::TextUnformatted(menu_text(UI_MENU_RESTART_CONFIRM));
-    bool saving = fs_save_busy() != 0;
+    if (profiles) ImGui::PopTextWrapPos();
+    bool saving = fs_save_busy() || (profiles && quicksave_saving());
     if (saving || !cfg_last_save_ok())
         ImGui::TextColored(ImVec4(0.95f, 0.45f, 0.35f, 1), "%s",
                            menu_text(saving ? UI_MENU_RESTART_SAVING : UI_MENU_SAVE_FAILED));
@@ -1186,8 +1231,8 @@ static void restart_confirm(bool footer = false) {
     bool close = ImGui::Button(no, ImVec2(bw, 0));
     if (ImGui::IsWindowAppearing()) ImGui::SetItemDefaultFocus();
     ImGui::SameLine();
-    ImGui::BeginDisabled(saving);
-    if (ImGui::Button(yes, ImVec2(bw, 0)) && cfg_save()) {
+    ImGui::BeginDisabled(saving || (profiles && player == save_profile_active()));
+    if (ImGui::Button(yes, ImVec2(bw, 0)) && (profiles ? save_profile_select(player) : cfg_save())) {
         if (restart_rebuild) cheats_rebuild_allow();
         gfx_window_request_restart();
     }
@@ -1197,7 +1242,7 @@ static void restart_confirm(bool footer = false) {
     if (close) {
         ImGui::CloseCurrentPopup();
         restart_rebuild = false;
-        if (!footer) opt_focus_key("##restart");   // back on the row it came from
+        if (!footer) opt_focus_key(profiles ? "##profiles" : "##restart");   // back on the row it came from
     }
     ImGui::EndPopup();
 }

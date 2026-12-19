@@ -55,6 +55,10 @@
 #include "layout.h"
 #include "platform/platform.h"
 
+#if __has_include("patches.h")
+#include "patches.h"
+#endif
+
 #define STEP_SAMPLES 5
 #define STEP_MAX_S (1.0 / 15.0)    // longest step; a longer frame slows the game down
 #define STEP_RESET_S 0.25          // a gap this long (loading, a debugger) restarts the average
@@ -155,19 +159,23 @@ static void frame_limit_live(void) {
     else rt_log("frame rate: limit at the monitor's refresh rate (60 until the window measures it)");
 }
 
-// A limit of 60 or 60/k fps on a monitor whose rate divided by a whole number is within 0.5% of it (59.94 Hz, 119.88
-// Hz) paces at that exact rate: at exactly 60 against 59.94 the pacer makes one frame more than the monitor shows every
-// 16.7 s, which mailbox drops and FIFO holds as a frame of latency until its queue is full. The rate is the one
-// Windows reports for the monitor (gfx_window_win.c monitor_rate_hz, QueryDisplayConfig's rational rate). The
-// real-time step follows the display times the pacer gives (frame_step_present), so game speed stays right at 59.94
-// frames a second. 144 Hz, variable refresh and 60.000 Hz monitors keep the limit. 30 on a 59.94 Hz monitor paces at
-// 29.97, just under LIMIT_MIN_HZ: the floors below allow the 0.5%.
-// Behaviour from dkb-pc-recomp 1f213ae (its vsync thread and pacer), written here for the limit only.
+// A limit on a monitor whose rate divided by a whole number is within 1% of it (59.94 Hz, 119.88 Hz, 59.5 Hz, etc.)
+// paces at that exact rate unless the swapchain presents immediately (tearing presents do not wait for refreshes; on
+// Gamescope/Steam Deck IMMEDIATE is unavailable so vk_present_is_immediate() is 0 and locking stays active). At exactly
+// 60 against 59.94 the pacer makes one frame more than the monitor shows every 16.7 s, which mailbox drops and FIFO holds
+// as a frame of latency until its queue is full. The rate is the one Windows reports for the monitor
+// (gfx_window_win.c monitor_rate_hz, QueryDisplayConfig's rational rate). The real-time step follows the display times
+// the pacer gives (frame_step_present), so game speed stays right at 59.94 frames a second. Variable refresh and exact
+// integer multiples keep the limit. 30 on a monitor 1% below 60 Hz paces near 29.7 Hz, just under LIMIT_MIN_HZ: the
+// floors below allow the 1%.
+// Behaviour from dkb-pc-recomp 1f213ae (its vsync thread and pacer), tolerance widened to 1% for any cap matching
+// SavageWindRecomp 2c5b7c1 on_refresh (MIT), written here for the limit only.
 static double monitor_locked_hz(int limit) {
+    if (vk_present_is_immediate()) return limit;
     double r = gfx_window_refresh_hz();
-    if (limit <= 0 || 60 % limit || r <= 0) return limit;
+    if (limit <= 0 || r < LIMIT_MIN_HZ || limit > r * 1.01) return limit;
     double k = round(r / limit), m = k >= 1 ? r / k : 0;
-    if (!(k >= 1 && fabs(m - limit) < limit * 0.005)) return limit;
+    if (!(k >= 1 && fabs(m - limit) < limit * 0.01)) return limit;
     static _Atomic uint32_t said_mhz;
     uint32_t mhz = (uint32_t)(m * 1000 + 0.5);
     if (atomic_exchange_explicit(&said_mhz, mhz, memory_order_relaxed) != mhz && m != limit)
@@ -178,13 +186,13 @@ static double monitor_locked_hz(int limit) {
 uint64_t frame_step_cap_ns(void) {
     frame_limit_live();
     double hz = limit_hz ? monitor_locked_hz(limit_hz) : gfx_window_refresh_hz();
-    if (hz < LIMIT_MIN_HZ * 0.995) hz = 60;   // display rate unknown (no window yet)
+    if (hz < LIMIT_MIN_HZ * 0.99) hz = 60;   // display rate unknown (no window yet)
     if (hz > LIMIT_MAX_HZ) hz = LIMIT_MAX_HZ;
     // Frame generation (vk_backend.c present_pair) shows two pictures for each frame the game draws: the limit counts
     // the pictures shown and the game draws half, 30 at least (Savage Wind's framepace_period_ns, PR #1089). Only
     // while the last frame went out with a generated picture: a menu or a fade, which has none, keeps the whole limit.
     // The real-time step follows the game's presents (frame_step_present), so it is the drawn frames' interval.
-    if (gfx_frame_gen_live()) hz = hz / 2 < LIMIT_MIN_HZ * 0.995 ? LIMIT_MIN_HZ : hz / 2;
+    if (gfx_frame_gen_live()) hz = hz / 2 < LIMIT_MIN_HZ * 0.99 ? LIMIT_MIN_HZ : hz / 2;
     return (uint64_t)(1e9 / hz + 0.5);
 }
 
@@ -235,6 +243,12 @@ static int player_pos(float xyz[3]) {
     return 0;
 }
 
+#ifdef RT_PATCH_PAGE
+#define HOST_CUBEMAP_DIV (RT_PATCH_PAGE + 0xf40)
+static int cubemap_mode = -1;
+static _Atomic uint64_t cm_allowed, cm_skipped;
+#endif
+
 static void speed_report(uint64_t now, double step, int interval) {
     if (!win_t0) {
         win_t0 = now;
@@ -271,11 +285,68 @@ static void speed_report(uint64_t now, double step, int interval) {
     win_frames = 0;
     win_game = 0;
     memset(win_hist, 0, sizeof win_hist);
+#ifdef RT_PATCH_PAGE
+    if (cubemap_mode > 0) {
+        uint64_t al = atomic_exchange_explicit(&cm_allowed, 0, memory_order_relaxed);
+        uint64_t sk = atomic_exchange_explicit(&cm_skipped, 0, memory_order_relaxed);
+        if (al || sk) rt_log("cubemap_div: %llu allowed, %llu skipped", (unsigned long long)al, (unsigned long long)sk);
+    }
+#endif
 }
 
 static _Atomic int64_t world_us = -1;
 static _Atomic uint64_t game_us;   // game time stepped since the first present (frame_step_ticks)
 static uint64_t presents;
+static _Atomic uint64_t presents_cnt;
+
+#ifdef RT_PATCH_PAGE
+static void cubemap_hook(Cpu *c) {
+    if (cubemap_mode < 0) cubemap_mode = rt_knob("CUBEMAP_DIV", "0");
+    uint8_t en = 0;
+    memcpy(&en, (const void *)(uintptr_t)(c->x[8] + 0x530), 1);
+    c->x[8] = en;
+    static uint64_t last_mgr, last_pf;
+    static int64_t next_due_us = -1;
+    static int warmup_left = 180;
+    if (!en) return;
+    int64_t w = atomic_load_explicit(&world_us, memory_order_relaxed);
+    uint64_t pf = atomic_load_explicit(&presents_cnt, memory_order_relaxed);
+    uint64_t mgr = c->x[0];
+    if (w < 0 || mgr != last_mgr || (last_pf && pf > last_pf + 10)) {
+        warmup_left = w < 0 ? 180 : 48;
+        last_mgr = mgr;
+        next_due_us = -1;
+    }
+    last_pf = pf;
+    if (warmup_left > 0) warmup_left--;
+    if (!RT_KNOB_ON(cubemap_mode)) {
+        next_due_us = -1;
+        atomic_fetch_add_explicit(&cm_allowed, 1, memory_order_relaxed);
+        return;
+    }
+    if (warmup_left > 0) {
+        if (w >= 0) next_due_us = w + 33333;
+        atomic_fetch_add_explicit(&cm_allowed, 1, memory_order_relaxed);
+        return;
+    }
+    if (next_due_us < 0 || w >= next_due_us) {
+        next_due_us = next_due_us < 0 ? w + 33333 : next_due_us + 33333;
+        if (next_due_us <= w) next_due_us = w + 33333;
+        atomic_fetch_add_explicit(&cm_allowed, 1, memory_order_relaxed);
+        return;
+    }
+    uint16_t flags = 0;
+    memcpy(&flags, (const void *)(uintptr_t)(mgr + 8), 2);
+    flags &= (uint16_t)~4u;
+    memcpy((void *)(uintptr_t)(mgr + 8), &flags, 2);
+    c->x[8] = 0;
+    atomic_fetch_add_explicit(&cm_skipped, 1, memory_order_relaxed);
+}
+
+__attribute__((constructor)) static void cubemap_div_register(void) {
+    if (rt_game_version == 143) rt_register_host(HOST_CUBEMAP_DIV, cubemap_hook);
+}
+#endif
 
 int64_t frame_step_world_us(void) { return atomic_load_explicit(&world_us, memory_order_relaxed); }
 double frame_step_now_s(void) { return step_word ? step_now : 1.0 / 60; }
@@ -283,6 +354,7 @@ uint64_t frame_step_ticks(void) { return atomic_load_explicit(&game_us, memory_o
 
 static void world_clock(double dt, double step) {
     presents++;
+    atomic_store_explicit(&presents_cnt, presents, memory_order_relaxed);
     int64_t w = atomic_load_explicit(&world_us, memory_order_relaxed);
     if (w < 0) {
         float p[3];

@@ -34,6 +34,7 @@
 #include "layout.h"
 #include "loadwin.h"
 #include "platform/platform.h"
+#include "save_profiles.h"
 #include "sha256.h"
 
 #define MAX_MODULES 16
@@ -702,10 +703,9 @@ static const char *portable_path(const char *dir, const char *var, const char *s
     return plat_file_exists(probe) ? out : fallback;
 }
 
-static void portable_paths(RtConfig *c) {
-    char exe[PLAT_PATH_MAX * 2];
-    int n = plat_exe_path(exe, sizeof exe);
-    char *cut = n && n < sizeof exe ? plat_last_sep(exe) : NULL;
+static void portable_paths(RtConfig *c, char *exe, size_t cap) {
+    int n = plat_exe_path(exe, cap);
+    char *cut = n && n < cap ? plat_last_sep(exe) : NULL;
     if (!cut) return;
     *cut = 0;
     c->exefs = portable_path(exe, "TOTK_EXEFS", "exefs", "main.npdm", pp_exefs, sizeof pp_exefs, c->exefs);
@@ -745,7 +745,8 @@ int main(int argc, char **argv) {
     }
     cfg = (RtConfig){.exefs = rt_default_exefs, .romfs = rt_default_romfs, .profile = rt_default_profile,
                      .gpu = cfg_get("TOTK_GPU")};
-    portable_paths(&cfg);   // command-line paths below still win
+    char exe[PLAT_PATH_MAX * 2];
+    portable_paths(&cfg, exe, sizeof exe);   // command-line paths below still win
     if (cfg.gpu && strcmp(cfg.gpu, "null") && strcmp(cfg.gpu, "vulkan")) {
         rt_logf("TOTK_GPU must be null or vulkan, not '%s'\n", cfg.gpu);
         return 2;
@@ -786,6 +787,8 @@ int main(int argc, char **argv) {
     if (!mode) {
         cfg.boot = cfg.seconds > 0;   // --seconds starts the game like --boot, with its checkpoints
         discord_init();   // the Rich Presence thread (discord_rpc.c); it reads totk.ini itself and idles while off
+        // A command-line path or the build-time fallback stays outside the portable profile picker.
+        if (cfg.profile == pp_profile && !cfg.seconds) save_profiles_init(exe);
         playtime_init();  // the play time thread (playtime.c): the Game tab's play time across runs
         rt_boot();
         return 0;
