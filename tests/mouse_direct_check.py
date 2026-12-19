@@ -888,9 +888,12 @@ void input_pad_stick(int32_t x,int32_t y,float dead,int32_t out[2]) { (void)x;(v
 int input_pad_background_pick(const char *setting,int steam) { (void)setting;(void)steam;abort(); }
 int input_pad_layout_pick(const char *setting,int east) { (void)setting;(void)east;return PAD_LAYOUT_XBOX; }
 uint64_t input_map_pad_buttons(const uint8_t d[PAD_COUNT],int layout) { (void)d;(void)layout;abort(); }
-int input_key_id(const char *name) { (void)name;abort(); }
+static int color_steps;
+void menu_cycle_color(void) { color_steps++; }
+int input_key_id(const char *name) { assert(!strcmp(name,"f9"));return KEY_F9; }
 const char *input_key_name(int key) { (void)key;abort(); }
-const char *cfg_value(const char *key) { return !strcmp(key,"TOTK_WALK_SCALE") ? "0.51" : "none"; }
+const char *cfg_value(const char *key) { return !strcmp(key,"TOTK_COLOR_PRESET_KEY") ? "f9" :
+    !strcmp(key,"TOTK_WALK_SCALE") ? "0.51" : "none"; }
 const CfgMeta *cfg_meta(const char *key) { (void)key;abort(); }
 MotionFusion *motion_global(void) { abort(); }
 int motion_calib_poll(MotionFusion *m,uint64_t ns) { (void)m;(void)ns;abort(); }
@@ -1016,6 +1019,14 @@ int main(int argc,char **argv) {
     test_tick=52; test_world=20000; left[0]=0;
     script_apply(&buttons,left,right); assert(!left[0]);
     puts("input recording: held button and both sticks saved once at shutdown; late polls stay disabled");
+    uint8_t keys[KEY_COUNT]={0};
+    keys[KEY_F9]=1; color_preset_key(keys,0); assert(!keys[KEY_F9]);
+    keys[KEY_F9]=1; color_preset_key(keys,1); assert(!color_steps);
+    color_preset_key(keys,1);
+    keys[KEY_F9]=1; color_preset_key(keys,1); assert(!keys[KEY_F9] && color_steps==1);
+    keys[KEY_F9]=1; color_preset_key(keys,1); assert(color_steps==1);
+    color_preset_key(keys,1);
+    keys[KEY_F9]=1; color_preset_key(keys,1); assert(color_steps==2);
     // A backend reports a new capture even if the foreground/capture loss fell between polls.
     state=2; capture_test=1; script_state=1; script_n=0; binds_ready=1; binds_seen=cfg_version();
     live_foreground=1; live_mouse=1; live_click=0;
