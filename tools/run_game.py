@@ -151,7 +151,13 @@ def profile_copy(dest, save):
     check_profile_destination(dest)
     if dest.exists():
         shutil.rmtree(dest)
-    shutil.copytree(PROFILE, dest)
+    # fs_host.c save_recover would install a pending commit over the requested backup at startup.
+    def ignore_transactions(folder, names):
+        if Path(folder) == PROFILE:
+            return [name for name in names if Path(name) == Path('save-tx')]
+        return []
+
+    shutil.copytree(PROFILE, dest, ignore=ignore_transactions if save else None)
     if save:
         users = [d for d in (dest / 'save').iterdir() if d.is_dir()]
         if len(users) != 1:
