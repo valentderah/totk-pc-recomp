@@ -494,29 +494,30 @@ static void list_gpus(VkInstance inst) {
     g_gpu_n = (int)n;
 }
 
-// Window sizes: the common 16:9 sizes that fit the monitor, the 1920x1080 default and the current size.
+// Window sizes: the common 16:9 sizes that fit the monitor, the default, the current size and the monitor itself.
 static const int kSizes[][2] = {{1280, 720}, {1366, 768}, {1600, 900}, {1920, 1080}, {2560, 1440}, {3200, 1800},
                                 {3840, 2160}};
-enum { MAX_SIZES = sizeof kSizes / sizeof *kSizes + 1 };
+enum { MAX_SIZES = sizeof kSizes / sizeof *kSizes + 2 };
 
-static void row_window_size(void) {
-    int sz[MAX_SIZES][2], n = 0, mw = 0, mh = 0, cw = 0, ch = 0;
-    int have = gfx_window_monitor_size(&mw, &mh);
-    int cur_ok = sscanf(cfg_value("TOTK_WINDOW_SIZE"), "%dx%d", &cw, &ch) == 2;
-    bool listed = false;
-    for (size_t i = 0; i < sizeof kSizes / sizeof *kSizes; i++) {
-        int w = kSizes[i][0], h = kSizes[i][1];
-        bool cur = cur_ok && w == cw && h == ch;
-        if (have && (w > mw || h > mh) && !cur && !(w == 1920 && h == 1080)) continue;
-        listed |= cur;
-        sz[n][0] = w, sz[n][1] = h, n++;
-    }
-    if (cur_ok && !listed) {   // the current size where its area puts it
+static void row_window_size(int mw, int mh) {
+    int sz[MAX_SIZES][2], n = 0, cw = 0, ch = 0;
+    // Keep the current value even after moving to a smaller display. Either addition can already be a preset.
+    auto add = [&](int w, int h) {
         int at = n;
-        while (at > 0 && (long)sz[at - 1][0] * sz[at - 1][1] > (long)cw * ch) at--;
-        memmove(sz[at + 1], sz[at], sizeof sz[0] * (n - at));
-        sz[at][0] = cw, sz[at][1] = ch, n++;
+        for (int i = 0; i < n; i++) {
+            if (sz[i][0] == w && sz[i][1] == h) return;
+            if ((int64_t)sz[i][0] * sz[i][1] > (int64_t)w * h) { at = i; break; }
+        }
+        for (int i = n; i > at; i--) memcpy(sz[i], sz[i - 1], sizeof sz[i]);
+        sz[at][0] = w, sz[at][1] = h, n++;
+    };
+    for (const auto &size : kSizes) {
+        int w = size[0], h = size[1];
+        if (mw && (w > mw || h > mh) && !(w == 1920 && h == 1080)) continue;
+        add(w, h);
     }
+    if (sscanf(cfg_value("TOTK_WINDOW_SIZE"), "%dx%d", &cw, &ch) == 2) add(cw, ch);
+    if (mw >= 640 && mh >= 360 && mw <= 7680 && mh <= 4320) add(mw, mh);
     char vals[MAX_SIZES][24], shown[MAX_SIZES][32];
     const char *pv[MAX_SIZES], *pn[MAX_SIZES];
     for (int i = 0; i < n; i++) {
@@ -601,21 +602,34 @@ static void folders_retry(const char *id, int need) {
 // game is streamed to (the camera and the HUD follow another shape, resolution.c res_init; the installer lays the HUD
 // out for each, installer/screens.py ASPECT_SIZES), and the current value when it is another size: any shape from 4:3
 // to 32:9 gets a layout of its own (cfg.c cfg_shape_size).
-static void row_output_res(void) {
-    static const char *const vals[] = {"1280x720", "1600x900", "1920x1080", "2560x1440", "3200x1800", "3840x2160",
+static void row_output_res(int mw, int mh) {
+    static const char *const presets[] = {"1280x720", "1600x900", "1920x1080", "2560x1440", "3200x1800", "3840x2160",
                                        "2560x1080", "3440x1440", "3840x1600", "5120x2160", "3840x1080", "5120x1440", "7680x2160",
                                        "1280x800", "1680x1050", "1920x1200", "2560x1600",
                                        "1920x1280", "2160x1440", "2256x1504", "2880x1920", "3000x2000",
                                        "1440x1080", "1600x1200", "2048x1536", "2732x2048",
                                        "2340x1080", "3120x1440", "2400x1080", "3200x1440"};
-    enum { N = sizeof vals / sizeof *vals };
-    char shown[N][32];
-    const char *names[N];
+    enum { N = sizeof presets / sizeof *presets };
+    char shown[N + 1][32], monitor[24];
+    const char *names[N + 1], *vals[N + 1];
+    int n = N;
+    // resolution.c rounds odd dimensions down. Only offer an exact match.
+    bool offer = mw >= 1280 && mh >= 720 && mw <= 7680 && mh <= 4320 && !(mw & 1) && !(mh & 1) &&
+                 3 * mw >= 4 * mh && 9 * mw <= 32 * mh;
     for (int i = 0; i < N; i++) {
         int w = 0, h = 0;
+        vals[i] = presets[i];
         sscanf(vals[i], "%dx%d", &w, &h);
         snprintf(shown[i], sizeof shown[i], "%d × %d", w, h);   // U+00D7, the multiplication sign
         names[i] = shown[i];
+        if (w == mw && h == mh) offer = false;
+    }
+    if (offer) {
+        snprintf(monitor, sizeof monitor, "%dx%d", mw, mh);
+        snprintf(shown[n], sizeof shown[n], "%d × %d", mw, mh);
+        vals[n] = monitor;
+        names[n] = shown[n];
+        n++;
     }
     // A size of another shape needs that shape's folders (romfs.c overlay_init): the layout, and with Xbox,
     // PlayStation or PC prompts the prompts' one too. Without them the game draws 16:9 with bars or keeps the Switch
@@ -627,7 +641,7 @@ static void row_output_res(void) {
                        : state > 0                 ? menu_text(UI_MENU_OUTPUT_RES_PREPARING)
                        : state < 0                 ? menu_text(UI_MENU_SHAPE_PREPARE_FAILED)
                                                    : menu_text(UI_MENU_OUTPUT_RES_NO_LAYOUT);
-    opt_choice_list("TOTK_OUTPUT_RES", UI_MENU_OUTPUT_RES, vals, names, N, UI_MENU_OUTPUT_RES_DESC, -1, note);
+    opt_choice_list("TOTK_OUTPUT_RES", UI_MENU_OUTPUT_RES, vals, names, n, UI_MENU_OUTPUT_RES_DESC, -1, note);
     folders_retry("##shape_prepare", need);
 }
 
@@ -839,14 +853,16 @@ static void rows_color(void) {
 static void tab_screen(float scale) {
     opt_begin("##screen", scale);
     opt_toggle("TOTK_FULLSCREEN", UI_MENU_FULLSCREEN, UI_MENU_FULLSCREEN_DESC);
-    row_window_size();
+    int mw = 0, mh = 0;
+    if (!gfx_window_monitor_size(&mw, &mh) || mw <= 0 || mh <= 0) mw = mh = 0;
+    row_window_size(mw, mh);
     static const UiTextId present[] = {UI_MENU_PRESENT_MAILBOX, UI_MENU_PRESENT_VSYNC, UI_MENU_PRESENT_IMMEDIATE};
     opt_choice("TOTK_VK_PRESENT", UI_MENU_PRESENT, present, 3, UI_MENU_PRESENT_DESC, present_note());
     row_gpu();
     static const UiTextId perf[] = {UI_MENU_PERF_OFF, UI_MENU_PERF_FPS, UI_MENU_PERF_FULL};
     opt_choice("TOTK_PERF_OVERLAY", UI_MENU_PERF_OVERLAY, perf, 3, UI_MENU_PERF_OVERLAY_DESC);
     opt_group(UI_MENU_GRAPHICS);
-    row_output_res();
+    row_output_res(mw, mh);
     row_hud_width();
     row_render_scale();
     opt_toggle("TOTK_DYNAMIC_RES", UI_MENU_DYNAMIC_RES, UI_MENU_DYNAMIC_RES_DESC);
