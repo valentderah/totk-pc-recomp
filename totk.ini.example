@@ -30,8 +30,6 @@
 # frame_gen = off
 # Real-time frame step: game speed follows the clock instead of the frame count.
 # realtime = 1
-# Cloth simulation on the real-time clock. Needs realtime = 1.
-# cloth_realtime = 1
 # Fix for physics that bounce at high frame rates.
 # highfps_fix = 1
 
