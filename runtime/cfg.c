@@ -40,6 +40,7 @@ static const char *const known[] = {
     "ABILITY_GUARD",
     "AB_ORDER",
     "ADDR_REPORT",
+    "ADRENO_TERRAIN",
     "AI_TURN_FIX",
     "AMIIBO_DIR",
     "ANISO",
