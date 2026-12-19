@@ -161,6 +161,7 @@ uint32_t mem_unmap_physical(uint64_t a, uint64_t n);                            
 int mem_info(uint32_t id, uint64_t *out);                  // GetInfo memory ids 2-7, 12-17, 21, 22, 28; 0 if not a memory id
 void *mem_kernel_alloc(uint64_t size, uint64_t align);     // zeroed, guest-visible, in the kernel region; align <= 64 KiB
 uint64_t mem_written_pages(uint64_t addr, uint64_t size, uint64_t *pages, uint64_t max);
+uint64_t mem_written_pages_ex(uint64_t addr, uint64_t size, uint64_t *pages, uint64_t max, int *complete);
                                                            // GetWriteWatch(RESET): fills pages[] (4 KiB addresses)
                                                            // with the pages of [addr, addr+size) written since the
                                                            // last call, returns their count (at most max; a page
@@ -316,7 +317,7 @@ void cam_pack_served(void);                                // romfs.c serves the
 // ---- game resolution (resolution.c): TOTK_OUTPUT_RES, TOTK_RENDER_SCALE
 uint64_t res_grass_heap_extra_kib(void);                   // TOTK_GRASS_RANGE: added to the HeapDef grass heap; 0 = none
 uint64_t res_grass_heap_extra_bytes(void);                 // the same, added to the application pool, 2 MiB steps
-uint32_t res_grass_cut_px(void);                          // TOTK_GRASS_RANGE: grown grass cut map side; 0 = 128
+uint32_t res_grass_cut_px(void);                          // TOTK_GRASS_RANGE: grass cut map side; 0 = 128
 // ---- draw distance (draw_distance.c): TOTK_DRAW_DISTANCE
 uint64_t draw_distance_actor_heap_extra_kib(void);         // added to ActorInstanceHeap and Actor; 0 = off
 uint64_t draw_distance_actor_heap_extra_bytes(void);       // the same, added to the application pool, 2 MiB steps

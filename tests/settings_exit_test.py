@@ -45,7 +45,8 @@ def main():
     failures = 0
     checks = 0
     for restart in (0, 1):
-        for mode in ("scalar", "reset", "binding", "clean", "failed", "elapsed", "deck", "profile", "profile-failed"):
+        for mode in ("scalar", "reset", "binding", "clean", "failed", "elapsed", "deck", "profile", "profile-failed",
+                     "profile-link", "profile-file"):
             case = out / f"{mode}-restart{restart}"
             case.mkdir()
             ini = case / "totk.ini"

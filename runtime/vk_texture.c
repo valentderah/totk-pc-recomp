@@ -102,6 +102,7 @@ static nvn_hmap samplers = {.klen = sizeof(samp_par)};
 static int nreleased;
 static uint64_t rel_bytes_total;   // own memory of the released entries
 static Tex *rel_head, *rel_tail;   // released entries in release order (sweep_released drops from the head)
+static Tex *rel_scan;              // cursor into rel_head..rel_tail for skipping GPU-written entries in sweep_released
 static uint64_t n_uploads, n_reuploads;
 // Re-uploads since the last perf line (tex_lock): all, and those of textures a WriteTexels wrote since their last upload.
 static uint64_t ru_n, ru_bytes, ru_ns, ru_wt_n, ru_wt_bytes, ru_wt_ns;
@@ -317,6 +318,20 @@ static int block_views_ok(const VkImageCreateInfo *ci) {
            ci->arrayLayers <= q->maxArrayLayers;
 }
 
+static int image_never_fits(const VkCtx *c, const VkImageCreateInfo *ci) {
+    VkDeviceImageMemoryRequirements q = {.sType = VK_STRUCTURE_TYPE_DEVICE_IMAGE_MEMORY_REQUIREMENTS, .pCreateInfo = ci};
+    VkMemoryRequirements2 r = {.sType = VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2};
+    vkGetDeviceImageMemoryRequirements(c->device, &q, &r);
+    if (!r.memoryRequirements.size) return 0;
+    VkDeviceSize largest = 0;
+    for (uint32_t i = 0; i < c->mem_props.memoryTypeCount; i++)
+        if (r.memoryRequirements.memoryTypeBits >> i & 1) {
+            uint32_t h = c->mem_props.memoryTypes[i].heapIndex;
+            if (c->mem_props.memoryHeaps[h].size > largest) largest = c->mem_props.memoryHeaps[h].size;
+        }
+    return largest && r.memoryRequirements.size > largest;
+}
+
 // The memory the device wants for an image made from ci: 0 when it cannot lay it out. RADV on GFX9 (Vega, Renoir)
 // hands back a 0-byte image for a mipmapped block-compressed 3D image at least as deep as it is wide in blocks, with
 // COLOR_ATTACHMENT usage and no STORAGE: that usage asks for a thin 3D layout (Mesa radv_image.c), for which the GFX9
@@ -356,15 +371,16 @@ static void init_image(Tex *e, VkCommandBuffer cb) {
     }
 }
 
-// The first transition of a new image, in the upload batch, which runs ahead of the submission being recorded. A chunk
-// of a chunked replay records it into its own command buffer at its op instead when the image is bound into pool
-// memory: the chunks before it may be on the GPU already, and a clear of the new image (its depth) there would land on
-// what they rendered into the same storage for the chunks after them to read. The inventory and the quick weapon menu
-// render the items' icons into new targets at the storage the frame's other targets share, and a black strip showed
-// right of the quick menu for a frame where its new depth targets were cleared.
+// The first transition of a new image, in the upload batch, which runs ahead of the submission or part being recorded.
+// During replay, an image bound into pool memory records its transition and initial depth/stencil clear inline at its op
+// instead (both in chunked replay and in split parts from vk_sync_split): earlier parts or passes may already have
+// rendered into the same pool storage for later passes in this part to read, so flushing an UNDEFINED transition or
+// depth clear ahead of the part in vk_upload_begin would overwrite live data. The inventory, quick weapon menu, and
+// Purah Pad create new targets over shared pool storage; outside replay vk_exec_inline_begin returns VK_NULL_HANDLE and
+// falls back to the upload batch.
 static void init_new(Tex *e) {
     int reopen = 0;
-    VkCommandBuffer cb = e->bound_to && vk_exec_replay_pos() != UINT32_MAX ? vk_exec_inline_begin(&reopen) : VK_NULL_HANDLE;
+    VkCommandBuffer cb = e->bound_to ? vk_exec_inline_begin(&reopen) : VK_NULL_HANDLE;
     if (cb) {
         init_image(e, cb);
         vk_exec_inline_end(reopen);
@@ -517,13 +533,24 @@ static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init) {
         // Out of memory: one more try after the headroom blocks and the finished deferred objects are freed
         // (vk_oom_release, which takes cmd_lock after the texture lock held here); released textures go at the next
         // submit. No wait: the texture is asked for again at its next use, while a wait would hold the texture lock.
-        if (r == VK_ERROR_OUT_OF_HOST_MEMORY || r == VK_ERROR_OUT_OF_DEVICE_MEMORY) {
+        // Skip relief when the image itself exceeds every compatible Vulkan heap.
+        if ((r == VK_ERROR_OUT_OF_HOST_MEMORY || r == VK_ERROR_OUT_OF_DEVICE_MEMORY) && !image_never_fits(c, &ci)) {
             static volatile int32_t n_retried;
+            static volatile int32_t n_fallback;
             vk_oom_release();
-            VkResult again = vk_texture_image(&ci, &img, &e->alloc);
+            VkResult again = rt_oom_forced(RT_OOM_IMAGE) ? VK_ERROR_OUT_OF_DEVICE_MEMORY
+                                                         : vk_texture_image(&ci, &img, &e->alloc);
             log_limited(&n_retried, "image creation failed (%d), tried again after a memory release: %s (%ux%ux%u fmt %#x)",
                         (int)r, again == VK_SUCCESS ? "created" : "failed again", w, h, depth, d->format);
             r = again;
+            if (r == VK_ERROR_OUT_OF_HOST_MEMORY || r == VK_ERROR_OUT_OF_DEVICE_MEMORY) {
+                int in_host = 0;
+                VkResult fb = vk_texture_image_fallback(&ci, &img, &e->alloc, &in_host);
+                log_limited(&n_fallback, "image creation fallback (%s): %s (%d) (%ux%ux%u fmt %#x)",
+                            in_host ? "in system memory" : "outside texture pool",
+                            fb == VK_SUCCESS ? "created" : "failed too", (int)fb, w, h, depth, d->format);
+                r = fb;
+            }
         }
         if (r != VK_SUCCESS) {
             log_limited(&n_failed, "image creation failed (%d): nvn fmt %#x %ux%ux%u target %d levels %u layers %u", (int)r,
@@ -604,6 +631,7 @@ static void own_remove(Tex *e) {
 static uint64_t own_bytes(const Tex *e);
 
 static void rel_append(Tex *e) {
+    if (!rel_scan) rel_scan = e;
     e->rel_bytes = own_bytes(e);
     rel_bytes_total += e->rel_bytes;
     e->rel_next = NULL;
@@ -614,6 +642,7 @@ static void rel_append(Tex *e) {
 }
 
 static void rel_unlink(Tex *e) {
+    if (rel_scan == e) rel_scan = e->rel_next;
     rel_bytes_total -= e->rel_bytes;
     e->rel_bytes = 0;
     if (e->rel_prev) e->rel_prev->rel_next = e->rel_next;
@@ -701,12 +730,19 @@ static void destroy_tex(Tex *e) {
 }
 
 // Released entries with another descriptor at the same address are replaced; past RELEASED_MAX released entries the
-// oldest one goes at each release (it comes back on demand, a mirrored one re-uploaded from its storage). TotK
-// finalizes and initializes transient textures every frame, so a released entry is mostly taken back within frames.
+// oldest recreatable one goes first (it comes back on demand, a mirrored one re-uploaded from its storage), keeping
+// GPU-written renders intact unless more than RELEASED_MAX non-recreatable entries accumulate (mkw-recomp @ 0d5cabe, MIT).
 // Dropping all of them at once when the count passed 4096 destroyed thousands of images in one frame: 333-422 ms
 // frames every 40-50 s on a GTX 1050 Ti, then the textures still in use were created and uploaded again.
 #define RELEASED_MAX 2048
+static int tex_recreatable(const Tex *e) { return e->pub.mirrored && !e->pub.gpu_owned && !e->gpu_dirty; }
+
 static void sweep_released(void) {
+    while (rel_scan && nreleased > RELEASED_MAX) {
+        Tex *e = rel_scan;
+        rel_scan = e->rel_next;
+        if (tex_recreatable(e)) destroy_tex(e);
+    }
     while (nreleased > RELEASED_MAX && rel_head) destroy_tex(rel_head);
 }
 
@@ -831,7 +867,7 @@ static uint64_t drop_overwritten(uint64_t need, int *dropped, int step) {
 static uint64_t drop_clean(uint64_t need, uint64_t freed, int *dropped, int step) {
     for (Tex *e = rel_head, *next; e && freed < need && *dropped < step && coarse_ms - e->rel_ms >= CLEAN_AGE_MS; e = next) {
         next = e->rel_next;
-        if (!e->pub.mirrored || e->pub.gpu_owned || e->gpu_dirty) continue;
+        if (!tex_recreatable(e)) continue;
         freed += own_bytes(e);
         dropped_note(e);
         destroy_tex(e);
@@ -1616,6 +1652,13 @@ static int alias_candidate(const TexKey *k, const tex_t *t, uint32_t pos) {
     return 0;
 }
 
+static int released_match(const Tex *e, const Tex *src, uint32_t pos) {
+    return e->pub.levels == src->pub.levels && e->pub.layers == src->pub.layers &&
+           e->pub.mirrored == src->pub.mirrored && alias_compatible(e, src) && alias_has_gpu_content(src, pos);
+}
+
+static void inherit_released(Tex *e, Tex *src);
+
 static Tex *entry_of(const tex_t *t) {
     TexKey k;
     make_key(t, &k);
@@ -1651,22 +1694,35 @@ static Tex *entry_of(const tex_t *t) {
         dropped_check(&k);
         e->use_seq = ++use_counter;
         // released entries of another descriptor at this address are replaced by the new one; a live one holding
-        // GPU-written content is the alias source, preferring the one that differs only in swizzle (same_but_swizzle)
+        // GPU-written content is the alias source, preferring the one that differs only in swizzle (same_but_swizzle),
+        // falling back to a compatible released GPU-written entry before destroying it (mkw-recomp @ 0d5cabe, MIT).
         int alias = 0;
-        Tex *src = NULL;
+        Tex *src = NULL, *rel_src = NULL;
         for (Tex *p = nvn_hm_get(&by_addr, &k.addr), *nx; p; p = nx) {
             nx = p->next_at;
-            if (p->released) { destroy_tex(p); continue; }
+            if (p->released) {
+                if (tex_alias && (!rel_src || (same_but_swizzle(&p->key, &k) && !same_but_swizzle(&rel_src->key, &k))) &&
+                    released_match(e, p, pos)) {
+                    if (rel_src) destroy_tex(rel_src);
+                    rel_src = p;
+                } else {
+                    destroy_tex(p);
+                }
+                continue;
+            }
             alias = 1;
             if (!live_at(p, pos)) continue;   // the scan revives it at a later op: released at this chunk's
             if (tex_alias && (!src || (same_but_swizzle(&p->key, &k) && !same_but_swizzle(&src->key, &k))) &&
                 alias_compatible(e, p) && alias_has_gpu_content(p, pos))
                 src = p;
         }
+        int from_rel = !src && rel_src != NULL;
+        if (from_rel) src = rel_src;
         if (alias) perf_count(PERF_CNT_TEX_ALIAS);
         if (tex_alias) {
             if (src && alias_copy(e, src)) {
                 n_alias_copied++;
+                if (from_rel) inherit_released(e, src);
                 if (e->pub.mirrored) {   // the content is src's GPU render, newer than the storage bytes
                     vk_mem_changed(e->pub.addr, e->t.L.size, 0, &e->wgen);
                     e->uploaded = 1;
@@ -1680,6 +1736,7 @@ static Tex *entry_of(const tex_t *t) {
                 }
             }
         }
+        if (rel_src) destroy_tex(rel_src);
         e->next_at = nvn_hm_get(&by_addr, &k.addr);
         nvn_hm_put(&by_addr, &k.addr, e);
         nvn_hm_put(&by_key, &k, e);
@@ -1783,7 +1840,7 @@ static int grass_cut_map(const Tex *e) {
            e->t.d.format == NVN_FORMAT_RGBA8 && (e->t.d.flags & NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET);
 }
 static int wb_wanted(const Tex *e) {
-    return e->t.L.size <= wb_limit || e->run < WB_RUN || (grass_cut_px && grass_cut_map(e));
+    return e->t.L.size <= wb_limit || e->run < WB_RUN || (grass_cut_px > 128 && grass_cut_map(e));
 }
 
 // TOTK_WB_EAGER (wb_eager; 0, 1 or check, default 1). The fence write-back (write_back_n) read a target's image through
@@ -1842,6 +1899,31 @@ static void eager_candidate(Tex *e) {
     eager_c[neager_c++] = e;
     e->eager_cand = 1;
     __atomic_store_n(&neager_c_seen, neager_c, __ATOMIC_RELEASE);
+}
+
+static void inherit_released(Tex *e, Tex *src) {
+    e->pub.gpu_owned = 1;
+    uint64_t f = vk_exec_recording_fence();
+    if (f > e->wr_fence) e->wr_fence = f;
+    if (!e->pub.mirrored) return;
+    // Preserve the original render order and CPU baseline (mkw-recomp @ 0d5cabe, MIT).
+    if (src->gpu_dirty) {
+        e->gpu_dirty = 1;
+        e->gpu_gen = src->gpu_gen;
+        e->gpu_seq = src->gpu_seq;
+        e->gpu_fence = f;
+        e->wb_last = src->wb_last;
+        e->snap = src->snap;
+        src->snap = NULL;
+        e->run = src->run;
+        e->run_frame = src->run_frame;
+        wb_cfg_init();
+        if (wb_wanted(e)) {
+            __atomic_store_n(&small_pending, 1, __ATOMIC_RELEASE);
+            eager_candidate(e);
+        }
+    }
+    own_add(e);
 }
 
 void vk_texture_gpu_written(const tex_t *t) {
@@ -3406,7 +3488,7 @@ void vk_texture_shutdown(void) {
     samplers = (nvn_hmap){.klen = sizeof(samp_par)};
     free(tslots), free(sslots);
     tslots = NULL, sslots = NULL, ntslots = nsslots = 0, nreleased = 0, rel_bytes_total = 0;
-    rel_head = rel_tail = NULL;
+    rel_head = rel_tail = rel_scan = NULL;
     if (sinfo) memset(sinfo, 0, sizeof *sinfo << 20), memset(sepoch, 0, sizeof *sepoch << 20);   // no slot is registered: tokens 0
     unlock();
 }

@@ -107,6 +107,7 @@ static const char *const known[] = {
     "CORE_DIAG",
     "CRIT",
     "CRIT_OUT",
+    "CUBEMAP_DIV",
     "DEMOTE",
     "DESC_TEMPLATE",
     "DESWIZZLE",
@@ -417,6 +418,7 @@ static const char *const known[] = {
     "VERT_PLUS",
     "VK_DYN_A2C",
     "VK_DYN_VERTEX",
+    "VK_FILL_LIMIT_MIB",
     "VK_NO_FLOAT64",
     "VK_NO_HOST_IMPORT",
     "VK_PRESENT",
@@ -610,6 +612,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"ASTC", "performance"},
     {"MEMORY", "performance"},
     {"MIRROR_LAZY", "performance"},
+    {"CUBEMAP_DIV", "performance"},
     {"TEX_ALIAS", "performance"},
     {"TEX_VRAM_PRESSURE", "performance"},
     {"TEX_RELEASED_MIB", "performance"},
@@ -851,6 +854,7 @@ static const CfgMeta metas[] = {
     {"MEMORY", "auto", "auto|import|mirror|verify", RESTART},
     // vk_memory.c lazy granules: 1 copies only the 64 KiB granules of a mirror the replay uses; count and poison test it
     {"MIRROR_LAZY", "0", "0|1|count|poison", RESTART},
+    {"CUBEMAP_DIV", "0", "0|1|ab", RESTART},   // frame_rate.c: throttle 1.4.3 cubemap/IBL probe updates to 30 Hz
     {"TEX_ALIAS", "1", "0|1", RESTART},
     {"TEX_VRAM_PRESSURE", "90", "0..100", RESTART},
     {"TEX_RELEASED_MIB", "256", "0..65536", RESTART},
@@ -1004,13 +1008,14 @@ int cfg_load(const char *path) {
 // The Steam Deck (LCD Jupiter, OLED Galileo; 1280x800, 16:10, 4 Zen 2 cores, RDNA 2 with 8 CUs sharing 16 GB): the game
 // at the screen's 1280x800 with its own 5/6 scene (the aspect patch gives the camera its 16:10, resolution.c, and the
 // romfs-patches-1280x800 overlay the HUD's);
-// fullscreen and vsync, as gamescope composes Game Mode; 40 fps, which divides 40 Hz (and 120 Hz on the OLED).
+// fullscreen and vsync, as gamescope composes Game Mode; Steam Deck LCD (Jupiter) is 60 Hz (40-60 Hz, default 40 fps)
+// while Steam Deck OLED (Galileo) is 90 Hz (default 45 fps, evenly dividing 90 Hz at 2 refreshes per frame).
 // Starting points to replace with measured ones (docs/tester-guide.md, Steam Deck).
 static const struct { const char *key, *value; } DECK[] = {
     {"FULLSCREEN", "1"}, {"WINDOW_SIZE", "1280x800"}, {"OUTPUT_RES", "1280x800"}, {"RENDER_SCALE", "game"},
     {"VK_PRESENT", "fifo"}, {"FPS_LIMIT", "40"},
 };
-static int profile = -1;   // 0 none, 1 Steam Deck
+static int profile = -1;   // 0 none, 1 Steam Deck (LCD/generic), 2 Steam Deck OLED (Galileo)
 
 static int read_line(const char *path, char *out, size_t n) {
     FILE *f = fopen(path, "r");
@@ -1021,14 +1026,17 @@ static int read_line(const char *path, char *out, size_t n) {
     return ok;
 }
 
-// The Steam Deck: Valve's board, product Jupiter or Galileo (/sys/class/dmi/id); SteamDeck=1, which Steam sets on it.
+// The Steam Deck: Valve's board, product Galileo (OLED, 2) or Jupiter (LCD, 1) under /sys/class/dmi/id; checked before
+// SteamDeck=1 so OLED still resolves to 2 when Steam sets SteamDeck=1.
 static int on_steam_deck(void) {
-    const char *env = getenv("SteamDeck");
-    if (env && !strcmp(env, "1")) return 1;
     char vendor[64], product[64];
-    return read_line("/sys/class/dmi/id/board_vendor", vendor, sizeof vendor) && !strcmp(vendor, "Valve") &&
-           read_line("/sys/class/dmi/id/product_name", product, sizeof product) &&
-           (!strcmp(product, "Jupiter") || !strcmp(product, "Galileo"));
+    if (read_line("/sys/class/dmi/id/board_vendor", vendor, sizeof vendor) && !strcmp(vendor, "Valve") &&
+        read_line("/sys/class/dmi/id/product_name", product, sizeof product)) {
+        if (!strcmp(product, "Galileo")) return 2;
+        if (!strcmp(product, "Jupiter")) return 1;
+    }
+    const char *env = getenv("SteamDeck");
+    return env && !strcmp(env, "1") ? 1 : 0;
 }
 
 static const char *raw_get(const char *name);
@@ -1211,9 +1219,11 @@ const char *cfg_get(const char *name) {
         if (size) return size;
     }
     if (v) return v;
-    if (!profile_of())
+    int p = profile_of();
+    if (!p)
         return screen_res[0] && !strcasecmp(name + PREFIX_LEN, "OUTPUT_RES") && shape_keeps_prompts() ? screen_res
                                                                                                          : NULL;
+    if (p == 2 && !strcasecmp(name + PREFIX_LEN, "FPS_LIMIT")) return "45";
     for (size_t i = 0; i < sizeof DECK / sizeof *DECK; i++)
         if (!strcasecmp(DECK[i].key, name + PREFIX_LEN)) return DECK[i].value;
     return NULL;
@@ -1590,8 +1600,8 @@ void cfg_init(void) {
     load_ini();
     if (!profile_of()) screen_default();
     if (profile_of())
-        rt_log("cfg: device profile Steam Deck: defaults for the keys totk.ini does not set (TOTK_DEVICE_PROFILE=desktop "
-               "turns it off)");
+        rt_log("cfg: device profile Steam Deck%s: defaults for the keys totk.ini does not set (TOTK_DEVICE_PROFILE=desktop "
+               "turns it off)", profile_of() == 2 ? " OLED" : "");
 }
 
 // scene_upscaler, or for a totk.ini that predates it the dlaa switch it replaced: dlaa = 1 is DLSS, anything else off.

@@ -2494,7 +2494,10 @@ FfxErrorCode CreateResourceVK(
         uploadDesc.initialState = FFX_RESOURCE_STATE_GENERIC_READ;
         uploadDesc.initData = createResourceDescription->initData;
 
-        backendInterface->fpCreateResource(backendInterface, &uploadDesc, effectContextId, &copySrc);
+        // TotK Recomp: check upload buffer creation (SavageWindRecomp cbe2bba #1749, MIT) so OOM does not queue a copy
+        // from an uninitialized handle and lose the device.
+        const FfxErrorCode uploadError = backendInterface->fpCreateResource(backendInterface, &uploadDesc, effectContextId, &copySrc);
+        if (uploadError != FFX_OK) return uploadError;
 
         // setup the upload job
         FfxGpuJobDescription copyJob  = { FFX_GPU_JOB_COPY, L"Resource Initialization Copy" };
