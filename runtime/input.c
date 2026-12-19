@@ -115,6 +115,24 @@ static const char world_marker[] = "# TOTK_INPUT_RECORD world clock started";
 static int32_t script_mouse[2];      // one-shot raw counts, consumed by the camera hook; under lock
 static int32_t script_wheel;         // one-shot wheel notches, taken with the real ones (wheel_stick); under lock
 
+// Round ticks or world milliseconds before converting. UINT64_MAX itself rounds to 2^64 as a double.
+static int script_time(double value, double unit, uint64_t *out) {
+    double rounded = value * unit + 0.5;
+    if (!(rounded >= 0 && rounded < 0x1p64)) return 0;
+    *out = (uint64_t)rounded;
+    return 1;
+}
+
+// Parse in a wider type before narrowing. A long is only 32 bits on Windows.
+static int script_int(char **cursor, int32_t *out) {
+    char *end;
+    long long value = strtoll(*cursor, &end, 10);
+    if (end == *cursor || value < INT32_MIN || value > INT32_MAX) return 0;
+    *cursor = end;
+    *out = (int32_t)value;
+    return 1;
+}
+
 static void script_load(void) {
     script_state = 1;
     const char *path = cfg_get("TOTK_INPUT_SCRIPT");
@@ -138,29 +156,40 @@ static void script_load(void) {
         if (sscanf(line + timed, "%lf %31s%n", &at, name, &off) < 2 || at < 0) continue;
         off += timed;
         double unit = timed ? 1000.0 : 1.0;   // ms to us, or presents
-        ScriptEv e = {.at = (uint64_t)(at * unit + 0.5), .hold = timed ? 66667 : 4, .bit = -1, .timed = timed};
-        long a, b;
-        double c;
+        ScriptEv e = {.hold = timed ? 66667 : 4, .bit = -1, .timed = timed};
+        if (!script_time(at, unit, &e.at)) {
+            rt_log("input: script line %d: invalid event time", ln);
+            continue;
+        }
+        char *args = line + off;
+        double c = 0;
         if (!strcmp(name, "QUICKSAVE") || !strcmp(name, "QUICKLOAD")) {
             e.stick = name[5] == 'S' ? 5 : 6, e.hold = 1;   // once, as quicksave's keys
             snprintf(e.text, sizeof e.text, "%s", name);
         } else if (!strcmp(name, "WHEEL")) {
-            if (sscanf(line + off, "%ld", &a) != 1) { rt_log("input: script line %d: WHEEL needs notches", ln); continue; }
-            e.stick = 4, e.x = (int32_t)a, e.hold = 1;   // one turn, never held
+            if (!script_int(&args, &e.x)) { rt_log("input: script line %d: WHEEL needs notches", ln); continue; }
+            e.stick = 4, e.hold = 1;   // one turn, never held
             snprintf(e.text, sizeof e.text, "WHEEL %d", e.x);
         } else if (!strcmp(name, "MOUSE") || !strcmp(name, "LSTICK") || !strcmp(name, "RSTICK")) {
-            int n = sscanf(line + off, "%ld %ld %lf", &a, &b, &c);
-            if (n < 2) { rt_log("input: script line %d: %s needs x y [hold]", ln, name); continue; }
-            e.stick = name[0] == 'M' ? 3 : name[0] == 'L' ? 1 : 2; e.x = (int32_t)a; e.y = (int32_t)b;
+            e.stick = name[0] == 'M' ? 3 : name[0] == 'L' ? 1 : 2;
+            if (!script_int(&args, &e.x) || !script_int(&args, &e.y) ||
+                (e.stick != 3 && (e.x < -STICK_MAX || e.x > STICK_MAX || e.y < -STICK_MAX || e.y > STICK_MAX))) {
+                rt_log("input: script line %d: invalid %s coordinates", ln, name);
+                continue;
+            }
+            sscanf(args, "%lf", &c);
             if (e.stick == 3) e.hold = 1;   // a displacement, never a held speed
-            if (n >= 3 && c > 0) e.hold = (uint64_t)(c * unit + 0.5);
             snprintf(e.text, sizeof e.text, "%s %d %d", name, e.x, e.y);
         } else {
             for (size_t i = 0; i < sizeof script_buttons / sizeof *script_buttons; i++)
                 if (!strcmp(name, script_buttons[i].name)) e.bit = script_buttons[i].bit;
             if (e.bit < 0) { rt_log("input: script line %d: unknown button %s", ln, name); continue; }
-            if (sscanf(line + off, "%lf", &c) == 1 && c > 0) e.hold = (uint64_t)(c * unit + 0.5);
+            sscanf(args, "%lf", &c);
             snprintf(e.text, sizeof e.text, "%s", name);
+        }
+        if (!isfinite(c) || (c > 0 && !script_time(c, unit, &e.hold)) || e.hold > UINT64_MAX - e.at) {
+            rt_log("input: script line %d: invalid event duration", ln);
+            continue;
         }
         if (script_n == cap) {
             cap = cap ? cap * 2 : 32;
