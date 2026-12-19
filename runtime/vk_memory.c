@@ -1140,6 +1140,20 @@ static uint32_t reg_tried[RT_ADDRESS_LIMIT >> REG_SHIFT];   // gen_lock: ww_ep o
 static uint32_t *fcand;                       // gen_lock: regions to try at the next freeze pass
 static int nfcand, cfcand;
 static uint64_t n_frz_refused;                // gen_lock: candidates mem_freeze refused
+// Active unfrozen texture regions snapped by vk_mem_changed_snap (gen_lock held), pre-snapped in coalesced runs
+// during vk_mem_mirror_begin outside tex_lock and pool_lock (TOTK_TEX_PRESNAP, default 0; supports "ab").
+#define TEX_REG_WORDS ((RT_ADDRESS_LIMIT >> 21) / 64)
+static uint64_t tex_reg_bits[TEX_REG_WORDS];
+static uint32_t tex_reg_wlo = TEX_REG_WORDS, tex_reg_whi = 0;
+static int tex_presnap_mode;   // 0 off, 1 on, 2 "ab"
+
+static inline void tex_reg_mark(uint64_t r) {
+    uint32_t w = (uint32_t)(r >> 6);
+    if (w >= TEX_REG_WORDS) return;
+    tex_reg_bits[w] |= 1ull << (r & 63);
+    if (w < tex_reg_wlo) tex_reg_wlo = w;
+    if (w >= tex_reg_whi) tex_reg_whi = w + 1;
+}
 // Regions the GPU writes. Storage-buffer stores, buffer copies and fills land in imported guest memory, directly (import
 // mode) or through a pool's mirror that vk_mem_mirror_end copies or merges into the imported buffer. They are not CPU
 // writes: no fault thaws the region and no write-watch bit is set, so a region only the GPU writes looked idle, was
@@ -1321,6 +1335,10 @@ int vk_mem_changed_snap(uint64_t addr, uint64_t size, uint32_t since, uint32_t e
         plat_mutex_unlock_shared(&gen_lock);
         gen_lock_x();
         n_snap_calls += snap_regions(r0, r1, epoch);
+        // Remember active unfrozen texture regions so vk_mem_mirror_begin pre-snaps them outside tex_lock.
+        if (RT_KNOB_ON(tex_presnap_mode))
+            for (uint64_t r = r0; r <= r1; r++)
+                if (!mem_frozen(r << SNAP_SHIFT)) tex_reg_mark(r);
     }
     int untracked = 0, changed = 0;
     for (uint64_t r = r0; r <= r1; r++) untracked |= snap_untracked[r];
@@ -2522,6 +2540,7 @@ static void mirror_mode(int discrete, int host_import) {
     const char *fi = cfg_get("TOTK_FREEZE_IDLE");
     freeze_idle = fi && *fi ? atoi(fi) : 60;
     if (freeze_idle < 0) freeze_idle = 0;
+    tex_presnap_mode = rt_knob("TEX_PRESNAP", "0");
     const char *sh = cfg_get("TOTK_SHADOW");
 #ifdef _WIN32
     int sh_init = sh && *sh ? strcmp(sh, "0") != 0 : plat_is_wine();
@@ -3771,6 +3790,21 @@ int vk_mem_mirror_retry_probe(uint64_t addr, int stage) {
     return r->mstate == MS_REFUSED && r->rlisted ? 1 : stage && r->mstate == MS_ON ? 2 : 0;
 }
 
+// gen_lock held exclusively. Snaps r0..r1 in bounded 64 MiB (32-region) chunks, briefly releasing gen_lock between
+// chunks so completion-thread vk_guest_written never waits across a whole-frame write-watch pre-snap.
+static uint64_t snap_regions_yield(uint64_t r0, uint64_t r1, uint32_t epoch, uint64_t *bytes) {
+    uint64_t q = 0;
+    for (uint64_t c = r0; c <= r1; c += 32) {
+        uint64_t e = c + 31 < r1 ? c + 31 : r1;
+        uint64_t b0 = ww_bytes;
+        q += snap_regions(c, e, epoch);
+        *bytes += ww_bytes - b0;
+        plat_mutex_unlock(&gen_lock);
+        plat_mutex_lock(&gen_lock);
+    }
+    return q;
+}
+
 void vk_mem_mirror_begin(void) {
     part_on = vk_ahead_g.lag && RT_KNOB_ON(vk_ahead_g.parts), part_direct = 0;
     if (!vk_mirror_on) {   // import mode: the texture checks' snapshots still skip frozen regions
@@ -3797,8 +3831,8 @@ void vk_mem_mirror_begin(void) {
     __atomic_add_fetch(&mirror_gen, 1, __ATOMIC_RELEASE);
     vk_bind_epoch_bump();
     mepoch = vk_texture_epoch();
-    uint64_t q = 0, run0 = 0, run1 = 0;
-    int have = 0;
+    uint64_t q = 0, run0 = 0, run1 = 0, snap_b = 0;
+    int have = 0, presnap_on = RT_KNOB_ON(tex_presnap_mode);
     plat_mutex_lock_shared(&pool_lock);
     gen_lock_x();
     ww_ep++;
@@ -3811,14 +3845,56 @@ void vk_mem_mirror_begin(void) {
             if (b > run1) run1 = b;
             continue;
         }
-        if (have) q += snap_regions(run0, run1, mepoch);
+        if (have) q += presnap_on ? snap_regions_yield(run0, run1, mepoch, &snap_b) : snap_regions(run0, run1, mepoch);
         run0 = a, run1 = b, have = 1;
     }
-    if (have) q += snap_regions(run0, run1, mepoch);
-    mrep.presnap_bytes += ww_bytes - b0;
-    if (freeze_idle) freeze_pass();
-    plat_mutex_unlock(&gen_lock);
-    plat_mutex_unlock_shared(&pool_lock);
+    if (have) q += presnap_on ? snap_regions_yield(run0, run1, mepoch, &snap_b) : snap_regions(run0, run1, mepoch);
+    if (!presnap_on) {
+        mrep.presnap_bytes += ww_bytes - b0;
+        if (freeze_idle) freeze_pass();
+        plat_mutex_unlock(&gen_lock);
+        plat_mutex_unlock_shared(&pool_lock);
+    } else {
+        plat_mutex_unlock(&gen_lock);
+        plat_mutex_unlock_shared(&pool_lock);
+        // Pre-snap active unfrozen texture regions in coalesced runs outside tex_lock and pool_lock.
+        plat_mutex_lock(&gen_lock);
+        if (tex_reg_wlo < tex_reg_whi) {
+            int decay = (msub % 120u) == 0;
+            uint64_t tr0 = 0, tr1 = 0;
+            int thave = 0;
+            uint32_t nlo = TEX_REG_WORDS, nhi = 0;
+            for (uint32_t w = tex_reg_wlo; w < tex_reg_whi; w++) {
+                uint64_t bits = tex_reg_bits[w];
+                if (!bits) continue;
+                uint64_t keep = 0;
+                while (bits) {
+                    uint32_t b = (uint32_t)__builtin_ctzll(bits);
+                    bits &= bits - 1;
+                    uint64_t r = ((uint64_t)w << 6) | b;
+                    if (mem_frozen(r << SNAP_SHIFT)) continue;
+                    if (!decay) keep |= 1ull << b;
+                    if (snap_at[r] == mepoch) continue;
+                    if (thave && r <= tr1 + 1 + (uint64_t)mirror_gap) {
+                        if (r > tr1) tr1 = r;
+                        continue;
+                    }
+                    if (thave) q += snap_regions_yield(tr0, tr1, mepoch, &snap_b);
+                    tr0 = tr1 = r, thave = 1;
+                }
+                tex_reg_bits[w] = keep;
+                if (keep) {
+                    if (w < nlo) nlo = w;
+                    nhi = w + 1;
+                }
+            }
+            if (thave) q += snap_regions_yield(tr0, tr1, mepoch, &snap_b);
+            tex_reg_wlo = nlo, tex_reg_whi = nhi;
+        }
+        mrep.presnap_bytes += snap_b;
+        if (freeze_idle) freeze_pass();
+        plat_mutex_unlock(&gen_lock);
+    }
     if (mirror_retry) mirror_retry_pass();
     mrep.subs++;
     mrep.presnap_queries += q;
