@@ -27,6 +27,8 @@ uint64_t gfx_presents_shown(void);   // gfx_present.c: presents queued since the
 int gfx_frame_gen_live(void);        // vk_backend.c: the last frame was shown with a generated picture before it
 int gfx_picture_rect(float out[4]);   // where the last present put the picture, fractions of the swapchain (x, y, w, h); 0 before one
 void gfx_present_hold(int on);      // 1: the window keeps its last picture, nothing new is presented (quick load)
+#define GFX_ACQUIRE_BUDGET_NS 4500000ull
+uint64_t vk_sync_acquire_pace(uint64_t previous);   // vk_sync.c: optional pacing, returns this acquire's last issued part
 // NVIDIA Reflex (gfx_present.c, VK_NV_low_latency2): the NVN front end and the input service mark a frame's stages.
 // The markers and the sleep return at once with Reflex off or unsupported.
 void vk_reflex_marker(int marker, uint64_t present_id);   // present_id: the frame's (vk_reflex_frame_begin)

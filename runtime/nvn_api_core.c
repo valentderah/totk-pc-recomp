@@ -510,6 +510,14 @@ void nvn_sync_fence(sync_t *s, uint64_t fence) {
 // pa_fence: the newest fence at the latest present and the one before, present thread only for writes. pa_guard: the
 // newest value the game was told is done early.
 static uint64_t pa_fence[2], pa_guard;
+static int pace_on;
+static uint64_t pace_until;
+
+int nvn_acquire_pace_active(void) {
+    uint64_t until = __atomic_load_n(&pace_until, __ATOMIC_RELAXED);
+    return until && kern_now_ns() < until;
+}
+
 // The return address of that wait. 1.1.0: 0x7000b39aa4, 1.2.1: 0x7000b23dfc, 1.4.3: 0x70002db99c. The second
 // nvnSyncWait in 1.1.0 f_7000b39a00 and 1.4.3 f_70002db8ac uses the per-frame sync, like on 1.2.1; the first
 // call waits on one object's sync behind a mode check. 0: no site known, the switch stays off.
@@ -545,6 +553,7 @@ static int sync_mode(void) {
         if (on)
             rt_log("nvn: TOTK_SYNC_AHEAD: a wait for the frame presented last waits for the frame before it (%s)",
                    vk_mem_shadow_on() ? "shadow storage" : "in place, with the back end's guards");
+        pace_on = on && cfg_int("TOTK_ACQUIRE_PACE") == 1;
         mode = on ? 1 : check ? 2 : 0;
     }
     return mode;
@@ -651,7 +660,20 @@ NVN_API(nvnSyncWait) {
     int ok;
     {
         NVN_BLOCKING();
+        // Time only the known frame fence wait, excluding the wait to reacquire a guest core. A single hitch
+        // can be unrelated to queue depth. Arm pacing for a short burst after two waits within one second
+        // each cost at least twice the acquire budget. The deadline is only a hint to the presenting thread.
+        uint64_t start = mode == 1 && pace_on && frame_step_world_us() >= 0 ? kern_now_ns() : 0;
         ok = b->fence_wait(want, timeout);
+        if (start && ok) {
+            uint64_t end = kern_now_ns();
+            if (end - start >= 2 * GFX_ACQUIRE_BUDGET_NS) {
+                static _Thread_local uint64_t last_stall;
+                if (last_stall && end - last_stall <= 1000000000ull)
+                    __atomic_store_n(&pace_until, end + 3000000000ull, __ATOMIC_RELAXED);
+                last_stall = end;
+            }
+        }
     }
     if (det) vk_ahead_frame_lag(s->fence, lag, behind);
     if (ok) b->cpu_synced(want == s->fence ? s->fence : b->fence_done());

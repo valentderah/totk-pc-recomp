@@ -51,6 +51,7 @@ void nvn_sync_ahead_present(void);
 void nvn_inject_present(void);   // TOTK_INJ_REPLAY/TOTK_INJ_GUEST (nvn_api_core.c)
 void nvn_inject_replay(void);
 uint64_t nvn_sync_ahead_guard(void);
+int nvn_acquire_pace_active(void);   // repeated long frame waits armed optional window pacing
 int nvn_sync_ahead_on(void);   // 1 when the frame-ahead wait is in effect: TOTK_SYNC_AHEAD=1 and a wait site known for this version
 // vk_exec_xfer.c, TOTK_SYNC_AHEAD: at the game's frame wait the newest timestamp written becomes the bound; the value
 // the game reads for the timestamp t of the report at addr (t, or the bound for a report its frame wait did not cover)
