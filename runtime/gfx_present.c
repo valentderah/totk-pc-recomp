@@ -913,11 +913,14 @@ static void save_capture(const char *path) {
 // on the Steam Deck's 1280x800 screen gets bars of 40 rows above and below; a 16:9 picture in a 21:9 window, bars at the
 // sides).
 // Where the last present put the picture, as fractions of the swapchain (x, y, w, h): menu_cursor.c's pointer
+static PlatMutex g_pic_lock = PLAT_MUTEX_INIT;
 static float g_pic[4];
 static volatile int32_t g_pic_ok;
 int gfx_picture_rect(float out[4]) {
     if (!__atomic_load_n(&g_pic_ok, __ATOMIC_ACQUIRE)) return 0;
+    plat_mutex_lock_shared(&g_pic_lock);
     memcpy(out, g_pic, sizeof g_pic);
+    plat_mutex_unlock_shared(&g_pic_lock);
     return 1;
 }
 
@@ -1017,7 +1020,9 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
     int to[4];   // where the picture goes in the swapchain image: {x, y, w, h}
     gfx_fit_rect(cw, ch, (int)g_sc_ext.width, (int)g_sc_ext.height, to);
     if (g_sc_ext.width && g_sc_ext.height) {
+        plat_mutex_lock(&g_pic_lock);
         for (int i = 0; i < 4; i++) g_pic[i] = (float)to[i] / (float)(i & 1 ? g_sc_ext.height : g_sc_ext.width);
+        plat_mutex_unlock(&g_pic_lock);
         __atomic_store_n(&g_pic_ok, 1, __ATOMIC_RELEASE);
     }
     if (to[2] != (int)g_sc_ext.width || to[3] != (int)g_sc_ext.height) {   // black bars beside or above and below it
