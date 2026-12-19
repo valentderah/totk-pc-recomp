@@ -103,6 +103,7 @@ typedef struct PoolRec {
 static void mirror_forget(PoolRec *r);   // pool_lock exclusive: off the mirrored list
 static void retry_forget(PoolRec *r);    // pool_lock exclusive: off the retry list
 static int shadow_on;                    // shadow mode: imported pools get shadow storage instead (vk_mem_class_log)
+static int shadow_is_on(void) { return __atomic_load_n(&shadow_on, __ATOMIC_RELAXED); }
 static int shadow_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size);
 static void shadow_touch(PoolRec *r);
 static void shadow_forget(PoolRec *r);
@@ -165,7 +166,7 @@ static int import_pool_q(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size, uin
 
 // CPU-visible storage: the guest pages themselves become the buffer's memory (VK_EXT_external_memory_host).
 static int import_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
-    if (shadow_on) return shadow_pool(c, r, addr, size);
+    if (shadow_is_on()) return shadow_pool(c, r, addr, size);
     uint32_t kept = __atomic_load_n(&host_bits, __ATOMIC_RELAXED);
     if (import_pool_q(c, r, addr, size, kept)) return 1;
     return kept && import_pool_q(c, r, addr, size, 0);
@@ -654,7 +655,7 @@ static int rc_answer(uint64_t addr, uint64_t size, VkMemSpan *out, uint64_t base
     out->cls = cls;
     out->pool = pool;
     if (alloc) out->alloc_offset = out->offset;
-    if (shadow_on && pool && !((PoolRec *)pool)->stouched) shadow_touch(pool);
+    if (shadow_is_on() && pool && !((PoolRec *)pool)->stouched) shadow_touch(pool);
     if (resolve_check_on()) {
         VkMemSpan sp;
         if (!resolve_locked(addr, size, &sp, 0) || memcmp(&sp, out, sizeof sp))
@@ -727,7 +728,7 @@ int vk_mem_resolve_memo(uint64_t addr, uint64_t size, VkMemSpan *out, VkResolveM
 }
 
 int vk_mem_span_live(const VkMemSpan *sp) {
-    return sp->buffer && sp->pool && !sp->alloc && !shadow_on && ((const PoolRec *)sp->pool)->kind == POOL_IMPORT;
+    return sp->buffer && sp->pool && !sp->alloc && !shadow_is_on() && ((const PoolRec *)sp->pool)->kind == POOL_IMPORT;
 }
 
 // The pool index lookup under the lock; with fill, a non-overlapped import or physical pool goes into the thread's cache
@@ -1114,9 +1115,9 @@ static int ww_next(uint64_t n, uint64_t *lo) {
     return 1;
 }
 
-static uint64_t ww_query(uint64_t addr, uint64_t size) {
+static uint64_t ww_query(uint64_t addr, uint64_t size, int *complete) {
     uint64_t t0 = qpc();
-    uint64_t n = mem_written_pages(addr, size, gen_pages, sizeof gen_pages / sizeof *gen_pages);
+    uint64_t n = mem_written_pages_ex(addr, size, gen_pages, sizeof gen_pages / sizeof *gen_pages, complete);
     uint64_t dt = qpc() - t0;
     ww_ticks += dt, ww_calls++, ww_bytes += size;
     if (n && n != UINT64_MAX) ww_dirty_calls++, ww_dirty_ticks += dt, ww_pages += n;
@@ -1237,9 +1238,11 @@ int vk_mem_changed(uint64_t addr, uint64_t size, uint32_t since, uint32_t *now) 
     int tracked = 1, frozen = 1;
     for (uint64_t a = lo & ~((1ull << REG_SHIFT) - 1); a < hi && frozen; a += 1ull << REG_SHIFT) frozen = mem_frozen(a);
     for (uint64_t q = lo; !frozen && q < hi;) {
-        uint64_t n = ww_query(q, hi - q);
+        int complete;
+        uint64_t n = ww_query(q, hi - q, &complete);
         if (n == UINT64_MAX) { tracked = 0; break; }
         for (uint64_t k = 0; k < n; k++) stamp_page(gen_pages[k], g);
+        if (!complete) { tracked = 0; break; }
         if (!ww_next(n, &q)) break;   // a full answer may have left pages for the next call
     }
     int changed = 0;
@@ -1282,9 +1285,11 @@ static uint64_t snap_regions(uint64_t r0, uint64_t r1, uint32_t epoch) {
         int tracked = 1;
         if (!g) g = ++gen_now;
         for (uint64_t q = a; q < b;) {
-            uint64_t n = ww_query(q, b - q);
+            int complete;
+            uint64_t n = ww_query(q, b - q, &complete);
             if (n == UINT64_MAX) { tracked = 0; break; }
             for (uint64_t j = 0; j < n; j++) stamp_page(gen_pages[j], g);
+            if (!complete) { tracked = 0; break; }
             if (!ww_next(n, &q)) break;
         }
         calls++;
@@ -1422,9 +1427,11 @@ static uint64_t page_hi(const PoolRec *r) { return (r->lo + r->size + 0xfff) & ~
 // gen_lock held exclusively. 0: the range is not write-watched.
 static int query_stamp(uint64_t lo, uint64_t hi, uint32_t g) {
     for (uint64_t q = lo; q < hi;) {
-        uint64_t n = ww_query(q, hi - q);
+        int complete;
+        uint64_t n = ww_query(q, hi - q, &complete);
         if (n == UINT64_MAX) return 0;
         for (uint64_t k = 0; k < n; k++) stamp_page(gen_pages[k], g);
+        if (!complete) return 0;   // stamped pages count; unscanned rest falls back as untracked
         if (!ww_next(n, &q)) return 1;
     }
     return 1;
@@ -1942,7 +1949,7 @@ static void ahead_read(uint64_t addr, uint64_t size);
 void vk_mem_shadow_read(uint64_t addr, uint64_t size) {
     if (vk_ahead_g.reads && size) ahead_read(addr, size);
     if (vk_ahead_on) vk_ahead_invalidate(addr, size);
-    if (!shadow_on || !size || !nvn_sync_ahead_guard()) return;
+    if (!shadow_is_on() || !size || !nvn_sync_ahead_guard()) return;
     plat_mutex_lock(&shadow_lock);
     uint64_t now = vk_sync_issued();
     SRead *e = &sread[0];   // the range's entry, else the oldest
@@ -2103,18 +2110,18 @@ void vk_mem_ahead_log(void) {
 // log lines come only at frames 600 and 1800.
 void vk_mem_shadow_read_log(void) {
     static int32_t done;
-    if (!shadow_on || !nvn_sync_ahead_on() || plat_xchg32(&done, 1)) return;
+    if (!shadow_is_on() || !nvn_sync_ahead_on() || plat_xchg32(&done, 1)) return;
     plat_mutex_lock(&shadow_lock);
     rt_log("mem: the game waited for a GPU write it reads %llu times, %.1f ms in all, longest %.2f ms",
            (unsigned long long)r_read_waits, qpc_ms(r_read_ticks), qpc_ms(r_read_max));
     plat_mutex_unlock(&shadow_lock);
 }
 
-int vk_mem_shadow_on(void) { return shadow_on; }
+int vk_mem_shadow_on(void) { return shadow_is_on(); }
 int vk_mem_mirror_on(void) { return vk_mirror_on; }
 
 void vk_mem_shadow_sync(uint64_t fence) {
-    if (!shadow_on) return;
+    if (!shadow_is_on()) return;
     plat_mutex_lock(&shadow_lock);
     // The guard is read under the lock: see vk_mem_shadow_fence.
     uint64_t g = nvn_sync_ahead_guard(), done = g ? vk_sync_fence_done() : 0;
@@ -2164,7 +2171,7 @@ void vk_mem_gpu_pending(uint64_t addr, uint64_t size) {
         }
         aw_put(addr, addr + size, f ? f : vk_sync_issued() + 1, seq, k);
     }
-    if (!shadow_on || !size) return;
+    if (!shadow_is_on() || !size) return;
     uint64_t lo = addr, hi = addr + size;
     plat_mutex_lock_shared(&pool_lock);
     const pidx_ent *e = pidx_find(&pool_index, addr, size);
@@ -2193,7 +2200,7 @@ void vk_mem_gpu_pending(uint64_t addr, uint64_t size) {
 }
 
 void vk_gpu_written(uint64_t addr, uint64_t size) {
-    if (shadow_on && size) {
+    if (shadow_is_on() && size) {
         plat_mutex_lock_shared(&pool_lock);
         const pidx_ent *e = pidx_find(&pool_index, addr, size);
         PoolRec *r = e ? e->buf : NULL;
@@ -2226,7 +2233,7 @@ void vk_gpu_written(uint64_t addr, uint64_t size) {
 }
 
 static void shadow_log(uint64_t frame) {
-    if (!shadow_on) return;
+    if (!shadow_is_on()) return;
     plat_mutex_lock(&shadow_lock);
     rt_log("mem: shadow at frame %llu: %lld pools %.1f MiB; since the last: %llu pool syncs, %llu queries, %.1f MiB "
            "copied in (%llu untracked), %.1f MiB written back, %.2f ms, %d GPU writes pending",
@@ -2517,26 +2524,27 @@ static void mirror_mode(int discrete, int host_import) {
     if (freeze_idle < 0) freeze_idle = 0;
     const char *sh = cfg_get("TOTK_SHADOW");
 #ifdef _WIN32
-    shadow_on = sh && *sh ? strcmp(sh, "0") != 0 : plat_is_wine();
+    int sh_init = sh && *sh ? strcmp(sh, "0") != 0 : plat_is_wine();
 #else
-    shadow_on = !sh || !*sh || strcmp(sh, "0");
+    int sh_init = !sh || !*sh || strcmp(sh, "0");
 #endif
+    __atomic_store_n(&shadow_on, sh_init, __ATOMIC_RELAXED);
     // Without VK_EXT_external_memory_host (some mobile and older drivers), with it disabled (Qualcomm's Windows driver,
     // vk_device.c create_device) or with TOTK_VK_NO_HOST_IMPORT=1, guest memory is not imported: every CPU-visible pool
     // gets shadow storage, the path Wine already takes (import_pool -> shadow_pool), whatever TOTK_SHADOW says.
     if (!host_import) {
-        if (!shadow_on) rt_log("mem: no host import (VK_EXT_external_memory_host): shadow storage%s",
+        if (!shadow_is_on()) rt_log("mem: no host import (VK_EXT_external_memory_host): shadow storage%s",
                                sh && *sh ? ", TOTK_SHADOW=0 overridden" : "");
-        shadow_on = 1;
+        __atomic_store_n(&shadow_on, 1, __ATOMIC_RELAXED);
     }
-    defer_on = shadow_on && cfg_bool("TOTK_SYNC_AHEAD") && strcmp(cfg_value("TOTK_SYNC_AHEAD"), "check") &&
+    defer_on = shadow_is_on() && cfg_bool("TOTK_SYNC_AHEAD") && strcmp(cfg_value("TOTK_SYNC_AHEAD"), "check") &&
                cfg_bool("TOTK_SHADOW_DEFER");   // check: the wait stays exact, nothing is deferred
     if (defer_on) rt_log("mem: TOTK_SHADOW_DEFER: shadow updates that wait for a reader are queued for the GPU instead");
-    if (shadow_on) rt_log("mem: shadow storage: CPU-visible pools are host-visible copies of guest memory, not imports%s",
+    if (shadow_is_on()) rt_log("mem: shadow storage: CPU-visible pools are host-visible copies of guest memory, not imports%s",
                           sh && *sh ? " (TOTK_SHADOW)" : "");
     rt_log("mem: mode %s (%s): %s", mode == 2 ? "verify" : mode ? "mirror" : "import", why,
            mode ? "pools used as buffers get a device-local mirror" :
-           shadow_on ? "every CPU-visible pool uses shadow storage" : "every CPU-visible pool is imported host memory");
+           shadow_is_on() ? "every CPU-visible pool uses shadow storage" : "every CPU-visible pool is imported host memory");
     vk_ahead_init();
     // Import is the integrated-GPU mode. On a discrete card every draw reads the pools over PCIe (the comment above
     // this section has the measurements), which is the difference between playable and 5 fps when it is not intended.

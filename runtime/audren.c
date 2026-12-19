@@ -232,9 +232,22 @@ static void request_update(AudioRenderer *r, const uint8_t *input, uint64_t in_s
     take(&in, h.render_info, "render info");
     need(in.p == in.end, "unconsumed update input");
 
-    for (uint32_t i = 0; i < h.voice_resources / sizeof(AudrenChannelIn); i++) {
-        need(chans[i].id < (uint32_t)vc * 6, "channel resource id");
-        r->channels[chans[i].id] = chans[i];
+    // Channel resources are positional: record i is resource i, the slot referenced by a voice's channel_ids. Unused
+    // records keep a stale id (often 0), so indexing by id overwrote resource 0 with an unused zero mix. Keep an unused
+    // resource's mix (MacNativeGames df1e321d, MIT; yuzu InfoUpdater::UpdateVoiceChannelResources).
+    const uint32_t nchans = h.voice_resources / sizeof(AudrenChannelIn);
+    need(nchans <= (uint32_t)vc * 6, "channel resource count");
+    for (uint32_t i = 0; i < nchans; i++) {
+        if (chans[i].in_use) r->channels[i] = chans[i];
+        else r->channels[i].in_use = 0;
+    }
+    // Voices: an in-use record names its voice by id; an unused record carries a stale id (often 0) and is skipped so
+    // it cannot reset a playing voice (InfoUpdater::UpdateVoices). Any voice that was in use before this update and is
+    // no longer named by an in-use record is stopped after all records are read.
+    uint8_t was_used[1024], named[1024];
+    for (int i = 0; i < vc; i++) {
+        was_used[i] = r->voices[i].in.in_use;
+        named[i] = 0;
     }
     for (int i = 0; i < vc; i++) {
         AudrenVoiceIn v;
@@ -253,10 +266,23 @@ static void request_update(AudioRenderer *r, const uint8_t *input, uint64_t in_s
             }
         } else
             memcpy(&v, voices + i * voice_stride, sizeof v);
+        if (!v.in_use) {
+            static unsigned stale;
+            if (v.id < (uint32_t)vc && (int)v.id != i && was_used[v.id] && stale < 3)
+                rt_log("audren: unused voice record %d names active voice %u (%u of 3; skipped)", i, v.id, ++stale);
+            continue;
+        }
         update_voice(r, &v);
+        named[v.id] = 1;
         ServerVoice *server = &r->voices[v.id];
         server->use_float_biquads = (uint8_t)float_voices;
         if (float_voices) memcpy(server->float_biquads, v2.biquads, sizeof v2.biquads);
+    }
+    for (int i = 0; i < vc; i++) {
+        if (was_used[i] && !named[i]) {
+            AudrenVoiceIn stop = {.id = (uint32_t)i};
+            update_voice(r, &stop);
+        }
     }
     for (int i = 0; i < ec; i++) r->effects[i] = effects[i];
     audio_mixer_update_effects(r);

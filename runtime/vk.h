@@ -70,6 +70,7 @@ typedef struct {
     int qualcomm_win;                  // Qualcomm's proprietary Windows driver (Adreno)
     int demote;                        // shaderDemoteToHelperInvocation enabled: modules may use OpDemoteToHelperInvocation
     int null_attach;                   // TOTK_NULL_ATTACH=auto/0/1: empty colour slots get a dummy attachment (vk_exec.c null_attach_view)
+    int maintenance5;                  // VK_KHR_maintenance5 advertised by the device
     VkDeviceSize fill_limit;           // nonzero: vkCmdFillBuffer writes only below this buffer offset (vk_cmd_fill)
 } VkCaps;
 extern VkCaps vk_caps;
