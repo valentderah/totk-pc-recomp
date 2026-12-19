@@ -254,6 +254,7 @@ Many rows below are developer tools that only act together with another setting 
 
 | Setting | What it does | Effect of changing it | Safety |
 | --- | --- | --- | --- |
+| `acquire_pace` (default `0`) | With `sync_ahead` active, `1` lets the GPU catch up at window acquire for three seconds after two gameplay frame fence waits of at least 9 ms within one second. Requests a wait of up to 4.5 ms on an issued part, which may still be queued to the recorder. Skips driver latency modes and frame generation. Read at start. | Can reduce long game-thread waits when the GPU queue backs up. Can reduce CPU/GPU overlap and frame rate in other scenes. | Caution |
 | `ap_first_us` (default `250`) | With `async_preempt` on, microseconds a thread waiting for a virtual core spends spinning before it first interrupts the owner; 10 to 1000, clamped. | A shorter wait hands a busy core over sooner in a scene whose waits outlast it, at the cost of more switches between the two threads; `async_preempt = 0` turns the interruption off. | Caution |
 | `app_pool` | Size in bytes of the guest application memory pool; accepts decimal or `0x` hex. | The default depends on the resolution settings; `0` stops the start with a message, and too small a pool leaves the game without memory. | Risky |
 | `audio_off` | Any value mixes audio without opening an output device. | The game runs in silence and reports two channels; same as `audio = none`. | Caution |

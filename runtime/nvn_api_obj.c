@@ -698,6 +698,11 @@ NVN_API(nvnWindowAcquireTexture) {
         sleep_until(at);
         perf_end(PERF_PACE, p0);
     }
+    if (nvn_acquire_pace_active()) {
+        uint64_t p0 = perf_begin();
+        o->acquire_part = vk_sync_acquire_pace(o->acquire_part);
+        perf_end(PERF_PACE, p0);
+    } else o->acquire_part = 0;
     vk_reflex_sleep();
     uint64_t fid = vk_reflex_frame_begin();
     vk_reflex_marker(0, fid);   // VK_LATENCY_MARKER_SIMULATION_START_NV: a new frame and its ID

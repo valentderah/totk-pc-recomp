@@ -18,6 +18,7 @@
 #include "host.h"
 #include "nvn_api.h"
 #include "vk.h"
+#include "vk_fg.h"
 #include "platform/platform.h"
 
 #define WEAK __attribute__((weak))
@@ -688,6 +689,34 @@ uint64_t vk_sync_part_done(void) {
     uint64_t v = 0;
     if (part_sem && vkGetSemaphoreCounterValue(vk_ctx()->device, part_sem, &v) != VK_SUCCESS) v = 0;
     return v;
+}
+
+// A deep queue can leave the game thread waiting a whole frame for a late read-back. Give the GPU a head start
+// at window acquire, where the presenting thread has released its guest core. Sample issued parts only, including
+// those queued to the async recorder. This wait never retires a fence or answers a read.
+static uint64_t pace_locked(uint64_t previous) {
+    VkCtx *c = vk_ctx();
+    if (!started || !part_sem || !c || c->has_nv_reflex || c->has_amd_antilag) return 0;
+    uint64_t tail = __atomic_load_n(&part_seq, __ATOMIC_ACQUIRE);
+    // Ignore tiny batches and discontinuities. Leave the last fifth of the parts to overlap the CPU.
+    if (!previous || tail <= previous || tail - previous < 4 || tail - previous > 32) return tail;
+    uint64_t target = previous + (tail - previous) * 4 / 5;
+    uint64_t done = vk_sync_part_done();
+    if (!done || done >= target) return tail;
+
+    VkSemaphoreWaitInfo wi = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, .semaphoreCount = 1,
+                              .pSemaphores = &part_sem, .pValues = &target};
+    VkResult r = vkWaitSemaphores(c->device, &wi, GFX_ACQUIRE_BUDGET_NS);
+    return r == VK_SUCCESS || r == VK_TIMEOUT ? tail : 0;
+}
+
+uint64_t vk_sync_acquire_pace(uint64_t previous) {
+    if (frame_step_world_us() < 0 || !nvn_sync_ahead_on() || vk_fg_engine() != VK_FG_OFF) return 0;
+    // Keep the semaphore alive through the wait. Skip startup and shutdown without taking the submission lock.
+    if (!plat_mutex_trylock(&start_lock)) return 0;
+    uint64_t tail = pace_locked(previous);
+    plat_mutex_unlock(&start_lock);
+    return tail;
 }
 
 int vk_sync_part_wait(uint64_t seq, uint64_t fence) {
