@@ -410,7 +410,7 @@ def expected_update(ctx):
 
 
 # Releases before 0.3.1 recorded the 0x20000 update as 1.1.1 (pull request #220); it is 1.1.0 (#371), with the same
-# files, hashes and patch sites under new names.
+# files, hashes and patch sites under new names. The real 1.1.1 (0x30000) records its own name.
 RENAMED_VERSIONS = {'1.1.1': '1.1.0'}
 
 
@@ -420,16 +420,19 @@ def migrate_state(ctx):
     files against the expected hashes.
 
     - A recorded update is read by its current name, and the extraction's record gets the key of the renamed
-      expected file.
+      expected file. An install whose main is not the renamed update's (a real 1.1.1 one) keeps its name.
     - An extraction recorded with the key over the expected file's raw bytes (before #1625) gets the LF key when the
       file it was recorded from is this one: an install from a CRLF copy keeps its extraction."""
     old = ctx.state.get('version')
     record = ctx.state['steps'].get('extract')
     if old in RENAMED_VERSIONS:
-        ctx.state['version'] = RENAMED_VERSIONS[old]
-        if record:
-            record['key'] = Extract().key(ctx)
-        ctx.reporter.log(f'state: the update recorded as {old} is {ctx.state["version"]}')
+        renamed = extract.load_expected()[RENAMED_VERSIONS[old]]
+        main = ctx.dest / 'exefs' / 'main'
+        if not main.is_file() or extract.sha256(main) == renamed['exefs_sha256']['main']:
+            ctx.state['version'] = RENAMED_VERSIONS[old]
+            if record:
+                record['key'] = Extract().key(ctx)
+            ctx.reporter.log(f'state: the update recorded as {old} is {ctx.state["version"]}')
     if record:   # an install made before 1.4.3 records no version and is 1.2.1 (game_version)
         step = Extract()
         key = step.key(ctx)
