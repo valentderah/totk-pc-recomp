@@ -779,6 +779,11 @@ int main(int argc, char **argv) {
     }
     if (cfg.shot && !cfg.seconds) return usage(argv[0]);
     if (cfg.seconds && mode) return usage(argv[0]);
+#ifdef _WIN32
+    // Only now do we know which ExeFS to use. A collision can still restart us before the loading window,
+    // log rotation, play time and shader prewarm start. Probes must not need the game's rtld.
+    if (!mode || cfg.plugin_init || !strcmp(mode, "--boot")) plugins_reserve_rtld();
+#endif
     if (!mode) {   // the loading window (loadwin.c), with the lines logged so far
         size_t early_n = g_log_early_n < sizeof g_log_early ? g_log_early_n : sizeof g_log_early;
         lw_start(g_log_early, early_n);
