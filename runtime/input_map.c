@@ -355,6 +355,16 @@ uint64_t input_map_pad_buttons(const uint8_t down[PAD_COUNT], int layout) {
     return b;
 }
 
+uint64_t input_toggle_zl(InputZlToggle *state, uint64_t keys, int active, unsigned capture) {
+    const uint64_t zl = 1ull << B_ZL;
+    int down = (keys & zl) != 0;
+    if (!active || capture != state->capture) state->latched = 0;
+    else if (down && !state->held) state->latched ^= 1;
+    state->held = down;
+    state->capture = capture;
+    return active ? (keys & ~zl) | (state->latched ? zl : 0) : keys;
+}
+
 uint64_t input_map_buttons(const uint8_t down[KEY_COUNT]) {
     uint64_t b = 0;
     for (int i = 0; i < input_map.nkeys; i++)
