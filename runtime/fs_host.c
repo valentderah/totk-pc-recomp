@@ -367,20 +367,56 @@ static int same_tree(const char *a, const char *b) {
     return same;
 }
 
-static int name_cmp(const void *a, const void *b) { return strcmp(a, b); }
+// Only rotate names the game generates. A player's "1-before-update" or a renamed backup ending in
+// "-manual" must neither set the next timestamp nor be recursively deleted as an old backup.
+static int backup_name(const char *s) {
+    const char *digits = "0123456789";
+    if (strspn(s, digits) != 8 || s[8] != '-' || strspn(s + 9, digits) != 6 || s[15] != '-' ||
+        strspn(s + 16, digits) != 3) return 0;
+    int year, month, day, hour, minute, second;
+    if (sscanf(s, "%4d%2d%2d-%2d%2d%2d", &year, &month, &day, &hour, &minute, &second) != 6) return 0;
+    static const int days[] = {0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    int leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    if (!year || month < 1 || month > 12 || day < 1 || day > days[month] + (month == 2 && leap) ||
+        hour > 23 || minute > 59 || second > 59) return 0;
+    if (!s[19]) return 1;
+    // Collisions use -001, -002, ...; older builds used -1, -2, ...
+    if (s[19] != '-' || !s[20]) return 0;
+    const char *suffix = s + 20;
+    size_t n = strspn(suffix, digits);
+    // Leave oversized counters alone. Eighteen digits leave room for the increment in rotate_backup.
+    return !suffix[n] && n <= 18 && (suffix[0] != '0' || (n == 3 && strcmp(suffix, "000")));
+}
 
-// The backups' folder names (digits first), sorted: oldest first, as rotate_backup names them in creation order.
-static int backup_names(char (*names)[48]) {
-    int n = 0;
+// Only called on validated names. Order equal timestamps by collision number: -1000 follows -999,
+// and older unpadded numbers such as -9 precede -010.
+static unsigned long long backup_number(const char *name) {
+    return name[19] ? strtoull(name + 20, NULL, 10) : 0;
+}
+
+static int backup_cmp(const void *a, const void *b) {
+    int cmp = strncmp(a, b, 19);
+    if (cmp) return cmp;
+    unsigned long long x = backup_number(a), y = backup_number(b);
+    return x == y ? strcmp(a, b) : x < y ? -1 : 1;
+}
+
+// A restored archive can contain more than 64 backups. Include every valid name when picking the newest
+// and pruning, regardless of the order the filesystem returns them in.
+typedef char BackupName[48];
+static BackupName *backup_names(int *count) {
     Listing l;
     list_dir(backup_root, &l);
+    BackupName *names = calloc((size_t)l.n + 1, sizeof *names);
+    need(names != NULL, "save backup names");
+    int n = 0;
     for (int i = 0; i < l.n; i++)
-        if (l.e[i].kind == PLAT_FS_DIR && l.e[i].name[0] >= '0' && l.e[i].name[0] <= '9' && strlen(l.e[i].name) < 48 &&
-            n < 64)
+        if (l.e[i].kind == PLAT_FS_DIR && backup_name(l.e[i].name))
             strcpy(names[n++], l.e[i].name);
     listing_free(l.e, l.n);
-    qsort(names, (size_t)n, sizeof *names, name_cmp);
-    return n;
+    qsort(names, (size_t)n, sizeof *names, backup_cmp);
+    *count = n;
+    return names;
 }
 
 // Move old to save-backup/<UTC time> and delete all backups but the newest SAVE_BACKUPS. The name always sorts after
@@ -388,21 +424,17 @@ static int backup_names(char (*names)[48]) {
 // time and the next -NNN suffix. A name that sorted lower would be the first one pruned, losing the backup just made.
 static void rotate_backup(void) {
     if (!exists(old_root)) return;
-    static char names[64][48];
-    int n = backup_names(names);
+    int n;
+    BackupName *names = backup_names(&n);
     uint64_t ns = plat_unix_time_ns();
     struct tm t;
     plat_gmtime((int64_t)(ns / 1000000000u), &t);
     char name[48];
-    int len = snprintf(name, sizeof name, "%04d%02d%02d-%02d%02d%02d-%03u", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday,
-                       t.tm_hour, t.tm_min, t.tm_sec, (unsigned)(ns / 1000000u % 1000u));
-    const char *newest = n ? names[n - 1] : "";
-    if (strcmp(name, newest) <= 0 && strlen(newest) >= (size_t)len) {
-        unsigned k = 0;
-        sscanf(newest + len, "-%u", &k);   // no suffix: k stays 0
-        do   // until it sorts after newest, even after an unpadded "-1" of older builds
-            snprintf(name, sizeof name, "%.*s-%03u", len, newest, ++k);
-        while (strcmp(name, newest) <= 0 && k < 100000);
+    snprintf(name, sizeof name, "%04d%02d%02d-%02d%02d%02d-%03u", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday,
+             t.tm_hour, t.tm_min, t.tm_sec, (unsigned)(ns / 1000000u % 1000u));
+    if (n && strcmp(name, names[n - 1]) <= 0) {
+        const char *newest = names[n - 1];
+        snprintf(name, sizeof name, "%.19s-%03llu", newest, backup_number(newest) + 1);
     }
     char *dst = join(backup_root, name);
     if (move_dir(old_root, dst, MOVE_TRIES)) {
@@ -410,12 +442,14 @@ static void rotate_backup(void) {
         remove_tree(old_root);
     }
     free(dst);
-    n = backup_names(names);
+    free(names);
+    names = backup_names(&n);
     for (int i = 0; i + SAVE_BACKUPS < n; i++) {
         char *p = join(backup_root, names[i]);
         remove_tree(p);
         free(p);
     }
+    free(names);
 }
 
 // The newest save: the finished commit waiting to be swapped in, else the committed save.
@@ -2378,6 +2412,27 @@ static void probe_save_tx(const uint64_t *uid) {
     int backups = count_dirs(backup_root);
     CHECK(backups == SAVE_BACKUPS, "save-backup holds %d saves", backups);
 
+    CHECK(backup_name("20240229-235959-999") && backup_name("20240229-235959-999-1") &&
+          backup_name("20240229-235959-999-001") && !backup_name("20230229-235959-999") &&
+          !backup_name("20240229-235959-999-") && !backup_name("20240229-235959-999-000"),
+          "save backup timestamp and collision suffixes");
+    CHECK(backup_cmp("20240229-235959-999-9", "20240229-235959-999-010") < 0 &&
+          backup_cmp("20240229-235959-999-99999", "20240229-235959-999-100000") < 0 &&
+          backup_cmp("20240229-235959-999-99999", "20240301-000000-000") < 0,
+          "save backup order across a collision or date change");
+    char *manual = join(backup_root, "1-before-update");
+    char *renamed = join(backup_root, "20000101-000000-000-manual");
+    make_dirs(manual);
+    make_dirs(renamed);
+    // A restored archive may contain more automatic backups than one directory listing batch.
+    for (int i = 0; i < 70; i++) {
+        char name[48];
+        snprintf(name, sizeof name, "20000101-000000-%03d", i);
+        char *path = join(backup_root, name);
+        make_dirs(path);
+        free(path);
+    }
+
     // a Commit writes the changed file and links the unchanged one to the committed save it replaces
     int kept = committed;
     CHECK(tx_write(a, ++gen) && tx_commit() == 0 && tx_read_committed("tx_a.sav") == gen &&
@@ -2385,13 +2440,21 @@ static void probe_save_tx(const uint64_t *uid) {
           tx_links_committed("tx_a.sav") == 1, "Commit of one changed file: tx_a %d links, tx_b %d links",
           tx_links_committed("tx_a.sav"), tx_links_committed("tx_b.sav"));
     committed = gen;
+    CHECK(exists(manual) && exists(renamed) && count_dirs(backup_root) == SAVE_BACKUPS + 2,
+          "save rotation pruned a manual folder or retained too many automatic backups");
+    free(manual);
+    free(renamed);
 
     // a Commit that changed no byte (the game rewrites its files at start) makes no new save and no backup
-    static char backups_before[64][48], backups_after[64][48];
-    int nbefore = backup_names(backups_before);
-    CHECK(tx_write(a, committed) && tx_commit() == 0 && tx_read_committed("tx_a.sav") == committed &&
-          backup_names(backups_after) == nbefore && !memcmp(backups_before, backups_after, sizeof backups_before),
+    int nbefore, nafter;
+    BackupName *before = backup_names(&nbefore);
+    CHECK(tx_write(a, committed) && tx_commit() == 0 && tx_read_committed("tx_a.sav") == committed,
+          "Commit of unchanged bytes");
+    BackupName *after = backup_names(&nafter);
+    CHECK(nafter == nbefore && !memcmp(before, after, (size_t)nbefore * sizeof *before),
           "a Commit of unchanged bytes made a backup");
+    free(before);
+    free(after);
 
     // the background commit: a write right after Commit waits for it and stays out of it; an Unmount right after
     // Commit waits for it and keeps it
