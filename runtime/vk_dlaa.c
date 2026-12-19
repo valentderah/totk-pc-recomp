@@ -319,7 +319,7 @@ static struct {
         VkImage out, mv;
         VmaAllocation out_mem, mv_mem;
         VkImageView out_view, mv_view;
-        VkImage mask, chars[2];  // the bias mask DLSS reads, the character class mask of this and last frame (R8)
+        VkImage mask, chars[2];  // the mask DLSS or FSR 3.1 reads, the character class mask of this and last frame (R8)
         VmaAllocation mask_mem, chars_mem[2];
         VkImageView mask_view, chars_view[2];
         int chars_cur, chars_ok; // chars[chars_cur] is written next; chars_ok: the other holds last frame's
@@ -1453,8 +1453,10 @@ static int preset_value(void) {
 // skips), one that moves on its own drags a faint copy of itself through DLSS's history; the bias mask makes DLSS take
 // less of the history there, at the cost of some of its anti-aliasing on those pixels.
 static float char_bias(void) {
-    const char *v = cfg_get("TOTK_DLSS_CHAR_MASK");
-    long n = v && *v ? strtol(v, NULL, 10) : 65;
+    if (D.fsr == UPSCALER_FSR4) return 0.0f;
+    // FSR 3.1 takes the same image as a reactive mask. Its strength is independent of DLSS.
+    const char *v = cfg_get(D.fsr ? "TOTK_FSR3_CHAR_MASK" : "TOTK_DLSS_CHAR_MASK");
+    long n = v && *v ? strtol(v, NULL, 10) : (D.fsr ? 0 : 65);
     return n <= 0 ? 0.0f : n >= 100 ? 1.0f : (float)n / 100.0f;
 }
 
@@ -1482,7 +1484,7 @@ static int scene_shaped(const VkExecTarget *c) {
 // 0 when it failed (DLAA is then off for the run). cam: the camera evaluate read (FSR wants the near and far planes
 // and the vertical field of view for its depth tests).
 static int fsr_evaluate(VkExec *ex, struct Size *e, const VkExecTarget *t, const VkExecTarget *z, uint32_t ow,
-                        uint32_t oh, float jx, float jy, int timed, const VkFgScene *cam) {
+                        uint32_t oh, float jx, float jy, int timed, const VkFgScene *cam, int masked) {
     // the SDK takes whole images: the scene's targets are level 0, layer 0 of their own images
     if (t->level || t->base_layer || z->level || z->base_layer || z->format != VK_FORMAT_D32_SFLOAT)
         return dl_fail("FSR input (not level 0, layer 0 of a colour and a D32F depth image)", 0), 0;
@@ -1506,7 +1508,8 @@ static int fsr_evaluate(VkExec *ex, struct Size *e, const VkExecTarget *t, const
                             .sharpness = sharp / 100.0f, .reset = D.reset, .fence = ex->fence};
         ok = vk_ffx_dispatch(ex->cb, &fd);
     } else {
-        Fsr3Frame fr = {.color = t->image, .color_format = t->format, .depth = z->image, .mv = e->mv, .out = e->out,
+        Fsr3Frame fr = {.reactive = masked ? e->mask : VK_NULL_HANDLE,
+                        .color = t->image, .color_format = t->format, .depth = z->image, .mv = e->mv, .out = e->out,
                         .w = t->width, .h = t->height, .ow = ow, .oh = oh, .jx = jx, .jy = jy, .near_m = cam->near_m,
                         .far_m = far_m, .fov_y = cam->fov_y, .dt_ms = dt_ms, .reset = D.reset,
                         .sharpness = sharp / 100.0f, .fence = ex->fence};
@@ -1574,7 +1577,7 @@ static void evaluate(VkExec *ex, const VkExecTarget *dst) {
     if (no_mv < 0) no_mv = !rt_knob("DLAA_MV", "1");   // TOTK_DLAA_MV=0: zero motion (test)
     int masked = 0;
     if (D.fg) vk_fg_mark(cb, FG_T_MV0);
-    if (no_mv || !mv_pass(ex, e, zv, jx, jy, D.fsr ? 0.0f : char_bias(), &masked, 1)) {
+    if (no_mv || !mv_pass(ex, e, zv, jx, jy, char_bias(), &masked, 1)) {
         VkClearColorValue zero = {{0, 0, 0, 0}};
         VkImageSubresourceRange all = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         vkCmdClearColorImage(cb, e->mv, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &all);
@@ -1593,7 +1596,7 @@ static void evaluate(VkExec *ex, const VkExecTarget *dst) {
     if (cut && D.fsr) D.reset = 1, D.why[1]++;
     VkImageView cv = vk_exec_target_view(t->img, t->format, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, t->level,
                                          t->base_layer, 1, 0);
-    struct Snap *mk = !D.fsr && D.mv_samp ? mask_pass(cb, cv, w, h) : NULL;   // a bias mask is DLSS's only
+    struct Snap *mk = !D.fsr && D.mv_samp ? mask_pass(cb, cv, w, h) : NULL;   // the separate transparency pass is DLSS only
     if (D.fg) fg_prepare(ex, e, z, &cam, jx, jy, D.reset || cut || !rows);
     int timed = T.on > 0 && T.used[T.slot];   // mv_pass began this frame's slot
     if (timed) times_mark(cb, T_DL0);
@@ -1601,7 +1604,7 @@ static void evaluate(VkExec *ex, const VkExecTarget *dst) {
     rec_drain();   // NGX and FSR record into the command buffer themselves: the recorder thread must have made every call
     if (timed) T.cpu_drain += kern_now_ns() - c0;
     if (D.fsr) {
-        if (!fsr_evaluate(ex, e, t, z, ow, oh, jx, jy, timed, &cam)) return;
+        if (!fsr_evaluate(ex, e, t, z, ow, oh, jx, jy, timed, &cam, masked)) return;
         goto engine_done;
     }
     if (!e->feat) {
