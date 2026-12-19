@@ -559,6 +559,12 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_DISCORD_RPC] = "Discord Rich Presence",
     [UI_MENU_DISCORD_RPC_DESC] = "Shows \"Playing TotK Recomp\" with the play time in your Discord status while the "
                                  "game runs. discord_app_id and discord_image in totk.ini choose the application.",
+    [UI_MENU_GROUP_COMPANION] = "Companion apps", [UI_MENU_CONTROL] = "Connection for map apps",
+    [UI_MENU_CONTROL_DESC] = "Lets a map or another app on this PC follow Link: it can read where he is and which way "
+                             "he faces. Only programs on this PC can connect, and they cannot change anything in the "
+                             "game. Another port: control in totk.ini.",
+    [UI_MENU_CONTROL_ON] = "On, port %s", [UI_MENU_CONTROL_LISTENING] = "listening",
+    [UI_MENU_CONTROL_BUSY] = "port in use",
 
     [UI_MENU_ADV_WARNING] = "These settings are for testing and troubleshooting. Change them only when you know why.",
     [UI_MENU_GROUP_SCHED] = "Scheduling", [UI_MENU_GROUP_SHADERS] = "Shaders and pipelines",
@@ -1285,6 +1291,12 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_DISCORD_RPC] = "Discord Rich Presence",
     [UI_MENU_DISCORD_RPC_DESC] = "Пока игра запущена, показывает «Играю в TotK Recomp» со временем игры в статусе "
                                  "Discord. Приложение выбирают discord_app_id и discord_image в totk.ini.",
+    [UI_MENU_GROUP_COMPANION] = "Программы-компаньоны", [UI_MENU_CONTROL] = "Подключение для карт",
+    [UI_MENU_CONTROL_DESC] = "Позволяет карте или другой программе на этом ПК следить за Линком: она может узнать, где "
+                             "он и куда смотрит. Подключиться могут только программы на этом ПК, и они ничего не могут "
+                             "изменить в игре. Другой порт: control в totk.ini.",
+    [UI_MENU_CONTROL_ON] = "Вкл., порт %s", [UI_MENU_CONTROL_LISTENING] = "работает",
+    [UI_MENU_CONTROL_BUSY] = "порт занят",
 
     [UI_MENU_ADV_WARNING] = "Эти настройки нужны для тестов и поиска неполадок. Меняйте их, только если знаете зачем.",
     [UI_MENU_GROUP_SCHED] = "Планирование", [UI_MENU_GROUP_SHADERS] = "Шейдеры и конвейеры",
@@ -1785,6 +1797,12 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_DISCORD_RPC_DESC] = "Mostra \"Jogando TotK Recomp\" com o tempo de jogo no seu status do Discord "
                                  "enquanto o jogo roda. discord_app_id e discord_image no totk.ini escolhem a "
                                  "aplicação.",
+    [UI_MENU_GROUP_COMPANION] = "Apps complementares", [UI_MENU_CONTROL] = "Conexão para apps de mapa",
+    [UI_MENU_CONTROL_DESC] = "Permite que um mapa ou outro app neste PC acompanhe o Link: ele pode ler onde o Link "
+                             "está e para onde olha. Só programas neste PC podem se conectar, e eles não podem mudar "
+                             "nada no jogo. Outra porta: control no totk.ini.",
+    [UI_MENU_CONTROL_ON] = "Ligado, porta %s", [UI_MENU_CONTROL_LISTENING] = "ativa",
+    [UI_MENU_CONTROL_BUSY] = "porta em uso",
 
     [UI_MENU_ADV_WARNING] = "Estas configurações são para testes e solução de problemas. Altere-as só quando souber "
                             "por quê.",
@@ -2636,6 +2654,11 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_DISCORD_RPC] = "Discord Rich Presence",
     [UI_MENU_DISCORD_RPC_DESC] = "游戏运行时在 Discord 状态中显示“正在玩 TotK Recomp”及游戏时长。totk.ini 中的 "
                                  "discord_app_id 和 discord_image 选择应用。",
+    [UI_MENU_GROUP_COMPANION] = "配套应用", [UI_MENU_CONTROL] = "地图应用连接",
+    [UI_MENU_CONTROL_DESC] = "让本机上的地图或其他应用跟随林克：它可以读取林克的位置和朝向。只有本机上的程序可以连接，"
+                             "且无法更改游戏中的任何内容。更换端口：totk.ini 中的 control。",
+    [UI_MENU_CONTROL_ON] = "开，端口 %s", [UI_MENU_CONTROL_LISTENING] = "监听中",
+    [UI_MENU_CONTROL_BUSY] = "端口被占用",
     [UI_MENU_ADV_WARNING] = "这些设置用于测试和排查问题，请在了解原因后再修改。",
     [UI_MENU_GROUP_SCHED] = "调度",
     [UI_MENU_GROUP_SHADERS] = "着色器和管线",
@@ -3750,6 +3773,12 @@ static const char *const text_de[UI_TEXT_COUNT] = {
     [UI_MENU_DISCORD_RPC] = "Discord Rich Presence",
     [UI_MENU_DISCORD_RPC_DESC] = "Zeigt \"Spielt TotK Recomp\" mit der Spielzeit in deinem Discord-Status, solange "
                                  "das Spiel läuft. discord_app_id und discord_image in totk.ini wählen die Anwendung.",
+    [UI_MENU_GROUP_COMPANION] = "Begleit-Apps", [UI_MENU_CONTROL] = "Verbindung für Karten-Apps",
+    [UI_MENU_CONTROL_DESC] = "Lässt eine Karte oder eine andere App auf diesem PC Link folgen: Sie kann lesen, wo er ist und "
+                             "wohin er blickt. Nur Programme auf diesem PC können sich verbinden, und sie können im Spiel "
+                             "nichts ändern. Anderer Port: control in totk.ini.",
+    [UI_MENU_CONTROL_ON] = "Ein, Port %s", [UI_MENU_CONTROL_LISTENING] = "wartet auf Verbindungen",
+    [UI_MENU_CONTROL_BUSY] = "Port belegt",
     [UI_MENU_ADV_WARNING] = "Diese Einstellungen dienen Tests und der Fehlersuche. Ändere sie nur, wenn du weißt, "
                             "warum.",
     [UI_MENU_GROUP_SCHED] = "Zeitplanung",
@@ -4739,6 +4768,12 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
     [UI_MENU_DISCORD_RPC_DESC] = "Affiche \"Joue à TotK Recomp\" avec le temps de jeu dans votre statut Discord "
                                  "pendant que le jeu tourne. discord_app_id et discord_image dans totk.ini "
                                  "choisissent l'application.",
+    [UI_MENU_GROUP_COMPANION] = "Applications compagnons", [UI_MENU_CONTROL] = "Connexion pour applis de carte",
+    [UI_MENU_CONTROL_DESC] = "Permet à une carte ou à une autre application de ce PC de suivre Link : elle peut lire où il est "
+                             "et dans quelle direction il regarde. Seuls les programmes de ce PC peuvent se connecter, et ils "
+                             "ne peuvent rien changer dans le jeu. Autre port : control dans totk.ini.",
+    [UI_MENU_CONTROL_ON] = "Activé, port %s", [UI_MENU_CONTROL_LISTENING] = "en écoute",
+    [UI_MENU_CONTROL_BUSY] = "port déjà utilisé",
     [UI_MENU_ADV_WARNING] = "Ces paramètres servent aux tests et au dépannage. Ne les modifiez que si vous savez "
                             "pourquoi.",
     [UI_MENU_GROUP_SCHED] = "Ordonnancement",
@@ -5722,6 +5757,12 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_MENU_DISCORD_RPC_DESC] = "Muestra \"Jugando a TotK Recomp\" con el tiempo de juego en tu estado de Discord "
                                  "mientras el juego está abierto. discord_app_id y discord_image en totk.ini eligen "
                                  "la aplicación.",
+    [UI_MENU_GROUP_COMPANION] = "Aplicaciones complementarias", [UI_MENU_CONTROL] = "Conexión para apps de mapas",
+    [UI_MENU_CONTROL_DESC] = "Permite que un mapa u otra aplicación de este PC siga a Link: puede leer dónde está y hacia dónde "
+                             "mira. Solo pueden conectarse programas de este PC, y no pueden cambiar nada en el juego. Otro "
+                             "puerto: control en totk.ini.",
+    [UI_MENU_CONTROL_ON] = "Sí, puerto %s", [UI_MENU_CONTROL_LISTENING] = "a la escucha",
+    [UI_MENU_CONTROL_BUSY] = "puerto en uso",
     [UI_MENU_ADV_WARNING] = "Estos ajustes son para pruebas y resolución de problemas. Cámbialos solo si sabes por "
                             "qué.",
     [UI_MENU_GROUP_SCHED] = "Planificación",
@@ -6705,6 +6746,12 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_DISCORD_RPC_DESC] = "Mostra \"Sta giocando a TotK Recomp\" con il tempo di gioco nel tuo stato Discord "
                                  "mentre il gioco è in esecuzione. discord_app_id e discord_image in totk.ini "
                                  "scelgono l'applicazione.",
+    [UI_MENU_GROUP_COMPANION] = "App complementari", [UI_MENU_CONTROL] = "Connessione per app di mappe",
+    [UI_MENU_CONTROL_DESC] = "Permette a una mappa o a un'altra app su questo PC di seguire Link: può leggere dove si trova e in "
+                             "che direzione guarda. Solo i programmi su questo PC possono connettersi, e non possono cambiare "
+                             "nulla nel gioco. Altra porta: control in totk.ini.",
+    [UI_MENU_CONTROL_ON] = "Sì, porta %s", [UI_MENU_CONTROL_LISTENING] = "in ascolto",
+    [UI_MENU_CONTROL_BUSY] = "porta in uso",
     [UI_MENU_ADV_WARNING] = "Queste impostazioni servono per test e risoluzione dei problemi. Cambiale solo se sai "
                             "perché.",
     [UI_MENU_GROUP_SCHED] = "Pianificazione",
@@ -7669,6 +7716,12 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
     [UI_MENU_DISCORD_RPC] = "Discord Rich Presence",
     [UI_MENU_DISCORD_RPC_DESC] = "Toont \"Speelt TotK Recomp\" met de speeltijd in je Discord-status terwijl het spel "
                                  "draait. discord_app_id en discord_image in totk.ini kiezen de applicatie.",
+    [UI_MENU_GROUP_COMPANION] = "Bijbehorende apps", [UI_MENU_CONTROL] = "Verbinding voor kaartapps",
+    [UI_MENU_CONTROL_DESC] = "Laat een kaart of een andere app op deze pc Link volgen: die kan lezen waar hij is en welke kant "
+                             "hij op kijkt. Alleen programma's op deze pc kunnen verbinding maken, en ze kunnen niets in het "
+                             "spel veranderen. Andere poort: control in totk.ini.",
+    [UI_MENU_CONTROL_ON] = "Aan, poort %s", [UI_MENU_CONTROL_LISTENING] = "luistert",
+    [UI_MENU_CONTROL_BUSY] = "poort in gebruik",
     [UI_MENU_ADV_WARNING] = "Deze instellingen zijn voor testen en probleemoplossing. Wijzig ze alleen als je weet "
                             "waarom.",
     [UI_MENU_GROUP_SCHED] = "Planning",
@@ -8521,6 +8574,11 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_DISCORD_RPC] = "Discord Rich Presence",
     [UI_MENU_DISCORD_RPC_DESC] = "ゲームの実行中、Discord のステータスにプレイ時間付きで \"TotK Recomp をプレイ中\" と表示します。totk.ini の "
                                  "discord_app_id と discord_image でアプリケーションを選びます。",
+    [UI_MENU_GROUP_COMPANION] = "連携アプリ", [UI_MENU_CONTROL] = "マップアプリの接続",
+    [UI_MENU_CONTROL_DESC] = "この PC のマップなどのアプリがリンクを追跡できるようにします。アプリはリンクの位置と向きを読み取れます。"
+                             "接続できるのはこの PC のプログラムだけで、ゲームの内容は変更できません。別のポート: totk.ini の control。",
+    [UI_MENU_CONTROL_ON] = "オン、ポート %s", [UI_MENU_CONTROL_LISTENING] = "待ち受け中",
+    [UI_MENU_CONTROL_BUSY] = "ポートは使用中",
     [UI_MENU_ADV_WARNING] = "これらはテストとトラブルシューティング用の設定です。理由がわかっているときだけ変更してください。",
     [UI_MENU_GROUP_SCHED] = "スケジューリング",
     [UI_MENU_GROUP_SHADERS] = "シェーダーとパイプライン",
@@ -9336,6 +9394,11 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_DISCORD_RPC] = "Discord Rich Presence",
     [UI_MENU_DISCORD_RPC_DESC] = "게임이 실행되는 동안 Discord 상태에 플레이 시간과 함께 \"TotK Recomp 플레이 중\"을 표시합니다. totk.ini의 "
                                  "discord_app_id와 discord_image로 애플리케이션을 고릅니다.",
+    [UI_MENU_GROUP_COMPANION] = "연동 앱", [UI_MENU_CONTROL] = "지도 앱 연결",
+    [UI_MENU_CONTROL_DESC] = "이 PC의 지도나 다른 앱이 링크를 따라갈 수 있게 합니다. 앱은 링크의 위치와 바라보는 방향을 읽을 수 있습니다. "
+                             "이 PC의 프로그램만 연결할 수 있으며 게임의 어떤 것도 바꿀 수 없습니다. 다른 포트: totk.ini의 control.",
+    [UI_MENU_CONTROL_ON] = "켜기, 포트 %s", [UI_MENU_CONTROL_LISTENING] = "연결 대기 중",
+    [UI_MENU_CONTROL_BUSY] = "포트 사용 중",
     [UI_MENU_ADV_WARNING] = "테스트와 문제 해결용 설정입니다. 이유를 알 때만 바꾸세요.",
     [UI_MENU_GROUP_SCHED] = "스케줄링",
     [UI_MENU_GROUP_SHADERS] = "셰이더와 파이프라인",
@@ -10071,6 +10134,12 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
     [UI_MENU_DISCORD_RPC] = "Trạng thái Discord (Rich Presence)",
     [UI_MENU_DISCORD_RPC_DESC] = "Hiện \"Playing TotK Recomp\" cùng thời gian chơi trong trạng thái Discord của bạn khi game "
                                  "chạy. discord_app_id và discord_image trong totk.ini chọn ứng dụng.",
+    [UI_MENU_GROUP_COMPANION] = "Ứng dụng đồng hành", [UI_MENU_CONTROL] = "Kết nối cho ứng dụng bản đồ",
+    [UI_MENU_CONTROL_DESC] = "Cho phép bản đồ hoặc ứng dụng khác trên PC này theo dõi Link: nó đọc được Link đang ở đâu và quay "
+                             "mặt về hướng nào. Chỉ chương trình trên PC này kết nối được, và chúng không thể thay đổi gì "
+                             "trong game. Dùng cổng khác: control trong totk.ini.",
+    [UI_MENU_CONTROL_ON] = "Bật, cổng %s", [UI_MENU_CONTROL_LISTENING] = "đang chờ kết nối",
+    [UI_MENU_CONTROL_BUSY] = "cổng đang bị chiếm",
 
     [UI_MENU_ADV_WARNING] = "Các cài đặt này dành cho kiểm thử và khắc phục sự cố. Chỉ đổi khi bạn biết lý do.",
     [UI_MENU_GROUP_SCHED] = "Lập lịch", [UI_MENU_GROUP_SHADERS] = "Bộ đổ bóng và đường ống đồ họa",
