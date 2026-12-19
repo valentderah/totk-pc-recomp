@@ -287,6 +287,8 @@ typedef struct {
                                          // every write of PipeMemo): TOTK_BIND_INC skips the compare of st
     int dyn_valid;                       // vk_pipeline_set_dynamic_delta's record of this command buffer's dynamic state
                                          // holds (TOTK_DYN_DELTA); pipeline binds keep it, the memset clears it
+    uint32_t st_wmask[2];                // effective stencil write masks last recorded (0 when all ops are KEEP)
+    int st_wmask_valid;
     uint32_t vmask;                      // the vertex bindings st's vertex input reads (valid with st_valid)
     uint32_t vres;                       // the streams whose vb entry was resolved from vin (others: the zero buffer)
     VkBuffer vb[17];                     // vertex buffers last bound
@@ -2500,6 +2502,16 @@ static uint32_t feedback_scan(VkExec *ex, const GfxShader *fs) {
     return m;
 }
 
+// True when face f (0 front, 1 back) can modify stencil under state s and write mask ex->st_wmask[f].
+// vk_pipeline.c stencil_op maps values outside 2..8 (including 0 and NVN_STENCIL_OP_KEEP) to VK_STENCIL_OP_KEEP.
+static int stencil_writes_face(const VkExec *ex, const VkPipeState *s, int f) {
+    if (!s->ds.st || !(ex->st_wmask[f] & 0xff)) return 0;
+    uint8_t fail = f ? s->ds.fail_b : s->ds.fail_f;
+    uint8_t zpass = f ? s->ds.zpass_b : s->ds.zpass_f;
+    uint8_t zfail = f ? s->ds.zfail_b : s->ds.zfail_f;
+    return (fail >= 2 && fail <= 8) || (zpass >= 2 && zpass <= 8) || (zfail >= 2 && zfail <= 8);
+}
+
 // Before the pipeline lookup of a draw with fragment shader fs: learns and restarts as the mode says. Returns the
 // sampled attachments in the feedback layout (the pipeline's feedback flag and feedback_barrier).
 static uint32_t feedback_prepare(VkExec *ex, const GfxShader *fs) {
@@ -2532,7 +2544,11 @@ static void feedback_barrier(VkExec *ex) {
                            .srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
                            .dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                            .dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT};
-    VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT,
+    // Gate VK_DEPENDENCY_FEEDBACK_LOOP_BIT_EXT on VK_FEEDBACK_LAYOUT so non-layout callers (anv_vs_barrier under
+    // VK_FEEDBACK_RESTART) stay spec-valid (SavageWindRecomp 33b0869, MIT).
+    VkDependencyFlags dflags = VK_DEPENDENCY_BY_REGION_BIT;
+    if (vk_ctx()->feedback == VK_FEEDBACK_LAYOUT) dflags |= VK_DEPENDENCY_FEEDBACK_LOOP_BIT_EXT;
+    VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .dependencyFlags = dflags,
                            .memoryBarrierCount = 1, .pMemoryBarriers = &mb};
     vkCmdPipelineBarrier2(ex->cb, &di);
     ex->recorded++;
@@ -2541,10 +2557,12 @@ static void feedback_barrier(VkExec *ex) {
 }
 
 // Marks the attachments the draw with state s writes: colour targets with a nonzero effective write mask, depth with
-// depth writes or the stencil test on.
+// depth writes or a stencil face whose ops can modify stencil with a nonzero write mask.
 static void feedback_written(VkExec *ex, const VkPipeState *s) {
     if (vk_ctx()->feedback == VK_FEEDBACK_OFF) return;
-    if (ex->depth.image && !(ex->fb_dirty & 0x100) && ((s->ds.dt && s->ds.dw) || s->ds.st)) ex->fb_dirty |= 0x100;
+    if (ex->depth.image && !(ex->fb_dirty & 0x100) &&
+        ((s->ds.dt && s->ds.dw) || (ex->pass_stencil && (stencil_writes_face(ex, s, 0) || stencil_writes_face(ex, s, 1)))))
+        ex->fb_dirty |= 0x100;
     for (uint32_t i = 0; i < ex->pass_ncolor; i++)
         if (ex->color[i].image && !(ex->fb_dirty >> i & 1) && vk_pipeline_target_wmask(s, (int)i)) ex->fb_dirty |= 1u << i;
 }
@@ -4689,14 +4707,30 @@ static void record_fixed(VkExec *ex) {
         vkCmdSetBlendConstants(cb, ex->blend_color);
         ex->recorded++;
     }
+    VkExecDraw *D = ex->draw;
     if (ex->dirty & VK_EXEC_DIRTY_STENCIL) {
         for (int f = 0; f < 2; f++) {
             VkStencilFaceFlags face = f ? VK_STENCIL_FACE_BACK_BIT : VK_STENCIL_FACE_FRONT_BIT;
+            // Clamp the dynamic write mask to 0 when all stencil ops are KEEP so drivers keep Early-Stencil active.
+            uint32_t wm = stencil_writes_face(ex, &ex->pipe, f) ? ex->st_wmask[f] : 0;
             vkCmdSetStencilCompareMask(cb, face, ex->st_vmask[f]);
-            vkCmdSetStencilWriteMask(cb, face, ex->st_wmask[f]);
+            vkCmdSetStencilWriteMask(cb, face, wm);
             vkCmdSetStencilReference(cb, face, ex->st_ref[f]);
+            D->B.st_wmask[f] = wm;
             ex->recorded += 3;
         }
+        D->B.st_wmask_valid = 1;
+    } else if (!D->B.st_wmask_valid || ex->pipe.ds.st) {
+        for (int f = 0; f < 2; f++) {
+            uint32_t wm = stencil_writes_face(ex, &ex->pipe, f) ? ex->st_wmask[f] : 0;
+            if (!D->B.st_wmask_valid || D->B.st_wmask[f] != wm) {
+                VkStencilFaceFlags face = f ? VK_STENCIL_FACE_BACK_BIT : VK_STENCIL_FACE_FRONT_BIT;
+                vkCmdSetStencilWriteMask(cb, face, wm);
+                D->B.st_wmask[f] = wm;
+                ex->recorded++;
+            }
+        }
+        D->B.st_wmask_valid = 1;
     }
     ex->dirty = 0;
 }
@@ -5037,7 +5071,8 @@ static uint32_t merge_unwritten_reads(const VkExec *ex, const VkPipeState *s, ui
     uint32_t r = fbl & ex->fb_dirty;
     for (uint32_t i = 0; r & 0xff && i < ex->pass_ncolor && i < 8; i++)
         if ((r >> i & 1) && vk_pipeline_target_wmask(s, (int)i)) r &= ~(1u << i);
-    if ((r & 0x100) && ((s->ds.dt && s->ds.dw) || s->ds.st)) r &= ~0x100u;
+    if ((r & 0x100) && ((s->ds.dt && s->ds.dw) || (ex->pass_stencil && (stencil_writes_face(ex, s, 0) || stencil_writes_face(ex, s, 1)))))
+        r &= ~0x100u;
     return r;
 }
 

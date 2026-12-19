@@ -388,18 +388,26 @@ void mem_init(void) {
 const RtGuestLayout *mem_layout(void) { return &L; }
 
 // A range inside one watched reservation (stack and heap block, or alias region) only.
-static uint64_t written_pages(uint64_t addr, uint64_t size, uint64_t *pages, uint64_t max, int reset) {
+static uint64_t written_pages(uint64_t addr, uint64_t size, uint64_t *pages, uint64_t max, int reset, int *complete) {
+    if (complete) *complete = 1;
     if (!max || !size) return 0;
-    if (!watched(addr, size)) return UINT64_MAX;
-    return plat_mem_written(addr, size, pages, max, reset);
+    if (!watched(addr, size)) {
+        if (complete) *complete = 0;
+        return UINT64_MAX;
+    }
+    return plat_mem_written(addr, size, pages, max, reset, complete);
+}
+
+uint64_t mem_written_pages_ex(uint64_t addr, uint64_t size, uint64_t *pages, uint64_t max, int *complete) {
+    return written_pages(addr, size, pages, max, 1, complete);
 }
 
 uint64_t mem_written_pages(uint64_t addr, uint64_t size, uint64_t *pages, uint64_t max) {
-    return written_pages(addr, size, pages, max, 1);
+    return written_pages(addr, size, pages, max, 1, NULL);
 }
 
 uint64_t mem_written_peek(uint64_t addr, uint64_t size, uint64_t *pages, uint64_t max) {
-    return written_pages(addr, size, pages, max, 0);
+    return written_pages(addr, size, pages, max, 0, NULL);
 }
 
 static uint64_t image_bytes(void) {

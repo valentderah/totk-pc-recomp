@@ -118,6 +118,16 @@ static void destroy(void) {
 }
 
 static int fp16_usable(VkPhysicalDevice phys) {
+    // AMD's legacy Windows driver branch (Polaris/Vega, lacking VK_KHR_maintenance5) crashed compiling FSR 3.1's
+    // 16-bit pipelines (SavageWindRecomp 22e6f40 #1611, MIT): fall back to 32-bit shaders there.
+    if (vk_caps.amd_prop && !vk_caps.maintenance5) {
+        static bool logged;
+        if (!logged) {
+            logged = true;
+            rt_log("fsr3: 16-bit shaders disabled on AMD legacy Windows driver");
+        }
+        return 0;
+    }
     VkPhysicalDeviceVulkan12Features f12 = {};
     f12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
     VkPhysicalDeviceFeatures2 f2 = {};

@@ -831,13 +831,31 @@ static void accumulate(Mixer *m, int buffer, const float *src, float vol, int fr
     float *d = mixbuf(m, buffer); for (int k = 0; k < frames; k++) d[k] += src[k] * vol;
 }
 static int mix_valid(AudioRenderer *r, int32_t id) { return id >= 0 && id <= r->param.submix_count && r->mixes[id].in_use; }
-static int mix_depth(AudioRenderer *r, int id) {
-    int d = 0;
-    for (int guard = 0; id > 0 && guard < 64; guard++, d++) {
-        if (!mix_valid(r, r->mixes[id].dest_mix_id)) return d + 1;
-        id = r->mixes[id].dest_mix_id;
+// Traverse both dest_mix_id and active splitter destinations so a receiving submix is never processed before its
+// source (MacNativeGames 7b4c90ba, MIT).
+static int mix_depth(AudioRenderer *r, int id, int depth[256], uint8_t visiting[256]) {
+    if (id <= 0 || id >= 256) return 0;
+    if (depth[id] >= 0) return depth[id];
+    if (visiting[id]) return 0;
+    visiting[id] = 1;
+    Mixer *m = r->mixer;
+    const AudrenMixIn *x = &r->mixes[id];
+    int d = 1;
+    if (x->dest_splitter_id != SPLITTER_UNUSED && x->dest_splitter_id < (uint32_t)m->nsplit) {
+        const SplitInfo *s = &m->split[x->dest_splitter_id];
+        for (int k = 0; k < s->ndest; k++) {
+            int32_t did = s->ids[k];
+            if (did < 0 || did >= m->ndest) continue;
+            const SplitDest *dest = &m->dest[did];
+            if (!dest->used || !mix_valid(r, dest->dest)) continue;
+            int next = 1 + mix_depth(r, dest->dest, depth, visiting);
+            if (next > d) d = next;
+        }
+    } else if (mix_valid(r, x->dest_mix_id)) {
+        d = 1 + mix_depth(r, x->dest_mix_id, depth, visiting);
     }
-    return d;
+    visiting[id] = 0;
+    return depth[id] = d;
 }
 
 /* Guest custom effects exchange int32 samples in two rings. Each ring has CPU and DSP
@@ -1073,10 +1091,12 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
             }
         }
     }
-    /* submixes: deepest first, so every mix is complete before it is folded into its destination */
+    /* submixes: deepest first, including active splitter destinations, so every mix finishes before it folds */
     int order[256], n = 0, depth[256];
-    for (int i = 1; i < mc && n < 256; i++) if (r->mixes[i].in_use) { depth[n] = mix_depth(r, i); order[n++] = i; }
-    for (int a = 0; a < n; a++) for (int b = a + 1; b < n; b++) if (depth[b] > depth[a]) { int t = order[a]; order[a] = order[b]; order[b] = t; t = depth[a]; depth[a] = depth[b]; depth[b] = t; }
+    uint8_t visiting[256] = {0};
+    for (int i = 0; i < 256; i++) depth[i] = -1;
+    for (int i = 1; i < mc && n < 256; i++) if (r->mixes[i].in_use) { mix_depth(r, i, depth, visiting); order[n++] = i; }
+    for (int a = 0; a < n; a++) for (int b = a + 1; b < n; b++) if (depth[order[b]] > depth[order[a]]) { int t = order[a]; order[a] = order[b]; order[b] = t; }
     for (int a = 0; a < n; a++) {
         mix_effects(r, order[a]);
         const AudrenMixIn *x = &r->mixes[order[a]]; int src = m->offset[order[a]];

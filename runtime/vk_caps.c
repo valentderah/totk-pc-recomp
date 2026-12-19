@@ -153,6 +153,7 @@ void vk_caps_init(VkCtx *c) {
     int amd_llpc = (drv.driverID == VK_DRIVER_ID_AMD_PROPRIETARY && !vk_caps.amd_sc) || drv.driverID == VK_DRIVER_ID_AMD_OPEN_SOURCE;
     int dyn_blend = c->has_eds3 && (e3.extendedDynamicState3ColorBlendEnable || e3.extendedDynamicState3ColorBlendEquation);
     vk_caps.null_attach = na_auto ? (amd_llpc && dyn_blend) : !strcmp(na, "1");
+    vk_caps.maintenance5 = has_ext(ep, ne, "VK_KHR_maintenance5");
     if (vk_caps.null_attach)
         rt_log("vk caps: empty colour slots get a dummy attachment (%s)",
                na_auto ? "TOTK_NULL_ATTACH=auto: AMD LLPC with dynamic colour blend" : "TOTK_NULL_ATTACH=1");

@@ -657,7 +657,11 @@ typedef struct {
 // one-component format. TOTK's foliage shaders scale wind sway by 1 - colour.w; shapes without a vertex colour
 // (Brightbloom stem and leaves) must not sway, or they bend away from the parts that have one (the bulb).
 static VkFormat zero_format(int type) {
-    return type == GFX_TYPE_UINT ? VK_FORMAT_R32_UINT : type == GFX_TYPE_SINT ? VK_FORMAT_R32_SINT : VK_FORMAT_R32_SFLOAT;
+    // Maxwell expands unbound integer vertex attributes to (0, 0, 0, 0), not (0, 0, 0, 1) (MacNativeGames d30f89fc, MIT).
+    // Float keeps a 1-component format so unbound vertex colour.w reads 1.0f for foliage wind sway.
+    return type == GFX_TYPE_UINT ? VK_FORMAT_R32G32B32A32_UINT
+         : type == GFX_TYPE_SINT ? VK_FORMAT_R32G32B32A32_SINT
+                                 : VK_FORMAT_R32_SFLOAT;
 }
 
 // Attributes for the Locations the vertex shader reads; one without a usable NVN attribute reads VK_PIPE_ZERO_BINDING.
