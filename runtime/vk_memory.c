@@ -4622,6 +4622,17 @@ static int staging_try(void *arg) {
     vk_mem_collect();   // upload batches and deferred objects the GPU finished meanwhile
     t->r = rt_oom_forced(RT_OOM_STAGING) ? VK_ERROR_OUT_OF_DEVICE_MEMORY
                                          : vmaCreateBuffer(vk_ctx()->vma, t->bi, t->aci, &t->b, &t->a, &t->info);
+    if ((t->r == VK_ERROR_OUT_OF_DEVICE_MEMORY || t->r == VK_ERROR_OUT_OF_HOST_MEMORY) && t->aci->pool) {
+        VmaAllocationCreateInfo fb = *t->aci;
+        fb.pool = NULL;
+        t->r = vmaCreateBuffer(vk_ctx()->vma, t->bi, &fb, &t->b, &t->a, &t->info);
+        if (t->r == VK_SUCCESS) {
+            static volatile int32_t logged;
+            if (!plat_xchg32(&logged, 1))
+                rt_log("vk: staging pool out of memory; fell back to VMA default pool for %llu bytes",
+                       (unsigned long long)t->bi->size);
+        }
+    }
     return t->r == VK_SUCCESS;
 }
 
