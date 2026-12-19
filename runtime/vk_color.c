@@ -11,6 +11,7 @@
 // the output image is shared by all slots, and each frame's first barrier orders it after the previous frame's reads.
 #include "vk.h"
 
+#include <float.h>
 #include <string.h>
 
 #include "cfg.h"
@@ -116,10 +117,15 @@ static int adjusting(void) {
     unsigned v = cfg_version();
     if (v != C.seen) {
         C.seen = v;
-        C.adj[0] = (float)cfg_double("TOTK_COLOR_BRIGHTNESS") / 100.0f;
-        C.adj[1] = (float)cfg_double("TOTK_COLOR_CONTRAST") / 100.0f;
-        C.adj[2] = (float)cfg_double("TOTK_COLOR_SATURATION") / 100.0f;
-        C.adj[3] = (float)cfg_double("TOTK_COLOR_GAMMA");
+        static const char *const names[] = {"TOTK_COLOR_BRIGHTNESS", "TOTK_COLOR_CONTRAST",
+                                           "TOTK_COLOR_SATURATION", "TOTK_COLOR_GAMMA"};
+        static const float neutral[] = {0, 1, 1, 1};
+        for (int i = 0; i < 4; i++) {
+            double value = cfg_double(names[i]);
+            if (i < 3) value /= 100.0;
+            // A finite setting can overflow the shader's float parameters.
+            C.adj[i] = value >= -FLT_MAX && value <= FLT_MAX ? (float)value : neutral[i];
+        }
     }
     return C.adj[0] != 0.0f || C.adj[1] != 1.0f || C.adj[2] != 1.0f || C.adj[3] != 1.0f;
 }
