@@ -628,6 +628,23 @@ int probe_cfg(void) {
     plat_setenv("TOTK_MOUSE_SENS", "fast");
     CHECK(cfg_double("TOTK_MOUSE_SENS") == 1.0, "double: a value that does not parse gives the default");
     plat_setenv("TOTK_MOUSE_SENS", NULL);
+    static const struct { const char *text; unsigned w, h; } size_cases[] = {
+        {"640x360", 640, 360}, {"1365x767", 1365, 767}, {"7680x4320", 7680, 4320},
+        {"639x360", 0, 0}, {"1280x359", 0, 0}, {"7681x4320", 0, 0}, {"7680x4321", 0, 0},
+        {"800x450px", 0, 0}, {"1280x720x2", 0, 0}, {"4294968576x720", 0, 0},
+        {"1280x4294968016", 0, 0}, {"999999999999999999999999999x720", 0, 0}, {"1280x", 0, 0}
+    };
+    for (int window = 0; window <= 1; window++) {
+        const char *key = window ? "TOTK_WINDOW_SIZE" : "TOTK_OUTPUT_RES";
+        for (size_t i = 0; i < sizeof size_cases / sizeof *size_cases; i++) {
+            unsigned dims[2] = {0};
+            int valid = size_cases[i].w && (window || (size_cases[i].w >= 1280 && size_cases[i].h >= 720));
+            plat_setenv(key, size_cases[i].text);
+            CHECK(cfg_display_size(key, dims) == valid && dims[0] == (valid ? size_cases[i].w : 1920) &&
+                  dims[1] == (valid ? size_cases[i].h : 1080), "display size: full dimensions or default");
+        }
+        plat_setenv(key, NULL);
+    }
     static const struct { const char *text; int want; } integer_cases[] = {
         {"2147483647", 2147483647}, {"-2147483648", -2147483647 - 1},
         {"2147483648", 0}, {"-2147483649", 0}, {"4294967296", 0},

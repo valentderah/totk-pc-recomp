@@ -1306,6 +1306,27 @@ const char *cfg_value(const char *name) {
     return m->def;
 }
 
+// Check both components before narrowing. Scanning straight into a 32-bit integer can turn a huge
+// dimension into a valid preset, and accepting a prefix lets the menu and the renderer disagree.
+static int parse_display_size(const char *text, int window, unsigned out[2]) {
+    char *end;
+    long w = strtol(text, &end, 10);
+    if (end == text || *end != 'x' || w < (window ? 640 : 1280) || w > 7680) return 0;
+    const char *height = end + 1;
+    long h = strtol(height, &end, 10);
+    if (end == height || *end || h < (window ? 360 : 720) || h > 4320) return 0;
+    out[0] = (unsigned)w;
+    out[1] = (unsigned)h;
+    return 1;
+}
+
+int cfg_display_size(const char *name, unsigned out[2]) {
+    int window = !strcmp(name, "TOTK_WINDOW_SIZE");
+    if (parse_display_size(cfg_value(name), window, out)) return 1;
+    parse_display_size(cfg_meta(name)->def, window, out);
+    return 0;
+}
+
 // The row's default as a number, for a set value that does not parse.
 static double default_number(const char *name) {
     return strtod(cfg_meta(name)->def, NULL);
