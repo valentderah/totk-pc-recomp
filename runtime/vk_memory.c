@@ -4840,6 +4840,23 @@ VkResult vk_texture_image(const VkImageCreateInfo *ci, VkImage *img, VmaAllocati
     return vmaCreateImage(c->vma, ci, &ai, img, alloc, NULL);
 }
 
+// Fallback texture allocation when the texture pool and a retry after vk_oom_release() are still out of memory:
+// first tries VMA's default allocator (smaller blocks than the 64 MiB texture pool, still device-preferred),
+// then falls back to system memory (adapted from SavageWindRecomp textures.c create_image, #1592).
+VkResult vk_texture_image_fallback(const VkImageCreateInfo *ci, VkImage *img, VmaAllocation *alloc, int *in_host) {
+    VkCtx *c = vk_ctx();
+    if (in_host) *in_host = 0;
+    VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+    VkResult r = rt_oom_forced(RT_OOM_IMAGE) ? VK_ERROR_OUT_OF_DEVICE_MEMORY
+                                             : vmaCreateImage(c->vma, ci, &ai, img, alloc, NULL);
+    if (r == VK_ERROR_OUT_OF_DEVICE_MEMORY || r == VK_ERROR_OUT_OF_HOST_MEMORY) {
+        VmaAllocationCreateInfo host_ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST};
+        r = vmaCreateImage(c->vma, ci, &host_ai, img, alloc, NULL);
+        if (r == VK_SUCCESS && in_host) *in_host = 1;
+    }
+    return r;
+}
+
 // At device creation: the staging and scratch pools with their kept blocks, made through a first small buffer each
 // (freed at once), so the first world frame does not allocate them (staging was first used there once the GPU took
 // the early texture uploads).
