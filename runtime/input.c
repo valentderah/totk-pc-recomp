@@ -1043,11 +1043,10 @@ static void freecam_gate(uint64_t *b, int32_t sl[2], int32_t sr[2], const uint8_
         freecam_cycle();
     }
     int key = available ? freecam_key() : KEY_NONE;
-    // Keyboard taps are consumed into sampled[] by this poll, so the physical bit is already up.
-    // Mouse buttons are not buffered, and capture may have cleared them there while held.
+    // A short key or mouse press may already be up by the time this poll consumes it.
     int key_down = 0;
     if (key > KEY_NONE && key < KEY_COUNT && ikb_foreground())
-        key_down = (key >= KEY_MOUSE_L && key <= KEY_MOUSE_X2) ? ikb_down(key) : sampled[key];
+        key_down = sampled[key];
     if (key_down && !key_held) freecam_cycle();
     key_held = key_down;
     if (available && freecam_state() == FREECAM_MOVE) {
@@ -1094,11 +1093,15 @@ int input_pad_stick_percent(double pct[2]) {
 
 static uint64_t g_buttons_last;   // the merged buttons of the last poll (input_buttons_last)
 
-static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
+typedef struct { int left, right; } MenuClicks;
+
+static MenuClicks poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
     int keyboard_items = 0;
     uint64_t b = 0;
     int32_t sl[2] = {0, 0}, sr[2] = {0, 0};
-    uint8_t down[KEY_COUNT] = {0};   // sampled keys for this poll; freecam_gate reads them after the tap is consumed
+    uint8_t down[KEY_COUNT] = {0};
+    // Keep one sample for the menu and free camera before gameplay bindings filter it.
+    uint8_t mouse[KEY_MOUSE_X2 - KEY_MOUSE_L + 1] = {0};
     plat_mutex_lock(&lock);
     if (!state) start();
     if (state > 0) {
@@ -1123,14 +1126,19 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
                 down[k] = ikb_sample(k, taps);
                 kbm_used |= down[k];
                 if (k < KEY_MOUSE_L || k > KEY_MOUSE_X2) continue;
-                if (cap && capture != capture_seen) mouse_ignore[k] = down[k];
-                if (!down[k]) mouse_ignore[k] = 0;
+                if (cap && capture != capture_seen) {
+                    // Suppress the activation press, but latch only a button still physically held.
+                    mouse_ignore[k] = ikb_down(k);
+                    down[k] = 0;
+                } else if (mouse_ignore[k] && !ikb_down(k)) mouse_ignore[k] = 0;
+                if (!mouse_ignore[k]) mouse[k - KEY_MOUSE_L] = down[k];
                 int counts = cap || (menu_pointer && k != KEY_MOUSE_L && k != KEY_MOUSE_R);
                 if (!counts || mouse_ignore[k]) down[k] = 0;
             }
             // A complete focus transition can also race the button reads above. Do not use that mixed snapshot
             // or consume its generation: the next stable captured poll will suppress any activation buttons.
             if (cap != ikb_captured() || capture != ikb_capture_generation()) {
+                memset(mouse, 0, sizeof mouse);
                 for (int k = KEY_MOUSE_L; k <= KEY_MOUSE_X2; k++) down[k] = 0;
             } else if (cap) capture_seen = capture;
             // On the Purah Pad's map (menu_cursor.c finds it, TOTK_MAP_CLICK) the left mouse button presses A at the
@@ -1219,6 +1227,7 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
     int toggle = input_menu_gate(&combo_held, menu_is_open(), &b, st);
     if (toggle || g_menu || g_block) overlay = 0;
     sl[0] = st[0], sl[1] = st[1], sr[0] = st[2], sr[1] = st[3];
+    memcpy(down + KEY_MOUSE_L, mouse, sizeof mouse);
     freecam_gate(&b, sl, sr, down);   // free camera takes the pad while moving; the key reads this poll's sample (freecam.c)
     plat_mutex_unlock(&lock);
     if (toggle) menu_toggle();
@@ -1227,6 +1236,7 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
     stick_bits(&b, sr[0], sr[1], B_SR_LEFT);
     __atomic_store_n(&g_buttons_last, b, __ATOMIC_RELAXED);
     *buttons = b; *lx = sl[0]; *ly = sl[1]; *rx = sr[0]; *ry = sr[1];
+    return (MenuClicks){mouse[0], mouse[KEY_MOUSE_R - KEY_MOUSE_L]};
 }
 
 uint64_t input_buttons_last(void) { return __atomic_load_n(&g_buttons_last, __ATOMIC_RELAXED); }
@@ -1283,9 +1293,9 @@ static int blocked(volatile int32_t *flag, volatile uint64_t *closed, const char
 }
 
 void input_poll(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
-    poll_merged(buttons, lx, ly, rx, ry);
+    MenuClicks clicks = poll_merged(buttons, lx, ly, rx, ry);
     // While quick load drives the game's load menu the pointer leaves it alone and the game gets only its presses
-    if (!g_block && !g_menu && !quicksave_busy()) menu_cursor_poll(buttons);
+    if (!g_block && !g_menu && !quicksave_busy()) menu_cursor_poll(buttons, clicks.left, clicks.right);
     // A quick load under way goes on while the settings menu or a text entry opens: the held picture ends with it
     if ((quicksave_busy() || (!g_block && !g_menu)) && quicksave_poll(buttons, lx, ly, rx, ry)) return;
     const int32_t axes[4] = {*lx, *ly, *rx, *ry};
