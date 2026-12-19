@@ -4813,7 +4813,19 @@ static void tex_pool_init(VkCtx *c, const VkImageCreateInfo *ci) {
     plat_once(&cmd_once, cmd_init, NULL);
     plat_rmutex_lock(&cmd_lock);
     if (!tex_pool_tried) {
+        const char *tbm = cfg_get("TOTK_TEX_BLOCK_MIB");
         tex_block = (VkDeviceSize)cfg_int("TOTK_TEX_BLOCK_MIB") << 20;   // schema default 64
+        // With a grown texture heap (e.g. 4K texture packs) on >= 12 GiB GPUs, default to 128 MiB texture blocks so
+        // 4K textures up to 32 MiB suballocate from headroom-preallocated blocks instead of calling vkAllocateMemory
+        // synchronously on the render thread under tex_lock, while avoiding the VRAM fragmentation of 256 MiB blocks.
+        if ((!tbm || !*tbm) && tex_block == (64ull << 20) && res_tex_heap_extra_bytes() > 0) {
+            VkDeviceSize vram = 0;
+            for (uint32_t h = 0; h < c->mem_props.memoryHeapCount && h < VK_MAX_MEMORY_HEAPS; h++)
+                if (c->mem_props.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT &&
+                    c->mem_props.memoryHeaps[h].size > vram)
+                    vram = c->mem_props.memoryHeaps[h].size;
+            if (vram >= (12ull << 30)) tex_block = 128ull << 20;
+        }
         VmaAllocationCreateInfo aci = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
         VmaPoolCreateInfo pi = {.blockSize = tex_block};
         if (tex_block && vmaFindMemoryTypeIndexForImageInfo(c->vma, ci, &aci, &tex_type) == VK_SUCCESS) {
