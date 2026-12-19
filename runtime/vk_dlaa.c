@@ -254,6 +254,11 @@ void vk_dlaa_init(void) {
         objmv = vk_ffx_available();
         return;
     }
+}
+
+// NGX starts workers that retain the Vulkan device. Tie its lifetime to the game renderer,
+// not the short-lived devices used for shader preparation and Vulkan diagnostics.
+void vk_dlss_start(void) {
     if (!vk_dlaa_wanted() || !core_load()) return;
     // The executable's folder, where NGX looks for the DLSS model library and writes its logs.
     wchar_t wdir[PLAT_PATH_MAX];
