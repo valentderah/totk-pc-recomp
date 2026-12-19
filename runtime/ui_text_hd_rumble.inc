@@ -13,7 +13,7 @@
     [UI_MENU_HD_RUMBLE_DESC] = "Supports game HD Rumble across compatible controllers, including Switch Pro Controller, " \
                                "DualSense, and experimental support for Steam Controller (2026) and Switch 2 Pro Controller, " \
                                "and translates HD Rumble for controllers with traditional rotating-weight vibration motors. " \
-                               "Requires renhdrum.dll next to totk.exe, falling back to standard rumble when missing. " \
+                               "Requires " RH_LIB_FILE " next to " EXE_FILE ", falling back to standard rumble when missing. " \
                                "Off uses the standard two-motor rumble.", \
     [UI_MENU_HD_TEST] = "Test rumble", \
     [UI_MENU_HD_TEST_DESC] = "Sends a short test pulse to the connected controller.", \
