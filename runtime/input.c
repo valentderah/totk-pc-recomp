@@ -782,6 +782,12 @@ static int sdl_start(void) {
     else
         rt_log("input: the gamepad pauses while the window has no focus (%s)",
                strcmp(bg, "0") ? "Steam started the game; pad_background = 1 keeps it" : "pad_background = 0");
+#ifdef _WIN32
+    if (!SDL_GetHint(SDL_HINT_JOYSTICK_DIRECTINPUT) && !plat_directinput_works()) {
+        rt_log("input: DirectInput failed to start: controllers will use XInput without it");
+        SDL_SetHint(SDL_HINT_JOYSTICK_DIRECTINPUT, "0");
+    }
+#endif
     if (!SDL_Init(SDL_INIT_GAMEPAD)) {
         rt_log("input: SDL gamepad init failed (%s), keyboard only", SDL_GetError());
         return 0;

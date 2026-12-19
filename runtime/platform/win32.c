@@ -3,6 +3,9 @@
 #include <io.h>
 #include <stdio.h>
 #include <windows.h>
+#include <objbase.h>
+#define DIRECTINPUT_VERSION 0x0800
+#include <dinput.h>
 #include <bcrypt.h>
 #include <pdh.h>
 #include <pdhmsg.h>
@@ -2102,4 +2105,22 @@ int plat_restart_wait(uint32_t timeout_ms) {
     int r = process_created(h) != created ? 0 : WaitForSingleObject(h, timeout_ms) == WAIT_OBJECT_0 ? 1 : -1;
     CloseHandle(h);
     return r;
+}
+
+// Probes whether DirectInput 8 can be instantiated and initialized. On Windows systems where DirectInput COM
+// registration is broken or stripped, input.c disables SDL's DirectInput backend so controllers use XInput instead.
+int plat_directinput_works(void) {
+    static const GUID clsid = {0x25E609E4, 0xB259, 0x11CF, {0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00}};
+    static const GUID iid = {0xBF798031, 0x483A, 0x4DA2, {0xAA, 0x99, 0x5D, 0x64, 0xED, 0x36, 0x97, 0x00}};
+    HRESULT co = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    IDirectInput8W *di = NULL;
+    HRESULT hr = CoCreateInstance(&clsid, NULL, CLSCTX_INPROC_SERVER, &iid, (void **)&di);
+    int ok = 0;
+    if (SUCCEEDED(hr) && di) {
+        hr = di->lpVtbl->Initialize(di, GetModuleHandleW(NULL), DIRECTINPUT_VERSION);
+        di->lpVtbl->Release(di);
+        ok = SUCCEEDED(hr);
+    }
+    if (SUCCEEDED(co)) CoUninitialize();
+    return ok;
 }

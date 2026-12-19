@@ -53,7 +53,7 @@ typedef struct Mixer {
     float *buf; int nbuf, frame;
     int *offset;                                   // first mix buffer of each mix id
     SplitInfo *split; int nsplit; SplitDest *dest; int ndest;
-    SDL_AudioStream *stream; int device_ok, rate;  // stream: output_open's, then the output worker's alone
+    SDL_AudioStream *stream; _Atomic int device_ok; int audio_init, rate;  // stream: output_open's, then the output worker's alone
     SDL_AudioDeviceID open_id, failed_id;          // the device the stream plays on; the last one that failed to open
     PlatThread *worker; PlatEvent wake;            // output_worker, NULL until a device is chosen; wake: a cfg change
     _Atomic int worker_quit; unsigned watch_ver;   // watch_ver: the render thread's last cfg_version (output_watch)
@@ -254,7 +254,9 @@ static void ring_pull(Mixer *m, float *out, uint32_t frames) {
     if (prefill < frames) prefill = frames;
     if (prefill > RING_FRAMES) prefill = RING_FRAMES;
     if (!m->ready) {
-        if (have < prefill) {
+        // Never wait for more queued audio than the ring can hold with one render block still fitting (e.g. a 240-frame
+        // block at 48 kHz in a 16384-frame ring): otherwise a large device request would leave the output silent forever.
+        if (have < prefill && have + (uint64_t)m->frame <= RING_FRAMES) {
             memset(out, 0, (size_t)frames * oc * sizeof(float));
             return;
         }
@@ -336,6 +338,7 @@ static void output_open(Mixer *m, int rate) {
         rt_log("audio: SDL audio init failed (%s): mixing without sound", SDL_GetError());
         return;
     }
+    m->audio_init = 1;
     const char *want = cfg_get("TOTK_AUDIO_DEVICE");
     int found;
     m->open_id = device_pick(want, &found);
@@ -343,18 +346,24 @@ static void output_open(Mixer *m, int rate) {
     SDL_AudioSpec spec = {SDL_AUDIO_F32, m->channels, rate};
     m->stream = SDL_OpenAudioDeviceStream(m->open_id, &spec, sdl_pull, m);
     if (!m->stream) {
-        rt_log("audio: no output device (%s): mixing without sound", SDL_GetError());
+        rt_log("audio: no output device (%s): retrying in the background", SDL_GetError());
+        m->open_id = 0;
+        m->watch_ver = cfg_version();
+        output_worker_start(m);
         return;
     }
     SDL_AudioSpec dev = {0};
     output_timing(m, &dev);
     if (!SDL_ResumeAudioStreamDevice(m->stream)) {
-        rt_log("audio: starting the output failed (%s): mixing without sound", SDL_GetError());
+        rt_log("audio: starting the output failed (%s): retrying in the background", SDL_GetError());
         SDL_DestroyAudioStream(m->stream);
         m->stream = NULL;
+        m->open_id = 0;
+        m->watch_ver = cfg_version();
+        output_worker_start(m);
         return;
     }
-    m->device_ok = 1;
+    atomic_store_explicit(&m->device_ok, 1, memory_order_release);
     output_log(m, "opened", &dev);
     m->watch_ver = cfg_version();
     if (!device_is_default(want)) output_worker_start(m);   // watches the chosen device from the start
@@ -369,13 +378,36 @@ static void output_open(Mixer *m, int rate) {
 
 // Moves the output to device `id` with the same spec; SDL converts to the device's own format and channels.
 static void output_switch(Mixer *m, SDL_AudioDeviceID id) {
+    int recovering = !m->stream;
     SDL_AudioSpec spec = {SDL_AUDIO_F32, m->channels, m->rate};
     SDL_AudioStream *s = SDL_OpenAudioDeviceStream(id, &spec, sdl_pull, m);   // opens paused: no callback yet
     if (!s) {
-        const char *name = SDL_GetAudioDeviceName(id);
-        rt_log("audio: opening device '%s' failed (%s): the output stays where it was", name ? name : "?",
-               SDL_GetError());
+        if (!recovering || m->failed_id != id) {
+            const char *name = SDL_GetAudioDeviceName(id);
+            rt_log("audio: opening device '%s' failed (%s): %s", name ? name : "?", SDL_GetError(),
+                   recovering ? "retrying in the background" : "the output stays where it was");
+        }
         m->failed_id = id;   // not tried again until the setting or the device list leads elsewhere
+        return;
+    }
+    if (recovering) {
+        m->ready = 0;
+        atomic_store_explicit(&m->pulled_ns, 0, memory_order_release);
+        m->stream = s;
+        SDL_AudioSpec dev = {0};
+        output_timing(m, &dev);
+        if (!SDL_ResumeAudioStreamDevice(s)) {
+            if (m->failed_id != id)
+                rt_log("audio: starting the output failed (%s): retrying in the background", SDL_GetError());
+            m->failed_id = id;
+            SDL_DestroyAudioStream(s);
+            m->stream = NULL;
+            return;
+        }
+        m->open_id = id;
+        m->failed_id = 0;
+        atomic_store_explicit(&m->device_ok, 1, memory_order_release);
+        output_log(m, "opened", &dev);
         return;
     }
     SDL_DestroyAudioStream(m->stream);   // closes the old device; returns once its callback has finished
@@ -396,13 +428,14 @@ static void output_worker(void *p) {
     Mixer *m = p;
     while (!atomic_load(&m->worker_quit)) {
         const char *want = cfg_get("TOTK_AUDIO_DEVICE");
-        int found;
+        int found, recovering = !m->stream;
         SDL_AudioDeviceID id = device_pick(want, &found);
-        if (id != m->open_id && id != m->failed_id) {
-            if (!found) rt_log("audio: TOTK_AUDIO_DEVICE '%s' is not connected: switching to the system default", want);
+        if (recovering || (id != m->open_id && id != m->failed_id)) {
+            if (!recovering && !found)
+                rt_log("audio: TOTK_AUDIO_DEVICE '%s' is not connected: switching to the system default", want);
             output_switch(m, id);
         }
-        if (id == m->open_id) m->failed_id = 0;
+        if (!recovering && id == m->open_id) m->failed_id = 0;
         plat_event_wait_ns(&m->wake, 1000000000ull);
     }
 }
@@ -425,8 +458,9 @@ static void output_watch(Mixer *m) {
 
 int64_t audio_mixer_pace_ns(AudioRenderer *r, uint64_t now) {
     Mixer *m = r->mixer;
-    if (m && m->device_ok) output_watch(m);
-    if (!m || !m->device_ok || !atomic_load_explicit(&m->playing, memory_order_acquire)) return -1;
+    if (m && m->audio_init) output_watch(m);
+    if (!m || !atomic_load_explicit(&m->device_ok, memory_order_acquire) ||
+        !atomic_load_explicit(&m->playing, memory_order_acquire)) return -1;
     uint64_t pulled = atomic_load_explicit(&m->pulled_ns, memory_order_acquire);
     if (!pulled || (now > pulled && now - pulled > __atomic_load_n(&m->stall_ns, __ATOMIC_RELAXED))) return -1;
     uint64_t have = atomic_load(&m->wr) - atomic_load_explicit(&m->rd, memory_order_acquire);
@@ -438,9 +472,10 @@ int64_t audio_mixer_pace_ns(AudioRenderer *r, uint64_t now) {
 
 // Render thread only.
 static void output_push(Mixer *m, const float *out, int frames) {
+    if (!atomic_load_explicit(&m->device_ok, memory_order_acquire)) return;
     const int oc = m->channels;
     uint64_t wr = atomic_load(&m->wr), rd = atomic_load_explicit(&m->rd, memory_order_acquire);
-    if (m->device_ok && wr + (uint64_t)frames - rd > RING_FRAMES) {   // device stalled: drop this frame
+    if (wr + (uint64_t)frames - rd > RING_FRAMES) {   // device stalled: drop this frame
         atomic_fetch_add(&m->overruns, 1);
         return;
     }
@@ -449,7 +484,6 @@ static void output_push(Mixer *m, const float *out, int frames) {
         memcpy(&m->ring[oc * k], &out[oc * i], (size_t)oc * sizeof(float));
     }
     atomic_store_explicit(&m->wr, wr + (uint64_t)frames, memory_order_release);
-    if (!m->device_ok) atomic_store(&m->rd, wr + (uint64_t)frames);   // no device: the ring only keeps the latest frames
 }
 
 // TOTK_AUDIO_DUMP=<path>: the sink mix before the clamp as raw interleaved float32 stereo, and every 5 s one log line with
@@ -565,10 +599,9 @@ void audio_mixer_close(AudioRenderer *r) {
         plat_event_set(&m->wake);
         plat_thread_join(m->worker);
     }
-    if (m->stream) {   // destroying the stream closes the device and waits for the callback to finish
+    if (m->stream)   // destroying the stream closes the device and waits for the callback to finish
         SDL_DestroyAudioStream(m->stream);
-        SDL_QuitSubSystem(SDL_INIT_AUDIO);
-    }
+    if (m->audio_init) SDL_QuitSubSystem(SDL_INIT_AUDIO);
     for (int i = 0; i < m->nsplit; i++) free(m->split[i].ids);
     for (int i = 0; i < r->param.effect_count; i++) {
         audio_reverb_free(m->effect[i].reverb);
