@@ -378,17 +378,42 @@ static void output_switch(Mixer *m, SDL_AudioDeviceID id) {
         m->failed_id = id;   // not tried again until the setting or the device list leads elsewhere
         return;
     }
-    SDL_DestroyAudioStream(m->stream);   // closes the old device; returns once its callback has finished
+    SDL_AudioStream *old = m->stream;
+    // Pause waits for the old device's callback. Keep its stream for rollback, without allowing two callbacks
+    // to consume the single-consumer ring when the new device starts.
+    if (!SDL_PauseAudioStreamDevice(old)) {
+        rt_log("audio: pausing the previous output failed (%s): the output stays where it was", SDL_GetError());
+        SDL_DestroyAudioStream(s);
+        m->failed_id = id;
+        return;
+    }
+    int ready = m->ready, period = m->period, target = __atomic_load_n(&m->target, __ATOMIC_RELAXED);
+    uint64_t stall = __atomic_load_n(&m->stall_ns, __ATOMIC_RELAXED);
+    uint64_t pulled = atomic_load_explicit(&m->pulled_ns, memory_order_acquire);
     m->stream = s;
-    m->open_id = id;
-    m->failed_id = 0;
     // No callback runs until the resume: its prefill starts over, and the render thread paces by its timer (pulled_ns
     // 0) until the new device asks for audio. The ring and the game go on; ring_pull trims what piled up meanwhile.
     m->ready = 0;
     atomic_store_explicit(&m->pulled_ns, 0, memory_order_release);
     SDL_AudioSpec dev = {0};
     output_timing(m, &dev);
-    if (!SDL_ResumeAudioStreamDevice(s)) rt_log("audio: starting the output failed (%s)", SDL_GetError());
+    if (!SDL_ResumeAudioStreamDevice(s)) {
+        rt_log("audio: starting output device %u failed (%s): restoring the previous output", id, SDL_GetError());
+        SDL_DestroyAudioStream(s);
+        m->stream = old;
+        m->ready = ready;
+        m->period = period;
+        __atomic_store_n(&m->target, target, __ATOMIC_RELAXED);
+        __atomic_store_n(&m->stall_ns, stall, __ATOMIC_RELAXED);
+        atomic_store_explicit(&m->pulled_ns, pulled, memory_order_release);
+        m->failed_id = id;
+        if (!SDL_ResumeAudioStreamDevice(old))
+            rt_log("audio: restoring the previous output failed (%s): mixing without sound", SDL_GetError());
+        return;
+    }
+    SDL_DestroyAudioStream(old);
+    m->open_id = id;
+    m->failed_id = 0;
     output_log(m, "switched to", &dev);
 }
 
