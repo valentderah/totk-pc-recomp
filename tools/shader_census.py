@@ -31,8 +31,6 @@ import time
 from collections import defaultdict
 from pathlib import Path
 
-import lz4.block
-
 ROOT = Path(__file__).resolve().parent.parent
 XLATE = ROOT / 'build' / 'xlate' / ('totk_xlate.exe' if os.name == 'nt' else 'totk_xlate')
 SPIRV_VAL = Path(r'C:\msys64\ucrt64\bin\spirv-val.exe') if os.name == 'nt' else Path(shutil.which('spirv-val') or '/usr/bin/spirv-val')
@@ -153,6 +151,8 @@ def sharcb_shaders(data, rejected):
 
 def nso_image(path):
     """The decompressed text, rodata and data segments of an NSO, concatenated (enough to find embedded BNSH files)."""
+    import lz4.block
+
     raw = path.read_bytes()
     if raw[:4] != b'NSO0':
         raise ValueError(f'{path} is not an NSO')
