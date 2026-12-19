@@ -1279,7 +1279,7 @@ static Dir *dir_of(uint64_t h) {
 }
 
 // The argument checks are the sdk's (DirectoryAccessor::Read): max 0 reads nothing, a negative one is refused.
-static uint32_t read_directory(int64_t *count, DirectoryEntry *out, uint64_t h, int64_t max) {
+static uint32_t read_directory_locked(int64_t *count, DirectoryEntry *out, uint64_t h, int64_t max) {
     Dir *d = dir_of(h);
     if (!d) return FS_R_INVALID_ARGUMENT;
     if (!count || (!out && max)) return FS_R_NULLPTR;
@@ -1301,7 +1301,7 @@ static uint32_t read_directory(int64_t *count, DirectoryEntry *out, uint64_t h, 
 
 // All the entries the handle lists, wherever its reads stand: the sdk's RomFS directory counts from its first
 // position (its GetEntryCount reads a copy of it).
-static uint32_t entry_count(int64_t *out, uint64_t h) {
+static uint32_t entry_count_locked(int64_t *out, uint64_t h) {
     Dir *d = dir_of(h);
     if (!d) return FS_R_INVALID_ARGUMENT;
     if (!out) return FS_R_NULLPTR;
@@ -1311,10 +1311,26 @@ static uint32_t entry_count(int64_t *out, uint64_t h) {
     return 0;
 }
 
-static void close_directory(uint64_t h) {
-    if (h < DIR_BASE || h >= DIR_BASE + NDIRS || !dirs[h - DIR_BASE].used)
-        rt_fatal("fs: close of invalid directory handle %#llx", (unsigned long long)h);
+static uint32_t read_directory(int64_t *count, DirectoryEntry *out, uint64_t h, int64_t max) {
     plat_mutex_lock(&lock);
+    uint32_t result = read_directory_locked(count, out, h, max);
+    plat_mutex_unlock(&lock);
+    return result;
+}
+
+static uint32_t entry_count(int64_t *out, uint64_t h) {
+    plat_mutex_lock_shared(&lock);
+    uint32_t result = entry_count_locked(out, h);
+    plat_mutex_unlock_shared(&lock);
+    return result;
+}
+
+static void close_directory(uint64_t h) {
+    plat_mutex_lock(&lock);
+    if (!dir_of(h)) {
+        plat_mutex_unlock(&lock);
+        rt_fatal("fs: close of invalid directory handle %#llx", (unsigned long long)h);
+    }
     Dir d = dirs[h - DIR_BASE];
     dirs[h - DIR_BASE] = (Dir){0};
     plat_mutex_unlock(&lock);
