@@ -78,9 +78,19 @@ void rt_patches_init(void) {
         const char *e = cfg_get(sets[i].env);
         // a set with a row in the settings table takes its default from there; the generated default serves the rest
         rt_patch_on[i] = (uint8_t)(cfg_meta(sets[i].env) ? cfg_bool(sets[i].env) : e && *e ? strcmp(e, "0") != 0 : sets[i].on);
-        n += (size_t)snprintf(list + n, sizeof list - n, "%s%s %s", i ? ", " : "", sets[i].name,
-                              rt_patch_on[i] ? "on" : "off");
-        if (n >= sizeof list) n = sizeof list - 1;
+        // Flush between entries so a large mod list never leaves a partial name or hides later switches.
+        const char *state = rt_patch_on[i] ? "on" : "off";
+        size_t len = strlen(sets[i].name) + 1 + strlen(state);
+        if (n && n + 2 + len >= sizeof list) {
+            rt_log("patches: %s", list);
+            n = 0;
+        }
+        if (len >= sizeof list) {
+            rt_log("patches: %s %s", sets[i].name, state);
+            list[0] = 0;
+            continue;
+        }
+        n += (size_t)snprintf(list + n, sizeof list - n, "%s%s %s", n ? ", " : "", sets[i].name, state);
     }
     rt_log("patches: %s (page %#llx)", list, RT_PATCH_PAGE);
     rt_patch_picks();   // a set the environment switched on runs at its sites, unranked
