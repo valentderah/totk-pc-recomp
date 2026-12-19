@@ -2129,13 +2129,16 @@ void vk_dlaa_pass(VkExec *ex) {
 }
 
 // TOTK_DLSS, read at each present (the menu switches it live): the scene size of the mode (resolution.c) and the
-// texture bias that goes with it while the upscaler runs. DLSS takes NVIDIA's log2(scene / output); FSR 3.1 and FSR 4
-// take AMD's log2(scene / output) - 1 (FidelityFX FSR 3 upscaler docs, "Mipmap biasing"), so -1 also in place. The
-// bias follows the mode and the upscaler going on or off; the engine is fixed for the run.
+// texture bias that goes with it while the upscaler runs. DLSS below native takes NVIDIA's log2(scene / output) - 1
+// (DLSS Programming Guide 310.6, 3.5), the -1 from TOTK_DLSS_LOD_BIAS (-1 to 0: the guide's range for scenes that
+// flicker); dlaa keeps the game's bias. FSR 3.1 and FSR 4 take AMD's log2(scene / output) - 1 (FidelityFX FSR 3
+// upscaler docs, "Mipmap biasing"), so -1 also in place. The bias follows the settings and the upscaler going on or
+// off; the engine is fixed for the run.
 static void dlss_mode(void) {
     static char mode[32];
     static unsigned seen;   // the cfg_version read, + 1 (0: never); the present thread alone
     static float bias;   // what the material samplers have (vk_texture.c starts at 0)
+    static float dlss_extra;   // TOTK_DLSS_LOD_BIAS
     unsigned v = cfg_version();
     if (seen != v + 1) {
         seen = v + 1;
@@ -2144,10 +2147,15 @@ static void dlss_mode(void) {
             snprintf(mode, sizeof mode, "%s", m);
             res_dlss_mode(m);
         }
+        dlss_extra = (float)fmin(0.0, fmax(-1.0, cfg_double("TOTK_DLSS_LOD_BIAS")));
     }
     float b = 0.0f;
     int e = vk_upscaler_engine();
-    if (dl_active()) b = res_dlss_lod_bias() - (e == UPSCALER_FSR3 || e == UPSCALER_FSR4 ? 1.0f : 0.0f);
+    if (dl_active()) {
+        b = res_dlss_lod_bias();
+        if (e == UPSCALER_FSR3 || e == UPSCALER_FSR4) b -= 1.0f;
+        else if (b < 0) b += dlss_extra;
+    }
     if (b != bias) bias = b, vk_sampler_dlss_bias(b);
 }
 

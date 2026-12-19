@@ -129,6 +129,7 @@ static const char *const known[] = {
     "DLSS",
     "DLSS_CHAR_MASK",
     "DLSS_FIXED_EXPOSURE",
+    "DLSS_LOD_BIAS",
     "DLSS_PRESET",
     "DLSS_REACTIVE",
     "DRAWCUT",
@@ -505,6 +506,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"DLSS_PRESET", "display"},
     {"DLSS_CHAR_MASK", "display"},
     {"DLSS_FIXED_EXPOSURE", "display"},
+    {"DLSS_LOD_BIAS", "display"},
     {"DLAA_EFFECTS_AFTER", "display"},
     {"REFLEX", "display"},
     {"FXAA", "display"},
@@ -706,6 +708,7 @@ static const CfgMeta metas[] = {
     {"FSR_SHARPNESS", "80", "0..100", LIVE},   // vk_dlaa.c fsr_evaluate
     {"DLSS_PRESET", "default", "default|k|j", LIVE},
     {"DLSS_FIXED_EXPOSURE", "0", "0|1", LIVE},
+    {"DLSS_LOD_BIAS", "-1", "-1..0", LIVE},   // vk_dlaa.c dlss_mode
     {"DLAA_EFFECTS_AFTER", "0", "0|1", LIVE},
     {"DLSS_CHAR_MASK", "65", "0|35|65|100", LIVE},
     {"REFLEX", "off", "off|auto|on|boost", RESTART},
