@@ -324,6 +324,8 @@ static void advance_voice(AudioRenderer *r, ServerVoice *v) {
     uint64_t samples = audio_voice_consumed(r, v, (int)r->param.sample_count);
     while (samples && v->valid[v->index]) {
         AudrenWaveBuffer *b = &v->buffers[v->index];
+        // skip_empty leaves an endless empty loop queued until a flush or stop. It cannot consume samples.
+        if (audio_buffer_empty(b)) break;
         uint64_t length = (uint64_t)(b->end - b->start), left = length - v->offset;
         uint64_t step = samples < left ? samples : left;
         v->offset += step;
