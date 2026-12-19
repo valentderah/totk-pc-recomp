@@ -14,7 +14,7 @@
 
 typedef struct { const char *lang; const char *const *text; } Row;
 
-// The language names are the same in every row.
+// Use native names where the menu has glyphs. Arabic uses each catalog's name for the language.
 #define LANG_NAMES \
     [UI_MENU_LANGNAME_EN] = "English", [UI_MENU_LANGNAME_JA] = "日本語", [UI_MENU_LANGNAME_FR] = "Français", \
     [UI_MENU_LANGNAME_DE] = "Deutsch", [UI_MENU_LANGNAME_IT] = "Italiano", [UI_MENU_LANGNAME_ES] = "Español", \
@@ -40,6 +40,7 @@ typedef struct { const char *lang; const char *const *text; } Row;
 #define FFX_FILES "amd_fidelityfx_loader_vk.dll, amd_fidelityfx_upscaler_vk.dll"
 
 static const char *const text_en[UI_TEXT_COUNT] = {
+    [UI_MENU_LANGNAME_AR] = "Arabic",
     SWKBD("Text entry", "Enter a name", "Horse", "OK", "Cancel", "Controller: A = OK, B = Cancel"),
     // The SDL text entry draws with SDL's ASCII debug font, so these three exist in English only (the other rows fall
     // back to it).
@@ -762,6 +763,7 @@ static const char *const text_en[UI_TEXT_COUNT] = {
 };
 
 static const char *const text_ru[UI_TEXT_COUNT] = {
+    [UI_MENU_LANGNAME_AR] = "Арабский",
     SWKBD("Ввод текста", "Введите имя", "Лошадь", "ОК", "Отмена", "Контроллер: A — ОК, B — отмена"),
 
     [UI_MENU_TITLE] = "Настройки",
@@ -1488,6 +1490,7 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
 };
 
 static const char *const text_pt_br[UI_TEXT_COUNT] = {
+    [UI_MENU_LANGNAME_AR] = "Árabe",
     SWKBD("Inserir texto", "Insira um nome", "Cavalo", "OK", "Cancelar", "Controle: A = OK, B = Cancelar"),
 
     [UI_MENU_TITLE] = "Configurações",
@@ -2254,6 +2257,7 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
 // when the menu language is zh-Hans (ui_text.h menu_text). The rows are fixed width, so the strings stay close to the
 // English length; an id without a Chinese entry falls back to English.
 static const char *const text_zh_hans[UI_TEXT_COUNT] = {
+    [UI_MENU_LANGNAME_AR] = "阿拉伯语",
     SWKBD("文字输入", "请输入名字", "马儿", "确定", "取消", "手柄：A 确定，B 取消"),
 
     [UI_MENU_TITLE] = "设置",
@@ -3053,6 +3057,7 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
 
 // German
 static const char *const text_de[UI_TEXT_COUNT] = {
+    [UI_MENU_LANGNAME_AR] = "Arabisch",
     SWKBD("Texteingabe", "Gib einen Namen ein", "Pferd", "OK", "Abbrechen", "Controller: A = OK, B = Abbrechen"),
 
     [UI_MENU_TITLE] = "Einstellungen",
@@ -4026,6 +4031,7 @@ static const char *const text_de[UI_TEXT_COUNT] = {
 
 // French
 static const char *const text_fr[UI_TEXT_COUNT] = {
+    [UI_MENU_LANGNAME_AR] = "Arabe",
     SWKBD("Saisie de texte", "Entrez un nom", "Cheval", "OK", "Annuler", "Manette : A = OK, B = Annuler"),
 
     [UI_MENU_TITLE] = "Paramètres",
@@ -5022,6 +5028,7 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
 
 // Spanish
 static const char *const text_es[UI_TEXT_COUNT] = {
+    [UI_MENU_LANGNAME_AR] = "Árabe",
     SWKBD("Introducir texto", "Introduce un nombre", "Caballo", "Aceptar", "Cancelar", "Mando: A = Aceptar, B = Cancelar"),
 
     [UI_MENU_TITLE] = "Ajustes",
@@ -6002,6 +6009,7 @@ static const char *const text_es[UI_TEXT_COUNT] = {
 
 // Italian
 static const char *const text_it[UI_TEXT_COUNT] = {
+    [UI_MENU_LANGNAME_AR] = "Arabo",
     SWKBD("Inserimento testo", "Inserisci un nome", "Cavallo", "OK", "Annulla", "Controller: A = OK, B = Annulla"),
 
     [UI_MENU_TITLE] = "Impostazioni",
@@ -6983,6 +6991,7 @@ static const char *const text_it[UI_TEXT_COUNT] = {
 
 // Dutch
 static const char *const text_nl[UI_TEXT_COUNT] = {
+    [UI_MENU_LANGNAME_AR] = "Arabisch",
     SWKBD("Tekstinvoer", "Voer een naam in", "Paard", "OK", "Annuleren", "Controller: A = OK, B = Annuleren"),
 
     [UI_MENU_TITLE] = "Instellingen",
@@ -7946,6 +7955,7 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
 
 // Japanese
 static const char *const text_ja[UI_TEXT_COUNT] = {
+    [UI_MENU_LANGNAME_AR] = "アラビア語",
     SWKBD("文字入力", "名前を入力してください", "ウマ", "OK", "キャンセル", "コントローラー: A = OK、B = キャンセル"),
 
     [UI_MENU_TITLE] = "設定",
@@ -8758,6 +8768,7 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
 
 // Korean
 static const char *const text_ko[UI_TEXT_COUNT] = {
+    [UI_MENU_LANGNAME_AR] = "아랍어",
     SWKBD("문자 입력", "이름을 입력하세요", "말", "확인", "취소", "컨트롤러: A 확인, B 취소"),
 
     [UI_MENU_TITLE] = "설정",
@@ -9574,6 +9585,7 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
 // Vietnamese: the software keyboard and the whole menu, so the menu and the overlay read Vietnamese when the menu
 // language is vi (ui_text.h menu_text). An id without a Vietnamese entry falls back to English.
 static const char *const text_vi[UI_TEXT_COUNT] = {
+    [UI_MENU_LANGNAME_AR] = "Tiếng Ả Rập",
     SWKBD("Nhập văn bản", "Nhập một cái tên", "Ngựa", "OK", "Hủy", "Tay cầm: A = OK, B = Hủy"),
 
     [UI_MENU_TITLE] = "Cài đặt",
@@ -10327,7 +10339,7 @@ int ui_text_game_langs(int game_version, UiGameLang *out, int max) {
         {"it", UI_MENU_LANGNAME_IT, 0}, {"es", UI_MENU_LANGNAME_ES, 0}, {"es-419", UI_MENU_LANGNAME_ES_419, 0},
         {"pt-BR", UI_MENU_LANGNAME_PT_BR, 143}, {"nl", UI_MENU_LANGNAME_NL, 0}, {"ru", UI_MENU_LANGNAME_RU, 0},
         {"zh-Hans", UI_MENU_LANGNAME_ZH_HANS, 0}, {"zh-Hant", UI_MENU_LANGNAME_ZH_HANT, 0},
-        {"ko", UI_MENU_LANGNAME_KO, 0},
+        {"ko", UI_MENU_LANGNAME_KO, 0}, {"ar", UI_MENU_LANGNAME_AR, 143},
     };
     int n = 0;
     for (size_t i = 0; i < sizeof all / sizeof *all && n < max; i++)

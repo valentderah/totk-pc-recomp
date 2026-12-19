@@ -27,14 +27,18 @@ HARNESS = r'''
 const int rt_game_version = 143;
 static char index_test[2400];
 static const char *hud_test="16:9", *override_test;
-static int spawns;
+static const char *language="";
+static int spawns, file_checks;
 static char args_test[24][2400];
 const char *cfg_get(const char *key) {
     if (!strcmp(key,"TOTK_ROMFS_INDEX")) return index_test;
     if (!strcmp(key,"TOTK_ROMFS_PATCHES")) return override_test;
     return NULL;
 }
-const char *cfg_value(const char *key) { return !strcmp(key,"TOTK_HUD_WIDTH") ? hud_test : ""; }
+const char *cfg_value(const char *key) {
+    if (!strcmp(key,"TOTK_LANG")) return language;
+    return !strcmp(key,"TOTK_HUD_WIDTH") ? hud_test : "";
+}
 // Fixed aliases; cfg_probe independently checks the real canonicalization algorithm.
 int cfg_shape_size(unsigned w,unsigned h,unsigned out[2]) {
     if (w*9ull==h*16ull) return 0;
@@ -44,7 +48,7 @@ int cfg_shape_size(unsigned w,unsigned h,unsigned out[2]) {
     return 1;
 }
 int res_wants_wide_overlay(const unsigned out[2]) { return out[0]*9ull!=out[1]*16ull; }
-int plat_file_exists(const char *p) { struct stat s; return !stat(p,&s) && S_ISREG(s.st_mode); }
+int plat_file_exists(const char *p) { struct stat s; file_checks++; return !stat(p,&s) && S_ISREG(s.st_mode); }
 uint8_t *plat_file_read(const char *p,uint64_t *size) {
     FILE *f=fopen(p,"rb"); if (!f) return NULL;
     fseek(f,0,SEEK_END); *size=ftell(f); rewind(f);
@@ -79,6 +83,22 @@ static void output_ends(const char *suffix) {
 int main(int argc,char **argv) {
     assert(argc==2); char base[2400],name[128];
     snprintf(base,sizeof base,"%s/selection",argv[1]);
+    snprintf(index_test,sizeof index_test,"%s/romfs-index.bin",base);
+    language="ar";
+    assert(!romfs_arabic_installed() && !romfs_arabic_available());  // absent
+    snprintf(index_test,sizeof index_test,"%s/partial/romfs-index.bin",argv[1]);
+    assert(!romfs_arabic_installed() && !romfs_arabic_available());  // manifest alone
+    snprintf(index_test,sizeof index_test,"%s/complete/romfs-index.bin",argv[1]);
+    assert(romfs_arabic_installed() && !romfs_folders_can_prepare());
+    assert(!romfs_folders_prepare(5120,2160,NULL) && !spawns);
+    override_test="0"; assert(!romfs_arabic_installed() && !romfs_arabic_available()); override_test=NULL;
+    file_checks=0;
+    language="en-US"; assert(!romfs_arabic_installed());
+    language="ja"; assert(!romfs_arabic_installed());
+    language=""; assert(!romfs_arabic_installed());
+    assert(!file_checks);
+    // The menu offers Arabic by the pack alone, before lang = ar is set.
+    assert(romfs_arabic_available()); language="en-US"; assert(romfs_arabic_available()); language="";
     snprintf(index_test,sizeof index_test,"%s/romfs-index.bin",base);
     assert(selected_shape(base,"romfs-patches",5120,2160,name,sizeof name,1));
     assert(!strcmp(name,"romfs-patches-2560x1080-hud16x9")); // selected canonical beats exact full
@@ -153,7 +173,8 @@ def production_functions():
     """
     source = (ROOT / 'runtime/romfs.c').read_text()
     names = ('need', 'hud_suffix', 'shaped_name', 'selected_shape', 'index_path', 'index_folder',
-             'shaped_folder_ready', 'romfs_shaped_ready', 'romfs_shaped_prompts_ready', 'prepare_tools',
+             'arabic_pack', 'arabic_folder', 'romfs_arabic_installed', 'romfs_arabic_available', 'shaped_folder_ready',
+             'romfs_shaped_ready', 'romfs_shaped_prompts_ready', 'prepare_tools',
              'plain_folder_ready', 'romfs_folders_missing', 'romfs_folders_can_prepare', 'shape_was_started',
              'shape_spawn', 'romfs_folders_prepare')
     state = re.findall(r'(?m)^static [^;\n]*\bshape_(?:started|lock)[^;\n]*;', source)
@@ -190,7 +211,15 @@ def main():
             manifest = folder / 'selection' / name / 'manifest.tsv'
             manifest.parent.mkdir(parents=True, exist_ok=True)
             manifest.write_text('# synthetic\n')
-        generation = folder / 'generation'
+        for install in ('partial', 'complete'):
+            pack = folder / install / 'arabic/romfs-patches'
+            pack.mkdir(parents=True)
+            (pack / 'manifest.tsv').write_text('# synthetic\n')
+        pack = folder / 'complete/arabic/romfs-patches'
+        for name in ('Mals/USen.Product.142.sarc.zs', 'Font/Font.Nin_NX_NVN.bfarc.zs',
+                     'UI/LayoutArchive/Common.Product.140.Nin_NX_NVN.blarc.zs'):
+            (pack / name).parent.mkdir(parents=True)
+            (pack / name).touch()
         for install, prompts in ((folder / 'generation', ('romfs-patches-pc', 'romfs-patches-xbox')),
                                  (folder / 'sixteen', ())):   # an older setup's install without the prompts' folders
             for name in ('build-cache', 'romfs', 'tools', *prompts):

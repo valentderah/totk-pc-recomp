@@ -108,6 +108,7 @@ const char *ov_language(void) {
                                         "en-GB", "fr-CA", "es-419", "zh-Hans", "zh-Hant", "pt-BR"};
     const char *code = cfg_get("TOTK_LANG");   // no fixed default: TOTK_LOCALE or the Windows user locale decides when unset
     if (code && *code) {
+        if (!strcmp(code, "ar")) return "en-US";  // The optional Arabic pack replaces USen.
         if (!strcmp(code, "zh-CN")) return "zh-Hans";
         if (!strcmp(code, "zh-TW")) return "zh-Hant";
         if (!strcmp(code, "pt-BR") && !RT_V143) return "en-GB";

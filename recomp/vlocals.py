@@ -60,7 +60,7 @@ PLAIN = ('\n    const unsigned VMASK = 0; u128 *const vr = c->v; unsigned vd_ = 
 
 # The function heads of recomp/gen.py fn_head.
 FN = re.compile(r'^(?:static )?void (?:f|fb)_[0-9a-f]+\(Cpu \*c_\) \{ Cpu \*const c = rt_cpu_rebase\(c_\);$', re.M)
-CALL = re.compile(r'\b(?:f|fb)_[0-9a-f]+\(c\);|\brt_dispatch\(c\);|\brt_(?:svc|udf|brk|spin_gate)\(c,[^;]*;')
+CALL = re.compile(r'\b(?:f|fb)_[0-9a-f]+\(c\);|\brt_dispatch\(c\);|\brt_(?:svc|udf|brk|spin_gate|arabic)\(c,[^;]*;')
 RET = re.compile(r'(?:__attribute__\(\(musttail\)\)\s*)?\breturn\b[^;]*;')
 RET_BLOCK = re.compile(r'(\{ [^{}]*?(?:__attribute__\(\(musttail\)\) )?return\b[^;]*; \})')
 LANE = re.compile(r'\(\((\w+) \*\)&c->v\[')
