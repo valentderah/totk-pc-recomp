@@ -2326,6 +2326,19 @@ failed:
 
 static double now_ms(void) { return (double)plat_now_ns() / 1e6; }
 
+// A graphics pipeline is the fast link of its four stage libraries and nothing more, at boot (the prebuild) and during
+// play alike; the optimised build never replaces it. A recorded pipeline then costs a library lookup and a link instead
+// of a full compile: on the AMD integrated GPU the numbers come from the prebuild of 6122 pipelines drops from about
+// 37 s to 2.9 s, and the frames it feeds render the same, because the game is bound by its submits and not by the
+// optimised codegen. What it saves depends on how much of a start is spent compiling: on an
+// NVIDIA card with a warm pipeline cache the start was about 1.2 s slower with it, so it is off by default.
+// TOTK_PIPE_FAST_ONLY=1 (pipe_fast_only, Advanced) turns it on.
+static int fast_only(void) {
+    static int v = -1;
+    if (v < 0) v = cfg_bool("TOTK_PIPE_FAST_ONLY");   // a restart setting: the value is fixed for the session
+    return v;
+}
+
 // Caller holds P.lock.
 static void prebuild_report(void) {
     rt_log("vk_pipeline: prebuild done: %u built, %u failed, %u asked for by a draw first; %.0f ms after the device was "
@@ -2372,32 +2385,43 @@ static void pipe_worker(void *arg) {
         }
         // Step 1 for a job a draw waits for: its stage libraries and the fast link. Step 2, the optimised build, goes to
         // the head of the low queue, so a burst of new pipelines gets every fast link before any optimised build.
-        if (P.gpl && (!j->prebuild || j->demanded) && !j->p->info.pipeline && !j->p->fast_tried && j->p->lay) {
+        int linked = 0;   // TOTK_PIPE_FAST_ONLY: the job ends with the fast link, no optimised build behind it
+        // A draw that waited for this pipeline can have linked it while the job stood in a queue (graphics). The link is
+        // the whole build under the setting, so the job ends there instead of compiling the pipeline that replaces it.
+        if (fast_only() && j->p->info.pipeline) linked = 1;
+        if (!linked && P.gpl && (!j->prebuild || j->demanded || fast_only()) && !j->p->info.pipeline &&
+            !j->p->fast_tried && j->p->lay) {
             int final;
             VkPipeline f = gpl_link(&j->s, &j->k, j->p->lay, 1, &final);   // releases P.lock while building
             j->p->fast_tried = 1;
             if (f && !j->p->info.pipeline) {
                 j->p->fast = j->p->info.pipeline = f, P.g.wlinks++;
                 plat_cond_broadcast(&done_cv);
-                j->low = 1, j->worker = -1, P.g.requeued++;
-                j->prev = NULL, j->next = A.low;
-                if (A.low) A.low->prev = j;
-                else A.low_tail = j;
-                A.low = j;
-                A.low_running -= lowrun;
-                continue;
+                linked = 1;
+                if (!fast_only()) {
+                    j->low = 1, j->worker = -1, P.g.requeued++;
+                    j->prev = NULL, j->next = A.low;
+                    if (A.low) A.low->prev = j;
+                    else A.low_tail = j;
+                    A.low = j;
+                    A.low_running -= lowrun;
+                    continue;
+                }
             } else if (f) {
                 vkDestroyPipeline(P.device, f, NULL);
             }
         }
-        plat_mutex_unlock(&P.lock);
-        VkPipeline pipe = create_graphics(&j->s, &j->k, j->l, j->fs_off);
-        plat_mutex_lock(&P.lock);
-        if (pipe || !j->p->fast) j->p->info.pipeline = pipe;   // a failed optimised build keeps the fast-linked one
-        if (pipe && j->p->fast) P.g.swaps++;
+        VkPipeline pipe = VK_NULL_HANDLE;
+        if (!linked) {
+            plat_mutex_unlock(&P.lock);
+            pipe = create_graphics(&j->s, &j->k, j->l, j->fs_off);
+            plat_mutex_lock(&P.lock);
+            if (pipe || !j->p->fast) j->p->info.pipeline = pipe;   // a failed optimised build keeps the fast-linked one
+            if (pipe && j->p->fast) P.g.swaps++;
+        }
         j->p->building = 0;
         j->p->job = NULL;
-        if (pipe) {
+        if (linked || pipe) {
             P.stats.graphics++, P.stats.async_built++;
             if (!j->prebuild) keys_note(&j->s);
         } else {
@@ -2405,7 +2429,7 @@ static void pipe_worker(void *arg) {
             rt_log("vk_pipeline: graphics pipeline not built: pipeline creation failed");
         }
         if (j->prebuild) {
-            if (pipe) K.built++;
+            if (linked || pipe) K.built++;
             else K.failed++;
             K.promoted += j->demanded;
             if (!--K.left && !K.loading) prebuild_report();
@@ -2413,7 +2437,7 @@ static void pipe_worker(void *arg) {
         A.low_running -= lowrun;
         if (!--A.inflight) plat_cond_broadcast(&A.idle);
         plat_cond_broadcast(&done_cv);
-        if (pipe && (!j->prebuild || j->demanded)) perf_count(PERF_CNT_PIPE_ASYNC);   // a draw waited for it
+        if ((linked || pipe) && (!j->prebuild || j->demanded)) perf_count(PERF_CNT_PIPE_ASYNC);   // a draw waited
         free(j);
     }
     return;
@@ -2457,6 +2481,9 @@ static void workers_drain(void) {
 
 void vk_pipeline_async_enable(void) {
     U.on = strcmp(cfg_value("TOTK_PIPE_WAIT"), "draw") != 0;
+    if (fast_only())
+        rt_log("vk_pipeline: fast link only (TOTK_PIPE_FAST_ONLY=0 builds the optimised pipelines instead): a graphics "
+               "pipeline is the fast link of its stage libraries, the optimised build never replaces it");
     const char *e = cfg_get("TOTK_PIPE_SYNC");
     if (e && *e && strcmp(e, "0")) return;
     A.on = 1;
@@ -2719,14 +2746,26 @@ static void warm_builder(void *arg) {
         else A.low_tail = NULL;
         j->next = j->prev = NULL;
         j->low = 0;                    // not on a pool thread: promote() has nothing to raise
-        plat_mutex_unlock(&P.lock);
-        VkPipeline pipe = create_graphics(&j->s, &j->k, j->l, j->fs_off);
-        plat_mutex_lock(&P.lock);
-        if (pipe || !j->p->fast) j->p->info.pipeline = pipe;   // a failed optimised build keeps the fast-linked one
-        if (pipe && j->p->fast) P.g.swaps++;
+        int linked = 0;
+        VkPipeline pipe = VK_NULL_HANDLE;
+        if (fast_only() && j->p->info.pipeline) linked = 1;   // a draw linked it while this job waited
+        if (!linked && fast_only() && P.gpl && j->p->lay && !j->p->info.pipeline && !j->p->fast_tried) {
+            int final;
+            VkPipeline f = gpl_link(&j->s, &j->k, j->p->lay, 1, &final);   // releases P.lock while building a library
+            j->p->fast_tried = 1;
+            if (f && !j->p->info.pipeline) j->p->fast = j->p->info.pipeline = f, P.g.wlinks++, linked = 1;
+            else if (f) vkDestroyPipeline(P.device, f, NULL);
+        }
+        if (!linked) {
+            plat_mutex_unlock(&P.lock);
+            pipe = create_graphics(&j->s, &j->k, j->l, j->fs_off);
+            plat_mutex_lock(&P.lock);
+            if (pipe || !j->p->fast) j->p->info.pipeline = pipe;   // a failed optimised build keeps the fast-linked one
+            if (pipe && j->p->fast) P.g.swaps++;
+        }
         j->p->building = 0;
         j->p->job = NULL;
-        if (pipe) {
+        if (linked || pipe) {
             P.stats.graphics++, P.stats.async_built++, K.built++;
         } else {
             P.stats.failures++, K.failed++;
