@@ -6527,7 +6527,18 @@ static void mvobj_banks(VkExec *ex) {
 // 1: old is cur a little changed or the same (every float within 10 %, at least 1.0 and at most 4.0); *changed: not
 // the same. The cap: TotK's world positions are in the thousands, and 10 % of them let another object's block a few
 // units away pass as this one moved; nothing moves 4 units in a frame.
-static int mo_similar(const uint8_t *cur, const uint8_t *old, uint64_t n, int *changed) {
+// relax (mo_relax, for the matrix banks c5 and c7), by how the address rule found the copy. 1, the nearer of two
+// neighbours (MVPREV_NEARER): words 0-2 of each row of four (a 3x4 matrix's rotation and scale) may change by up to
+// 2.5, as a bone turns by up to 180 degrees between two drawn frames, and word 3 (its translation) keeps the rule above
+// with a cap of 16. A galloping horse's legs and a hoverbike rider's head turned 60-120 degrees between frames at 30
+// drawn fps (bone entries 0.85 -> -0.16, -0.91 -> 0.99), and the 1.0 floor refused 14 % of the bone lookups: those
+// parts kept the camera's motion and frame generation drew them twice. 2, the only neighbour bound last frame
+// (MVPREV_SIDE): rotation and scale are not compared and the translation may change by up to 1000, which refuses a
+// teleport or another object's block after a spawn. With the nearer rule on these copies too, 12 833 bone and about
+// 9 000 place copies were refused in a horse, hoverbike, grass and dive run and every double image came back: bones of
+// scaled skeletons pass 2.5 as they turn, and place translations went 30-300 between frames on copies that, taken
+// (mvprev_trust), drew nothing wrong.
+static int mo_similar(const uint8_t *cur, const uint8_t *old, uint64_t n, int *changed, int relax) {
     *changed = 0;
     if (!memcmp(cur, old, n)) return 1;
     // word by word as integers; float arithmetic only on two normal floats (the blocks hold integers too, and
@@ -6540,10 +6551,31 @@ static int mo_similar(const uint8_t *cur, const uint8_t *old, uint64_t n, int *c
         float fx, fy;
         memcpy(&fx, &x[w], 4), memcpy(&fy, &y[w], 4);
         float dd = fabsf(fx - fy), tol = 0.1f * fabsf(fy);
-        if (dd > (tol < 1.0f ? 1.0f : tol > 4.0f ? 4.0f : tol)) return 0;
+        if (relax == 2) {
+            if ((w & 3) == 3 && dd > 1000.0f) return 0;
+        } else if (relax && (w & 3) != 3) {
+            if (dd > 2.5f) return 0;
+        } else if (dd > (tol < 1.0f ? 1.0f : tol > (relax ? 16.0f : 4.0f) ? (relax ? 16.0f : 4.0f) : tol)) {
+            return 0;
+        }
     }
     *changed = 1;
     return 1;
+}
+
+// TOTK_MVPREV_RELAX (default 1, read once): how mo_prev_block checks the last-frame copies of the matrix banks, bones
+// (c5) and place (c7). A place block is compared on its 3x4 matrix alone (its first 48 bytes): the rest of the 0x100
+// block holds other values, one of which went 1 -> 100 -> 1 every frame on many objects and refused their copies as
+// another object's, so they kept the camera's motion. The copy is then checked with mo_similar's relaxed rules: the
+// only neighbour bound last frame (MVPREV_SIDE) on its translation alone, with a cap that refuses a teleport or
+// another object's block after a spawn; the nearer of two (MVPREV_NEARER) on rotation and translation. With frame generation, refused copies were the double image of Link, his
+// horse and a hoverbike at 10-20 m/s and Link in tall grass; with every c5 and c7 copy taken (mvprev_trust = a0) they
+// were gone, a crowded camp (Lookout Landing) included. 0: the strict check on the whole block, as before; "ab"
+// alternates (test with RT_KNOB_ON).
+static int mo_relax(void) {
+    static int on = -1;
+    if (on < 0) on = rt_knob("MVPREV_RELAX", "1");
+    return on;
 }
 
 // The banks mo_prev_block leaves at this frame's block (TOTK_MVPREV_SKIP, bit n: cn; default c9 and c11, see there).
@@ -6599,7 +6631,9 @@ static int mo_prev_block(int index, const p_bind_buf *u, VkDescriptorBufferInfo 
         *changed = memcmp(cur, old, n) != 0;
         return 1;
     }
-    int r = mo_similar(cur, old, n, changed);
+    int matrix = RT_KNOB_ON(mo_relax()) && (index == 2 || index == 4);   // c5 bones, c7 place
+    uint64_t cn = matrix && index == 4 && n > 48 ? 48 : n;               // the place: its 3x4 matrix alone
+    int r = mo_similar(cur, old, cn, changed, matrix ? (how == MVPREV_SIDE ? 2 : 1) : 0);
     MO.cyc[2] += __builtin_ia32_rdtsc() - c2;
     if (!r && index >= 0 && index < 14) MO.lk[index][4]++;
     return r;

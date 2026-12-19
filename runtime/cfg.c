@@ -273,6 +273,7 @@ static const char *const known[] = {
     "MVOBJ_TIMES",
     "MVPREV_CHECK",
     "MVPREV_GROW",
+    "MVPREV_RELAX",
     "MVPREV_SKIP",
     "MVPREV_TRUST",
     "MV_CHECK",
