@@ -10330,6 +10330,23 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
     [UI_LW_COPIED] = "Đã sao chép",
     [UI_LW_CLOSE] = "Đóng và thoát game",
     [UI_LW_THOUSANDS] = ".",
+    [UI_MENU_BLUEPRINT_PICK] = "Nhập bản thiết kế",
+    [UI_MENU_BLUEPRINT_NONE] = "không có",
+    [UI_MENU_BLUEPRINT_HINT] = "Nhập",
+    [UI_MENU_BLUEPRINT_UP] = "Lên một thư mục",
+    [UI_MENU_BLUEPRINT_CANCEL] = "Hủy",
+    [UI_MENU_BLUEPRINT_PICK_HELP] = "A / nhấp để mở  |  B / Esc để hủy  |  chỉ .cai và .txt",
+    [UI_MENU_BLUEPRINT_EMPTY] = "Không có tệp .cai hoặc .txt ở đây",
+    [UI_MENU_BLUEPRINT_COUNT] = "%d mục",
+    [UI_MENU_BLUEPRINT_THIS_PC] = "Máy tính này",
+    [UI_MENU_BLUEPRINT_PARTS] = "%d bộ phận",
+    [UI_MENU_BLUEPRINT_INVALID] = "Không phải bản thiết kế",
+    [UI_MENU_BLUEPRINT_IMPORTED] = "Đã nhập",
+    [UI_MENU_BLUEPRINT_FAILED] = "Không nhập được:",
+    [UI_MENU_BLUEPRINT_KEY_OPEN] = "Chọn",
+    [UI_MENU_BLUEPRINT_KEY_CANCEL] = "Hủy",
+    [UI_MENU_BLUEPRINT_KEY_PAGE] = "Trang",
+    [UI_MENU_BLUEPRINT_KEY_SCROLL] = "Cuộn",
 };
 
 // The rows with the software keyboard's texts and the game's own menus' (exit_buttons.c) only
