@@ -155,6 +155,33 @@ int probe_cfg(void) {
     static const char rbase[] = "[audio]\n# volume = 100\n[input]\nmotion = 0\n";
     static const char *const vol[] = {"VOLUME"};
     plat_setenv("TOTK_VOLUME", NULL);
+    // The setup also reads CR-only files. A change to the first key must not replace the whole file.
+    static const char cr[] = "volume = 10\r# keep\r[input]\rmotion = 1\r# rumble_strength = 50\r";
+    static const char cr_saved[] = "volume = 25\r# keep\r[input]\rmotion = 1\r# rumble_strength = 50\rrumble_strength = 60\r";
+    CHECK(plat_file_write(path, cr, sizeof cr - 1) && cfg_load(path), "load CR-only settings");
+    CHECK(EQ(cfg_get("TOTK_VOLUME"), "10") && EQ(cfg_get("TOTK_MOTION"), "1"), "CR separates keys");
+    cfg_set("TOTK_VOLUME", "25");
+    cfg_set("TOTK_RUMBLE_STRENGTH", "60");
+    CHECK(cfg_save_to(path), "save CR-only settings");
+    got = plat_file_read(path, &got_n);
+    CHECK(got && got_n == sizeof cr_saved - 1 && !memcmp(got, cr_saved, got_n),
+          "CR-only replacement and insertion preserve other lines");
+    free(got);
+
+    static const char mixed[] = "\xEF\xBB\xBFvolume = 10\r\n[input]\nmotion = 1\rvolume = 20\n# keep\r\ntrace = b";
+    static const char reset[] = "\xEF\xBB\xBF[input]\nmotion = 0\r# keep\r\ntrace = b";
+    CHECK(plat_file_write(path, mixed, sizeof mixed - 1) && cfg_load(path), "load mixed line endings");
+    CHECK(EQ(cfg_get("TOTK_VOLUME"), "20"), "last duplicate after CR wins");
+    CHECK(cfg_reset(vol, 1) == 1, "reset duplicate keys across mixed endings");
+    cfg_set("TOTK_MOTION", "0");
+    CHECK(cfg_save_to(path), "save mixed line endings");
+    got = plat_file_read(path, &got_n);
+    CHECK(got && got_n == sizeof reset - 1 && !memcmp(got, reset, got_n),
+          "reset keeps BOM, each line ending and unterminated last line");
+    free(got);
+    CHECK(cfg_load(path) && !cfg_get("TOTK_VOLUME") && EQ(cfg_get("TOTK_MOTION"), "0") &&
+          EQ(cfg_get("TOTK_TRACE"), "b"), "reload after a mixed-ending reset");
+
     CHECK(plat_file_write(path, rbase, sizeof rbase - 1), "write the reset ini");
     CHECK(cfg_load(path) == 1, "load the reset ini");
     cfg_set("TOTK_VOLUME", "40");
