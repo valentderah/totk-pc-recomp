@@ -128,11 +128,33 @@ int res_ffx_dlls(void) {
     return dlls;
 }
 
+// DittoSR (vk_dittosr.c) is a Windows Vulkan DLL (amd_fidelityfx_vk.dll) next to totk.exe: 0 where it is missing,
+// as on Linux (DittoSR ships no native .so; its Linux install script is for Proton games).
+static int dittosr_lib(void) {
+#ifdef _WIN32
+    char exe[1024], path[1024 + 32];
+    if (!plat_exe_path(exe, sizeof exe)) return 1;
+    char *last = plat_last_sep(exe);
+    if (!last) return 1;
+    snprintf(path, sizeof path, "%.*s/amd_fidelityfx_vk.dll", (int)(last - exe), exe);
+    return plat_file_exists(path);
+#else
+    return 0;
+#endif
+}
+
+int res_dittosr_lib(void) {
+    static int lib = -1;
+    if (lib < 0) lib = dittosr_lib();
+    return lib;
+}
+
 // The engine picked at start can run, as far as is known before the device exists: DLSS needs its DLL (dlss_dll), FSR
-// 4 AMD's two libraries (ffx_dlls); FSR 3.1 is built in (vk_fsr3.cpp). Off: nothing to run.
+// 4 AMD's two libraries (ffx_dlls), DittoSR its DLL (dittosr_lib); FSR 3.1 is built in (vk_fsr3.cpp). Off: nothing.
 static int upscaler_ready(void) {
     int e = vk_upscaler_engine();
-    return e == UPSCALER_DLSS ? res_dlss_dll() : e == UPSCALER_FSR4 ? res_ffx_dlls() : e == UPSCALER_FSR3;
+    return e == UPSCALER_DLSS ? res_dlss_dll() : e == UPSCALER_FSR4 ? res_ffx_dlls()
+         : e == UPSCALER_DITTOSR ? res_dittosr_lib() : e == UPSCALER_FSR3;
 }
 
 static uint64_t shadow_kib(void);
@@ -791,7 +813,7 @@ void res_dynres_live(void) {
     static int set = -2, shown = -1;
     if (set == -2) set = rt_patch_set("fixres");
     int e = vk_upscaler_engine();
-    int fsr = vk_upscaler_on() && (e == UPSCALER_FSR3 || e == UPSCALER_FSR4);
+    int fsr = vk_upscaler_on() && (e == UPSCALER_FSR3 || e == UPSCALER_FSR4 || e == UPSCALER_DITTOSR);
     int dyn = cfg_bool("TOTK_DYNAMIC_RES") && !fsr;
     int state = dyn | fsr << 1;
     if (state == shown) return;

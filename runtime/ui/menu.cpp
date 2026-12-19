@@ -646,16 +646,29 @@ static void row_hud_width(void) {
     opt_choice_list("TOTK_HUD_WIDTH", UI_MENU_HUD_WIDTH, vals, names, n, UI_MENU_HUD_WIDTH_DESC);
 }
 
-// The 3D scene upscaler (vk_dlaa.c): off, NVIDIA DLSS, AMD FSR 3.1 or AMD FSR 4. An engine that cannot run here is
-// left out of the steps, and the note under the value says why; a totk.ini that names it anyway shows it, with the
-// same note. FSR 4 is Windows only (AMD ships no Linux libraries): elsewhere it is left out without a note.
-// Returns the value the settings name ("off", "dlss", "fsr3", "fsr4"; without scene_upscaler, dlaa = 1 is "dlss").
+// The 3D scene upscaler (vk_dlaa.c): off, NVIDIA DLSS, AMD FSR 3.1, AMD FSR 4 or DittoSR. An engine that cannot run
+// here is left out of the steps; a totk.ini that names it anyway shows it, with a note saying why. Only the engine
+// in use gets a note (the others' missing libraries are no one's business until one is picked). FSR 4 and DittoSR
+// are Windows only (their libraries are Windows DLLs): elsewhere they are left out without a note.
+// Returns the value the settings name ("off", "dlss", "fsr3", "fsr4", "dittosr"; without scene_upscaler, dlaa = 1 is
+// "dlss").
+// The note for an engine that cannot run here, from vk_upscaler_missing's reason.
+static UiTextId scene_upscaler_note(int engine, int why) {
+    if (engine == UPSCALER_FSR4)
+        return why == UPSCALER_MISSING_DLL ? UI_MENU_SCENE_UPSCALER_NO_FSR4_DLL
+             : why == UPSCALER_MISSING_OS ? UI_MENU_SCENE_UPSCALER_NO_FSR4_OS : UI_MENU_SCENE_UPSCALER_NO_FSR4_GPU;
+    if (engine == UPSCALER_DITTOSR)
+        return why == UPSCALER_MISSING_DLL ? UI_MENU_SCENE_UPSCALER_NO_DITTOSR_DLL
+             : why == UPSCALER_MISSING_OS ? UI_MENU_SCENE_UPSCALER_NO_DITTOSR_OS : UI_MENU_SCENE_UPSCALER_NO_DITTOSR_GPU;
+    return why == UPSCALER_MISSING_DLL ? UI_MENU_SCENE_UPSCALER_NO_DLSS_DLL : UI_MENU_SCENE_UPSCALER_NO_DLSS_GPU;
+}
+
 static const char *row_scene_upscaler(void) {
-    enum { N = 4 };
-    static const char *const all[N] = {"off", "dlss", "fsr3", "fsr4"};
-    static const int engines[N] = {UPSCALER_OFF, UPSCALER_DLSS, UPSCALER_FSR3, UPSCALER_FSR4};
+    enum { N = 5 };
+    static const char *const all[N] = {"off", "dlss", "fsr3", "fsr4", "dittosr"};
+    static const int engines[N] = {UPSCALER_OFF, UPSCALER_DLSS, UPSCALER_FSR3, UPSCALER_FSR4, UPSCALER_DITTOSR};
     static const UiTextId ids[N] = {UI_MENU_SCENE_UPSCALER_OFF, UI_MENU_SCENE_UPSCALER_DLSS, UI_MENU_SCENE_UPSCALER_FSR3,
-                                    UI_MENU_SCENE_UPSCALER_FSR4};
+                                    UI_MENU_SCENE_UPSCALER_FSR4, UI_MENU_SCENE_UPSCALER_DITTOSR};
     const char *now = cfg_scene_upscaler();
     const char *vals[N], *names[N];
     static char note[256];
@@ -663,13 +676,9 @@ static const char *row_scene_upscaler(void) {
     int n = 0, cur = -1;
     for (int i = 0; i < N; i++) {
         int why = vk_upscaler_missing(engines[i]);
-        if (why && (why != UPSCALER_MISSING_OS || !strcmp(now, all[i]))) {
-            UiTextId t = engines[i] == UPSCALER_FSR4
-                             ? (why == UPSCALER_MISSING_DLL  ? UI_MENU_SCENE_UPSCALER_NO_FSR4_DLL
-                                : why == UPSCALER_MISSING_OS ? UI_MENU_SCENE_UPSCALER_NO_FSR4_OS
-                                                             : UI_MENU_SCENE_UPSCALER_NO_FSR4_GPU)
-                         : why == UPSCALER_MISSING_DLL ? UI_MENU_SCENE_UPSCALER_NO_DLSS_DLL
-                                                       : UI_MENU_SCENE_UPSCALER_NO_DLSS_GPU;
+        // (a note only for the engine in use: the others' missing libraries would otherwise show under every value)
+        if (why && !strcmp(now, all[i])) {
+            UiTextId t = scene_upscaler_note(engines[i], why);
             size_t k = strlen(note);
             snprintf(note + k, sizeof note - k, "%s%s", k ? "; " : "", menu_text(t));
         }
@@ -1963,6 +1972,7 @@ static void perf_picture(const MenuTarget *t, const ImVec4 &c) {
         snprintf(v[6], sizeof v[6], "%s, %s",
                  menu_text(up == UPSCALER_FSR4   ? UI_MENU_SCENE_UPSCALER_FSR4
                            : up == UPSCALER_FSR3 ? UI_MENU_SCENE_UPSCALER_FSR3
+                           : up == UPSCALER_DITTOSR ? UI_MENU_SCENE_UPSCALER_DITTOSR
                                                  : UI_MENU_SCENE_UPSCALER_DLSS),
                  menu_text(mt));
     }
