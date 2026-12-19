@@ -67,6 +67,7 @@ static int qhead, qn, qcap;
 // part's interval to the busy time, counting overlap with the previous part once. Off (one log line) when the queue
 // family has no timestamp bits or the period is 0. Upload batches (vk_memory.c) are not timed.
 #define TS_PAIRS 1024
+_Static_assert(TS_PAIRS <= UINT16_MAX, "query indices must fit in RecSubmitTimes");
 static VkQueryPool ts_pool;
 static int ts_state;                       // 0 not set up, 1 on, -1 off
 static double ts_period;                   // ns per tick
@@ -79,7 +80,7 @@ static volatile int64_t ts_busy_ns, ts_parts, ts_missed;
 // GPU idle (with calibrated timestamps): the gap before each timed part, split by whether the part was submitted after
 // the previous one had ended (the GPU waited for the CPU: starved) or before (it waited for untimed work or a wait).
 static uint64_t ts_sub_ns[TS_PAIRS];       // CPU time the part was handed to vkQueueSubmit2
-static int ts_unsent[4], ts_n_unsent;      // pairs closed and not yet submitted (sub_lock)
+static RecSubmitTimes ts_unsent;           // pairs closed and not yet handed to the queue or recorder (sub_lock)
 static uint64_t ts_last_end_ns;            // completion thread: ts_last_end on the CPU clock
 static volatile int64_t ts_idle_ns, ts_starved_ns, ts_gaps, ts_max_gap_ns, ts_queued_ns;
 static int64_t cal_tick, cal_ns, cal_at;   // completion thread: a calibrated (GPU tick, CPU ns) pair and when it was taken
@@ -150,11 +151,18 @@ static void max64(volatile int64_t *m, int64_t v) {
     while (v > o && !__atomic_compare_exchange_n(m, &o, v, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
 }
 
-// Just before vkQueueSubmit2 (sub_lock held): the parts closed since the last submit leave the CPU now.
-static void ts_submitted(void) {
+static RecSubmitTimes ts_detach(void) {   // sub_lock held
+    RecSubmitTimes times = ts_unsent;
+    ts_unsent.n = 0;
+    return times;
+}
+
+// Queue lock held, immediately before vkQueueSubmit2. A packet waiting on the recorder is still CPU work.
+// Each index stays reserved until ts_read_cb reads the completed pair and releases ts_busy.
+void vk_sync_stamp_submit(const RecSubmitTimes *times) {
+    if (!times->n) return;
     uint64_t now = plat_now_ns();
-    for (int i = 0; i < ts_n_unsent; i++) ts_sub_ns[ts_unsent[i]] = now;
-    ts_n_unsent = 0;
+    for (int i = 0; i < times->n; i++) __atomic_store_n(&ts_sub_ns[times->pair[i]], now, __ATOMIC_RELEASE);
 }
 
 uint64_t vk_gpu_last_end_ns(void) { return __atomic_load_n(&ts_last_end_ns, __ATOMIC_RELAXED); }
@@ -167,7 +175,8 @@ static void ts_read_cb(void *arg) {   // completion thread, in submission order
         uint64_t s = v[0] & ts_mask, e = v[1] & ts_mask;
         if (e >= s) {
             if (cal_refresh(c)) {
-                int64_t sn = tick_ns(s), en = tick_ns(e), sub = (int64_t)ts_sub_ns[t->pair];
+                int64_t sn = tick_ns(s), en = tick_ns(e);
+                int64_t sub = (int64_t)__atomic_load_n(&ts_sub_ns[t->pair], __ATOMIC_ACQUIRE);
                 int64_t last = (int64_t)vk_gpu_last_end_ns();
                 if (last && sn > last) {
                     int64_t gap = sn - last, late = sub - last;
@@ -217,7 +226,7 @@ static int ts_open(VkCommandBuffer cb) {
 static void ts_close(VkCommandBuffer cb, int pair, uint64_t fence) {
     if (pair < 0) return;
     vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, ts_pool, 2 * (uint32_t)pair + 1);
-    ts_sub_ns[pair] = 0;
+    __atomic_store_n(&ts_sub_ns[pair], 0, __ATOMIC_RELAXED);
     TsRead *t = malloc(sizeof *t);
     if (!t) rt_fatal("vk: out of memory");
     t->pair = (uint32_t)pair;
@@ -238,7 +247,7 @@ void vk_sync_ts_close(VkCommandBuffer cb, int pair, uint64_t fence) { ts_close(c
 // Only the submitter touches ts_unsent. Chunk workers close queries in parallel and
 // pass their pair to vk_sync_part with the completed command buffer.
 static void ts_pending(int pair) {
-    if (pair >= 0 && ts_n_unsent < 4) ts_unsent[ts_n_unsent++] = pair;
+    if (pair >= 0 && ts_unsent.n < 4) ts_unsent.pair[ts_unsent.n++] = pair;
 }
 
 // The pair of the part being recorded.
@@ -624,7 +633,7 @@ void vk_sync_part(VkCommandBuffer cb, int pair) {
     rec_drain();
     VkCommandBuffer pro = prologue(c, cur_fence, 1);
     ts_pending(pair);
-    if (ts_n_unsent) ts_submitted();
+    RecSubmitTimes times = ts_detach();
     VkCommandBufferSubmitInfo cbi[2] = {{.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = pro},
                                         {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = cb}};
     VkLatencySubmissionPresentIdNV lsid = {.sType = VK_STRUCTURE_TYPE_LATENCY_SUBMISSION_PRESENT_ID_NV,
@@ -632,6 +641,7 @@ void vk_sync_part(VkCommandBuffer cb, int pair) {
     VkSubmitInfo2 si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .pNext = c->has_nv_reflex ? &lsid : NULL,
                         .commandBufferInfoCount = pro ? 2 : 1, .pCommandBufferInfos = pro ? cbi : cbi + 1};
     vk_queue_lock();
+    vk_sync_stamp_submit(&times);
     VkResult r = vkQueueSubmit2(c->gfx_queue, 1, &si, VK_NULL_HANDLE);
     vk_queue_unlock();
     if (r != VK_SUCCESS) {
@@ -660,8 +670,7 @@ VkCommandBuffer vk_sync_split(void) {
                         .commandBufferInfoCount = pro ? 2 : 1,
                         .pCommandBufferInfos = pro ? cbi : cbi + 1, .signalSemaphoreInfoCount = part_sem ? 1 : 0,
                         .pSignalSemaphoreInfos = &psig};
-    ts_submitted();
-    VkResult r = rec_submit(&si);   // by the recorder when it recorded the part
+    VkResult r = rec_submit(&si, ts_detach());   // by the recorder when it recorded the part
     if (part_sem) __atomic_store_n(&part_seq, part_seq + 1, __ATOMIC_RELEASE);
     if (r != VK_SUCCESS) {
         vk_device_fault_report(r);
@@ -761,9 +770,8 @@ uint64_t vk_sync_submit(const uint64_t *handles, int n) {
                         .commandBufferInfoCount = (pro ? 1u : 0u) + (recorded ? 1u : 0u),
                         .pCommandBufferInfos = pro ? cbi : cbi + 1, .signalSemaphoreInfoCount = part_sem ? 2 : 1,
                         .pSignalSemaphoreInfos = sig};
-    ts_submitted();
     if (recorded && c->has_nv_reflex) vk_reflex_marker(2, lsid.presentID);   // VK_LATENCY_MARKER_RENDERSUBMIT_START_NV
-    VkResult r = rec_submit(&si);   // by the recorder when it recorded the part
+    VkResult r = rec_submit(&si, ts_detach());   // by the recorder when it recorded the part
     if (recorded && c->has_nv_reflex) vk_reflex_marker(3, lsid.presentID);   // VK_LATENCY_MARKER_RENDERSUBMIT_END_NV
     if (r != VK_SUCCESS) {
         vk_device_fault_report(r);
