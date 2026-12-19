@@ -536,11 +536,21 @@ static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init) {
         // Skip relief when the image itself exceeds every compatible Vulkan heap.
         if ((r == VK_ERROR_OUT_OF_HOST_MEMORY || r == VK_ERROR_OUT_OF_DEVICE_MEMORY) && !image_never_fits(c, &ci)) {
             static volatile int32_t n_retried;
+            static volatile int32_t n_fallback;
             vk_oom_release();
-            VkResult again = vk_texture_image(&ci, &img, &e->alloc);
+            VkResult again = rt_oom_forced(RT_OOM_IMAGE) ? VK_ERROR_OUT_OF_DEVICE_MEMORY
+                                                         : vk_texture_image(&ci, &img, &e->alloc);
             log_limited(&n_retried, "image creation failed (%d), tried again after a memory release: %s (%ux%ux%u fmt %#x)",
                         (int)r, again == VK_SUCCESS ? "created" : "failed again", w, h, depth, d->format);
             r = again;
+            if (r == VK_ERROR_OUT_OF_HOST_MEMORY || r == VK_ERROR_OUT_OF_DEVICE_MEMORY) {
+                int in_host = 0;
+                VkResult fb = vk_texture_image_fallback(&ci, &img, &e->alloc, &in_host);
+                log_limited(&n_fallback, "image creation fallback (%s): %s (%d) (%ux%ux%u fmt %#x)",
+                            in_host ? "in system memory" : "outside texture pool",
+                            fb == VK_SUCCESS ? "created" : "failed too", (int)fb, w, h, depth, d->format);
+                r = fb;
+            }
         }
         if (r != VK_SUCCESS) {
             log_limited(&n_failed, "image creation failed (%d): nvn fmt %#x %ux%ux%u target %d levels %u layers %u", (int)r,
