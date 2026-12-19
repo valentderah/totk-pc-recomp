@@ -104,10 +104,10 @@ int main() {
     }
     assert(registrations == 3 && word[0] == 0x628);
 
-    CharAttr attrs[32] = {};
+    CharAttr attrs[64] = {};
     DispBuf buf = {};
     buf.attrs = attrs;
-    buf.max_chars = 32;
+    buf.max_chars = 64;
     struct { Writer w; u8 tail[kWriterSize - sizeof(Writer)]; } writer = {};
     TextBox tb = {};
     tb.disp = &buf;
@@ -178,6 +178,26 @@ int main() {
     };
     unchanged(english);
     unchanged(colour);
+    // NPC balloons (PaBalloonMessage_00, left-anchored 336 x 33) keep the engine's origin: no wrap, no move, still
+    // shaped and right to left. tb printed prose above, so the balloon reuses a sticky TextBox.
+    assert(is_sticky(&tb));
+    tb.width = 336;
+    tb.height = 33;
+    const u16 label[] = {0x628, 0x628, 0};
+    draw(label, 2, 0x10ba930);
+    assert(buf.count == 2 && attrs[0].x == 10 && attrs[1].x == 0 && attrs[0].color0 == joined[0]);
+    u16 sentence[40] = {};
+    for (int i = 0; i < 39; ++i) sentence[i] = i % 3 == 2 ? ' ' : 0x628;
+    sentence[38] = '!';
+    memset(g_sticky, 0, sizeof g_sticky);
+    draw(sentence, 39, 0x9a0d4c);
+    assert(buf.count == 39 && attrs[38].y == 0 && attrs[0].x == 380 && attrs[38].x == 0 && !is_sticky(&tb));
+    tb.width = 60;
+    tb.height = 50;
+    draw(label, 2, 0x10ba930);
+    assert(attrs[0].x == 10);   // the balloon left no sticky mark behind
+    draw(prose, 9, 0x10ba930);
+    assert(buf.count == 8 && attrs[0].x == 50 && attrs[5].y == 12);   // dialogue still wraps and aligns right
     constexpr int n = 100000;
     auto start = std::chrono::steady_clock::now();
     for (int i = 0; i < n; ++i) draw(prose, 9, 0x10ba930);

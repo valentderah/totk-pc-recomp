@@ -184,6 +184,12 @@ static float glyph_height(const ThreadLog* L, const DispBuf* b) {
 static bool is_sticky(const TextBox* tb);
 static bool looks_like_prose(const u16* s, u32 len);
 
+// PaBalloonMessage_00 fits its background to the original text advance. Both T_TextCapture_00 and T_Text_00 use
+// the same left-anchored maximum span, unique in Common 1.4.3. These are layout units, not screen pixels.
+static bool is_npc_balloon(const TextBox* tb) {
+    return tb && (tb->flags2 & 3) == 1 && tb->width == 336.0f && tb->height == 33.0f;
+}
+
 // Width to wrap at: Arabic prose in a TextBox wraps at the pane width, other
 // Arabic text at the writer's own width limit. Latin text, labels, boxes with
 // room for a single line and anchor panes narrower than a few glyphs keep the
@@ -198,6 +204,7 @@ static float wrap_limit(const ThreadLog* L, const Writer* w, int* rows) {
     float limit = w->width_limit;
     const TextBox* tb = L->tb;
     if (tb && tb->disp == w->buf) {
+        if (is_npc_balloon(tb)) return 0.0f;
         float h = glyph_height(L, w->buf);
         bool one_line = true;
         for (int i = 1; i < n && one_line; ++i) one_line = L->g[i].y == L->g[0].y;
@@ -376,6 +383,11 @@ static void align_prose(Writer* w, const TextBox* tb) {
     L->tb = nullptr;
     if (!tb || tb->disp != w->buf) return;
     if (L->depth != 0 || !L->has_rtl || L->nlines <= 0 || !w->buf) return;
+    // Reused balloon panes must neither inherit nor seed a sticky offset.
+    if (is_npc_balloon(tb)) {
+        L->nlines = 0;
+        return;
+    }
 
     bool prose = L->nlines > 1 || looks_like_prose(tb->text, tb->text_len) || is_sticky(tb);
     if (!prose) return;
