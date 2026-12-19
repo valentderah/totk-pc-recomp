@@ -150,8 +150,11 @@ class ScrollArea(ttk.Frame):
         self.canvas.bind('<Configure>', lambda e: self.canvas.itemconfigure(self.window, width=e.width))
         root = self.winfo_toplevel()
         root.bind('<FocusIn>', self.reveal_focus, add='+')
-        for sequence in ('<MouseWheel>',) + (('<Button-4>', '<Button-5>') if sys.platform.startswith('linux') else ()):
-            root.bind(sequence, self.wheel, add='+')
+        root.bind('<MouseWheel>', self.wheel, add='+')
+        # On X11 Tk 9 delivers wheel ticks as MouseWheel. Button-4 and Button-5 now bind side buttons.
+        if sys.platform.startswith('linux') and tk.TkVersion < 9:
+            root.bind('<Button-4>', self.wheel, add='+')
+            root.bind('<Button-5>', self.wheel, add='+')
 
     def contains(self, widget):
         return widget is self.canvas or str(widget).startswith(str(self.content) + '.') or widget is self.content
