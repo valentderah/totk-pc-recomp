@@ -48,6 +48,7 @@ Open pull requests against `dev`. Branch from the current `dev` and rebase on it
 - **Other GPUs.** New Vulkan code queries each feature, extension, format and limit it uses and keeps a working path without it. Nothing is hardcoded from what one GPU reports.
 - **Text in the catalogs.** Text a player sees gets an id in `runtime/ui_text.h` and an entry in `runtime/ui_text.c` for every menu language (English, Russian, Brazilian Portuguese, Simplified Chinese, German, French, Spanish, Italian, Dutch, Japanese, Korean, Vietnamese); installer text goes into `installer/text/*.json`.
 - **The generator owns generated C.** Change `recomp/`, never `generated/`.
+- **The specs.** A change to behaviour that [openspec/specs/](openspec/specs/) describes updates that spec in the same pull request, and `openspec validate --all --strict` passes.
 
 ### Checks by what you changed
 
