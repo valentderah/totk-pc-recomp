@@ -79,7 +79,10 @@ const char *cfg_scene_upscaler(void);
 // 1 while the settings still name it (the menu switches it off at once), the engine that is running (it
 // ran and has not failed; 0 none), and why an engine cannot run here (UPSCALER_MISSING_*, 0 it can).
 // UPSCALER_FSR4 is AMD's FSR 4 from its FSR SDK libraries (vk_ffx.c), Windows only (UPSCALER_MISSING_OS elsewhere).
-enum { UPSCALER_OFF, UPSCALER_DLSS, UPSCALER_FSR3, UPSCALER_FSR4 };
+// UPSCALER_XESS is Intel's XeSS from its XeSS SDK library (vk_xess.c). The SDK's Vulkan API (xess_vk.h) is cross-
+// platform, but Intel ships only a Windows libxess.dll today; no native libxess.so exists (intel/xess#71), so XeSS
+// reports UPSCALER_MISSING_OS on Linux until Intel publishes one. On Windows it runs on any recent Arc/NVIDIA/AMD GPU.
+enum { UPSCALER_OFF, UPSCALER_DLSS, UPSCALER_FSR3, UPSCALER_FSR4, UPSCALER_XESS };
 enum { UPSCALER_MISSING_GPU = 1, UPSCALER_MISSING_DLL, UPSCALER_MISSING_OS };
 int vk_upscaler_engine(void);
 int vk_upscaler_on(void);
