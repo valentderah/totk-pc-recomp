@@ -1168,6 +1168,17 @@ int plat_fs_kind(const char *path) {
 
 int plat_fs_mkdir(const char *path) { return mkdir(path, 0755) ? fs_err(errno) : PLAT_FS_OK; }
 
+// Unlinking a read-only file requires write access to its parent. Change only the directory
+// we opened, never a link target or a file that might share an inode with a committed save.
+void plat_fs_prepare_dir_removal(const char *path) {
+    int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return;
+    struct stat st;
+    if (!fstat(fd, &st) && st.st_uid == geteuid() && !(st.st_mode & S_IWUSR))
+        fchmod(fd, (st.st_mode & 07777) | S_IWUSR);
+    close(fd);
+}
+
 int plat_fs_rmdir(const char *path) {
     struct stat st;
     if (!lstat(path, &st) && S_ISLNK(st.st_mode)) return unlink(path) ? fs_err(errno) : PLAT_FS_OK;
