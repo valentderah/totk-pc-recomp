@@ -1503,7 +1503,9 @@ int vk_rtao_probe(void) {
     long errors = vk_validation_errors_total();
     int ok = r == VK_SUCCESS && !memcmp(hits, expected, sizeof hits) &&
              (!xfb.transformFeedback || (depth_matches && scene_matches)) && !errors;
-    printf("probe-rtao: %s (hits %u/%u/%u/%u, Vulkan result %d, validation errors %ld)\n",
-           ok ? "passed" : "failed", hits[0], hits[1], hits[2], hits[3], r, errors);
+    char validation[64];
+    vk_validation_summary(validation, errors);
+    printf("probe-rtao: %s (hits %u/%u/%u/%u, Vulkan result %d, %s)\n",
+           ok ? "passed" : "failed", hits[0], hits[1], hits[2], hits[3], r, validation);
     return !ok;
 }
