@@ -678,17 +678,20 @@ static void barrier_to(VkExec *ex, const VkImage *want, const VkImageAspectFlags
 
 void vk_exec_barrier(VkExec *ex) { barrier_to(ex, NULL, NULL, 0); }
 
-// TOTK_NULL_ATTACH=1 (null_attach, default 0; vk_caps.null_attach): colour slots of a pass that hold no target get a
-// view of a dummy image instead of VK_NULL_HANDLE. Leaving a slot's imageView null is valid Vulkan, but Intel's legacy
-// Windows driver for 6th-10th generation graphics (HD 520, UHD 620; driver 101.21xx, Vulkan 1.3.215) faulted inside
-// vkCmdBeginRendering reading an attachment entry of the pass, at the first scene passes after the logo (issue #1343);
-// whether the empty slots are the cause is untested on that driver. The pipelines then name NULL_ATTACH_FMT for those
-// slots, with their writes masked off (vk_pipeline.c gkey_fill, target_wmask), so the views match the pipelines'
-// formats. Only slots below the last one with a target get a dummy: the pipelines' colorAttachmentCount ends there
-// (vk_pipeline.c target_count), and a pass without colour targets keeps none. All empty slots of a pass share one
-// view; an image serves every pass it covers (size, layers) with its sample count, so TotK makes one or two per scene
-// resolution. Each is moved to GENERAL in the upload batch and kept until the device goes (vk_exec_null_attach_release);
-// loads and stores are DONT_CARE, so the slots cost no bandwidth.
+// TOTK_NULL_ATTACH=auto/0/1 (null_attach, default auto; vk_caps.null_attach): colour slots of a pass that hold no
+// target get a view of a dummy image instead of VK_NULL_HANDLE. Leaving a slot's imageView null is valid Vulkan, but
+// two drivers misbehave with it: Intel's legacy Windows driver for 6th-10th generation graphics (HD 520, UHD 620;
+// driver 101.21xx, Vulkan 1.3.215) faulted inside vkCmdBeginRendering reading an attachment entry at the first scene
+// passes after the logo (issue #1343; whether empty slots are the cause is untested on that driver), and AMD's LLPC
+// drivers drop fragment shader location-1 exports to s_endpgm in monolithic/LTO pipelines when slot 0 has
+// VK_FORMAT_UNDEFINED and EDS3 dynamic colour blend enable or equation is active, breaking the Ultrahand/Fuse/Ascend
+// object-ID pass (issue #1971; enabled automatically by auto). The pipelines then name NULL_ATTACH_FMT for those slots,
+// with their writes masked off (vk_pipeline.c gkey_fill, target_wmask), so the views match the pipelines' formats. Only
+// slots below the last one with a target get a dummy: the pipelines' colorAttachmentCount ends there (vk_pipeline.c
+// target_count), and a pass without colour targets keeps none. All empty slots of a pass share one view; an image
+// serves every pass it covers (size, layers) with its sample count, so TotK makes one or two per scene resolution. Each
+// is moved to GENERAL in the upload batch and kept until the device goes (vk_exec_null_attach_release); loads and
+// stores are DONT_CARE, so the slots cost no bandwidth.
 #define NULL_ATTACH_MAX 24
 typedef struct { uint32_t w, h, layers, samples; VkImage img; VmaAllocation alloc; VkImageView view; } NullAttach;
 static NullAttach null_att[NULL_ATTACH_MAX];
@@ -716,9 +719,11 @@ static VkImageView null_attach_view(uint32_t w, uint32_t h, uint32_t layers, uin
             return v;
         }
     }
-    static int warned;
+    static int warned_max, warned_img, warned_view;
     if (nnull_att == NULL_ATTACH_MAX) {
-        if (!warned++) rt_log("vk_exec: more than %d dummy attachment shapes: further empty slots stay empty", NULL_ATTACH_MAX);
+        if (!warned_max++)
+            rt_log("vk_exec: more than %d dummy attachment shapes: further empty slots stay empty (may break location-1 outputs on AMD LLPC)",
+                   NULL_ATTACH_MAX);
         plat_mutex_unlock(&null_att_lock);
         return VK_NULL_HANDLE;
     }
@@ -731,7 +736,9 @@ static VkImageView null_attach_view(uint32_t w, uint32_t h, uint32_t layers, uin
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
     VmaAllocationInfo info = {0};
     if (vmaCreateImage(c->vma, &ci, &ai, &a.img, &a.alloc, &info) != VK_SUCCESS) {
-        if (!warned++) rt_log("vk_exec: a %ux%u x %u dummy attachment could not be created: the slot stays empty", w, h, layers);
+        if (!warned_img++)
+            rt_log("vk_exec: a %ux%u x %u dummy attachment could not be created: the slot stays empty (may break location-1 outputs on AMD LLPC)",
+                   w, h, layers);
         plat_mutex_unlock(&null_att_lock);
         return VK_NULL_HANDLE;
     }
@@ -741,7 +748,8 @@ static VkImageView null_attach_view(uint32_t w, uint32_t h, uint32_t layers, uin
                                 .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, layers}};
     if (vkCreateImageView(c->device, &vi, NULL, &a.view) != VK_SUCCESS) {
         vmaDestroyImage(c->vma, a.img, a.alloc);
-        if (!warned++) rt_log("vk_exec: a dummy attachment view could not be created: the slot stays empty");
+        if (!warned_view++)
+            rt_log("vk_exec: a dummy attachment view could not be created: the slot stays empty (may break location-1 outputs on AMD LLPC)");
         plat_mutex_unlock(&null_att_lock);
         return VK_NULL_HANDLE;
     }
@@ -1149,7 +1157,7 @@ static int state_op(VkExec *ex, uint32_t op, const void *a) {
     }
     case OP_PRIM_RESTART: ex->prim_restart = *(const p_prim_restart *)a; break;
     case OP_COPY_STRIDE: ex->copy_stride = ((const p_copy_stride *)a)->stride; break;
-    case OP_SET_TEX_POOL: ex->tex_pool = ((const p_set_pool *)a)->pool, ex->tex_serial++; break;
+    case OP_SET_TEX_POOL: ex->tex_pool = ((const p_set_pool *)a)->pool, ex->tex_serial++, ex->fs_tex_serial++; break;
     case OP_SET_SAMP_POOL: ex->samp_pool = ((const p_set_pool *)a)->pool; break;
     default: return 0;
     }
@@ -1307,6 +1315,7 @@ typedef struct {
     uint32_t wpos_i, wpos_end;           // its writing draws and dispatches in SC.wpos
     VkExec st;                           // queue state at its start
     VkCommandBuffer cb;                  // recorded, ended, submitted in its turn
+    int timestamp_pair;                  // published with done, stamped in submission order
     VkDeferred defer;                    // its completion callbacks
     VkExec *by;                          // the context that recorded it
     uint64_t ns, start;                  // its recording time, and when it began after SC.t0
@@ -1555,7 +1564,7 @@ static void chunk_record(Rec *r, int k) {
     vk_mem_count_local(r->traffic);
     int ts = vk_sync_ts_open(ex->cb);
     copy_state(ex, &c->st);
-    ex->rt_resolved = 0, ex->dirty = VK_EXEC_DIRTY_ALL, ex->tex_serial++, ex->fb_fs = NULL;
+    ex->rt_resolved = 0, ex->dirty = VK_EXEC_DIRTY_ALL, ex->tex_serial++, ex->fs_tex_serial++, ex->fb_fs = NULL;
     vk_exec_draw_new_cb(ex);
     ex->chunked = 1, ex->upd = SC.upd, ex->cond = SC.cond, ex->jobs = SC.jobs, ex->njobs = c->job_end;
     ex->upd_n = c->upd_n, ex->cond_i = c->cond_i, ex->job_i = c->job_i, ex->drop_n = c->drop_n, ex->pos = c->pos;
@@ -1576,6 +1585,7 @@ static void chunk_record(Rec *r, int k) {
     vk_exec_oq_flush(ex);
     ex->chunked = 0, ex->njobs = ex->job_i = 0;
     views_release(ex);
+    c->timestamp_pair = ts;
     vk_sync_ts_close(ex->cb, ts, RP.fence);
     vk_completion_defer(NULL);
     vk_mem_count_local(NULL);
@@ -1644,7 +1654,7 @@ static void chunks_submit(int wait) {
             plat_mutex_unlock(&RP.m);
         }
         vk_completion_flush(&c->defer);
-        vk_sync_part(c->cb);
+        vk_sync_part(c->cb, c->timestamp_pair);
         uint64_t t = kern_now_ns() - SC.t0;
         if (!SC.sub) SC.first_ns += t, SC.start0_ns += c->start;
         SC.last_ns += SC.sub == SC.nch - 1 ? t : 0;
@@ -1970,6 +1980,7 @@ int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t 
     if (vk_dlaa_fg_on) vk_dlaa_sub_end(ex);
     x_cur = NULL;
     if (ex->recorded) vk_exec_barrier(ex);   // later submissions see this one's writes
+    vk_exec_oq_flush(ex);   // submit this submission's batched occlusion query ops as one callback
     vk_exec_draw_flush(ex);
     if (n) ex->recorded += vk_mem_mirror_end(ex->cb, fence), vk_usnap_end(fence);   // VRAM mirror bytes the GPU wrote go back to guest memory
     views_release(ex);
@@ -1998,7 +2009,7 @@ int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t 
             int o = 0;
             for (int i = 0; i < SC.nch && o < 700; i++)
                 o += snprintf(b + o, sizeof b - o, " %d:%.2f@%.2f%s", SC.ch[i].draws, SC.ch[i].ns / 1e6, SC.ch[i].start / 1e6,
-                              SC.holds >> i & 1 ? "h" : "");
+                              i < 64 && (SC.holds >> i & 1) ? "h" : "");
             rt_log("perf: chunked replay: the last submission's chunks (draws:ms@begun, h held)%s", b);
         }
         n_subs = n_parts = 0;

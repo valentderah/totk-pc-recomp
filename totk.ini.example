@@ -4,17 +4,19 @@
 # '#' and ';' start a comment; [sections] only group lines.
 
 [frame rate]
-# Frame rate limit: 30, 40, 45, 60, 90, 120, 144, any whole rate from 30 to 240, or display (the refresh rate of the
+# Frame rate limit: 30, 40, 45, 60, 72, 80, 90, 120, 144, any integer from 30 to 240, or display (the refresh rate of the
 # window's monitor, at most 240). A higher rate gives 240: above it the game's physics runs out of memory. Above 60
 # is experimental and needs realtime = 1. Changes while the game runs take effect at once.
 # With mailbox or fifo presentation (vk_present, the default) a frame reaches the screen at a vertical blank, so a limit
 # that does not divide the monitor's refresh rate keeps each frame on screen for a different number of refreshes. On a
 # 320 Hz monitor 80, 64, 40 and 32 divide it and 90 does not: 90 fps alternates 3 and 4 refreshes per frame, which reads
-# as judder while the frame counter still shows 90. Likewise on 240 Hz 60, 48 and 40 divide it and on 144 Hz 72, 48 and
+# as judder while the frame counter still shows 90. Likewise on 240 Hz 80, 60, 48 and 40 divide it and on 144 Hz 72, 48 and
 # 36 do, while 60 does not. vk_present = immediate shows a frame as soon as it is presented, without this quantisation,
 # at the cost of tearing. A monitor running with variable refresh (FreeSync, G-Sync) follows the frames instead, so
 # there any limit inside its range is even.
 # fps_limit = 60
+# Experimental: in Immediate mode, wait for the GPU blit before queuing the present. Read at start.
+# present_ready = 0
 # Older key, read only while fps_limit is unset: fps60 = 0 means a limit of 30.
 # fps60 = 1
 # Frame queue: the game starts a frame while the previous one waits for its display time, so a frame that runs long
@@ -32,6 +34,10 @@
 # cloth_realtime = 1
 # Fix for physics that bounce at high frame rates.
 # highfps_fix = 1
+
+# Correct Colgera's turn rate above 30 FPS on game 1.2.1 (already corrected in 1.4.3).
+# Needs current installer-generated RomFS overlays. Restart after changing. 0 uses the original actor packs.
+# ai_turn_fix = 1
 # Climbing walls and ladders at full speed above 60 fps; 30 and 60 fps are unchanged. Needs realtime = 1.
 # climb_fix = 1
 # The game's audio thread takes every queued sound command list each 5 ms instead of one, so the queue does not stay
@@ -101,7 +107,8 @@
 # and the log says so.
 # sync_ahead = 1
 # Shadow storage, 0 or 1: each CPU-visible memory pool of the game gets a host-visible copy that the GPU reads, in
-# place of importing the game's memory. Default: on under Linux and Wine, off on native Windows.
+# place of importing the game's memory. Default: on under Linux and Wine, off on native Windows. Always on when
+# host imports are unavailable or disabled, including on Qualcomm's Windows driver to prevent save-load crashes.
 # Costs about 0.2 ms a frame and doubles the memory of those pools (about 1.1 GB; docs/building.md). Read at start.
 # shadow = 0
 # With sync_ahead = 1: when the game changes memory the GPU still reads, queue the copy into the GPU's shadow of that
@@ -205,6 +212,9 @@
 # prog_trim = 1
 # bind_fast = 1
 # rec_copy = 1
+# Throttle cubemap/IBL environment probe updates to 30 Hz (console rate) above 30 fps (1.4.3 only). 0 (default) leaves
+# them updating every frame. Read at start.
+# cubemap_div = 0
 # Submit GPU work in parts every N draws between passes so the GPU starts earlier (0 to 1000; 0 = off), each part at
 # least split_us microseconds long (0 to 20000).
 # split_draws = 64
@@ -338,6 +348,12 @@
 # pop in: blades reach sqrt(percent / 100) times as far (twice as far at 400), and high values draw more far grass,
 # which costs CPU and GPU time. Read at start.
 # grass_range = 100
+# Draw distance for static scenery (terrain props, trees, rocks, ruins, caves): scales the display and load radii
+# (1.20x, 1.35x, 1.50x) and widens the LOD middle band (50 -> 60, 70, 80 m). Display radius capped at 1000 m;
+# load radius at least 20 m beyond display and capped at 1050 m. To avoid Panic Blood Moons with high grass range
+# the actor heap grows by 32 MiB (subtle/balanced) or 64 MiB (extended). Game versions 1.1.0, 1.2.1 and 1.4.3.
+# Read at start.
+# draw_distance = off
 # Steady detail under load: 1 skips the game's setup for lowering model and texture detail when the frame rate drops,
 # as the emulator mod "Disable LOD Quality Reduction" does (set steady); 0 (the default) leaves it. Leave it off on weak
 # PCs, where that drop keeps the frame rate up. Game versions 1.1.0, 1.2.1 and 1.4.3. Read at start.
@@ -395,6 +411,11 @@
 # for a frame. 0, the default: DLSS estimates the exposure itself, as before. Every DLSS mode. Changes while the game
 # runs take effect at once.
 # dlss_fixed_exposure = 0
+# With DLSS below native (dlss = quality to ultra_performance), how much sharper than the scene's own size asks for the
+# textures are sampled, as a texture LOD offset from -1 to 0. -1, the default, is NVIDIA's recommendation and keeps the
+# most detail in stone, grass and cloth. 0 is softer; try it, or a value between, if a fine pattern flickers or shows
+# moire while the camera moves. No effect with dlss = dlaa or FSR. Changes while the game runs take effect at once.
+# dlss_lod_bias = -1
 # With DLAA (dlaa = 1, dlss = dlaa), dust and other particles are drawn over the picture DLSS has already smoothed, as
 # the game draws them without DLSS, so small particles in fog (shrines) no longer vanish or leave trails. The fog layer
 # and the clouds still go through DLSS: drawn over its picture they left a flickering bright outline on distant ridges
@@ -446,7 +467,7 @@
 
 [discord]
 # Rich Presence: "Playing TotK Recomp" with the play time in your Discord status while the game runs, through the
-# local IPC of a running Discord client. 1 = on; the Menu tab of the settings menu (F1) switches it too, and the
+# local IPC of a running Discord client. 1 = on; the Game tab of the settings menu (F1) switches it too, and the
 # change reaches the presence thread at once.
 # discord_rpc = 0
 # The application whose name and artwork the status shows. The default is the project's own application,
@@ -569,8 +590,16 @@
 # The keys of quick save and quick load: a key name of the bind_ lines below (f2-f7 f9 f12, letters, mouse buttons,
 # ...) or none; the Controls tab sets them by pressing the key. An unknown name is logged and the default is used.
 # Changes while the game runs.
+# While waiting for a quick save, let the next pad read check again if a disk commit is busy.
+# Set to 0 to wait for the commit on the reading thread instead. Read at the start of each quick save.
+# quicksave_poll = 1
 # quicksave_key = f6
 # quickload_key = f7
+# Exit to Desktop in the game's own menus, 1.4.3 only. 1: the System tab of the pause menu shows Exit to Desktop above
+# To Title Screen, and the title menu shows it at the bottom (where a Switch 2 without the upgrade pack shows Nintendo
+# Switch 2 Edition). It asks first, then closes the game as Quit game in this menu does: progress since the last save
+# is lost. 0 (the default) leaves both menus as the game ships them. Read at start.
+# exit_buttons = 0
 # Mouse camera sensitivity (0 to 10; 0 = no mouse camera and no cursor capture). With mouse_mode = direct, 1 turns the
 # camera 0.08 degrees per count, the same in every camera mode (about 14.3 cm a turn at 800 DPI).
 # mouse_sens = 1

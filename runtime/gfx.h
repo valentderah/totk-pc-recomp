@@ -22,6 +22,7 @@ void gfx_vsync_bind(uint64_t system_event);                // nn::vi vsync event
 uint64_t gfx_vsync_ticks(void);                            // ticks since start
 uint64_t gfx_vsync_time_ns(uint64_t tick);                 // kern_now_ns() time of a tick (pacing)
 double gfx_window_refresh_hz(void);                        // refresh rate of the window's monitor; 0 unknown
+int vk_present_is_immediate(void);                         // gfx_present.c: 1 when the swapchain's actual mode is immediate
 int gfx_window_focused(void);
 uint64_t gfx_presents_shown(void);   // gfx_present.c: presents queued since the start (two a frame with frame generation)
 int gfx_frame_gen_live(void);        // vk_backend.c: the last frame was shown with a generated picture before it
