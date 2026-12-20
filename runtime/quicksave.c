@@ -348,7 +348,7 @@ int history_supported(void) { return RT_V143; }
 
 int history_load(const char *name) {
     if (!RT_V143 || !plat_mutex_trylock(&qs_lock)) return 0;
-    int ok = !save_state() && !m.reading && m.state == ST_IDLE && !fs_save_busy() &&
+    int ok = !save_state() && !m.reading && !native_history_reading() && m.state == ST_IDLE && !fs_save_busy() &&
              plat_cas32(&g_request, REQ_LOAD, REQ_NONE) == REQ_NONE;
     if (ok) snprintf(requested_point, sizeof requested_point, "%s", name);
     plat_mutex_unlock(&qs_lock);
@@ -384,7 +384,7 @@ static int poll_locked(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx,
             }
         }
         const char *why = not_in_play();
-        if (why || m.reading || save_state() || fs_save_busy()) {
+        if (why || m.reading || native_history_reading() || save_state() || fs_save_busy()) {
             say(archived ? UI_HISTORY_BUSY : UI_QS_NOT_NOW, "quickload", why ? why : "save or load in progress");
             return 0;
         }
@@ -535,6 +535,6 @@ static void guest_locked(Cpu *c) {
     }
     if (plat_cas32(&g_request, REQ_NONE, REQ_SAVE) != REQ_SAVE || !quicksave_on()) return;
     // The load menu can close before the game finishes reading the snapshot.
-    if (m.state != ST_IDLE || m.reading) return;
+    if (m.state != ST_IDLE || m.reading || native_history_reading()) return;
     save_start(c);
 }

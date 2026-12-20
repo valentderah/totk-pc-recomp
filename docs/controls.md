@@ -402,5 +402,9 @@ new manual saves. It defaults to off. Switching it off stops new copies and leav
 
 When enabled at startup the port also archives the current manual slot. It keeps distinct copies under
 `<profile>/manual-history/` without automatic pruning. Back up this folder along with the save folder.
+When `native_save_history = 1` (off by default, opt-in via F1 → Game → Show history in Load screen), archived manual
+saves also appear inside the game's native Load screen (both Pause → System → Load and Title → Continue) with native
+scrolling, scrollbar, metadata and thumbnails, while F1 → Game → Save history stays available. See
+[docs/systems/load_save.md](systems/load_save.md) for the 1.4.3 layouts, patch sites, and invariants.
 An archive error leaves the game's save transaction intact. For a scripted test on a disposable profile,
 append `@5000 HISTORY` to a copy of `tools/input/load_save.txt` to load the latest checkpoint without confirmation.

@@ -1073,6 +1073,7 @@ static bool g_modal;
 static void save_history() {
     if (!history_supported()) return;
     opt_toggle("TOTK_MANUAL_SAVE_HISTORY", UI_KEEP_HISTORY, UI_KEEP_HISTORY_DESC);
+    opt_toggle("TOTK_NATIVE_SAVE_HISTORY", UI_NATIVE_HISTORY, UI_NATIVE_HISTORY_DESC);
     static SavePoint *points;
     static int count, selected;
     static bool busy, focus_cancel;

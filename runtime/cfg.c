@@ -286,6 +286,7 @@ static const char *const known[] = {
     "MVPREV_TRUST",
     "MV_CHECK",
     "MV_SURVEY",
+    "NATIVE_SAVE_HISTORY",
     "NULL_ATTACH",
     "ONE_PER_CORE",
     "OPERATION_MODE",
@@ -582,6 +583,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"DIALOGUE_CLICK", "input"},
     {"POINTER_IMAGE", "input"},
     {"MANUAL_SAVE_HISTORY", "gameplay"},
+    {"NATIVE_SAVE_HISTORY", "gameplay"},
     {"QUICKSAVE", "input"},
     {"QUICKSAVE_KEY", "input"},
     {"QUICKLOAD_KEY", "input"},
@@ -826,6 +828,7 @@ static const CfgMeta metas[] = {
     {"DIALOGUE_CLICK", "0", "0|1", LIVE},   // menu_cursor.c: in a dialogue box left click is B, right click A
     {"POINTER_IMAGE", "0", "0|1", LIVE},    // input_win.c / input_sdl.c: the game window's own pointer (cursor_art.c)
     {"MANUAL_SAVE_HISTORY", "0", "0|1", LIVE},
+    {"NATIVE_SAVE_HISTORY", "0", "0|1", LIVE},
     {"QUICKSAVE", "0", "0|1", LIVE},        // quicksave.c: one key saves (an autosave), another loads it
     // Half-Life's keys; a key name or none
     {"QUICKSAVE_KEY", "f6", NULL, LIVE},

@@ -104,8 +104,17 @@ int fs_save_try_commits(uint32_t *count, char *slot, size_t cap);
 int fs_save_recover_slot(const char *dst);                 // restores the previous complete copy after interruption
 int fs_save_copy_slot(const char *slot, const char *dst);  // copies and publishes a folder of the newest save
 typedef struct { char name[44], label[32]; int64_t play_seconds; } SavePoint;
+typedef struct {
+    int32_t year, month, day, hour, minute, second;
+    uint8_t is_auto_save, is_cleared, valid;
+    char location[64];
+} SaveCaption;
 int fs_history_list(SavePoint **out);   // newest first, caller frees the snapshot
 int fs_history_path(const char *name, char *out, size_t cap);
+int fs_history_caption(const char *name, SaveCaption *out, uint8_t **jpeg_out, size_t *jpeg_len);
+int fs_history_generation(void);
+int fs_save_slot_digest(int slot_id, char hex[33]);
+int64_t fs_save_slot_play_seconds(int slot_id);
 int fs_history_error(void);
 void fs_save_read_from(const char *dir);                   // quick load: reads of save:/slot_NN/<file> open dir/<file>
                                                            // while dir is set; NULL ends it

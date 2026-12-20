@@ -575,10 +575,12 @@ static void work_discard(void) {
 static char history_root[PATH_CAP];
 static PlatMutex history_lock = PLAT_MUTEX_INIT;
 static SavePoint *history;
-static int history_count;
+static int history_count, history_gen;
 static volatile int32_t history_error;
 
 int fs_history_error(void) { return plat_cas32(&history_error, 0, 0); }
+
+int fs_history_generation(void) { return __atomic_load_n(&history_gen, __ATOMIC_ACQUIRE); }
 
 int fs_history_list(SavePoint **out) {
     plat_mutex_lock(&history_lock);
@@ -648,6 +650,7 @@ static int history_add(const char *name) {
         int i = history_count++;
         while (i && strcmp(p[i - 1].name, name) < 0) p[i] = p[i - 1], i--;
         p[i] = item;
+        __atomic_add_fetch(&history_gen, 1, __ATOMIC_RELEASE);
     }
     plat_mutex_unlock(&history_lock);
     return p != NULL;
@@ -690,6 +693,132 @@ int fs_history_path(const char *name, char *out, size_t cap) {
     char hex[33];
     return history_name(name) && snprintf(out, cap, "%s/%s", history_root, name) < (int)cap &&
            slot_digest(out, hex) && !strcmp(hex, name + 11);
+}
+
+int fs_save_slot_digest(int slot_id, char hex[33]) {
+    char dir[PATH_CAP];
+    if (slot_id < 0 || slot_id >= 6) return 0;
+    if (*work_root && snprintf(dir, sizeof dir, "%s/slot_%02d", work_root, slot_id) < (int)sizeof dir &&
+        plat_fs_kind(dir) == PLAT_FS_DIR)
+        return slot_digest(dir, hex);
+    const char *root = newest_save();
+    return *root && snprintf(dir, sizeof dir, "%s/slot_%02d", root, slot_id) < (int)sizeof dir &&
+           slot_digest(dir, hex);
+}
+
+int64_t fs_save_slot_play_seconds(int slot_id) {
+    char dir[PATH_CAP];
+    if (slot_id < 0 || slot_id >= 6) return -1;
+    if (*work_root && snprintf(dir, sizeof dir, "%s/slot_%02d", work_root, slot_id) < (int)sizeof dir &&
+        plat_fs_kind(dir) == PLAT_FS_DIR)
+        return progress_play_seconds(dir);
+    const char *root = newest_save();
+    return *root && snprintf(dir, sizeof dir, "%s/slot_%02d", root, slot_id) < (int)sizeof dir
+               ? progress_play_seconds(dir)
+               : -1;
+}
+
+static uint32_t cap_u32(const uint8_t *p) {
+    uint32_t v;
+    memcpy(&v, p, 4);
+    return v;
+}
+
+static int parse_caption_file(const char *path, SaveCaption *out, uint8_t **jpeg_out, size_t *jpeg_len) {
+    if (jpeg_out) *jpeg_out = NULL;
+    if (jpeg_len) *jpeg_len = 0;
+    if (out) memset(out, 0, sizeof *out);
+    if (!out || plat_fs_kind(path) != PLAT_FS_FILE) return 0;
+    int64_t fsize = plat_file_size(path);
+    if (fsize < 0x1c0 || fsize > 256 * 1024) return 0;
+    uint8_t *buf = malloc((size_t)fsize);
+    if (!buf) return 0;
+    PlatFile *f = plat_fs_open(path, 0, NULL);
+    int64_t got = f ? plat_file_pread(f, buf, (size_t)fsize, 0) : -1;
+    if (f) plat_file_close(f);
+    if (got != fsize) { free(buf); return 0; }
+
+    size_t len = (size_t)fsize;
+    uint32_t data_off = cap_u32(buf + 8);
+    if (data_off < 0x30 || data_off > len) { free(buf); return 0; }
+
+    uint32_t loc_off = 0;
+    int have_auto = 0;
+    for (size_t off = 0x28; off + 8 <= data_off; off += 8) {
+        uint32_t hash = cap_u32(buf + off), val = cap_u32(buf + off + 4);
+        switch (hash) {
+        case 0x25f03caa: out->is_auto_save = val != 0; have_auto = 1; break;
+        case 0xc72044fc: out->is_cleared = val != 0; break;
+        case 0x9811a3f7: out->year = (int32_t)val; break;
+        case 0xdfd840d3: out->month = (int32_t)val; break;
+        case 0xbd46f485: out->day = (int32_t)val; break;
+        case 0x23f3d75e: out->hour = (int32_t)val; break;
+        case 0x27853bf7: out->minute = (int32_t)val; break;
+        case 0x5ee50bed: out->second = (int32_t)val; break;
+        case 0xf74e0e8e: loc_off = val; break;
+        }
+    }
+    if (!have_auto || out->year < 2002 || out->year > 2285 || out->month < 1 || out->month > 12 ||
+        out->day < 1 || out->day > 31 || out->hour < 0 || out->hour >= 24 ||
+        out->minute < 0 || out->minute >= 60 || out->second < 0 || out->second >= 60) {
+        free(buf);
+        return 0;
+    }
+    if (loc_off && loc_off < len) {
+        size_t maxn = len - loc_off;
+        if (maxn > sizeof out->location) maxn = sizeof out->location;
+        size_t slen = strnlen((const char *)(buf + loc_off), maxn);
+        if (slen < sizeof out->location) {
+            memcpy(out->location, buf + loc_off, slen);
+            out->location[slen] = 0;
+        }
+    }
+    out->valid = 1;
+
+    if (jpeg_out && jpeg_len) {
+        size_t jstart = 0, jsize = 0;
+        if (len > 0x478) {
+            uint32_t declared = cap_u32(buf + 0x470);
+            if (declared > 4 && 0x474u + declared <= len &&
+                buf[0x474] == 0xff && buf[0x475] == 0xd8 && buf[0x476] == 0xff) {
+                jstart = 0x474;
+                jsize = declared;
+            }
+        }
+        if (!jstart) {
+            for (size_t i = data_off; i + 3 < len; i++) {
+                if (buf[i] == 0xff && buf[i + 1] == 0xd8 && buf[i + 2] == 0xff) {
+                    jstart = i;
+                    break;
+                }
+            }
+            if (jstart) {
+                for (size_t i = len; i >= jstart + 2; i--) {
+                    if (buf[i - 2] == 0xff && buf[i - 1] == 0xd9) {
+                        jsize = i - jstart;
+                        break;
+                    }
+                }
+            }
+        }
+        if (jstart && jsize > 4 && jstart + jsize <= len) {
+            uint8_t *copy = malloc(jsize);
+            if (copy) {
+                memcpy(copy, buf + jstart, jsize);
+                *jpeg_out = copy;
+                *jpeg_len = jsize;
+            }
+        }
+    }
+    free(buf);
+    return 1;
+}
+
+int fs_history_caption(const char *name, SaveCaption *out, uint8_t **jpeg_out, size_t *jpeg_len) {
+    char path[PATH_CAP];
+    if (!history_name(name) || snprintf(path, sizeof path, "%s/%s/caption.sav", history_root, name) >= (int)sizeof path)
+        return 0;
+    return parse_caption_file(path, out, jpeg_out, jpeg_len);
 }
 
 // In 1.4.3 the caption's 0x25f03caa field distinguishes manual (0) from
@@ -763,6 +892,7 @@ static void history_init(void) {
     free(history);
     history = NULL;
     history_count = 0;
+    __atomic_add_fetch(&history_gen, 1, __ATOMIC_RELEASE);
     plat_xchg32(&history_error, 0);
     Listing l;
     if (plat_fs_kind(history_root) == PLAT_FS_DIR && !list_dir(history_root, &l)) {
