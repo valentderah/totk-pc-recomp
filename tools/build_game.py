@@ -228,11 +228,12 @@ LLVM_LINK_LIBS = ['-lpsapi', '-lbcrypt', '-luser32', '-lgdi32', '-ldwmapi', '-li
 DEFAULT_DEPS = ROOT / 'toolchain' / 'deps-mingw'
 # Runtime sources compiled per install, not in the library: romfs.c includes romfs_config.h, patches.c and ov_zstd.c
 # the patches.h of the player's game version (its patch page is the page after that version's main; ov_zstd.c's host
-# functions sit on it). mouse_direct.c, ov_ability.c and freecam.c also register host callbacks relative to that version's patch
-# page. plugin_init.c reads the install's own plugin records from patches.h (RT_PLUGINS, RT_PLUGIN_WRITES): a mod plugin
+# functions sit on it). mouse_direct.c, ov_ability.c, freecam.c, exit_buttons.c and frame_rate.c also register host callbacks
+# relative to that version's patch page. plugin_init.c reads the install's own plugin records from patches.h (RT_PLUGINS, RT_PLUGIN_WRITES): a mod plugin
 # the rebuild built in. A library source that includes one of PER_VERSION_HEADERS stops the library build
 # (library_sources).
-INSTALL_SIDE = {'romfs.c', 'patches.c', 'ov_zstd.c', 'mouse_direct.c', 'ov_ability.c', 'plugin_init.c', 'freecam.c'}
+INSTALL_SIDE = {'romfs.c', 'patches.c', 'ov_zstd.c', 'mouse_direct.c', 'ov_ability.c', 'plugin_init.c', 'freecam.c',
+                'exit_buttons.c', 'frame_rate.c'}
 PER_VERSION_HEADERS = ('"patches.h"', '"romfs_config.h"')
 LIB_NAME = 'libtotkrt.a'
 AR = UCRT / 'llvm-ar.exe' if WIN else on_path('llvm-ar')
@@ -1157,6 +1158,10 @@ def main():
                     help='compile the generated code with RT_FPFORM: cheaper exact forms of the FP result check and '
                          'FPCR tests (runtime/simd_fp.h, runtime/simd.h), bit-identical results; on by default, '
                          '--no-fpform builds the plain forms for A/B builds')
+    ap.add_argument('--fpnative', action=argparse.BooleanOptionalAction, default=True,
+                    help='compile the generated code with RT_FPNATIVE: skip FP result checks for IEEE add/sub/mul/div/'
+                         'sqrt/madd/abd (runtime/simd_fp.h); on by default, --no-fpnative keeps the exact checks for '
+                         'A/B builds')
     ap.add_argument('--expected', type=Path,
                     help='expected hashes (default tools/data/expected-<display version>.json)')
     ap.add_argument('--portable', action='store_true',
@@ -1179,6 +1184,8 @@ def main():
         GEN_FLAGS[GEN_FLAGS.index('-O1')] = '-O2'
     if args.fpform:   # exact forms of runtime/simd_fp.h and simd.h, bit for bit the plain ones (tests/fpform_check.py)
         GEN_FLAGS.append('-DRT_FPFORM')
+    if args.fpnative:
+        GEN_FLAGS.append('-DRT_FPNATIVE')
     extracted = None if args.exefs and args.romfs else work_dir() / 'extracted' / args.version
     paths = {'exefs': (args.exefs or extracted / 'exefs').resolve(),
              'romfs': (args.romfs or extracted / 'romfs').resolve(),

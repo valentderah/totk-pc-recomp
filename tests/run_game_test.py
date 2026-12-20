@@ -14,6 +14,13 @@ import run_game as run  # noqa: E402
 
 
 class ProfileTest(unittest.TestCase):
+    def test_run_slots_are_exclusive(self):
+        with patch.object(run, 'SLOTS', self.folder / 'slots'), patch.object(run, 'MAX_RUNS', 2):
+            with run.take_slot() as first, run.take_slot() as second:
+                self.assertNotEqual(first.name, second.name)
+            with run.take_slot() as again:
+                self.assertEqual(again.name, first.name)
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
