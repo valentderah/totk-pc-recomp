@@ -30,13 +30,15 @@ static const ImU32 kGrey = IM_COL32(110, 110, 102, 255);
 static float g_scale = 1;
 static bool g_focus_req, g_take_first;   // opt_focus_first: requested / this page's first row takes it
 static char g_focus_key[64];             // opt_focus_key: the row that takes the cursor when it is next drawn
+static char g_last_key[64];              // the row that last had the cursor on this page: opt_focus_restore
+static bool g_restoring;                // a reopen request expires after the first page draw
 static bool g_held;                      // the last row's left / right has been held a while (steppers go faster)
 static float g_bottom;                   // opt_reserve_bottom: kept free under the panes
 static bool g_disable_next;              // opt_disable_next: the next row is greyed out with g_disable_note
 static const char *g_disable_note;
 
 // The description pane: this frame's hovered and selected rows, the page's first row, and the last one shown.
-struct Desc { char text[UI_DESC_BYTES]; };
+struct Desc { char text[5120]; };   // release notes (4096 bytes) plus the localized warning
 static Desc g_hover, g_focus, g_first, g_shown;
 
 // disabled: the note of a row opt_disable_next greyed out, else NULL.
@@ -51,9 +53,38 @@ static void desc_set(Desc &d, const char *desc, const char *key, const CfgMeta *
         snprintf(d.text + n, sizeof d.text - n, "\n\n%s", menu_text(UI_MENU_AFTER_RESTART));
 }
 
-void opt_focus_first(void) { g_focus_req = true; }
+void opt_custom_item(const char *id, const char *description) {
+    if (*g_focus_key && !strcmp(g_focus_key, id)) {
+        ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
+        ImGui::SetNavCursorVisible(true);
+        ImGui::ScrollToItem(ImGuiScrollFlags_KeepVisibleEdgeY);
+        g_focus_key[0] = 0;
+    }
+    if (ImGui::IsItemFocused()) {
+        snprintf(g_last_key, sizeof g_last_key, "%s", id);
+        desc_set(g_focus, description, id, nullptr, nullptr);
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        desc_set(g_hover, description, id, nullptr, nullptr);
+}
 
-void opt_focus_key(const char *key) { snprintf(g_focus_key, sizeof g_focus_key, "%s", key); }
+void opt_focus_first(void) {
+    if (g_restoring) g_focus_key[0] = 0;
+    g_restoring = false;
+    g_focus_req = true;
+    g_last_key[0] = 0;   // a new page: the row kept from the last one is not on it
+}
+
+void opt_focus_restore(void) {
+    if (!g_last_key[0]) return opt_focus_first();
+    opt_focus_key(g_last_key);
+    g_restoring = true;
+}
+
+void opt_focus_key(const char *key) {
+    g_restoring = false;
+    snprintf(g_focus_key, sizeof g_focus_key, "%s", key);
+}
 
 void opt_reserve_bottom(float h) { g_bottom = h; }
 float opt_bottom(void) { return g_bottom; }
@@ -79,6 +110,9 @@ void opt_begin(const char *id, float scale) {
 }
 
 void opt_end(void) {
+    // A conditional row may have disappeared while closed. Do not steal focus when it returns.
+    if (g_restoring && g_focus_key[0]) opt_focus_first();
+    g_restoring = false;
     ImGui::PopStyleVar();
     ImGui::EndChild();
     // the hovered row (mouse) wins, else the selected one (controller), else the last shown, else the first row
@@ -135,6 +169,7 @@ static int row_text(const char *key, const char *label, const char *desc, const 
         g_take_first = false;
         if (to_key) g_focus_key[0] = 0;
     }
+    if (ImGui::IsItemFocused()) snprintf(g_last_key, sizeof g_last_key, "%s", key);
     bool hov = ImGui::IsItemHovered(), foc = ImGui::IsItemFocused() && ImGui::GetCurrentContext()->NavCursorVisible;
     int step = clicked && !off ? 2 : 0;
     g_held = false;
@@ -447,6 +482,7 @@ int opt_bind_row(const char *key, const char *label, UiTextId desc, const char *
             g_take_first = false;
             if (to_key) g_focus_key[0] = 0;
         }
+        if (ImGui::IsItemFocused()) snprintf(g_last_key, sizeof g_last_key, "%s", id);
         bool hov = ImGui::IsItemHovered(), foc = ImGui::IsItemFocused() && ImGui::GetCurrentContext()->NavCursorVisible;
         row_foc |= foc;
         row_hov |= hov;
