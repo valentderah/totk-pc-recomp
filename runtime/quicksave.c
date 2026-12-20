@@ -342,28 +342,54 @@ static void reads_watch(uint64_t now) {
     else if (now - m.back_since >= BACK_MS) reads_end("the load is over");
 }
 
+static char requested_point[44], load_dir[1200];
+
+int history_supported(void) { return RT_V143; }
+
+int history_load(const char *name) {
+    if (!RT_V143 || !plat_mutex_trylock(&qs_lock)) return 0;
+    int ok = !save_state() && !m.reading && m.state == ST_IDLE && !fs_save_busy() &&
+             plat_cas32(&g_request, REQ_LOAD, REQ_NONE) == REQ_NONE;
+    if (ok) snprintf(requested_point, sizeof requested_point, "%s", name);
+    plat_mutex_unlock(&qs_lock);
+    return ok;
+}
+
 static int poll_locked(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
     if (m.reading && m.state == ST_IDLE) reads_watch(plat_now_ms());
     if (m.state == ST_IDLE && __atomic_load_n(&g_request, __ATOMIC_RELAXED) != REQ_LOAD) return 0;   // a plain read
     uint64_t now = plat_now_ms();
     if (m.state == ST_IDLE) {
-        if (plat_cas32(&g_request, REQ_NONE, REQ_LOAD) != REQ_LOAD || !quicksave_on()) return 0;
-        // Drop overlapping requests before recovery can wait on the copy worker or select a changing slot.
-        if (save_state() || m.reading) {
-            rt_log("quickload: ignored while a quick save or load is in progress");
-            return 0;
+        if (plat_cas32(&g_request, REQ_NONE, REQ_LOAD) != REQ_LOAD) return 0;
+        int archived = requested_point[0] != 0;
+        if (archived) {
+            int ok = fs_history_path(requested_point, load_dir, sizeof load_dir);
+            requested_point[0] = 0;
+            if (!ok) { say(UI_QS_LOAD_FAILED, "history", "invalid checkpoint"); return 0; }
+        } else {
+            if (!quicksave_on()) return 0;
+            // Drop overlapping requests before recovery can wait on the copy worker or select a changing slot.
+            if (save_state() || m.reading) {
+                rt_log("quickload: ignored while a quick save or load is in progress");
+                return 0;
+            }
+            path_of(load_dir, sizeof load_dir, "slot");
+            if (fs_save_recover_slot(load_dir)) {
+                say(UI_QS_LOAD_FAILED, "quickload", "the previous quick save could not be recovered");
+                return 0;
+            }
+            if (plat_fs_kind(load_dir) != PLAT_FS_DIR) {
+                say(UI_QS_NONE, "quickload", "there is no quick save");
+                return 0;
+            }
         }
-        char data[1200];
-        path_of(data, sizeof data, "slot");
-        if (fs_save_recover_slot(data)) {
-            say(UI_QS_LOAD_FAILED, "quickload", "the previous quick save could not be recovered");
-            return 0;
-        }
-        if (plat_fs_kind(data) != PLAT_FS_DIR) { say(UI_QS_NONE, "quickload", "there is no quick save"); return 0; }
         const char *why = not_in_play();
-        if (why) { say(UI_QS_NOT_NOW, "quickload: not now", why); return 0; }
+        if (why || m.reading || save_state() || fs_save_busy()) {
+            say(archived ? UI_HISTORY_BUSY : UI_QS_NOT_NOW, "quickload", why ? why : "save or load in progress");
+            return 0;
+        }
         rt_log("quickload: through the game's load menu, under the held picture");
-        menu_toast(UI_QS_LOADING, 4000);
+        menu_toast(archived ? UI_HISTORY_LOADING : UI_QS_LOADING, 4000);
         m.started = now;
         enter(ST_TOAST, now);
     }
@@ -436,9 +462,7 @@ static int poll_locked(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx,
         uint64_t b = menu_ui_button("PaCommonBtnThin_00", "Pa_CheckButton_00", NULL);
         if (!b) { fail("the confirmation has no first button", now); break; }
         if (menu_ui_focus_to(b)) {
-            char data[1200];
-            path_of(data, sizeof data, "slot");
-            fs_save_read_from(data);
+            fs_save_read_from(load_dir);
             m.reading = now, m.back_since = 0;
             press(B_A, now);
             enter(ST_LOADING, now);

@@ -235,6 +235,7 @@ static const char *const known[] = {
     "LOD_GUARD",
     "LOD_STEADY",
     "LSTICK_DEADZONE",
+    "MANUAL_SAVE_HISTORY",
     "MAP_CLICK",
     "MAP_VIEW_PATCH",
     "MEMORY",
@@ -580,6 +581,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"MAP_CLICK", "input"},
     {"DIALOGUE_CLICK", "input"},
     {"POINTER_IMAGE", "input"},
+    {"MANUAL_SAVE_HISTORY", "gameplay"},
     {"QUICKSAVE", "input"},
     {"QUICKSAVE_KEY", "input"},
     {"QUICKLOAD_KEY", "input"},
@@ -823,6 +825,7 @@ static const CfgMeta metas[] = {
     {"MAP_CLICK", "0", "0|1", LIVE},   // input.c: the left mouse button is A on the Purah Pad's map
     {"DIALOGUE_CLICK", "0", "0|1", LIVE},   // menu_cursor.c: in a dialogue box left click is B, right click A
     {"POINTER_IMAGE", "0", "0|1", LIVE},    // input_win.c / input_sdl.c: the game window's own pointer (cursor_art.c)
+    {"MANUAL_SAVE_HISTORY", "0", "0|1", LIVE},
     {"QUICKSAVE", "0", "0|1", LIVE},        // quicksave.c: one key saves (an autosave), another loads it
     // Half-Life's keys; a key name or none
     {"QUICKSAVE_KEY", "f6", NULL, LIVE},

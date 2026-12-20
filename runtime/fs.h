@@ -103,6 +103,10 @@ int fs_save_try_commits(uint32_t *count, char *slot, size_t cap);
 // Quick save owns dst and the dst.new/dst.old siblings. 0 on success; recover before checking dst for quick load.
 int fs_save_recover_slot(const char *dst);                 // restores the previous complete copy after interruption
 int fs_save_copy_slot(const char *slot, const char *dst);  // copies and publishes a folder of the newest save
+typedef struct { char name[44], label[32]; int64_t play_seconds; } SavePoint;
+int fs_history_list(SavePoint **out);   // newest first, caller frees the snapshot
+int fs_history_path(const char *name, char *out, size_t cap);
+int fs_history_error(void);
 void fs_save_read_from(const char *dir);                   // quick load: reads of save:/slot_NN/<file> open dir/<file>
                                                            // while dir is set; NULL ends it
 int fs_save_read_from_hits(void);                          // opens redirected since the last fs_save_read_from(dir)

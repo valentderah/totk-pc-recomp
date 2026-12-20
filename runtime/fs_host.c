@@ -24,6 +24,8 @@
 #include <time.h>
 
 #include "fs.h"
+#include "cfg.h"
+#include "sha256.h"
 #include "host.h"
 #include "platform/platform.h"
 #include "romfs_path.h"
@@ -568,6 +570,213 @@ static void work_discard(void) {
     if (remove_tree(work_root)) rt_log("fs: save working copy not fully deleted (a file still open?)");
 }
 
+// The manual slot is separate from the five rotating autosaves. Index on startup and
+// publish only complete copies from the commit worker. The menu never scans the disk.
+static char history_root[PATH_CAP];
+static PlatMutex history_lock = PLAT_MUTEX_INIT;
+static SavePoint *history;
+static int history_count;
+static volatile int32_t history_error;
+
+int fs_history_error(void) { return plat_cas32(&history_error, 0, 0); }
+
+int fs_history_list(SavePoint **out) {
+    plat_mutex_lock(&history_lock);
+    int n = history_count;
+    *out = n ? malloc(n * sizeof **out) : NULL;
+    if (*out) memcpy(*out, history, n * sizeof **out);
+    plat_mutex_unlock(&history_lock);
+    return *out ? n : 0;
+}
+
+static int history_name(const char *s) {
+    return strlen(s) == 43 && strspn(s, "0123456789") == 10 && s[10] == '-' &&
+           strspn(s + 11, "0123456789abcdef") == 32;
+}
+
+static int64_t progress_play_seconds(const char *dir) {
+    char path[PATH_CAP];
+    if (snprintf(path, sizeof path, "%s/progress.sav", dir) >= (int)sizeof path ||
+        plat_fs_kind(path) != PLAT_FS_FILE) return -1;
+    PlatFile *f = plat_fs_open(path, 0, NULL);
+    if (!f) return -1;
+    // Fast path: TotK 1.4.3 stores PlayTime (hash 0xe573f564, integer seconds) at offset 0x3b988.
+    uint32_t kv[2];
+    if (plat_file_pread(f, kv, sizeof kv, 0x3b988) == sizeof kv && kv[0] == 0xe573f564u) {
+        plat_file_close(f);
+        return (int64_t)kv[1];
+    }
+    // Fallback: scan the key-value header [0x28 .. data_off).
+    uint32_t hdr[3];
+    int64_t result = -1;
+    if (plat_file_pread(f, hdr, sizeof hdr, 0) == sizeof hdr) {
+        uint32_t data_off = hdr[2];
+        if (data_off >= 0x30 && data_off <= 1024u * 1024u) {
+            size_t span = (size_t)(data_off - 0x28u);
+            uint8_t *buf = malloc(span);
+            if (buf && plat_file_pread(f, buf, span, 0x28) == (int64_t)span) {
+                for (size_t off = 0; off + 8 <= span; off += 8) {
+                    uint32_t h, v;
+                    memcpy(&h, buf + off, 4);
+                    if (h == 0xe573f564u) {
+                        memcpy(&v, buf + off + 4, 4);
+                        result = (int64_t)v;
+                        break;
+                    }
+                }
+            }
+            free(buf);
+        }
+    }
+    plat_file_close(f);
+    return result;
+}
+
+static int history_add(const char *name) {
+    SavePoint item = {.play_seconds = -1};
+    strcpy(item.name, name);
+    struct tm t;
+    if (!plat_localtime(strtoll(name, NULL, 10), &t)) return 0;
+    strftime(item.label, sizeof item.label, "%Y-%m-%d   %H:%M:%S", &t);
+    char dir[PATH_CAP];
+    if (snprintf(dir, sizeof dir, "%s/%s", history_root, name) < (int)sizeof dir)
+        item.play_seconds = progress_play_seconds(dir);
+    plat_mutex_lock(&history_lock);
+    SavePoint *p = realloc(history, (history_count + 1) * sizeof item);
+    if (p) {
+        history = p;
+        int i = history_count++;
+        while (i && strcmp(p[i - 1].name, name) < 0) p[i] = p[i - 1], i--;
+        p[i] = item;
+    }
+    plat_mutex_unlock(&history_lock);
+    return p != NULL;
+}
+
+// Include all four 1.4.3 files in the fingerprint. Recheck before redirecting reads
+// so a damaged checkpoint cannot silently mix files with the current game.
+static int slot_digest(const char *dir, char hex[33]) {
+    static const char *files[] = {"progress.sav", "caption.sav", "footprint.sav", "direct_file_save_related.sav"};
+    Sha256 sha;
+    sha256_init(&sha);
+    if (plat_fs_kind(dir) != PLAT_FS_DIR) return 0;
+    for (int i = 0; i < 4; i++) {
+        char path[PATH_CAP];
+        if (snprintf(path, sizeof path, "%s/%s", dir, files[i]) >= (int)sizeof path ||
+            plat_fs_kind(path) != PLAT_FS_FILE) return 0;
+        int64_t size = plat_file_size(path);
+        if (size <= 0) return 0;
+        PlatFile *f = plat_fs_open(path, 0, NULL);
+        if (!f) return 0;
+        sha256_update(&sha, &size, sizeof size);
+        int64_t at = 0;
+        while (at < size) {
+            uint8_t buf[16384];
+            int64_t n = plat_file_pread(f, buf, sizeof buf, at);
+            if (n <= 0) break;
+            sha256_update(&sha, buf, n);
+            at += n;
+        }
+        plat_file_close(f);
+        if (at != size) return 0;
+    }
+    uint8_t hash[32];
+    sha256_final(&sha, hash);
+    for (int i = 0; i < 16; i++) snprintf(hex + i * 2, 3, "%02x", hash[i]);
+    return 1;
+}
+
+int fs_history_path(const char *name, char *out, size_t cap) {
+    char hex[33];
+    return history_name(name) && snprintf(out, cap, "%s/%s", history_root, name) < (int)cap &&
+           slot_digest(out, hex) && !strcmp(hex, name + 11);
+}
+
+// In 1.4.3 the caption's 0x25f03caa field distinguishes manual (0) from
+// automatic (1) saves. Check the key too, so an unfamiliar layout fails closed.
+static int manual_caption(const char *dir, int64_t *stamp) {
+    char path[PATH_CAP];
+    if (snprintf(path, sizeof path, "%s/caption.sav", dir) >= (int)sizeof path ||
+        plat_fs_kind(path) != PLAT_FS_FILE) return 0;
+    PlatFile *f = plat_fs_open(path, 0, NULL);
+    if (!f) return 0;
+    uint32_t field[2];
+    int ok = plat_file_pread(f, field, sizeof field, 0x40) == sizeof field;
+    // The game stamps the caption before the disk write. Its local date and
+    // time values alternate with field keys, in month/second/year/day/hour/minute order.
+    uint32_t v[12];
+    if (stamp && plat_file_pread(f, v, sizeof v, 0x68) == sizeof v &&
+        v[1] >= 1 && v[1] <= 12 && v[3] < 60 && v[5] >= 2002 && v[5] <= 2285 &&
+        v[7] >= 1 && v[7] <= 31 && v[9] < 24 && v[11] < 60) {
+        struct tm t = {.tm_year = (int)v[5] - 1900, .tm_mon = (int)v[1] - 1, .tm_mday = (int)v[7],
+                       .tm_hour = (int)v[9], .tm_min = (int)v[11], .tm_sec = (int)v[3], .tm_isdst = -1};
+        time_t local = mktime(&t);
+        if (local > 0) *stamp = local;
+    }
+    plat_file_close(f);
+    return ok && field[0] == 0x25f03caa && field[1] == 0;
+}
+
+static int archive_manual(const char *src, const char *path, int64_t stamp) {
+    char hex[33], dst[PATH_CAP], tmp[PATH_CAP], name[44];
+    if ((!stamp && !plat_fs_mtime(path, &stamp)) || !slot_digest(src, hex)) return 0;
+    for (int i = 0; i < history_count; i++)
+        if (!strcmp(history[i].name + 11, hex) && fs_history_path(history[i].name, dst, sizeof dst)) return 1;
+
+    snprintf(name, sizeof name, "%010lld-%s", (long long)stamp, hex);
+    snprintf(tmp, sizeof tmp, "%s/.pending", history_root);
+    if (!history_name(name) || !make_dir(history_root) || remove_tree(tmp)) return 0;
+    int n = 0, linked = 0;
+    uint64_t bytes = 0;
+    if (copy_tree(src, tmp, NULL, 1, &n, &linked, &bytes) || !slot_digest(tmp, hex) ||
+        strcmp(hex, name + 11)) return 0;
+    snprintf(dst, sizeof dst, "%s/%s", history_root, name);
+    if (plat_fs_rename(tmp, dst, 1)) return 0;
+    rt_log("fs: archived manual save %s", name);
+    return history_add(name);
+}
+
+// On startup inspect every slot. During commit, unchanged progress files
+// are hard linked to the preceding snapshot and need no further work.
+static void history_update(const char *root, const char *base) {
+    if (!RT_V143 || !*history_root || !cfg_bool("TOTK_MANUAL_SAVE_HISTORY")) return;
+    for (int i = 0; i < 6; i++) {
+        char src[PATH_CAP], path[PATH_CAP], old[PATH_CAP];
+        snprintf(src, sizeof src, "%s/slot_%02d", root, i);
+        snprintf(path, sizeof path, "%s/progress.sav", src);
+        if (!exists(path)) continue;
+        if (base) {
+            snprintf(old, sizeof old, "%s/slot_%02d/progress.sav", base, i);
+            if (same_inode(old, path)) continue;
+        }
+        int64_t stamp = 0;
+        if (manual_caption(src, &stamp) && !archive_manual(src, path, stamp)) {
+            plat_xchg32(&history_error, 1);
+            rt_log("fs: could not archive manual save in %s", history_root);
+        }
+    }
+}
+
+static void history_init(void) {
+    if (!RT_V143) return;
+    snprintf(history_root, sizeof history_root, "%s/manual-history", profile);
+    free(history);
+    history = NULL;
+    history_count = 0;
+    plat_xchg32(&history_error, 0);
+    Listing l;
+    if (plat_fs_kind(history_root) == PLAT_FS_DIR && !list_dir(history_root, &l)) {
+        for (int i = 0; i < l.n; i++)
+            if (l.e[i].kind == PLAT_FS_DIR && history_name(l.e[i].name)) {
+                char *dir = join(history_root, l.e[i].name);
+                if (manual_caption(dir, NULL)) history_add(l.e[i].name);
+                free(dir);
+            }
+        listing_free(l.e, l.n);
+    }
+    history_update(newest_save(), NULL);
+}
+
 // Commit of the save mount, tx_lock held. Steps (1) to (5) above; a failure before (2) leaves the newest save as it
 // was, one after it leaves the commit waiting in ready_root.
 static uint32_t save_commit_locked(void) {
@@ -599,6 +808,7 @@ static uint32_t save_commit_locked(void) {
         remove_tree(new_root);
         return FS_R_INVALID_ARGUMENT;
     }
+    history_update(ready, base);
     ready_seq++;
     if (*ready_root) listing_add(ready_root, PLAT_FS_DIR, 0, &superseded);
     snprintf(ready_root, sizeof ready_root, "%s", ready);
@@ -773,6 +983,7 @@ static void storage_init(void *param) {
     snprintf(old_root, sizeof old_root, "%s/old", tx_root);
     save_recover();   // before save_root is created: an absent save_root means a commit to complete
     make_dirs(save_root);
+    history_init();
     snprintf(p, sizeof p, "%s/temp", profile);
     remove_tree(p);
     make_dirs(p);
@@ -2832,6 +3043,55 @@ static void probe_quickload_reads(void) {
     free(snapshot);
 }
 
+static int probe_caption(const char *path, int automatic) {
+    uint32_t field[] = {0x25f03caa, (uint32_t)automatic};
+    uint64_t h = 0;
+    int32_t flush = 0;
+    if (!tx_write(path, 2) || RES(S_OPEN_FILE, U(&h), U(path), FS_OPEN_WRITE)) return 0;
+    int ok = !RES(S_WRITE_FILE, h, 0x40, U(field), sizeof field, U(&flush));
+    CALL(S_CLOSE_FILE, h);
+    return ok;
+}
+
+static void probe_history(void) {
+    const char *key = "TOTK_MANUAL_SAVE_HISTORY";
+    if (cfg_from_env(key)) {
+        printf("manual history: unset TOTK_MANUAL_SAVE_HISTORY for the toggle probe\n");
+        return;
+    }
+    const char *prior = cfg_value(key);
+    cfg_set(key, "1");
+    const char *manual = "save:/slot_01/progress.sav", *autosave = "save:/slot_00/progress.sav";
+    CHECK(!RES(S_CREATE_DIRECTORY, U("save:/slot_00")) && tx_write(autosave, 5) &&
+          probe_caption("save:/slot_00/caption.sav", 1) && tx_write("save:/slot_00/footprint.sav", 3) &&
+          tx_write("save:/slot_00/direct_file_save_related.sav", 4) && !tx_commit() && !history_count,
+          "exclude a complete autosave in slot zero");
+    CHECK(!RES(S_CREATE_DIRECTORY, U("save:/slot_01")) && tx_write(manual, 1) &&
+          probe_caption("save:/slot_01/caption.sav", 0) && tx_write("save:/slot_01/footprint.sav", 3) &&
+          tx_write("save:/slot_01/direct_file_save_related.sav", 4) && !tx_commit() && history_count == 1,
+          "archive the first manual save");
+    if (history_count != 1) { cfg_set(key, prior); return; }
+    SavePoint first = history[0];
+    CHECK(tx_write(manual, 6) && !tx_commit() && history_count == 2, "preserve the old manual save");
+    history_init();
+    CHECK(history_count == 2 && !fs_history_error(), "restart without duplicates");
+    char path[PATH_CAP];
+    cfg_set(key, "0");
+    CHECK(tx_write(manual, 7) && !tx_commit() && history_count == 2, "disabled retention skips new saves");
+    history_init();
+    CHECK(history_count == 2, "disabled retention keeps history without importing the current slot");
+    cfg_set(key, prior);
+    CHECK(fs_history_path(first.name, path, sizeof path), "validate the earlier save");
+    fs_save_read_from(path);
+    CHECK(tx_read(autosave) == 1 && fs_save_read_from_hits() == 1, "load earlier progress through the redirect");
+    fs_save_read_from(NULL);
+    CHECK(tx_read(manual) == 7 && tx_read(autosave) == 5, "both live slots are unchanged");
+    char *file = join(path, "caption.sav");
+    CHECK(!remove_tree(file) && !fs_history_path(first.name, path, sizeof path), "reject incomplete history");
+    free(file);
+    printf("manual history: two saves, autosave exclusion, restart, redirected reads and damaged copy checked\n");
+}
+
 static void probe_storage(void) {
     char tmp[PLAT_PATH_MAX * 3], dir[PLAT_PATH_MAX * 3 + 64];
     need(plat_temp_dir(tmp, sizeof tmp), "temporary directory");
@@ -2952,6 +3212,7 @@ static void probe_storage(void) {
     probe_save_tx(uid);
     probe_quicksave_copy();
     probe_quickload_reads();
+    if (RT_V143) probe_history();
 
     // temporary and cache storage
     CHECK(RES(S_MOUNT_TEMP, U("temp")) == 0 && RES(S_CREATE_FILE, U("temp:/t.bin"), 4) == 0 && !fs_save_busy(),

@@ -1067,6 +1067,82 @@ static void update_card(const updates::State &u, float scale) {
 
 static void restart_confirm(bool footer = false, bool profiles = false);
 
+// While a confirmation is open B and Esc close it and L / R stay on the page.
+static bool g_modal;
+
+static void save_history() {
+    if (!history_supported()) return;
+    opt_toggle("TOTK_MANUAL_SAVE_HISTORY", UI_KEEP_HISTORY, UI_KEEP_HISTORY_DESC);
+    static SavePoint *points;
+    static int count, selected;
+    static bool busy, focus_cancel;
+    if (opt_button("##history", UI_HISTORY, UI_HISTORY_DESC, fs_history_error() ? menu_text(UI_HISTORY_ERROR) : "")) {
+        free(points);
+        count = fs_history_list(&points);
+        selected = -1;
+        busy = false;
+        ImGui::OpenPopup("##checkpoints");
+    }
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(.5f, .5f));
+    if (!ImGui::BeginPopupModal("##checkpoints", nullptr,
+                                ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize)) return;
+    g_modal = true;
+    ImGui::TextUnformatted(menu_text(UI_HISTORY));
+    ImGui::Separator();
+    if (fs_history_error()) ImGui::TextColored(ImVec4(1, .6f, .3f, 1), "%s", menu_text(UI_HISTORY_ERROR));
+    if (focus_cancel) ImGui::SetKeyboardFocusHere(), focus_cancel = false;
+    bool back = ImGui::Button(menu_text(UI_MENU_RESET_NO)) || ImGui::IsKeyPressed(ImGuiKey_Escape, false) ||
+                ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false);
+    if (selected < 0) {
+        if (!count) ImGui::TextUnformatted(menu_text(UI_HISTORY_EMPTY));
+        else if (ImGui::BeginListBox("##times", ImVec2(24 * ImGui::GetFontSize(), 10 * ImGui::GetTextLineHeightWithSpacing()))) {
+            ImGuiListClipper clip;
+            clip.Begin(count);
+            while (clip.Step()) for (int i = clip.DisplayStart; i < clip.DisplayEnd; i++) {
+                ImGui::PushID(i);
+                char row[96];
+                if (points[i].play_seconds >= 0) {
+                    char play[48];
+                    snprintf(play, sizeof play, menu_text(UI_MENU_PLAY_TIME_HM),
+                             (unsigned long long)(points[i].play_seconds / 3600),
+                             (unsigned)(points[i].play_seconds % 3600 / 60));
+                    snprintf(row, sizeof row, "%s   %s", points[i].label, play);
+                } else {
+                    snprintf(row, sizeof row, "%s", points[i].label);
+                }
+                if (ImGui::Selectable(row)) {
+                    selected = i;
+                    focus_cancel = true;
+                }
+                ImGui::PopID();
+            }
+            ImGui::EndListBox();
+        }
+        if (back) ImGui::CloseCurrentPopup();
+    } else {
+        ImGui::SameLine();
+        if (ImGui::Button(menu_text(UI_HISTORY_LOAD))) {
+            busy = !history_load(points[selected].name);
+            if (!busy) {
+                ImGui::CloseCurrentPopup();
+                set_open(0);
+            }
+        }
+        ImGui::TextUnformatted(points[selected].label);
+        if (points[selected].play_seconds >= 0) {
+            char play[48];
+            snprintf(play, sizeof play, menu_text(UI_MENU_PLAY_TIME_HM),
+                     (unsigned long long)(points[selected].play_seconds / 3600),
+                     (unsigned)(points[selected].play_seconds % 3600 / 60));
+            ImGui::Text("%s: %s", menu_text(UI_MENU_PLAY_TIME), play);
+        }
+        ImGui::TextUnformatted(menu_text(UI_HISTORY_WARN));
+        if (busy) ImGui::TextUnformatted(menu_text(UI_HISTORY_BUSY));
+        if (back) selected = -1, busy = false;
+    }
+    ImGui::EndPopup();
+}
+
 static void tab_game(float scale, const updates::State &u) {
     opt_begin("##game", scale);
     row_fps_limit();
@@ -1082,6 +1158,7 @@ static void tab_game(float scale, const updates::State &u) {
     opt_choice("TOTK_MENU_LANG", UI_MENU_MENU_LANG, langs, sizeof langs / sizeof *langs, UI_MENU_MENU_LANG_DESC);
     static const UiTextId mode[] = {UI_MENU_MODE_DOCKED, UI_MENU_MODE_HANDHELD};
     opt_choice("TOTK_OPERATION_MODE", UI_MENU_OPERATION_MODE, mode, 2, UI_MENU_OPERATION_MODE_DESC);
+    save_history();
     opt_toggle("TOTK_ASSUME_FOCUS", UI_MENU_ASSUME_FOCUS, UI_MENU_ASSUME_FOCUS_DESC);
     opt_toggle("TOTK_DISCORD_RPC", UI_MENU_DISCORD_RPC, UI_MENU_DISCORD_RPC_DESC);
     bool pick = false;
@@ -1135,9 +1212,6 @@ static void tab_sound(float scale) {
     row_audio_device();
     opt_end();
 }
-
-// A confirmation is open (Controls: restart, Advanced: reset): B and Esc close it, not the menu; L / R stay on the page.
-static bool g_modal;
 
 // The note under the layout: Automatic with a gamepad connected, the layout it picked ("in use: Xbox"). NULL otherwise.
 static const char *pad_layout_note(void) {
