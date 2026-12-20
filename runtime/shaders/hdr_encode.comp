@@ -1,8 +1,7 @@
 #version 450
-// HDR10 encode on the present (runtime/vk_hdr.c vk_hdr_encode): the game's picture, crop rectangle at offset, linear
-// Rec. 709 with the HUD's white at 1.0 (an sRGB view decodes the 8-bit window texture), into an RGBA16F image of PQ
-// code values in Rec. 2020 that FSR 1 or the blit then scale into the HDR10 swapchain. p.x: nits of 1.0, p.y: the
-// display's peak in nits, p.z: 1 when the source holds sRGB-encoded values in a UNORM format.
+// HDR encode on the present (runtime/vk_hdr.c vk_hdr_encode): maps a crop in linear Rec. 709 with HUD white at 1.0
+// into an RGBA16F image with either PQ code values in Rec. 2020 or linear scRGB. p.x: nits of 1.0, p.y: the
+// display's peak in nits, p.z: 1 for sRGB values in a UNORM source, p.w: 1 for linear scRGB output.
 // PQ: SMPTE ST 2084; the Rec. 709 to Rec. 2020 matrix: ITU-R BT.2087.
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0) uniform sampler2D src;
@@ -11,6 +10,7 @@ layout(push_constant) uniform P {
     ivec2 offset;
     ivec2 size;
     vec4 p;
+    vec4 grade;   // x: saturated-colour expansion toward Display P3
 } pc;
 
 vec3 srgb_decode(vec3 c) {
@@ -28,7 +28,24 @@ void main() {
     if (any(greaterThanEqual(at, pc.size))) return;
     vec3 c = max(texelFetch(src, at + pc.offset, 0).rgb, vec3(0.0));
     if (pc.p.z > 0.5) c = srgb_decode(clamp(c, 0.0, 1.0));
+    bool scrgb = pc.p.w > 0.5;
+    if (scrgb && pc.grade.x == 0.0) {
+        imageStore(dst, at, vec4(min(c * pc.p.x, vec3(pc.p.y)) / 80.0, 1.0));
+        return;
+    }
     const mat3 to2020 = mat3(0.6274, 0.0691, 0.0164, 0.3293, 0.9195, 0.0880, 0.0433, 0.0114, 0.8956);
-    vec3 nits = min(max(to2020 * c, vec3(0.0)) * pc.p.x, vec3(pc.p.y));
+    vec3 rgb2020 = to2020 * c;
+    if (pc.grade.x > 0.0) {
+        const mat3 p3_to2020 = mat3(0.7538, 0.0457, -0.0012, 0.1986, 0.9418, 0.0176, 0.0476, 0.0125, 0.9836);
+        float hi = max(c.r, max(c.g, c.b)), lo = min(c.r, min(c.g, c.b));
+        float saturation = (hi - lo) / max(hi, 0.00001);
+        rgb2020 = mix(rgb2020, p3_to2020 * c, pc.grade.x * smoothstep(0.15, 0.7, saturation));
+    }
+    vec3 nits = min(max(rgb2020, vec3(0.0)) * pc.p.x, vec3(pc.p.y));
+    if (scrgb) {
+        const mat3 to709 = mat3(1.6605, -0.1246, -0.0182, -0.5876, 1.1329, -0.1006, -0.0728, -0.0083, 1.1187);
+        imageStore(dst, at, vec4((to709 * nits) / 80.0, 1.0));
+        return;
+    }
     imageStore(dst, at, vec4(pq(nits), 1.0));
 }

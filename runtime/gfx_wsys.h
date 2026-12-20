@@ -8,6 +8,8 @@ int wsys_open(void);                       // makes the window (and its thread);
 VkSurfaceKHR wsys_surface(VkInstance inst);   // a new Vulkan surface of the window; VK_NULL_HANDLE on failure
 void wsys_client_size(int *w, int *h);     // the drawable area in pixels
 int wsys_minimized(void);                  // nothing to present into
+void wsys_hdr_levels(float *peak, float *white);  // active monitor, in nits; zero if unavailable
+int wsys_monitor_hdr(void);               // 1 HDR active, 0 SDR active, -1 let the Vulkan surface decide
 void wsys_resize(int w, int h);            // gfx_window_resize: the drawable area becomes w x h
 // --probe-window (gfx_window_probe.c): synthetic window events, handled on the window thread before these return.
 void wsys_probe_focus(int in);             // the window gains (1) or loses (0) the focus

@@ -301,6 +301,9 @@ void wsys_client_size(int *w, int *h) {
     if (g_win) SDL_GetWindowSizeInPixels(g_win, w, h);
 }
 
+void wsys_hdr_levels(float *peak, float *white) { *peak = *white = 0; }
+int wsys_monitor_hdr(void) { return -1; }   // let the compositor's surface formats select HDR
+
 int wsys_minimized(void) { return g_win && (SDL_GetWindowFlags(g_win) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN)); }
 
 static void resize_window(void *arg) {

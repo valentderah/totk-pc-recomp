@@ -624,6 +624,8 @@ NVN_API(nvnWindowInitialize) {
         ret_x(c, 0);
         return;
     }
+    // Negotiate HDR before the replay creates the display textures.
+    if (gfx_backend() == &gfx_vulkan_backend && cfg_bool("TOTK_HDR")) gfx_window_start();
     memcpy(o->tex, s->tex, sizeof o->tex);
     const tex_t *t0 = (const tex_t *)o->tex[0];
     NVN_LOG("WindowInitialize %d textures, interval %d, first %ux%u format %#x", o->ntex, o->interval,
