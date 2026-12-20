@@ -600,8 +600,8 @@ static void res_shadow_range(void) {
 // The grass map's values on page +128..+144 (the grass patch set): extent, step, the two texture sizes, and the
 // half extent main+0x206340c picks instead of the extent. On 1.1.0, +148 holds the reciprocal distance scale for
 // blade and cross-grass selection. Texture sizes stay multiples of 32.
-// grass_cut_px: the side of the smaller texture, the cut map the game's CPU code reads, once the set made it larger
-// than the game's 128; 0 otherwise (res_grass_cut_px).
+// In-place replay needs the cut map's actual side even below 128 to keep the previous frame's copy.
+// Zero means the default size (128), including when the requested percentage rounds to it.
 static uint32_t grass_cut_px;
 uint32_t res_grass_cut_px(void) { return grass_cut_px; }
 static void res_grass_range(void) {
@@ -628,7 +628,7 @@ static void res_grass_range(void) {
     float lod = sqrtf(100.0f / (float)pct), lodv[5] = {lod, lod, 1.0f, 1.0f, 1.0f};
     if (RT_V143) memcpy(page + 168, lodv, sizeof lodv);
     rt_patch_switch(set, 1);
-    if (t[1] > 128) grass_cut_px = t[1];
+    if (t[1] != 128) grass_cut_px = t[1];
     rt_log("resolution: grass map %g m, textures %ux%u and %ux%u, blade distance x%.2f, first far ring x%.2f "
            "(TOTK_GRASS_RANGE=%d)",
            f[0], t[0], t[0], t[1], t[1], RT_V143 ? 1.0f / lod : 1.0f, RT_V143 ? 1.0f / (lod * lod) : 1.0f, pct);
@@ -709,8 +709,9 @@ void res_init(void) {
            scene_on ? "" : " (the game's own 5/6 of the output)", (unsigned long long)res_heap_extra_kib());
 }
 
-// DLSS upscaling: textures are sampled for the output's resolution, not the scene's (NVIDIA's DLSS guide: a mip bias
-// of log2(render / output)), so their detail survives the scaling. 0 without a DLSS mode.
+// DLSS and FSR upscaling: textures are sampled for the output's resolution, not the scene's (a mip bias of
+// log2(render / output)), so their detail survives the scaling; vk_dlaa.c dlss_mode adds the upscaler's own offset.
+// 0 without a DLSS mode.
 float res_dlss_lod_bias(void) {
     decide();
     return R.dlss_k ? (float)log2(R.dlss_k) : 0.0f;

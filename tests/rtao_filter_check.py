@@ -20,7 +20,7 @@ def shader(ctx, name, defines=""):
 
 def inputs(ctx, depth, ao, extra, size_z=1, offset_z=0):
     h, w = depth.shape
-    params = np.array([[1, 1, 100, 1], [0, 0, w, h], [w, h, size_z, 0], [0, 0, offset_z, 0], *extra], "f4")
+    params = np.array([[1, 1, 100, 0], [0, 0, w, h], [w, h, size_z, 0], [0, 0, offset_z, 0], *extra], "f4")
     ctx.buffer(params).bind_to_uniform_block(0)
     return ctx.texture((w, h), 1, (depth / 100).astype("f4"), dtype="f4"), ctx.buffer(ao.astype("f4"))
 
@@ -30,7 +30,7 @@ def composite(ctx, program, depth, ao, scale):
     before = np.full((h, w, 4), [13, 97, 254, 203], dtype="u1")
     before[0, :, 2] = 43
     with ctx.debug_scope("RTAO composite"):
-        z, samples = inputs(ctx, depth, ao, [[8, 0, 0, 0]])
+        z, samples = inputs(ctx, depth, ao, [[8, 0, 0, 0], [0, 0, 0, 0]])
         z.use(1)
         samples.bind_to_storage_buffer(2)
         target = ctx.texture((w, h), 4, before)

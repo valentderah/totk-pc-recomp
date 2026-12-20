@@ -214,6 +214,7 @@ static int remove_tree_retry(const char *path) {
 static char tx_root[1100], backup_root[1100], new_root[1100], old_root[1100];
 static char ready_root[1100];   // the newest finished commit not swapped in, empty when none
 static unsigned ready_seq;      // the highest ready-<n> this run made or found
+static Listing superseded;      // older ready directories to remove before swapping in ready_root
 static PlatMutex tx_lock = PLAT_MUTEX_INIT;   // taken before lock, never inside it
 static int save_mounts;                  // M_SAVE mounts: the working copy exists while this is above 0
 
@@ -427,6 +428,18 @@ static const char *newest_save(void) { return *ready_root ? ready_root : save_ro
 #define SWAP_TRIES 4
 static int swap_in(void) {
     if (!*ready_root) return 0;
+    // If cleanup leaves even part of an older ready directory, recovery would pick it once ready_root moved away.
+    while (superseded.n) {
+        char *path = superseded.e[superseded.n - 1].name;
+        if (remove_tree(path)) {
+            rt_log("fs: cannot remove superseded save %s; the newest save waits in %s", path, ready_root);
+            return -1;
+        }
+        free(path);
+        superseded.n--;
+    }
+    free(superseded.e);
+    superseded = (Listing){0};
     rotate_backup();   // an old left by a failed (5): (3) needs its name
     if (exists(save_root) && move_dir(save_root, old_root, SWAP_TRIES)) {
         char why[512];
@@ -462,11 +475,12 @@ static void ready_scan(void) {
     *ready_root = 0, ready_seq = 0;
     for (int i = 0; i < l.n; i++)
         if (l.e[i].kind == PLAT_FS_DIR && ready_number(l.e[i].name) > ready_seq) ready_seq = ready_number(l.e[i].name);
+    // Queue the deletions for swap_in so a failed removal keeps the newest commit in place.
     for (int i = 0; i < l.n; i++) {
         unsigned n = l.e[i].kind == PLAT_FS_DIR ? ready_number(l.e[i].name) : 0;
         char *p = n ? join(tx_root, l.e[i].name) : NULL;
         if (n == ready_seq && p) snprintf(ready_root, sizeof ready_root, "%s", p);
-        else if (p) remove_tree(p);
+        else if (p) listing_add(p, PLAT_FS_DIR, 0, &superseded);
         free(p);
     }
     listing_free(l.e, l.n);
@@ -475,6 +489,8 @@ static void ready_scan(void) {
 // Startup: finish or roll back an interrupted Commit and drop uncommitted changes (the rule above).
 static void save_recover(void) {
     const char *did = "nothing to recover";
+    listing_free(superseded.e, superseded.n);
+    superseded = (Listing){0};
     ready_scan();
     int has_save = exists(save_root);
     if (exists(new_root) && !has_save && !*ready_root) {
@@ -550,7 +566,7 @@ static uint32_t save_commit_locked(void) {
         return FS_R_INVALID_ARGUMENT;
     }
     ready_seq++;
-    if (*ready_root) remove_tree(ready_root);   // superseded: the working copy it was made from held all of it
+    if (*ready_root) listing_add(ready_root, PLAT_FS_DIR, 0, &superseded);
     snprintf(ready_root, sizeof ready_root, "%s", ready);
     commits++;
     memcpy(last_slot, changed_slot, sizeof last_slot);
@@ -584,6 +600,14 @@ uint32_t fs_save_commits(char *slot, size_t cap) {
     snprintf(slot, cap, "%s", last_slot);
     plat_mutex_unlock(&tx_lock);
     return n;
+}
+
+int fs_save_try_commits(uint32_t *count, char *slot, size_t cap) {
+    if (!plat_mutex_trylock(&tx_lock)) return 0;
+    *count = commits;
+    snprintf(slot, cap, "%s", last_slot);
+    plat_mutex_unlock(&tx_lock);
+    return 1;
 }
 
 // The folder slot of the newest save to dst (replaced). 0 on success.
@@ -1081,11 +1105,18 @@ static void close_file(uint64_t h) {
         romfs_close(h);
         return;
     }
-    if (!file_of(h, NULL, NULL)) rt_fatal("fs: close of invalid file handle %#llx", (unsigned long long)h);
+    if (h < FILE_BASE || h >= FILE_BASE + NFILES)
+        rt_fatal("fs: close of invalid file handle %#llx", (unsigned long long)h);
+    // Validate and free under one lock so concurrent closes of the same handle cannot both pass.
     plat_mutex_lock(&lock);
-    PlatFile *f = files[h - FILE_BASE].h;
-    int save = files[h - FILE_BASE].save;
-    files[h - FILE_BASE] = (File){0};
+    File *slot = &files[h - FILE_BASE];
+    PlatFile *f = slot->h;
+    if (!f) {
+        plat_mutex_unlock(&lock);
+        rt_fatal("fs: close of invalid file handle %#llx", (unsigned long long)h);
+    }
+    int save = slot->save;
+    *slot = (File){0};
     plat_mutex_unlock(&lock);
     plat_file_close(f);
     if (save) {
@@ -2409,6 +2440,23 @@ static void probe_save_tx(const uint64_t *uid) {
           "the held-open Commits after the file was closed and a restart: tx_a %d, on disk %d, expected %d",
           tx_read(a), tx_read_committed("tx_a.sav"), pending);
     committed = pending;
+
+    // A file held without delete sharing leaves a partly deleted older commit. It must never win a later restart.
+    char *older = join(tx_root, "ready-0000000001");
+    CHECK(!move_dir(save_root, older, MOVE_TRIES), "stage a pending save");
+    ready_scan();
+    held_path = join(older, "tx_a.sav");
+    held = plat_file_open(held_path);
+    free(held_path);
+    free(older);
+    committed = ++gen;
+    CHECK(held && tx_write(a, committed) && tx_write(b, committed) && tx_commit() == 0, "supersede a held save");
+    probe_restart(uid);
+    CHECK(tx_read(a) == committed && tx_read(b) == committed, "a held older commit displaced the newest save");
+    if (held) plat_file_close(held);
+    probe_restart(uid);
+    CHECK(tx_read_committed("tx_a.sav") == committed && tx_read_committed("tx_b.sav") == committed,
+          "a superseded commit survived recovery");
 
     // the read-only mount shows the committed save and refuses changes
     CHECK(tx_write(a, 99) && RES(S_MOUNT_SAVE_RO, U("ro"), TOTK_APPLICATION_ID, U(uid)) == 0 &&

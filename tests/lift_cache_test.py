@@ -250,12 +250,30 @@ class LiftCache(unittest.TestCase):
         the chunk the run rewrote no longer matches it."""
         self.gen(patch_file(MOV_W8_200))
         p = self.d / 'gen' / 'main' / 'lift_cache.json'
-        os.chmod(p, stat.S_IREAD)
+        before = p.read_bytes()
+        env = {}
+        if os.name == 'nt':
+            os.chmod(p, stat.S_IREAD)
+        else:
+            # POSIX permits replacing a read-only file in a writable directory. Fail only the
+            # cache rename in the generator subprocess, leaving all other outputs writable.
+            (self.d / 'sitecustomize.py').write_text("""
+import os
+replace = os.replace
+def replace_except_cache(src, dst, *args, **kwargs):
+    if os.path.basename(dst) == 'lift_cache.json':
+        raise PermissionError('cache replacement denied by test')
+    return replace(src, dst, *args, **kwargs)
+os.replace = replace_except_cache
+""")
+            env['PYTHONPATH'] = os.pathsep.join(filter(None, (str(self.d), os.getenv('PYTHONPATH'))))
         try:
-            self.assertEqual(self.gen(patch_file(MOV_W8_300))['chunks_reused'], 2)
+            self.assertEqual(self.gen(patch_file(MOV_W8_300), env=env)['chunks_reused'], 2)
             self.assertIn('lift_cache.json not written', self.stderr)
+            self.assertEqual(p.read_bytes(), before)
         finally:
-            os.chmod(p, stat.S_IREAD | stat.S_IWRITE)
+            if os.name == 'nt':
+                os.chmod(p, stat.S_IREAD | stat.S_IWRITE)
         self.assertEqual(self.gen(patch_file(MOV_W8_300))['chunks_reused'], 2)
         self.assert_like_fresh(patch_file(MOV_W8_300))
 

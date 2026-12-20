@@ -30,6 +30,12 @@
 // is scaled by it, so a contact shadow takes away direct sunlight and leaves the ambient light and textures alone;
 // darkening the whole colour turned caves flat, where nearly every ray toward the sun meets the rock overhead. A frame
 // without that pass gets no contact shadows (vk_contact_exec). TOTK_CONTACT_DEBUG=2 shows the visibility in grey.
+//
+// Some caves get a sun visibility of 1 all the same (the Rauru Settlement Ruins well: every wall took contact shadows).
+// Each frame, before the G-buffer, the game renders one face of a cube around the camera into a 64x64 depth and reduces
+// it into one layer of a 16x16 R16F cube (is_enclosure): per texel clamp((distance - 5 m) / 5 m), 0 where geometry is
+// within 5 m. The march samples the upward face (layer 2) and leaves pixels alone while rock covers most of it.
+// TOTK_CONTACT_DEBUG=3 shows that cover in red (magenta: no cube in the frame).
 #include "vk.h"
 
 #include <math.h>
@@ -49,7 +55,7 @@ static const char *const ao_qualities[] = {"low", "medium", "high", "ultra"};
 #define CONTACT_PIPE 5
 
 static struct {
-    int read, tried, ok, strength, debug, logged;
+    int read, tried, ok, strength, debug, logged, logged_up;
     int replacement_supported;
     int storage;                       // fixed at the first read: the scene colour images get storage usage
     int settings_valid;
@@ -74,6 +80,8 @@ static struct {
     uint64_t sun_frame;                // gfx_counters.frames when sun was taken: it serves that frame only
     int sun_missing;                   // the last march had no sun visibility
     unsigned sun_frames, sun_lines;    // marches since the visibility was last found or lost; log lines written
+    VkTextureRef encl;                 // the last enclosure cube, without retaining its pin across frames
+    uint64_t encl_frame;
     int pending;                       // the composite into scene ran; the march waits for the next pass
     uint64_t c4;
 } C;
@@ -311,16 +319,18 @@ static int init(VkCtx *c) {
     const char *e = cfg_get("TOTK_CONTACT_DEBUG");   // 1: the contact shadow factor in grey, 2: the sun visibility
     C.debug = C.strength && e ? atoi(e) : 0;
     C.push = (PFN_vkCmdPushDescriptorSetKHR)vkGetDeviceProcAddr(c->device, "vkCmdPushDescriptorSetKHR");
-    VkDescriptorSetLayoutBinding b[3] = {
+    VkDescriptorSetLayoutBinding b[4] = {
         {.binding = 0, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 1,
          .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT},
         {.binding = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .descriptorCount = 1,
          .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT},
         {.binding = 2, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 1,
+         .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT},
+        {.binding = 3, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 1,
          .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT}};
     VkDescriptorSetLayoutCreateInfo dci = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
                                            .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR,
-                                           .bindingCount = 3, .pBindings = b};
+                                           .bindingCount = 4, .pBindings = b};
     VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 80};
     VkPipelineLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1,
                                      .pSetLayouts = &C.dsl, .pushConstantRangeCount = 1, .pPushConstantRanges = &pr};
@@ -466,10 +476,17 @@ static int is_lighting(const VkExec *ex) {
            t->format == VK_FORMAT_R8G8B8A8_UNORM && ex->pass_w * 2 == C.scene.width && ex->pass_h * 2 == C.scene.height;
 }
 
+// The game's enclosure cube: one 16x16 R16F target, a layer of a six-layer image, the pass's only target.
+static int is_enclosure(const VkExec *ex) {
+    const VkExecTarget *t = &ex->color[0];
+    return ex->pass_ncolor == 1 && t->image && t->img && !t->level && t->format == VK_FORMAT_R16_SFLOAT &&
+           t->width == 16 && t->height == 16 && t->img->layers == 6 && t->base_layer < 6;
+}
+
 // Why a draw's target cannot take the native AO pass: 0 it can, else the first condition that fails (ao_target_names).
 enum { AOT_NATIVE, AOT_SSAO, AOT_OFF, AOT_DEBUG, AOT_FORMAT, AOT_STORAGE, AOT_UNPLANNED, AOT_N };
 static const char *const ao_target_names[AOT_N] = {
-    "native", "game SSAO selected or a Vulkan mode not ready", "strength 0", "RTAO debug view",
+    "native", "game SSAO selected or a Vulkan mode not ready", "strength 0", "RTAO debug view or RTGI scene composite",
     "colour target 0 is not RGBA8 UNORM level 0", "colour target 0 has no storage usage (restart after choosing the mode)",
     "no matching AO job, keeping game SSAO"};
 
@@ -504,7 +521,7 @@ void vk_ao_note_draw(VkExec *ex) {
     if (__atomic_add_fetch(&AOD.total, 1, __ATOMIC_RELAXED) % 3600 == 0) {
         unsigned n[AOT_N];
         for (int k = 0; k < AOT_N; k++) n[k] = __atomic_load_n(&AOD.n[k], __ATOMIC_RELAXED);
-        rt_log("vk: game SSAO draws so far: %u native, %u game SSAO or not ready, %u off, %u debug, %u other or unplanned",
+        rt_log("vk: game SSAO draws so far: %u native, %u game SSAO or not ready, %u off, %u debug or GI, %u other or unplanned",
                n[AOT_NATIVE], n[AOT_SSAO], n[AOT_OFF], n[AOT_DEBUG], n[AOT_FORMAT] + n[AOT_STORAGE] + n[AOT_UNPLANNED]);
     }
 }
@@ -568,6 +585,11 @@ int vk_contact_plan(const VkExec *ex, int pass, VkExecJob *j) {
             if (!same) C.sun = (VkExecTarget){0};
             return emit;
         }
+        if (is_enclosure(ex)) {
+            C.encl = vk_texture_ref(ex->color[0].img);
+            C.encl_frame = frame_now();
+            return emit;
+        }
         if (is_lighting(ex)) {
             C.sun = ex->color[0], C.sun_frame = frame_now();
             return emit;
@@ -611,6 +633,9 @@ static int contact_job(const VkExec *ex, int native, VkExecJob *j) {
     }
     float w = (float)C.scene.width, h = (float)C.scene.height;
     *j = (VkExecJob){.native_ao = native, .znear = znear, .scene = C.scene, .depth = C.depth, .sun = sun,
+                     // The game renders one face per frame but skips some frames (about one in nine in the
+                     // Rauru well): a cube from up to 30 frames back serves, or the march flickered on and off.
+                     .encl = frame_now() - C.encl_frame <= 30 ? C.encl : (VkTextureRef){0},
                      .pc = {px, py, zfar, strength,
                             lx, ly, lz, 0.6f,
                             w, h, 1.0f / w, 1.0f / h,
@@ -648,6 +673,14 @@ void vk_contact_exec(VkExec *ex, const VkExecJob *j) {
     }
     if (j->pc[3] > 0.0f) C.sun_frames++;
     if (!sun && !(j->pc[14] > 0.0f)) return;   // nothing to draw: AO, which runs without the sun visibility, is off
+    VkImageView up = VK_NULL_HANDLE;
+    if (j->pc[3] > 0.0f && j->encl.use_seq) {
+        vk_texture_lock();
+        const VkTexImage *cube = vk_texture_resolve_locked(j->encl);
+        if (cube) up = vk_exec_target_view(cube, VK_FORMAT_R16_SFLOAT, VK_IMAGE_VIEW_TYPE_2D,
+                                           VK_IMAGE_ASPECT_COLOR_BIT, 0, 2, 1, 0);   // layer 2: +Y, up
+        vk_texture_unlock();
+    }
     // A full barrier that also takes the images in the feedback layout back to GENERAL (vk_exec.c barrier_to): the
     // G-buffer's linear depth and scene colour are such images once a draw sampled them in their own pass, and the march
     // binds them in GENERAL. A memory barrier alone left them in ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT.
@@ -656,6 +689,7 @@ void vk_contact_exec(VkExec *ex, const VkExecJob *j) {
     float pcv[20] = {0};
     memcpy(pcv, j->pc, sizeof j->pc);
     pcv[16] = j->znear;
+    pcv[17] = up ? 1.0f : 0.0f;
     if (!sun) pcv[3] = 0.0f;   // contact shadows need this frame's sun visibility; the AO below does not
     if (j->native_ao && pcv[14] > 0.0f) {   // once per mode: the native pass reaches the game's SSAO target
         static unsigned logged;
@@ -679,17 +713,24 @@ void vk_contact_exec(VkExec *ex, const VkExecJob *j) {
         rt_log("vk: contact shadows on a %ux%u scene, sun toward %.3f %.3f %.3f (view space), near %g, far %g; "
                "sunlit pixels only", j->scene.width, j->scene.height, pcv[4], pcv[5], pcv[6], pcv[16], pcv[2]);
     }
+    if (up && !C.logged_up) {
+        C.logged_up = 1;
+        rt_log("vk: contact shadows: the game's enclosure cube found; none under rock overhead");
+    }
     VkDescriptorImageInfo ii = {C.sampler, in, VK_IMAGE_LAYOUT_GENERAL}, oi = {VK_NULL_HANDLE, out, VK_IMAGE_LAYOUT_GENERAL},
-                          si = {C.sampler, sun ? sun : in, VK_IMAGE_LAYOUT_GENERAL};   // not read without a sun view
-    VkWriteDescriptorSet w[3] = {
+                          si = {C.sampler, sun ? sun : in, VK_IMAGE_LAYOUT_GENERAL},
+                          ui = {C.sampler, up ? up : in, VK_IMAGE_LAYOUT_GENERAL};     // not read without an up view
+    VkWriteDescriptorSet w[4] = {
         {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 0, .descriptorCount = 1,
          .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii},
         {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 1, .descriptorCount = 1,
          .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &oi},
         {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 2, .descriptorCount = 1,
-         .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &si}};
+         .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &si},
+        {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 3, .descriptorCount = 1,
+         .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ui}};
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
-    rec_push(C.push, cb, VK_PIPELINE_BIND_POINT_COMPUTE, C.layout, 0, 3, w);
+    rec_push(C.push, cb, VK_PIPELINE_BIND_POINT_COMPUTE, C.layout, 0, 4, w);
     vkCmdPushConstants(cb, C.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pcv, pcv);
     // XeGTAO shares a tile across 4x4 outputs, including when it provides RTAO's fallback.
     uint32_t tile = variant > 0 && variant < CONTACT_PIPE ? 4 : 8;
