@@ -221,6 +221,19 @@ Many rows below are developer tools that only act together with another setting 
 | `wb_grass_lag` (default `1`) | With `sync_ahead` and `wb_eager` on, keep the previous frame's grass cut map so a fence wait can return it after replay has recorded the next one. `0` keeps only the newest copy. Read at start. | With `0`, a GPU-bound run waits for the exact frame about every 17th frame again. The extra RGBA8 copy ranges from 16 KiB at 50% grass range to 1 MiB at 400%, with 64 KiB at the default size. | Caution |
 | `wb_merge` (default `1`) | `0` copies GPU-written ranges back as plain copies instead of writing word by word the words that changed; with `shadow = 1` it also leaves ranges the GPU has yet to write back out of the copy into the shadow. | In mirror memory mode, and with `shadow = 1`, the GPU's copy can overwrite words the CPU wrote, which breaks effects such as falling rain and waterfall splashes. | Caution |
 
+## HDR gradient precision
+
+| Setting | Effect |
+|---|---|
+| `hdr_format` (default `auto`) | HDR output preference. Auto prefers HDR10 with scRGB available as a fallback. Choose `scrgb` to prefer a floating-point linear signal and bypass the 10-bit PQ step. Takes effect after restart. |
+| `hdr_scene_fp16` (default `1`) | On an active HDR10 swapchain, eligible GPU-only R11G11B10F render targets use RGBA16F. The blue channel goes from 5 to 10 mantissa bits before tone mapping. Requires Vulkan format support and uses up to twice the storage for those targets. The contact-shadow pass supports both formats. The game's storage-image targets retain their declared format. Set to `0` to compare with the packed scene. Takes effect after restart. |
+| `hdr_dither` (default `1`) | Stochastically rounds the HDR10 picture to adjacent PQ codes after scaling or sharpening. The screen-space pattern is stable between frames. Set to `0` to compare with ordinary rounding. Applies immediately. |
+| `hdr_dither_strength` (default `100`) | Sets the amount of HDR10 output dithering in percent. Zero uses ordinary rounding. Applies immediately. |
+| `hdr_highlight_boost` (default `100`) | Scales the HDR extension above game white, from 0 to 200 percent. Applies immediately. |
+| `hdr_color_expansion` (default `0`) | Moves highly saturated HDR colours toward Display P3, from 0 to 100 percent. Applies immediately. |
+
+F1 → Screen shows the picture controls for the active output. The HDR switch is available in both modes. Drag a visible slider with the mouse or step it with left and right.
+
 ## Motion vectors and DLSS
 
 | Setting | What it does | Effect of changing it | Safety |

@@ -23,5 +23,5 @@ void main() {
     if (u.a <= 0.0) discard;
     vec3 c = srgb_decode(clamp(u.rgb / u.a, 0.0, 1.0));
     const mat3 to2020 = mat3(0.6274, 0.0691, 0.0164, 0.3293, 0.9195, 0.0880, 0.0433, 0.0114, 0.8956);
-    color = vec4(pq(max(to2020 * c, vec3(0.0)) * pc.p.x), u.a);
+    color = vec4(pc.p.y > 0.5 ? c * (pc.p.x / 80.0) : pq(max(to2020 * c, vec3(0.0)) * pc.p.x), u.a);
 }
