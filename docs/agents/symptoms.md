@@ -24,6 +24,7 @@ GPU semantics behind the graphics rows: [maxwell.md](../maxwell.md). The method 
 | black tiles, masks not cleared | clears with a partial channel or stencil mask skipped or done in full | `passes.txt` clears and their masks |
 | garbage in feedback effects at first use | new GPU-only images start undefined; the console starts them at zero | clear on creation and compare |
 | empty clouds or fog for the whole session | a one-shot draw skipped while its pipeline built, never drawn again | `perf: slow frame` lines naming pipeline waits; the draw's first frame |
+| inventory or quick-select icon with missing parts, still wrong after a reload | a draw skipped during an item capture that reused old colour images with the preview's depth buffer | compare newly generated PNGs in disposable profiles with `pipe_icon_wait` off and on, keeping the preview pipeline warm and the capture pipeline cold. See `runtime/vk_exec.c` `vk_exec_targets_recent` and `tests/icon_capture_check.py` |
 | fog that never parts, flicker in tile rows | driver constants (c0: dispatch size, point size, base instance) not filled | the c0 contents the translator expects for that stage |
 | no sun shadows, wrong lighting | unwritten vertex outputs read as zero instead of (0,0,0,1) | the shader's output map |
 | one flat ambient colour | a 1-layer 2D array sampled as 2D | the view type the shader expects |
