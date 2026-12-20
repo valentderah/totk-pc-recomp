@@ -884,18 +884,18 @@ static void gi_buffers_free(VkCtx *c, RtaoFrame *frame) {
     }
 }
 
-// RTGI's bounce light for a frame slot, a vec4 per half-resolution sample: the rays', its history and the blend. Zeroed:
-// a frame that turns RTGI on reads the last slot's history before any frame wrote it, and the temporal clamp then
-// lifts the zeros to this frame's light within a few frames. Without them the slot keeps plain RTAO.
-static void gi_buffers(VkCommandBuffer cb, RtaoFrame *frame) {
+// Allocate the half-resolution bounce buffers together. Clear them before the first dispatch.
+// Only a previous frame that actually wrote bounce history can supply it to the temporal filter.
+static VkResult gi_buffers(VkCommandBuffer cb, RtaoFrame *frame, int temporal) {
     VkCtx *c = vk_ctx();
     RtBuffer *gi[] = {&frame->bounce, &frame->bounce_history, &frame->bounce_resolved};
-    unsigned want = game_rtao.temporal ? 3 : 1;
+    unsigned want = temporal ? 3 : 1;
     for (unsigned k = 0; k < want; k++) {
-        if (rt_buffer(c, gi[k], 4 * frame->occlusion_bytes,
-                      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, 0) != VK_SUCCESS) {
+        VkResult r = rt_buffer(c, gi[k], 4 * frame->occlusion_bytes,
+                               VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, 0);
+        if (r != VK_SUCCESS) {
             gi_buffers_free(c, frame);
-            return;
+            return r;
         }
     }
     // Record clears only after all allocations succeed.
@@ -904,6 +904,7 @@ static void gi_buffers(VkCommandBuffer cb, RtaoFrame *frame) {
     }
     rt_barrier(cb, VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+    return VK_SUCCESS;
 }
 
 // Transform feedback can leave holes in a draw's reserved slots. Start every slot at zero once,
@@ -976,7 +977,7 @@ void vk_rtao_begin_pass(VkExec *ex) {
         frame->occlusion_bytes = bytes;
         gi_buffers_free(c, frame);   // sized for the old scene
     }
-    if (game_rtao.gi > 0 && !frame->bounce.buffer) gi_buffers(ex->cb, frame);
+    if (game_rtao.gi > 0 && !frame->bounce.buffer) gi_buffers(ex->cb, frame, game_rtao.temporal);
     ex->recorded += clear_capture(ex->cb, frame);
     frame->camera_ok = 0;
     frame->history_ok = 0;   // until this frame's temporal pass writes it
@@ -1473,6 +1474,7 @@ static VkResult run_probe(VkCtx *c, const RtCommands *rt, PFN_vkCmdPushDescripto
                           int capture, int *depth_matches, int *scene_matches) {
     VkResult r;
     RtBuffer vertices = {0}, instances = {0}, output = {0}, depth = {0};
+    RtaoFrame gi_test = {.occlusion_bytes = 16 * sizeof(float)};
     RtCapture cap = {0};
     SceneRays scene_rays = {0};
     RtAcceleration blas = {0}, tlas = {0};
@@ -1557,6 +1559,8 @@ static VkResult run_probe(VkCtx *c, const RtCommands *rt, PFN_vkCmdPushDescripto
     VkCommandBufferBeginInfo begin = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
                                       .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     CHECK(vkBeginCommandBuffer(cb, &begin));
+    // Exercise the same allocation, transfer usage and barriers as a frame with temporal GI.
+    CHECK(gi_buffers(cb, &gi_test, 1));
     if (capture) {
         vkCmdFillBuffer(cb, vertices.buffer, 0, VK_WHOLE_SIZE, 0);
         rt_barrier(cb, VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
@@ -1608,6 +1612,7 @@ static VkResult run_probe(VkCtx *c, const RtCommands *rt, PFN_vkCmdPushDescripto
         vkDeviceWaitIdle(c->device);
         goto cleanup;
     }
+    printf("probe-rtao: RTGI bounce, history and resolved clears completed\n");
     CHECK(vmaInvalidateAllocation(c->vma, output.allocation, 0, VK_WHOLE_SIZE));
     memcpy(results, output.mapped, result_bytes);
     if (capture) {
@@ -1641,6 +1646,7 @@ cleanup:
     if (layout) vkDestroyDescriptorSetLayout(c->device, layout, NULL);
     if (tlas.handle) rt->destroy(c->device, tlas.handle, NULL);
     if (blas.handle) rt->destroy(c->device, blas.handle, NULL);
+    gi_buffers_free(c, &gi_test);
     capture_release(c, &cap);
     scene_rays_destroy(c, &scene_rays);
     RtBuffer buffers[] = {depth, output, instances, vertices, tlas.storage, tlas.scratch, blas.storage, blas.scratch};
@@ -1678,7 +1684,9 @@ int vk_rtao_probe(void) {
     long errors = vk_validation_errors_total();
     int ok = r == VK_SUCCESS && !memcmp(hits, expected, sizeof hits) &&
              (!xfb.transformFeedback || (depth_matches && scene_matches)) && !errors;
-    printf("probe-rtao: %s (hits %u/%u/%u/%u, Vulkan result %d, validation errors %ld)\n",
-           ok ? "passed" : "failed", hits[0], hits[1], hits[2], hits[3], r, errors);
+    char validation[64];
+    vk_validation_summary(validation, errors);
+    printf("probe-rtao: %s (hits %u/%u/%u/%u, Vulkan result %d, %s)\n",
+           ok ? "passed" : "failed", hits[0], hits[1], hits[2], hits[3], r, validation);
     return !ok;
 }

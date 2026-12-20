@@ -382,7 +382,7 @@ static void build_pipeline(VkCtx *c, unsigned variant) {
         double ms = (plat_now_ns() - start) / 1e6;
         if (variant == CONTACT_PIPE && C.strength)
             rt_log("vk: contact shadows %s, strength %d%%%s (pipeline %.1f ms)", format, C.strength,
-                   C.debug == 2 ? " (debug view: sun visibility)" : C.debug ? " (debug view)" : "", ms);
+                   C.debug == 3 ? " (debug view: overhead cover)" : C.debug == 2 ? " (debug view: sun visibility)" : C.debug ? " (debug view)" : "", ms);
         if (variant != CONTACT_PIPE && C.replacement_supported && C.storage)
             rt_log("vk: %s %s pipeline ready in %.1f ms%s%s", ao_names[xegtao ? AO_XEGTAO : AO_HBAO_PLUS], format, ms,
                    xegtao ? ", quality " : "", xegtao ? ao_qualities[preset] : "");
