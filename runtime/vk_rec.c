@@ -348,13 +348,15 @@ int rec_end_cb(VkCommandBuffer cb, int crumb, uint64_t n) {
 // VkLatencySubmissionPresentIdNV (vk_sync_submit), carried as its present ID.
 typedef struct {
     uint32_t ncb, nsig, has_pid;
+    RecSubmitTimes times;
     uint64_t present_id;
     VkCommandBufferSubmitInfo cbi[2];
     VkSemaphoreSubmitInfo sig[2];
 } A_Submit;
-VkResult rec_submit(const VkSubmitInfo2 *si) {
+VkResult rec_submit(const VkSubmitInfo2 *si, RecSubmitTimes times) {
     if (!sub_pending) {
         vk_queue_lock();
+        vk_sync_stamp_submit(&times);
         VkResult r = vkQueueSubmit2(vk_ctx()->gfx_queue, 1, si, VK_NULL_HANDLE);
         vk_queue_unlock();
         return r;
@@ -373,6 +375,7 @@ VkResult rec_submit(const VkSubmitInfo2 *si) {
     _mm_sfence();
     A_Submit *a = put(R_Submit, sizeof *a);
     memset(a, 0, sizeof *a);
+    a->times = times;
     a->ncb = si->commandBufferInfoCount, a->nsig = si->signalSemaphoreInfoCount;
     if (pid) a->has_pid = 1, a->present_id = ((const VkLatencySubmissionPresentIdNV *)nx)->presentID;
     for (uint32_t i = 0; i < a->ncb; i++) a->cbi[i] = si->pCommandBufferInfos[i];
@@ -402,6 +405,7 @@ static void submit_run(const A_Submit *a) {
                         .pCommandBufferInfos = a->cbi, .signalSemaphoreInfoCount = a->nsig,
                         .pSignalSemaphoreInfos = a->nsig ? a->sig : NULL};
     vk_queue_lock();
+    vk_sync_stamp_submit(&a->times);
     VkResult r = vkQueueSubmit2(vk_ctx()->gfx_queue, 1, &si, VK_NULL_HANDLE);
     vk_queue_unlock();
     r_sub_res = r;
