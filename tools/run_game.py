@@ -76,19 +76,17 @@ def take_slot():
     while True:
         for i in range(MAX_RUNS):
             f = open(SLOTS / f'slot{i}.lock', 'a+b')
-            try:
-                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            if try_lock(f, 0):
                 return f
-            except OSError:
-                f.close()
+            f.close()
         time.sleep(5)
 
 
-def try_lock(f):
+def try_lock(f, offset=LOCK_OFFSET):
     """Take an exclusive OS lock on the open file without blocking; False if another process holds it."""
     try:
         if os.name == 'nt':
-            f.seek(LOCK_OFFSET)
+            f.seek(offset)
             msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
         else:
             fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)

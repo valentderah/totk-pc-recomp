@@ -81,6 +81,7 @@ typedef struct VkExecJob {
                                          // frame generation: the picture to copy
     VkExecTarget sun;                    // contact: the half-resolution lighting target whose alpha is sun visibility
                                          // (no img: none in this frame)
+    VkTextureRef encl;                   // contact: the enclosure cube, if still live at execution
     float pc[16];                        // the march's push constants
 } VkExecJob;
 
@@ -182,7 +183,7 @@ typedef struct VkExec {
     uint8_t bmerge, pass_storage, pass_merged;
     const void *bm_vs;                   // merge_guard's memo: vertex shader, texture bind serial, pass serial, answer
     uint32_t bm_serial, bm_pass, bm_hit;
-    uint32_t tex_serial, pass_serial;    // bumped by every texture or image bind and pass begin
+    uint32_t tex_serial, fs_tex_serial, pass_serial;    // bumped by texture/image binds, FS texture binds and pass begin
     // TOTK_BIND_INC (vk_exec_draw.c): the slots the bind ops changed since this context's last prepared draw, cleared
     // by that draw; vk_exec_draw_new_cb and copy_state set every bit. pipe_gen: bumped by every write that changes
     // pipe (the state object and vertex input binds, OP_DEPTH_CLAMP, OP_RASTER_DISCARD, the target formats of
@@ -195,9 +196,12 @@ typedef struct VkExec {
     uint64_t pipe_gen, pipe_dyn;
     uint32_t fbl_serial;
 
-    // ---- vk_exec_xfer.c: the occlusion query of the open pass and the queries closed since the last report or reset
+    // ---- vk_exec_xfer.c: the occlusion query of the open pass and the queries closed since the last flush
     int oq_open;                         // slot of the active query, -1 none
     uint32_t *oq_seg, oq_nseg, oq_capseg;
+    uint32_t oq_seg_base;                // start of current segment inside oq_seg
+    void *oq_ops;                        // batched OqOp entries flushed at submission/chunk end
+    uint32_t oq_nops, oq_capops;
     int oq_lost;                         // the segment missed a draw (ring full)
 
     struct VkExecDraw *draw;             // vk_exec_draw.c, made on the context's first draw op

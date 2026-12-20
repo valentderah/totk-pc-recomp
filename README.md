@@ -1,5 +1,13 @@
 # TotK Recomp
 
+<p>
+  <a href="../../releases/latest">Download</a> ·
+  <a href="#installing">Installation Guide</a> ·
+  <a href="https://discord.gg/nrUt2wD8Qv">Discord</a> ·
+  <a href="https://recomplauncher.com/game/totk-pc-recomp">Get in RecompLauncher</a> ·
+  <a href="https://www.donationalerts.com/r/valentderah">Support</a>
+</p>
+
 **TotK Recomp** is a static recompilation of *The Legend of Zelda: Tears of the Kingdom* (Nintendo Switch, 2023) into a native x86-64 application for Windows and Linux ([docs/architecture.md](docs/architecture.md)).
 
 > [!IMPORTANT]
@@ -50,7 +58,7 @@ Report problems as issues, following [CONTRIBUTING.md](CONTRIBUTING.md).
 ## Languages
 
 The game keeps the text and voices of every language it shipped with. The port's own setup and in-game menu (F1) come
-in these; both follow the Windows display language, and the menu has its own choice on its Menu tab. A Traditional
+in these; both follow the Windows display language, and you can change the menu language on the Game tab. A Traditional
 Chinese Windows gets the Simplified Chinese setup and menu.
 
 | Language | Setup | In-game menu |
@@ -71,10 +79,6 @@ Chinese Windows gets the Simplified Chinese setup and menu.
 Spotted a clumsy phrase, or want your language added? The setup texts are in `installer/text/<language>.json`, the
 menu texts in `runtime/ui_text.c`; open an issue or a pull request ([CONTRIBUTING.md](CONTRIBUTING.md)). Fixes from
 native speakers are welcome.
-
-## Planned
-
-- VRR
 
 ## Installing
 
@@ -99,7 +103,9 @@ Requirements: as on Windows, plus Linux 6.7 or later and glibc 2.34 or later (Ub
 3. Pick your game files, the language and an install folder, and press *Start*.
 4. Play `totk` from the install folder.
 
-To update, run a newer setup on the same folder; saves and settings are kept. Settings are in the in-game menu and in `totk.ini` ([totk.ini.example](totk.ini.example) lists every key). Controls: [docs/controls.md](docs/controls.md).
+The installed game checks GitHub Releases at startup. Click the notification or open **Game → Updates** to see release notes and choose Stable or Preview. Save your game before selecting **Update**. The game closes after the download and Setup starts it again after a successful update. You can also run a newer setup on the same folder. Saves and settings are kept.
+
+Settings are in the in-game menu and in `totk.ini` ([totk.ini.example](totk.ini.example) lists every key). Controls: [docs/controls.md](docs/controls.md).
 
 ## Credits
 

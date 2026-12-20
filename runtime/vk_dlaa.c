@@ -1007,7 +1007,13 @@ static int zc_alloc(VkCommandBuffer cb, uint32_t w, uint32_t h) {
     if (D.zc && D.zc_w == w && D.zc_h == h) return 1;
     const VkCtx *c = vk_ctx();
     if (D.zc) {
-        vkDeviceWaitIdle(c->device);   // another scene size: the old copy may still be read
+        vk_queue_lock();
+        VkResult idle = vkDeviceWaitIdle(c->device);
+        vk_queue_unlock();
+        if (idle != VK_SUCCESS) {
+            vk_device_fault_report(idle);
+            return 0;
+        }
         vkDestroyImageView(c->device, D.zc_view, NULL);
         vmaDestroyImage(c->vma, D.zc, D.zc_mem);
         D.zc = VK_NULL_HANDLE, D.zc_view = VK_NULL_HANDLE;
@@ -1360,15 +1366,28 @@ static int cam_offset(uint64_t blk, float *sx, float *sy) {
 // the block's bytes as the snapshot holds them) into buf at off, the block's place there. keep: the rows as they are,
 // with the offset (rejit). 0: no room.
 static int unj_rows(VkCommandBuffer cb, const float *blk, float sx, float sy, VkBuffer buf, VkDeviceSize off, int keep) {
-    if (!CJ.unj) {
-        VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = UNJ_SLOTS * 64u,
-                                 .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
-        VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
-                                      .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
-                                               VMA_ALLOCATION_CREATE_MAPPED_BIT};
-        VmaAllocationInfo inf;
-        if (vmaCreateBuffer(vk_ctx()->vma, &bi, &ai, &CJ.unj, &CJ.unj_mem, &inf) != VK_SUCCESS) return CJ.unj = 0, 0;
-        CJ.unj_map = inf.pMappedData;
+    // Publish the mapping and allocation together, including on a retry after allocation failure.
+    static PlatMutex unj_lock = PLAT_MUTEX_INIT;
+    uint8_t *map = __atomic_load_n(&CJ.unj_map, __ATOMIC_ACQUIRE);
+    if (!map) {
+        plat_mutex_lock(&unj_lock);
+        map = CJ.unj_map;
+        if (!map) {
+            VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = UNJ_SLOTS * 64u,
+                                     .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
+            VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
+                                          .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
+                                                   VMA_ALLOCATION_CREATE_MAPPED_BIT};
+            VmaAllocationInfo inf;
+            if (vmaCreateBuffer(vk_ctx()->vma, &bi, &ai, &CJ.unj, &CJ.unj_mem, &inf) != VK_SUCCESS) {
+                CJ.unj = VK_NULL_HANDLE;
+                plat_mutex_unlock(&unj_lock);
+                return 0;
+            }
+            map = inf.pMappedData;
+            __atomic_store_n(&CJ.unj_map, map, __ATOMIC_RELEASE);
+        }
+        plat_mutex_unlock(&unj_lock);
     }
     uint32_t sl = __atomic_fetch_add(&CJ.unj_slot, 1, __ATOMIC_RELAXED) % UNJ_SLOTS;
     float v[16];
@@ -1376,7 +1395,7 @@ static int unj_rows(VkCommandBuffer cb, const float *blk, float sx, float sy, Vk
     memcpy(v + 8, blk + 28, 32);
     if (keep) memcpy(v, blk + 12, 32);
     else v[10] = 0.0f, v[14] = 0.0f;
-    memcpy(CJ.unj_map + (size_t)sl * 64, v, sizeof v);
+    memcpy(map + (size_t)sl * 64, v, sizeof v);
     vmaFlushAllocation(vk_ctx()->vma, CJ.unj_mem, (VkDeviceSize)sl * 64, 64);
     VkBufferCopy r[2] = {{(VkDeviceSize)sl * 64, off + 0x30, 32}, {(VkDeviceSize)sl * 64 + 32, off + 0x70, 32}};
     vkCmdCopyBuffer(cb, CJ.unj, buf, 2, r);
@@ -2171,13 +2190,16 @@ void vk_dlaa_pass(VkExec *ex) {
 }
 
 // TOTK_DLSS, read at each present (the menu switches it live): the scene size of the mode (resolution.c) and the
-// texture bias that goes with it while the upscaler runs. DLSS takes NVIDIA's log2(scene / output); FSR 3.1 and FSR 4
-// take AMD's log2(scene / output) - 1 (FidelityFX FSR 3 upscaler docs, "Mipmap biasing"), so -1 also in place. The
-// bias follows the mode and the upscaler going on or off; the engine is fixed for the run.
+// texture bias that goes with it while the upscaler runs. DLSS below native takes NVIDIA's log2(scene / output) - 1
+// (DLSS Programming Guide 310.6, 3.5), the -1 from TOTK_DLSS_LOD_BIAS (-1 to 0: the guide's range for scenes that
+// flicker); dlaa keeps the game's bias. FSR 3.1 and FSR 4 take AMD's log2(scene / output) - 1 (FidelityFX FSR 3
+// upscaler docs, "Mipmap biasing"), so -1 also in place. The bias follows the settings and the upscaler going on or
+// off; the engine is fixed for the run.
 static void dlss_mode(void) {
     static char mode[32];
     static unsigned seen;   // the cfg_version read, + 1 (0: never); the present thread alone
     static float bias;   // what the material samplers have (vk_texture.c starts at 0)
+    static float dlss_extra;   // TOTK_DLSS_LOD_BIAS
     unsigned v = cfg_version();
     if (seen != v + 1) {
         seen = v + 1;
@@ -2186,10 +2208,15 @@ static void dlss_mode(void) {
             snprintf(mode, sizeof mode, "%s", m);
             res_dlss_mode(m);
         }
+        dlss_extra = (float)fmin(0.0, fmax(-1.0, cfg_double("TOTK_DLSS_LOD_BIAS")));
     }
     float b = 0.0f;
     int e = vk_upscaler_engine();
-    if (dl_active()) b = res_dlss_lod_bias() - (e == UPSCALER_FSR3 || e == UPSCALER_FSR4 ? 1.0f : 0.0f);
+    if (dl_active()) {
+        b = res_dlss_lod_bias();
+        if (e == UPSCALER_FSR3 || e == UPSCALER_FSR4) b -= 1.0f;
+        else if (b < 0) b += dlss_extra;
+    }
     if (b != bias) bias = b, vk_sampler_dlss_bias(b);
 }
 

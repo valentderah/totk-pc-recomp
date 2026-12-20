@@ -3,6 +3,9 @@
 #include <io.h>
 #include <stdio.h>
 #include <windows.h>
+#include <objbase.h>
+#define DIRECTINPUT_VERSION 0x0800
+#include <dinput.h>
 #include <bcrypt.h>
 #include <pdh.h>
 #include <pdhmsg.h>
@@ -30,15 +33,27 @@ _Static_assert(sizeof(PlatCond) == sizeof(CONDITION_VARIABLE), "PlatCond holds a
 
 // ---- threads
 
+static __thread HANDLE read_event, write_event, sleep_timer;
+
 struct PlatThread {
     HANDLE h;
     PlatThreadFn fn;
     void *arg;
+    volatile int32_t refs;
 };
+
+// Detach can run before the worker reads fn and arg, or after the worker has already returned.
+static void thread_release(PlatThread *t) {
+    if (!plat_dec32(&t->refs)) free(t);
+}
 
 static DWORD WINAPI thread_main(LPVOID p) {
     PlatThread *t = p;
     t->fn(t->arg);
+    if (read_event) CloseHandle(read_event);
+    if (write_event) CloseHandle(write_event);
+    if (sleep_timer) CloseHandle(sleep_timer);
+    thread_release(t);
     return 0;
 }
 
@@ -51,6 +66,7 @@ PlatThread *plat_thread_new_ex(PlatThreadFn fn, void *arg, const char *name, siz
     if (!t) return NULL;
     t->fn = fn;
     t->arg = arg;
+    t->refs = 2;   // worker and caller
     t->h = CreateThread(NULL, stack ? stack : PLAT_STACK_DEFAULT, thread_main, t,
                         CREATE_SUSPENDED | STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
     if (!t->h) { free(t); return NULL; }
@@ -64,22 +80,19 @@ PlatThread *plat_thread_new_ex(PlatThreadFn fn, void *arg, const char *name, siz
 
 void plat_thread_join(PlatThread *t) {
     WaitForSingleObject(t->h, INFINITE);
-    CloseHandle(t->h);
-    free(t);
+    plat_thread_detach(t);
 }
 
 int plat_thread_join_ns(PlatThread *t, uint64_t ns) {
     uint64_t ms = (ns + 999999) / 1000000;
     if (WaitForSingleObject(t->h, ms >= INFINITE ? INFINITE - 1 : (DWORD)ms) != WAIT_OBJECT_0) return 0;
-    CloseHandle(t->h);
-    free(t);
+    plat_thread_detach(t);
     return 1;
 }
 
-// The thread keeps using t->fn and t->arg, so the struct stays allocated (a few bytes per detached thread).
 void plat_thread_detach(PlatThread *t) {
     CloseHandle(t->h);
-    t->h = NULL;
+    thread_release(t);
 }
 
 int plat_cpu_cores(uint64_t *all, uint64_t *first) {
@@ -299,8 +312,9 @@ __asm__(".text\n"
 
 int plat_thread_spawn(PlatThreadFn fn, void *arg, const char *name, size_t stack) {
     PlatThread *t = plat_thread_new_ex(fn, arg, name, stack);
-    if (t) plat_thread_detach(t);
-    return t != NULL;
+    if (!t) return 0;
+    plat_thread_detach(t);
+    return 1;
 }
 
 uint64_t plat_thread_affinity(PlatThread *t, uint64_t mask) {
@@ -467,12 +481,11 @@ uint64_t plat_now_ns(void) {
     return plat_scaled(qpc_ns, (uint64_t)t.QuadPart);
 }
 
-// A high-resolution waitable timer per sleeping thread (Windows 10 1803+; one handle per thread, kept until exit)
+// A high-resolution waitable timer per sleeping thread (Windows 10 1803+; one handle per thread, kept until thread exit)
 // wakes within about 0.1-0.5 ms; the last PLAT_SPIN_NS are spent yielding so the deadline is met closely.
 // Without that timer kind, Sleep(1) granularity applies.
 #define PLAT_SPIN_NS 300000u
 
-static __thread HANDLE sleep_timer;
 static __thread int sleep_timer_tried;
 
 void plat_wait_ns(uint64_t ns) {
@@ -736,14 +749,17 @@ int plat_mem_state(uint64_t addr, uint64_t limit, uint64_t *end) {
 
 // Adapted from LAS Recomp runtime/platform/windows.c:40-63 @ da35b83 (MIT, Copyright (c) 2026 Peiikai): GetWriteWatch
 // with the reset flag.
-uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t max, int reset) {
+uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t max, int reset, int *complete) {
+    if (complete) *complete = 1;
     if (!max || !n) return 0;
     ULONG_PTR got = (ULONG_PTR)max;
     DWORD gran;
     _Static_assert(sizeof(PVOID) == sizeof(uint64_t), "page addresses are written straight into a uint64_t array");
     if (GetWriteWatch(reset ? WRITE_WATCH_FLAG_RESET : 0, (void *)(uintptr_t)addr, (SIZE_T)n, (PVOID *)pages, &got,
-                      &gran))
+                      &gran)) {
+        if (complete) *complete = 0;
         return UINT64_MAX;
+    }
     return got;
 }
 
@@ -1011,12 +1027,15 @@ int plat_screen_size(int *w, int *h) {
 }
 
 int plat_mem_readable(uint64_t addr, uint64_t n) {
-    for (uint64_t a = addr, end = addr + n; a < end || a == addr;) {
+    uint64_t end = addr + (n ? n : 1);
+    if (end < addr) return 0;   // a range past the top of the address space (a -1 pointer)
+    for (uint64_t a = addr; a < end;) {
         MEMORY_BASIC_INFORMATION mbi;
         if (!VirtualQuery((void *)(uintptr_t)a, &mbi, sizeof mbi) || mbi.State != MEM_COMMIT) return 0;
         if (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) return 0;
-        a = (uint64_t)(uintptr_t)mbi.BaseAddress + mbi.RegionSize;
-        if (a >= end) return 1;
+        uint64_t next = (uint64_t)(uintptr_t)mbi.BaseAddress + mbi.RegionSize;
+        if (next <= a || next >= end) return 1;
+        a = next;
     }
     return 1;
 }
@@ -1200,9 +1219,8 @@ void plat_file_close(PlatFile *f) {
 }
 
 int64_t plat_file_pread(PlatFile *f, void *buf, uint32_t n, uint64_t off) {
-    static __thread HANDLE ev;
-    if (!ev && !(ev = CreateEventW(NULL, TRUE, FALSE, NULL))) return -1;
-    OVERLAPPED ov = {.Offset = (DWORD)off, .OffsetHigh = (DWORD)(off >> 32), .hEvent = ev};
+    if (!read_event && !(read_event = CreateEventW(NULL, TRUE, FALSE, NULL))) return -1;
+    OVERLAPPED ov = {.Offset = (DWORD)off, .OffsetHigh = (DWORD)(off >> 32), .hEvent = read_event};
     DWORD got = 0;
     if (ReadFile((HANDLE)f, buf, n, &got, &ov)) return got;
     DWORD e = GetLastError();
@@ -1477,9 +1495,8 @@ PlatFile *plat_fs_open(const char *path, int write, int *err) {
 PlatFile *plat_fs_create(const char *path, int *err) { return fs_open(path, GENERIC_WRITE, 0, CREATE_NEW, err); }
 
 int64_t plat_file_pwrite(PlatFile *f, const void *buf, uint32_t n, uint64_t off) {
-    static __thread HANDLE ev;
-    if (!ev && !(ev = CreateEventW(NULL, TRUE, FALSE, NULL))) return -1;
-    OVERLAPPED ov = {.Offset = (DWORD)off, .OffsetHigh = (DWORD)(off >> 32), .hEvent = ev};
+    if (!write_event && !(write_event = CreateEventW(NULL, TRUE, FALSE, NULL))) return -1;
+    OVERLAPPED ov = {.Offset = (DWORD)off, .OffsetHigh = (DWORD)(off >> 32), .hEvent = write_event};
     DWORD put = 0;
     if (WriteFile((HANDLE)f, buf, n, &put, &ov)) return put;
     if (GetLastError() == ERROR_IO_PENDING && GetOverlappedResult((HANDLE)f, &ov, &put, TRUE)) return put;
@@ -2099,4 +2116,22 @@ int plat_restart_wait(uint32_t timeout_ms) {
     int r = process_created(h) != created ? 0 : WaitForSingleObject(h, timeout_ms) == WAIT_OBJECT_0 ? 1 : -1;
     CloseHandle(h);
     return r;
+}
+
+// Probes whether DirectInput 8 can be instantiated and initialized. On Windows systems where DirectInput COM
+// registration is broken or stripped, input.c disables SDL's DirectInput backend so controllers use XInput instead.
+int plat_directinput_works(void) {
+    static const GUID clsid = {0x25E609E4, 0xB259, 0x11CF, {0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00}};
+    static const GUID iid = {0xBF798031, 0x483A, 0x4DA2, {0xAA, 0x99, 0x5D, 0x64, 0xED, 0x36, 0x97, 0x00}};
+    HRESULT co = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    IDirectInput8W *di = NULL;
+    HRESULT hr = CoCreateInstance(&clsid, NULL, CLSCTX_INPROC_SERVER, &iid, (void **)&di);
+    int ok = 0;
+    if (SUCCEEDED(hr) && di) {
+        hr = di->lpVtbl->Initialize(di, GetModuleHandleW(NULL), DIRECTINPUT_VERSION);
+        di->lpVtbl->Release(di);
+        ok = SUCCEEDED(hr);
+    }
+    if (SUCCEEDED(co)) CoUninitialize();
+    return ok;
 }
