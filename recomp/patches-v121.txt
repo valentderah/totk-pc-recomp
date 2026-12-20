@@ -1230,3 +1230,6 @@ site lightning main ab9014 bd46f109 bd46f109 b001dbaa f9401d4a f940014a f940654a
 site lightning main ab8f90 bd46f101 bd46f101 d001dbaa f9401d4a f940014a f940654a bd403942 1e2e1003 1e237842 1e220821   # ldr s1, [x8, #0x6f0] (0.01)
 #   each: the game's load; adrp x10, main+0x462e000; ldr x10, [x10, #0x38]; ldr x10, [x10]; ldr x10, [x10, #0xc8];
 #   ldr s2, [x10, #0x38] (ratio); fmov s3, #1.0; fminnm s2, s2, s3; fmul (chance * ratio)
+
+# hook. nn::ui2d::Layout::Calculate (runtime/prompts_diamond.c): swaps DoCommand_00 diamond letters/layout live.
+hook main 7b6668

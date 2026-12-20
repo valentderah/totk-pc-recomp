@@ -66,6 +66,8 @@ int romfs_patches_loaded(void);                            // a romfs-patches ma
 enum { ROMFS_PROMPTS_OK, ROMFS_PROMPTS_MISSING, ROMFS_PROMPTS_FAILED, ROMFS_PROMPTS_SHAPE, ROMFS_PROMPTS_MODS,
        ROMFS_PROMPTS_PATCHES };
 const char *romfs_prompts(void);
+int romfs_prompts_live_loaded(void);   // 1 when romfs-patches-live is in use (game 1.4.3, prompts = live)
+int romfs_prompts_pick(void);          // prompts setting resolved for PROMPTS_AUTO
 int romfs_prompts_ready(const char *folder);
 // The folders a start at game resolution w x h with prompts_folder (input_prompts_folder; NULL for the game's own
 // prompts) and the selected HUD width needs and that have no manifest: ROMFS_NEED_PROMPTS, prompts_folder itself (16:9);

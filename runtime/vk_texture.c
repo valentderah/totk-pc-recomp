@@ -21,9 +21,12 @@
 #include "cfg.h"
 #include "gfx.h"
 #include "host.h"
+#include "input.h"
 #include "nvn_api.h"
 #include "nvn_hmap.h"
 #include "nvn_tex.h"
+#include "prompts_hud.h"
+#include "prompts_live.h"
 #include "tex.h"
 #include "vk.h"
 #include "vk_dlaa.h"
@@ -46,6 +49,8 @@ typedef struct Tex {
     uint32_t wgen;                // page generation of the last upload check
     uint32_t checked;             // submit_epoch of the last check from a draw binding
     int uploaded, released;
+    uint8_t glyph_id;             // prompts_hud.c id (1..8) for live Nt_KeyTex* R8 replacement, 0 otherwise
+    uint32_t glyph_gen;           // input_prompts_generation() rendered into the image last
     uint32_t rev_epoch, rev_pos;  // the state scan made it live in that submission at that op (vk_texture_revive)
     uint32_t own_epoch, own_pos;  // a chunk made it GPU-owned in that submission at that op (vk_texture_gpu_written)
     uint32_t n_up;                // uploads of this entry (vk_texture_debug)
@@ -1458,6 +1463,44 @@ static int upload_gpu(Tex *e) {
 static _Thread_local uint32_t tex_uploads_here;
 uint32_t vk_texture_uploads_here(void) { return tex_uploads_here; }
 
+// Vulkan-only HUD R8 texture replacement (prompts_hud.c, SavageWindRecomp design). Never modifies guest RAM.
+static int upload_hud_glyph(Tex *e) {
+    if (!prompts_live_active() || !e->pub.mirrored || e->pub.gpu_owned) return 0;
+    const tex_t *t = &e->t;
+    const nvn_texdesc *d = &t->d;
+    if (d->format != NVN_FORMAT_R8 || d->target != NVN_TEXTURE_TARGET_2D || d->levels != 1 || d->samples > 1 ||
+        !((d->width == 108 && d->height == 108) || (d->width == 72 && d->height == 72)) ||
+        nvn_tex_is_linear(d) || e->f.expand_rgb || e->f.astc_bw || e->f.astc_bc)
+        return 0;
+    if (!e->uploaded && !e->glyph_id) {
+        uint8_t lin[108 * 108];
+        if (nvn_deswizzle(d, 0, 0, t->mem, lin, d->width) != 0) return 0;
+        e->glyph_id = (uint8_t)prompts_hud_match(d->width, d->height, lin);
+        if (e->glyph_id)
+            rt_log("prompts: hud: matched glyph %u (%ux%u at %#llx)",
+                   e->glyph_id, d->width, d->height, (unsigned long long)e->pub.addr);
+    }
+    if (!e->glyph_id) return 0;
+    size_t sz = (size_t)d->width * d->height;
+    VkBuffer sb;
+    VmaAllocation sa;
+    uint8_t *stg = vk_staging(sz, &sb, &sa);
+    if (!stg) return 0;
+    prompts_hud_draw(e->glyph_id, d->width, d->height, stg);
+    vmaFlushAllocation(vk_ctx()->vma, sa, 0, sz);
+    VkCommandBuffer cb = vk_upload_begin();
+    VkBufferImageCopy rg = {.imageSubresource = {e->pub.aspect, 0, 0, 1}, .imageExtent = {d->width, d->height, 1}};
+    barrier(cb, ALL_RW, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    vkCmdCopyBufferToImage(cb, sb, e->pub.image, VK_IMAGE_LAYOUT_GENERAL, 1, &rg);
+    barrier(cb, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, ALL_RW);
+    vk_defer_buffer(sb, sa);
+    vk_upload_end();
+    if (vk_upload_held() > UPLOAD_HELD_MAX) vk_upload_flush(0);
+    e->glyph_gen = input_prompts_generation();
+    up_why = UP_MODE;
+    return 1;
+}
+
 // Copies the whole storage into the image (every level and layer the image has): on the GPU where it can
 // (upload_gpu), else on the CPU.
 static void upload(Tex *e) {
@@ -1466,7 +1509,7 @@ static void upload(Tex *e) {
     int bw, bh;
     if (!nvn_fmt_bpb(d->format, &bw, &bh) || !t->mem) return;
     uint64_t p0 = perf_begin(), u0 = kern_now_ns();
-    if (!upload_gpu(e)) upload_cpu(e);
+    if (!upload_hud_glyph(e) && !upload_gpu(e)) upload_cpu(e);
     int why = up_why;
     uint64_t dt = kern_now_ns() - u0;
     up_n[why]++, up_bytes[why] += t->L.size, up_ns[why] += dt;
@@ -1532,7 +1575,7 @@ static void make_fresh(Tex *e) {
     int ch = vk_mem_changed(e->pub.addr, size, e->wgen, &now);
     e->wgen = now;
     e->last_ch = ch;
-    if (ch) upload(e);   // 1 written, -1 not tracked: both upload again
+    if (ch || (e->glyph_id && e->glyph_gen != input_prompts_generation())) upload(e);   // 1 written, -1 not tracked: both upload again
 }
 
 // make_fresh for draw bindings: the page check answers from this submission's write-watch snapshot (vk_memory.c
@@ -1546,7 +1589,7 @@ static void make_fresh_snap(Tex *e) {
     e->wgen = now;
     if (!e->uploaded) { upload(e); return; }
     e->last_ch = ch;
-    if (ch) upload(e);
+    if (ch || (e->glyph_id && e->glyph_gen != input_prompts_generation())) upload(e);
 }
 
 // ---------------------------------------------------------------- aliases (TOTK_TEX_ALIAS)
@@ -2157,8 +2200,8 @@ const VkTexImage *vk_texture_by_id_locked(int id, view_t *view, int *has_view) {
     // Bindings of one submit share one check, answered from the submit's write-watch snapshot (guest writes during a
     // replay race the GPU read on hardware too). After one check an entry is either uploaded or never uploads (not
     // mirrored, GPU-owned or no CPU layout), so a slot that checked its entry in this submit has nothing left to do.
-    if (e && s->cepoch != submit_epoch) {
-        if (!e->uploaded || e->checked != submit_epoch) {
+    if (e && (s->cepoch != submit_epoch || (e->glyph_id && e->glyph_gen != input_prompts_generation()))) {
+        if (!e->uploaded || e->checked != submit_epoch || (e->glyph_id && e->glyph_gen != input_prompts_generation())) {
             make_fresh_snap(e);
             e->checked = submit_epoch;
         }
@@ -2196,6 +2239,7 @@ int vk_texture_push_base(const VkTexImage *img, uint32_t *wg, uint64_t *addr, ui
     const Tex *e = (const Tex *)img;   // pub is the first member
     *wg = e->wgen, *addr = e->pub.addr, *size = e->t.L.size;
     if (!e->pub.mirrored || e->pub.gpu_owned) return VK_TEXCHK_NONE;   // make_fresh and make_fresh_snap return at once
+    if (e->glyph_id) return VK_TEXCHK_PULL;   // live HUD glyph: check input_prompts_generation() each submit
     return e->uploaded ? VK_TEXCHK_REGIONS : VK_TEXCHK_PULL;
 }
 

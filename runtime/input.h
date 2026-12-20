@@ -101,6 +101,14 @@ uint32_t input_pad_combo(const char *env, const char *s);
 int input_pad_read(uint64_t *buttons, int32_t *lx, int32_t *ly);
 // The gamepad layout in effect (PAD_LAYOUT_*, input_map.h; TOTK_PAD_LAYOUT, live); -1 without a gamepad. Any thread.
 int input_pad_layout(void);
+// Live button prompts (prompts_switch.h, input_map.h): connected pad kind at boot (for prompts = auto),
+// active prompt style (PROMPTS_NINTENDO/XBOX/PLAYSTATION/PC), generation hash (non-zero, changes on switch
+// or rebind), and optional test override (-1 clears). Callable from any thread.
+int input_pad_kind_now(char *name, size_t cap);
+int input_prompts_active_style(void);
+int input_prompts_pad_layout(void);
+uint32_t input_prompts_generation(void);
+void input_prompts_force_style(int style);
 
 // Free camera (freecam.c). input.c steps it with TOTK_FREECAM_PAD and, while it moves, hands it the gamepad and gives
 // the game none: sticks -1..1 with up +y after the dead zone, triggers 0..1; each L or R press is one speed click.
