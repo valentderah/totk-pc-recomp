@@ -84,6 +84,7 @@ void rt_patches_init(void) {
     }
     rt_log("patches: %s (page %#llx)", list, RT_PATCH_PAGE);
     rt_patch_picks();   // a set the environment switched on runs at its sites, unranked
+    grass_grid_init();
 #endif
 }
 

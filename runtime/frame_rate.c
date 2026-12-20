@@ -369,7 +369,57 @@ static void world_clock(double dt, double step) {
     atomic_store_explicit(&world_us, w + (int64_t)(step * 1e6 + 0.5), memory_order_relaxed);
 }
 
+// TOTK_GRASS_FLOOR (metres, 0 to 120, live; the menu's Full density radius): cells closer than this keep their full
+// density, the grass draws' fall-off starting that much further out (patch set grassfloor, page +204).
+// TOTK_GRASS_MAX_DENSITY (percent, 0 to 100, live): the most of each cell's tufts those draws give (page +208, the same
+// set), so the cells within the radius, and the start of the fall-off beyond it, are no denser than that. It only acts
+// with a radius: at 0 the set stays off and the grass is the game's.
+static void grass_floor_live(void) {
+    static unsigned seen;
+    static int read, set = -2;
+    unsigned v = cfg_version();
+    if (read && v == seen) return;
+    read = 1, seen = v;
+    if (set == -2) set = rt_patch_set("grassfloor");
+    if (set < 0) return;
+    float fl = (float)cfg_double("TOTK_GRASS_FLOOR");
+    if (!(fl >= 0.0f)) fl = 0.0f;
+    if (fl > 120.0f) fl = 120.0f;   // the big grid ends at about 119 m: no cell lies further out
+    float cap = (float)cfg_double("TOTK_GRASS_MAX_DENSITY") / 100.0f;
+    if (!(cap >= 0.0f) || cap > 1.0f) cap = 1.0f;
+    memcpy((uint8_t *)rt_patch_page() + 204, &fl, sizeof fl);
+    memcpy((uint8_t *)rt_patch_page() + 208, &cap, sizeof cap);
+    rt_patch_switch(set, fl > 0.0f);
+    rt_log("grass: floor %g m, max density %g %%", (double)fl, (double)cap * 100);
+}
+
+// TOTK_GRASS_GRID (cells per side, 32 or 128, restart; the menu's Big grass grid): the size of the near grass grids,
+// which game::grass init builds once (patch set grassgrid; its comment in recomp/patches-v143.txt lists the page words
+// filled here).
+void grass_grid_init(void) {
+    int set = rt_patch_set("grassgrid");
+    if (set < 0 || !rt_patch_page()) return;
+    const char *e = cfg_get("TOTK_GRASS_GRID");
+    uint64_t n = e && *e ? (uint64_t)cfg_double("TOTK_GRASS_GRID") : 32;
+    n = n > 32 ? 128 : 32;   // the game's grid or the big one; 144 and more build the grids but draw no near grass
+    uint64_t w[6] = {n << 32 | n, n * n * 20, n * n * 64, n * n * 112, n * n, n};
+    memcpy((uint8_t *)rt_patch_page() + 256, w, sizeof w);
+    // the moved cell queues (patch set grassgrid): the three blocks of each of the three layers, N*N entries each
+    if (n != 32) {
+        uint64_t *tab = (uint64_t *)((uint8_t *)rt_patch_page() + 400);
+        for (int layer = 0; layer < 3; layer++)
+            for (int q = 0; q < 3; q++) {
+                void *b = calloc(1, 0x10 + 4 * n * n);
+                if (!b) rt_fatal("grass: cannot allocate the cell queues");
+                tab[layer * 4 + q] = (uint64_t)(uintptr_t)b;
+            }
+    }
+    rt_patch_switch(set, n != 32);
+    rt_log("grass: grid %llu x %llu cells", (unsigned long long)n, (unsigned long long)n);
+}
+
 void frame_step_present(uint64_t display_ns, int interval) {
+    grass_floor_live();
     frame_limit_live();
     // Account for the step the presented frame ran with, before publishing the next one. A reset keeps
     // the previous step on the patch page, so timed and untimed input must both count it.

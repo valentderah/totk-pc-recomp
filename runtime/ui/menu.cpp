@@ -873,7 +873,6 @@ static void tab_screen(float scale) {
     opt_choice_list("TOTK_ANISO", UI_MENU_ANISO, aniso, aniso_names, 5, UI_MENU_ANISO_DESC);
     row_shadow_scale();
     row_shadow_range();
-    row_grass_range();
     row_draw_distance();
     opt_toggle("TOTK_LOD_STEADY", UI_MENU_LOD_STEADY, UI_MENU_LOD_STEADY_DESC);
     opt_slider("TOTK_PCSS", UI_MENU_PCSS, 0, 200, UI_MENU_PCSS_DESC, 10, "%.0f %%");
@@ -898,6 +897,16 @@ static void tab_screen(float scale) {
     static const UiTextId reflex[] = {UI_MENU_REFLEX_OFF, UI_MENU_REFLEX_AUTO, UI_MENU_REFLEX_ON, UI_MENU_REFLEX_BOOST};
     opt_choice("TOTK_REFLEX", UI_MENU_REFLEX, reflex, 4, UI_MENU_REFLEX_DESC);
     opt_toggle("TOTK_FXAA", UI_MENU_FXAA, UI_MENU_FXAA_DESC);
+    // Grass: the far grass distance (grass_range) and the near grass grid, radius and density
+    opt_group(UI_MENU_GRASS_GROUP);
+    row_grass_range();
+    bool big = cfg_int("TOTK_GRASS_GRID") > 32;   // the game's 32x32 cells or 128x128, nothing between
+    if (opt_toggle_text("##grass_big_grid", menu_text(UI_MENU_GRASS_BIG_GRID), menu_text(UI_MENU_GRASS_BIG_GRID_DESC),
+                        big))
+        cfg_set("TOTK_GRASS_GRID", big ? "32" : "128"), opt_save_soon();
+    opt_slider("TOTK_GRASS_FLOOR", UI_MENU_GRASS_FLOOR, 0.0f, 120.0f, UI_MENU_GRASS_FLOOR_DESC, 5.0f, "%.0f m");
+    opt_slider("TOTK_GRASS_MAX_DENSITY", UI_MENU_GRASS_MAX_DENSITY, 0.0f, 100.0f, UI_MENU_GRASS_MAX_DENSITY_DESC, 5.0f,
+               "%.0f %%");
     rows_color();
     opt_group(UI_MENU_HDR_GROUP);
     opt_toggle("TOTK_HDR", UI_MENU_HDR, UI_MENU_HDR_DESC);
