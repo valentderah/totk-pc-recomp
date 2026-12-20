@@ -89,6 +89,9 @@ typedef struct {
 } TexSlot;
 typedef struct { samp_par p; VkSampler s, sp; uint8_t used; } SampSlot;   // s: vk_sampler_for(&p) once looked up; sp:
                                                                            // its point-sampled form (vk_sampler_point_by_id_locked)
+// The global anisotropy level affects sampler creation, so it is part of the cache key. Old samplers stay alive until
+// shutdown: descriptor sets already recorded by the GPU may still refer to them after a live setting change.
+typedef struct { samp_par p; float global_aniso; } SamplerKey;
 
 static PlatRMutex tex_lock;
 static PlatOnce tex_once = PLAT_ONCE_INIT;
@@ -98,7 +101,7 @@ static TexSlot *tslots;
 static int ntslots;
 static SampSlot *sslots;
 static int nsslots;
-static nvn_hmap samplers = {.klen = sizeof(samp_par)};
+static nvn_hmap samplers = {.klen = sizeof(SamplerKey)};
 static int nreleased;
 static uint64_t rel_bytes_total;   // own memory of the released entries
 static Tex *rel_head, *rel_tail;   // released entries in release order (sweep_released drops from the head)
@@ -442,9 +445,10 @@ static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init) {
     if (!ds && (ff & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     if ((d->flags & NVN_TEXTURE_FLAGS_IMAGE) && (ff & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) && samples == 1)
         usage |= VK_IMAGE_USAGE_STORAGE_BIT;
-    // contact shadows (vk_contact.c) darken the game's B10G11R11 scene colour in place from a compute shader
+    // Contact shadows (vk_contact.c) may be enabled after startup. Give eligible scene-colour targets STORAGE usage
+    // regardless of the initial strength, so a live enable never tries to use an image created without it.
     if (f.vk == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && (usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) && samples == 1 &&
-        (ff & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) && w >= 640 && vk_contact_strength())
+        (ff & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) && w >= 640)
         usage |= VK_IMAGE_USAGE_STORAGE_BIT;
     VkImageCreateFlags flags = ds ? 0 : VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;   // format-reinterpreting views
     // Cube compatible only for cube targets: the replay makes cube views of nothing else (vk_exec_draw.c get_view checks
@@ -3111,16 +3115,37 @@ void vk_sampler_dlss_bias(float b) {
 
 // Caller holds the lock.
 static VkSampler sampler_for(VkCtx *c, const samp_par *s) {
-    samp_par k;
-    memset(&k, 0, sizeof k);
-    k = *s;
-    if (dlss_bias != 0 && dlss_biased(&k)) k.lod_bias += dlss_bias;   // part of the key: samplers live until shutdown
+    sampler_features(c);
+    SamplerKey k = {0};
+    k.p = *s;
+    k.global_aniso = sf.aniso;
+    if (dlss_bias != 0 && dlss_biased(&k.p)) k.p.lod_bias += dlss_bias;   // part of the key: samplers live until shutdown
     VkSampler v = (VkSampler)nvn_hm_get(&samplers, &k);
     if (!v) {
-        v = make_sampler(c, &k);
+        v = make_sampler(c, &k.p);
         nvn_hm_put(&samplers, &k, (void *)v);
     }
     return v;
+}
+
+// Called on the present thread after cfg_version changes. The old Vulkan samplers remain in the cache until shutdown,
+// because a descriptor set already submitted to the GPU may still refer to one. New lookups use a key containing the
+// new global level; clearing the per-slot handles and bumping the bind generations makes the next draw bind them.
+void vk_sampler_settings_live(void) {
+    VkCtx *c = vk_ctx();
+    if (!c) return;
+    lock();
+    sampler_features(c);
+    const char *an = cfg_value("TOTK_ANISO");
+    float next = strcmp(an, "game") ? (float)atoi(an) : 0;
+    if (next != sf.aniso) {
+        sf.aniso = next;
+        for (int i = 0; i < nsslots; i++) sslots[i].s = sslots[i].sp = VK_NULL_HANDLE;
+        samp_gen++;
+        vk_bind_epoch_bump();
+        rt_log("vk: anisotropic filtering changed to %s; sampler bindings will update", next > 1 ? an : "the game's");
+    }
+    unlock();
 }
 
 VkSampler vk_sampler_for(const samp_par *s) {
@@ -3288,7 +3313,7 @@ void vk_texture_shutdown(void) {
     free(by_key.keys), free(by_key.vals), free(by_addr.keys), free(by_addr.vals), free(samplers.keys), free(samplers.vals);
     by_key = (nvn_hmap){.klen = sizeof(TexKey)};
     by_addr = (nvn_hmap){.klen = 8};
-    samplers = (nvn_hmap){.klen = sizeof(samp_par)};
+    samplers = (nvn_hmap){.klen = sizeof(SamplerKey)};
     free(tslots), free(sslots);
     tslots = NULL, sslots = NULL, ntslots = nsslots = 0, nreleased = 0, rel_bytes_total = 0;
     rel_head = rel_tail = NULL;

@@ -356,6 +356,10 @@ void res_wanted(unsigned out[2]);                          // the output size TO
 void res_asked(unsigned out[2]);                           // the same before a missing shaped layout made it 16:9
 void res_fov_live(void);                                   // TOTK_FOV to the camera (set fov); on a settings change
 void res_dynres_live(void);                                // TOTK_DYNAMIC_RES to the game (set fixres); on a settings change
+void res_render_scale_live(void);                           // TOTK_RENDER_SCALE: resize the 1.4.3 scene at a present
+void res_shadow_range_live(void);                      // TOTK_SHADOW_RANGE to the cascade patch page; on a settings change
+void res_shadow_res_live(void);                        // TOTK_SHADOW_RES to the shadow patch page; on a settings change
+void res_lod_steady_live(void);                        // TOTK_LOD_STEADY: switch the generated steady patch set live
 // ---- code patches (patches.c) and the frame step (frame_rate.c)
 void rt_patches_init(void);                                // after ldr_load: switches from the environment, the patch
                                                            // page committed; logs the sets

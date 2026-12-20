@@ -188,6 +188,7 @@ void vk_hdr_release(void);   // before the device goes away
 void vk_hdr_support(float out[4]);
 // vk_contact.c: screen-space contact shadows on the game's composed scene colour (TOTK_CONTACT_SHADOWS)
 int vk_contact_strength(void);   // percent, 0 = off
+void vk_contact_settings_live(void);   // update strength after cfg_version changes
 void vk_contact_release(void);   // before the device goes away
 void vk_present_flip(void);
 int vk_present_is_immediate(void);   // the swapchain's actual mode after any fallback
@@ -672,7 +673,8 @@ size_t vk_texture_registers(char *buf, size_t n, uint32_t since);
 // the token before vk_texture_slots_gen, so a token read after the generation is at least as new as it.
 uint64_t vk_texture_slot_token(int id);
 void vk_sampler_dlss_bias(float bias);           // texture LOD bias added for DLSS upscaling (material samplers)
-uint32_t vk_sampler_gen(void);                      // changes whenever a sampler slot is registered
+void vk_sampler_settings_live(void);             // apply TOTK_ANISO changes and invalidate cached sampler slots
+uint32_t vk_sampler_gen(void);                      // changes on slot registration or a live global sampler setting
 void vk_texture_gpu_written(const tex_t *t);        // rendered or copied into by the GPU: no re-upload from storage
 void vk_texture_storage_bound_locked(const VkTexImage *img);   // bound as a storage image in the recording submission
 void vk_texture_storage_written(const VkTexImage *img);        // the same without the texture lock held

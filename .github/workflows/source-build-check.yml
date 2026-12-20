@@ -1,0 +1,102 @@
+name: Source-only build check
+
+on:
+  push:
+    branches:
+      - live-anisotropic-filtering
+    paths:
+      - ".github/workflows/source-build-check.yml"
+      - "runtime/**"
+      - "tools/build_game.py"
+      - "tools/check_isa.py"
+      - "tools/hostmem.py"
+      - "tools/romfs_index.py"
+      - "tools/build_shaders.py"
+      - "tools/check_content.py"
+      - "tests/**"
+      - "totk.ini.example"
+      - "docs/settings.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: source-build-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  source-checks:
+    name: Source-only checks and runtime library (x86-64-v2)
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.14
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          architecture: x64
+
+      - name: Set up MSYS2 UCRT64
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-clang
+            mingw-w64-ucrt-x86_64-lld
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-make
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-sdl3
+            mingw-w64-ucrt-x86_64-opus
+            mingw-w64-ucrt-x86_64-libvpx
+            mingw-w64-ucrt-x86_64-zstd
+            mingw-w64-ucrt-x86_64-vulkan-devel
+            mingw-w64-ucrt-x86_64-vulkan-memory-allocator
+            mingw-w64-ucrt-x86_64-vulkan-validation-layers
+            mingw-w64-ucrt-x86_64-shaderc
+            mingw-w64-ucrt-x86_64-spirv-tools
+            base-devel
+            git
+            unzip
+
+      - name: Verify repository contains no game-derived content
+        shell: pwsh
+        run: python tools/check_content.py
+
+      - name: Check settings documentation
+        shell: pwsh
+        run: python tests/settings_doc_check.py
+
+      - name: Check synthetic HUD layout cases
+        shell: pwsh
+        run: python tests/hud_layout_test.py
+
+      - name: Compile and run RomFS shape-selection harness
+        shell: msys2 {0}
+        run: |
+          PYTHON_EXE="$(cygpath -u "$pythonLocation")/python.exe"
+          "$PYTHON_EXE" tests/romfs_shapes_check.py --cc clang
+
+      - name: Compile the game-independent runtime library for x86-64-v2
+        shell: msys2 {0}
+        run: |
+          PYTHON_EXE="$(cygpath -u "$pythonLocation")/python.exe"
+          "$PYTHON_EXE" tools/build_game.py --make-runtime-lib --cpu v2 --out build/runtime-ci-v2
+
+      - name: Verify no generated game content entered the checkout
+        shell: pwsh
+        run: python tools/check_content.py
+
+      - name: Upload game-independent runtime library
+        uses: actions/upload-artifact@v4
+        with:
+          name: totk-runtime-lib-x86-64-v2
+          path: build/runtime-ci-v2/libtotkrt.a
+          if-no-files-found: error
+          retention-days: 3

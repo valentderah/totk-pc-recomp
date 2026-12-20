@@ -682,6 +682,9 @@ static const struct { const char *key, *section; } sections[] = {
 // value (it depends on the machine); its consumer reads cfg_get and keeps an "unset" branch.
 #define LIVE 1
 #define RESTART 0
+static const CfgMeta render_scale_restart = {
+    "RENDER_SCALE", "game", "game|50|67|75|100|125|150|200", RESTART
+};
 static const CfgMeta metas[] = {
     // Screen
     {"FULLSCREEN", "0", "0|1", LIVE},
@@ -690,7 +693,7 @@ static const CfgMeta metas[] = {
     {"GPU_INDEX", "", NULL, RESTART},
     {"PERF_OVERLAY", "off", "off|fps|full", LIVE},
     {"OUTPUT_RES", "1920x1080", NULL, RESTART},
-    {"RENDER_SCALE", "game", "game|50|67|75|100|125|150|200", RESTART},
+    {"RENDER_SCALE", "game", "game|50|67|75|100|125|150|200", LIVE},   // resolution.c res_render_scale_live (1.4.3; bounded by startup heap)
     {"HUD_WIDTH", "full", "full|21:9|16:9", RESTART},
     {"DRAW_DISTANCE", "off", "off|subtle|balanced|extended", RESTART},
     {"DYNAMIC_RES", "1", "0|1", LIVE},   // resolution.c res_dynres_live
@@ -706,12 +709,12 @@ static const CfgMeta metas[] = {
     {"DLSS_CHAR_MASK", "65", "0|35|65|100", LIVE},
     {"REFLEX", "off", "off|auto|on|boost", RESTART},
     {"FXAA", "1", "0|1", LIVE},
-    {"LOD_STEADY", "0", "0|1", RESTART},   // sets steady
+    {"LOD_STEADY", "0", "0|1", LIVE},      // resolution.c res_lod_steady_live switches the steady patch set
     {"ASPECT", "fit", "fit|stretch", LIVE},
     {"MOVIE_ASPECT", "keep", "keep|stretch", LIVE},
     {"FOV", "100", "70..140", LIVE},
     {"VERT_PLUS", "0", "0|1", LIVE},   // resolution.c res_fov_live
-    {"ANISO", "game", "game|2|4|8|16", RESTART},   // vk_texture.c sampler_features
+    {"ANISO", "game", "game|2|4|8|16", LIVE},   // vk_texture.c vk_sampler_settings_live
     // colour adjustment (vk_color.c); the preset is the menu's, the four values are what the present uses
     {"COLOR_PRESET", "default", "default|vivid|clarity|custom", LIVE},
     {"COLOR_BRIGHTNESS", "0", "-30..30", LIVE},
@@ -725,12 +728,12 @@ static const CfgMeta metas[] = {
     {"HDR_UI_NITS", "203", "80..500", LIVE},
     {"HDR_HUE", "70", "0..100", LIVE},
     {"DEVICE_PROFILE", "auto", "auto|desktop|deck", RESTART},
-    {"SHADOW_RES", "game", "game|256|512|768|1024|1536|2048", RESTART},
+    {"SHADOW_RES", "game", "game|256|512|768|1024|1536|2048", LIVE},   // resolution.c res_shadow_res_live
     {"SHADOW_SCALE", "1", "1..4", RESTART},
-    {"SHADOW_RANGE", "100", "50..400", RESTART},
+    {"SHADOW_RANGE", "100", "50..400", LIVE},   // resolution.c res_shadow_range_live
     {"GRASS_RANGE", "100", "50..400", RESTART},
-    {"CONTACT_SHADOWS", "0", "0..100", RESTART},
-    {"PCSS", "0", "0..200", RESTART},
+    {"CONTACT_SHADOWS", "0", "0..100", LIVE},   // vk_contact.c updates strength; eligible scene targets reserve STORAGE usage
+    {"PCSS", "0", "0..200", LIVE},   // vk_exec_draw.c support_fill reads the softness for each draw
     // Game
     {"FPS_LIMIT", "60", "30|40|45|60|72|80|90|120|144|display", LIVE},
     {"FPS60", "1", "0|1", LIVE},
@@ -1286,12 +1289,21 @@ const CfgMeta *cfg_meta(const char *key) {
     char k[64];
     snprintf(k, sizeof k, "%s", key);
     const char *name = norm_key(k);
-    for (size_t i = 0; i < sizeof metas / sizeof *metas; i++)
-        if (!strcmp(metas[i].key, name)) return &metas[i];
+    for (size_t i = 0; i < sizeof metas / sizeof *metas; i++) {
+        if (!strcmp(metas[i].key, name)) {
+            // Scene-size rebuilding is live only on 1.4.3; show the restart note on older game versions.
+            if (!RT_V143 && !strcmp(name, "RENDER_SCALE")) return &render_scale_restart;
+            return &metas[i];
+        }
+    }
     return NULL;
 }
 
-const CfgMeta *cfg_meta_at(int i) { return i >= 0 && (size_t)i < sizeof metas / sizeof *metas ? &metas[i] : NULL; }
+const CfgMeta *cfg_meta_at(int i) {
+    if (i < 0 || (size_t)i >= sizeof metas / sizeof *metas) return NULL;
+    if (!RT_V143 && !strcmp(metas[i].key, "RENDER_SCALE")) return &render_scale_restart;
+    return &metas[i];
+}
 
 const char *cfg_value(const char *name) {
     const char *e = cfg_get(name);

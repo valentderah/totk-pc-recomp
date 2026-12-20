@@ -40,7 +40,7 @@
 #define SUPPORT_BYTES 1488u   // Ryujinx SupportBuffer (std140): alpha_test, is_bgra[8], viewport_inverse, viewport_size, ...;
                               // 1408 pcss, 1424 shadow_spread, 1440 pcss_depth and 1456 pcss_scale (translator patches 0010,
                               // 0011, 0017), 1472 HDR (support_fill)
-#define SUP_IN 11             // support_in: viewport size, point size, then pcss_depth and pcss_scale per cascade
+#define SUP_IN 15             // support_in: viewport size, point size, pcss_depth/scale per cascade, and PCSS parameters
 #define NVN_STAGE_VS 0
 #define NVN_STAGE_FS 1
 #define NVN_STAGE_CS 5
@@ -3015,6 +3015,7 @@ static void support_in(const VkExec *ex, float in[SUP_IN]) {
     in[1] = ex->in_pass && ex->has_vp ? ex->vp[0][3] * k : (float)ex->pass_h;
     in[2] = ex->point_size > 0 ? ex->point_size : 1.0f;
     pcss_cascades(ex, in + 3);
+    memcpy(in + 11, pcss_params(), 16);
 }
 
 // TOTK_PCSS (percent, 0 = off): the pcss field of the support buffer, which translator patch 0010 reads in every
@@ -3024,19 +3025,18 @@ static void support_in(const VkExec *ex, float in[SUP_IN]) {
 // Radii are in UV, so they hold at any TOTK_SHADOW_SCALE.
 // TOTK_PCSS_K overrides the depth-to-penumbra factor at 100 percent, for tuning.
 static const float *pcss_params(void) {
-    static float p[4] = {-1, 0, 0, 0};
-    if (p[0] < 0) {
-        int pct = cfg_int("TOTK_PCSS");
-        pct = pct < 0 ? 0 : pct > 200 ? 200 : pct;
-        const char *k = cfg_get("TOTK_PCSS_K");
-        // 0.025 at 100 percent: in play on 1.4.3 the penumbra reaches the widest radius (pcss.z) at a factor of about
-        // 0.05, so 200 percent is the softest the radius allows and the slider spreads below it. With 0.5 every setting
-        // from about 20 percent up hit that radius and looked the same.
-        float k100 = k && *k ? (float)atof(k) : 0.025f;
-        p[0] = k100 * (float)pct / 100.0f;
-        p[1] = 0.35f / 960.0f, p[2] = 5.0f / 960.0f, p[3] = 4.0f / 960.0f;
-        if (pct) rt_log("vk: soft shadows (PCSS) at %d%% (depth factor %g)", pct, p[0]);
-    }
+    // support_fill can run on multiple replay workers. Thread-local parameters avoid a shared cache race, and reading
+    // the setting on each fill lets the next draw pick up a menu change without rebuilding shaders or pipelines.
+    static _Thread_local float p[4];
+    int pct = cfg_int("TOTK_PCSS");
+    pct = pct < 0 ? 0 : pct > 200 ? 200 : pct;
+    const char *k = cfg_get("TOTK_PCSS_K");
+    // 0.025 at 100 percent: in play on 1.4.3 the penumbra reaches the widest radius (pcss.z) at a factor of about
+    // 0.05, so 200 percent is the softest the radius allows and the slider spreads below it. With 0.5 every setting
+    // from about 20 percent up hit that radius and looked the same.
+    float k100 = k && *k ? (float)atof(k) : 0.025f;
+    p[0] = k100 * (float)pct / 100.0f;
+    p[1] = 0.35f / 960.0f, p[2] = 5.0f / 960.0f, p[3] = 4.0f / 960.0f;
     return p;
 }
 
@@ -3144,7 +3144,7 @@ static void support_fill(uint8_t *b, const float in[SUP_IN]) {
     memcpy(b + 160, size, 16);
     const float one = 1.0f;
     memcpy(b + 1392, &point_size, 4);   // point_size (translator patch 0008): vertex shaders that write none output it
-    memcpy(b + 1408, pcss_params(), 16);   // pcss (translator patch 0010): soft sun shadows in the cascade compares
+    memcpy(b + 1408, in + 11, 16);   // pcss (translator patch 0010): soft sun shadows in the cascade compares
     memcpy(b + 1424, shadow_spread_params(), 16);    // shadow_spread (translator patch 0011): sun shadow filter width
     memcpy(b + 1440, in + 3, 32);   // pcss_depth and pcss_scale (translator patch 0017): soft shadows per cascade
     for (int i = 0; i < 73; i++) memcpy(b + 192 + 16 * i, &one, 4);   // render scale 1: the host renders at guest size

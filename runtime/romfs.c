@@ -1005,9 +1005,10 @@ static void restbl_overlay(void) {
     }
 }
 
-// The HeapDef table a bigger game resolution or TOTK_TEX_HEAP_EXTRA_MB needs (resolution.c): its texture heaps and
-// their parents grow. The base is an overlay that replaces the table (a mod's heap sizes stay), else the RomFS
-// original; the grown table is written to <profile>/resolution/ and served in the base's place. A served mod table
+// The HeapDef table a bigger game resolution, live sun shadow resolution or TOTK_TEX_HEAP_EXTRA_MB needs
+// (resolution.c): its texture heaps and their parents grow. The base is an overlay that replaces the table (a mod's
+// heap sizes stay), else the RomFS original; the grown table is written to <profile>/resolution/ and served in the base's
+// place. A served mod table
 // whose own TextureHeap is grown (an HD texture pack's, resolution.c res_heapdef_tex_grown) is not the base: its
 // growth is already in the amount (resolution.c mod_tex_heap_kib). In its place the table of the highest switched-on
 // mod below it that changes other heaps only grows by the amount (plain_mod_heapdef: with the pack above The Second

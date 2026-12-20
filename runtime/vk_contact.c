@@ -44,7 +44,7 @@
 #include "vk_exec.h"
 
 static struct {
-    int read, tried, ok, strength, debug, logged, logged_up;
+    int tried, ok, strength, debug, logged, logged_up;
     PFN_vkCmdPushDescriptorSetKHR push;
     VkDescriptorSetLayout dsl;
     VkPipelineLayout layout;
@@ -59,21 +59,33 @@ static struct {
     uint64_t encl_frame;
     int pending;                       // the composite into scene ran; the march waits for the next pass
     uint64_t c4;
-} C;
+} C = {.strength = -1};
 
 int vk_contact_strength(void) {
-    if (!C.read) {   // once: the scan asks at every draw
-        int s = cfg_int("TOTK_CONTACT_SHADOWS");
-        C.strength = s < 0 ? 0 : s > 100 ? 100 : s;
-        C.read = 1;
+    int s = __atomic_load_n(&C.strength, __ATOMIC_ACQUIRE);
+    if (s < 0) {
+        int v = cfg_int("TOTK_CONTACT_SHADOWS");
+        v = v < 0 ? 0 : v > 100 ? 100 : v;
+        int unset = -1;
+        __atomic_compare_exchange_n(&C.strength, &unset, v, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+        s = __atomic_load_n(&C.strength, __ATOMIC_ACQUIRE);
     }
-    return C.strength;
+    return s;
+}
+
+// Called at the present after cfg_version changes. The compute pipeline is created lazily on the first enabled frame;
+// scene-colour images always carry STORAGE usage (vk_texture.c), even if contact shadows started disabled.
+void vk_contact_settings_live(void) {
+    int v = cfg_int("TOTK_CONTACT_SHADOWS");
+    v = v < 0 ? 0 : v > 100 ? 100 : v;
+    int old = __atomic_exchange_n(&C.strength, v, __ATOMIC_ACQ_REL);
+    if (old != v) rt_log("vk: contact shadows %s%s", v ? "enabled" : "disabled",
+                         v ? " (strength updated)" : "");
 }
 
 static int init(VkCtx *c) {
     C.tried = 1;
     vk_contact_strength();
-    if (!C.strength) return 0;
     const char *e = cfg_get("TOTK_CONTACT_DEBUG");   // 1: the contact shadow factor in grey, 2: the sun visibility,
                                                       // 3: the overhead cover
     C.debug = e ? atoi(e) : 0;
@@ -117,7 +129,7 @@ static int init(VkCtx *c) {
         rt_log("vk: contact shadows off: their pipeline could not be created");
         return 0;
     }
-    rt_log("vk: contact shadows on, strength %d%%%s", C.strength,
+    rt_log("vk: contact shadows on, strength %d%%%s", vk_contact_strength(),
            C.debug == 3 ? " (debug view: overhead cover)" : C.debug == 2 ? " (debug view: sun visibility)" : C.debug ? " (debug view)" : "");
     return C.ok = 1;
 }
@@ -172,7 +184,12 @@ static uint64_t frame_now(void) {
 }
 
 int vk_contact_plan(const VkExec *ex, int pass, VkExecJob *j) {
-    if (!vk_contact_strength()) return 0;
+    int strength = vk_contact_strength();
+    if (!strength) {
+        C.pending = 0;
+        C.sun = (VkExecTarget){0};
+        return 0;
+    }
     if (pass) {
         const VkExecTarget *scene, *depth;
         // The camera block: c4 of the fragment stage, 0x940 bytes. The composite binds it only after its pass begins, so
@@ -220,7 +237,7 @@ int vk_contact_plan(const VkExec *ex, int pass, VkExecJob *j) {
                      // The game renders one face per frame but skips some frames (about one in nine in the
                      // Rauru well): a cube from up to 30 frames back serves, or the march flickered on and off.
                      .encl = frame_now() - C.encl_frame <= 30 ? C.encl : (VkTextureRef){0},
-                     .pc = {px, py, zfar, (float)C.strength / 100.0f,
+                     .pc = {px, py, zfar, (float)strength / 100.0f,
                             lx / ll, ly / ll, lz / ll, 0.6f,
                             w, h, 1.0f / w, 1.0f / h,
                             0, 0, 0, 0}};

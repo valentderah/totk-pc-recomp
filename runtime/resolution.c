@@ -5,9 +5,10 @@
 // MacNativeGames contributors) make the game read both sizes from the patch page, and the texture heap that holds the
 // output- and scene-sized render targets grows with them.
 //
-// Settings, read at start: TOTK_OUTPUT_RES = <w>x<h> (default 1920x1080, the game's own), TOTK_RENDER_SCALE = the
-// scene's size relative to the output: "game" (default, 5/6, the game's 1600x900 at 1080p) or a percentage; above 100
-// the game supersamples its scene, which smooths edges (anti-aliasing) at the cost of GPU time. The game's own final
+// Settings: TOTK_OUTPUT_RES = <w>x<h> (default 1920x1080, read at start); TOTK_RENDER_SCALE = the scene's size
+// relative to the output: "game" (default, 5/6, the game's 1600x900 at 1080p) or a percentage; above 100 the game
+// supersamples its scene, which smooths edges (anti-aliasing) at the cost of GPU time. On 1.4.3 the scale can change live
+// within the scene heap reserved at start, when no scene upscaler is enabled. The game's own final
 // pass (FSR 1 EASU) scales the scene to the output; the present scales the output to the window (vk_fsr.c).
 //
 // Patch page: +16 the scene size {w, h} as floats, +32 the output size and +48 the swapchain size as {w, h} in one
@@ -56,6 +57,7 @@ static void vert_plus_init(double ratio_over_16x9);
 #define SCENE_KEEP 4096      // per side: the heap bound shrinks no scene below this (scene_for)
 #define DTA_MAX_KIB 2031616u // DynamicTextureAllocatorMem grown at most to 1984 MiB, under 2 GiB (decide)
 #define SHADOW_BASE 960      // the sun shadow map's base size (its cascades: a D16 array of 4 layers)
+#define SHADOW_LIVE_MAX 2048 // reserve the largest selectable live map size before the game's fixed heap is created
 
 static struct {
     int decided;
@@ -67,7 +69,7 @@ static struct {
     unsigned shadow;           // fixed sun shadow map size (TOTK_SHADOW_RES), 0: the game's own
     double dlss_k;             // TOTK_DLSS quality/balanced/performance/ultra_performance: the scene's share of the output, else 0
     double base_k;             // the scene's share without a DLSS mode (render_scale, or the game's 5/6)
-    unsigned hw, hh;           // the largest scene a DLSS mode change can ask for: the heap is sized for it
+    unsigned hw, hh;           // the largest live scene size: render_scale and DLSS changes stay within this heap
     int live;                  // 1.4.3 with DLSS able to run: the DLSS mode can change while the game runs
 } R;
 
@@ -234,8 +236,8 @@ static void decide(void) {
     const char *sr = cfg_value("TOTK_SHADOW_RES");
     if (strcmp(sr, "game")) {
         unsigned n = (unsigned)atoi(sr);
-        if (n >= 256 && n <= 4096 && !(n & 7)) R.shadow = n;
-        else rt_log("resolution: TOTK_SHADOW_RES=%s is not game or a size 256..4096 (a multiple of 8); game", sr);
+        if (n >= 256 && n <= SHADOW_LIVE_MAX && !(n & 7)) R.shadow = n;
+        else rt_log("resolution: TOTK_SHADOW_RES=%s is not game or a size 256..2048 (a multiple of 8); game", sr);
     }
     // A DLSS mode other than dlaa sets the scene size instead. On 1.4.3 with the scene upscaler able to run (DLSS with
     // its DLL there, FSR 4 with AMD's libraries there, or FSR 3.1 in the build)
@@ -254,23 +256,30 @@ static void decide(void) {
         rt_log("resolution: a %.0fx%.0f scene is larger than the port allows (8192 a side, a texture heap under 2 GiB "
                "past 4096 a side); %ux%u", R.ow * sk, R.oh * sk, R.sw, R.sh);
     }
-    if (R.live) scene_for(fmax(k, 2.0 / 3.0), &R.hw, &R.hh);
-    else R.hw = R.sw, R.hh = R.sh;
+    // Keep a full-output (100 %) scene available even when the startup scale is lower. On 1.4.3 the
+    // renderer can rebuild its scene targets at a present, but the fixed heap cannot grow after mem_init.
+    double reserve_k = fmax(k, 1.0);
+    if (R.live) reserve_k = fmax(reserve_k, 2.0 / 3.0);   // the largest DLSS scene mode
+    scene_for(reserve_k, &R.hw, &R.hh);
 }
 
 // Texture heap for a sun shadow map above the base size: the four layers of 2 bytes, three maps in flight (the engine
 // makes the array anew each frame).
+// Reserve for the largest selectable live sun map, not just the startup value. The game creates three D16 arrays
+// (four cascades each) in flight; the map size can then change without growing DynamicTextureAllocator after mem_init.
 static uint64_t shadow_kib(void) {
-    return R.shadow > SHADOW_BASE ? ((uint64_t)R.shadow * R.shadow - SHADOW_BASE * SHADOW_BASE) * 8 * 3 / 1024 : 0;
+    return ((uint64_t)SHADOW_LIVE_MAX * SHADOW_LIVE_MAX - SHADOW_BASE * SHADOW_BASE) * 8 * 3 / 1024;
 }
 
-static int bigger(void) {
+// Resolution patches are needed only when the output or scene differs from the game's sizes. The shadow heap
+// reserve is independent: it must be present even at the game's resolution so TOTK_SHADOW_RES can change live.
+static int resolution_bigger(void) {
     decide();
-    return R.ow != BASE_W || R.oh != BASE_H || R.scene_set || shadow_kib();
+    return R.ow != BASE_W || R.oh != BASE_H || R.scene_set;
 }
 
 uint64_t res_heap_extra_kib(void) {
-    if (!bigger()) return 0;
+    decide();
     double grow = fmax(0.0, (double)R.ow * R.oh / (BASE_W * BASE_H) - 1.0) +
                   fmax(0.0, (double)R.hw * R.hh / (SCENE_W * SCENE_H) - 1.0);
     uint64_t kib = grow > 0 ? (uint64_t)ceil(DTA_KIB * (1.0 + grow) / 1024.0) * 1024 - DTA_KIB : 0;
@@ -565,6 +574,10 @@ static void shadow_init(uint8_t *page) {
         rt_log("resolution: sun shadow map sized by the game (TOTK_SHADOW_RES=game)");
         return;
     }
+    if (!R.heapdef_ok) {
+        rt_log("resolution: no grown HeapDef table; custom sun shadow resolution stays off");
+        return;
+    }
     int set = rt_patch_set("shadow");
     if (set < 0) {
         rt_log("resolution: the generated C has no shadow patch set: the game sizes its shadow map");
@@ -581,20 +594,72 @@ static uint64_t pack(unsigned w, unsigned h) { return (uint64_t)h << 32 | w; }
 
 // TOTK_SHADOW_RANGE (percent, 50 to 400; 100 = the game's): the sun's shadow cascades end at 20, 40, 80 and 160 m by
 // the depth shadow parameters' defaults; in the field the shadow controller computes the boundaries from the camera
-// each frame instead. Other values multiply the boundaries through the cascade patch set (recomp/patches-v143.txt and
-// patches-v121.txt; the controller's sites take page +64 over 20 as the factor), so the sharp first cascade reaches further and the visible steps between cascades move away from the player, at the cost of shadow
-// texels per metre (TOTK_SHADOW_SCALE pays that back).
-static void res_shadow_range(void) {
-    int pct = cfg_int("TOTK_SHADOW_RANGE"), set = rt_patch_set("cascade");
-    if (pct == 100) return;
+// each frame instead. Other values multiply the boundaries through the cascade patch set (recomp/patches-v110.txt,
+// patches-v121.txt and patches-v143.txt; the controller's sites take page +64 over 20 as the factor), so the sharp
+// first cascade reaches further and the visible steps between cascades move away from the player, at the cost of shadow
+// texels per metre (TOTK_SHADOW_SCALE pays that back). The page is read as the game updates its cascade boundaries, so
+// this setting can change without recreating the shadow maps.
+void res_shadow_range_live(void) {
+    static int shown = -1, base = -1;
+    static float base_d[4];
+    int pct = cfg_int("TOTK_SHADOW_RANGE");
+    pct = pct < 50 ? 50 : pct > 400 ? 400 : pct;
+    if (pct == shown) return;
+    shown = pct;
+    int set = rt_patch_set("cascade");
     if (set < 0) {
-        rt_log("resolution: the generated C has no cascade patch set; shadow_range stays 100");
+        if (pct != 100) rt_log("resolution: the generated C has no cascade patch set; shadow_range stays 100");
         return;
     }
-    float k = (float)(pct < 50 ? 50 : pct > 400 ? 400 : pct) / 100.0f, d[4] = {20 * k, 40 * k, 80 * k, 160 * k};
+    if (base < 0) {
+        base = rt_patch_enabled(set);
+        memcpy(base_d, (uint8_t *)rt_patch_page() + 64, sizeof base_d);
+    }
+    if (pct == 100) {
+        memcpy((uint8_t *)rt_patch_page() + 64, base_d, sizeof base_d);
+        if (rt_patch_enabled(set) != base) rt_patch_switch(set, base);
+        rt_log("resolution: shadow cascades use their startup range");
+        return;
+    }
+    float k = (float)pct / 100.0f, d[4] = {20 * k, 40 * k, 80 * k, 160 * k};
     memcpy((uint8_t *)rt_patch_page() + 64, d, sizeof d);
-    rt_patch_switch(set, 1);
+    if (!rt_patch_enabled(set)) rt_patch_switch(set, 1);
     rt_log("resolution: shadow cascades end at %g, %g, %g and %g m", d[0], d[1], d[2], d[3]);
+}
+
+// TOTK_SHADOW_RES (game or 256..2048): the sun's four-layer D16 map is created anew as the game renders its
+// cascades, so changing page +92 and switching the shadow patch set takes effect on the next map. The HeapDef reserves
+// enough room for 2048 at startup; this costs about 75 MiB of DynamicTextureAllocator headroom even at the game's size.
+void res_shadow_res_live(void) {
+    static int shown = -1;
+    const char *v = cfg_value("TOTK_SHADOW_RES");
+    unsigned n = 0;
+    if (strcmp(v, "game")) {
+        char *end;
+        unsigned long x = strtoul(v, &end, 10);
+        if (end != v && !*end && x >= 256 && x <= SHADOW_LIVE_MAX && !(x & 7)) n = (unsigned)x;
+        else rt_log("resolution: TOTK_SHADOW_RES=%s is not game or a size 256..2048 (a multiple of 8); game", v);
+    }
+    if (n && !R.heapdef_ok) {
+        rt_log("resolution: no grown HeapDef table; shadow_res stays game");
+        return;
+    }
+    if ((int)n == shown) return;
+    shown = (int)n;
+    int set = rt_patch_set("shadow");
+    if (set < 0) {
+        if (n) rt_log("resolution: the generated C has no shadow patch set; shadow_res stays game");
+        return;
+    }
+    if (!n) {
+        if (rt_patch_enabled(set)) rt_patch_switch(set, 0);
+        rt_log("resolution: sun shadow map size follows the game");
+        return;
+    }
+    int32_t size = (int32_t)n;
+    memcpy((uint8_t *)rt_patch_page() + 92, &size, sizeof size);
+    if (!rt_patch_enabled(set)) rt_patch_switch(set, 1);
+    rt_log("resolution: sun shadow map %ux%u (TOTK_SHADOW_RES)", n, n);
 }
 
 // The grass map's values on page +128..+144 (the grass patch set): extent, step, the two texture sizes, and the
@@ -634,10 +699,34 @@ static void res_grass_range(void) {
            f[0], t[0], t[0], t[1], t[1], RT_V143 ? 1.0f / lod : 1.0f, RT_V143 ? 1.0f / (lod * lod) : 1.0f, pct);
 }
 
+// TOTK_LOD_STEADY: the game normally changes its LOD quality with load. The generated patch set replaces
+// that choice with the steady quality level. Its sites are selected through the runtime patch table, so switching
+// the set is safe during play and does not recreate graphics resources.
+void res_lod_steady_live(void) {
+    int set = rt_patch_set("steady");
+    if (set < 0) return;
+    int on = cfg_bool("TOTK_LOD_STEADY");
+    if (rt_patch_enabled(set) != on) {
+        rt_patch_switch(set, on);
+        rt_log("resolution: steady LOD quality %s", on ? "enabled" : "disabled");
+    }
+}
+
 void res_init(void) {
-    res_shadow_range();
+    res_shadow_range_live();
     res_grass_range();
-    if (!bigger()) {
+    // On 1.4.3, arm the renderer hook even when the game starts at its own sizes. Otherwise a player who starts
+    // with render_scale = game has no captured renderer and cannot switch to a custom scale without restarting.
+    // Scene upscalers own temporal history and do not use this live-resize path.
+    int live_scene = RT_V143 && !vk_upscaler_on();
+    if (!resolution_bigger() && !live_scene) {
+        // Even at the game's output and scene sizes, the shadow map heap is enlarged at startup so the
+        // live setting can grow to 2048 later. Serve the rewritten HeapDef without enabling resolution patches.
+        if (shadow_kib()) fs_init();
+        if (shadow_kib() && !R.heapdef_ok) {
+            rt_log("resolution: no grown HeapDef table; live shadow resolution is unavailable");
+            return;
+        }
         rt_log("resolution: the game's own (output 1920x1080, scene 1600x900)");
         shadow_init(rt_patch_page());
         return;
@@ -669,7 +758,7 @@ void res_init(void) {
     rt_patch_switch(output, output_on);
     rt_patch_switch(scene, scene_on);
     R.on = 1;
-    if (R.live) g_fnprof = 1;   // until the game sets its render size: res_fn_hit, or res_present gives up
+    if (RT_V143) g_fnprof = 1;   // catch the renderer setup so render_scale can rebuild scene targets at a present
     // Another shape than 16:9 (more than 1% off): the camera takes the output's ratio (recomp/patches-v121.txt and
     // patches-v143.txt, set aspect), so a 21:9 output shows more of the world at the sides instead of a stretched 16:9 view. The HUD's layouts
     // for that shape come from romfs-patches-<w>x<h> (romfs.c overlay_init, tools/make_romfs_patches.py --aspect).
@@ -825,11 +914,11 @@ void res_asked(unsigned out[2]) {
 // as at start. The heap was sized for the largest scene a mode asks for. 1 when the size changed.
 #define SET_RENDER_SIZE 0x7000585bd0ull
 static uint64_t renderer;          // x0 of the game's own call of SET_RENDER_SIZE
-static volatile int size_pending;  // the page holds a size the game has not set yet
+static int size_pending;           // atomic: the page holds a size the game has not set yet
 
 void res_fn_hit(uint64_t addr, uint64_t x0) {
     if (addr != SET_RENDER_SIZE) return;
-    renderer = x0;
+    __atomic_store_n(&renderer, x0, __ATOMIC_RELEASE);
     g_fnprof = 0;
     rt_log("resolution: renderer at %#llx; the scene size can change while the game runs", (unsigned long long)x0);
 }
@@ -839,25 +928,83 @@ void res_present(Cpu *c) {
     // recomp/patches-v143.txt `hook`) stops after 1800 presents (half a minute at 60 fps) and modes change at the
     // next start.
     static unsigned waited;
-    if (g_fnprof && !renderer && ++waited == 1800) {
+    if (g_fnprof && !__atomic_load_n(&renderer, __ATOMIC_ACQUIRE) && ++waited == 1800) {
         g_fnprof = 0;
-        rt_log("resolution: the game's render size setup was not seen; DLSS modes change at the next start");
+        rt_log("resolution: the game's render size setup was not seen; live scene-size changes need a restart");
     }
-    if (!size_pending || !renderer) return;
-    size_pending = 0;
+    uint64_t target = __atomic_load_n(&renderer, __ATOMIC_ACQUIRE);
+    if (!target || !__atomic_exchange_n(&size_pending, 0, __ATOMIC_ACQ_REL)) return;
     Cpu keep = *c;   // the guest's registers as at the present call: the setup runs as if it never happened
-    rt_call(c, SET_RENDER_SIZE, 2, (uint64_t)renderer, (uint64_t)1);
+    rt_call(c, SET_RENDER_SIZE, 2, target, (uint64_t)1);
     memcpy(c->x, keep.x, sizeof c->x);   // x0-x30 and sp (x[31]); the guest call returned with sp as it was anyway
     memcpy(c->v, keep.v, sizeof c->v);
     c->nzcv = keep.nzcv, c->fpsr = keep.fpsr;
     rt_log("resolution: the game set the scene size %ux%u", R.sw, R.sh);
 }
 
+// TOTK_RENDER_SCALE: 1.4.3 can rebuild the renderer's scene targets from its present path. The heap is fixed
+// before the game starts, so res_init reserves at least a 100% scene (or the larger startup scale); an increase
+// beyond that reserved scene is refused. Scene upscalers keep their temporal history and therefore stay restart-only.
+void res_render_scale_live(void) {
+    decide();
+    const char *v = cfg_value("TOTK_RENDER_SCALE");
+    double k = 5.0 / 6.0;
+    if (strcmp(v, "game")) {
+        char *end;
+        double pct = strtod(v, &end);
+        if (end == v || *end || pct < 25 || pct > 400) {
+            rt_log("resolution: TOTK_RENDER_SCALE=%s is not game or a percentage 25..400; ignored", v);
+            return;
+        }
+        k = pct / 100.0;
+    }
+    if (fabs(k - R.base_k) < 0.000001) return;
+    if (!RT_V143) {
+        rt_log("resolution: render_scale changes need a restart on this game version (live scene resizing is 1.4.3 only)");
+        return;
+    }
+    if (vk_upscaler_on()) {
+        rt_log("resolution: render_scale changes need a restart while a scene upscaler is enabled (temporal history)");
+        return;
+    }
+    if (!R.on) {
+        rt_log("resolution: render_scale changes need a restart because the resolution patch is not active");
+        return;
+    }
+    if (!__atomic_load_n(&renderer, __ATOMIC_ACQUIRE)) {
+        rt_log("resolution: render_scale change ignored because the game's renderer setup has not been captured yet");
+        return;
+    }
+    unsigned w, h;
+    int limited = scene_for(k, &w, &h);
+    if (w > R.hw || h > R.hh) {
+        rt_log("resolution: render_scale %.0f%% exceeds the scene heap reserved at startup (%ux%u); restart to use it",
+               k * 100.0, R.hw, R.hh);
+        return;
+    }
+    double factor = scene_scale();
+    float sc[2] = {(float)(w / factor), (float)(h / factor)};
+    memcpy((uint8_t *)rt_patch_page() + 16, sc, sizeof sc);
+    R.base_k = k;
+    R.sw = w, R.sh = h;
+    R.scene_set = limited || fabs(k - 5.0 / 6.0) >= 0.000001;
+    int scene_on = R.scene_set || R.dlss_k != 0 || R.live;
+    int output_on = R.ow != BASE_W || R.oh != BASE_H || (scene_on && ov_handheld());
+    int output = rt_patch_set("output"), scene = rt_patch_set("scene");
+    if (output >= 0) rt_patch_switch(output, output_on);
+    if (scene >= 0) rt_patch_switch(scene, scene_on);
+    __atomic_store_n(&size_pending, 1, __ATOMIC_RELEASE);
+    if (limited)
+        rt_log("resolution: render_scale %.0f%% limited by the reserved texture heap to scene %ux%u", k * 100.0, w, h);
+    else
+        rt_log("resolution: render_scale %.0f%%: scene %ux%u; renderer resize queued for the next present", k * 100.0, w, h);
+}
+
 int res_dlss_mode(const char *m) {
     decide();
     double k = dlss_share(m);
     if (k == R.dlss_k || !R.on) return 0;
-    if (!RT_V143 || !renderer) {
+    if (!RT_V143 || !__atomic_load_n(&renderer, __ATOMIC_ACQUIRE)) {
         rt_log("resolution: DLSS %s takes effect at the next start (the game set its render size already)", m);
         return 0;
     }
@@ -869,7 +1016,7 @@ int res_dlss_mode(const char *m) {
     float sc[2] = {(float)(w / s), (float)(h / s)};
     memcpy((uint8_t *)rt_patch_page() + 16, sc, sizeof sc);
     R.sw = w, R.sh = h;
-    size_pending = 1;
+    __atomic_store_n(&size_pending, 1, __ATOMIC_RELEASE);
     rt_log("resolution: DLSS %s: scene %ux%u", m, w, h);
     return 1;
 }
