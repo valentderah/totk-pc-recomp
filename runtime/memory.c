@@ -330,6 +330,10 @@ static void reexec_or_fail(const char *what) {
     plat_reexec();
 }
 
+void mem_reserve_fixed(uint64_t base, uint64_t size, const char *what) {
+    if (!reserve_at(base, size, 0)) reexec_or_fail(what);
+}
+
 void mem_init(void) {
     if (L.pool) return;
     // Fixed window: modules, kernel region, host-function addresses.
@@ -337,9 +341,9 @@ void mem_init(void) {
     mods_hi = align_up(rt_layout[rt_layout_count - 1].base + rt_layout[rt_layout_count - 1].size, 0x10000);
     if (mods_hi > RT_KERNEL_BASE) rt_fatal("memory: modules end at %#llx, inside the kernel region",
                                            (unsigned long long)mods_hi);
-    if (!reserve_at(mods_lo, mods_hi - mods_lo, 0)) reexec_or_fail("the module window");
-    if (!reserve_at(RT_KERNEL_BASE, RT_KERNEL_SIZE, 0)) reexec_or_fail("the kernel region");
-    if (!reserve_at(RT_HOSTFN_BASE, RT_HOSTFN_SIZE, 0)) reexec_or_fail("the host-function window");
+    mem_reserve_fixed(mods_lo, mods_hi - mods_lo, "the module window");
+    mem_reserve_fixed(RT_KERNEL_BASE, RT_KERNEL_SIZE, "the kernel region");
+    mem_reserve_fixed(RT_HOSTFN_BASE, RT_HOSTFN_SIZE, "the host-function window");
 
     // totk.ini is read here, once the fixed windows are claimed and before the first setting: the stack and heap block
     // below and the pool size depend on the texture heap extra, which reads tex_heap_extra_mb, mods_dir and
@@ -373,12 +377,12 @@ void mem_init(void) {
     L = (RtGuestLayout){
         .aslr = {low, RT_ADDRESS_LIMIT - low},
         .stack = {low + STACK_OFF, STACK_SIZE},
-        .heap = {low + HEAP_OFF, HEAP_CAP + res_tex_heap_extra_bytes() + res_grass_heap_extra_bytes()},
+        .heap = {low + HEAP_OFF, HEAP_CAP + res_tex_heap_extra_bytes() + res_grass_heap_extra_bytes() + draw_distance_actor_heap_extra_bytes()},
         .alias = {alias, ALIAS_SIZE},
         .kernel = {RT_KERNEL_BASE, RT_KERNEL_SIZE},
         .hostfn = {RT_HOSTFN_BASE, RT_HOSTFN_SIZE},
         .pool = pool ? strtoull(pool, NULL, 0)
-                     : DEFAULT_POOL + res_heap_extra_bytes() + res_tex_heap_extra_bytes() + res_grass_heap_extra_bytes(),
+                     : DEFAULT_POOL + res_heap_extra_bytes() + res_tex_heap_extra_bytes() + res_grass_heap_extra_bytes() + draw_distance_actor_heap_extra_bytes(),
     };
     if (!L.pool) rt_fatal("memory: TOTK_APP_POOL is 0");
     if (heap_lazy && !(lazy_map = calloc(L.heap.size / LAZY_CHUNK + 1, 1)))
@@ -388,18 +392,26 @@ void mem_init(void) {
 const RtGuestLayout *mem_layout(void) { return &L; }
 
 // A range inside one watched reservation (stack and heap block, or alias region) only.
-static uint64_t written_pages(uint64_t addr, uint64_t size, uint64_t *pages, uint64_t max, int reset) {
+static uint64_t written_pages(uint64_t addr, uint64_t size, uint64_t *pages, uint64_t max, int reset, int *complete) {
+    if (complete) *complete = 1;
     if (!max || !size) return 0;
-    if (!watched(addr, size)) return UINT64_MAX;
-    return plat_mem_written(addr, size, pages, max, reset);
+    if (!watched(addr, size)) {
+        if (complete) *complete = 0;
+        return UINT64_MAX;
+    }
+    return plat_mem_written(addr, size, pages, max, reset, complete);
+}
+
+uint64_t mem_written_pages_ex(uint64_t addr, uint64_t size, uint64_t *pages, uint64_t max, int *complete) {
+    return written_pages(addr, size, pages, max, 1, complete);
 }
 
 uint64_t mem_written_pages(uint64_t addr, uint64_t size, uint64_t *pages, uint64_t max) {
-    return written_pages(addr, size, pages, max, 1);
+    return written_pages(addr, size, pages, max, 1, NULL);
 }
 
 uint64_t mem_written_peek(uint64_t addr, uint64_t size, uint64_t *pages, uint64_t max) {
-    return written_pages(addr, size, pages, max, 0);
+    return written_pages(addr, size, pages, max, 0, NULL);
 }
 
 static uint64_t image_bytes(void) {

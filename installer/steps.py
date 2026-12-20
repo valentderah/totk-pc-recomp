@@ -34,6 +34,7 @@ import json
 import os
 import re
 import shutil
+import tempfile
 import signal
 import subprocess
 import sys
@@ -76,7 +77,8 @@ def file_sha256(path, progress=None):
     total = path.stat().st_size
     done = 0
     with open(path, 'rb', buffering=0) as f:
-        buf = bytearray(8 << 20)
+        # Fingerprinting walks many small headers. Keep a nonempty buffer even if the file grows after stat.
+        buf = bytearray(max(1, min(total, 8 << 20)))
         view = memoryview(buf)
         while n := f.readinto(buf):
             h.update(view[:n])
@@ -152,9 +154,20 @@ def retrying(action, rep, what, seconds=None):
 
 def replace_file(src, dst):
     """Copy src over dst through a temporary name, so a cancelled copy never leaves half a file under dst's name."""
-    tmp = dst.with_name(dst.name + '.tmp')
-    shutil.copy2(src, tmp)
-    os.replace(tmp, dst)
+    with tempfile.NamedTemporaryFile(dir=dst.parent, prefix=dst.name + '.', suffix='.tmp', delete=False) as f:
+        tmp = Path(f.name)
+    try:
+        shutil.copy2(src, tmp)
+        os.replace(tmp, dst)
+    except BaseException:
+        try:
+            if os.name == 'nt':
+                # copy2 can propagate a read-only attribute on Windows.
+                tmp.chmod(0o600)
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass   # Preserve the copy or replacement error even if cleanup fails.
+        raise
 
 
 def kill_tree(proc):
@@ -319,6 +332,14 @@ def linux_kernel():
     return (int(m.group(1)), int(m.group(2))) if m else None
 
 
+def clang_frontend_crashed(log):
+    try:
+        with Path(log).open(encoding='utf-8', errors='replace') as lines:
+            return any(': error: clang frontend command failed due to signal' in line for line in lines)
+    except OSError:
+        return False
+
+
 def link_output_locked(log):
     """Whether a build failed because another program holds the exe the linker writes: ld.lld cannot write it and clang
     cannot remove it (Permission denied). A game started from the temp build folder does that, and so does an
@@ -460,14 +481,18 @@ def size_of(paths):
 # The Switch system shared fonts (runtime/ov_system.c): TotK falls back to them for Chinese, Korean and Traditional
 # Chinese text. tools/vendor/macnativegames/extract_shared_fonts.py writes these names.
 SHARED_FONTS = 'shared-fonts'
+FONT_LANGUAGES = (*ini.NEED_SHARED_FONTS, 'auto')   # Automatic can resolve to Chinese or Korean.
 SHARED_FONT_FILES = ('0-standard.bfttf', '1-chinese-simplified.bfttf', '2-chinese-simplified-extension.bfttf',
                      '3-chinese-traditional.bfttf', '4-korean.bfttf', '5-nintendo-extension.bfttf')
 FONTS_NEED = 32 << 20     # the six BFTTF files and their manifest
 
 
 def requested_lang(ctx):
-    """The language this run uses: --lang, else the one recorded for the install (Check canonicalizes it)."""
-    return ini.canonical_language(getattr(ctx.options, 'lang', None) or ctx.state.get('lang'))
+    """An explicit choice wins. On resume/update the player may have changed the game language."""
+    lang = getattr(ctx.options, 'lang', None)
+    if lang or ctx.mode == 'install':
+        return ini.canonical_language(lang)
+    return ini.installed_language(ctx.dest, ctx.state)
 
 
 def firmware_dir(value):
@@ -563,17 +588,18 @@ class Check(Step):
         lang = requested_lang(ctx)
         if not lang:
             raise InstallError('check.lang_missing')
-        if lang not in ini.LANGUAGES:
-            raise InstallError('check.lang_unknown', lang=lang, known=', '.join(ini.LANGUAGES))
+        if lang not in ini.LANGUAGE_CHOICES:
+            raise InstallError('check.lang_unknown', lang=lang, known=', '.join(ini.LANGUAGE_CHOICES))
         firmware = firmware_dir(getattr(ctx.options, 'firmware', None))
         if firmware is not None:
             if not firmware.is_dir():
                 raise InstallError('check.firmware_missing', path=str(firmware))
             if not firmware_has_ncas(firmware):
                 raise InstallError('check.firmware_empty', path=str(firmware))
-        if lang in ini.NEED_SHARED_FONTS:
+        if lang in FONT_LANGUAGES:
             if firmware is None:
-                rep.warning('warn.lang_needs_fonts', lang=lang)
+                if lang in ini.NEED_SHARED_FONTS:
+                    rep.warning('warn.lang_needs_fonts', lang=lang)
             elif not shared_fonts_ready(dest):
                 keys = getattr(ctx.options, 'keys', None)
                 if not keys or not Path(keys).is_file():
@@ -938,8 +964,12 @@ class Kit(Step):
             return {}
         new, old = kit.with_name(layouts.KIT + '.new'), kit.with_name(layouts.KIT + '.old')
         try:
+            # A previous swap may have stopped between renames. Restore the installed tools before cleanup can fail.
+            if kit.exists():
+                retrying(lambda: remove(old), rep, f'delete {old}')
+            elif old.exists():
+                retrying(lambda: os.replace(old, kit), rep, f'put back {kit}')
             retrying(lambda: remove(new), rep, f'delete {new}')   # what a cancelled or failed run left
-            retrying(lambda: remove(old), rep, f'delete {old}')
         except OSError as e:
             raise InstallError('kit.in_use', path=str(e.filename or old)) from None
         files = []
@@ -971,7 +1001,8 @@ class Kit(Step):
                     os.replace(kit, old)
                     moved = True
                 os.replace(new, kit)
-            except OSError:
+            except BaseException:
+                # Ctrl+C/installer cancellation must put the installed tools back too, then propagate.
                 if moved and not kit.exists():
                     retrying(lambda: os.replace(old, kit), rep, f'put back {kit}')   # the game keeps the kit it had
                 raise
@@ -1033,7 +1064,7 @@ class Fonts(Step):
 
     def key(self, ctx):
         lang = requested_lang(ctx)
-        if lang not in ini.NEED_SHARED_FONTS:
+        if lang not in FONT_LANGUAGES:
             return fingerprint('fonts-1', 'not-needed')
         firmware = firmware_dir(getattr(ctx.options, 'firmware', None))
         if firmware is None:
@@ -1044,13 +1075,15 @@ class Fonts(Step):
         target = ctx.dest / SHARED_FONTS
         if not target.exists() and target.with_name(SHARED_FONTS + '.old').exists():
             return False
-        if requested_lang(ctx) not in ini.NEED_SHARED_FONTS or not getattr(ctx.options, 'firmware', None):
+        if requested_lang(ctx) not in FONT_LANGUAGES or not getattr(ctx.options, 'firmware', None):
             return True
         return shared_fonts_ready(ctx.dest)
 
     def verify(self, ctx, record):
         # An update run may omit --firmware; the installed set still has to be there for these languages.
-        if requested_lang(ctx) in ini.NEED_SHARED_FONTS:
+        if requested_lang(ctx) in FONT_LANGUAGES:
+            if requested_lang(ctx) == 'auto' and not getattr(ctx.options, 'firmware', None):
+                return True
             return shared_fonts_ready(ctx.dest)
         return True
 
@@ -1064,7 +1097,7 @@ class Fonts(Step):
         except OSError as e:
             raise InstallError('fonts.copy_failed', path=str(target), detail=str(e)) from None
         lang = getattr(ctx, 'lang', None) or requested_lang(ctx)
-        if lang not in ini.NEED_SHARED_FONTS:
+        if lang not in FONT_LANGUAGES:
             return {}
         firmware = firmware_dir(getattr(ctx.options, 'firmware', None))
         if firmware is None:
@@ -1430,11 +1463,19 @@ class Lift(Step):
             # names those addresses (--entries-out), and one more lift with them as `entry` lines lets the init go on
             # (Zonai Fieldworks calls the second word of a 1.4.3 function). Each round adds what the last one found.
             lift_patches, found = patches, []
+            build_step = 'lift'
             for _ in range(PLUGIN_ENTRY_ROUNDS):
                 code, log = run_tool(ctx, 'lift', layout.recomp / 'gen.py', args + ['--patches', lift_patches] + listed,
                                      parse)
                 if not code:
-                    code, log = run_tool(ctx, 'lift', layout.tools / 'build_game.py', build_args(ctx, gen))
+                    build = layout.tools / 'build_game.py'
+                    options = build_args(ctx, gen)
+                    code, log = run_tool(ctx, build_step, build, options)
+                    # A transient Clang crash here skips every plugin (#1918). Give Ninja one more
+                    # attempt across all entry rounds, keeping the crash log and completed objects.
+                    if code and build_step == 'lift' and clang_frontend_crashed(log):
+                        build_step = 'lift-retry'
+                        code, log = run_tool(ctx, build_step, build, options)
                 if not code:
                     # the service run's totk.exe loads its DLLs from its own folder, as the installed one does
                     for dll in layout.dlls:
