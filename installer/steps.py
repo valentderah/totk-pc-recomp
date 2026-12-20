@@ -1762,35 +1762,61 @@ def pc_binds(dest):
     return ['--binds', dest / 'totk.ini'] if bind_lines(dest) else []
 
 
+def live_wanted(ctx):
+    """totk.ini picks prompts = live (or leaves prompts unset) on game 1.4.3 or 1.2.1."""
+    if game_version(ctx) not in ('1.4.3', '1.2.1'):
+        return False
+    try:
+        text = (ctx.dest / 'totk.ini').read_text(encoding='utf-8-sig', errors='replace')
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return screens.prompts_style(text) == 'live'
+
+
+def pc_prompt_styles(ctx):
+    """The prompts folders PcPrompts draws: the keyboard's, and the live one when live_wanted(ctx) (default on 1.4.3
+    and 1.2.1). Picked later in the menu, or at a start without it, the game builds the live folder in the background
+    (runtime/romfs.c romfs_folders_prepare)."""
+    return ('pc', 'live') if live_wanted(ctx) else ('pc',)
+
+
 class PcPrompts(Step):
     """romfs-patches-pc (16:9), for prompts = pc: the prompts drawn as the keys and mouse buttons of totk.ini's bind_
-    lines (make_romfs_patches.py --prompts pc --binds), the keyboard defaults without them. Its own step, keyed by those
-    lines, so running the setup again after a change of the bindings draws the prompts again and leaves the shaders
-    alone. The shaped romfs-patches-pc-<w>x<h> are the Shapes step's, which follows this key. Optional like the Xbox
-    prompts: a failure warns, and the game keeps the Switch prompts."""
+    lines (make_romfs_patches.py --prompts pc --binds), the keyboard defaults without them; and, when live_wanted(ctx)
+    (default on 1.4.3 and 1.2.1), romfs-patches-live (every device's glyphs in one font, runtime/prompts_live.c).
+    Its own step, keyed by those lines, so running the setup again after a change of the bindings draws the prompts
+    again and leaves the shaders alone. The shaped romfs-patches-pc-<w>x<h> and -live-<w>x<h> are the Shapes step's,
+    which follows this key. Optional like the Xbox prompts: a failure warns, and the game keeps the Switch prompts."""
     id = 'pc_prompts'
 
     def key(self, ctx):
         layout = ctx.layout
         tools = [layout.tools / n for n in ('make_romfs_patches.py', 'ultrawide_layout.py', 'button_icons.py')]
-        return fingerprint('pc-prompts-1', ctx.keys['extract'], *tools, bind_lines(ctx.dest))
+        live = ('live',) if 'live' in pc_prompt_styles(ctx) else ()
+        return fingerprint('pc-prompts-1', ctx.keys['extract'], *tools, bind_lines(ctx.dest), *live)
 
     def current(self, ctx, record):
-        return record.get('failed') or (ctx.dest / 'romfs-patches-pc' / 'manifest.tsv').is_file()
+        return record.get('failed') or all((ctx.dest / f'romfs-patches-{style}' / 'manifest.tsv').is_file()
+                                           for style in pc_prompt_styles(ctx))
 
     def run(self, ctx):
         layout, rep, dest = ctx.layout, ctx.reporter, ctx.dest
         rep.progress('pc_prompts', 'draw', force=True)
-        plain = dest / 'romfs-patches-pc'
-        remove(plain)
-        code, log = run_tool(ctx, 'prepare-pc', layout.tools / 'make_romfs_patches.py',
-                             ['--version', version_tag(game_version(ctx)), '--romfs', dest / 'romfs', '--out', plain,
-                              '--prompts', 'pc', *pc_binds(dest)])
-        if code:
+        failed = False
+        for style in pc_prompt_styles(ctx):
+            plain = dest / f'romfs-patches-{style}'
             remove(plain)
-            rep.warning('warn.xbox_prompts_failed', code=code, log=str(log))
-            return {'failed': True}
-        return {}
+            code, log = run_tool(ctx, f'prepare-{style}', layout.tools / 'make_romfs_patches.py',
+                                 ['--version', version_tag(game_version(ctx)), '--romfs', dest / 'romfs', '--out',
+                                  plain, '--prompts', style, *(pc_binds(dest) if style == 'pc' else ())])
+            if code:
+                remove(plain)
+                if not failed:
+                    rep.warning('warn.xbox_prompts_failed', code=code, log=str(log))
+                failed = True
+        return {'failed': True} if failed else {}
 
 
 # ---- 6b. screen shapes
@@ -1853,13 +1879,16 @@ class Shapes(Step):
 
     def wanted(self, ctx):
         if not hasattr(ctx, 'shapes_wanted'):
-            ctx.shapes_wanted = screens.wanted(ctx.dest)
+            sizes, style = screens.wanted(ctx.dest)
+            if style == 'live' and 'live' not in pc_prompt_styles(ctx):
+                style = None
+            ctx.shapes_wanted = sizes, style
         return ctx.shapes_wanted
 
     def key(self, ctx):
         sizes, style = self.wanted(ctx)
         # The pc prompts' shaped folders are drawn from the same bindings as romfs-patches-pc, so they follow its key
-        prompts = ctx.keys.get('pc_prompts', '') if style == 'pc' else ''
+        prompts = ctx.keys.get('pc_prompts', '') if style in ('pc', 'live') else ''
         # Without a capped folder to write (hud_width full, or no shape wider than the cap) the key stays the one a
         # setup before hud_width wrote, so an existing install does not prepare its shaped folders again
         hud = hud_width(ctx.dest)
