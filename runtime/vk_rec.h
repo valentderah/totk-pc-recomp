@@ -25,10 +25,14 @@ void rec_end(void);                   // waits for the recorder; no-op when rec_
 // The end of part cb: the breadcrumb crumb, then vkEndCommandBuffer, both queued for the recorder when it records cb
 // (1: rec_submit hands the part over); otherwise rec_end and the breadcrumb, and the caller ends cb (0).
 int rec_end_cb(VkCommandBuffer cb, int crumb, uint64_t n);
-// vkQueueSubmit2 of si (at most two command buffers, one signal, no wait, no fence) under vk_queue_lock: by the
+// The producer detaches the closed GPU timestamp pairs for this submission. The recorder copies the indices
+// into the submit packet, so it can timestamp the actual queue call while replay builds the next part.
+typedef struct { uint16_t n, pair[4]; } RecSubmitTimes;
+void vk_sync_stamp_submit(const RecSubmitTimes *times);
+// vkQueueSubmit2 of si (at most two command buffers, two signals, no wait, no fence) under vk_queue_lock: by the
 // recorder after a part it ended, else at once. Queued for the recorder, it returns the first failure of an earlier
 // submission the recorder made (VK_SUCCESS if none), since this one's result is not known yet.
-VkResult rec_submit(const VkSubmitInfo2 *si);
+VkResult rec_submit(const VkSubmitInfo2 *si, RecSubmitTimes times);
 void rec_drain(void);                 // waits until the recorder made every call queued so far
 // vk_queue_lock, before it takes the lock (not on the recorder, not when the thread holds the lock already): waits
 // until the recorder submitted every submission queued so far.

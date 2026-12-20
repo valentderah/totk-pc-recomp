@@ -3,7 +3,8 @@
 A new file starts from totk.ini.example, whose lines are all commented defaults. The language goes into `lang`
 (a Switch language code, runtime/ov_system.c): the last active `lang = ...` line is rewritten in place, else the commented
 `# lang = ...` line of the example is activated, else the line is added to [language] (created at the end if
-missing). Other lines, comments and line order stay as they are.
+missing). Choosing auto removes every active language override and keeps the locale setting.
+Other lines, comments and line order stay as they are.
 """
 import os
 import re
@@ -12,6 +13,7 @@ from pathlib import Path
 # runtime/ov_system.c: the codes TOTK_LANG offers. Each language appears once, under the code the game accepts.
 LANGUAGES = ('ja', 'en-US', 'en-GB', 'fr', 'fr-CA', 'de', 'it', 'es', 'es-419', 'nl', 'pt', 'pt-BR', 'ru', 'ko',
              'zh-Hans', 'zh-Hant')
+LANGUAGE_CHOICES = LANGUAGES + ('auto',)   # installer-only; omit LANG in the runtime INI
 # Older installer builds wrote these two codes; they are read as the canonical ones and rewritten on the next install.
 ALIASES = {'zh-CN': 'zh-Hans', 'zh-TW': 'zh-Hant'}
 # Their text falls back to the Switch shared fonts (runtime/ov_system.c), which the fonts step extracts from the
@@ -32,6 +34,9 @@ def set_language(text, lang):
     """text with `lang = <lang>` (an alias written as its canonical code); see the module docstring."""
     lang = canonical_language(lang)
     lines = text.splitlines()
+    if lang == 'auto':
+        # Remove every active override so an older duplicate cannot become effective again.
+        return '\n'.join(line for line in lines if not ACTIVE.match(line)) + '\n'
     # runtime/cfg.c add gives the last non-empty value priority, regardless of section or the totk_ prefix.
     for i in range(len(lines) - 1, -1, -1):
         m = ACTIVE.match(lines[i])
@@ -63,6 +68,22 @@ def get_language(text):
             if value:   # cfg.c add ignores empty values, including an empty quoted string
                 return value
     return None
+
+
+def read_language(dest, *, automatic=False):
+    """Read an override, or auto when requested and a readable INI has no active override."""
+    try:
+        text = (Path(dest) / 'totk.ini').read_text(encoding='utf-8-sig')
+    except (OSError, UnicodeDecodeError):
+        return None
+    value = get_language(text)
+    return "auto" if automatic and value is None else canonical_language(value)
+
+
+def installed_language(dest, state):
+    """For updates, prefer the player's current supported language to the install record."""
+    current = read_language(dest, automatic=True)
+    return current if current in LANGUAGE_CHOICES else canonical_language(state.get('lang'))
 
 
 def write(dest, lang, example=None):

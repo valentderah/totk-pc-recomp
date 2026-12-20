@@ -264,14 +264,8 @@ static void pt_done(void *arg) {
 static void present_main(void *arg) {
     (void)arg;
     perf_core_thread(PCORE_PRESENT);
-    uint64_t last = 0, last_queued = 0, last_at = 0;
-    // TOTK_PRESENT_READY (0 off, 1 on, ab): the host present goes out once the GPU finished the frame and its blit,
-    // and at least one frame-limit period after the previous one. With an immediate present the picture reaches the
-    // screen when the GPU executes the present, so a present made at the pacer's slot while the replay and the GPU are
-    // still on the frame shows it at their varying end, not on the slot grid; waiting for the frame first and spacing
-    // from the previous present keeps the shown times on the grid, the way a flip queue presents a finished frame at
-    // its slot (DXGI, Android Swappy).
-    int ready_mode = rt_knob("PRESENT_READY", "1");
+    uint64_t last = 0, last_queued = 0;
+    int ready_mode = rt_knob("PRESENT_READY", "0");
     plat_mutex_lock(&pl);
     for (;;) {
         while (!pending) plat_cond_wait(&pcv, &pl);
@@ -304,19 +298,17 @@ static void present_main(void *arg) {
         p_done++;
         plat_cond_broadcast(&pcv);
         plat_mutex_unlock(&pl);
-        uint64_t t0 = kern_now_ns();
+        uint64_t t0 = kern_now_ns(), ready_at = t0;
         if (pair) {
             present_pair(&j, drawn, f);
         } else {
-            uint64_t at = j.at;
-            if (RT_KNOB_ON(ready_mode)) {
+            // FIFO and mailbox already wait for the blit semaphore before display. In Immediate, optionally wait
+            // for the GPU before queuing the present, but keep the original slot so a late frame cannot shift the next.
+            if (RT_KNOB_ON(ready_mode) && vk_present_is_immediate()) {
                 gpu_wait(f);
-                uint64_t now = kern_now_ns(), period = frame_step_cap_last_ns();
-                if (now > at) at = now;
-                if (last_at && period && at < last_at + period && last_at + period - at < period) at = last_at + period;
+                ready_at = kern_now_ns();
             }
-            last_at = at;
-            wait_until(at);
+            wait_until(j.at);
             fs_last_gen = 0;   // (the next generated picture starts the spacing anew)
             fs_present(kern_now_ns(), FS_ALL);
         }
@@ -326,10 +318,10 @@ static void present_main(void *arg) {
         // TOTK_TRACE=present: one line per present: the host present's interval, the interval of the game's present
         // calls (when the host present went out before back-edge pacing), the wait and how far past its target it went
         if (rt_trace & RT_TRACE_PRESENT)
-            rt_log("present: frame %llu interval %.3f ms, game %.3f ms, waited %.3f ms, %.3f ms past target",
+            rt_log("present: frame %llu interval %.3f ms, game %.3f ms, waited %.3f ms, %.3f ms past target, ready wait %.3f ms",
                    (unsigned long long)j.frame, last ? (t1 - last) / 1e6 : 0.0,
                    last_queued ? (j.queued - last_queued) / 1e6 : 0.0, (t1 - t0) / 1e6,
-                   j.at && t1 > j.at ? (t1 - j.at) / 1e6 : 0.0);
+                   j.at && t1 > j.at ? (t1 - j.at) / 1e6 : 0.0, (ready_at - t0) / 1e6);
         last = t1;
         last_queued = j.queued;
         vk_pipeline_autosave();   // starts the autosave thread once
