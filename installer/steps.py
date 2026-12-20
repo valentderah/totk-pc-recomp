@@ -34,6 +34,7 @@ import json
 import os
 import re
 import shutil
+import tempfile
 import signal
 import subprocess
 import sys
@@ -76,7 +77,8 @@ def file_sha256(path, progress=None):
     total = path.stat().st_size
     done = 0
     with open(path, 'rb', buffering=0) as f:
-        buf = bytearray(8 << 20)
+        # Fingerprinting walks many small headers. Keep a nonempty buffer even if the file grows after stat.
+        buf = bytearray(max(1, min(total, 8 << 20)))
         view = memoryview(buf)
         while n := f.readinto(buf):
             h.update(view[:n])
@@ -152,9 +154,20 @@ def retrying(action, rep, what, seconds=None):
 
 def replace_file(src, dst):
     """Copy src over dst through a temporary name, so a cancelled copy never leaves half a file under dst's name."""
-    tmp = dst.with_name(dst.name + '.tmp')
-    shutil.copy2(src, tmp)
-    os.replace(tmp, dst)
+    with tempfile.NamedTemporaryFile(dir=dst.parent, prefix=dst.name + '.', suffix='.tmp', delete=False) as f:
+        tmp = Path(f.name)
+    try:
+        shutil.copy2(src, tmp)
+        os.replace(tmp, dst)
+    except BaseException:
+        try:
+            if os.name == 'nt':
+                # copy2 can propagate a read-only attribute on Windows.
+                tmp.chmod(0o600)
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass   # Preserve the copy or replacement error even if cleanup fails.
+        raise
 
 
 def kill_tree(proc):
@@ -317,6 +330,14 @@ def linux_kernel():
         return None
     m = re.match(r'(\d+)\.(\d+)', os.uname().release)
     return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def clang_frontend_crashed(log):
+    try:
+        with Path(log).open(encoding='utf-8', errors='replace') as lines:
+            return any(': error: clang frontend command failed due to signal' in line for line in lines)
+    except OSError:
+        return False
 
 
 def link_output_locked(log):
@@ -943,8 +964,12 @@ class Kit(Step):
             return {}
         new, old = kit.with_name(layouts.KIT + '.new'), kit.with_name(layouts.KIT + '.old')
         try:
+            # A previous swap may have stopped between renames. Restore the installed tools before cleanup can fail.
+            if kit.exists():
+                retrying(lambda: remove(old), rep, f'delete {old}')
+            elif old.exists():
+                retrying(lambda: os.replace(old, kit), rep, f'put back {kit}')
             retrying(lambda: remove(new), rep, f'delete {new}')   # what a cancelled or failed run left
-            retrying(lambda: remove(old), rep, f'delete {old}')
         except OSError as e:
             raise InstallError('kit.in_use', path=str(e.filename or old)) from None
         files = []
@@ -1438,11 +1463,19 @@ class Lift(Step):
             # names those addresses (--entries-out), and one more lift with them as `entry` lines lets the init go on
             # (Zonai Fieldworks calls the second word of a 1.4.3 function). Each round adds what the last one found.
             lift_patches, found = patches, []
+            build_step = 'lift'
             for _ in range(PLUGIN_ENTRY_ROUNDS):
                 code, log = run_tool(ctx, 'lift', layout.recomp / 'gen.py', args + ['--patches', lift_patches] + listed,
                                      parse)
                 if not code:
-                    code, log = run_tool(ctx, 'lift', layout.tools / 'build_game.py', build_args(ctx, gen))
+                    build = layout.tools / 'build_game.py'
+                    options = build_args(ctx, gen)
+                    code, log = run_tool(ctx, build_step, build, options)
+                    # A transient Clang crash here skips every plugin (#1918). Give Ninja one more
+                    # attempt across all entry rounds, keeping the crash log and completed objects.
+                    if code and build_step == 'lift' and clang_frontend_crashed(log):
+                        build_step = 'lift-retry'
+                        code, log = run_tool(ctx, build_step, build, options)
                 if not code:
                     # the service run's totk.exe loads its DLLs from its own folder, as the installed one does
                     for dll in layout.dlls:

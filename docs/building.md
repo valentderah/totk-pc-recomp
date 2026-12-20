@@ -99,11 +99,14 @@ omfs`): no build step reads it, and
    .venv\Scripts\python tools\build_game.py --version <ver>
    ```
 
-   Two speedups are on by default and keep the results bit for bit: `gen.py` binds each PLT stub of a game module to
+   Two bit-identical speedups are on by default: `gen.py` binds each PLT stub of a game module to
    the function its symbol resolves to, so a call through the PLT skips `rt_dispatch` while the GOT holds that
    function (`runtime/pltdirect.h`; at boot `rt_plt_check` logs a `plt-direct:` line per module), and `build_game.py`
    compiles the generated code with `RT_FPFORM`, cheaper exact forms of the FP result check and FPCR tests
-   (`runtime/simd_fp.h`). `gen.py --no-plt-direct` and `build_game.py --no-fpform` turn them off for A/B builds.
+   (`runtime/simd_fp.h`). `build_game.py` also compiles with `RT_FPNATIVE` by default, skipping the FP result check for
+   IEEE add, sub, mul, nmul, div, abd, sqrt and madd (relying on host IEEE NaN bit patterns and round-to-nearest
+   `FPCR.RMode`, while keeping `FMINMAX`, `MULX`, `RECPS` and `RSQRTS` exact). `gen.py --no-plt-direct`,
+   `build_game.py --no-fpform` and `build_game.py --no-fpnative` turn them off for A/B builds.
 
    `--cpu v2` targets x86-64-v2 (SSE4.2, no AVX2/FMA) for older CPUs; the default `v3` needs AVX2. The v2 build links
    `runtime/fma.c`, a correctly rounded software fma the FP lowering needs, and runs slower. Inline assembly,

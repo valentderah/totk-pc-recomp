@@ -455,7 +455,7 @@ static void ap_init(void) {
         g_ap_first_ns = (uint64_t)(us < 10 ? 10 : us > 1000 ? 1000 : us) * 1000;
     }
     g_host_cp = cfg_bool("TOTK_HOST_CHECKPOINT");
-    if (g_ap) {
+    if (g_ap_int) {
         RtModule m[16];
         int n = rt_linked_modules(m, 16);
         uintptr_t lo = UINTPTR_MAX, hi = 0;
@@ -470,9 +470,9 @@ static void ap_init(void) {
         int bad = !n || lo >= hi;
         for (unsigned i = 0; i < sizeof host / sizeof *host; i++) bad |= host[i] >= lo && host[i] <= hi;
         if (bad) {
-            rt_log("kernel: asynchronous preemption off: the lifted code range %#llx-%#llx holds host code",
+            rt_log("kernel: asynchronous preemption of virtual cores off: the lifted code range %#llx-%#llx holds host code",
                    (unsigned long long)lo, (unsigned long long)hi);
-            g_ap = 0;
+            g_ap_int = 0;
         } else {
             g_gen_lo = lo;
             g_gen_hi = hi;
@@ -1235,9 +1235,9 @@ static int checkpoint(void) {
 void kern_checkpoint(void) { checkpoint(); }
 
 // kern_ap_stub, on the interrupted owner: where to jump back to, then the core given up as at a checkpoint.
-uint64_t kern_ap_rip(void) { return tcur->ap_rip; }
+__attribute__((used)) uint64_t kern_ap_rip(void) { return tcur->ap_rip; }
 
-void kern_ap_yield(void) {
+__attribute__((used)) void kern_ap_yield(void) {
     RtThread *t = tcur;
     lock();
     t->ap_pending = 0;
