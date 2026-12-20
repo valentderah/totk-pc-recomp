@@ -411,6 +411,11 @@
 # for a frame. 0, the default: DLSS estimates the exposure itself, as before. Every DLSS mode. Changes while the game
 # runs take effect at once.
 # dlss_fixed_exposure = 0
+# With DLSS below native (dlss = quality to ultra_performance), how much sharper than the scene's own size asks for the
+# textures are sampled, as a texture LOD offset from -1 to 0. -1, the default, is NVIDIA's recommendation and keeps the
+# most detail in stone, grass and cloth. 0 is softer; try it, or a value between, if a fine pattern flickers or shows
+# moire while the camera moves. No effect with dlss = dlaa or FSR. Changes while the game runs take effect at once.
+# dlss_lod_bias = -1
 # With DLAA (dlaa = 1, dlss = dlaa), dust and other particles are drawn over the picture DLSS has already smoothed, as
 # the game draws them without DLSS, so small particles in fog (shrines) no longer vanish or leave trails. The fog layer
 # and the clouds still go through DLSS: drawn over its picture they left a flickering bright outline on distant ridges
