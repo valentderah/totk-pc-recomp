@@ -190,6 +190,14 @@ static const char *const text_en[UI_TEXT_COUNT] = {
                                  "less of it. On game version 1.4.3 it also moves where grass blades pop in: blades "
                                  "reach the square root of the setting as far (twice as far at 400 %), and high values "
                                  "draw more far grass, which costs CPU and GPU time. Takes effect at the next start.",
+    [UI_MENU_DRAW_DISTANCE] = "Draw distance",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "How far the game keeps static scenery (terrain props, trees, rocks, ruins, caves) alive. "
+                                   "Higher scales the display and load radii (1.20x, 1.35x, 1.50x) and widens the LOD middle "
+                                   "band (50 -> 60, 70, 80 m). Display radius capped at 1000 m; load radius at least 20 m "
+                                   "beyond display and capped at 1050 m. Takes effect at the next start.",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "Subtle (1.20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "Balanced (1.35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "Extended (1.50x)",
     [UI_MENU_DLSS_PRESET] = "DLSS model",
     [UI_MENU_DLSS_PRESET_DESC] = "Which DLSS model runs. Automatic follows NVIDIA's advice per mode: K for DLAA, Quality "
                                  "and Balanced, M for Performance, L for Ultra Performance. J: slightly less ghosting "
@@ -865,8 +873,11 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_AO_SSAO] = "SSAO (игра)",
     [UI_MENU_AO_HBAO_PLUS] = "HBAO+ (Vulkan)",
     [UI_MENU_AO_XEGTAO] = "XeGTAO",
+    [UI_MENU_AO_RTAO] = "RTAO (экспериментально)",
     [UI_MENU_AO_QUALITY] = "Качество XeGTAO",
     [UI_MENU_AO_QUALITY_DESC] = "Высокое качество использует больше направлений и сильнее нагружает GPU.",
+    [UI_MENU_RTAO_QUALITY] = "Качество RTAO",
+    [UI_MENU_RTAO_QUALITY_DESC] = "От низкого до ультра — 4, 6, 8 или 12 лучей на пиксель. Чем больше лучей, тем меньше шума и тем выше нагрузка на GPU.",
     [UI_MENU_AO_LOW] = "Низкое",
     [UI_MENU_AO_MEDIUM] = "Среднее",
     [UI_MENU_AO_HIGH] = "Высокое",
@@ -888,6 +899,14 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
                                  "настройка также отодвигает место, где появляются травинки: они видны на корень из "
                                  "значения дальше (вдвое дальше при 400 %), а высокие значения рисуют больше дальней "
                                  "травы и нагружают процессор и видеокарту. Действует после перезапуска.",
+    [UI_MENU_DRAW_DISTANCE] = "Дальность отрисовки",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "Как далеко игра сохраняет статичную сцену (объекты ландшафта, деревья, камни, руины, пещеры). "
+                                   "Выше: масштабирует радиусы отображения и загрузки (1,20x, 1,35x, 1,50x) и расширяет "
+                                   "средний LOD-диапазон (50 -> 60, 70, 80 м). Радиус отображения ограничен 1000 м; "
+                                   "радиус загрузки как минимум 20 м за отображением и ограничен 1050 м. Действует после перезапуска.",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "Тонкий (1,20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "Сбалансированный (1,35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "Расширенный (1,50x)",
     [UI_MENU_DLSS_PRESET] = "Модель DLSS",
     [UI_MENU_DLSS_PRESET_DESC] = "Какая модель DLSS работает. «Автоматически» следует совету NVIDIA для каждого режима: K "
                                  "для DLAA, «Качества» и «Баланса», M для «Производительности», L для «Макс. "
@@ -2043,8 +2062,11 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_AO_SSAO] = "SSAO (jogo)",
     [UI_MENU_AO_HBAO_PLUS] = "HBAO+ (Vulkan)",
     [UI_MENU_AO_XEGTAO] = "XeGTAO",
+    [UI_MENU_AO_RTAO] = "RTAO (experimental)",
     [UI_MENU_AO_QUALITY] = "Qualidade XeGTAO",
     [UI_MENU_AO_QUALITY_DESC] = "Predefinições mais altas amostram mais direções e usam mais tempo de GPU.",
+    [UI_MENU_RTAO_QUALITY] = "Qualidade RTAO",
+    [UI_MENU_RTAO_QUALITY_DESC] = "De Baixa a Ultra, são 4, 6, 8 ou 12 raios por pixel. Mais raios reduzem o ruído e exigem mais tempo da GPU.",
     [UI_MENU_AO_LOW] = "Baixa",
     [UI_MENU_AO_MEDIUM] = "Média",
     [UI_MENU_AO_HIGH] = "Alta",
@@ -2053,6 +2075,15 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_AO_STRENGTH_DESC] = "Controla o escurecimento da cena. Zero desativa o efeito.",
     [UI_MENU_AO_RADIUS] = "Raio da oclusão",
     [UI_MENU_AO_RADIUS_DESC] = "Ajusta a distância em que a geometria produz oclusão de ambiente.",
+    [UI_MENU_DRAW_DISTANCE] = "Alcance de renderização",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "Até onde objetos estáticos do cenário (árvores, rochas, ruínas e cavernas) "
+                                   "permanecem visíveis. Níveis mais altos aumentam a distância de exibição e "
+                                   "carregamento (1,20x, 1,35x, 1,50x) e ampliam a faixa de LOD médio (de 50 para 60, "
+                                   "70 ou 80 m), com limite de 1000 m para exibição e 1050 m para carregamento. Vale "
+                                   "no próximo início.",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "Sutil (1,20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "Equilibrado (1,35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "Estendido (1,50x)",
     [UI_MENU_CONTACT_SHADOWS] = "Sombras de contato",
     [UI_MENU_CONTACT_SHADOWS_DESC] = "Pequenas sombras do sol que os mapas de sombra não pegam: nos pés, sob pedras, "
                                      "na grama e em dobras. Traçadas na tela depois da iluminação. Vale no próximo "
@@ -2859,8 +2890,11 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_AO_SSAO] = "SSAO（游戏原生）",
     [UI_MENU_AO_HBAO_PLUS] = "HBAO+ (Vulkan)",
     [UI_MENU_AO_XEGTAO] = "XeGTAO",
+    [UI_MENU_AO_RTAO] = "RTAO（实验性）",
     [UI_MENU_AO_QUALITY] = "XeGTAO 质量",
     [UI_MENU_AO_QUALITY_DESC] = "更高的预设会采样更多方向，占用更多 GPU 时间。",
+    [UI_MENU_RTAO_QUALITY] = "RTAO 质量",
+    [UI_MENU_RTAO_QUALITY_DESC] = "从低到极高，每像素分别追踪 4、6、8 或 12 条光线。光线越多，噪点越少，GPU 处理时间越长。",
     [UI_MENU_AO_LOW] = "低",
     [UI_MENU_AO_MEDIUM] = "中",
     [UI_MENU_AO_HIGH] = "高",
@@ -2869,6 +2903,11 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_AO_STRENGTH_DESC] = "控制场景的变暗程度。设为零可关闭效果。",
     [UI_MENU_AO_RADIUS] = "遮蔽半径",
     [UI_MENU_AO_RADIUS_DESC] = "调整周围几何产生环境光遮蔽的距离。",
+    [UI_MENU_DRAW_DISTANCE] = "绘制距离",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "游戏保留静态场景（地形道具、树木、岩石、废墟、洞穴）的距离。调高后缩放显示与加载半径（1.20x、1.35x、1.50x）并扩展中间 LOD 带（50 -> 60、70、80 米）。显示半径上限 1000 米；加载半径至少比显示半径多 20 米且上限 1050 米。下次启动时生效。",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "微弱 (1.20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "平衡 (1.35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "扩展 (1.50x)",
     [UI_MENU_CONTACT_SHADOWS] = "接触阴影",
     [UI_MENU_CONTACT_SHADOWS_DESC] = "阴影贴图遗漏的细小太阳阴影：脚下、石头下、草丛和褶皱中。在光照之后于屏幕空间追踪。下次启动时生效。",
     [UI_MENU_PCSS] = "柔和阴影",
@@ -3130,8 +3169,11 @@ static const char *const text_de[UI_TEXT_COUNT] = {
     [UI_MENU_AO_SSAO] = "SSAO (Spiel)",
     [UI_MENU_AO_HBAO_PLUS] = "HBAO+ (Vulkan)",
     [UI_MENU_AO_XEGTAO] = "XeGTAO",
+    [UI_MENU_AO_RTAO] = "RTAO (experimentell)",
     [UI_MENU_AO_QUALITY] = "XeGTAO-Qualität",
     [UI_MENU_AO_QUALITY_DESC] = "Höhere Stufen prüfen mehr Richtungen und benötigen mehr GPU-Zeit.",
+    [UI_MENU_RTAO_QUALITY] = "RTAO-Qualität",
+    [UI_MENU_RTAO_QUALITY_DESC] = "Von Niedrig bis Ultra werden 4, 6, 8 oder 12 Strahlen pro Pixel berechnet. Mehr Strahlen reduzieren das Bildrauschen und benötigen mehr GPU-Zeit.",
     [UI_MENU_AO_LOW] = "Niedrig",
     [UI_MENU_AO_MEDIUM] = "Mittel",
     [UI_MENU_AO_HIGH] = "Hoch",
@@ -3155,6 +3197,14 @@ static const char *const text_de[UI_TEXT_COUNT] = {
                                  "Grashalme auftauchen: Sie reichen um die Wurzel des Werts weiter (bei 400 % doppelt "
                                  "so weit), und hohe Werte zeichnen mehr fernes Gras, was CPU- und GPU-Zeit kostet. "
                                  "Wirkt beim nächsten Start.",
+    [UI_MENU_DRAW_DISTANCE] = "Zeichendistanz",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "Wie weit das Spiel statische Szenerie (Geländeobjekte, Bäume, Felsen, Ruinen, Höhlen) "
+                                   "lädt. Höher skaliert Anzeige- und Laderadius (1,20x, 1,35x, 1,50x) und verbreitert "
+                                   "das mittlere LOD-Band (50 -> 60, 70, 80 m). Anzeigeradius max. 1000 m; Laderadius "
+                                   "mind. 20 m über Anzeigeradius und max. 1050 m. Wirkt beim nächsten Start.",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "Subtil (1,20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "Ausgewogen (1,35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "Erweitert (1,50x)",
     [UI_MENU_DLSS_PRESET] = "DLSS-Modell",
     [UI_MENU_DLSS_PRESET_DESC] = "Welches DLSS-Modell läuft. Automatisch folgt der Empfehlung von NVIDIA je Modus: K "
                                  "für DLAA, Qualität und Ausgewogen, M für Leistung, L für Ultra-Leistung. J: etwas "
@@ -4087,8 +4137,11 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
     [UI_MENU_AO_SSAO] = "SSAO (jeu)",
     [UI_MENU_AO_HBAO_PLUS] = "HBAO+ (Vulkan)",
     [UI_MENU_AO_XEGTAO] = "XeGTAO",
+    [UI_MENU_AO_RTAO] = "RTAO (expérimental)",
     [UI_MENU_AO_QUALITY] = "Qualité XeGTAO",
     [UI_MENU_AO_QUALITY_DESC] = "Les préréglages élevés échantillonnent plus de directions et demandent plus de temps GPU.",
+    [UI_MENU_RTAO_QUALITY] = "Qualité RTAO",
+    [UI_MENU_RTAO_QUALITY_DESC] = "De Faible à Ultra, le GPU trace 4, 6, 8 ou 12 rayons par pixel. Plus de rayons réduisent le bruit et demandent plus de temps GPU.",
     [UI_MENU_AO_LOW] = "Faible",
     [UI_MENU_AO_MEDIUM] = "Moyenne",
     [UI_MENU_AO_HIGH] = "Élevée",
@@ -4112,6 +4165,14 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
                                  "brins d'herbe apparaissent : ils portent la racine carrée du réglage plus loin (deux "
                                  "fois plus loin à 400 %), et les valeurs élevées dessinent plus d'herbe lointaine, ce "
                                  "qui coûte du temps CPU et GPU. Prend effet au prochain démarrage.",
+    [UI_MENU_DRAW_DISTANCE] = "Distance de rendu",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "Jusqu'où le jeu garde le décor statique (objets de terrain, arbres, rochers, ruines, grottes). "
+                                   "Plus haut met à l'échelle les rayons d'affichage et de chargement (1,20x, 1,35x, 1,50x) et "
+                                   "élargit la bande LOD moyenne (50 -> 60, 70, 80 m). Rayon d'affichage max 1000 m ; rayon "
+                                   "de chargement au moins 20 m au-delà et max 1050 m. Prend effet au prochain démarrage.",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "Subtil (1,20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "Équilibré (1,35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "Étendu (1,50x)",
     [UI_MENU_DLSS_PRESET] = "Modèle DLSS",
     [UI_MENU_DLSS_PRESET_DESC] = "Le modèle DLSS utilisé. Automatique suit les conseils de NVIDIA pour chaque mode : "
                                  "K pour DLAA, Qualité et Équilibré, M pour Performance, L pour Ultra Performance. J "
@@ -5062,8 +5123,11 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_MENU_AO_SSAO] = "SSAO (juego)",
     [UI_MENU_AO_HBAO_PLUS] = "HBAO+ (Vulkan)",
     [UI_MENU_AO_XEGTAO] = "XeGTAO",
+    [UI_MENU_AO_RTAO] = "RTAO (experimental)",
     [UI_MENU_AO_QUALITY] = "Calidad de XeGTAO",
     [UI_MENU_AO_QUALITY_DESC] = "Los ajustes más altos muestrean más direcciones y requieren más tiempo de GPU.",
+    [UI_MENU_RTAO_QUALITY] = "Calidad de RTAO",
+    [UI_MENU_RTAO_QUALITY_DESC] = "De Baja a Ultra se trazan 4, 6, 8 o 12 rayos por píxel. Más rayos reducen el ruido y requieren más tiempo de GPU.",
     [UI_MENU_AO_LOW] = "Baja",
     [UI_MENU_AO_MEDIUM] = "Media",
     [UI_MENU_AO_HIGH] = "Alta",
@@ -5087,6 +5151,14 @@ static const char *const text_es[UI_TEXT_COUNT] = {
                                  "también aleja el punto donde aparecen las briznas: llegan la raíz cuadrada del valor "
                                  "más lejos (el doble a 400 %), y los valores altos dibujan más hierba lejana, lo que "
                                  "cuesta tiempo de CPU y de GPU. Se aplica en el próximo inicio.",
+    [UI_MENU_DRAW_DISTANCE] = "Distancia de dibujo",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "Hasta dónde el juego mantiene el escenario estático (objetos de terreno, árboles, rocas, ruinas, cuevas). "
+                                   "Más alto escala los radios de visualización y carga (1,20x, 1,35x, 1,50x) y ensancha la "
+                                   "banda LOD media (50 -> 60, 70, 80 m). Radio de visualización máx. 1000 m; radio de "
+                                   "carga al menos 20 m más y máx. 1050 m. Se aplica en el próximo inicio.",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "Sutil (1,20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "Equilibrado (1,35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "Extendida (1,50x)",
     [UI_MENU_DLSS_PRESET] = "Modelo DLSS",
     [UI_MENU_DLSS_PRESET_DESC] = "Qué modelo de DLSS se usa. Automático sigue el consejo de NVIDIA para cada modo: K "
                                  "para DLAA, Calidad y Equilibrado, M para Rendimiento, L para Ultrarrendimiento. J: "
@@ -6020,8 +6092,11 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_AO_SSAO] = "SSAO (gioco)",
     [UI_MENU_AO_HBAO_PLUS] = "HBAO+ (Vulkan)",
     [UI_MENU_AO_XEGTAO] = "XeGTAO",
+    [UI_MENU_AO_RTAO] = "RTAO (sperimentale)",
     [UI_MENU_AO_QUALITY] = "Qualità XeGTAO",
     [UI_MENU_AO_QUALITY_DESC] = "I preset più alti campionano più direzioni e richiedono più tempo GPU.",
+    [UI_MENU_RTAO_QUALITY] = "Qualità RTAO",
+    [UI_MENU_RTAO_QUALITY_DESC] = "Da Bassa a Ultra si tracciano 4, 6, 8 o 12 raggi per pixel. Più raggi riducono il rumore e richiedono più tempo alla GPU.",
     [UI_MENU_AO_LOW] = "Bassa",
     [UI_MENU_AO_MEDIUM] = "Media",
     [UI_MENU_AO_HIGH] = "Alta",
@@ -6045,6 +6120,14 @@ static const char *const text_it[UI_TEXT_COUNT] = {
                                  "il punto in cui compaiono i fili d'erba: arrivano la radice quadrata del valore più "
                                  "lontano (il doppio a 400 %), e valori alti disegnano più erba lontana, che costa "
                                  "tempo di CPU e GPU. Ha effetto al prossimo avvio.",
+    [UI_MENU_DRAW_DISTANCE] = "Distanza di disegno",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "Fino a dove il gioco mantiene lo scenario statico (oggetti del terreno, alberi, rocce, rovine, grotte). "
+                                   "Più alto scala i raggi di visualizzazione e caricamento (1,20x, 1,35x, 1,50x) e allarga la "
+                                   "banda LOD centrale (50 -> 60, 70, 80 m). Raggio di visualizzazione max 1000 m; raggio "
+                                   "di caricamento almeno 20 m oltre e max 1050 m. Ha effetto al prossimo avvio.",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "Sottile (1,20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "Bilanciato (1,35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "Estesa (1,50x)",
     [UI_MENU_DLSS_PRESET] = "Modello DLSS",
     [UI_MENU_DLSS_PRESET_DESC] = "Quale modello DLSS viene usato. Automatico segue il consiglio di NVIDIA per ogni "
                                  "modalità: K per DLAA, Qualità e Bilanciata, M per Prestazioni, L per Ultra "
@@ -6984,8 +7067,11 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
     [UI_MENU_AO_SSAO] = "SSAO (spel)",
     [UI_MENU_AO_HBAO_PLUS] = "HBAO+ (Vulkan)",
     [UI_MENU_AO_XEGTAO] = "XeGTAO",
+    [UI_MENU_AO_RTAO] = "RTAO (experimenteel)",
     [UI_MENU_AO_QUALITY] = "XeGTAO-kwaliteit",
     [UI_MENU_AO_QUALITY_DESC] = "Hogere instellingen bemonsteren meer richtingen en kosten meer GPU-tijd.",
+    [UI_MENU_RTAO_QUALITY] = "RTAO-kwaliteit",
+    [UI_MENU_RTAO_QUALITY_DESC] = "Van Laag tot Ultra worden 4, 6, 8 of 12 stralen per pixel berekend. Meer stralen verminderen de ruis en kosten meer GPU-tijd.",
     [UI_MENU_AO_LOW] = "Laag",
     [UI_MENU_AO_MEDIUM] = "Gemiddeld",
     [UI_MENU_AO_HIGH] = "Hoog",
@@ -7009,6 +7095,14 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
                                  "grassprieten verschijnen: ze reiken de wortel van de waarde verder (twee keer zo ver "
                                  "bij 400 %), en hoge waarden tekenen meer ver gras, wat CPU- en GPU-tijd kost. Werkt "
                                  "bij de volgende start.",
+    [UI_MENU_DRAW_DISTANCE] = "Tekenafstand",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "Hoe ver het spel statische decor (terreinobjecten, bomen, rotsen, ruïnes, grotten) laadt. "
+                                   "Hoger schaalt de weergave- en laadradius (1,20x, 1,35x, 1,50x) en verbreeft de "
+                                   "middelste LOD-band (50 -> 60, 70, 80 m). Weergaveradius max 1000 m; laadradius "
+                                   "min. 20 m erbij en max 1050 m. Werkt bij de volgende start.",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "Subtiel (1,20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "Gebalanceerd (1,35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "Uitgebreid (1,50x)",
     [UI_MENU_DLSS_PRESET] = "DLSS-model",
     [UI_MENU_DLSS_PRESET_DESC] = "Welk DLSS-model draait. Automatisch volgt het advies van NVIDIA per modus: K voor "
                                  "DLAA, Kwaliteit en Gebalanceerd, M voor Prestaties, L voor Ultraprestaties. J: iets "
@@ -7900,8 +7994,11 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_AO_SSAO] = "SSAO（ゲーム標準）",
     [UI_MENU_AO_HBAO_PLUS] = "HBAO+ (Vulkan)",
     [UI_MENU_AO_XEGTAO] = "XeGTAO",
+    [UI_MENU_AO_RTAO] = "RTAO（試験機能）",
     [UI_MENU_AO_QUALITY] = "XeGTAO の品質",
     [UI_MENU_AO_QUALITY_DESC] = "高い設定ではより多くの方向をサンプリングし、GPU の処理時間が増えます。",
+    [UI_MENU_RTAO_QUALITY] = "RTAO の品質",
+    [UI_MENU_RTAO_QUALITY_DESC] = "低から最高まで、1 ピクセルあたりのレイ数は順に 4、6、8、12 本です。レイが多いほどノイズが減り、GPU の処理時間が長くなります。",
     [UI_MENU_AO_LOW] = "低",
     [UI_MENU_AO_MEDIUM] = "中",
     [UI_MENU_AO_HIGH] = "高",
@@ -7919,6 +8016,11 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_GRASS_RANGE_DESC] = "カメラの周りのどこまで草が生えるかです (ゲームでは 62.5 m)。高くすると草原の草がより遠くまで残り、目の前で生えてく"
                                  "ることがなくなります。低くすると描かれる草が減ります。ゲームのバージョン 1.4.3 では、草の葉が現れる位置も遠ざけます: "
                                  "葉が見える距離は設定値の平方根倍になり (400% で 2 倍)、高い値では遠くの草が多く描かれ、CPU と GPU の負荷が増えます。次回の起動時に反映されます。",
+    [UI_MENU_DRAW_DISTANCE] = "描画距離",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "ゲームが静的な風景 (地形オブジェクト、木、岩、遺跡、洞窟) をどこまで保持するかです。高くすると表示半径と読み込み半径をスケール (1.20x、1.35x、1.50x) し、中間 LOD バンドを拡張 (50 -> 60、70、80 m) します。表示半径は最大 1000 m。読み込み半径は表示半径より最低 20 m 必要で、最大 1050 m です。次回の起動時に反映されます。",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "控えめ (1.20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "バランス (1.35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "拡張 (1.50x)",
     [UI_MENU_DLSS_PRESET] = "DLSS モデル",
     [UI_MENU_DLSS_PRESET_DESC] = "どの DLSS モデルを使うかです。「自動」はモードごとの NVIDIA の推奨に従います: DLAA、クオリティ、バランスでは K、パフォーマンスでは "
                                  "M、ウルトラパフォーマンスでは L。J: 動くキャラクターの後ろの残像がやや少なく、ちらつきがやや多くなります。K: "
@@ -8699,8 +8801,11 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_AO_SSAO] = "SSAO (게임)",
     [UI_MENU_AO_HBAO_PLUS] = "HBAO+ (Vulkan)",
     [UI_MENU_AO_XEGTAO] = "XeGTAO",
+    [UI_MENU_AO_RTAO] = "RTAO (실험적 기능)",
     [UI_MENU_AO_QUALITY] = "XeGTAO 품질",
     [UI_MENU_AO_QUALITY_DESC] = "높은 프리셋은 더 많은 방향을 샘플링하므로 GPU 처리 시간이 늘어납니다.",
+    [UI_MENU_RTAO_QUALITY] = "RTAO 품질",
+    [UI_MENU_RTAO_QUALITY_DESC] = "낮음부터 울트라까지 픽셀당 각각 4개, 6개, 8개, 12개의 광선을 추적합니다. 광선이 많을수록 노이즈가 줄고 GPU 처리 시간이 늘어납니다.",
     [UI_MENU_AO_LOW] = "낮음",
     [UI_MENU_AO_MEDIUM] = "중간",
     [UI_MENU_AO_HIGH] = "높음",
@@ -8719,6 +8824,11 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_GRASS_RANGE_DESC] = "카메라 주변 어디까지 풀이 자라는지입니다(게임: 62.5 m). 높이면 초원의 풀이 바로 앞에서 자라나지 않고 더 멀리까지 보이며, 낮추면 풀을 덜 "
                                  "그립니다. 게임 버전 1.4.3에서는 풀잎이 갑자기 나타나는 지점도 멀어집니다: 풀잎은 설정값의 제곱근 배만큼 멀리 보이며(400%에서 2배), "
                                  "값이 높으면 먼 풀을 더 많이 그려 CPU와 GPU 시간이 더 듭니다. 다음 실행 시 적용됩니다.",
+    [UI_MENU_DRAW_DISTANCE] = "그리기 거리",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "게임이 정적 배경(지형 오브젝트, 나무, 바위, 유적, 동굴)을 어디까지 유지하는지입니다. 높이면 표시/로드 반경을 스케일(1.20x, 1.35x, 1.50x)하고 중간 LOD 대역을 확장(50 -> 60, 70, 80 m)합니다. 표시 반경 최대 1000 m; 로드 반경은 표시 반경보다 최소 20 m 더, 최대 1050 m. 다음 실행 시 적용됩니다.",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "은은함 (1.20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "균형 (1.35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "확장 (1.50x)",
     [UI_MENU_DLSS_PRESET] = "DLSS 모델",
     [UI_MENU_DLSS_PRESET_DESC] = "어느 DLSS 모델을 실행할지입니다. '자동'은 모드별 NVIDIA 권장을 따릅니다: DLAA, 품질, 균형은 K, 성능은 M, 울트라 성능은 L. "
                                  "J: 움직이는 캐릭터 뒤의 잔상이 약간 적고 깜박임이 조금 많습니다. K: 모든 모드에서 가장 선명한 모델입니다. 즉시 적용됩니다.",
@@ -9483,8 +9593,11 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
     [UI_MENU_AO_SSAO] = "SSAO (trò chơi)",
     [UI_MENU_AO_HBAO_PLUS] = "HBAO+ (Vulkan)",
     [UI_MENU_AO_XEGTAO] = "XeGTAO",
+    [UI_MENU_AO_RTAO] = "RTAO (thử nghiệm)",
     [UI_MENU_AO_QUALITY] = "Chất lượng XeGTAO",
     [UI_MENU_AO_QUALITY_DESC] = "Mức cao hơn lấy mẫu nhiều hướng hơn và tốn thêm thời gian GPU.",
+    [UI_MENU_RTAO_QUALITY] = "Chất lượng RTAO",
+    [UI_MENU_RTAO_QUALITY_DESC] = "Từ Thấp đến Siêu cao, mỗi điểm ảnh có lần lượt 4, 6, 8 hoặc 12 tia. Càng nhiều tia thì hình ảnh càng ít nhiễu và GPU càng mất nhiều thời gian xử lý.",
     [UI_MENU_AO_LOW] = "Thấp",
     [UI_MENU_AO_MEDIUM] = "Trung bình",
     [UI_MENU_AO_HIGH] = "Cao",
@@ -9506,6 +9619,11 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
                                  "1.4.3, nó còn đẩy xa chỗ các ngọn cỏ hiện ra: ngọn cỏ vươn xa gấp căn bậc hai của "
                                  "giá trị (gấp đôi ở 400 %), và giá trị cao vẽ nhiều cỏ ở xa hơn, tốn thêm thời gian "
                                  "CPU và GPU. Có hiệu lực từ lần khởi động kế tiếp.",
+    [UI_MENU_DRAW_DISTANCE] = "Khoảng cách vẽ",
+    [UI_MENU_DRAW_DISTANCE_DESC] = "Game giữ cảnh vật tĩnh (đối tượng địa hình, cây, đá, tàn tích, hang động) đến đâu. Cao hơn thì tỷ lệ bán kính hiển thị và tải (1,20x, 1,35x, 1,50x) và mở rộng dải LOD giữa (50 -> 60, 70, 80 m). Bán kính hiển thị tối đa 1000 m; bán kính tải ít nhất 20 m hơn hiển thị và tối đa 1050 m. Có hiệu lực từ lần khởi động kế tiếp.",
+    [UI_MENU_DRAW_DISTANCE_SUBTLE] = "Nhẹ (1,20x)",
+    [UI_MENU_DRAW_DISTANCE_BALANCED] = "Cân bằng (1,35x)",
+    [UI_MENU_DRAW_DISTANCE_EXTENDED] = "Mở rộng (1,50x)",
     [UI_MENU_DLSS_PRESET] = "DLSS model",
     [UI_MENU_DLSS_PRESET_DESC] = "Model DLSS nào được chạy. Tự động theo khuyến nghị của NVIDIA cho từng chế độ: K cho DLAA, "
                                  "Chất lượng và Cân bằng, M cho Hiệu năng, L cho Siêu hiệu năng. J: bớt bóng mờ phía sau "

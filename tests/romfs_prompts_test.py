@@ -443,7 +443,7 @@ class Romfs:
 
     def run(self, out, *flags):
         return subprocess.run([sys.executable, '-I', str(TOOL), '--version', self.version, '--romfs', str(self.folder),
-                               '--out', str(out), *flags], capture_output=True, text=True, encoding='utf-8')
+                               '--out', str(out), '--ai-turn-fix', '0', *flags], capture_output=True, text=True, encoding='utf-8')
 
     def read(self, out, path):
         """The overlay's file, decompressed."""
@@ -846,7 +846,7 @@ class PromptsTest(unittest.TestCase):
         out = base / 'romfs-patches-xbox'
         base.mkdir()
         command = [sys.executable, '-I', str(TOOL), '--version', 'v121', '--romfs', str(romfs.folder), '--out', str(out),
-                   '--prompts', 'xbox', '--background']
+                   '--prompts', 'xbox', '--background', '--ai-turn-fix', '0']
         runs = [subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for _ in range(2)]
         results = [(p.returncode, *out) for p in runs for out in [p.communicate()]]
         for code, _, err in results:

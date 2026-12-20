@@ -1559,6 +1559,7 @@ static void chunk_record(Rec *r, int k) {
     copy_state(ex, &c->st);
     ex->rt_resolved = 0, ex->dirty = VK_EXEC_DIRTY_ALL, ex->tex_serial++, ex->fb_fs = NULL;
     vk_exec_draw_new_cb(ex);
+    ex->ao_pos = c->st.ao_pos;
     ex->chunked = 1, ex->upd = SC.upd, ex->cond = SC.cond, ex->jobs = SC.jobs, ex->njobs = c->job_end;
     ex->upd_n = c->upd_n, ex->cond_i = c->cond_i, ex->job_i = c->job_i, ex->drop_n = c->drop_n, ex->pos = c->pos;
     ex->wpos = SC.wpos, ex->wpos_i = c->wpos_i, ex->wpos_end = c->wpos_end;
@@ -1674,6 +1675,7 @@ static void chunk_start(const VkExec *s, int hi, const op_hdr *h) {
     c->wpos_i = SC.nwpos;
     c->done = 0, c->cb = VK_NULL_HANDLE, c->by = NULL;
     copy_state(&c->st, s);
+    c->st.ao_pos = 0;
     if (SC.nch) SC.ch[SC.nch - 1].job_end = SC.njobs, SC.ch[SC.nch - 1].wpos_end = SC.nwpos, SC.ch[SC.nch - 1].draws = SC.in_chunk;
     SC.in_chunk = 0;
     __atomic_store_n(&SC.nch, SC.nch + 1, __ATOMIC_RELEASE);
@@ -1746,6 +1748,9 @@ static void scan_draw(VkExec *s, uint32_t op, const void *a, const op_hdr *h) {
     if (s->pass_noatt) s->rt_resolved = 0;   // sized by this draw's viewport
     resolve_rt_as(s, 1);
     scan_pass(s, h);
+    if (s->ao.mode != AO_SSAO && s->pass_ncolor && s->color[0].format == VK_FORMAT_R8G8B8A8_UNORM &&
+        vk_exec_scan_ssao(s) && vk_ao_plan_draw(s))
+        SC.ch[SC.nch - 1].st.ao_pos = s->pos;
     VkExecJob j;
     if (vk_dlaa_fg_on && vk_dlaa_hud_plan(s, &j)) scan_job(s, &j, h);
     vk_dlaa_scan_draw(s);

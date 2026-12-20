@@ -86,10 +86,11 @@ typedef struct VkExecJob {
     VkExecTarget scene, depth;           // contact: the scene colour and the linear depth; DLSS: the light target to copy
                                          // (mask) or the scaling pass's target (evaluation; no tex: in place);
                                          // frame generation: the picture to copy
-    VkExecTarget sun;                    // contact: the half-resolution lighting target whose alpha is sun visibility
+    VkExecTarget sun;                    // contact: the half-resolution lighting target whose alpha is sun visibility;
+                                         // native AO: the game's SSAO target (its pass's first)
                                          // (no img: none in this frame)
     float pc[16];                        // the march's push constants
-    int native_ao;                       // writes visibility to the blue channel of sun before lighting is consumed
+    int native_ao;                       // writes visibility to the blue channel of sun before any pass samples it
     float znear;                         // contact: the camera's near plane in metres; the game's linear depth target holds
                                          // (z - znear) / (zfar - znear) with zfar = pc[2] (0: treated as z / zfar)
 } VkExecJob;
@@ -118,6 +119,9 @@ typedef struct VkExec {
     VkPassMark *mark;
     uint64_t mark_draws0;
     uint32_t mark_passes, mark_dispatches;
+
+    uint32_t ao_pos;                     // chunk: position of the SSAO draw selected by the scan (0: none)
+    int ao_native;                       // this draw writes the marker consumed by the native AO job
 
     // ---- render targets (OP_SET_RT) and the current pass
     p_set_rt rt;                         // last OP_SET_RT payload (a change ends the open pass); rt.n 0, no depth: none
@@ -365,7 +369,9 @@ uint64_t vk_exec_xfer_written(const VkExec *ex, uint32_t op, const void *payload
 // vk_contact_plan is what they do in replay order (pass: the first; else the second), for the scan; 1: a march is due (j).
 void vk_contact_pass_begin(VkExec *ex);
 void vk_contact_flush(VkExec *ex);
-int vk_ao_native_target(const VkExec *ex);
+int vk_ao_plan_draw(const VkExec *ex);
+int vk_exec_scan_ssao(const VkExec *ex);
+void vk_ao_note_draw(VkExec *ex);   // a draw of the game's SSAO shader: logs whether it takes the native AO pass
 int vk_rtao_debug(void);
 int vk_rtgi_active(void);
 int vk_contact_plan(const VkExec *ex, int pass, VkExecJob *j);

@@ -25,7 +25,8 @@ STAGES = {'.comp': 'compute', '.vert': 'vertex', '.frag': 'fragment'}
 VARIANTS = {'contact_shadow': {
     'contact_shadow_xegtao': ('XE_GTAO=1', 'NATIVE_AO=1'),
     'contact_shadow_hbao': ('NATIVE_AO=1',),
-}, 'rtao_composite': {'rtao_composite_fp16': ('SCENE_FORMAT=rgba16f',),
+}, 'rtao_build': {'rtao_build_in_place': ('IN_PLACE=1',)},
+    'rtao_composite': {'rtao_composite_fp16': ('SCENE_FORMAT=rgba16f',),
                        'rtao_composite_native': ('SCENE_FORMAT=rgba8', 'NATIVE_AO=1')}}
 
 

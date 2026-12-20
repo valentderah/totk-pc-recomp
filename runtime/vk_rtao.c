@@ -125,6 +125,7 @@ typedef struct {
 typedef struct {
     VkAccelerationStructureKHR handle;
     RtBuffer storage, scratch;
+    VkDeviceSize scratch_size;
     VkAccelerationStructureBuildGeometryInfoKHR build;
 } RtAcceleration;
 
@@ -273,7 +274,8 @@ static VkDeviceAddress buffer_address(VkCtx *c, VkBuffer buffer) {
 }
 
 static VkResult rt_acceleration(VkCtx *c, const RtCommands *cmd, RtAcceleration *out, VkAccelerationStructureTypeKHR type,
-                                const VkAccelerationStructureGeometryKHR *geometry, uint32_t align, uint32_t primitives) {
+                                const VkAccelerationStructureGeometryKHR *geometry, uint32_t align, uint32_t primitives,
+                                const RtAcceleration *owner) {
     out->build = (VkAccelerationStructureBuildGeometryInfoKHR){
         .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR, .type = type,
         .flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR,
@@ -286,12 +288,18 @@ static VkResult rt_acceleration(VkCtx *c, const RtCommands *cmd, RtAcceleration 
     VkAccelerationStructureCreateInfoKHR info = {.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR,
         .buffer = out->storage.buffer, .size = size.accelerationStructureSize, .type = type};
     if ((r = cmd->create(c->device, &info, NULL, &out->handle)) != VK_SUCCESS) return r;
+    out->build.dstAccelerationStructure = out->handle;
+    out->scratch_size = size.buildScratchSize;
+    // Only the owner holds a buffer to destroy. Keep a private allocation if the driver asks for more space.
+    if (owner && owner->scratch.buffer && owner->scratch_size >= size.buildScratchSize) {
+        out->build.scratchData = owner->build.scratchData;
+        return VK_SUCCESS;
+    }
     r = rt_buffer(c, &out->scratch, size.buildScratchSize + align - 1,
                   VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, 0);
     if (r != VK_SUCCESS) return r;
     VkDeviceAddress addr = buffer_address(c, out->scratch.buffer);
     if (!addr) return VK_ERROR_INITIALIZATION_FAILED;
-    out->build.dstAccelerationStructure = out->handle;
     out->build.scratchData.deviceAddress = (addr + align - 1) & ~(VkDeviceAddress)(align - 1);
     return VK_SUCCESS;
 }
@@ -390,7 +398,7 @@ static void scene_rays_destroy(VkCtx *c, SceneRays *rays) {
 // `count` opaque triangle slots and `cutout` slots after them (0: no cutout BLAS, one TLAS instance). `capture` holds
 // the clip-space vertices of both regions in the same layout.
 static VkResult scene_rays_create(VkCtx *c, SceneRays *rays, VkBuffer capture, uint32_t count, uint32_t cutout,
-                                  int diagnostic) {
+                                  int diagnostic, const SceneRays *owner) {
     rays->cmd = rt_commands(c->device);
     const RtCommands *cmd = &rays->cmd;
     if (!cmd->create || !cmd->destroy || !cmd->address || !cmd->sizes || !cmd->record)
@@ -407,15 +415,21 @@ static VkResult scene_rays_create(VkCtx *c, SceneRays *rays, VkBuffer capture, u
     const VkDeviceSize all_bytes = (VkDeviceSize)(count + cutout) * 3 * CAPTURE_STRIDE;
     const VkBufferUsageFlags input = VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR |
                                      VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
-    VkResult r = rt_buffer(c, &rays->geometry, all_bytes, input | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0);
-    if (r != VK_SUCCESS) return r;
-    const VkDeviceAddress vertices = buffer_address(c, rays->geometry.buffer);
+    // Only the diagnostic traces against the original clip coordinates after conversion.
+    // Gameplay builds both BLASes directly from the converted capture, owned by the frame slot.
+    VkResult r;
+    if (diagnostic) {
+        r = rt_buffer(c, &rays->geometry, all_bytes, input | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0);
+        if (r != VK_SUCCESS) return r;
+    }
+    const VkDeviceAddress vertices = buffer_address(c, diagnostic ? rays->geometry.buffer : capture);
     rays->mesh = (VkAccelerationStructureGeometryKHR){.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR,
         .geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR, .flags = VK_GEOMETRY_OPAQUE_BIT_KHR,
         .geometry.triangles = {.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR,
           .vertexFormat = VK_FORMAT_R32G32B32_SFLOAT, .vertexData.deviceAddress = vertices,
           .vertexStride = CAPTURE_STRIDE, .maxVertex = 3 * count - 1, .indexType = VK_INDEX_TYPE_NONE_KHR}};
-    r = rt_acceleration(c, cmd, &rays->blas, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, &rays->mesh, align, count);
+    r = rt_acceleration(c, cmd, &rays->blas, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, &rays->mesh, align, count,
+                        owner ? &owner->blas : NULL);
     if (r != VK_SUCCESS) return r;
     if (cutout) {
         // No VK_GEOMETRY_OPAQUE_BIT_KHR: every hit on these triangles reaches the ray query as a candidate.
@@ -425,7 +439,7 @@ static VkResult scene_rays_create(VkCtx *c, SceneRays *rays, VkBuffer capture, u
         rays->cutout_mesh.geometry.triangles.vertexData.deviceAddress = vertices + bytes;
         rays->cutout_mesh.geometry.triangles.maxVertex = 3 * cutout - 1;
         r = rt_acceleration(c, cmd, &rays->cutout, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, &rays->cutout_mesh,
-                            align, cutout);
+                            align, cutout, owner ? &owner->cutout : NULL);
         if (r != VK_SUCCESS) return r;
     }
     VkAccelerationStructureInstanceKHR instances[2];
@@ -447,7 +461,7 @@ static VkResult scene_rays_create(VkCtx *c, SceneRays *rays, VkBuffer capture, u
         .geometry.instances = {.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR,
                                .data.deviceAddress = buffer_address(c, rays->instance.buffer)}};
     r = rt_acceleration(c, cmd, &rays->tlas, VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, &rays->top, align,
-                        rays->instances);
+                        rays->instances, owner ? &owner->tlas : NULL);
     if (r != VK_SUCCESS) return r;
 
     // Game frames: the conversion (2 buffers), the rays (2 buffers, 2 images), three composites (2 buffers, 2 images
@@ -460,8 +474,10 @@ static VkResult scene_rays_create(VkCtx *c, SceneRays *rays, VkBuffer capture, u
                                       .poolSizeCount = diagnostic ? 2 : 4, .pPoolSizes = sizes};
     if ((r = vkCreateDescriptorPool(c->device, &pool, NULL, &rays->pool)) != VK_SUCCESS) return r;
     const VkDescriptorType convert[] = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER};
-    r = scene_compute_create(c, rays->pool, &rays->convert, convert, 2, rtao_build_spv, sizeof rtao_build_spv,
-                             sizeof(SceneBuildParams));
+    const uint32_t bindings = diagnostic ? 2 : 1;
+    r = scene_compute_create(c, rays->pool, &rays->convert, convert, bindings,
+                             diagnostic ? rtao_build_spv : rtao_build_in_place_spv,
+                             diagnostic ? sizeof rtao_build_spv : sizeof rtao_build_in_place_spv, sizeof(SceneBuildParams));
     if (r != VK_SUCCESS) return r;
     const VkDescriptorBufferInfo in = {capture, 0, bytes}, in_all = {capture, 0, all_bytes};
     const VkDescriptorBufferInfo out = {rays->geometry.buffer, 0, all_bytes};
@@ -470,7 +486,7 @@ static VkResult scene_rays_create(VkCtx *c, SceneRays *rays, VkBuffer capture, u
          .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &in_all},
         {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = rays->convert.set, .dstBinding = 1,
          .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &out}};
-    vkUpdateDescriptorSets(c->device, 2, convert_writes, 0, NULL);
+    vkUpdateDescriptorSets(c->device, bindings, convert_writes, 0, NULL);
     if (!diagnostic) return VK_SUCCESS;
 
     const VkDeviceSize hit_bytes = (VkDeviceSize)count * sizeof(float);
@@ -514,9 +530,12 @@ static void scene_build_record(VkCommandBuffer cb, const SceneRays *rays, const 
     convert.cutout_base = rays->opaque;
     uint32_t groups = (params->triangles + cutout + 63) / 64;
     rt_barrier(cb, VK_PIPELINE_STAGE_2_TRANSFORM_FEEDBACK_BIT_EXT, VK_ACCESS_2_TRANSFORM_FEEDBACK_WRITE_BIT_EXT,
-               compute, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
+               compute, VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
     scene_compute_record(cb, &rays->convert, &convert, sizeof convert, groups);
-    rt_barrier(cb, compute, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, build, VK_ACCESS_2_SHADER_READ_BIT);
+    // All gameplay builds use the graphics queue. Order scratch reuse across slots while allowing the
+    // opaque and cutout builds within this slot to run concurrently with distinct scratch buffers.
+    rt_barrier(cb, compute | build, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | as_write,
+               build, VK_ACCESS_2_SHADER_READ_BIT | as_read | as_write);
     rec_build_accel(rays->cmd.record, cb, &rays->blas.build, params->triangles);
     // An empty cutout BLAS is valid and keeps the TLAS layout fixed; its instance then never reports a candidate.
     if (rays->cutout.handle) rec_build_accel(rays->cmd.record, cb, &rays->cutout.build, cutout);
@@ -538,8 +557,8 @@ static void scene_rays_record(VkCommandBuffer cb, const SceneRays *rays, const S
 // 126,000 cutout triangles; Great Sky Island's grass filled the earlier 196,608 cutout slots, and which draws came after
 // a full budget, and went untraced, changed from frame to frame and flickered. The log reports the peak each region was
 // asked for. Triangles wholly beyond 100 m are built inactive (rtao_build.comp), so the extra slots cost little build
-// time. Three slots take about 530 MiB. The cutout region has its own budget so foliage cannot crowd out the solid
-// geometry.
+// time. Each slot reuses 36 MiB of opaque and up to 18 MiB of cutout capture for the BLAS inputs. The cutout
+// region has its own budget so foliage cannot crowd out the solid geometry.
 enum { RTAO_FRAME_SLOTS = 3, RTAO_FRAME_TRIANGLES = 786432, RTAO_CUTOUT_TRIANGLES = 393216, RTAO_DRAW_TRIANGLES = 65536 };
 
 // Rays per half-resolution pixel by TOTK_AO_QUALITY (low, medium, high, ultra). Four took about 0.1 ms at 2288x952.
@@ -552,11 +571,13 @@ typedef struct {
 } RtaoRenderParams;
 
 // rtao_temporal.comp: the render parameters' first four rows, then the view-to-view transform into last frame's view,
-// last frame's projection (scale xy, offset zw) and flags (x: history valid).
+// last frame's projection (scale xy, offset zw). Reuse strength and cutout coverage for the temporal flags
+// so devices with a 128-byte push constant limit can still accumulate history.
 typedef struct {
     float projection[4], viewport[4], size[4], offset[4];
-    float rel[3][4], last[4], flags[4];
+    float rel[3][4], last[4];
 } RtaoTemporalParams;
+_Static_assert(sizeof(RtaoTemporalParams) == 128, "RTAO temporal push constant layout");
 
 typedef struct {
     SceneRays rays;
@@ -570,7 +591,10 @@ typedef struct {
     RtBuffer bounce, bounce_history, bounce_resolved;
     SceneCompute temporal;
     int history_ok;                      // history holds a frame of this slot's size, camera and projection
-    float view[12], projection[4];       // that frame's view matrix (vk_dlaa_scene_view) and projection scale/offset
+    int gi_history;                      // bounce history was written on the last use
+    int camera_ok;                       // a captured scene draw supplied its camera
+    float view[12], projection[4];       // world to view, and projection scale/offset
+    float radius;                        // history is only valid for the same ray length
     uint64_t fence;
     uint32_t triangles, cutout, width, height;
     uint64_t wanted, wanted_cutout;      // triangles the frame's draws asked for, captured or not
@@ -634,7 +658,8 @@ void vk_rtao_release(VkCtx *c) {
                game_rtao.world_fallbacks, game_rtao.peak_triangles, (unsigned long long)game_rtao.peak_wanted,
                game_rtao.capped, game_rtao.peak_cutout, (unsigned long long)game_rtao.peak_wanted_cutout,
                game_rtao.cutout_capped);
-    for (unsigned i = 0; i < RTAO_FRAME_SLOTS; i++) {
+    // Slot zero owns the shared build scratch.
+    for (unsigned i = RTAO_FRAME_SLOTS; i-- > 0;) {
         RtaoFrame *frame = &game_rtao.frames[i];
         if (frame->timestamps) vkDestroyQueryPool(c->device, frame->timestamps, NULL);
         scene_rays_destroy(c, &frame->rays);
@@ -693,9 +718,11 @@ static VkResult game_rtao_init(VkCtx *c) {
         RtaoFrame *frame = &game_rtao.frames[i];
         r = rt_buffer(c, &frame->capture, (RTAO_FRAME_TRIANGLES + cutout) * 3 * CAPTURE_STRIDE,
                       VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
-                      VK_BUFFER_USAGE_TRANSFER_DST_BIT, 0);
+                      VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+                      VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR, 0);
         if (r != VK_SUCCESS) return r;
-        r = scene_rays_create(c, &frame->rays, frame->capture.buffer, RTAO_FRAME_TRIANGLES, cutout, 0);
+        r = scene_rays_create(c, &frame->rays, frame->capture.buffer, RTAO_FRAME_TRIANGLES, cutout, 0,
+                              i ? &game_rtao.frames[0].rays : NULL);
         if (r != VK_SUCCESS) return r;
         VkDescriptorPool pool = frame->rays.pool;
         r = scene_compute_create(c, pool, &frame->rays.trace, trace, 5, rtao_visibility_spv, sizeof rtao_visibility_spv,
@@ -767,11 +794,12 @@ static void gi_settings(void) {
 }
 
 void vk_rtao_new_frame(void) {
+    if (!game_rtao.rendered) game_rtao.last = NULL;   // a missing frame breaks reprojection
     game_rtao.active = NULL;
     game_rtao.rendered = 0;
     if (game_rtao.ready) gi_settings();
     uint32_t frames = game_rtao.world_composites + game_rtao.world_fallbacks;
-    if (frames - game_rtao.reported < 60) return;
+    if (!(rt_trace & RT_TRACE_PERF) || frames - game_rtao.reported < 60) return;
     game_rtao.reported = frames;
     rt_log("vk: RTAO gameplay: %u composites, %u XeGTAO fallbacks, peak %u captured triangles of %llu asked for "
            "(%u frames at the cap), %u cutout of %llu (%u frames at the cap), %u with temporal history",
@@ -864,14 +892,45 @@ static void gi_buffers(VkCommandBuffer cb, RtaoFrame *frame) {
     RtBuffer *gi[] = {&frame->bounce, &frame->bounce_history, &frame->bounce_resolved};
     unsigned want = game_rtao.temporal ? 3 : 1;
     for (unsigned k = 0; k < want; k++) {
-        if (rt_buffer(c, gi[k], 4 * frame->occlusion_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0) != VK_SUCCESS) {
+        if (rt_buffer(c, gi[k], 4 * frame->occlusion_bytes,
+                      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, 0) != VK_SUCCESS) {
             gi_buffers_free(c, frame);
             return;
         }
+    }
+    // Record clears only after all allocations succeed.
+    for (unsigned k = 0; k < want; k++) {
         vkCmdFillBuffer(cb, gi[k]->buffer, 0, VK_WHOLE_SIZE, 0);
     }
     rt_barrier(cb, VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+}
+
+// Transform feedback can leave holes in a draw's reserved slots. Start every slot at zero once,
+// then clear just the two prefixes the previous use could have written. Both capture and conversion
+// stay inside those prefixes, so the tails are still zero even when the next scene grows.
+static unsigned clear_capture(VkCommandBuffer cb, const RtaoFrame *frame) {
+    unsigned fills = 0;
+    const VkDeviceSize stride = 3 * CAPTURE_STRIDE;
+    if (!frame->fence) {
+        vkCmdFillBuffer(cb, frame->capture.buffer, 0, VK_WHOLE_SIZE, 0);
+        fills++;
+    } else {
+        if (frame->triangles) {
+            vkCmdFillBuffer(cb, frame->capture.buffer, 0, frame->triangles * stride, 0);
+            fills++;
+        }
+        if (frame->cutout) {
+            vkCmdFillBuffer(cb, frame->capture.buffer, RTAO_FRAME_TRIANGLES * stride, frame->cutout * stride, 0);
+            fills++;
+        }
+    }
+    if (!fills) return 0;
+    rt_barrier(cb, VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+               VK_PIPELINE_STAGE_2_TRANSFORM_FEEDBACK_BIT_EXT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+               VK_ACCESS_2_TRANSFORM_FEEDBACK_WRITE_BIT_EXT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
+               VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+    return fills + 1;
 }
 
 void vk_rtao_begin_pass(VkExec *ex) {
@@ -918,6 +977,8 @@ void vk_rtao_begin_pass(VkExec *ex) {
         gi_buffers_free(c, frame);   // sized for the old scene
     }
     if (game_rtao.gi > 0 && !frame->bounce.buffer) gi_buffers(ex->cb, frame);
+    ex->recorded += clear_capture(ex->cb, frame);
+    frame->camera_ok = 0;
     frame->history_ok = 0;   // until this frame's temporal pass writes it
     frame->triangles = frame->cutout = 0;
     frame->wanted = frame->wanted_cutout = 0;
@@ -929,12 +990,21 @@ void vk_rtao_begin_pass(VkExec *ex) {
     frame->ngbuf = frame->passes = 0;
     if (game_rtao.gi > 0) gbuffer_note(frame, ex, scene);
     game_rtao.active = frame;
-    vkCmdFillBuffer(ex->cb, frame->capture.buffer, 0, VK_WHOLE_SIZE, 0);
-    rt_barrier(ex->cb, VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-               VK_PIPELINE_STAGE_2_TRANSFORM_FEEDBACK_BIT_EXT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-               VK_ACCESS_2_TRANSFORM_FEEDBACK_WRITE_BIT_EXT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
-    ex->recorded += 2;
     ex->rtao_geometry = 1;
+}
+
+// The vertex camera block begins with three orthonormal rows and a translation. Reject other uniform
+// blocks of the same size and non-finite transforms before they can contaminate later frames.
+static int valid_view(const float v[12]) {
+    for (int i = 0; i < 12; i++)
+        if (!isfinite(v[i])) return 0;
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j <= i; j++) {
+            float dot = 0;
+            for (int k = 0; k < 3; k++) dot += v[4 * i + k] * v[4 * j + k];
+            if (fabsf(dot - (i == j)) > 0.01f) return 0;
+        }
+    return 1;
 }
 
 // Opaque draws fill slots from 0, cutout draws the region after RTAO_FRAME_TRIANGLES (scene_rays_create's layout).
@@ -947,6 +1017,18 @@ static int game_capture_begin(VkExec *ex, VkViewport viewport, uint64_t triangle
     if (*used == capacity) return 0;
     if (!frame->triangles && !frame->cutout) frame->viewport = viewport;
     if (memcmp(&frame->viewport, &viewport, sizeof viewport)) return 0;
+    // Keep the submit-time camera from the geometry we trace, even with no upscaler or frame generation.
+    // The uniform snapshot need not survive until the shadow pre-pass in a later submission.
+    if (game_rtao.temporal && !frame->camera_ok) {
+        const p_bind_buf *b = &ex->ubo[0][1];
+        if (b->addr && b->size == 0x940) {
+            const uint8_t *rows = vk_usnap_bytes(b->addr, sizeof frame->view);
+            if (rows) {
+                memcpy(frame->view, rows, sizeof frame->view);
+                frame->camera_ok = valid_view(frame->view);
+            }
+        }
+    }
     uint32_t available = capacity - *used;
     if (available > RTAO_DRAW_TRIANGLES) available = RTAO_DRAW_TRIANGLES;
     uint32_t slots = triangles < available ? (uint32_t)triangles : available;
@@ -959,7 +1041,7 @@ static int game_capture_begin(VkExec *ex, VkViewport viewport, uint64_t triangle
 }
 
 // Inverts the affine view matrix v (world to view, three rows of four) and composes last frame's with it: rel takes a
-// position in this frame's view space to last frame's. 0: v is singular.
+// position in this frame's view space to last frame's. Reject singular transforms and discontinuous motion.
 static int view_to_view(const float last[12], const float v[12], float rel[3][4]) {
     double r[3][3], t[3], inv[3][4];
     for (int i = 0; i < 3; i++) {
@@ -982,25 +1064,30 @@ static int view_to_view(const float last[12], const float v[12], float rel[3][4]
             if (j == 3) x += last[i * 4 + 3];
             rel[i][j] = (float)x;
         }
-    return 1;
+    // Ignore camera cuts and teleports. The rotation trace is 1 + 2*cos(angle).
+    float travel2 = 0.0f;
+    for (int i = 0; i < 3; i++) travel2 += rel[i][3] * rel[i][3];
+    return travel2 < 25.0f && rel[0][0] + rel[1][1] + rel[2][2] > 2.0f;
 }
 
 // rtao_temporal.comp over this frame's rays into frame->history and frame->resolved; last: the frame whose history it
 // reads, NULL to start over.
-static void record_temporal(VkCommandBuffer cb, RtaoFrame *frame, const RtaoFrame *last, const RtaoRenderParams *render,
+static int record_temporal(VkCommandBuffer cb, RtaoFrame *frame, const RtaoFrame *last, const RtaoRenderParams *render,
                             const float view[12], VkDescriptorImageInfo depth, int gi) {
     RtaoTemporalParams params = {0};
     memcpy(params.projection, render->projection, sizeof params.projection);
     memcpy(params.viewport, render->viewport, sizeof params.viewport);
     memcpy(params.size, render->size, sizeof params.size);
     memcpy(params.offset, render->offset, sizeof params.offset);
-    if (last && view_to_view(last->view, view, params.rel)) {
-        memcpy(params.last, last->projection, sizeof params.last);
-        params.flags[0] = 1.0f;
-    }
+    const int resume = last && view_to_view(last->view, view, params.rel);
+    params.projection[3] = (float)gi;
+    params.size[2] = (float)resume;
+    params.offset[2] = (float)game_rtao.denoise;
+    if (resume) memcpy(params.last, last->projection, sizeof params.last);
     VkDescriptorBufferInfo current = {frame->occlusion.buffer, 0, frame->occlusion_bytes};
-    VkDescriptorBufferInfo past = last ? (VkDescriptorBufferInfo){last->history.buffer, 0, 4 * frame->occlusion_bytes}
-                                       : (VkDescriptorBufferInfo){frame->history.buffer, 0, 4 * frame->occlusion_bytes};
+    // Slots retain their largest allocation across resizes, even at identical current dimensions.
+    const RtaoFrame *source = resume ? last : frame;
+    VkDescriptorBufferInfo past = {source->history.buffer, 0, 4 * source->occlusion_bytes};
     VkDescriptorBufferInfo next = {frame->history.buffer, 0, 4 * frame->occlusion_bytes};
     VkDescriptorBufferInfo resolved = {frame->resolved.buffer, 0, frame->occlusion_bytes};
     // RTGI's bounce light; without it the shader reads none of these, and the occlusion history stands in.
@@ -1008,8 +1095,7 @@ static void record_temporal(VkCommandBuffer cb, RtaoFrame *frame, const RtaoFram
     VkDescriptorBufferInfo light[4] = {next, next, next, next};
     if (gi) {
         light[0] = (VkDescriptorBufferInfo){frame->bounce.buffer, 0, light_bytes};
-        light[1] = (VkDescriptorBufferInfo){(last && last->bounce_history.buffer ? last : frame)->bounce_history.buffer, 0,
-                                            light_bytes};
+        light[1] = (VkDescriptorBufferInfo){source->bounce_history.buffer, 0, 4 * source->occlusion_bytes};
         light[2] = (VkDescriptorBufferInfo){frame->bounce_history.buffer, 0, light_bytes};
         light[3] = (VkDescriptorBufferInfo){frame->bounce_resolved.buffer, 0, light_bytes};
     }
@@ -1028,9 +1114,6 @@ static void record_temporal(VkCommandBuffer cb, RtaoFrame *frame, const RtaoFram
         {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = frame->temporal.set, .dstBinding = 5,
          .descriptorCount = 4, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = light},
     };
-    if (!last) params.flags[0] = 0.0f;
-    params.flags[1] = (float)game_rtao.denoise;
-    params.flags[2] = gi ? 1.0f : 0.0f;
     vkUpdateDescriptorSets(vk_ctx()->device, sizeof writes / sizeof writes[0], writes, 0, NULL);
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, frame->temporal.pipeline);
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, frame->temporal.layout, 0, 1, &frame->temporal.set, 0, NULL);
@@ -1038,6 +1121,7 @@ static void record_temporal(VkCommandBuffer cb, RtaoFrame *frame, const RtaoFram
     vkCmdDispatch(cb, (frame->width + 15) / 16, (frame->height + 15) / 16, 1);
     rt_barrier(cb, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
+    return resume;
 }
 
 int vk_rtao_debug(void) { return game_rtao.debug; }
@@ -1063,14 +1147,16 @@ int vk_rtao_render(VkExec *ex, const VkExecJob *job, VkImageView in, VkImageView
         return 0;
     }
     const SceneCompute *trace = &frame->rays.trace;
-    // Temporal history needs this frame's camera (vk_dlaa_scene_view: DLSS or frame generation follows the scene). It
-    // reads last frame's when that one is the same size and had a camera too; otherwise it starts over here.
     float view[12];
-    const int temporal = game_rtao.temporal && frame->temporal.pipeline && frame->history.buffer &&
-                         game_rtao.debug != 2 && vk_dlaa_scene_view(view);
-    const RtaoFrame *last = game_rtao.last;
+    int temporal = game_rtao.temporal && frame->temporal.pipeline && frame->history.buffer && game_rtao.debug != 2;
+    if (temporal && !(vk_dlaa_scene_view(view) && valid_view(view))) {
+        temporal = frame->camera_ok;
+        if (temporal) memcpy(view, frame->view, sizeof view);
+    }
+    RtaoFrame *last = game_rtao.last;
     const int resume = temporal && last && last != frame && last->history_ok && last->width == frame->width &&
-                       last->height == frame->height && !memcmp(&last->viewport, &frame->viewport, sizeof last->viewport);
+                       last->height == frame->height && last->radius == job->pc[15] &&
+                       !memcmp(&last->viewport, &frame->viewport, sizeof last->viewport);
     VkDescriptorImageInfo depth = {game_rtao.sampler, in, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorImageInfo color = {VK_NULL_HANDLE, out, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorBufferInfo occlusion = {frame->occlusion.buffer, 0, frame->occlusion_bytes};
@@ -1151,12 +1237,18 @@ int vk_rtao_render(VkExec *ex, const VkExecJob *job, VkImageView in, VkImageView
     vkCmdDispatch(cb, (frame->width + 15) / 16, (frame->height + 15) / 16, 1);
     rt_barrier(cb, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
-    if (temporal) record_temporal(cb, frame, resume ? last : NULL, &params, view, depth, gi);
+    frame->gi_history = temporal && gi;
+    if (temporal && record_temporal(cb, frame, resume && (!gi || last->gi_history) ? last : NULL, &params, view, depth, gi)) {
+        // A resize must not free the previous slot's history while this submission is reading it.
+        last->fence = ex->fence;
+        if (world) game_rtao.history_frames++;
+    }
     if (timings) vkCmdWriteTimestamp2(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, timings, 2);
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, composite->pipeline);
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, composite->layout, 0, 1, &composite->set, 0, NULL);
     vkCmdPushConstants(cb, composite->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof params, &params);
-    vkCmdDispatch(cb, (frame->width + 7) / 8, (frame->height + 7) / 8, 1);
+    const VkExecTarget *target = job->native_ao ? &job->sun : &job->scene;
+    vkCmdDispatch(cb, (target->width + 7) / 8, (target->height + 7) / 8, 1);
     rt_barrier(cb, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
                VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
     if (timings) {
@@ -1164,7 +1256,7 @@ int vk_rtao_render(VkExec *ex, const VkExecJob *job, VkImageView in, VkImageView
         frame->timestamps_pending = 1;
         ex->recorded += 5;
     }
-    vk_texture_storage_written(job->native_ao ? job->sun.img : job->scene.img);
+    vk_texture_storage_written(target->img);
     vk_exec_draw_compute_dirty(ex);
     ex->recorded += 20;
     frame->fence = ex->fence;
@@ -1172,15 +1264,15 @@ int vk_rtao_render(VkExec *ex, const VkExecJob *job, VkImageView in, VkImageView
     if (world && !game_rtao.world_composites) {
         rt_log("vk: RTAO composited %u opaque and %u cutout triangles at %ux%u (%s)", frame->triangles, frame->cutout,
                frame->width, frame->height,
-               fp16 ? "RGBA16F" : "R11G11B10F");
+               job->native_ao ? "into the game's SSAO target" : fp16 ? "over the RGBA16F scene" : "over the R11G11B10F scene");
     }
     frame->history_ok = temporal;
     if (temporal) {
+        frame->radius = pc[15];
         memcpy(frame->view, view, sizeof view);
         frame->projection[0] = pc[0], frame->projection[1] = pc[1], frame->projection[2] = pc[12], frame->projection[3] = pc[13];
     }
     game_rtao.last = frame;
-    if (world && resume) game_rtao.history_frames++;
     if (world && gi) game_rtao.gi_frames++;
     if (world) {
         game_rtao.world_composites++;
@@ -1360,7 +1452,7 @@ void vk_rtao_capture_pass_end(VkExec *ex) {
     vkCmdPipelineBarrier2(ex->cb, &dep);
     VkCtx *c = vk_ctx();
     if (c->has_ray_query && cap->triangles) {
-        VkResult r = scene_rays_create(c, &cap->rays, cap->vertices.buffer, cap->triangles, 0, 1);
+        VkResult r = scene_rays_create(c, &cap->rays, cap->vertices.buffer, cap->triangles, 0, 1, NULL);
         if (r == VK_SUCCESS) {
             const VkViewport *v = &cap->viewport;
             const SceneRayParams params = {{v->x, v->y, v->width, v->height}, cap->width, cap->height, cap->triangles};
@@ -1412,7 +1504,7 @@ static VkResult run_probe(VkCtx *c, const RtCommands *rt, PFN_vkCmdPushDescripto
         CHECK(capture_create(c, &cap));
         CHECK(rt_buffer(c, &depth, CAPTURE_EDGE * CAPTURE_EDGE * sizeof(float), VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                         VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT));
-        CHECK(scene_rays_create(c, &scene_rays, vertices.buffer, capture_slots, 0, 1));
+        CHECK(scene_rays_create(c, &scene_rays, vertices.buffer, capture_slots, 0, 1, NULL));
     } else {
         memcpy(vertices.mapped, triangle, sizeof triangle);
         CHECK(vmaFlushAllocation(c->vma, vertices.allocation, 0, VK_WHOLE_SIZE));
@@ -1422,7 +1514,7 @@ static VkResult run_probe(VkCtx *c, const RtCommands *rt, PFN_vkCmdPushDescripto
         .geometry.triangles = {.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR,
           .vertexFormat = VK_FORMAT_R32G32B32_SFLOAT, .vertexData.deviceAddress = buffer_address(c, vertices.buffer),
           .vertexStride = sizeof triangle[0], .maxVertex = 2, .indexType = VK_INDEX_TYPE_NONE_KHR}};
-    CHECK(rt_acceleration(c, rt, &blas, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, &mesh, align, 1));
+    CHECK(rt_acceleration(c, rt, &blas, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, &mesh, align, 1, NULL));
     VkAccelerationStructureDeviceAddressInfoKHR blas_info = {.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR,
                                                             .accelerationStructure = blas.handle};
     const VkAccelerationStructureInstanceKHR instance = {
@@ -1436,7 +1528,7 @@ static VkResult run_probe(VkCtx *c, const RtCommands *rt, PFN_vkCmdPushDescripto
         .geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR,
         .geometry.instances = {.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR,
                                .data.deviceAddress = buffer_address(c, instances.buffer)}};
-    CHECK(rt_acceleration(c, rt, &tlas, VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, &scene, align, 1));
+    CHECK(rt_acceleration(c, rt, &tlas, VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, &scene, align, 1, NULL));
     const VkDeviceSize result_bytes = 4 * sizeof *results;
     CHECK(rt_buffer(c, &output, result_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT));
 
