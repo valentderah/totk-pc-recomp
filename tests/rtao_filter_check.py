@@ -18,9 +18,9 @@ def shader(ctx, name, defines=""):
     return ctx.compute_shader(src.replace("#version 450", "#version 450\n" + defines))
 
 
-def inputs(ctx, depth, ao, extra, size_z=1, offset_z=0):
+def inputs(ctx, depth, ao, extra, size_z=1, offset_z=0, gi=False):
     h, w = depth.shape
-    params = np.array([[1, 1, 100, 0], [0, 0, w, h], [w, h, size_z, 0], [0, 0, offset_z, 0], *extra], "f4")
+    params = np.array([[1, 1, 100, int(gi)], [0, 0, w, h], [w, h, size_z, 0], [0, 0, offset_z, 0], *extra], "f4")
     ctx.buffer(params).bind_to_uniform_block(0)
     return ctx.texture((w, h), 1, (depth / 100).astype("f4"), dtype="f4"), ctx.buffer(ao.astype("f4"))
 
@@ -150,9 +150,48 @@ def check_layers(ctx):
     print("Foliage overlap, separated layers and 24 candidate orders passed")
 
 
+def check_bounce(ctx):
+    # A flat wall with neutral albedo and constant indirect light. Exercise the real
+    # temporal and composite shaders, including the first frame with invalid history.
+    h, w = 19, 31
+    depth = np.full((h, w), 10.0)
+    ao = np.full(((h + 1) // 2, (w + 1) // 2), 0.25, "f4")
+    light = np.full((*ao.shape, 4), [0.5, 0.25, 0.125, 0], "f4")
+    extra = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [1, 1, 0, 0]]
+    z, samples = inputs(ctx, depth, ao, extra, size_z=0, gi=True)
+    z.use(0)
+    samples.bind_to_storage_buffer(1)
+    buffers = [ctx.buffer(np.zeros_like(light)) for _ in range(7)]
+    buffers[3].write(light)
+    for binding, buf in enumerate(buffers, 2):
+        buf.bind_to_storage_buffer(binding)
+    shader(ctx, "temporal").run(2, 2)
+    ctx.memory_barrier()
+    for buf in buffers[-2:]:
+        np.testing.assert_allclose(np.frombuffer(buf.read(), "f4").reshape(light.shape), light)
+
+    comp = shader(ctx, "composite", "#define SCENE_FORMAT rgba32f")
+    albedo = ctx.texture((w, h), 4, np.full((h, w, 4), 0.5, "f4"), dtype="f4")
+    albedo.use(4)
+    buffers[-1].bind_to_storage_buffer(3)
+    for strength in (0, 1):
+        z, samples = inputs(ctx, depth, ao, [[8, 0, 0, 0], [strength, 0, 0, 0]])
+        z.use(1)
+        samples.bind_to_storage_buffer(2)
+        scene = np.ones((h, w, 4), "f4")
+        target = ctx.texture((w, h), 4, scene, dtype="f4")
+        target.bind_to_image(0)
+        comp.run((w + 7) // 8, (h + 7) // 8)
+        ctx.memory_barrier()
+        scene[:, :, :3] = 0.75 + strength * 0.5 * light[0, 0, :3]
+        np.testing.assert_allclose(np.frombuffer(target.read(), "f4").reshape(scene.shape), scene, atol=1e-5)
+    print("RTGI first-frame history, bounce strength and alpha preservation passed")
+
+
 def main():
     ctx = moderngl.create_standalone_context(require=450)
     ctx.gc_mode = "context_gc"
+    check_bounce(ctx)
     comp = shader(ctx, "composite", "#define SCENE_FORMAT rgba8\n#define NATIVE_AO 1")
     temp = shader(ctx, "temporal")
     # Non-multiple workgroup sizes exercise the dispatch bounds at both resolutions.
