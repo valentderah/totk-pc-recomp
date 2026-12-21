@@ -54,9 +54,9 @@ bool opt_choice_list(const char *key, UiTextId label, const char *const *values,
 bool opt_button(const char *id, UiTextId label, UiTextId desc, const char *value = "");
 // A row whose label, value, note (under the value) and description are text, not catalog ids: a mod's folder name.
 // Returns 2 (A / click), -1 / +1 (left / right), 3 / 4 (move up / down: the top / left face buttons, Ctrl+Up /
-// Ctrl+Down, the drawn arrows; movable rows only) or 0.
+// Ctrl+Down, the drawn arrows; movable rows only) or 0. arrows: a stepper, < value >.
 int opt_text_row(const char *id, const char *label, const char *value, const char *note, const char *desc,
-                 bool movable);
+                 bool movable, bool arrows = false);
 // Rows and text that are not settings of the cfg table: a label and description of the caller's own (the cheats of
 // the cheat files). opt_toggle_text shows on / off (value: shown instead, NULL for On / Off) and returns true on A, a
 // click, left or right; the caller changes its state. id: unique on the page, the environment check uses it.
