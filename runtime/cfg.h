@@ -73,8 +73,8 @@ double cfg_double(const char *name);
 int cfg_bool(const char *name);
 // Whether to consume the overlay chord; only "none" (case-insensitive) disables it.
 int cfg_perf_overlay_pad_enabled(void);
-// The 3D scene upscaler the settings name now: "off", "dlss", "fsr3" or "fsr4" (scene_upscaler; without it dlaa = 1 is
-// "dlss").
+// The 3D scene upscaler the settings name now: "off", "dlss", "fsr3", "fsr4", "xess" or "vesta"
+// (scene_upscaler; without it dlaa = 1 is "dlss").
 // The engine in use is the one named at start (vk_dlaa.c vk_upscaler_engine).
 const char *cfg_scene_upscaler(void);
 // vk_dlaa.c, the 3D scene upscaler (scene_upscaler): the engine picked at start (UPSCALER_*),
@@ -84,7 +84,9 @@ const char *cfg_scene_upscaler(void);
 // UPSCALER_XESS is Intel's XeSS from its XeSS SDK library (vk_xess.c). The SDK's Vulkan API (xess_vk.h) is cross-
 // platform, but Intel ships only a Windows libxess.dll today; no native libxess.so exists (intel/xess#71), so XeSS
 // reports UPSCALER_MISSING_OS on Linux until Intel publishes one. On Windows it runs on any recent Arc/NVIDIA/AMD GPU.
-enum { UPSCALER_OFF, UPSCALER_DLSS, UPSCALER_FSR3, UPSCALER_FSR4, UPSCALER_XESS };
+// UPSCALER_VESTA is VestaSR (vk_vesta.c): a FidelityFX API provider of the FSR 3.1 SDK era, next to the executable
+// (amd_fidelityfx_vk.dll on Windows, libamd_fidelityfx_vk.so on Linux).
+enum { UPSCALER_OFF, UPSCALER_DLSS, UPSCALER_FSR3, UPSCALER_FSR4, UPSCALER_XESS, UPSCALER_VESTA };
 enum { UPSCALER_MISSING_GPU = 1, UPSCALER_MISSING_DLL, UPSCALER_MISSING_OS };
 int vk_upscaler_engine(void);
 int vk_upscaler_on(void);

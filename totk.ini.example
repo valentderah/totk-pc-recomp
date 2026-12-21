@@ -381,12 +381,18 @@
 # libraries offer it for, with amd_fidelityfx_loader_vk.dll and amd_fidelityfx_upscaler_vk.dll next to totk.exe, which
 # the setup downloads; without FSR 4 for the GPU the log says so and the scene upscaler is off) or xess (Intel XeSS,
 # Windows only, with Intel's libxess.dll next to totk.exe: taken from the Intel XeSS SDK or a game's XeSS runtime; an
-# Intel GPU or another one through XeSS's DP4a path). FSR below native (dlss =
+# Intel GPU or another one through XeSS's DP4a path) or vesta (VestaSR, with its FidelityFX API provider next to totk:
+# amd_fidelityfx_vk.dll on Windows, libamd_fidelityfx_vk.so on Linux; from github.com/aldoeliacim/VestaSR). FSR below
+# native (dlss =
 # quality and down) pays where the GPU limits the frame rate: integrated GPUs, weak cards, 4K output; where the CPU
 # limits it, its own GPU and CPU time make the game slower. An engine that cannot run here leaves the game's own scaling
 # in place. The HUD is drawn after it, at the output size, and is not touched. The present's upscaler and sharpness
 # below still scale the game image to the window. Frame generation (frame_gen) interpolates the upscaled picture with
 # fsr3 and fsr4 and stays off with dlss. Read at start. Without this line, dlaa = 1 (the older switch) means dlss.
+# scene_upscaler = vesta
+# VestaSR (github.com/aldoeliacim/VestaSR): needs its FidelityFX API provider next to totk (amd_fidelityfx_vk.dll on
+# Windows, libamd_fidelityfx_vk.so on Linux; v0.1.0 or later). Without the library the setting falls back to off and
+# says why. Restart the game to change it.
 # scene_upscaler = off
 # The older DLSS switch, read only when scene_upscaler is not set: 1 is scene_upscaler = dlss.
 # dlaa = 0
