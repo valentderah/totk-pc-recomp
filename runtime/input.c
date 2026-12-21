@@ -456,7 +456,9 @@ static float mouse_sens_get(void) {
 // Only the keyboard is scaled: the gamepad's axes and the mouse camera sample their own values.
 static int walk_key = KEY_NONE;        // TOTK_WALK_KEY as a KEY_*, KEY_NONE = off; live (cfg_version)
 static float walk_scale = 0.51f;       // TOTK_WALK_SCALE, 0.2 to 0.9; live (cfg_version)
-static unsigned walk_seen = ~0u;
+static InputZlToggle zl_toggle;
+static int toggle_zl;
+static unsigned keyboard_options_seen = ~0u;
 
 // The ini takes the key names the Controls tab writes; a hand-written line may spell them in any case.
 static int name_matches(const char *name, const char *key) {
@@ -469,10 +471,12 @@ static int name_matches(const char *name, const char *key) {
     return *name == *key;
 }
 
-static void walk_get(void) {
+static void keyboard_options_get(void) {
     unsigned ver = cfg_version();
-    if (ver == walk_seen) return;
-    walk_seen = ver;
+    if (ver == keyboard_options_seen) return;
+    keyboard_options_seen = ver;
+    toggle_zl = cfg_bool("TOTK_TOGGLE_ZL");
+    zl_toggle.latched = 0;   // a live remap must not leave a button held
     const char *name = cfg_value("TOTK_WALK_KEY");   // "none" (the default) turns the key off
     int key = KEY_NONE;
     if (*name && !name_matches(name, "none")) {
@@ -1436,9 +1440,12 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
             keyboard_items = !cap && !g_menu && !g_block && mouse_sens_get() == 0 && !gameplay_tweaks_capture_needed();
             if (keyboard_items || (cap && !g_menu && !g_block)) gameplay_tweaks_prepare_keys(down, b);
             else gameplay_tweaks_reset();
-            b |= input_map_buttons(down);
+            keyboard_options_get();
+            // Toggle only mapped keyboard/mouse input, after dialogue remapping and before merging the pad.
+            int active = toggle_zl && !pad_used && !g_menu && !g_block && (cap || keyboard_items) &&
+                         !menu_cursor_menu() && !menu_cursor_map() && !menu_cursor_dialogue() && !quicksave_busy();
+            b |= input_toggle_zl(&zl_toggle, input_map_buttons(down), active, capture);
             int32_t k[2];
-            walk_get();
             int walk = walk_key != KEY_NONE && down[walk_key];
             input_map_stick(down, 0, k);
             if (walk) k[0] = (int32_t)(k[0] * walk_scale), k[1] = (int32_t)(k[1] * walk_scale);
@@ -1470,6 +1477,8 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
             prompts_switch_mouse(&psw, delta, now_ns);
         } else {
             prompts_switch_keys_lost(&psw);
+            zl_toggle.latched = 0;
+            zl_toggle.held = 1;   // require a release after focus returns
         }
         prompts_publish(pad_layout);
         // A press or a full-way stick on the pad wins over keys held in the same poll: the player picked it up

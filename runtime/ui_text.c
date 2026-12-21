@@ -433,6 +433,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_WALK_KEY_DESC] = "Hold it to tilt the keyboard's sticks part of the way, so the keyboard walks instead of "
                               "runs. The walk scale sets how far. A controller and the mouse are not affected.",
     [UI_MENU_WALK_KEY_TAKEN] = "also %s",
+    [UI_MENU_TOGGLE_ZL] = "Toggle ZL",
+    [UI_MENU_TOGGLE_ZL_DESC] = "Press the keyboard or mouse binding for ZL once to hold it and again to release it. Gamepad controls stay the same.",
     [UI_MENU_WALK_SCALE] = "Walk scale",
     [UI_MENU_WALK_SCALE_DESC] = "The tilt the keyboard's sticks get while the walk key is held. Half is a walk, the "
                                 "full tilt a run.",
@@ -1165,6 +1167,8 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_WALK_KEY_DESC] = "Удерживайте: стики клавиатуры отклоняются частично, и персонаж идёт, а не бежит. "
                               "Насколько — задаёт сила шага. Контроллер и мышь не затрагиваются.",
     [UI_MENU_WALK_KEY_TAKEN] = "также %s",
+    [UI_MENU_TOGGLE_ZL] = "Переключение ZL",
+    [UI_MENU_TOGGLE_ZL_DESC] = "Нажмите клавишу или кнопку мыши для ZL один раз, чтобы зажать ZL, и ещё раз, чтобы отпустить. Управление геймпадом не меняется.",
     [UI_MENU_WALK_SCALE] = "Сила шага",
     [UI_MENU_WALK_SCALE_DESC] = "Отклонение стиков клавиатуры при удержании клавиши шага. Половина — шаг, полное "
                                 "отклонение — бег.",
@@ -2063,6 +2067,8 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_WALK_KEY_DESC] = "Segure para inclinar os analógicos do teclado só em parte, assim o teclado anda em vez "
                               "de correr. A intensidade do andar define quanto. Controle e mouse não são afetados.",
     [UI_MENU_WALK_KEY_TAKEN] = "também %s",
+    [UI_MENU_TOGGLE_ZL] = "Alternar ZL",
+    [UI_MENU_TOGGLE_ZL_DESC] = "Pressione a tecla ou o botão do mouse atribuído a ZL uma vez para segurar e outra para soltar. O controle continua igual.",
     [UI_MENU_WALK_SCALE] = "Intensidade do andar",
     [UI_MENU_WALK_SCALE_DESC] = "A inclinação dos analógicos do teclado enquanto a tecla de andar está segura. Metade "
                                 "é andar, a inclinação total é correr.",
@@ -2926,6 +2932,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_WALK_KEY] = "步行键",
     [UI_MENU_WALK_KEY_DESC] = "按住时键盘模拟的摇杆只推到一部分，使键盘操作走路而不是奔跑。推动幅度由步行幅度决定。手柄和鼠标不受影响。",
     [UI_MENU_WALK_KEY_TAKEN] = "同时为 %s",
+    [UI_MENU_TOGGLE_ZL] = "切换 ZL",
+    [UI_MENU_TOGGLE_ZL_DESC] = "按一下绑定到 ZL 的键盘按键或鼠标按钮即可保持按住，再按一下松开。手柄操作不变。",
     [UI_MENU_WALK_SCALE] = "步行幅度",
     [UI_MENU_WALK_SCALE_DESC] = "按住步行键时键盘摇杆的推动幅度。一半为走路，推满为奔跑。",
     [UI_MENU_FREECAM] = "自由镜头",
@@ -3591,6 +3599,8 @@ static const char *const text_de[UI_TEXT_COUNT] = {
                               "geht statt rennt. Der Geh-Anteil legt fest, wie weit. Controller und Maus sind nicht "
                               "betroffen.",
     [UI_MENU_WALK_KEY_TAKEN] = "auch %s",
+    [UI_MENU_TOGGLE_ZL] = "ZL umschalten",
+    [UI_MENU_TOGGLE_ZL_DESC] = "Die zugewiesene Tastatur- oder Maustaste einmal drücken, um ZL zu halten, und erneut, um loszulassen. Die Gamepad-Steuerung bleibt unverändert.",
     [UI_MENU_WALK_SCALE] = "Geh-Anteil",
     [UI_MENU_WALK_SCALE_DESC] = "Die Neigung der Tastatur-Sticks, solange die Gehen-Taste gehalten wird. Die Hälfte "
                                 "ist Gehen, volle Neigung Rennen.",
@@ -4582,6 +4592,8 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
                               "marche au lieu de courir. Le facteur de marche fixe de combien. La manette et la "
                               "souris ne sont pas concernées.",
     [UI_MENU_WALK_KEY_TAKEN] = "aussi %s",
+    [UI_MENU_TOGGLE_ZL] = "Basculer ZL",
+    [UI_MENU_TOGGLE_ZL_DESC] = "Appuyez une fois sur la touche ou le bouton de souris associé à ZL pour maintenir ZL, puis à nouveau pour relâcher. La manette reste inchangée.",
     [UI_MENU_WALK_SCALE] = "Facteur de marche",
     [UI_MENU_WALK_SCALE_DESC] = "L'inclinaison des sticks du clavier pendant que la touche de marche est maintenue. "
                                 "La moitié est une marche, l'inclinaison complète une course.",
@@ -5578,6 +5590,8 @@ static const char *const text_es[UI_TEXT_COUNT] = {
                               "teclado camine en lugar de correr. La escala de caminar fija cuánto. El mando y el "
                               "ratón no se ven afectados.",
     [UI_MENU_WALK_KEY_TAKEN] = "también %s",
+    [UI_MENU_TOGGLE_ZL] = "Alternar ZL",
+    [UI_MENU_TOGGLE_ZL_DESC] = "Pulsa una vez la tecla o el botón del ratón asignado a ZL para mantenerlo pulsado y otra vez para soltarlo. El mando sigue igual.",
     [UI_MENU_WALK_SCALE] = "Escala de caminar",
     [UI_MENU_WALK_SCALE_DESC] = "La inclinación de los sticks del teclado mientras se mantiene la tecla de caminar. "
                                 "La mitad es caminar, la inclinación completa correr.",
@@ -6569,6 +6583,8 @@ static const char *const text_it[UI_TEXT_COUNT] = {
                               "tastiera cammina invece di correre. La scala di camminata stabilisce quanto. "
                               "Controller e mouse non sono coinvolti.",
     [UI_MENU_WALK_KEY_TAKEN] = "anche %s",
+    [UI_MENU_TOGGLE_ZL] = "Attiva/disattiva ZL",
+    [UI_MENU_TOGGLE_ZL_DESC] = "Premi il tasto della tastiera o del mouse assegnato a ZL per tenerlo premuto e premilo di nuovo per rilasciarlo. I comandi del controller restano invariati.",
     [UI_MENU_WALK_SCALE] = "Scala di camminata",
     [UI_MENU_WALK_SCALE_DESC] = "L'inclinazione delle levette della tastiera mentre il tasto camminata è premuto. "
                                 "Metà è camminare, l'inclinazione completa correre.",
@@ -7551,6 +7567,8 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
                               "zodat het toetsenbord loopt in plaats van rent. De loopschaal bepaalt hoeveel. "
                               "Controller en muis worden niet beïnvloed.",
     [UI_MENU_WALK_KEY_TAKEN] = "ook %s",
+    [UI_MENU_TOGGLE_ZL] = "ZL in- en uitschakelen",
+    [UI_MENU_TOGGLE_ZL_DESC] = "Druk één keer op de toets of muisknop voor ZL om ZL vast te houden en nogmaals om los te laten. De controller blijft hetzelfde werken.",
     [UI_MENU_WALK_SCALE] = "Loopschaal",
     [UI_MENU_WALK_SCALE_DESC] = "De kanteling van de toetsenbordsticks zolang de looptoets wordt ingedrukt. De helft "
                                 "is lopen, volledig kantelen rennen.",
@@ -8432,6 +8450,8 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_WALK_KEY] = "歩きキー",
     [UI_MENU_WALK_KEY_DESC] = "押している間、キーボードのスティック入力を途中までだけ傾け、走らずに歩くようにします。どれだけ傾けるかは歩きの度合いで決めます。コントローラーとマウスには影響しません。",
     [UI_MENU_WALK_KEY_TAKEN] = "%s にも割り当て",
+    [UI_MENU_TOGGLE_ZL] = "ZLの切り替え",
+    [UI_MENU_TOGGLE_ZL_DESC] = "ZLに割り当てたキーまたはマウスボタンを1回押すと押したままになり、もう1回押すと解除されます。コントローラーの操作は変わりません。",
     [UI_MENU_WALK_SCALE] = "歩きの度合い",
     [UI_MENU_WALK_SCALE_DESC] = "歩きキーを押している間のキーボードのスティックの傾きです。半分で歩き、いっぱいで走りです。",
     [UI_MENU_FREECAM] = "フリーカメラ",
@@ -9255,6 +9275,8 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_WALK_KEY] = "걷기 키",
     [UI_MENU_WALK_KEY_DESC] = "누르고 있는 동안 키보드 스틱 입력을 일부만 기울여 뛰지 않고 걷게 합니다. 얼마나 기울일지는 걷기 정도로 정합니다. 컨트롤러와 마우스에는 영향이 없습니다.",
     [UI_MENU_WALK_KEY_TAKEN] = "%s에도 지정됨",
+    [UI_MENU_TOGGLE_ZL] = "ZL 전환",
+    [UI_MENU_TOGGLE_ZL_DESC] = "ZL에 지정한 키나 마우스 버튼을 한 번 누르면 누른 상태가 유지되고 다시 누르면 해제됩니다. 게임패드 조작은 바뀌지 않습니다.",
     [UI_MENU_WALK_SCALE] = "걷기 정도",
     [UI_MENU_WALK_SCALE_DESC] = "걷기 키를 누르고 있는 동안 키보드 스틱의 기울기입니다. 절반이면 걷기, 끝까지면 달리기입니다.",
     [UI_MENU_FREECAM] = "자유 카메라",
@@ -10055,6 +10077,8 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
     [UI_MENU_WALK_KEY_DESC] = "Giữ nó để nghiêng các cần của bàn phím một phần, để bàn phím đi bộ thay vì chạy. Tỷ lệ đi bộ "
                               "đặt độ nghiêng. Tay cầm và chuột không bị ảnh hưởng.",
     [UI_MENU_WALK_KEY_TAKEN] = "cũng là %s",
+    [UI_MENU_TOGGLE_ZL] = "Bật/tắt ZL",
+    [UI_MENU_TOGGLE_ZL_DESC] = "Nhấn phím hoặc nút chuột được gán cho ZL một lần để giữ, nhấn lần nữa để nhả. Cách dùng tay cầm không đổi.",
     [UI_MENU_WALK_SCALE] = "Tỷ lệ đi bộ",
     [UI_MENU_WALK_SCALE_DESC] = "Độ nghiêng của các cần bàn phím khi giữ phím đi bộ. Một nửa là đi bộ, nghiêng hết là chạy.",
     [UI_MENU_FREECAM] = "Camera tự do",

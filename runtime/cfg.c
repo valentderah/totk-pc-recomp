@@ -414,6 +414,7 @@ static const char *const known[] = {
     "TEX_RELEASED_MIB",
     "TEX_VRAM_PRESSURE",
     "TIMER_1MS",
+    "TOGGLE_ZL",
     "TRACE",
     "TXD_TRANSPOSE",
     "UBO_SNAPSHOT",
@@ -576,6 +577,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"MOUSE_SENS", "input"},
     {"MOUSE_AIM_SCALE", "input"},
     {"WALK_KEY", "input"},
+    {"TOGGLE_ZL", "input"},
     {"WALK_SCALE", "input"},
     {"FREECAM_PATCH", "input"},
     {"FREECAM_PAD", "input"},
@@ -809,6 +811,7 @@ static const CfgMeta metas[] = {
     {"QUICKLOAD_KEY", "f7", NULL, LIVE},
     {"EXIT_BUTTONS", "0", "0|1", RESTART},   // exit_buttons.c: Exit to Desktop on the System tab (patch set, 1.4.3)
     {"WALK_KEY", "none", NULL, LIVE},
+    {"TOGGLE_ZL", "0", "0|1", LIVE},
     {"WALK_SCALE", "0.51", "0.2..0.9", LIVE},
     // freecam.c: the patch set of its hook (off: the game's camera code as shipped), then the combo and key that step it
     {"FREECAM_PATCH", "0", "0|1", RESTART},
