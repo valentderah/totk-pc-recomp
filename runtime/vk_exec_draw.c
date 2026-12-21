@@ -22,6 +22,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__SSE4_2__) && defined(__x86_64__)
+#include <nmmintrin.h>
+#endif
 
 #include "cfg.h"
 #include "host.h"
@@ -550,11 +553,79 @@ typedef struct {
 typedef struct { int valid, has_fs; MemoKey k; const GfxShader *vs, *fs; } ShaderMemo;
 
 // The pipelines found before, by state: vk_pipeline_graphics_async takes the pipeline cache's lock, which the contexts
-// of a chunked replay would take on every draw whose state differs from the draw before. Direct-mapped. vi: the vertex
-// input vk_pipeline_set_dynamic_delta built for s (TOTK_PIPE_VI), NULL until then; freed when the entry takes another
-// state.
-#define PC_N 1024
+// of a chunked replay would take on every draw whose state differs from the draw before. 2,048 entries in groups of
+// four ways, replaced in turn, so states whose hashes land in the same group do not evict each other as they would in
+// a direct-mapped table (about 0.73 MiB per replay context). The hash only picks the candidate: pc_match compares the
+// whole state before an entry is used, so the hash need not agree across CPUs.
+// vi: the vertex input vk_pipeline_set_dynamic_delta built for s (TOTK_PIPE_VI), NULL until then; freed when the entry
+// takes another state. tests/pipe_cache_check.py forces tag collisions and checks the replacement order.
+static inline unsigned pc_hash(const VkPipeState *s) {
+#if defined(__SSE4_2__) && defined(__x86_64__)
+    // Three independent CRC32C streams, so the CPU overlaps their latencies.
+    const uint8_t *p = (const uint8_t *)s;
+    uint64_t a = 0, b = 0, c = 0;
+    size_t i = 0;
+    for (; i + 24 <= sizeof *s; i += 24) {
+        uint64_t x[3];
+        memcpy(x, p + i, sizeof x);
+        a = _mm_crc32_u64(a, x[0]);
+        b = _mm_crc32_u64(b, x[1]);
+        c = _mm_crc32_u64(c, x[2]);
+    }
+    for (; i < sizeof *s; i += 8) {
+        uint64_t v = 0;
+        memcpy(&v, p + i, sizeof *s - i < 8 ? sizeof *s - i : 8);
+        a = _mm_crc32_u64(a, v);
+    }
+    return (uint32_t)(a + (b ^ (b >> 12)) + (c ^ (c >> 20)));
+#else
+    return (unsigned)nvn_hm_hash(s, sizeof *s);
+#endif
+}
+
+#define PC_N 2048
+#define PC_WAYS 4
+_Static_assert(PC_WAYS > 0 && !(PC_WAYS & (PC_WAYS - 1)) && PC_N > PC_WAYS && !(PC_N & (PC_N - 1)),
+               "the pipeline cache index and replacement counter wrap by masking");
+typedef struct {
+    uint32_t key[PC_WAYS];
+    unsigned next;
+} PipeGroup;
+
+// The slot for a hash: the way whose tag matches, else the group's next way in turn. Two states with the same full tag
+// share one way; the group's other ways keep their states.
+static inline unsigned pc_slot(PipeGroup *groups, uint32_t key) {
+    unsigned base = key & (PC_N / PC_WAYS - 1);
+    PipeGroup *g = groups + base;
+    key |= 1u;   // bit zero is already in the group index; a zero tag marks an empty way
+    for (unsigned w = 0; w < PC_WAYS; w++)
+        if (g->key[w] == key) return base * PC_WAYS + w;
+    unsigned w = g->next++ & (PC_WAYS - 1);
+    g->key[w] = key;
+    return base * PC_WAYS + w;
+}
+
 typedef struct { const VkPipeInfo *info; VkPipeState s; VkVtxIn *vi; } PipeCache;
+
+static inline int pc_match(const PipeCache *pc, const VkPipeState *s) {
+    return pc->info && MX_EQ(&pc->s, s, sizeof *s);
+}
+
+// TOTK_PIPE_WAYS: 1 (the default) looks states up in the groups of four (pc_slot, pc_hash); 0 in the first 1,024
+// entries, direct-mapped by nvn_hm_hash, as before; ab switches with the A/B blocks (entries a side wrote stay valid on
+// the other: pc_match compares the whole state). Read once. Under TOTK_TRACE=perf the sequential replay counts the
+// lookups and the ones that missed and went to vk_pipeline_graphics_async (drawcut_perf_lines).
+static struct { int mode; uint64_t looks, misses; } PCW = {-1, 0, 0};
+
+static int pipe_ways_mode(void) {
+    if (PCW.mode < 0) {
+        PCW.mode = rt_knob("PIPE_WAYS", "1");
+        rt_log("vk_exec: replay pipeline lookup: %s (TOTK_PIPE_WAYS)",
+               PCW.mode == 2 ? "four ways in the B blocks of ab, direct-mapped in the A blocks"
+               : PCW.mode ? "2,048 entries in groups of four ways" : "1,024 direct-mapped entries");
+    }
+    return PCW.mode;
+}
 // A program's last shader pairs, kept per program serial (prepare_draw, TOTK_PROG_OBJ), each with the inputs that
 // chose it: the vertex answers' attribute types, the fragment answers' output types and the texture and image types
 // of each stage's read slots (slot_mask_of). Equal inputs are equal answers, so the pair is what the two shader lookups
@@ -755,6 +826,7 @@ typedef struct VkExecDraw {
     uint64_t po_tick;
     const PoVar *pv;                     // the last variant chosen or made; valid for the shaders it names
     PipeMemo PM;
+    PipeGroup groups[PC_N / PC_WAYS];
     PipeCache PC[PC_N];
     UpdRing UPD;
     VkWriteDescriptorSet w[MAX_BINDINGS];   // bind_resources' scratch
@@ -1084,6 +1156,7 @@ static void rs_forget(VkExec *ex) {   // the pipeline infos the lists are keyed 
     nvn_hm_clear(&ex->draw->rs_lists, free);
     ex->draw->rs_last = NULL, ex->draw->rs_last_l = NULL;
     for (int i = 0; i < PC_N; i++) free(ex->draw->PC[i].vi);
+    memset(ex->draw->groups, 0, sizeof ex->draw->groups);
     memset(ex->draw->PC, 0, sizeof ex->draw->PC), ex->draw->PM.valid = 0, ex->draw->PM.pc = NULL;
 }
 
@@ -1467,6 +1540,11 @@ static void drawcut_perf_lines(void) {
                n[TPW_LIVE] / fr, n[TPW_UNSNAPPED] / fr, n[TPW_UNTRACKED] / fr, n[TPW_WRITTEN] / fr, TP.cmp / fr,
                (unsigned long long)TP.missed, (unsigned long long)TP.late);
         memset(TP.n, 0, sizeof TP.n), TP.cmp = 0;
+    }
+    if (PCW.mode >= 0) {
+        rt_log("perf: frame %llu: pipe lookup: %.1f table lookups a frame, %.1f missed", (unsigned long long)f,
+               PCW.looks / fr, PCW.misses / fr);
+        PCW.looks = PCW.misses = 0;
     }
     const uint64_t *w = BW.why;
     rt_log("perf: frame %llu: bind fast: %.1f draws a frame bound, %.1f through bind_fast_ok, kept %.1f; first failing "
@@ -6039,16 +6117,21 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     PipeCache *pc = NULL;
     int pg_take = (pg_hit && pg == 1) || kg_take;   // the memo's pipeline without building or comparing the state
     if (!pg_take && pipe_memo_on() && !(D->PM.valid && MX_EQ(&D->PM.s, &s, sizeof s)))
-        pc = &D->PC[nvn_hm_hash(&s, sizeof s) & (PC_N - 1)];
+    {
+        pc = RT_KNOB_ON(pipe_ways_mode()) ? &D->PC[pc_slot(D->groups, pc_hash(&s))]
+                                          : &D->PC[nvn_hm_hash(&s, sizeof s) & (PC_N / 2 - 1)];
+        if (!ex->chunked) PCW.looks++;
+    }
     if (pg_take) {
         info = D->PM.info, pending = 0;
         p = __atomic_load_n(&info->pipeline, __ATOMIC_ACQUIRE);
-    } else if (pipe_memo_on() && (!pc || (pc->info && MX_EQ(&pc->s, &s, sizeof s)))) {
+    } else if (pipe_memo_on() && (!pc || pc_match(pc, &s))) {
         info = pc ? pc->info : D->PM.info, pending = 0;
         p = __atomic_load_n(&info->pipeline, __ATOMIC_ACQUIRE);
         if (pc) D->PM.valid = 1, MX_CPY(&D->PM.s, &s, sizeof s), D->PM.info = info, D->PM.pc = pc, D->B.st_pm = 0;
         D->PM.gen = pgen, D->PM.kgen = pkgen;   // s equals PM.s: built from pipe as it is now
     } else {
+        if (pc && !ex->chunked) PCW.misses++;
         w0 = t0 ? t0 : wait_ms ? kern_now_ns() : 0;   // the clock is read only for draws that may wait
         p = vk_pipeline_graphics_async(&s, &info, &pending, wait_ms);
         if (t0) {

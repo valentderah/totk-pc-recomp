@@ -197,6 +197,8 @@
 # bind_skip = 1
 # shader_memo = 1
 # pipe_memo = 1
+# Find a draw state's earlier pipeline in 2,048 entries in groups of four (0: 1,024 direct-mapped entries, as before).
+# pipe_ways = 1
 # tex_memo = 1
 # desc_template = 1
 # push_skip = 1
