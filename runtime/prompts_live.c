@@ -9,8 +9,11 @@
 #include "input.h"
 #include "input_map.h"
 #include "layout.h"
+#include "pad_family.h"
 #include "platform/platform.h"
 #include "prompts_diamond.h"
+#include "prompts_controls.h"
+#include "prompts_hud.h"
 #include "prompts_live.h"
 
 static uint64_t screen_mgr_slot(void) { return rt_game_version == 143 ? 0x3acf960ull : 0x471ae40ull; }
@@ -25,16 +28,29 @@ static volatile int32_t pl_active;
 static volatile int32_t pl_variant = PL_VAR_NINTENDO;
 static volatile int32_t pl_style = PROMPTS_NINTENDO;
 static volatile int32_t pl_layout = PAD_LAYOUT_XBOX;
+// The variant blocks the live folder's font holds: PL_VAR_COUNT when its hud_glyphs.bin says so, else the six of the
+// setups before the Steam Deck's and the Steam Controller's (prompts_live_variant_usable)
+static volatile int32_t pl_variants = PL_VAR_DECK;
+
+int prompts_live_variant_usable(int v) {
+    if (v < __atomic_load_n(&pl_variants, __ATOMIC_RELAXED)) return v;
+    return v == PL_VAR_DECK || v == PL_VAR_STEAM ? PL_VAR_XBOX
+           : v == PL_VAR_DECK_LABEL || v == PL_VAR_STEAM_LABEL ? PL_VAR_XBOX_LABEL : PL_VAR_NINTENDO;
+}
 
 int prompts_live_active(void) { return __atomic_load_n(&pl_active, __ATOMIC_RELAXED); }
 int prompts_live_variant(void) { return __atomic_load_n(&pl_variant, __ATOMIC_RELAXED); }
 
-int prompts_live_variant_for(int style, int layout) {
+int prompts_live_variant_for(int style, int layout, int family) {
+    int by_position = layout == PAD_LAYOUT_NINTENDO;
     if (style == PROMPTS_PC) return PL_VAR_PC;
     if (style == PROMPTS_PLAYSTATION)
-        return layout == PAD_LAYOUT_NINTENDO ? PL_VAR_PS : PL_VAR_PS_XBOX;
-    if (style == PROMPTS_XBOX)
-        return layout == PAD_LAYOUT_NINTENDO ? PL_VAR_XBOX : PL_VAR_XBOX_LABEL;
+        return by_position ? PL_VAR_PS : PL_VAR_PS_XBOX;
+    if (style == PROMPTS_XBOX) {
+        if (family == PAD_FAMILY_DECK) return by_position ? PL_VAR_DECK : PL_VAR_DECK_LABEL;
+        if (family == PAD_FAMILY_STEAM) return by_position ? PL_VAR_STEAM : PL_VAR_STEAM_LABEL;
+        return by_position ? PL_VAR_XBOX : PL_VAR_XBOX_LABEL;
+    }
     return PL_VAR_NINTENDO;
 }
 
@@ -64,7 +80,7 @@ static int action_for_cp(uint32_t cp) {
     }
 }
 
-static uint32_t cp_for_pad(int pad, int layout) {
+uint32_t prompts_live_cp_for_pad(int pad, int layout) {
     int nintendo = layout == PAD_LAYOUT_NINTENDO;
     switch (pad) {
     case PAD_SOUTH: return nintendo ? 0xE041u : 0xE040u;
@@ -124,7 +140,7 @@ static uint32_t remap_cp(uint32_t cp) {
             if (key > KEY_NONE && key < KEY_COUNT) return LIVE_KEY_BASE + (uint32_t)key;
         } else {
             int p = first_pad_for_action(&snap, action, layout);
-            uint32_t mapped = cp_for_pad(p, layout);
+            uint32_t mapped = prompts_live_cp_for_pad(p, layout);
             if (mapped >= BUTTON_FIRST && mapped <= BUTTON_LAST)
                 return LIVE_BASE + LIVE_BLOCK * (uint32_t)v + (mapped - BUTTON_FIRST);
         }
@@ -213,7 +229,23 @@ static void reset_tick(void) {
     }
 }
 
-void prompts_live_loaded(void) {
+// The Button prompts setting while the live folder is in use: live and auto follow the device, any other pick keeps
+// that style (a Steam Deck or Xbox pad's own names under xbox). Read again whenever the settings change.
+static unsigned pick_seen;
+static int env_forced;
+static void apply_pick(void) {
+    if (env_forced) return;
+    unsigned ver = cfg_version();
+    if (ver == pick_seen) return;
+    pick_seen = ver;
+    int pick = input_prompts_pick(cfg_get("TOTK_PROMPTS"), cfg_value("TOTK_PAD_LAYOUT"));
+    if (pick == PROMPTS_XBOX) input_prompts_force_style(PROMPTS_XBOX, PAD_FAMILY_XBOX);
+    else if (pick == PROMPTS_PLAYSTATION) input_prompts_force_style(PROMPTS_PLAYSTATION, PAD_FAMILY_PLAYSTATION);
+    else if (pick == PROMPTS_PC || pick == PROMPTS_NINTENDO) input_prompts_force_style(pick, -1);
+    else input_prompts_force_style(-1, -1);
+}
+
+void prompts_live_loaded(const char *dir) {
     if (rt_game_version != 143 && rt_game_version != 121) return;
     static const char *const stubs[] = {
         "_ZN2nn6fontll18ScalableFontEngine15AcquireGlyphmapEjt",
@@ -226,17 +258,27 @@ void prompts_live_loaded(void) {
             return;
         }
     }
+    // The button guide's images of the same drawings; their file also says how many variant blocks the font has
+    int have = prompts_hud_load(dir, rt_game_version == 143 ? 108 : 72);
+    prompts_controls_load(dir);   // the Controls page and the Special Controls tips (1.4.3)
+    if (have >= PL_VAR_COUNT) __atomic_store_n(&pl_variants, PL_VAR_COUNT, __ATOMIC_RELAXED);
+    else rt_log("prompts: live: the folder has no Steam Deck or Steam Controller glyphs (run the setup again); "
+                "those controllers show the Xbox prompts");
     const char *force = cfg_get("TOTK_PROMPTS_LIVE_FORCE");
+    if (!(force && *force)) pick_seen = cfg_version() - 1;   // the first poll applies the settings' pick
     if (force && *force) {
+        int deck = !strcasecmp(force, "deck") || !strcasecmp(force, "steamdeck");
+        int steam = !strcasecmp(force, "steam") || !strcasecmp(force, "steamcontroller");
         int s = !strcasecmp(force, "pc") ? PROMPTS_PC
-                : !strcasecmp(force, "xbox") ? PROMPTS_XBOX
+                : !strcasecmp(force, "xbox") || deck || steam ? PROMPTS_XBOX
                 : !strcasecmp(force, "playstation") || !strcasecmp(force, "ps") ? PROMPTS_PLAYSTATION
                 : !strcasecmp(force, "nintendo") ? PROMPTS_NINTENDO : -1;
-        if (s >= 0) input_prompts_force_style(s);
+        int f = deck ? PAD_FAMILY_DECK : steam ? PAD_FAMILY_STEAM : s == PROMPTS_XBOX ? PAD_FAMILY_XBOX : -1;
+        if (s >= 0) input_prompts_force_style(s, f), env_forced = 1;
     }
     int style = input_prompts_active_style();
     int layout = input_prompts_pad_layout();
-    int v = prompts_live_variant_for(style, layout);
+    int v = prompts_live_variant_usable(prompts_live_variant_for(style, layout, input_prompts_pad_family()));
     __atomic_store_n(&pl_style, style, __ATOMIC_RELAXED);
     __atomic_store_n(&pl_layout, layout, __ATOMIC_RELAXED);
     __atomic_store_n(&pl_variant, v, __ATOMIC_RELAXED);
@@ -250,12 +292,13 @@ void prompts_live_loaded(void) {
 
 void prompts_live_poll(void) {
     if (!prompts_live_active()) return;
+    apply_pick();
     uint32_t gen = input_prompts_generation();
     if (gen != seen_gen) {
         seen_gen = gen;
         int style = input_prompts_active_style();
         int layout = input_prompts_pad_layout();
-        int v = prompts_live_variant_for(style, layout);
+        int v = prompts_live_variant_usable(prompts_live_variant_for(style, layout, input_prompts_pad_family()));
         __atomic_store_n(&pl_style, style, __ATOMIC_RELAXED);
         __atomic_store_n(&pl_layout, layout, __ATOMIC_RELAXED);
         __atomic_store_n(&pl_variant, v, __ATOMIC_RELAXED);

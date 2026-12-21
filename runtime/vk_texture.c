@@ -25,6 +25,7 @@
 #include "nvn_api.h"
 #include "nvn_hmap.h"
 #include "nvn_tex.h"
+#include "prompts_controls.h"
 #include "prompts_hud.h"
 #include "prompts_live.h"
 #include "tex.h"
@@ -49,7 +50,8 @@ typedef struct Tex {
     uint32_t wgen;                // page generation of the last upload check
     uint32_t checked;             // submit_epoch of the last check from a draw binding
     int uploaded, released;
-    uint8_t glyph_id;             // prompts_hud.c id (1..8) for live Nt_KeyTex* R8 replacement, 0 otherwise
+    uint8_t glyph_id;             // prompts_hud.c id (1..8) for live Nt_KeyTex* R8 replacement, prompts_controls.c
+                                  // PC_TEX_* for the Controls page's pictures, 0 otherwise
     uint32_t glyph_gen;           // input_prompts_generation() rendered into the image last
     uint32_t rev_epoch, rev_pos;  // the state scan made it live in that submission at that op (vk_texture_revive)
     uint32_t own_epoch, own_pos;  // a chunk made it GPU-owned in that submission at that op (vk_texture_gpu_written)
@@ -78,6 +80,12 @@ typedef struct Tex {
     uint64_t rel_seq;             // while released: use_seq of the newest entry placed before this release; an entry
                                   // with a later use_seq on overlapping storage replaced this one's bytes
 } Tex;
+
+// The generation a replaced texture's image follows: the Controls page's pictures' (prompts_controls.c) or the live
+// prompts' (prompts_hud.c glyphs)
+static uint32_t glyph_gen_now(const Tex *e) {
+    return e->glyph_id >= PC_TEX_PICTURE ? prompts_controls_generation() : input_prompts_generation();
+}
 
 // A slot keeps what vk_texture_by_id resolved for it, so a draw binding skips the key lookup and the address chain: the
 // entry (ce), valid while the generation of its address (agen) is still cgen, the view and has_view handed out with it,
@@ -1464,6 +1472,45 @@ static int upload_gpu(Tex *e) {
 static _Thread_local uint32_t tex_uploads_here;
 uint32_t vk_texture_uploads_here(void) { return tex_uploads_here; }
 
+// Vulkan-only Controls page pictures (prompts_controls.c): the picture (ASTC) and its shadow (BC4), known at
+// their first upload by the hash of their storage, are uploaded from a copy of the storage with the set shown laid
+// over it, through the CPU path the game's bytes take (deswizzle, ASTC decode). Never modifies guest RAM.
+static int upload_controls(Tex *e) {
+    tex_t *t = &e->t;
+    const nvn_texdesc *d = &t->d;
+    int bw, bh;
+    // (the picture is ASTC 4x4, the shadow BC4: block-compressed, block linear, 2D)
+    if (!prompts_controls_active() || e->f.expand_rgb || nvn_tex_is_linear(d) || d->target != NVN_TEXTURE_TARGET_2D ||
+        !nvn_fmt_bpb(d->format, &bw, &bh) || bw != 4 || bh != 4 || (e->glyph_id && e->glyph_id < PC_TEX_PICTURE))
+        return 0;
+    if (!e->glyph_id) {   // (every upload until known: the archive may be read in after the texture's first one)
+        e->glyph_id = (uint8_t)prompts_controls_match(t->mem, t->L.size);
+        if (e->glyph_id)
+            rt_log("controls: matched the Controls page's %s (fmt %#x %ux%u at %#llx)",
+                   e->glyph_id == PC_TEX_PICTURE ? "picture" : "shadow", d->format, d->width, d->height,
+                   (unsigned long long)e->pub.addr);
+    }
+    if (e->glyph_id != PC_TEX_PICTURE && e->glyph_id != PC_TEX_SHADOW) return 0;
+    uint8_t *copy = malloc(t->L.size);
+    if (!copy) return 0;
+    memcpy(copy, t->mem, t->L.size);
+    uint32_t gen = 0;
+    if (!prompts_controls_storage(e->glyph_id, copy, t->L.size, &gen)) {
+        free(copy);
+        e->glyph_gen = prompts_controls_generation();
+        return 0;
+    }
+    uint8_t *mem = t->mem;
+    t->mem = copy;
+    upload_cpu(e);
+    vk_texture_jobs_wait();   // (the deswizzle jobs read the copy)
+    t->mem = mem;
+    free(copy);
+    e->glyph_gen = gen;
+    up_why = UP_MODE;
+    return 1;
+}
+
 // Vulkan-only HUD R8 texture replacement (prompts_hud.c, SavageWindRecomp design). Never modifies guest RAM.
 static int upload_hud_glyph(Tex *e) {
     if (!prompts_live_active() || !e->pub.mirrored || e->pub.gpu_owned) return 0;
@@ -1482,12 +1529,19 @@ static int upload_hud_glyph(Tex *e) {
                    e->glyph_id, d->width, d->height, (unsigned long long)e->pub.addr);
     }
     if (!e->glyph_id) return 0;
+    // The generation the image is drawn for, read first: a switch while it is drawn uploads it again
+    uint32_t gen = input_prompts_generation();
     size_t sz = (size_t)d->width * d->height;
+    uint8_t img[108 * 108];
+    if (!prompts_hud_draw(e->glyph_id, d->width, d->height, img)) {
+        e->glyph_gen = gen;   // the game's own image for this generation: the plain upload below
+        return 0;
+    }
     VkBuffer sb;
     VmaAllocation sa;
     uint8_t *stg = vk_staging(sz, &sb, &sa);
     if (!stg) return 0;
-    prompts_hud_draw(e->glyph_id, d->width, d->height, stg);
+    memcpy(stg, img, sz);
     vmaFlushAllocation(vk_ctx()->vma, sa, 0, sz);
     VkCommandBuffer cb = vk_upload_begin();
     VkBufferImageCopy rg = {.imageSubresource = {e->pub.aspect, 0, 0, 1}, .imageExtent = {d->width, d->height, 1}};
@@ -1497,7 +1551,7 @@ static int upload_hud_glyph(Tex *e) {
     vk_defer_buffer(sb, sa);
     vk_upload_end();
     if (vk_upload_held() > UPLOAD_HELD_MAX) vk_upload_flush(0);
-    e->glyph_gen = input_prompts_generation();
+    e->glyph_gen = gen;
     up_why = UP_MODE;
     return 1;
 }
@@ -1510,7 +1564,7 @@ static void upload(Tex *e) {
     int bw, bh;
     if (!nvn_fmt_bpb(d->format, &bw, &bh) || !t->mem) return;
     uint64_t p0 = perf_begin(), u0 = kern_now_ns();
-    if (!upload_hud_glyph(e) && !upload_gpu(e)) upload_cpu(e);
+    if (!upload_controls(e) && !upload_hud_glyph(e) && !upload_gpu(e)) upload_cpu(e);
     int why = up_why;
     uint64_t dt = kern_now_ns() - u0;
     up_n[why]++, up_bytes[why] += t->L.size, up_ns[why] += dt;
@@ -1576,7 +1630,7 @@ static void make_fresh(Tex *e) {
     int ch = vk_mem_changed(e->pub.addr, size, e->wgen, &now);
     e->wgen = now;
     e->last_ch = ch;
-    if (ch || (e->glyph_id && e->glyph_gen != input_prompts_generation())) upload(e);   // 1 written, -1 not tracked: both upload again
+    if (ch || (e->glyph_id && e->glyph_gen != glyph_gen_now(e))) upload(e);   // 1 written, -1 not tracked: both upload again
 }
 
 // make_fresh for draw bindings: the page check answers from this submission's write-watch snapshot (vk_memory.c
@@ -1590,7 +1644,7 @@ static void make_fresh_snap(Tex *e) {
     e->wgen = now;
     if (!e->uploaded) { upload(e); return; }
     e->last_ch = ch;
-    if (ch || (e->glyph_id && e->glyph_gen != input_prompts_generation())) upload(e);
+    if (ch || (e->glyph_id && e->glyph_gen != glyph_gen_now(e))) upload(e);
 }
 
 // ---------------------------------------------------------------- aliases (TOTK_TEX_ALIAS)
@@ -2201,8 +2255,8 @@ const VkTexImage *vk_texture_by_id_locked(int id, view_t *view, int *has_view) {
     // Bindings of one submit share one check, answered from the submit's write-watch snapshot (guest writes during a
     // replay race the GPU read on hardware too). After one check an entry is either uploaded or never uploads (not
     // mirrored, GPU-owned or no CPU layout), so a slot that checked its entry in this submit has nothing left to do.
-    if (e && (s->cepoch != submit_epoch || (e->glyph_id && e->glyph_gen != input_prompts_generation()))) {
-        if (!e->uploaded || e->checked != submit_epoch || (e->glyph_id && e->glyph_gen != input_prompts_generation())) {
+    if (e && (s->cepoch != submit_epoch || (e->glyph_id && e->glyph_gen != glyph_gen_now(e)))) {
+        if (!e->uploaded || e->checked != submit_epoch || (e->glyph_id && e->glyph_gen != glyph_gen_now(e))) {
             make_fresh_snap(e);
             e->checked = submit_epoch;
         }

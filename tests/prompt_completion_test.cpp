@@ -62,6 +62,7 @@ static int romfs_folders_can_prepare() { return can_prepare; }
 static int romfs_folders_prepare(unsigned, unsigned, const char *) { launches++; return prepare_ok; }
 static const char *romfs_prompts() { return used; }
 static int romfs_prompts_pick() { return 1; }
+static int romfs_prompts_live_loaded() { return 0; }  // the live folder is not loaded: the static picks keep their own folders
 static int romfs_prompts_off(const char *) { return off_reason; }
 
 // Real host mutexes, condition variables and one real worker; only its clock/readiness input is synthetic.
