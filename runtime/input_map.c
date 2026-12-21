@@ -455,3 +455,12 @@ int input_menu_gate(int *held, int menu_open, uint64_t *buttons, int32_t sticks[
 int input_overlay_gate(int *held, uint64_t *buttons) {
     return chord(held, buttons, 1ull << B_STICK_L | 1ull << B_STICK_R);
 }
+
+int input_overlay_pad_gate(int enabled, int *held, uint64_t *buttons) {
+    if (!enabled || *held < 0) {
+        // Keep both buttons visible, even across a live re-enable, until both are released.
+        *held = (*buttons & (1ull << B_STICK_L | 1ull << B_STICK_R)) ? -1 : 0;
+        return 0;
+    }
+    return input_overlay_gate(held, buttons);
+}
