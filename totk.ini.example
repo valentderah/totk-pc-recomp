@@ -210,6 +210,9 @@
 # descriptor writes and command copies off the render thread (rec_copy).
 # draw_memo = 1
 # usnap_fast = 1
+# Prepare the VRAM mirrors and the uniform snapshot of a submission on two threads (with 6 or more logical processors).
+# Default: 1 with VRAM mirrors (discrete GPUs on Windows), 0 without.
+# usnap_worker = 1
 # pipe_keep = 1
 # prog_trim = 1
 # bind_fast = 1
