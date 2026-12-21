@@ -1592,7 +1592,7 @@ static void chunk_record(Rec *r, int k) {
     ex->chunked = 0, ex->njobs = ex->job_i = 0;
     views_release(ex);
     c->timestamp_pair = ts;
-    vk_sync_ts_close(ex->cb, ts, RP.fence);
+    vk_sync_ts_close(ex->cb, ts);
     vk_completion_defer(NULL);
     vk_mem_count_local(NULL);
     vk_mem_count_flush(r->traffic);

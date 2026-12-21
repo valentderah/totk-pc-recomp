@@ -802,7 +802,7 @@ void vk_sync_part(VkCommandBuffer cb, int pair);
 // GPU time of a part recorded on another thread (vk_sync.c "GPU time"): the start timestamp after vkBeginCommandBuffer,
 // the pair or -1; the end before vkEndCommandBuffer.
 int vk_sync_ts_open(VkCommandBuffer cb);
-void vk_sync_ts_close(VkCommandBuffer cb, int pair, uint64_t fence);
+void vk_sync_ts_close(VkCommandBuffer cb, int pair);
 // Runs fn(arg) on the completion thread once fence is done on the GPU (event writes, counter reports, sync state).
 // Callbacks run in the order they were added, after those of earlier values; a value already done runs at once there.
 void vk_completion_add(uint64_t fence, void (*fn)(void *), void *arg);
