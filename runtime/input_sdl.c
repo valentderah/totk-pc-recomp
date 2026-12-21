@@ -298,8 +298,9 @@ void input_sdl_event(const SDL_Event *e) {
         int down = e->type == SDL_EVENT_KEY_DOWN;
         if (e->key.scancode == SDL_SCANCODE_ESCAPE) {
             plat_xchg32(&esc_held, down);
-            // Esc is unbound in the game layout: it releases the cursor and opens the menu (ui/menu_sdl.cpp)
-            if (down && !e->key.repeat && !(cur_rel & CUR_REL)) plat_xchg32(&cur_rel, CUR_REL | CUR_ESC);
+            // The default Esc settings shortcut also releases the cursor.
+            if (down && !e->key.repeat && !(cur_rel & CUR_REL) && cfg_bool("TOTK_ESC_OPENS_SETTINGS"))
+                plat_xchg32(&cur_rel, CUR_REL | CUR_ESC);
         }
         if (e->key.scancode == SDL_SCANCODE_F8) plat_xchg32(&f8_held, down);
         if (focused) key_event(key_of_sc(e->key.scancode), down, e->key.repeat);
