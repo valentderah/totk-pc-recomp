@@ -738,6 +738,13 @@ int main(int argc, char **argv) {
     if (power >= 0)
         rt_log("power: %s", power ? "OS power throttling off (EcoQoS, timer resolution in the background)"
                                   : "OS power throttling: the opt-out was refused");
+    if (rt_knob("PROC_TUNE", "1")) {
+        char why[160];
+        int pt = plat_process_tune(why, sizeof why);
+        if (pt >= 0) rt_log("power: %s (TOTK_PROC_TUNE=0 turns it off)", why);
+    } else {
+        rt_log("power: TOTK_PROC_TUNE=0: process tuning off");
+    }
     // Hybrid CPUs: the threads every frame goes through prefer the P-cores (perf_core_thread). TOTK_PCORE=0: off.
     if (rt_knob("PCORE", "1")) {
         char why[160];

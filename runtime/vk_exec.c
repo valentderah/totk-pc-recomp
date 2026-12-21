@@ -43,6 +43,7 @@ typedef struct {
 
 static VkExec X;
 static int x_ready;
+static int pipe_icon_wait;   // read once before replay workers start
 static _Thread_local VkExec *x_cur;   // the context this thread records with (vk_exec_inline_begin), NULL outside
 
 // ---- TOTK_TRACE=gfx frame counters
@@ -585,9 +586,8 @@ static int tfr_first(const VkExecTarget *t, uint64_t stamp) {
     return r;
 }
 
-// With any, a recent depth target alone does not make the pass per-frame when a colour target is rendered for the
-// first time: the game's item icon capture (an inventory or Fuse icon) draws into a new colour target with the
-// per-frame depth buffer, once. Its draws skipped there stay missing from the icon until the item is captured again.
+// With any, a recent colour target suffices. A shared depth buffer can stand in for one only when all the colour
+// targets have been rendered before.
 int vk_exec_targets_recent(VkExec *ex, int any) {
     resolve_rt(ex);
     uint64_t stamp = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) + 1;
@@ -600,7 +600,15 @@ int vk_exec_targets_recent(VkExec *ex, int any) {
         else if (!any) return 0;
         else if (i < 8 && tfr_first(t, stamp)) color_first = 1;
     }
-    return any ? color || (depth && !color_first) : n > 0;
+    if (!any) return n > 0;
+    if (color) return 1;
+    if (!depth || color_first) return 0;
+    // Item captures reuse an earlier item's colours with the preview's depth. A skipped draw stays missing
+    // from the saved PNG. Require at least two colours (n includes depth) so rotating cubemap faces, which
+    // share a recent depth buffer with a single colour attachment, can still skip.
+    if (n >= 3 && ex->pass_w == ex->pass_h && ex->pass_depth == VK_FORMAT_D32_SFLOAT)
+        return !pipe_icon_wait;
+    return 1;
 }
 
 // One line naming each target of the current pass: format, extent, layer and the two frames it was last rendered in
@@ -1935,7 +1943,12 @@ int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t 
     nvn_inject_replay();
     SC.rec_t0 = kern_now_ns();
     vk_exec_drawcut_begin();
-    if (!x_ready) state_reset(ex), vk_dump_init(), x_ready = 1;
+    if (!x_ready) {
+        pipe_icon_wait = cfg_bool("TOTK_PIPE_ICON_WAIT");
+        state_reset(ex);
+        vk_dump_init();
+        x_ready = 1;
+    }
     const tex_t *keep[9];   // the render targets carry over to this submission (set_rt compares them by pointer)
     memcpy(keep, ex->rt.color, sizeof ex->rt.color);
     keep[8] = ex->rt.depth;

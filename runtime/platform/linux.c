@@ -514,6 +514,11 @@ void plat_timer_1ms(void) { prctl(PR_SET_TIMERSLACK, 1000ul, 0, 0, 0); }
 
 int plat_power_full(void) { return -1; }
 
+int plat_process_tune(char *why, size_t n) {
+    (void)why, (void)n;
+    return -1;
+}
+
 int plat_perf_core_setup(char *why, size_t n) {
     snprintf(why, n, "not done on Linux");
     return 0;
