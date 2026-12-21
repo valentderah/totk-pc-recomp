@@ -1,0 +1,39 @@
+#version 460
+#extension GL_EXT_ray_query : require
+
+layout(local_size_x = 64) in;
+layout(binding = 0) uniform accelerationStructureEXT scene;
+layout(std430, binding = 1) readonly buffer Capture { vec4 clip[]; } captured;
+layout(std430, binding = 2) writeonly buffer Results { float distance[]; } hits;
+layout(push_constant) uniform Params { vec4 viewport; uvec2 extent; uint triangles; } pc;
+
+void main() {
+    uint triangle = gl_GlobalInvocationID.x;
+    if (triangle >= pc.triangles) return;
+    hits.distance[triangle] = 0.0;
+    uint first = 3u * triangle;
+    vec4 a = captured.clip[first], b = captured.clip[first + 1], c = captured.clip[first + 2];
+    if (!(a.w > 0.0 && b.w > 0.0 && c.w > 0.0)) return;
+    vec2 p0 = pc.viewport.xy + (0.5 + 0.5 * a.xy / a.w) * pc.viewport.zw;
+    vec2 p1 = pc.viewport.xy + (0.5 + 0.5 * b.xy / b.w) * pc.viewport.zw;
+    vec2 p2 = pc.viewport.xy + (0.5 + 0.5 * c.xy / c.w) * pc.viewport.zw;
+    vec2 pixel = floor((p0 + p1 + p2) / 3.0);
+    if (!all(greaterThanEqual(pixel, vec2(0))) || !all(lessThan(pixel, vec2(pc.extent)))) return;
+
+    // Trace near this triangle's perspective-correct depth. The unnormalized ray's t is the view distance.
+    vec2 ab = p1 - p0, ac = p2 - p0, d = pixel + 0.5 - p0;
+    float area = ab.x * ac.y - ab.y * ac.x;
+    if (!(abs(area) >= 2.0)) return;
+    float u = (d.x * ac.y - d.y * ac.x) / area, v = (ab.x * d.y - ab.y * d.x) / area;
+    if (!(u > 0.0 && v > 0.0 && u + v < 1.0)) return;
+    float distance = 1.0 / ((1.0 - u - v) / a.w + u / b.w + v / c.w);
+    if (!(distance > 0.0) || isinf(distance)) return;
+    float margin = max(0.0001, distance * 0.001);
+    vec2 ndc = ((pixel + 0.5 - pc.viewport.xy) / pc.viewport.zw) * 2.0 - 1.0;
+    rayQueryEXT ray;
+    rayQueryInitializeEXT(ray, scene, gl_RayFlagsOpaqueEXT, 0xff, vec3(0), max(0.0, distance - margin),
+                          vec3(ndc, -1), distance + margin);
+    while (rayQueryProceedEXT(ray)) {}
+    if (rayQueryGetIntersectionTypeEXT(ray, true) == gl_RayQueryCommittedIntersectionTriangleEXT)
+        hits.distance[triangle] = rayQueryGetIntersectionTEXT(ray, true);
+}

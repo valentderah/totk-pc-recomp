@@ -43,6 +43,7 @@ typedef struct {
 
 static VkExec X;
 static int x_ready;
+static int ao_frame_pending = 1;
 static _Thread_local VkExec *x_cur;   // the context this thread records with (vk_exec_inline_begin), NULL outside
 
 // ---- TOTK_TRACE=gfx frame counters
@@ -78,6 +79,7 @@ void vk_exec_frame_written(const tex_t *t) {
 }
 
 void vk_exec_frame_log(const tex_t *p, uint64_t frame) {
+    __atomic_store_n(&ao_frame_pending, 1, __ATOMIC_RELEASE);
     if (!(rt_trace & RT_TRACE_GFX)) return;
     VkExecFrame *f = &vk_exec_frame;
     int hit = 0;
@@ -781,6 +783,7 @@ void vk_exec_pass_begin(VkExec *ex) {
         want[nwant] = t->image, wasp[nwant++] = i < 8 ? VK_IMAGE_ASPECT_COLOR_BIT : t->img->aspect;
     }
     barrier_to(ex, want, wasp, nwant);   // passes, clears, copies and dispatches see each other's results
+    if (ex->ao.mode == AO_RTAO) vk_rtao_begin_pass(ex);
     ex->fbl_mask = fbl;
     ex->fb_dirty = 0;
     ex->pass_serial++;
@@ -847,6 +850,7 @@ void vk_exec_pass_end(VkExec *ex) {
     vkCmdEndRendering(ex->cb);
     ex->recorded++;
     ex->in_pass = 0;
+    if (ex->rtao_capture) vk_rtao_capture_pass_end(ex);
     if (ex->mark) {
         // frame_add empties the context's counters at the end of a submission: then only the draws since it count
         uint64_t d = ex->fr.draws, d0 = ex->mark_draws0;
@@ -1564,6 +1568,7 @@ static void chunk_record(Rec *r, int k) {
     copy_state(ex, &c->st);
     ex->rt_resolved = 0, ex->dirty = VK_EXEC_DIRTY_ALL, ex->tex_serial++, ex->fs_tex_serial++, ex->fb_fs = NULL;
     vk_exec_draw_new_cb(ex);
+    ex->ao_pos = c->st.ao_pos;
     ex->chunked = 1, ex->upd = SC.upd, ex->cond = SC.cond, ex->jobs = SC.jobs, ex->njobs = c->job_end;
     ex->upd_n = c->upd_n, ex->cond_i = c->cond_i, ex->job_i = c->job_i, ex->drop_n = c->drop_n, ex->pos = c->pos;
     ex->wpos = SC.wpos, ex->wpos_i = c->wpos_i, ex->wpos_end = c->wpos_end;
@@ -1680,6 +1685,7 @@ static void chunk_start(const VkExec *s, int hi, const op_hdr *h) {
     c->wpos_i = SC.nwpos;
     c->done = 0, c->cb = VK_NULL_HANDLE, c->by = NULL;
     copy_state(&c->st, s);
+    c->st.ao_pos = 0;
     if (SC.nch) SC.ch[SC.nch - 1].job_end = SC.njobs, SC.ch[SC.nch - 1].wpos_end = SC.nwpos, SC.ch[SC.nch - 1].draws = SC.in_chunk;
     SC.in_chunk = 0;
     __atomic_store_n(&SC.nch, SC.nch + 1, __ATOMIC_RELEASE);
@@ -1752,6 +1758,9 @@ static void scan_draw(VkExec *s, uint32_t op, const void *a, const op_hdr *h) {
     if (s->pass_noatt) s->rt_resolved = 0;   // sized by this draw's viewport
     resolve_rt_as(s, 1);
     scan_pass(s, h);
+    if (s->ao.mode != AO_SSAO && s->pass_ncolor && s->color[0].format == VK_FORMAT_R8G8B8A8_UNORM &&
+        vk_exec_scan_ssao(s) && vk_ao_plan_draw(s))
+        SC.ch[SC.nch - 1].st.ao_pos = s->pos;
     VkExecJob j;
     if (vk_dlaa_fg_on && vk_dlaa_hud_plan(s, &j)) scan_job(s, &j, h);
     vk_dlaa_scan_draw(s);
@@ -1913,6 +1922,7 @@ void vk_exec_contexts(void (*fn)(VkExec *ex)) {
 }
 
 static int chunked_on(void) {
+    if (vk_ctx()->rtao_capture || vk_ctx()->rtao_scene) return 0;   // RTAO capture and builds run in replay order
     if (SC.workers < 0) {
         SC.workers = cfg_int("TOTK_REPLAY_WORKERS");
         if (SC.workers < 0) SC.workers = 0;
@@ -1936,6 +1946,11 @@ int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t 
     SC.rec_t0 = kern_now_ns();
     vk_exec_drawcut_begin();
     if (!x_ready) state_reset(ex), vk_dump_init(), x_ready = 1;
+    if (__atomic_load_n(&ao_frame_pending, __ATOMIC_RELAXED) &&
+        __atomic_exchange_n(&ao_frame_pending, 0, __ATOMIC_ACQUIRE)) {
+        ex->ao = vk_ao_snapshot();
+        if (vk_ctx()->rtao_scene) vk_rtao_new_frame();
+    }
     const tex_t *keep[9];   // the render targets carry over to this submission (set_rt compares them by pointer)
     memcpy(keep, ex->rt.color, sizeof ex->rt.color);
     keep[8] = ex->rt.depth;
