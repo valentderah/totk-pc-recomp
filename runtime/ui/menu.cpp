@@ -1277,10 +1277,20 @@ static void rows_gameplay_tweaks(void) {
                UI_MENU_GAMEPLAY_MAP_ZOOM_SENSITIVITY_DESC, 0.05f, "%.2fx");
 }
 
+static void row_overlay_pad() {
+    static const char *const values[] = {"default", "none"};
+    const char *names[] = {menu_text(UI_MENU_PERF_OVERLAY_PAD_DEFAULT), menu_text(UI_MENU_OFF)};
+    // Use the runtime setting interpretation; mixed case and unknown values still have an effective choice.
+    int cur = cfg_perf_overlay_pad_enabled() ? 0 : 1;
+    opt_choice_list("TOTK_PERF_OVERLAY_PAD", UI_MENU_PERF_OVERLAY_PAD, values, names, 2,
+                    UI_MENU_PERF_OVERLAY_PAD_DESC, cur);
+}
+
 static void tab_controls(float scale) {
     opt_begin("##controls", scale);
     static const UiTextId layout[] = {UI_MENU_PAD_LAYOUT_AUTO, UI_MENU_PAD_LAYOUT_NINTENDO, UI_MENU_PAD_LAYOUT_XBOX};
     opt_choice("TOTK_PAD_LAYOUT", UI_MENU_PAD_LAYOUT, layout, 3, UI_MENU_PAD_LAYOUT_DESC, pad_layout_note());
+    row_overlay_pad();
     static const UiTextId prompts[] = {UI_MENU_PROMPTS_NINTENDO, UI_MENU_PROMPTS_XBOX, UI_MENU_PROMPTS_PLAYSTATION,
                                        UI_MENU_PROMPTS_PC, UI_MENU_PROMPTS_AUTO, UI_MENU_PROMPTS_LIVE};
     bool restart;

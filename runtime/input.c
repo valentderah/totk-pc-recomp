@@ -1253,6 +1253,19 @@ static int freecam_key(void) {
     return key;
 }
 
+// Live host shortcut. Invalid/absent settings keep the legacy L3+R3 behavior. Under lock.
+static int overlay_pad_enabled(void) {
+    static int read, enabled;
+    static unsigned seen;
+    unsigned v = cfg_version();
+    if (!read || seen != v) {
+        enabled = cfg_perf_overlay_pad_enabled();
+        seen = v;
+        read = 1;
+    }
+    return enabled;
+}
+
 static float trigger_unit(int16_t v) {   // 0..1 past a 5 % dead zone
     float t = v / 32767.0f;
     return t < 0.05f ? 0 : (t - 0.05f) / 0.95f;
@@ -1479,7 +1492,7 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
     rec_apply(b, sl, sr);
     // Track L3+R3 before the menu clears the buttons. A hold through menu close is not a new press.
     static int overlay_held;
-    int overlay = input_overlay_gate(&overlay_held, &b);
+    int overlay = input_overlay_pad_gate(overlay_pad_enabled(), &overlay_held, &b);
     // Minus and Plus held together (gamepad or keys) open or close the menu and never reach the game
     static int combo_held;
     int32_t st[4] = {sl[0], sl[1], sr[0], sr[1]};

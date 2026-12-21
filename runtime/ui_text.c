@@ -342,6 +342,10 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Lower values make weak vibration stronger.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Trigger vibration (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Vibrates the triggers of an Xbox controller too.",
+    [UI_MENU_PERF_OVERLAY_PAD] = "Performance overlay shortcut",
+    [UI_MENU_PERF_OVERLAY_PAD_DEFAULT] = "Default (L3 + R3)",
+    [UI_MENU_PERF_OVERLAY_PAD_DESC] = "Default: press both stick clicks to cycle the overlay. Off: pass both clicks "
+                                     "through normally. F10 still cycles the overlay.",
     [UI_MENU_PAD_LAYOUT] = "Button layout",
     [UI_MENU_PAD_LAYOUT_DESC] = "Which button is A. Nintendo: the right one, as on a Switch. Xbox: the bottom one, as "
                                 "labelled on an Xbox controller (cross on a PlayStation controller). Automatic picks "

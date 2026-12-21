@@ -295,6 +295,7 @@ static const char *const known[] = {
     "PCSS_K",
     "PERF_CENSUS",
     "PERF_OVERLAY",
+    "PERF_OVERLAY_PAD",
     "PERF_SLOW_MS",
     "PIPELINE_CACHE",
     "PIPE_CACHE_LOCK",
@@ -553,6 +554,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"GYRO_BIAS_PAD", "input"},
     {"PAD_BACKGROUND", "input"},
     {"PAD_LAYOUT", "input"},
+    {"PERF_OVERLAY_PAD", "input"},
     {"PROMPTS", "input"},
     {"STICK_DEADZONE", "input"},
     {"LSTICK_DEADZONE", "input"},
@@ -780,6 +782,7 @@ static const CfgMeta metas[] = {
     {"GYRO_BIAS_PAD", "", NULL, RESTART},
     {"RUMBLE_TRIGGERS", "0", "0|1", LIVE},
     {"PAD_LAYOUT", "auto", "auto|nintendo|xbox", LIVE},
+    {"PERF_OVERLAY_PAD", "default", "default|none", LIVE},
     {"PAD_BACKGROUND", "auto", "auto|0|1", RESTART},   // input.c start: SDL's background joystick events (#971, #1462)
     {"PROMPTS", "live", "nintendo|xbox|playstation|pc|auto|live", RESTART},
     {"STICK_DEADZONE", "8", "0..50", LIVE},
@@ -1340,6 +1343,10 @@ int cfg_int(const char *name) {
 }
 
 int cfg_bool(const char *name) { return strcmp(cfg_value(name), "0") != 0; }
+
+int cfg_perf_overlay_pad_enabled(void) {
+    return strcasecmp(cfg_value("TOTK_PERF_OVERLAY_PAD"), "none") != 0;
+}
 
 // ---- cfg_save: the file as lines, each with its line ending
 typedef struct { const char *s; size_t n; } Line;   // n includes the '\n' (and '\r') when present

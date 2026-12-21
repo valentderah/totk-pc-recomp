@@ -94,6 +94,8 @@ void input_menu(int open);
 // of the combo, sticks are lx, ly, rx, ry. Returns 1 in the poll where the combo goes down (toggle the menu once).
 int input_menu_gate(int *held, int menu_open, uint64_t *buttons, int32_t sticks[4]);
 int input_overlay_gate(int *held, uint64_t *buttons);   // L3+R3: 1 in the poll both go down
+// Optional overlay shortcut: off passes clicks through; after re-enabling, first release any held click.
+int input_overlay_pad_gate(int enabled, int *held, uint64_t *buttons);
 // A gamepad combo setting: buttons by position joined with '+' (guide+south: Home and the bottom face button, the
 // pad: names of the bind_ lines plus guide or home). Bit p is PAD_* p, bit PAD_COUNT the Home button; 0 for an empty
 // value or one with a name that is no button, which logs a line naming env.
