@@ -344,6 +344,7 @@ float res_dlss_lod_bias(void);                             // TOTK_DLSS upscalin
 int res_dlss_mode(const char *mode);                       // TOTK_DLSS changed while running: new scene size
 int res_dlss_dll(void);                                    // the DLSS library is next to the executable
 int res_ffx_dlls(void);                                    // AMD's two FSR 4 libraries are (Windows; 0 elsewhere)
+int res_xess_lib(void);                                    // Intel's libxess is next to the executable (Windows; 0 elsewhere, intel/xess#71)
 enum { FNPROF_RES = 1, FNPROF_DIAMOND = 2 };
 void res_fn_hit(uint64_t addr, uint64_t x0);               // main.c fnprof_hit: catches the renderer at start
 void res_present(Cpu *c);                                  // nvnQueuePresentTexture: applies a pending scene size

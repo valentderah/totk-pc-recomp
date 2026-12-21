@@ -219,7 +219,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_SCENE_UPSCALER_DESC] = "A temporal upscaler for the 3D scene: smoother edges and less shimmer, and in a mode below Native it draws "
                                     "the scene smaller and scales it up, which saves GPU time. NVIDIA DLSS needs an NVIDIA "
                                     "RTX GPU and " DLSS_FILE " next to " EXE_FILE "; AMD FSR 3.1 runs on any GPU; AMD FSR 4 "
-                                    "(Windows) needs a Radeon GPU AMD offers it for and " FFX_FILES " next to " EXE_FILE ". Off keeps "
+                                    "(Windows) needs a Radeon GPU AMD offers it for and " FFX_FILES " next to " EXE_FILE
+                                    "; Intel XeSS (Windows) needs libxess.dll next to " EXE_FILE ". Off keeps "
                                     "the game's own scaling and FXAA. The HUD is not touched; the upscaler and sharpness "
                                     "above still fit the game image to the window. Takes effect after a restart.",
     [UI_MENU_SCENE_UPSCALER_OFF] = "Off", [UI_MENU_SCENE_UPSCALER_DLSS] = "NVIDIA DLSS",
@@ -227,6 +228,10 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_GPU] = "FSR 4: not offered for this GPU",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_DLL] = "FSR 4: AMD's FSR libraries are missing",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_OS] = "FSR 4: Windows only",
+    [UI_MENU_SCENE_UPSCALER_XESS] = "Intel XeSS",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_GPU] = "XeSS: not offered for this GPU",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_DLL] = "XeSS: libxess.dll is missing",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_OS] = "XeSS: Windows only",
     [UI_MENU_SCENE_UPSCALER_NO_DLSS_GPU] = "DLSS: needs an NVIDIA RTX GPU",
     [UI_MENU_SCENE_UPSCALER_NO_DLSS_DLL] = "DLSS: " DLSS_FILE " is missing",
     [UI_MENU_FSR_SHARPNESS] = "FSR sharpness",
@@ -945,7 +950,8 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
                                     "рисует сцену меньше и увеличивает её, что экономит время видеокарты. NVIDIA DLSS "
                                     "нужна видеокарта NVIDIA RTX и " DLSS_FILE " рядом с " EXE_FILE "; AMD FSR 3.1 "
                                     "работает на любой видеокарте; AMD FSR 4 (Windows) нужна видеокарта Radeon, для "
-                                    "которой AMD его предлагает, и " FFX_FILES " рядом с " EXE_FILE ". «Выкл» оставляет собственное масштабирование игры и "
+                                    "которой AMD его предлагает, и " FFX_FILES " рядом с " EXE_FILE "; Intel XeSS (Windows) "
+                                    "требуется libxess.dll рядом с " EXE_FILE ". «Выкл» оставляет собственное масштабирование игры и "
                                     "FXAA. Интерфейс не затрагивается; масштабирование и резкость выше по-прежнему "
                                     "подгоняют изображение игры под окно. Действует после перезапуска.",
     [UI_MENU_SCENE_UPSCALER_OFF] = "Выкл", [UI_MENU_SCENE_UPSCALER_DLSS] = "NVIDIA DLSS",
@@ -953,6 +959,10 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_GPU] = "FSR 4: недоступен для этой видеокарты",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_DLL] = "FSR 4: нет библиотек FSR от AMD",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_OS] = "FSR 4: только Windows",
+    [UI_MENU_SCENE_UPSCALER_XESS] = "Intel XeSS",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_GPU] = "XeSS: недоступен для этой видеокарты",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_DLL] = "XeSS: нет библиотеки libxess.dll",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_OS] = "XeSS: только Windows",
     [UI_MENU_SCENE_UPSCALER_NO_DLSS_GPU] = "DLSS: нужна видеокарта NVIDIA RTX",
     [UI_MENU_SCENE_UPSCALER_NO_DLSS_DLL] = "DLSS: нет " DLSS_FILE,
     [UI_MENU_FSR_SHARPNESS] = "Резкость FSR",
@@ -2178,6 +2188,10 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_GPU] = "FSR 4: não oferecido para esta GPU",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_DLL] = "FSR 4: faltam as bibliotecas FSR da AMD",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_OS] = "FSR 4: só no Windows",
+    [UI_MENU_SCENE_UPSCALER_XESS] = "Intel XeSS",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_GPU] = "XeSS: não oferecido para esta GPU",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_DLL] = "XeSS: falta a biblioteca libxess.dll",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_OS] = "XeSS: só no Windows",
     [UI_MENU_SCENE_UPSCALER_NO_DLSS_GPU] = "DLSS: precisa de uma GPU NVIDIA RTX",
     [UI_MENU_SCENE_UPSCALER_NO_DLSS_DLL] = "DLSS: falta o " DLSS_FILE,
     [UI_MENU_FSR_SHARPNESS] = "Nitidez do FSR",
@@ -3005,6 +3019,10 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_GPU] = "FSR 4：此显卡不提供",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_DLL] = "FSR 4：缺少 AMD 的 FSR 库",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_OS] = "FSR 4：仅限 Windows",
+    [UI_MENU_SCENE_UPSCALER_XESS] = "Intel XeSS",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_GPU] = "XeSS：此显卡不提供",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_DLL] = "XeSS：缺少 libxess.dll",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_OS] = "XeSS：仅限 Windows",
     [UI_MENU_SCENE_UPSCALER_NO_DLSS_GPU] = "DLSS：需要 NVIDIA RTX 显卡",
     [UI_MENU_SCENE_UPSCALER_NO_DLSS_DLL] = "DLSS：缺少 " DLSS_FILE,
     [UI_MENU_FSR_SHARPNESS] = "FSR 锐度",
@@ -3310,6 +3328,10 @@ static const char *const text_de[UI_TEXT_COUNT] = {
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_GPU] = "FSR 4: für diese GPU nicht angeboten",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_DLL] = "FSR 4: Die FSR-Bibliotheken von AMD fehlen",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_OS] = "FSR 4: nur unter Windows",
+    [UI_MENU_SCENE_UPSCALER_XESS] = "Intel XeSS",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_GPU] = "XeSS: für diese GPU nicht angeboten",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_DLL] = "XeSS: libxess.dll fehlt",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_OS] = "XeSS: nur unter Windows",
     [UI_MENU_FPS_LIMIT] = "Bildratenbegrenzung",
     [UI_MENU_FPS_LIMIT_DESC] = "Die höchste Bildrate, die das Spiel zeichnet. Über 60 ist experimentell und erfordert "
                                "„Spieltempo folgt der Uhr“.",
@@ -4293,6 +4315,10 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_GPU] = "FSR 4 : non proposé pour ce GPU",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_DLL] = "FSR 4 : les bibliothèques FSR d'AMD sont absentes",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_OS] = "FSR 4 : Windows uniquement",
+    [UI_MENU_SCENE_UPSCALER_XESS] = "Intel XeSS",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_GPU] = "XeSS : non proposé pour ce GPU",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_DLL] = "XeSS : la bibliothèque libxess.dll est absente",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_OS] = "XeSS : Windows uniquement",
     [UI_MENU_FPS_LIMIT] = "Limite d'images par seconde",
     [UI_MENU_FPS_LIMIT_DESC] = "Le nombre maximal d'images par seconde que dessine le jeu. Au-delà de 60, c'est "
                                "expérimental et demande « Vitesse du jeu selon l'horloge ».",
@@ -5291,6 +5317,10 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_GPU] = "FSR 4: no disponible para esta GPU",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_DLL] = "FSR 4: faltan las bibliotecas FSR de AMD",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_OS] = "FSR 4: solo en Windows",
+    [UI_MENU_SCENE_UPSCALER_XESS] = "Intel XeSS",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_GPU] = "XeSS: no disponible para esta GPU",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_DLL] = "XeSS: falta libxess.dll",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_OS] = "XeSS: solo en Windows",
     [UI_MENU_FPS_LIMIT] = "Límite de fotogramas",
     [UI_MENU_FPS_LIMIT_DESC] = "El máximo de fotogramas por segundo que dibuja el juego. Por encima de 60 es "
                                "experimental y requiere «Velocidad del juego según el reloj».",
@@ -6275,6 +6305,10 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_GPU] = "FSR 4: non disponibile per questa GPU",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_DLL] = "FSR 4: mancano le librerie FSR di AMD",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_OS] = "FSR 4: solo su Windows",
+    [UI_MENU_SCENE_UPSCALER_XESS] = "Intel XeSS",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_GPU] = "XeSS: non disponibile per questa GPU",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_DLL] = "XeSS: manca libxess.dll",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_OS] = "XeSS: solo su Windows",
     [UI_MENU_FPS_LIMIT] = "Limite fotogrammi",
     [UI_MENU_FPS_LIMIT_DESC] = "Il massimo di fotogrammi al secondo che il gioco disegna. Sopra 60 è sperimentale e "
                                "richiede «Velocità del gioco secondo l'orologio».",
@@ -7263,6 +7297,10 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_GPU] = "FSR 4: niet beschikbaar voor deze GPU",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_DLL] = "FSR 4: de FSR-bibliotheken van AMD ontbreken",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_OS] = "FSR 4: alleen op Windows",
+    [UI_MENU_SCENE_UPSCALER_XESS] = "Intel XeSS",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_GPU] = "XeSS: niet beschikbaar voor deze GPU",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_DLL] = "XeSS: libxess.dll ontbreekt",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_OS] = "XeSS: alleen op Windows",
     [UI_MENU_FPS_LIMIT] = "Beeldsnelheidslimiet",
     [UI_MENU_FPS_LIMIT_DESC] = "Het hoogste aantal beelden per seconde dat het spel tekent. Boven 60 is experimenteel "
                                "en vereist \"Spelsnelheid volgt de klok\".",
@@ -8188,6 +8226,10 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_GPU] = "FSR 4: この GPU では利用できません",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_DLL] = "FSR 4: AMD の FSR ライブラリがありません",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_OS] = "FSR 4: Windows のみ",
+    [UI_MENU_SCENE_UPSCALER_XESS] = "Intel XeSS",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_GPU] = "XeSS: この GPU では利用できません",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_DLL] = "XeSS: libxess.dll がありません",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_OS] = "XeSS: Windows のみ",
     [UI_MENU_FPS_LIMIT] = "フレームレート上限",
     [UI_MENU_FPS_LIMIT_DESC] = "ゲームが描く 1 秒あたりの最大フレーム数です。60 を超える設定は実験的で、「ゲーム速度を時計に合わせる」が必要です。",
     [UI_MENU_FPS_30] = "30 FPS",
@@ -9007,6 +9049,10 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_GPU] = "FSR 4: 이 GPU에서는 제공되지 않음",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_DLL] = "FSR 4: AMD FSR 라이브러리가 없음",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_OS] = "FSR 4: Windows 전용",
+    [UI_MENU_SCENE_UPSCALER_XESS] = "Intel XeSS",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_GPU] = "XeSS: 이 GPU에서는 제공되지 않음",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_DLL] = "XeSS: libxess.dll이 없음",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_OS] = "XeSS: Windows 전용",
     [UI_MENU_FPS_LIMIT] = "프레임 속도 제한",
     [UI_MENU_FPS_LIMIT_DESC] = "게임이 초당 그리는 최대 프레임 수입니다. 60을 넘는 설정은 실험적이며 '게임 속도를 시계에 맞추기'가 필요합니다.",
     [UI_MENU_FPS_30] = "30 FPS",
@@ -9816,6 +9862,10 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_GPU] = "FSR 4: không hỗ trợ GPU này",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_DLL] = "FSR 4: thiếu thư viện FSR của AMD",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_OS] = "FSR 4: chỉ trên Windows",
+    [UI_MENU_SCENE_UPSCALER_XESS] = "Intel XeSS",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_GPU] = "XeSS: không hỗ trợ GPU này",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_DLL] = "XeSS: thiếu libxess.dll",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_OS] = "XeSS: chỉ trên Windows",
 
     [UI_MENU_FPS_LIMIT] = "Giới hạn tốc độ khung hình",
     [UI_MENU_FPS_LIMIT_DESC] = "Số khung hình tối đa mỗi giây game vẽ. Trên 60 là thử nghiệm và cần bật Tốc độ game theo "
