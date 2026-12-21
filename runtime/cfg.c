@@ -95,6 +95,9 @@ static const char *const known[] = {
     "BIND_ZL",
     "BIND_ZR",
     "BLOCK_VIEWS_3D",
+    "BLUEPRINT_DIR",
+    "BLUEPRINT_HINT",
+    "BLUEPRINT_ZOOM",
     "CLIMB_FIX",
     "CLOTH_REALTIME",
     "COLOR_BRIGHTNESS",
@@ -574,6 +577,9 @@ static const struct { const char *key, *section; } sections[] = {
     {"FREECAM_PATCH", "input"},
     {"FREECAM_PAD", "input"},
     {"FREECAM_KEY", "input"},
+    {"BLUEPRINT_HINT", "input"},
+    {"BLUEPRINT_DIR", "files"},
+    {"BLUEPRINT_ZOOM", "files"},
     {"INPUT_RECORD", "input"},
     {"BIND_A", "input"},
     {"BIND_B", "input"},
@@ -797,6 +803,9 @@ static const CfgMeta metas[] = {
     // Half-Life's keys; a key name or none
     {"QUICKSAVE_KEY", "f6", NULL, LIVE},
     {"QUICKLOAD_KEY", "f7", NULL, LIVE},
+    // Off by default: the row costs every player a screen walk on each pad read, and a player who does not import
+    // blueprints should not pay for a feature they never use. Turning it on is one line in totk.ini.
+    {"BLUEPRINT_HINT", "0", "0|1", LIVE},   // blueprint_hint.cpp: the Import row on the Autobuild screen
     {"EXIT_BUTTONS", "0", "0|1", RESTART},   // exit_buttons.c: Exit to Desktop on the System tab (patch set, 1.4.3)
     {"WALK_KEY", "none", NULL, LIVE},
     {"WALK_SCALE", "0.51", "0.2..0.9", LIVE},

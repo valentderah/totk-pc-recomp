@@ -34,6 +34,8 @@ static int g_font_bad;
 #include "ui/binds_page.h"
 #include "ui/option_rows.h"
 #include "ui/updates.h"
+#include "blueprint_hint.h"
+#include "ui/blueprint_picker.h"
 
 extern "C" {
 #include "amiibo.h"
@@ -41,6 +43,7 @@ extern "C" {
 #include "cfg.h"
 #include "fs.h"
 #include "input.h"
+#include "input_wsys.h"   // ikb_pointer: the picker's pointer position
 #include "input_map.h"
 #include "input_wsys.h"
 #include "mods.h"
@@ -49,6 +52,7 @@ extern "C" {
 #include "save_profiles.h"
 #include "sysinfo.h"
 #include "ui/menu.h"
+#include "ui/preview3d.h"
 #include "ui_text.h"
 // host.h and vk.h pull in cpu.h, which is C only: the functions the menu needs from them, as declared there.
 void rt_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -117,7 +121,9 @@ static Ev ev_q[EV_MAX];
 static int ev_n;
 
 static void push(Ev e) {
-    if (!menu_is_open()) return;
+    // The overlay takes these events for the settings menu and for the port's own file picker, which is drawn by the
+    // same overlay with the menu closed. Dropping them when only the picker is open is why its rows could not be pressed.
+    if (!menu_is_open() && !bp_picker_is_open()) return;
     plat_mutex_lock(&ev_lock);
     if (e.type == EV_POS && ev_n && ev_q[ev_n - 1].type == EV_POS) ev_q[ev_n - 1] = e;   // only the newest position
     else if (ev_n < EV_MAX) ev_q[ev_n++] = e;
@@ -126,8 +132,22 @@ static void push(Ev e) {
 
 extern "C" void menu_event_key(int key, int down) { push({EV_KEY, key, down, 0, 0}); }
 extern "C" void menu_event_mouse_pos(float x, float y) { push({EV_POS, 0, 0, x, y}); }
-extern "C" void menu_event_mouse_button(int button, int down) { push({EV_BUTTON, button, down, 0, 0}); }
-extern "C" void menu_event_wheel(float dx, float dy) { push({EV_WHEEL, 0, 0, dx, dy}); }
+extern "C" void menu_event_mouse_button(int button, int down) {
+    // The picker takes the wheel and the right button from the same window events ImGui receives: raw input wheel
+    // messages stop once the cursor capture is released for the picker's pointer, and a right click is the familiar
+    // "go up one folder" gesture. Every press edge is one action; the settings menu is unaffected.
+    if (button == 1 && down && bp_picker_is_open() && !menu_is_open()) bp_picker_back();
+    push({EV_BUTTON, button, down, 0, 0});
+}
+extern "C" void menu_event_wheel(float dx, float dy) {
+    // dy is in wheel notches (Win32 divides WHEEL_DELTA, SDL reports notches). Round so a slow or high-resolution
+    // scroll's fraction is not lost; the picker's list scrolls by whole rows.
+    if (bp_picker_is_open() && !menu_is_open()) {
+        int notches = (int)(dy >= 0 ? dy + 0.5f : dy - 0.5f);
+        if (notches) bp_picker_wheel(notches);
+    }
+    push({EV_WHEEL, 0, 0, dx, dy});
+}
 extern "C" void menu_event_focus(int focused) { push({EV_FOCUS, focused, 0, 0, 0}); }
 
 static void drain_events(ImGuiIO &io) {
@@ -2163,6 +2183,7 @@ static void update_notice(const MenuTarget *t, float scale, const char *version)
 extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const char **shot) {
     *shot = NULL;
     cheats_frame(frame);   // the data cheats and the buttons of the cheats that need them held
+    bp_hint_frame();       // the Autobuild screen's import entry: its button, and a file the dialog returned
     if (!g_test.parsed) test_parse();
     if (g_test.next_set < g_test.n_sets && frame >= g_test.sets[g_test.next_set].frame) test_apply_sets(frame);
     if (g_perf_save.exchange(0)) cfg_save();
@@ -2189,7 +2210,9 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
             g_tab_request = 0;
             set_open(1);
             open = true;
-        } else if (!g_perf_mode && !toast_live() && notice_left <= 0) {
+        } else if (!g_perf_mode && !toast_live() && notice_left <= 0 && !bp_hint_active() &&
+                   !bp_picker_is_open()) {
+            // a toast, the update notice, the Autobuild screen's import row and the file picker keep the overlay alive
             return 0;
         }
     }
@@ -2232,8 +2255,9 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
     double dt = g_last_ns ? (t0 - g_last_ns) / 1e9 : 1 / 60.0;
     io.DeltaTime = (float)(dt < 1e-4 ? 1e-4 : dt > 0.1 ? 0.1 : dt);
     g_last_ns = t0;
-    if (!open) {   // the overlay alone: no input reaches ImGui
+    if (!open && !bp_picker_is_open()) {   // the overlay alone: no input reaches ImGui
     } else if (g_test.page < 0) {
+        // The settings menu or the port's own file picker: both take the pointer and the pad.
         drain_events(io);
         pad_events(io, reset);
     } else {   // the test hook's pages: the user's input in a background test window must not change settings
@@ -2244,10 +2268,33 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
     ImGui_ImplVulkan_NewFrame();
     ImGui::NewFrame();
     int folders_wait = open ? folders_tick(false) : 0;   // before the rows, whose notes it sets
+    // The blueprint preview's offscreen targets and pipeline are made the first time the picker is drawn, not at start:
+    // they are two 1024x1024 images, a pipeline and about 60 MiB of host-visible buffers, and a player who never opens a
+    // blueprint should not pay for them. It has to be after ImGui_ImplVulkan_NewFrame because the target is registered
+    // with the backend as a texture (ImGui_ImplVulkan_AddTexture), which is what the descriptor pool belongs to. A
+    // failure is not fatal: preview3d_init remembers that it was tried and the picker draws through the draw list.
+    if (!preview3d_ready() && bp_picker_is_open()) preview3d_init();
     if (open) layout_menu(t->width, t->height, scale, u);
     perf_draw(t, scale);
     if (notice_left > 0) update_notice(t, scale, u.version);
     toast_draw(t, scale);
+    bp_hint_draw((int)t->width, (int)t->height, scale);   // the Autobuild screen's import row, when that screen is up
+    // The picker's pointer position: ikb_pointer reports it 0..1 over the client area, and the panel is laid out in
+    // swapchain pixels, so it is scaled here. Its own hit tests are in C (runtime/blueprint_picker.c).
+    {
+        float nx = 0, ny = 0;
+        const int have = ikb_pointer(&nx, &ny);
+        const int px = have ? (int)(nx * (float)t->width) : -1;
+        const int py = have ? (int)(ny * (float)t->height) : -1;
+        bp_picker_draw((float)t->width, (float)t->height, scale, px, py);
+    }
+    // Escape closes the file picker the way it closes the settings menu: one key, no conflict, because the picker is open
+    // only when the menu is closed. The picker's own input is raw (ikb_down/input_pad_read), so the key is read from ImGui
+    // here and the picker is cancelled outright (B in the picker already walks up one folder first, which Escape must not
+    // duplicate).
+    if (bp_picker_is_open() && !open &&
+        (ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)))
+        bp_picker_cancel();
     ImGui::Render();
     if (open) g_save_pending = opt_save_tick(0) | folders_wait;
     g_cost_ns += plat_now_ns() - t0;
@@ -2264,6 +2311,12 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
         }
     }
     return ImGui::GetDrawData()->TotalVtxCount > 0;
+}
+
+extern "C" void menu_overlay_prepare(VkCommandBuffer cb) {
+    // The blueprint preview renders into its own image here, before the overlay's render pass begins: it needs a pass of
+    // its own, and passes cannot be nested. A no-op on frames where nothing changed.
+    preview3d_record(cb);
 }
 
 extern "C" void menu_overlay_draw(VkCommandBuffer cb) {
