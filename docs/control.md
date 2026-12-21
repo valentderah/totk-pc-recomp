@@ -31,7 +31,9 @@ setting the environment fixes.
 - A connection whose first line looks like an HTTP request is closed before anything runs. A web page in a browser on
   the same PC can send requests to `127.0.0.1`, and this keeps it from reading the game.
 - At most 4 connections, 8 waiting requests each; a line longer than 512 bytes closes the connection.
-- Commands run between frames, on the thread that presents them, so a reply comes within about one frame.
+- Commands run between frames, on the thread that presents them, so a reply comes within about one frame once the game
+  is drawing. While the game is still starting, a client can connect but waits for its first reply until the first
+  frame: use a longer timeout for that one, or try again.
 
 ```
 $ python -c "import socket; s=socket.create_connection(('127.0.0.1',7777)); s.sendall(b'pos\n'); print(s.makefile().readline())"
