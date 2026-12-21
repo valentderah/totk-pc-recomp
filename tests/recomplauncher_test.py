@@ -80,6 +80,13 @@ class ManifestTest(unittest.TestCase):
         codes = [c['set']['language/lang'] for c in setting['choices']]
         self.assertEqual(sorted(codes), sorted(steps.ini.LANGUAGES))
 
+    def test_game_and_update_inputs_check_title_ids(self):
+        expected = json.loads((ROOT / 'tools' / 'data' / 'expected-v1.0.0.json').read_text(encoding='utf-8'))
+        game = next(i for i in MANIFEST['inputs'] if i['id'] == 'game')
+        update = next(i for i in MANIFEST['inputs'] if i['id'] == 'update')
+        self.assertEqual(game['check']['ids'], [expected['title_id']])
+        self.assertEqual(update['check']['ids'], [steps.UPDATE_TITLE_ID])
+
 
 class TranslatorTest(unittest.TestCase):
     def run_events(self, events):
