@@ -60,7 +60,7 @@ Run every row that matches your diff and list the results in the description. Co
 | `recomp/jumptables.py` | `tests\jumptables_check.py`: 0 disagreements on 1.2.1 and 1.4.3 |
 | `runtime/` | `--probe-kernel`, `--probe-vkexec`, `--probe-nvn-tex`, `--probe-shader`, plus the probe for the file you touched (list at the top of `runtime/main.c`) |
 | settings | `totk.exe --probe-cfg`; `python tests\settings_doc_check.py` |
-| button prompts | `.venv-py314\Scripts\python tests\romfs_prompts_test.py` |
+| button prompts | `.venv-py314\Scripts\python tests\romfs_prompts_test.py`; live prompts: `python tests\live_prompts_ids_test.py`, `tests\pad_family_check.py`, `tests\prompts_hud_check.py`, `tests\prompts_controls_check.py`, `tests\controls_bin_test.py`; Controls page art: `tests\controller_art_test.py`, `tests\action_guide_test.py`, `tests\live_keys_test.py` |
 | mods, ExeFS patches | `.venv\Scripts\python tests\exefs_patches_test.py`; `totk.exe --probe-mods` |
 | `installer/` | `python tests\installer_test.py`; `python tests\installer_gui_test.py` |
 | shader translator | `tools\xlate_smoke.py`; `tools\shader_census.py --version <ver> --translate` with no new failure groups |
