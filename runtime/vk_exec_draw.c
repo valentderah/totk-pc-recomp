@@ -7687,7 +7687,7 @@ static void dirty_slots(uint64_t m[2], int first, uint32_t chg) {
 // of ex->prog, ubo, ssbo, tex or img (VkExecDraw.bind_gen), so a rebind of equal values leaves bind_sig on its fast
 // path. Each op marks in ex->dirt the slots whose bytes it changed and bumps ex->pipe_gen when it changed pipe
 // (TOTK_BIND_INC); a rebind of the same values marks nothing.
-int vk_exec_bind(VkExec *ex, uint32_t op, const void *payload) {
+static inline __attribute__((always_inline)) int apply_bind(VkExec *ex, uint32_t op, const void *payload) {
     int gen = 0;
     switch (op) {
     case OP_BIND_PROGRAM: {
@@ -7784,29 +7784,63 @@ int vk_exec_bind(VkExec *ex, uint32_t op, const void *payload) {
     return gen;
 }
 
-void vk_exec_op_draw(VkExec *ex, uint32_t op, const void *payload) {
+int vk_exec_bind(VkExec *ex, uint32_t op, const void *payload) {
+    return apply_bind(ex, op, payload);
+}
+
+// With run (sequential replay), a run of draws and binds inside an open pass needs neither vk_exec.c walk's dispatch nor
+// its split check (maybe_split splits only between passes), so it goes on here until a record leaves the pass closed.
+// Each record still gets its own handler and counters. Any other op, and a malformed header, go back to walk, which
+// follows calls and jumps and reports corrupt records.
+const op_hdr *vk_exec_op_draw(VkExec *ex, const op_hdr *h, int run) {
     VkExecDraw *D = ex->draw ? ex->draw : draw_new(ex);
-    switch (op) {
-    case OP_BIND_PROGRAM: case OP_BIND_STATE: case OP_BIND_VATTR: case OP_BIND_VSTREAM: case OP_BIND_VBUF:
-    case OP_BIND_UBO: case OP_BIND_SSBO: case OP_BIND_TEX: case OP_BIND_SAMP: case OP_BIND_IMG:
-        if (op == OP_BIND_UBO && !ex->chunked) ub_cursor(ex, payload);   // TOTK_USNAP_BINDS
-        if (vk_exec_bind(ex, op, payload)) {
-            D->bind_gen++;
-            // The stage is the payload's first field for the slot ops (p_bind_buf, p_bind_handles)
-            if (op == OP_BIND_UBO || op == OP_BIND_SSBO || op == OP_BIND_TEX || op == OP_BIND_IMG) {
-                int32_t st;
-                memcpy(&st, payload, sizeof st);
-                if (st == NVN_STAGE_FS) D->fs_gen++;
+    const op_hdr *last = NULL;
+    for (;;) {
+        uint32_t op = h->op;
+        const void *payload = nvn_op_payload(h);
+        switch (op) {
+        case OP_BIND_PROGRAM: case OP_BIND_STATE: case OP_BIND_VATTR: case OP_BIND_VSTREAM: case OP_BIND_VBUF:
+        case OP_BIND_UBO: case OP_BIND_SSBO: case OP_BIND_TEX: case OP_BIND_SAMP: case OP_BIND_IMG:
+            if (op == OP_BIND_UBO && !ex->chunked) ub_cursor(ex, payload);   // TOTK_USNAP_BINDS
+            if (apply_bind(ex, op, payload)) {
+                D->bind_gen++;
+                // The stage is the payload's first field for the slot ops (p_bind_buf, p_bind_handles)
+                if (op == OP_BIND_UBO || op == OP_BIND_SSBO || op == OP_BIND_TEX || op == OP_BIND_IMG) {
+                    int32_t st;
+                    memcpy(&st, payload, sizeof st);
+                    if (st == NVN_STAGE_FS) D->fs_gen++;
+                }
             }
+            break;
+        case OP_UPDATE_UB: op_update_ub(ex, payload); break;
+        case OP_DRAW:
+            ex->fr.draws_seen++, ex->split_draws++;
+            op_draw(ex, payload);
+            break;
+        case OP_DRAW_IDX:
+            ex->fr.draws_seen++, ex->split_draws++;
+            op_draw_idx(ex, payload);
+            break;
+        case OP_DISPATCH:
+            ex->fr.dispatches++, ex->split_draws++;
+            op_dispatch(ex, payload);
+            break;
+        case OP_DRAW_IDX_IND:
+            ex->fr.draws_seen++, ex->split_draws++;
+            op_draw_idx_ind(ex, payload);
+            break;
+        case OP_DISPATCH_IND:
+            ex->fr.dispatches++, ex->split_draws++;
+            op_dispatch_ind(ex, payload);
+            break;
+        default:
+            if (last) return last;
+            rt_fatal("vk: op %s is not a draw op", nvn_op_name(op));
         }
-        break;
-    case OP_UPDATE_UB: op_update_ub(ex, payload); break;
-    case OP_DRAW: op_draw(ex, payload); break;
-    case OP_DRAW_IDX: op_draw_idx(ex, payload); break;
-    case OP_DISPATCH: op_dispatch(ex, payload); break;
-    case OP_DRAW_IDX_IND: op_draw_idx_ind(ex, payload); break;
-    case OP_DISPATCH_IND: op_dispatch_ind(ex, payload); break;
-    default: rt_fatal("vk: op %s is not a draw op", nvn_op_name(op));
+        if (!run || !ex->in_pass) return h;
+        last = h;
+        h = nvn_op_next(h);
+        if (h->size < sizeof *h || (h->size & 7)) return last;
     }
 }
 
