@@ -4650,6 +4650,13 @@ static void collect_locked(VkCtx *c) {
     ndead = k;
 }
 
+static void upload_check(VkResult r, const char *operation) {
+    if (r != VK_SUCCESS) {
+        vk_device_fault_report(r);
+        rt_fatal("vk: upload %s failed (%d)", operation, (int)r);
+    }
+}
+
 VkCommandBuffer vk_upload_begin(void) {
     plat_once(&cmd_once, cmd_init, NULL);
     if (!plat_rmutex_trylock(&cmd_lock)) {
@@ -4671,8 +4678,8 @@ VkCommandBuffer vk_upload_begin(void) {
     if (nspare) {
         Batch s = spare[--nspare];
         open_b.cb = s.cb, open_b.fence = s.fence, open_b.stg = s.stg, open_b.cap = s.cap;
-        vkResetCommandBuffer(open_b.cb, 0);
-        vkResetFences(c->device, 1, &open_b.fence);
+        upload_check(vkResetCommandBuffer(open_b.cb, 0), "command buffer reset");
+        upload_check(vkResetFences(c->device, 1, &open_b.fence), "fence reset");
     } else {
         VkCommandBufferAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = cmd_pool,
                                           .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1};
@@ -4683,7 +4690,7 @@ VkCommandBuffer vk_upload_begin(void) {
     }
     VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
                                    .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
-    vkBeginCommandBuffer(open_b.cb, &bi);
+    upload_check(vkBeginCommandBuffer(open_b.cb, &bi), "command buffer begin");
     open_b.seq = ++next_seq;
     vk_crumb(open_b.cb, VK_CRUMB_UPLOAD, open_b.seq);
     open_active = 1;
@@ -4974,17 +4981,15 @@ uint64_t vk_upload_flush(int wait) {
     uint64_t seq = next_seq;
     if (open_active) vk_texture_jobs_wait();
     if (c && open_active) {
-        for (int i = 0; i < open_b.nstg; i++) vmaFlushAllocation(c->vma, open_b.stg[i].alloc, 0, VK_WHOLE_SIZE);
+        for (int i = 0; i < open_b.nstg; i++)
+            upload_check(vmaFlushAllocation(c->vma, open_b.stg[i].alloc, 0, VK_WHOLE_SIZE), "staging flush");
         vk_crumb(open_b.cb, VK_CRUMB_UPLOAD_END, open_b.seq);
-        vkEndCommandBuffer(open_b.cb);
+        upload_check(vkEndCommandBuffer(open_b.cb), "command buffer end");
         VkSubmitInfo si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &open_b.cb};
         vk_queue_lock();
         VkResult r = vkQueueSubmit(c->gfx_queue, 1, &si, open_b.fence);
         vk_queue_unlock();
-        if (r != VK_SUCCESS) {
-            vk_device_fault_report(r);
-            rt_fatal("vk: upload submit failed (%d)", (int)r);
-        }
+        upload_check(r, "submit");
         if (ninflight == cap_inflight) grow((void **)&inflight, &cap_inflight, sizeof *inflight);
         inflight[ninflight++] = open_b;
         upload_ring[upload_ring_n % UPLOAD_RING].seq = open_b.seq;
