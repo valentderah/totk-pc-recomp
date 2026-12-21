@@ -471,6 +471,38 @@ int plat_power_full(void) {
     return SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &s, sizeof s) ? 1 : 0;
 }
 
+// Raises process priority above normal and asks Windows for a soft working-set floor so background apps cannot trim
+// active game pages out to disk (35-150 ms hitches on 8-16 GiB PCs). Hard limits stay off so the OS can still
+// reclaim under genuine memory pressure. Skipped on Wine.
+int plat_process_tune(char *why, size_t n) {
+    if (plat_is_wine()) {
+        snprintf(why, n, "Wine: process tuning skipped");
+        return 0;
+    }
+    HANDLE proc = GetCurrentProcess();
+    int prio_ok = SetPriorityClass(proc, ABOVE_NORMAL_PRIORITY_CLASS) != 0;
+    MEMORYSTATUSEX ms = {.dwLength = sizeof ms};
+    int ws_ok = 0;
+    unsigned long long min_mib = 0;
+    if (GlobalMemoryStatusEx(&ms) && ms.ullTotalPhys >= (4ull << 30)) {
+        SIZE_T min_ws = (SIZE_T)(ms.ullTotalPhys / 4);
+        if (min_ws > (4ull << 30)) min_ws = (4ull << 30);
+        SIZE_T max_ws = (SIZE_T)(ms.ullTotalPhys / 2);
+        if (max_ws > (8ull << 30)) max_ws = (8ull << 30);
+        if (max_ws <= min_ws) max_ws = min_ws + (256ull << 20);
+        ws_ok = SetProcessWorkingSetSizeEx(proc, min_ws, max_ws,
+                                           QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_DISABLE) != 0;
+        if (ws_ok) min_mib = (unsigned long long)(min_ws >> 20);
+    }
+    if (ws_ok)
+        snprintf(why, n, "priority %s, working-set soft floor %llu MiB",
+                 prio_ok ? "above normal" : "unchanged (refused)", min_mib);
+    else
+        snprintf(why, n, "priority %s, working-set soft floor refused",
+                 prio_ok ? "above normal" : "unchanged (refused)");
+    return prio_ok || ws_ok ? 1 : 0;
+}
+
 static PlatScale qpc_ns;   // set before main, so no thread reads it half written
 
 __attribute__((constructor)) static void qpc_ns_init(void) { qpc_ns = plat_scale(1000000000u, qpc_freq()); }

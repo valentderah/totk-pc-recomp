@@ -105,6 +105,9 @@ uint64_t plat_counter(void);              // the OS's raw monotonic counter (QPC
 uint64_t plat_counter_hz(void);
 void plat_timer_1ms(void);                // asks the OS for timed waits accurate to 1 ms or better (call before threads)
 int plat_power_full(void);                // opts the process out of OS power throttling: 1 done, 0 refused, -1 no such thing
+// Raises process priority (ABOVE_NORMAL) and sets a soft working-set floor on Windows to resist background trimming:
+// 1 if either succeeded, 0 skipped/refused, -1 no such thing (Linux). why gets a short summary.
+int plat_process_tune(char *why, size_t n);
 // Hybrid CPUs: finds the performance-core logical processors the process may use, once, before any thread asks; returns
 // their count (0: none to prefer, why says which case). plat_thread_perf_core: the calling thread prefers them; 1 done,
 // 0 refused, -1 nothing selected.
