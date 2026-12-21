@@ -235,10 +235,11 @@
 # vk_dyn_a2c = 1
 # Pin the shader subgroup size to 32 when the GPU allows it.
 # vk_subgroup_pin = 1
-# 1 gives empty colour slots of a render pass a dummy image instead of none. Default: 0. A workaround to try if the
-# game crashes right after the Nintendo logo on an Intel HD or UHD graphics chip (6th to 10th generation, such as
-# HD 520 or UHD 620) with Intel's older driver (101.21xx); it costs a few MB of video memory.
-# null_attach = 0
+# auto gives empty colour slots a dummy image on AMD LLPC drivers with dynamic colour blending.
+# If Ultrahand cannot select objects and the log says "overriding AMD LLPC workaround", restore auto
+# and restart the game. 0 disables the workaround. 1 forces it on any driver and costs a few MB of VRAM.
+# Try 1 for a crash just after the logo on Intel HD 520 or UHD 620 with a legacy 101.21xx driver.
+# null_attach = auto
 
 [display]
 # Device profile: auto (the Steam Deck when this is one), desktop or deck. On a Steam Deck the keys this file does not
