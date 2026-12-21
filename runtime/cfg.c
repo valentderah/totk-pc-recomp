@@ -417,6 +417,7 @@ static const char *const known[] = {
     "TOGGLE_ZL",
     "TRACE",
     "TXD_TRANSPOSE",
+    "UBO_LEAN",
     "UBO_SNAPSHOT",
     "UB_OVERLAY",
     "UB_OVERLAY_OUT",
@@ -645,6 +646,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"MEMX", "performance"},
     {"BIND_INC", "performance"},
     {"BIND_FAST", "performance"},
+    {"UBO_LEAN", "performance"},
     {"DRAW_MEMO", "performance"},
     {"USNAP_FAST", "performance"},
     {"PIPE_KEEP", "performance"},
@@ -903,6 +905,7 @@ static const CfgMeta metas[] = {
     // The group switches (GROUPS below): a member read takes its group's row when the group is unset (cfg_get)
     {"BIND_INC", "1", "0|1|check|ab", RESTART},
     {"BIND_FAST", "1", "0|1|check|ab", RESTART},
+    {"UBO_LEAN", "1", "0|1|check|ab", RESTART},
     {"DRAW_MEMO", "1", "0|1|check|ab", RESTART},
     {"USNAP_FAST", "1", "0|1|check|ab", RESTART},
     {"PIPE_KEEP", "1", "0|1|check|ab", RESTART},
