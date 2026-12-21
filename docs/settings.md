@@ -142,6 +142,7 @@ Many rows below are developer tools that only act together with another setting 
 | `romfs_proof_dir` | Folder for the `.romfs-verified-v1` proof file of a full verification; the default is beside the index. | Only moves one small file. | Safe |
 | `romfs_verify` | `full` hashes the whole RomFS image at start; `force` hashes it again even when a proof file exists. | Start takes many minutes for a 17 GB image; a proof file is written so later starts skip the hash. | Caution |
 | `shader_cache` | Folder of the translated shader cache (default `shader-cache` beside `totk.exe`). | A new folder starts empty, so shaders are translated again during play. | Caution |
+| `shadow_cascade_blend` (default `0`) | `1` blends the first two sun shadow maps over one metre. Restart after changing it. | Reduces a moving dark band under trees. The blend can lighten shadows near the split. Set to `0` to restore the original shading. | Experimental |
 | `shared_fonts` | Folder of the extracted system fonts; the default is `shared-fonts` beside `totk.exe`, else beside the RomFS. | Simplified Chinese, Traditional Chinese and Korean need these fonts: without them the game exits before its first frame in those languages. Other languages do not use them. | Caution |
 
 ## Shader translation
