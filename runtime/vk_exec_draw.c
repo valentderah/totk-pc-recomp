@@ -7500,6 +7500,7 @@ static void op_dispatch(VkExec *ex, const p_dispatch *d) {
     vk_pass_mark_end(ex->cb, m);
     ex->recorded++;
     if (vk_dump_armed) vk_dump_dispatch(ex, cs, p, info, d);
+    else if (d->x == 1 && d->y == 1 && d->z == 1) vk_exec_visibility_split(ex, cs);
 }
 
 // DispatchComputeIndirect: vkCmdDispatchIndirect from the pool buffer. The shader reads the group counts from c0 0x200,

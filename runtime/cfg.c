@@ -396,6 +396,7 @@ static const char *const known[] = {
     "SPLIT_ALT_US",
     "SPLIT_DRAWS",
     "SPLIT_US",
+    "SPLIT_VISIBILITY",
     "STICK_DEADZONE",
     "STICK_SENS",
     "SWKBD_ANSWER",
@@ -667,6 +668,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"PUSH_SKIP", "performance"},
     {"SPLIT_DRAWS", "performance"},
     {"SPLIT_US", "performance"},
+    {"SPLIT_VISIBILITY", "performance"},
     {"VK_VALIDATION", "performance"},
     {"VK_DYN_VERTEX", "performance"},
     {"VK_DYN_A2C", "performance"},
@@ -927,6 +929,7 @@ static const CfgMeta metas[] = {
     {"PUSH_SKIP", "1", "0|1", RESTART},
     {"SPLIT_DRAWS", "64", "0..1000", RESTART},
     {"SPLIT_US", "1000", "0..20000", RESTART},
+    {"SPLIT_VISIBILITY", "1", "0|1|ab", RESTART},
     // Vulkan
     {"VK_VALIDATION", "0", "0|1", RESTART},
     {"VK_DYN_VERTEX", "", "0|1", RESTART},
