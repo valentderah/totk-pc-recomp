@@ -314,6 +314,7 @@ static const char *const known[] = {
     "PLUGIN_TRACE",
     "POINTER_IMAGE",
     "POOL_FINI_MARKER",
+    "PRESENT_LOCK_SPLIT",
     "PRESENT_READY",
     "PREWARM_XLATE",
     "PROBE_MOVIE",
