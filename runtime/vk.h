@@ -880,7 +880,7 @@ typedef struct {
     // instead of from the shader's reflection elsewhere in memory, a dependent load per binding of every draw.
     GfxShaderRes rc;
 } VkPipeBinding;
-typedef struct {
+typedef struct VkPipeInfo {
     VkPipeline pipeline;                   // VK_NULL_HANDLE when creation failed
     VkPipelineLayout layout;
     VkDescriptorSetLayout set_layout;      // set 0
@@ -890,7 +890,7 @@ typedef struct {
     const VkPipeBinding *bindings;
     uint32_t vs_inputs;                    // Locations the vertex shader reads
     // Independent layouts (vk_caps.gpl): set 0 holds the vertex stage's bindings, set 1 the fragment stage's; bindings
-    // are ordered by set. One of the two sets at most is a push set. n_sets 1: everything in set 0 (TOTK_GPL=0, compute).
+    // are ordered by set. One of the two sets at most is a push set. n_sets 1: everything in set 0 (TOTK_GPL=0, TOTK_GPL_PUSH or compute).
     VkDescriptorSetLayout set_layout1;
     int push1;
     uint32_t n_sets;
@@ -903,7 +903,17 @@ typedef struct {
     // Bit i: binding i (of the first 32) is a sampled texture whose descriptor tex_info looks up in its memo
     // (vk_exec_draw.c bind_resources fetches those memo entries ahead), filled with the pipeline.
     uint32_t tex_mask;
+    // TOTK_GPL_PUSH: the finished pipeline when its build took the single-push-set layout, with that layout's own
+    // binding plan; NULL until then. Published once (vk_pipeline.c build_optimized); both records live until shutdown.
+    const struct VkPipeInfo *packed;
 } VkPipeInfo;
+// The pipeline to bind for *info, switching *info to the finished single-push-set build once it is published, so the
+// handle, layout and descriptor plan a draw uses always belong together.
+static inline VkPipeline vk_pipe_current(const VkPipeInfo **info) {
+    const VkPipeInfo *packed = __atomic_load_n(&(*info)->packed, __ATOMIC_ACQUIRE);
+    if (packed) *info = packed;
+    return __atomic_load_n(&(*info)->pipeline, __ATOMIC_ACQUIRE);
+}
 // One descriptor of the packed array a descriptor update template reads (VkPipeInfo.tpl), 24 bytes for every type; the
 // bytes a type leaves unused are zero, so equal descriptors compare equal byte for byte.
 typedef union { VkDescriptorImageInfo image; VkDescriptorBufferInfo buffer; VkBufferView view; uint64_t w[3]; } VkDescSlot;

@@ -6323,10 +6323,10 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     }
     if (pg_take) {
         info = D->PM.info, pending = 0;
-        p = __atomic_load_n(&info->pipeline, __ATOMIC_ACQUIRE);
+        p = vk_pipe_current(&info);
     } else if (pipe_memo_on() && (!pc || pc_match(pc, &s))) {
         info = pc ? pc->info : D->PM.info, pending = 0;
-        p = __atomic_load_n(&info->pipeline, __ATOMIC_ACQUIRE);
+        p = vk_pipe_current(&info);
         if (pc) D->PM.valid = 1, MX_CPY(&D->PM.s, &s, sizeof s), D->PM.info = info, D->PM.pc = pc, D->B.st_pm = 0;
         D->PM.gen = pgen, D->PM.kgen = pkgen;   // s equals PM.s: built from pipe as it is now
     } else {
@@ -6353,7 +6353,8 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
         if (pending || !info) {
             PK.pending++;
         } else {
-            int sd = memcmp(&kck, &s, sizeof s) != 0, id = info != kck_info;
+            int sd = memcmp(&kck, &s, sizeof s) != 0;
+            int id = info != kck_info && (!kck_info || info != __atomic_load_n(&kck_info->packed, __ATOMIC_ACQUIRE));
             if ((sd || id) && PK.st_differ + PK.info_differ < 16)
                 rt_log("pipe keygen check: program %llu: the memo across dynamic fields gives %s%s%s than the full path",
                        (unsigned long long)prog_serial(ex), sd ? "another state" : "", sd && id ? " and " : "",
@@ -6719,6 +6720,10 @@ static void mo_emit(VkCommandBuffer cb) {
         if (!p || memcmp(q->bias, p->bias, sizeof q->bias)) vkCmdSetDepthBias(cb, q->bias[0], q->bias[1], q->bias[2]);
         uint32_t n_sets = info->n_sets ? info->n_sets : 1;
         const VkDescSlot *d = MQ.desc + q->desc;
+        // Another layout at set 0 disturbs set 1 too, so neither set's binding carries over. A list can mix layouts with
+        // one set (gpl_push: vk_pipeline.c build_optimized) and two; without this a two-set draw after a one-set draw would
+        // keep a set 1 bound under the earlier two-set layout, which the one-set push disturbed.
+        if (lay[0] != info->layout) bound[0] = bound[1] = VK_NULL_HANDLE, lay[1] = VK_NULL_HANDLE, pdesc[1] = -1;
         // Under the validation layer, a new layout binds set 1 before set 0 is pushed, as the replay's draws do
         // (bind_descriptors, the comment at set1_first): the layer (SDK 1.4.363) keeps the push set it made for an
         // earlier INDEPENDENT_SETS layout and drops writes to bindings that layout lacks, then reports the motion draw's
@@ -7088,7 +7093,7 @@ static void mvobj_draw_(VkExec *ex, const p_draw_idx *d, VkBuffer ib, VkDeviceSi
     int pending = 0;
     if (pmemo[pi].used && !memcmp(&pmemo[pi].st, &ms, sizeof ms)) {
         info = pmemo[pi].info;
-        pipe = __atomic_load_n(&info->pipeline, __ATOMIC_ACQUIRE);   // its optimised build once swapped in
+        pipe = vk_pipe_current(&info);   // its optimised build once swapped in
         if (!pipe) return;
     } else {
         pipe = vk_pipeline_graphics_async(&ms, &info, &pending, 0);

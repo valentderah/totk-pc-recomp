@@ -80,6 +80,8 @@ static struct {
     uint32_t max_push;
     int indep;                         // stage-independent layouts (vk_caps.gpl): vertex set 0, fragment set 1
     int push_stage;                    // GFX_STAGE_* whose set is pushed with independent layouts
+    int gpl_push;                      // TOTK_GPL_PUSH: one push set for the optimised build when it fits
+    uint64_t packed_count;             // optimised builds that took that layout (cache_save's log line)
     int no_push;                       // TOTK_PUSH_STAGE=none (default on ANV): every set comes from the pools
     int gpl;                           // draws whose pipeline is building get a fast-linked one (vk_caps.gpl)
     struct { uint64_t links, wlinks, dlinks, requeued, link_fail, defer, lib_n[4], lib_fail, swaps, slow, pre_used[4]; double link_ms, link_max, lib_ms[4], lib_max[4], dlink_ms, dlink_max; } g;
@@ -148,7 +150,6 @@ typedef struct Pipe {
     struct Pipe *next;
     uint64_t hash;
     VkPipeInfo info;
-    VkPipeBinding *bindings;
     int building;                      // a background job owns info.pipeline (under P.lock)
     struct Job *job;                   // that job while building
     const struct Layout *lay;          // graphics: the layout it was entered with
@@ -250,6 +251,7 @@ static int ensure_init(void) {
     vkGetPhysicalDeviceProperties2(c->phys, &p2);
     P.max_push = pd.maxPushDescriptors;
     P.indep = vk_caps.gpl;
+    P.packed_count = 0;
     P.gpl = vk_caps.gpl;
     rt_log(P.gpl ? "vk_pipeline: graphics pipeline library on: a draw whose pipeline is building gets a fast-linked one, "
                    "the optimised build replaces it when done"
@@ -264,6 +266,9 @@ static int ensure_init(void) {
     // (vk_exec_draw.c bind_resources), so on a discrete GPU under ANV no set is pushed. Integrated Intel GPUs keep
     // pushing: their copy reads system memory, and the pool path has not been timed there.
     P.no_push = ps && *ps ? !strcmp(ps, "none") : vk_caps.anv_discrete;
+    P.gpl_push = P.gpl && !P.no_push && P.push_stage == GFX_STAGE_VS && vk_ctx()->props.vendorID == 0x10de &&
+                 cfg_int("TOTK_GPL_PUSH") == 1;
+    if (P.gpl_push) rt_log("vk_pipeline: one push set for optimised builds that fit (TOTK_GPL_PUSH)");
     P.vs_outs_all = vo && !strcmp(vo, "all");
     if (P.indep) rt_log("vk_pipeline: stage-independent layouts: vertex set 0, fragment set 1, %s; vertex outputs: %s",
                         P.no_push ? "no set pushed" : P.push_stage == GFX_STAGE_VS ? "vertex set pushed" : "fragment set pushed",
@@ -1484,6 +1489,23 @@ static Pipe *pipe_find(const void *key, size_t size, uint64_t h) {
     return NULL;
 }
 
+static void pipe_info(VkPipeInfo *info, VkPipeline pipeline, const Layout *l, const Bindings *B,
+                      VkPipelineBindPoint bp, uint32_t vs_inputs) {
+    VkPipeBinding *bindings = NULL;
+    if (l && B) {
+        bindings = malloc(B->n * sizeof *bindings);
+        if (bindings) memcpy(bindings, B->pb, B->n * sizeof *bindings);
+    }
+    *info = (VkPipeInfo){pipeline, l ? l->layout : VK_NULL_HANDLE, l ? l->set : VK_NULL_HANDLE, l ? l->push : 0, bp,
+                         bindings ? B->n : 0, bindings, vs_inputs};
+    info->set_layout1 = l ? l->set1 : VK_NULL_HANDLE;
+    info->push1 = l ? l->push1 : 0;
+    info->n_sets = l && l->set1 ? 2 : 1;
+    if (l) info->tpl[0] = l->tpl[0], info->tpl[1] = l->tpl[1];
+    vk_pipe_set_ranges(info, info->set_lo, info->set_hi);
+    info->tex_mask = vk_pipe_tex_mask(info);
+}
+
 // Stores a result (a failed one too, so it is not retried every draw). Caller holds P.lock.
 static Pipe *pipe_add(const void *key, size_t size, uint64_t h, VkPipeline pipeline, const Layout *l, const Bindings *B,
                       VkPipelineBindPoint bp, uint32_t vs_inputs) {
@@ -1491,18 +1513,7 @@ static Pipe *pipe_add(const void *key, size_t size, uint64_t h, VkPipeline pipel
     if (!p) return NULL;
     p->hash = h, p->key_size = size;
     memcpy(p->key, key, size);
-    if (l && B) {
-        p->bindings = malloc(B->n * sizeof *p->bindings);
-        if (p->bindings) memcpy(p->bindings, B->pb, B->n * sizeof *p->bindings);
-    }
-    p->info = (VkPipeInfo){pipeline, l ? l->layout : VK_NULL_HANDLE, l ? l->set : VK_NULL_HANDLE, l ? l->push : 0, bp,
-                           p->bindings ? B->n : 0, p->bindings, vs_inputs};
-    p->info.set_layout1 = l ? l->set1 : VK_NULL_HANDLE;
-    p->info.push1 = l ? l->push1 : 0;
-    p->info.n_sets = l && l->set1 ? 2 : 1;
-    if (l) p->info.tpl[0] = l->tpl[0], p->info.tpl[1] = l->tpl[1];
-    vk_pipe_set_ranges(&p->info, p->info.set_lo, p->info.set_hi);
-    p->info.tex_mask = vk_pipe_tex_mask(&p->info);
+    pipe_info(&p->info, pipeline, l, B, bp, vs_inputs);
     p->lay = l;
     Pipe **head = &pipes[h % PIPE_BUCKETS];
     p->next = *head;
@@ -2363,6 +2374,47 @@ static void prebuild_report(void) {
            "ready", K.built, K.failed, K.promoted, now_ms() - K.t0);
 }
 
+// The fast link uses two independent stages. The full build can instead share binding 0
+// and push the combined set. Build that plan only after the fast link, so a waiting draw
+// can keep using the libraries. Called and returned with P.lock held.
+static VkPipeline build_optimized(Job *j) {
+    Pipe *p = j->p;
+    const Layout *l = j->l;
+    uint32_t off = j->fs_off;
+    VkPipeInfo *packed = NULL;
+    if (P.gpl_push && l->set1 && j->s.fs) {
+        Bindings b = {0};
+        uint32_t delta = binding_span(j->s.vs) - 1;
+        Layout *one;
+        char why[128];
+        if (add_stage(&b, j->s.vs, 0) && add_stage(&b, j->s.fs, delta) && (one = layout_get(&b)) &&
+            one->push && one->tpl[0] && layout_covers(&j->s, one, delta, why, sizeof why) &&
+            (packed = malloc(sizeof *packed))) {
+            pipe_info(packed, VK_NULL_HANDLE, one, &b, VK_PIPELINE_BIND_POINT_GRAPHICS, p->info.vs_inputs);
+            if (packed->bindings) l = one, off = delta;
+            else free(packed), packed = NULL;
+        }
+    }
+    plat_mutex_unlock(&P.lock);
+    VkPipeline pipe = create_graphics(&j->s, &j->k, l, off);
+    if (packed && !pipe) {
+        free((void *)packed->bindings), free(packed), packed = NULL;
+        pipe = create_graphics(&j->s, &j->k, j->l, j->fs_off);
+    }
+    plat_mutex_lock(&P.lock);
+    if (packed) {
+        // Publish the handle together with its layout, templates and binding list. A draw
+        // already recording the old pair must be able to finish without observing a change.
+        packed->pipeline = pipe;
+        __atomic_store_n(&p->info.packed, packed, __ATOMIC_RELEASE);
+        __atomic_fetch_add(&P.packed_count, 1, __ATOMIC_RELAXED);
+    } else if (pipe || !p->fast) {
+        __atomic_store_n(&p->info.pipeline, pipe, __ATOMIC_RELEASE);
+    }
+    if (pipe && p->fast) P.g.swaps++;
+    return pipe;
+}
+
 static void pipe_worker(void *arg) {
     int me = (int)(intptr_t)arg;
     plat_mutex_lock(&P.lock);
@@ -2421,11 +2473,7 @@ static void pipe_worker(void *arg) {
                 vkDestroyPipeline(P.device, f, NULL);
             }
         }
-        plat_mutex_unlock(&P.lock);
-        VkPipeline pipe = create_graphics(&j->s, &j->k, j->l, j->fs_off);
-        plat_mutex_lock(&P.lock);
-        if (pipe || !j->p->fast) j->p->info.pipeline = pipe;   // a failed optimised build keeps the fast-linked one
-        if (pipe && j->p->fast) P.g.swaps++;
+        VkPipeline pipe = build_optimized(j);
         j->p->building = 0;
         j->p->job = NULL;
         if (pipe) {
@@ -2687,7 +2735,7 @@ static VkPipeline graphics(const VkPipeState *s, const VkPipeInfo **info, int as
         } else if (build) {
             p->fast_tried = 1;   // the job, if a worker takes it meanwhile, goes straight to the optimised build
         }
-        VkPipeline f = p->info.pipeline ? VK_NULL_HANDLE : gpl_link(s, &k, p->lay, build, &final);   // build 1 releases P.lock
+        VkPipeline f = p->info.pipeline || p->info.packed ? VK_NULL_HANDLE : gpl_link(s, &k, p->lay, build, &final);   // build 1 releases P.lock
         perf_end(PERF_PIPE, p0);
         if (wait_ms && draw_build) {
             double ms = ms_since(t0);
@@ -2697,7 +2745,7 @@ static VkPipeline graphics(const VkPipeState *s, const VkPipeInfo **info, int as
                 rt_log("vk_pipeline: gpl: a waiting draw %s its libraries in %.1f ms", U.on ? "got" : "built", ms);
         }
         if (final) p->fast_tried = 1;
-        if (f && !p->info.pipeline) {
+        if (f && !p->info.pipeline && !p->info.packed) {
             p->fast = p->info.pipeline = f;
             job_lower(p->job);
             plat_cond_broadcast(&done_cv);
@@ -2716,7 +2764,8 @@ static VkPipeline graphics(const VkPipeState *s, const VkPipeInfo **info, int as
     }
     int wait = p && p->building && !p->info.pipeline;
     if (wait) P.stats.pending_skips++;
-    VkPipeline pipe = p ? p->info.pipeline : VK_NULL_HANDLE;
+    const VkPipeInfo *current = p ? &p->info : NULL;
+    VkPipeline pipe = p ? vk_pipe_current(&current) : VK_NULL_HANDLE;
     plat_mutex_unlock(&P.lock);
     if (wait) {
         perf_count(PERF_CNT_PIPE_SKIP);
@@ -2724,7 +2773,7 @@ static VkPipeline graphics(const VkPipeState *s, const VkPipeInfo **info, int as
         return VK_NULL_HANDLE;
     }
     if (!p) return VK_NULL_HANDLE;
-    if (info) *info = &p->info;
+    if (info) *info = current;
     return pipe;
 }
 
@@ -2750,11 +2799,7 @@ static void warm_builder(void *arg) {
         else A.low_tail = NULL;
         j->next = j->prev = NULL;
         j->low = 0;                    // not on a pool thread: promote() has nothing to raise
-        plat_mutex_unlock(&P.lock);
-        VkPipeline pipe = create_graphics(&j->s, &j->k, j->l, j->fs_off);
-        plat_mutex_lock(&P.lock);
-        if (pipe || !j->p->fast) j->p->info.pipeline = pipe;   // a failed optimised build keeps the fast-linked one
-        if (pipe && j->p->fast) P.g.swaps++;
+        VkPipeline pipe = build_optimized(j);
         j->p->building = 0;
         j->p->job = NULL;
         if (pipe) {
@@ -3767,6 +3812,9 @@ static PlatMutex save_lock = PLAT_MUTEX_INIT;   // one cache save at a time; shu
 // One cache save; wait: queue for cache_use (the exit saves) rather than try for it (the autosave).
 static void cache_save(int wait) {
     if (P.ready) keys_flush();
+    if (P.ready && P.gpl_push)
+        rt_log("vk_pipeline: %llu optimised pipelines use a single push set",
+               (unsigned long long)__atomic_load_n(&P.packed_count, __ATOMIC_RELAXED));
     if (P.ready && P.gpl) {
         rt_log("vk_pipeline: gpl: %llu fast links (%llu by workers; avg %.2f ms, max %.2f ms, %llu failed), %llu draws "
                "lookups found shader libraries missing (left to a worker), %llu optimised pipelines swapped in (%llu queued "
@@ -3928,7 +3976,12 @@ void vk_pipeline_shutdown(void) {
             n = p->next;
             if (p->info.pipeline) vkDestroyPipeline(P.device, p->info.pipeline, NULL);
             if (p->fast && p->fast != p->info.pipeline) vkDestroyPipeline(P.device, p->fast, NULL);
-            free(p->bindings), free(p);
+            const VkPipeInfo *packed = p->info.packed;
+            if (packed) {
+                vkDestroyPipeline(P.device, packed->pipeline, NULL);
+                free((void *)packed->bindings), free((void *)packed);
+            }
+            free((void *)p->info.bindings), free(p);
         }
         pipes[i] = NULL;
     }

@@ -197,6 +197,7 @@ static const char *const known[] = {
     "GAMEPLAY_WEAPON_WHEEL",
     "GPL",
     "GPL_DRAW_BUILD",
+    "GPL_PUSH",
     "GPU",
     "GPU_INDEX",
     "GPU_NAME",
@@ -627,6 +628,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"PIPE_PREBUILD", "performance"},
     {"PREWARM_XLATE", "performance"},
     {"GPL", "performance"},
+    {"GPL_PUSH", "performance"},
     {"ASTC", "performance"},
     {"MEMORY", "performance"},
     {"MIRROR_LAZY", "performance"},
@@ -878,6 +880,7 @@ static const CfgMeta metas[] = {
     {"PIPE_PREBUILD", "1", "0|1", RESTART},
     {"PREWARM_XLATE", "", "1..64", RESTART},
     {"GPL", "1", "0|1", RESTART},
+    {"GPL_PUSH", "1", "0|1", RESTART},
     // textures and memory
     {"ASTC", "auto", "auto|gpu|native|cpu", RESTART},
     {"MEMORY", "auto", "auto|import|mirror|verify", RESTART},
