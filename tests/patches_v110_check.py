@@ -42,6 +42,43 @@ def scalar(v):
     return struct.unpack('<f', (v & 0xffffffff).to_bytes(4, 'little'))[0]
 
 
+def check_zstd_sites(table, base):
+    """Verify the 1.1.0 native zstd BL sites and that the excluded caller stays unpatched."""
+    def bl_target(pc, word):
+        assert isinstance(word, int), f'expected int BL word, got {word!r}'
+        assert (word & 0xfc000000) == 0x94000000, f'expected BL at {pc - base:#x}, got {word:#x}'
+        imm = word & 0x03ffffff
+        if imm & 0x02000000:
+            imm -= 0x04000000
+        return pc + imm * 4
+
+    by_name = {name: (i, env, default) for i, (name, env, default) in enumerate(table.sets)}
+    assert 'zstd' in by_name
+    zstd_idx, env, default = by_name['zstd']
+    assert (env, default) == ('TOTK_ZSTD_NATIVE', 1), (env, default)
+    expected = {
+        0xac0aec: (0x88cfc0, 0xff0),
+        0xc7bc18: (0x88cfc0, 0xff0),
+        0x21d79c4: (0x88cfc0, 0xff0),
+        0x2688414: (0x88cfb0, 0xfe0),
+    }
+    found = {
+        off: alts
+        for off, alts in table.sites['main'].items()
+        if any(k == zstd_idx for k, _, _ in alts)
+    }
+    assert set(found) == set(expected), (sorted(hex(x) for x in found), sorted(hex(x) for x in expected))
+    for off, (orig_target, page_off) in expected.items():
+        alts = found[off]
+        assert len(alts) == 1 and alts[0][0] == zstd_idx
+        _, repl, orig = alts[0]
+        assert len(repl) == 1
+        assert bl_target(base + off, orig) == base + orig_target, hex(off)
+        assert bl_target(base + off, repl[0]) == table.page + page_off, hex(off)
+    assert 0x139d700 not in table.sites['main'], 'main+0x139d700 must remain excluded'
+    assert 0x88cfbc not in table.sites['main'], 'main+0x88cfbc must remain excluded'
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--exefs', type=Path)
@@ -59,6 +96,7 @@ def main():
         print(f'v110: all {sum(len(s) for s in table.sites.values())} sites and '
               f'{sum(len(s) for s in table.spins.values())} spin back-edges match local ExeFS')
     by_name = {name: i for i, (name, _, _) in enumerate(table.sets)}
+    check_zstd_sites(table, base)
     resolved = table.for_module('main', base)
     bodies, words = [], []
     lift = Lifter(base, 'c')

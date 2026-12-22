@@ -23,15 +23,15 @@ The built-in table is [recomp/patches-v110.txt](../recomp/patches-v110.txt). The
 | mouse_direct | 82 | Direct raw-count mouse camera across camera input, activity, free orbit, Ultrahand and the 16 `ExecutePlayerCamera*` modes (`runtime/mouse_direct.c`, `layout_110`); follows `TOTK_MOUSE_DIRECT_PATCH` and `mouse_mode = direct`. |
 | optref | 1 | Treat a negative optional reference at object +0x6b0 (`main+0x163159c`) as absent instead of dereferencing it (#1005). Follows `TOTK_OPTREF_GUARD`. |
 | lightning | 3 | Scale the three thunderstorm chance draws by the time object's 30 Hz ratio, at most 1; `TOTK_LIGHTNING_FIX` defaults on. |
+| zstd | 4 | Native host libzstd decoding for `ZSTD_decompressMultiFrame` (3 sites) and `ZSTD_decompress_usingDDict` (1 site) via `runtime/ov_zstd.c`; follows `TOTK_ZSTD_NATIVE`. |
 
-The table has 22 sets and 155 instruction sites in total. Its 889 spin back-edges are unchanged. The sets use the existing runtime page and settings; no new allocator or renderer path is introduced.
+The table has 23 sets and 159 instruction sites in total. Its 889 spin back-edges are unchanged. The sets use the existing runtime page and settings; no new allocator or renderer path is introduced.
 
 The camera sites were cross-checked by normalized instruction-window matching from the local 1.0.0 main. The viewport routine has two matching copies: both are patched. Other sites were checked through their data flow: the equipment timer and its gate, the map clock, the ability clock, the NVN texture storage/package calls, the shadow size publication, the cascade parameter constructor and the shadow controller's per-frame cascade boundary stores (main+0xd076f4 and main+0xd0774c, where x3, s16 and s17 are dead). FOV's s8 is overwritten by the next original instruction; x10 is saved. The cursor sites use the same scratch registers as their 1.2.1 counterparts.
 
 ## Deliberately separate
 
 - Fade: the four 1.4.3 sites are not presumed to exist in 1.1.0. An equivalent zero-increment path has not been established.
-- Native Zstandard: the existing host bridge calls back to hard-coded 1.4.3 decoder entry points on fallback. Adding only the BL patches to 1.1.0 would be incorrect.
 - Live DLSS scene sizing and game-menu mouse input retain their existing version restrictions. They are not patch-table parity work.
 
 ## Validation
