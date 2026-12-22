@@ -907,7 +907,7 @@ static const CfgMeta metas[] = {
     {"BIND_FAST", "1", "0|1|check|ab", RESTART},
     {"DRAW_MEMO", "1", "0|1|check|ab", RESTART},
     {"USNAP_FAST", "1", "0|1|check|ab", RESTART},
-    {"USNAP_WORKER", "", "0|1|ab", RESTART},   // vk_usnap.c vk_usnap_prepare: 1 with VRAM mirrors, else 0
+    {"USNAP_WORKER", "0", "0|1|ab", RESTART},
     {"PIPE_KEEP", "1", "0|1|check|ab", RESTART},
     {"PROG_TRIM", "1", "0|1|check|ab", RESTART},
     {"REC_COPY", "1", "0|1|check|ab", RESTART},

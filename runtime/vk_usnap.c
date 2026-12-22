@@ -875,11 +875,10 @@ void vk_usnap_begin(const uint64_t *handles, int n, uint64_t fence) {
 void vk_usnap_prepare(const uint64_t *handles, int n, uint64_t fence) {
     static int mode = -1;
     if (mode < 0) {
-        // Default on only with VRAM mirrors, whose preparation the worker overlaps with the snapshot. Without them
-        // (integrated GPUs, shadow storage) the worker only splits the copy of a large snapshot: an Intel UHD 770 gained
-        // 0.08 to 0.16 ms of replay and no frame rate, and had more lone 100-250 ms frames with it on (5 of 8 runs) than
-        // off (1 of 8). TOTK_USNAP_WORKER=1 still turns it on there.
-        mode = rt_knob("USNAP_WORKER", vk_mirror_on ? "1" : "0");
+        // Default off: the worker overlaps VRAM mirror prep with the snapshot, which gained little (~0.1-0.16 ms) and
+        // competes with game threads on 6-8 core CPUs or caused more lone long frames on UHD 770. TOTK_USNAP_WORKER=1
+        // turns it on.
+        mode = rt_knob("USNAP_WORKER", "0");
         // One more busy thread per submission; the recorder's timed poll uses the same bar (vk_rec.c rec_begin).
         if (mode && plat_cpu_usable() < 6) {
             rt_log("vk_usnap: %d usable logical processors: memory prepared on the submitting thread (TOTK_USNAP_WORKER)",
