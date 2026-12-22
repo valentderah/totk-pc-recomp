@@ -694,6 +694,7 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_OV_FMT_FSR] = "AMD FSR 1, sharpness %d%%", [UI_MENU_OV_SCALE_NONE] = "none (1:1)",
     [UI_MENU_OV_SCALE_BILINEAR] = "bilinear",
     [UI_MENU_OV_SCALE_DOWN] = "bilinear (FSR only enlarges)",
+    [UI_MENU_OV_SCALE_SCENE] = "bilinear (the upscaler above scaled the scene)",
     [UI_MENU_TAB_CHEATS] = "Cheats",
     [UI_MENU_CHEATS_NONE] = "No cheats for this game version. A mod's cheats are an Atmosphere cheat file in its "
                             "cheats folder, named after the game's build: mods\\<mod>\\cheats\\%s. Restart the game to "
@@ -1437,6 +1438,7 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_OV_FMT_FSR] = "AMD FSR 1, резкость %d%%", [UI_MENU_OV_SCALE_NONE] = "нет (1:1)",
     [UI_MENU_OV_SCALE_BILINEAR] = "билинейное",
     [UI_MENU_OV_SCALE_DOWN] = "билинейное (FSR только увеличивает)",
+    [UI_MENU_OV_SCALE_SCENE] = "билинейное (масштаб сцены — апскейлер выше)",
     [UI_MENU_TAB_CHEATS] = "Читы",
     [UI_MENU_CHEATS_NONE] = "Для этой версии игры читов нет. Читы мода — это файл читов Atmosphere в его папке cheats "
                             "с именем по сборке игры: mods\\<мод>\\cheats\\%s. Перезапустите игру, чтобы они "
@@ -2123,6 +2125,7 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_GAMEPLAY_MAP_ZOOM_SENSITIVITY] = "Sensibilidade do zoom no mapa",
     [UI_MENU_GAMEPLAY_MAP_ZOOM_SENSITIVITY_DESC] = "Define a velocidade de zoom no mapa com a roda do mouse.",
     [UI_MENU_OV_SCALE_DOWN] = "bilinear (o FSR só amplia)",
+    [UI_MENU_OV_SCALE_SCENE] = "bilinear (o upscaler acima escalou a cena)",
     [UI_MENU_HDR_HUE] = "Correção de matiz dos realces",
     [UI_MENU_HDR_HUE_DESC] = "Cores fortes como fogo e faíscas vão para o branco como na imagem SDR do próprio jogo e "
                              "combinam com a luz que emitem; 0 as mantém totalmente saturadas.",
@@ -2981,6 +2984,7 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_GAMEPLAY_MAP_ZOOM_SENSITIVITY] = "地图缩放灵敏度",
     [UI_MENU_GAMEPLAY_MAP_ZOOM_SENSITIVITY_DESC] = "鼠标滚轮缩放地图的灵敏度倍率。",
     [UI_MENU_OV_SCALE_DOWN] = "双线性（FSR 只能放大）",
+    [UI_MENU_OV_SCALE_SCENE] = "双线性（场景由上方的放大器缩放）",
     [UI_MENU_HDR_HUE] = "高光色调校正",
     [UI_MENU_HDR_HUE_DESC] = "火焰、火花等明亮色彩像游戏自身的 SDR 画面一样趋向白色，与它们发出的光一致；0 保持完全饱和。",
     [UI_MENU_SHADOW_SCALE] = "阴影分辨率",
@@ -4011,6 +4015,7 @@ static const char *const text_de[UI_TEXT_COUNT] = {
     [UI_MENU_OV_SCALE_NONE] = "keine (1:1)",
     [UI_MENU_OV_SCALE_BILINEAR] = "bilinear",
     [UI_MENU_OV_SCALE_DOWN] = "bilinear (FSR vergrößert nur)",
+    [UI_MENU_OV_SCALE_SCENE] = "bilinear (der Upscaler oben hat die Szene skaliert)",
     [UI_MENU_TAB_CHEATS] = "Cheats",
     [UI_MENU_CHEATS_NONE] = "Keine Cheats für diese Spielversion. Die Cheats eines Mods sind eine "
                             "Atmosphère-Cheatdatei in seinem cheats-Ordner, benannt nach dem Build des Spiels: "
@@ -5021,6 +5026,7 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
     [UI_MENU_OV_SCALE_NONE] = "aucune (1:1)",
     [UI_MENU_OV_SCALE_BILINEAR] = "bilinéaire",
     [UI_MENU_OV_SCALE_DOWN] = "bilinéaire (FSR ne fait qu'agrandir)",
+    [UI_MENU_OV_SCALE_SCENE] = "bilinéaire (l'upscaler ci-dessus a mis la scène à l'échelle)",
     [UI_MENU_TAB_CHEATS] = "Triches",
     [UI_MENU_CHEATS_NONE] = "Aucun code de triche pour cette version du jeu. Les codes d'un mod sont un fichier de "
                             "triche Atmosphère dans son dossier cheats, nommé d'après le build du jeu : "
@@ -6017,6 +6023,7 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_MENU_OV_SCALE_NONE] = "ninguno (1:1)",
     [UI_MENU_OV_SCALE_BILINEAR] = "bilineal",
     [UI_MENU_OV_SCALE_DOWN] = "bilineal (FSR solo amplía)",
+    [UI_MENU_OV_SCALE_SCENE] = "bilineal (el upscaler de arriba escaló la escena)",
     [UI_MENU_TAB_CHEATS] = "Trucos",
     [UI_MENU_CHEATS_NONE] = "No hay trucos para esta versión del juego. Los trucos de un mod son un archivo de trucos "
                             "de Atmosphère en su carpeta cheats, con el nombre de la build del juego: "
@@ -7014,6 +7021,7 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_OV_SCALE_NONE] = "nessuno (1:1)",
     [UI_MENU_OV_SCALE_BILINEAR] = "bilineare",
     [UI_MENU_OV_SCALE_DOWN] = "bilineare (FSR solo ingrandisce)",
+    [UI_MENU_OV_SCALE_SCENE] = "bilineare (l'upscaler sopra ha scalato la scena)",
     [UI_MENU_TAB_CHEATS] = "Trucchi",
     [UI_MENU_CHEATS_NONE] = "Nessun trucco per questa versione del gioco. I trucchi di una mod sono un file di "
                             "trucchi Atmosphère nella sua cartella cheats, con il nome della build del gioco: "
@@ -7992,6 +8000,7 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
     [UI_MENU_OV_SCALE_NONE] = "geen (1:1)",
     [UI_MENU_OV_SCALE_BILINEAR] = "bilineair",
     [UI_MENU_OV_SCALE_DOWN] = "bilineair (FSR vergroot alleen)",
+    [UI_MENU_OV_SCALE_SCENE] = "bilineair (de upscaler hierboven heeft de scène geschaald)",
     [UI_MENU_TAB_CHEATS] = "Cheats",
     [UI_MENU_CHEATS_NONE] = "Geen cheats voor deze spelversie. De cheats van een mod zijn een Atmosphère-cheatbestand "
                             "in zijn cheats-map, genoemd naar de build van het spel: mods\\<mod>\\cheats\\%s. Start "
@@ -8836,6 +8845,7 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_OV_SCALE_NONE] = "なし (1:1)",
     [UI_MENU_OV_SCALE_BILINEAR] = "バイリニア",
     [UI_MENU_OV_SCALE_DOWN] = "バイリニア (FSR は拡大のみ)",
+    [UI_MENU_OV_SCALE_SCENE] = "バイリニア (上のアップスケーラーがシーンを拡大)",
     [UI_MENU_TAB_CHEATS] = "チート",
     [UI_MENU_CHEATS_NONE] = "このゲームバージョン用のチートはありません。Mod のチートは、その cheats フォルダーにある、ゲームのビルド名を付けた Atmosphère のチートファイルです: "
                             "mods\\<mod>\\cheats\\%s。読み込むにはゲームを再起動してください。ゲームコードを変えるチートの場合、ゲームは起動時に自分を再ビルドします (数分)。",
@@ -9665,6 +9675,7 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_OV_SCALE_NONE] = "없음 (1:1)",
     [UI_MENU_OV_SCALE_BILINEAR] = "바이리니어",
     [UI_MENU_OV_SCALE_DOWN] = "바이리니어 (FSR은 확대 전용)",
+    [UI_MENU_OV_SCALE_SCENE] = "바이리니어 (위 업스케일러가 장면을 확대)",
     [UI_MENU_TAB_CHEATS] = "치트",
     [UI_MENU_CHEATS_NONE] = "이 게임 버전용 치트가 없습니다. 모드의 치트는 그 cheats 폴더에 있는, 게임 빌드 이름을 붙인 Atmosphère 치트 파일입니다: "
                             "mods\\<mod>\\cheats\\%s. 불러오려면 게임을 재시작하세요. 게임 코드를 바꾸는 치트라면 게임이 시작 시 스스로를 다시 빌드합니다(몇 분).",
@@ -10364,6 +10375,7 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
     [UI_MENU_OV_FMT_FSR] = "AMD FSR 1, sharpness %d%%", [UI_MENU_OV_SCALE_NONE] = "none (1:1)",
     [UI_MENU_OV_SCALE_BILINEAR] = "bilinear",
     [UI_MENU_OV_SCALE_DOWN] = "bilinear (FSR only enlarges)",
+    [UI_MENU_OV_SCALE_SCENE] = "bilinear (the upscaler above scaled the scene)",
     [UI_MENU_TAB_CHEATS] = "Cheat",
     [UI_MENU_CHEATS_NONE] = "Không có cheat cho phiên bản game này. Cheat của mod là tệp cheat Atmosphere trong thư mục "
                             "cheats của nó, đặt theo bản dựng của game: mods\\<mod>\\cheats\\%s. Hãy khởi động lại game để "

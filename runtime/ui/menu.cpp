@@ -1967,8 +1967,13 @@ static void perf_picture(const MenuTarget *t, const ImVec4 &c) {
         // FSR enlarges only (vk_fsr_record): an image larger than the window is shrunk by the blit even with FSR selected
         int down = t->scaler == 1 && !strcmp(cfg_value("TOTK_UPSCALER"), "fsr") &&
                    (t->image_w > (int)t->width || t->image_h > (int)t->height);
+        // The scene upscaler (3D upscaler row) scales the scene itself; the blit to the window is
+        // only bilinear. Without this, the row reads like the scene upscaler is the game's own blit.
+        const bool scene_up = vk_upscaler_running() != 0;
         snprintf(v[3], sizeof v[3], "%s",
-                 menu_text(down ? UI_MENU_OV_SCALE_DOWN : t->scaler ? UI_MENU_OV_SCALE_BILINEAR : UI_MENU_OV_SCALE_NONE));
+                 menu_text(scene_up ? UI_MENU_OV_SCALE_SCENE
+                           : down ? UI_MENU_OV_SCALE_DOWN
+                           : t->scaler ? UI_MENU_OV_SCALE_BILINEAR : UI_MENU_OV_SCALE_NONE));
     }
     double hz = frame_step_limit_hz();
     snprintf(v[4], sizeof v[4], "%s", menu_text(UI_MENU_OV_NONE));
