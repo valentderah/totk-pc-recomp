@@ -331,7 +331,8 @@ static void test_arbiter(Cpu *c) {
 
 // ---- events
 // pre: a first wait on h0 with timeout t0 (result r0, index idx0) before the wait on h.
-typedef struct { uint32_t h, r, idx, h0, r0, idx0; int64_t timeout, t0; volatile int delay, go; int pre; } EvJob;
+// zero: WaitSynchronization with count 0 (ignores all object signals and waits for timeout or cancel).
+typedef struct { uint32_t h, hs[3], nh, r, idx, h0, r0, idx0; int64_t timeout, t0; volatile int delay, go; int pre, zero; } EvJob;
 
 static void event_waiter(Cpu *c) {
     EvJob *j = arg_p(c, 0);
@@ -341,8 +342,12 @@ static void event_waiter(Cpu *c) {
         j->r0 = sv(c, 0x18, 0, ga(h0), 1, (uint64_t)j->t0);
         j->idx0 = (uint32_t)c->x[1];
     }
-    uint32_t hs[1] = {j->h};
-    j->r = sv(c, 0x18, 0, ga(hs), 1, (uint64_t)j->timeout);
+    if (j->nh > 0) {
+        j->r = sv(c, 0x18, 0, ga(j->hs), j->nh, (uint64_t)j->timeout);
+    } else {
+        uint32_t hs[1] = {j->h};
+        j->r = sv(c, 0x18, 0, j->zero ? 0 : ga(hs), j->zero ? 0 : 1, (uint64_t)j->timeout);
+    }
     j->idx = (uint32_t)c->x[1];
     exit_thread(c);
 }
@@ -411,9 +416,64 @@ static void test_events(Cpu *c) {
     CHECK(q.r0 == 0 && q.idx0 == 0, "wait on a signalled event with a cancel pending: %#x (want success)", q.r0);
     CHECK(q.r == KERN_R_CANCELLED, "blocking wait after the signalled wait: %#x (want cancelled)", q.r);
 
+    // Targeted wakes: a count-0 wait ignores an unrelated signal and times out; a waiter on event B stays blocked when
+    // event A is signalled and wakes only when event B is signalled. With TOTK_SYNC_WAKE_TARGET=1 (default),
+    // kern_sync_blocks() must not advance on unrelated signals.
+    int swt_on = RT_KNOB_ON(rt_knob("SYNC_WAKE_TARGET", "1"));
+    CHECK(sv(c, 0x12, hr2, 0, 0, 0) == 0, "ClearEvent hr2");
+    EvJob z = {.zero = 1, .timeout = 20000000};
+    uint64_t tz = kern_now_ns();
+    h = create(c, a_event_waiter, &z, 44, -2);
+    start(c, h);
+    wait_state(c, h, KERN_WAIT_SYNC);
+    uint64_t b0 = kern_sync_blocks();
+    CHECK(sv(c, 0x11, hw, 0, 0, 0) == 0, "SignalEvent unrelated to count-0 wait");
+    sleep_ms(c, 5);
+    if (swt_on) {
+        CHECK(kern_sync_blocks() == b0, "count-0 wait re-blocked after unrelated signal (blocks %llu -> %llu)",
+              (unsigned long long)b0, (unsigned long long)kern_sync_blocks());
+    }
+    join(c, h);
+    double zms = ms_since(tz);
+    CHECK(z.r == KERN_R_TIMEOUT && zms >= 20.0, "count-0 wait after unrelated signal: %#x after %.2f ms", z.r, zms);
+    CHECK(sv(c, 0x12, hr, 0, 0, 0) == 0, "ClearEvent hr");
+
+    EvJob wb = {.h = hr2, .timeout = 500000000};
+    h = create(c, a_event_waiter, &wb, 44, -2);
+    start(c, h);
+    wait_state(c, h, KERN_WAIT_SYNC);
+    b0 = kern_sync_blocks();
+    CHECK(sv(c, 0x11, hw, 0, 0, 0) == 0, "SignalEvent A while waiter is on B");
+    sleep_ms(c, 5);
+    CHECK(kern_thread_state(h) == KERN_WAIT_SYNC, "waiter on B left W_SYNC after signalling A (state %d)",
+          kern_thread_state(h));
+    if (swt_on) {
+        CHECK(kern_sync_blocks() == b0, "waiter on B re-blocked after signalling A (blocks %llu -> %llu)",
+              (unsigned long long)b0, (unsigned long long)kern_sync_blocks());
+    }
+    CHECK(sv(c, 0x11, hw2, 0, 0, 0) == 0, "SignalEvent B");
+    join(c, h);
+    CHECK(wb.r == 0 && wb.idx == 0, "waiter on B after SignalEvent B: %#x index %u", wb.r, wb.idx);
+
+    // Multi-handle blocking wait mixing H_CUR_THREAD (NULL target) and two events; woken by index 2.
+    CHECK(sv(c, 0x12, hr, 0, 0, 0) == 0 && sv(c, 0x12, hr2, 0, 0, 0) == 0, "ClearEvent hr/hr2");
+    EvJob mh = {.hs = {KERN_H_CURRENT_THREAD, hr, hr2}, .nh = 3, .timeout = 500000000};
+    h = create(c, a_event_waiter, &mh, 44, -2);
+    start(c, h);
+    wait_state(c, h, KERN_WAIT_SYNC);
+    CHECK(sv(c, 0x11, hw2, 0, 0, 0) == 0, "SignalEvent hw2 for 3-handle wait");
+    join(c, h);
+    CHECK(mh.r == 0 && mh.idx == 2, "3-handle blocking wait woken by index 2: %#x index %u", mh.r, mh.idx);
+
     uint32_t sw = kern_event_new(), sr = kern_event_readable(sw);
     CHECK(wait1(c, sr, 0) == KERN_R_TIMEOUT, "service event before the signal");
+    EvJob se = {.h = sr, .timeout = 500000000};
+    h = create(c, a_event_waiter, &se, 44, -2);
+    start(c, h);
+    wait_state(c, h, KERN_WAIT_SYNC);
     kern_event_signal(sw);
+    join(c, h);
+    CHECK(se.r == 0 && se.idx == 0, "blocking wait woken by kern_event_signal: %#x index %u", se.r, se.idx);
     CHECK(wait1(c, sr, 0) == 0, "service event after kern_event_signal");
     uint32_t handles[] = {sr, sw, hr2, hw2, hr, hw};
     for (unsigned i = 0; i < 6; i++) CHECK(sv(c, 0x16, handles[i], 0, 0, 0) == 0, "CloseHandle %#x", handles[i]);
@@ -459,6 +519,70 @@ static void test_cores(Cpu *c) {
            "core holders (kernel count), %d core-number clashes: %s\n", CORE_WORKERS, CORE_RUNS, cpus, g_run_max,
            held_max, g_core_clash, !gate ? "not checked (TOTK_FREE_CORES is set)" : ok ? "ok" : "FAIL");
     CHECK(ok || !gate, "virtual cores");
+}
+
+// ---- spin gate: verify slow-pass loops (~3 us/pass) still hand off their virtual core, and a higher-priority waiter
+// triggers preemption promptly inside rt_spin_gate().
+static uint64_t a_spin_slow, a_spin_peer, a_spin_hi;
+static volatile int32_t g_spin_stop, g_peer_ran, g_hi_ran;
+
+static void spin_slow_worker(Cpu *c) {
+    uint64_t head = 0x7000dead0000ull + (uint64_t)(uintptr_t)c;
+    while (!__atomic_load_n(&g_spin_stop, __ATOMIC_ACQUIRE)) {
+        uint64_t until = kern_now_ns() + 3000;
+        while (kern_now_ns() < until) plat_pause();
+        rt_spin_gate(c, head);
+    }
+    exit_thread(c);
+}
+
+static void spin_peer_worker(Cpu *c) {
+    (void)c;
+    __atomic_store_n(&g_peer_ran, 1, __ATOMIC_RELEASE);
+    exit_thread(c);
+}
+
+static void spin_hi_worker(Cpu *c) {
+    (void)c;
+    __atomic_store_n(&g_hi_ran, 1, __ATOMIC_RELEASE);
+    exit_thread(c);
+}
+
+static void test_spin_gate(Cpu *c) {
+    int before = failures;
+    if (cfg_bool("TOTK_FREE_CORES") || (cfg_get("TOTK_SPIN") && !cfg_bool("TOTK_SPIN"))) {
+        printf("spin gate: skipped (TOTK_FREE_CORES or TOTK_SPIN=0)\n");
+        return;
+    }
+    // Pin 1 spinner, 1 equal-priority peer, and 1 higher-priority waiter to core 0.
+    __atomic_store_n(&g_spin_stop, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_peer_ran, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_hi_ran, 0, __ATOMIC_RELEASE);
+    uint32_t hs = create(c, a_spin_slow, NULL, 44, 0);
+    start(c, hs);
+    sleep_ms(c, 2);
+    uint32_t hp = create(c, a_spin_peer, NULL, 44, 0);
+    start(c, hp);
+    uint64_t t0 = kern_now_ns();
+    while (!__atomic_load_n(&g_peer_ran, __ATOMIC_ACQUIRE) && ms_since(t0) < 250.0) sleep_ms(c, 1);
+    double peer_ms = ms_since(t0);
+    CHECK(__atomic_load_n(&g_peer_ran, __ATOMIC_ACQUIRE) != 0,
+          "slow-pass rt_spin_gate did not hand off core 0 to equal-priority peer within %.1f ms", peer_ms);
+    join(c, hp);
+
+    uint32_t hh = create(c, a_spin_hi, NULL, 30, 0);
+    start(c, hh);
+    uint64_t t1 = kern_now_ns();
+    while (!__atomic_load_n(&g_hi_ran, __ATOMIC_ACQUIRE) && ms_since(t1) < 250.0) sleep_ms(c, 1);
+    double hi_ms = ms_since(t1);
+    CHECK(__atomic_load_n(&g_hi_ran, __ATOMIC_ACQUIRE) != 0,
+          "rt_spin_gate did not yield core 0 to higher-priority waiter within %.1f ms", hi_ms);
+    join(c, hh);
+
+    __atomic_store_n(&g_spin_stop, 1, __ATOMIC_RELEASE);
+    join(c, hs);
+    printf("spin gate: slow-pass peer handoff %.2f ms, higher-priority preempt %.2f ms: %s\n",
+           peer_ms, hi_ms, failures == before ? "ok" : "FAIL");
 }
 
 // ---- fibers: two fibers switch to each other; each checks its callee-saved registers, sp and tpidr survive
@@ -657,6 +781,7 @@ static void probe_main(Cpu *c) {
     test_arbiter(c);
     test_events(c);
     test_cores(c);
+    test_spin_gate(c);
     test_fibers(c);
     test_exit(c);
     test_lifted_ticks(c);
@@ -830,6 +955,9 @@ int probe_kernel(void) {
     a_arb_waiter = hostfn_register("probe-kernel arbiter waiter", arb_waiter);
     a_event_waiter = hostfn_register("probe-kernel event waiter", event_waiter);
     a_core_worker = hostfn_register("probe-kernel core worker", core_worker);
+    a_spin_slow = hostfn_register("probe-kernel spin slow", spin_slow_worker);
+    a_spin_peer = hostfn_register("probe-kernel spin peer", spin_peer_worker);
+    a_spin_hi = hostfn_register("probe-kernel spin hi", spin_hi_worker);
     a_exit_entry = hostfn_register("probe-kernel exit entry", exit_entry);
     a_exit_nested = hostfn_register("probe-kernel exit nested", exit_nested);
     a_fiber_fn = hostfn_register("probe-kernel fiber", fiber_fn);

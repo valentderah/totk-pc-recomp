@@ -66,6 +66,8 @@ struct RtThread {
     int wkind, woke;
     uint64_t waddr, wkey;
     uint32_t wtag, wres;
+    uintptr_t w_objs[64];      // wait target addresses for WaitSynchronization (equality only, holding G)
+    int w_nobj;
     uint64_t wseq;             // registration order: equal priority wakes first come first
     RtThread *next;            // wait list
     RtThread *lnext;           // lock waiter list (g_lockw), with TOTK_KWORK
@@ -91,6 +93,9 @@ struct RtThread {
     uint64_t wake_at, grant_at;   // when a wait was signalled and a core granted, until the thread runs again
     uint64_t lw_ns, lw_n, lw_max, lg_ns, lg_n, lg_max, sl_n, sl_req, sl_act;   // those latencies; SleepThread asked/took
     uint64_t sp_n, sp_ho, sp_site;   // spin wait passes and core handoffs, the last loop head (the thread writes them)
+    uint64_t sw_head, sw_t0, sw_last;   // spin wait run tracking (the thread itself writes them)
+    uint32_t sw_passes;              // passes since sw_head changed (clock stride)
+    uint8_t sw_yielding, sw_ab;      // once handoff elapsed, check every pass; cached ab sample
     RtThread *target;          // as a core waiter: the owner core_kick asked to give its core up for it (holding G)
     // TOTK_ASYNC_PREEMPT (holding G)
     PlatIntr *hthr;            // the host thread, for plat_intr_stop / resume; open while it may own a core
@@ -278,10 +283,25 @@ static void wake(RtThread *t, uint32_t res) {
     plat_cond_signal(&t->cv);
 }
 
-static void wake_sync_waiters(void) {
+static int g_sync_wake_target = -1;
+static int sync_wake_target_mode(void) {
+    int m = __atomic_load_n(&g_sync_wake_target, __ATOMIC_ACQUIRE);
+    if (m >= 0) return m;
+    int want = rt_knob("SYNC_WAKE_TARGET", "1"), exp = -1;
+    if (__atomic_compare_exchange_n(&g_sync_wake_target, &exp, want, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        return want;
+    return exp;
+}
+
+static void wake_sync_waiters(uintptr_t obj) {
+    int target = RT_KNOB_ON(sync_wake_target_mode());
     for (RtThread *w = g_wait; w;) {
         RtThread *n = w->next;
-        if (w->wkind == W_SYNC) wake(w, (uint32_t)-1);
+        if (w->wkind == W_SYNC) {
+            int hit = !target;
+            for (int i = 0; !hit && i < w->w_nobj; i++) hit = obj && w->w_objs[i] == obj;
+            if (hit) wake(w, (uint32_t)-1);
+        }
         w = n;
     }
 }
@@ -1172,34 +1192,95 @@ void kern_core_back(int *away) {
 #define SPIN_GAP_NS 20000ull
 static int g_spin_on = -1;
 static uint64_t g_spin_handoff_ns;
-static _Thread_local uint64_t sw_head, sw_t0, sw_last;
+static int g_spin_preempt = -1;
+
+static int spin_on(void) {
+    int on = __atomic_load_n(&g_spin_on, __ATOMIC_ACQUIRE);
+    if (on >= 0) return on;
+    const char *e = cfg_get("TOTK_SPIN_HANDOFF_US");
+    uint64_t handoff = (uint64_t)(e && *e ? atoll(e) : 50) * 1000;
+    int want = !(cfg_get("TOTK_SPIN") && !cfg_bool("TOTK_SPIN"));
+    __atomic_store_n(&g_spin_handoff_ns, handoff, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_spin_on, want, __ATOMIC_RELEASE);
+    return want;
+}
+
+static int spin_preempt_mode(void) {
+    int m = __atomic_load_n(&g_spin_preempt, __ATOMIC_ACQUIRE);
+    if (m >= 0) return m;
+    int want = rt_knob("SPIN_PREEMPT", "1"), exp = -1;
+    if (__atomic_compare_exchange_n(&g_spin_preempt, &exp, want, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        return want;
+    return exp;
+}
 
 void rt_spin_gate(Cpu *c, uint64_t head) {
-    (void)c;
     plat_pause();
-    RtThread *t = tcur;
+    RtThread *t = c ? c->thread : tcur;
     if (!t) return;
-    if (g_spin_on < 0) {
-        const char *e = cfg_get("TOTK_SPIN_HANDOFF_US");
-        g_spin_handoff_ns = (uint64_t)(e && *e ? atoll(e) : 50) * 1000;
-        g_spin_on = !(cfg_get("TOTK_SPIN") && !cfg_bool("TOTK_SPIN"));
+    int sp_on = spin_on();
+    uint64_t handoff = __atomic_load_n(&g_spin_handoff_ns, __ATOMIC_RELAXED);
+    int pm = spin_preempt_mode();
+    int preempt_on = pm == 1;
+    if (pm == 2) {
+        if (head != t->sw_head || (t->sp_n & 15) == 0) t->sw_ab = (uint8_t)rt_ab();
+        preempt_on = t->sw_ab;
     }
-    t->sp_n++;
-    t->sp_site = head;
-    uint64_t now = kern_now_ns();
-    if (head != sw_head || now - sw_last > SPIN_GAP_NS) {   // a new wait
-        sw_head = head;
-        sw_t0 = now;
+    if (preempt_on) {
+        if (__builtin_expect(kern_preempt_pending(t), 0)) {
+            if (checkpoint()) {
+                t->sw_head = 0;
+                t->sw_yielding = 0;
+                return;
+            }
+        }
+        t->sp_n++;
+        uint64_t now;
+        if (head != t->sw_head) {   // a new loop: record start immediately so handoff begins from pass 1
+            t->sw_head = head;
+            t->sw_passes = 0;
+            t->sw_yielding = 0;
+            t->sp_site = head;
+            now = kern_now_ns();
+            t->sw_t0 = now;
+            t->sw_last = now;
+        } else if (!t->sw_yielding) {
+            if ((++t->sw_passes & 15) != 0) return;
+            now = kern_now_ns();
+            if (now - t->sw_last > SPIN_GAP_NS * 16) t->sw_t0 = now;
+            t->sw_last = now;
+        } else {
+            now = kern_now_ns();
+            if (now - t->sw_last > SPIN_GAP_NS) {
+                t->sw_yielding = 0;
+                t->sw_passes = 0;
+                t->sw_t0 = now;
+            }
+            t->sw_last = now;
+        }
+        if (!sp_on || t->cur_core < 0 || now - t->sw_t0 < handoff) return;
+        t->sw_yielding = 1;
+        if (!__atomic_load_n(&g_core_wait, __ATOMIC_RELAXED))   // a racy look: a waiter missed now is seen next pass
+            return;
+    } else {
+        t->sp_n++;
+        t->sp_site = head;
+        uint64_t now = kern_now_ns();
+        if (head != t->sw_head || now - t->sw_last > SPIN_GAP_NS) {   // a new wait
+            t->sw_head = head;
+            t->sw_t0 = now;
+        }
+        t->sw_last = now;
+        t->sw_yielding = 0;
+        if (!sp_on || t->cur_core < 0 || now - t->sw_t0 < handoff ||
+            !__atomic_load_n(&g_core_wait, __ATOMIC_RELAXED))
+            return;
     }
-    sw_last = now;
-    if (!g_spin_on || t->cur_core < 0 || now - sw_t0 < g_spin_handoff_ns ||
-        !__atomic_load_n(&g_core_wait, __ATOMIC_RELAXED))   // a racy look: a waiter missed now is seen at the next pass
-        return;
     t->sp_ho++;
     int away = kern_core_away();
     plat_yield();
     kern_core_back(&away);
-    sw_last = kern_now_ns();
+    t->sw_last = kern_now_ns();
 }
 
 // A pending preempt request, at an SVC or an indirect call. The core goes over only if a better thread still waits
@@ -1213,6 +1294,7 @@ static int checkpoint(void) {
         t->dg_pc = t->cur->pc;
         t->dg_lr = t->cur->x[30];
     }
+    int gave = 0;
     int better = t->cur_core >= 0 && core_better_waiter(t, t->cur_core);
     if (better && ap_disabled(t)) {   // preemption disabled: the switch comes at SVC 0x36
         ap_tlr(t)[1] = 1;
@@ -1221,6 +1303,7 @@ static int checkpoint(void) {
     } else if (better) {
         core_put(t);   // clears preempt (after the sched trace reads it)
         core_take(t);
+        gave = 1;
     } else {
         t->preempt = 0;
         t->pre_since = 0;
@@ -1229,7 +1312,7 @@ static int checkpoint(void) {
         g_pre_stale++;
     }
     unlock();
-    return better;
+    return gave;
 }
 
 void kern_checkpoint(void) { checkpoint(); }
@@ -1618,6 +1701,9 @@ static void thr_link(RtThread *t) {   // holding G
 }
 
 static void thr_free(RtThread *t) {   // holding G; t has exited and its handle is closed
+    // Walk g_all (not only g_core_wait): core_grant() unlinks a waiter without clearing w->target before dg_done() reads it.
+    for (RtThread *w = g_all; w; w = w->all)
+        if (w->target == t) w->target = NULL;
     for (RtThread **p = &g_all; *p; p = &(*p)->all)
         if (*p == t) {
             *p = t->all;
@@ -1641,7 +1727,7 @@ static void thread_finish(RtThread *t) {
     if (t->hthr) plat_intr_free(t->hthr);   // no waiter interrupts a thread without a core
     t->hthr = NULL;
     t->exited = 1;
-    wake_sync_waiters();
+    wake_sync_waiters((uintptr_t)t);
     if (t->closed) thr_free(t);
     unlock();
 }
@@ -1758,18 +1844,32 @@ static void sleep_ns(RtThread *t, int64_t ns) {
 }
 
 // ---- synchronization objects
-static int sig_obj(uint32_t h, int *bad) {   // 1 = signaled (holding G)
+static int sig_obj(uint32_t h, int *bad, uintptr_t *obj) {   // 1 = signaled (holding G)
     unsigned i = h - 0x1000;
+    if (obj) *obj = 0;
     if (h == H_CUR_THREAD) return 0;
     if (i == 0 || i >= MAX_H) {
         *bad = 1;
         return 0;
     }
     switch (g_h[i].type) {
-    case O_THREAD: return ((RtThread *)g_h[i].obj)->exited;
-    case O_EVENT_R: return ((Event *)g_h[i].obj)->signaled;
-    default: *bad = 1; return 0;
+    case O_THREAD:
+        if (obj) *obj = (uintptr_t)g_h[i].obj;
+        return ((RtThread *)g_h[i].obj)->exited;
+    case O_EVENT_R:
+        if (obj) *obj = (uintptr_t)g_h[i].obj;
+        return ((Event *)g_h[i].obj)->signaled;
+    default:
+        *bad = 1;
+        return 0;
     }
+}
+
+uint64_t kern_sync_blocks(void) {
+    lock();
+    uint64_t n = g_sync_blocks;
+    unlock();
+    return n;
 }
 
 int kern_thread_state(uint32_t h) {
@@ -2133,7 +2233,7 @@ int kern_svc(Cpu *c, uint32_t imm) {
             if (r == R_BAD_HANDLE) rt_log("kernel: event svc %#x: invalid handle %#x", imm, h);
         } else if (imm == 0x11) {
             e->signaled = 1;
-            wake_sync_waiters();
+            wake_sync_waiters((uintptr_t)e);
         } else if (imm == 0x17 && !e->signaled) {
             r = R_BAD_STATE;
         } else {
@@ -2161,6 +2261,8 @@ int kern_svc(Cpu *c, uint32_t imm) {
         // CancelSynchronization. The cancel is for the next wait that would block: a poll or a wait on a signalled
         // object leaves it pending. A cancel that wakes this wait (CancelSynchronization wakes it with R_CANCELLED; a
         // signal wakes it with -1 to look again) ends it cancelled, signalled objects or not.
+        int target = RT_KNOB_ON(sync_wake_target_mode());
+        int put = 0;
         uint32_t woke = 0;
         for (;;) {
             if (woke == R_CANCELLED) {
@@ -2169,8 +2271,9 @@ int kern_svc(Cpu *c, uint32_t imm) {
                 break;
             }
             int bad = 0;
+            uintptr_t objs[64];
             for (int i = 0; i < n && idx < 0; i++)
-                if (sig_obj(hs[i], &bad)) idx = i;
+                if (sig_obj(hs[i], &bad, &objs[i])) idx = i;
             if (bad) {
                 r = R_BAD_HANDLE;
                 break;
@@ -2197,14 +2300,29 @@ int kern_svc(Cpu *c, uint32_t imm) {
                 }
                 left = ns - (int64_t)spent;
             }
+            if (n > 0) memcpy(t->w_objs, objs, (size_t)n * sizeof *objs);
+            t->w_nobj = n;
             t->wobj = n ? hs[0] | (uint64_t)n << 32 : 0;
             g_sync_blocks++;
-            woke = block(t, W_SYNC, left);
+            if (target) {
+                if (!put) {
+                    core_put(t);
+                    t->nblk++;
+                    put = 1;
+                }
+                acct(t, S_SYNC);
+                t->waker = 0;
+                woke = block_inner(t, W_SYNC, left);
+            } else {
+                woke = block(t, W_SYNC, left);
+            }
             if (woke == R_TIMEOUT) {
                 r = R_TIMEOUT;
                 break;
             }
         }
+        t->w_nobj = 0;
+        if (put) core_take(t);
         unlock();
         x[0] = r;
         x[1] = idx >= 0 ? (uint64_t)idx : 0;
@@ -2270,7 +2388,7 @@ void kern_event_signal(uint32_t hw) {
     Event *e = h_peek(hw, O_EVENT_W);
     if (!e) rt_fatal("kern_event_signal: %#x is not a writable event handle", hw);
     e->signaled = 1;
-    wake_sync_waiters();
+    wake_sync_waiters((uintptr_t)e);
     unlock();
 }
 
@@ -2347,7 +2465,7 @@ int kern_signal_bound_system_event(uint64_t ev) {
     Event *e = se_live(ev) ? h_peek(wh, O_EVENT_W) : NULL;
     if (e) {
         e->signaled = 1;
-        wake_sync_waiters();
+        wake_sync_waiters((uintptr_t)e);
     }
     unlock();
     return e != NULL;
