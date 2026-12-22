@@ -346,7 +346,7 @@ uint32_t plat_cpu_usable(void) {
 // mask, except that processors the system reserves for itself are left out instead of failing. Nothing is selected
 // on a CPU with one efficiency class, or when the affinity already leaves only P-cores or only E-cores. LAS Recomp
 // does the same for its game, render and vsync threads (runtime/platform/windows.c plat_thread_perf_core).
-// Nothing is selected either below PC_MIN_CORES physical P-cores (an i5-1235U or Core 3 100U has 2): the five bound
+// Nothing is selected either below PC_MIN_CORES physical P-cores (an i5-1235U or Core 3 100U has 2): the six bound
 // threads (perf_core_thread) and a spinning recorder would crowd two cores and their hyperthreads while the E-cores
 // stay idle, which can be slower than letting the scheduler place them.
 #define PC_MIN_CORES 4

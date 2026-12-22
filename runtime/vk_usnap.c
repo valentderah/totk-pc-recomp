@@ -705,7 +705,69 @@ void vk_usnap_exit_log(void) {
                (unsigned long long)F.ck_bad_bytes, (unsigned long long)F.ck_moved);
 }
 
-void vk_usnap_begin(const uint64_t *handles, int n, uint64_t fence) {
+// Both copies of a host-read range get the same bytes, even while the game writes guest memory on other threads: the
+// host copy first, then the device copy from it.
+static uint64_t copy_regions(uint8_t *map, uint8_t *cpu, int begin, int end) {
+    uint64_t hbytes = 0;
+    for (int i = begin; i < end; i++) {
+        const Reg *r = &U.reg[i];
+        uint64_t len = r->hi - r->lo;
+        if (r->host) memcpy(cpu + r->off, (const void *)(uintptr_t)r->lo, len), memcpy(map + r->off, cpu + r->off, len), hbytes += len;
+        else memcpy(map + r->off, (const void *)(uintptr_t)r->lo, len);
+    }
+    return hbytes;
+}
+
+// TOTK_USNAP_WORKER: the sequential replay's memory preparation on one more thread. The mirror preparation and the
+// uniform snapshot are independent (chunked replay runs them on two threads too, vk_exec.c prep_run). The worker runs
+// vk_mem_mirror_begin while the submitting thread builds the snapshot; on a large fast snapshot it then copies a prefix
+// of the merged, disjoint ranges while the submitting thread copies the rest and builds the lookup tables. The
+// submitting thread keeps the bind list and the tables (nvn_api_cmd.c nvn_submit_ubo_binds is thread-local) and waits
+// for the worker before it flushes the arena and before the replay, also when there is no snapshot. Without VRAM
+// mirrors (vk_mirror_on 0: an integrated GPU, shadow storage) there is nothing to prepare, so the submitting thread
+// calls vk_mem_mirror_begin itself and the worker only takes the copy of a large snapshot.
+enum { SNAP_MIRROR, SNAP_COPY, SNAP_STOP };
+static struct {
+    PlatThread *thread;
+    PlatEvent start, done;
+    int job, priority, end, pending;   // pending: a job was handed out and its done event not yet waited for
+    uint64_t bytes;
+} W;
+
+static void worker_go(int job) {
+    W.job = job, W.pending = 1;
+    plat_event_set(&W.start);
+}
+
+static void worker_wait(void) {
+    if (W.pending) plat_event_wait(&W.done), W.pending = 0;
+}
+
+static void snapshot_main(void *arg) {
+    (void)arg;
+    plat_thread_priority(W.priority);
+    perf_core_thread(PCORE_SNAPSHOT);   // the replay waits for it every submission, like the recorder
+    for (;;) {
+        plat_event_wait(&W.start);
+        if (W.job == SNAP_STOP) return;
+        if (W.job == SNAP_MIRROR) {
+            vk_mem_mirror_begin();
+        } else {
+            W.bytes = copy_regions(U.arena->map, U.arena->cpu, 0, W.end);
+            // The device copy may be a write-combined mapping: its stores must be visible before the submitting
+            // thread flushes the allocation and hands the commands to the recorder (vk_rec.c rec_submit). x86 does
+            // not order write-combined stores with the event's ordinary store without an sfence.
+#if defined(__x86_64__) || defined(_M_X64)
+            _mm_sfence();
+#else
+            __atomic_thread_fence(__ATOMIC_SEQ_CST);
+#endif
+        }
+        plat_event_set(&W.done);
+    }
+}
+
+static void snapshot_begin(const uint64_t *handles, int n, uint64_t fence, int worker) {
     if (!U.mode) U.mode = rt_knob("UBO_SNAPSHOT", "1") + 1, U.check = rt_knob("DRAWPLAN_CHECK", "0") != 0;   // mode +1: 0 is "not read yet"
     if (F.mode < 0) {
         const char *e = cfg_get("TOTK_USNAP_FAST");
@@ -780,23 +842,73 @@ void vk_usnap_begin(const uint64_t *handles, int n, uint64_t fence) {
     } else {
         for (int i = 0; i < U.nreg; i++) U.reg[i].host = 0;   // nothing reads them back: the device copy alone
     }
-    // a host region into host memory first and from there into the device copy, so both hold the same bytes while
-    // the game writes guest memory on other threads
     if (checked) check_bytes_pre(total);
-    uint64_t hbytes = 0;
-    for (int i = 0; i < U.nreg; i++) {
-        const Reg *r = &U.reg[i];
-        uint64_t len = r->hi - r->lo;
-        if (r->host) memcpy(cpu + r->off, (const void *)(uintptr_t)r->lo, len), memcpy(map + r->off, cpu + r->off, len), hbytes += len;
-        else memcpy(map + r->off, (const void *)(uintptr_t)r->lo, len);
+    // With the worker, a large fast snapshot is copied in two disjoint parts: the worker takes the first 70% of the
+    // ranges, as this thread also builds the lookup tables, which read only the finished range table.
+    int cut = 0;
+    if (worker && fast && total >= (1u << 20) && U.nreg >= 256) {
+        worker_wait();   // the mirror preparation, if it was handed out, is finished
+        cut = (int)((int64_t)U.nreg * 7 / 10);
+        W.end = cut;
+        worker_go(SNAP_COPY);
+    }
+    uint64_t hbytes = copy_regions(map, cpu, cut, U.nreg);
+    if (cut) {
+        ix_build(), binds_build();
+        worker_wait();
+        hbytes += W.bytes;
     }
     vmaFlushAllocation(vk_ctx()->vma, U.arena->alloc, 0, total);   // a no-op on coherent memory
-    if (fast) ix_build(), binds_build();   // TOTK_USNAP_FAST; off, region_of searches (or takes TOTK_USNAP_HINT's hint)
+    if (fast && !cut) ix_build(), binds_build();   // TOTK_USNAP_FAST; off, region_of searches (or takes TOTK_USNAP_HINT's hint)
     U.on = 1;
     uint64_t t1 = kern_now_ns();
     U.subs++, U.regions += (uint64_t)U.nreg, U.bytes += total, U.hbytes += hbytes, U.copy_ns += t1 - t0;
     F.regs += (uint64_t)U.nreg, F.ns += t1 - t0;
     if (checked) check_bytes_post(map);
+}
+
+// Chunked replay prepares the mirror on a thread of its own (vk_exec.c prep_run).
+void vk_usnap_begin(const uint64_t *handles, int n, uint64_t fence) {
+    snapshot_begin(handles, n, fence, 0);
+}
+
+void vk_usnap_prepare(const uint64_t *handles, int n, uint64_t fence) {
+    static int mode = -1;
+    if (mode < 0) {
+        // Default on only with VRAM mirrors, whose preparation the worker overlaps with the snapshot. Without them
+        // (integrated GPUs, shadow storage) the worker only splits the copy of a large snapshot: an Intel UHD 770 gained
+        // 0.08 to 0.16 ms of replay and no frame rate, and had more lone 100-250 ms frames with it on (5 of 8 runs) than
+        // off (1 of 8). TOTK_USNAP_WORKER=1 still turns it on there.
+        mode = rt_knob("USNAP_WORKER", vk_mirror_on ? "1" : "0");
+        // One more busy thread per submission; the recorder's timed poll uses the same bar (vk_rec.c rec_begin).
+        if (mode && plat_cpu_usable() < 6) {
+            rt_log("vk_usnap: %d usable logical processors: memory prepared on the submitting thread (TOTK_USNAP_WORKER)",
+                   plat_cpu_usable());
+            mode = 0;
+        }
+    }
+    if (RT_KNOB_ON(mode)) {
+        if (!W.thread) {
+            W.priority = plat_thread_priority_get();
+            plat_event_init(&W.start, 0, 0);
+            plat_event_init(&W.done, 0, 0);
+            W.thread = plat_thread_new(snapshot_main, NULL, "vk snapshot");
+            if (W.thread) rt_log("vk_usnap: preparing memory on a worker (TOTK_USNAP_WORKER)");
+            else {
+                rt_log("vk_usnap: cannot start the snapshot worker, preparing memory on the submitting thread");
+                mode = 0;
+            }
+        }
+        if (W.thread) {
+            if (vk_mirror_on) worker_go(SNAP_MIRROR);
+            else vk_mem_mirror_begin();
+            snapshot_begin(handles, n, fence, 1);
+            worker_wait();   // also when there was no snapshot to split
+            return;
+        }
+    }
+    vk_mem_mirror_begin();
+    vk_usnap_begin(handles, n, fence);
 }
 
 void vk_usnap_end(uint64_t fence) {
@@ -1061,6 +1173,13 @@ const uint8_t *vk_usnap_bytes_ub(uint64_t addr, uint64_t n, int *host) {
 
 // The arenas back on the free list (vk_exec_draw_shutdown: the device is idle, every completion ran).
 void vk_usnap_shutdown(void) {
+    if (W.thread) {
+        worker_wait();
+        W.job = SNAP_STOP;
+        plat_event_set(&W.start);
+        plat_thread_join(W.thread);
+        W.thread = NULL;
+    }
     plat_mutex_lock(&free_lock);
     if (PV.arena) PV.arena->next = free_arenas, free_arenas = PV.arena, PV.arena = NULL;
     for (Arena *a = free_arenas, *next; a; a = next) next = a->next, vmaDestroyBuffer(vk_ctx()->vma, a->buf, a->alloc), free(a->cpu), free(a);
