@@ -223,6 +223,8 @@
 # least split_us microseconds long (0 to 20000).
 # split_draws = 64
 # split_us = 1000
+# Replay the draws and binds inside a pass in one call (0: one record at a time, as before).
+# draw_runs = 1
 
 # Vulkan.
 # Vulkan validation layer: checks every call and slows the game down a lot. Needs the layer installed (Vulkan SDK).
