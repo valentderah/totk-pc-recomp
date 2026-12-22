@@ -107,9 +107,9 @@ WEAK int vk_exec_ub_pending(const VkExec *ex) { return (void)ex, 0; }
 WEAK void vk_exec_ub_foreign(VkExec *ex, uint64_t addr, uint64_t n) { (void)ex, (void)addr, (void)n; }
 WEAK void vk_exec_ub_perf(void) {}
 
-WEAK void vk_exec_op_draw(VkExec *ex, uint32_t op, const void *payload) {
-    (void)ex, (void)payload;
-    rt_fatal("vk: op %s is not replayed yet", nvn_op_name(op));
+WEAK const op_hdr *vk_exec_op_draw(VkExec *ex, const op_hdr *h, int run) {
+    (void)ex, (void)run;
+    rt_fatal("vk: op %s is not replayed yet", nvn_op_name(h->op));
 }
 
 WEAK void vk_exec_op_xfer(VkExec *ex, uint32_t op, const void *payload) {
@@ -1211,6 +1211,16 @@ static void run_job(VkExec *ex) {
 // The ops that may make the GPU write a uniform range the submission's snapshot copied (vk_usnap_drop_at).
 static int drop_op(uint32_t op) { return op == OP_UPDATE_UB || op == OP_COPY_B2B || op == OP_COPY_T2B || op == OP_CLEAR_BUF; }
 
+// TOTK_DRAW_RUNS: 1 (the default) lets vk_exec_draw.c vk_exec_op_draw go on through a run of draws and binds inside an
+// open pass, 0 hands every record back to walk, ab switches with the A/B blocks. Read once. vk_exec_record takes the
+// side once per submission into VkExec.draw_runs, so both sides of ab pay the same: rt_ab per record would cost the
+// off side a division per draw, bind and uniform update.
+static int draw_runs_mode(void) {
+    static int mode = -1;
+    if (mode < 0) mode = rt_knob("DRAW_RUNS", "1");
+    return mode;
+}
+
 static int walk(VkExec *ex, const op_hdr *h, int depth, const op_hdr *stop) {
     for (;;) {
         if (h->size < sizeof *h || (h->size & 7) || h->op >= OP_COUNT_)
@@ -1259,11 +1269,11 @@ static int walk(VkExec *ex, const op_hdr *h, int depth, const op_hdr *stop) {
             vk_exec_barrier(ex);
             break;
         case OP_DRAW: case OP_DRAW_IDX: case OP_DISPATCH: case OP_UPDATE_UB: case OP_DRAW_IDX_IND: case OP_DISPATCH_IND:
-            if (h->op == OP_DRAW || h->op == OP_DRAW_IDX || h->op == OP_DRAW_IDX_IND) ex->fr.draws_seen++, ex->split_draws++;
-            if (h->op == OP_DISPATCH || h->op == OP_DISPATCH_IND) ex->fr.dispatches++, ex->split_draws++;
         case OP_BIND_PROGRAM: case OP_BIND_STATE: case OP_BIND_VATTR: case OP_BIND_VSTREAM: case OP_BIND_VBUF:
         case OP_BIND_UBO: case OP_BIND_SSBO: case OP_BIND_TEX: case OP_BIND_SAMP: case OP_BIND_IMG:
-            vk_exec_op_draw(ex, h->op, a);
+            // A run of these inside an open pass is replayed in one call (TOTK_DRAW_RUNS). Chunked replay, planned
+            // jobs and a walk with an end (stop) need every record's position here, so they take one record per call.
+            h = vk_exec_op_draw(ex, h, !ex->chunked && !stop && !ex->njobs && ex->draw_runs);
             break;
         case OP_COPY_B2B: case OP_COPY_B2T: case OP_COPY_T2B: case OP_COPY_T2T: case OP_CLEAR_TEX:
             if (h->op != OP_CLEAR_TEX) ex->fr.copies++;
@@ -1592,7 +1602,7 @@ static void chunk_record(Rec *r, int k) {
     ex->chunked = 0, ex->njobs = ex->job_i = 0;
     views_release(ex);
     c->timestamp_pair = ts;
-    vk_sync_ts_close(ex->cb, ts, RP.fence);
+    vk_sync_ts_close(ex->cb, ts);
     vk_completion_defer(NULL);
     vk_mem_count_local(NULL);
     vk_mem_count_flush(r->traffic);
@@ -1968,6 +1978,7 @@ int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t 
     ex->fr.submits++;
     ex->split_draws = ex->part_start = 0;
     ex->part_t0 = kern_now_ns();
+    ex->draw_runs = RT_KNOB_ON(draw_runs_mode());   // for the sequential walk below; nested walks (calls, jumps) keep it
     x_cur = ex;
     for (int i = 0; i < n; i++)
         if (!handles[i]) rt_fatal("vk: command handle %d of a submission is null", i);
@@ -1982,7 +1993,7 @@ int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t 
         if (SC.per < SC.min_draws) SC.per = SC.min_draws;
         record_chunks(ex, handles, n, &cnt);
     } else {
-        if (n) vk_mem_mirror_begin(), vk_usnap_begin(handles, n, fence);
+        if (n) vk_usnap_prepare(handles, n, fence);
         for (int i = 0; i < n; i++) walk(ex, nvn_op_first(handles[i]), 0, NULL);
     }
     vk_exec_pass_end(ex);

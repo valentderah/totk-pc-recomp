@@ -208,6 +208,7 @@ typedef struct VkExec {
 
     // ---- a chunk of a scanned submission (vk_exec.c): the scan's answers, taken in op order
     int chunked;                         // records a chunk: what depends on earlier chunks comes from the scan
+    int draw_runs;                       // TOTK_DRAW_RUNS as of this submission's sequential walk (vk_exec_record)
     const VkExecUpd *upd;                // the submission's inline uniform updates
     const uint8_t *cond;                 // its RENDER_COND results (1 renders)
     const VkExecJob *jobs;               // its planned records (contact shadows, DLSS, frame generation)
@@ -317,8 +318,10 @@ void vk_c0_fill(uint8_t bank[VK_C0_BYTES], int stage, const p_bind_buf ssbo[16],
 
 // Handler hooks. vk_exec.c defines both WEAK: they stop with rt_fatal naming the op.
 // vk_exec_draw.c: OP_DRAW, OP_DRAW_IDX, OP_DISPATCH, OP_BIND_* (program, state, vattr, vstream, vbuf, ubo, ssbo, tex,
-// samp, img), OP_UPDATE_UB, OP_DRAW_IDX_IND, OP_DISPATCH_IND. payload: nvn_op_payload of the record.
-void vk_exec_op_draw(VkExec *ex, uint32_t op, const void *payload);
+// samp, img), OP_UPDATE_UB, OP_DRAW_IDX_IND, OP_DISPATCH_IND, for the record h. With run, it goes on through the
+// following records of these kinds while a rendering pass stays open (vk_exec_draw.c vk_exec_op_draw). Returns the last
+// record it handled.
+const op_hdr *vk_exec_op_draw(VkExec *ex, const op_hdr *h, int run);
 int vk_exec_bind(VkExec *ex, uint32_t op, const void *payload);   // a bind op's writes into ex; 1: VkExecDraw.bind_gen
 // The aspect a sampled view of img reads (vk_exec_draw.c get_view): stencil for a view in STENCIL depth-stencil mode.
 VkImageAspectFlags vk_exec_view_aspect(const VkTexImage *img, const view_t *v, int hv);

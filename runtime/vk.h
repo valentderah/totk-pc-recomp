@@ -12,8 +12,9 @@
 
 // Required (device choice fails without them): Vulkan 1.3; VK_KHR_swapchain, VK_KHR_push_descriptor,
 // VK_EXT_depth_clip_control; features timelineSemaphore, dynamicRendering,
-// synchronization2, shaderStorageImageWriteWithoutFormat, depthClipControl, shaderInt64, samplerAnisotropy,
-// independentBlend, geometryShader, textureCompressionBC.
+// synchronization2, shaderStorageImageWriteWithoutFormat, depthClipControl, samplerAnisotropy,
+// independentBlend, geometryShader, textureCompressionBC. shaderInt64 is not among them: neither the shader translator
+// nor runtime/shaders emits 64-bit integers, and some Intel GPUs lack it (Ice Lake's Iris Plus on Windows).
 // Optional (flag set in VkCtx when enabled): the has_* members.
 typedef struct VkCtx {
     VkInstance instance;
@@ -349,6 +350,9 @@ void vk_mem_gpu_wrote(const VkMemSpan *sp, uint64_t size);
 void vk_mem_gpu_wrote_shader(const VkMemSpan *sp, uint64_t size);
 // Uniform blocks as of the submit call (vk_usnap.c): vk_exec_record copies the uniform ranges a submission binds before
 // it records, ubo bindings take the copy (0: not copied, bind memory), GPU writes of the replay drop the copies they touch.
+// The sequential replay prepares the VRAM mirrors and the snapshot together (TOTK_USNAP_WORKER: on two threads); chunked
+// replay prepares the mirrors itself and calls vk_usnap_begin for the snapshot alone.
+void vk_usnap_prepare(const uint64_t *handles, int n, uint64_t fence);
 void vk_usnap_begin(const uint64_t *handles, int n, uint64_t fence);
 void vk_usnap_end(uint64_t fence);
 // at: the copies dropped at or before it are not found (vk_usnap_drop_at); UINT32_MAX outside a chunked replay.
@@ -802,7 +806,7 @@ void vk_sync_part(VkCommandBuffer cb, int pair);
 // GPU time of a part recorded on another thread (vk_sync.c "GPU time"): the start timestamp after vkBeginCommandBuffer,
 // the pair or -1; the end before vkEndCommandBuffer.
 int vk_sync_ts_open(VkCommandBuffer cb);
-void vk_sync_ts_close(VkCommandBuffer cb, int pair, uint64_t fence);
+void vk_sync_ts_close(VkCommandBuffer cb, int pair);
 // Runs fn(arg) on the completion thread once fence is done on the GPU (event writes, counter reports, sync state).
 // Callbacks run in the order they were added, after those of earlier values; a value already done runs at once there.
 void vk_completion_add(uint64_t fence, void (*fn)(void *), void *arg);

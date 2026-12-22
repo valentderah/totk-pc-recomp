@@ -197,6 +197,8 @@
 # bind_skip = 1
 # shader_memo = 1
 # pipe_memo = 1
+# Find a draw state's earlier pipeline in 2,048 entries in groups of four (0: 1,024 direct-mapped entries, as before).
+# pipe_ways = 1
 # tex_memo = 1
 # desc_template = 1
 # push_skip = 1
@@ -206,13 +208,18 @@
 # More of the same, each a group of cuts of render-thread work per draw (docs/settings.md, Graphics experiments): keep
 # shaders and feedback answers across draws (draw_memo), build the uniform snapshot from the submit's binds
 # (usnap_fast), keep the pipeline and its vertex input across depth, stencil and cull changes (pipe_keep), keep
-# shader pairs per program (prog_trim), rebuild only the bindings that changed (bind_fast, with bind_inc), move
-# descriptor writes and command copies off the render thread (rec_copy).
+# shader pairs per program (prog_trim), rebuild only the bindings that changed (bind_fast, with bind_inc), update
+# only the changed uniform buffers and reuse driver constant banks (ubo_lean, with bind_fast), move descriptor writes
+# and command copies off the render thread (rec_copy).
 # draw_memo = 1
 # usnap_fast = 1
+# Prepare the VRAM mirrors and the uniform snapshot of a submission on two threads (with 6 or more logical processors).
+# Off by default (opt-in).
+# usnap_worker = 0
 # pipe_keep = 1
 # prog_trim = 1
 # bind_fast = 1
+# ubo_lean = 1
 # rec_copy = 1
 # Throttle cubemap/IBL environment probe updates to 30 Hz (console rate) above 30 fps (1.4.3 only). 0 (default) leaves
 # them updating every frame. Read at start.
@@ -221,6 +228,8 @@
 # least split_us microseconds long (0 to 20000).
 # split_draws = 64
 # split_us = 1000
+# Replay the draws and binds inside a pass in one call (0: one record at a time, as before).
+# draw_runs = 1
 
 # Vulkan.
 # Vulkan validation layer: checks every call and slows the game down a lot. Needs the layer installed (Vulkan SDK).
