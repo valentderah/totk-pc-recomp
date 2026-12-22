@@ -2369,11 +2369,20 @@ struct Fiber {
 static Fiber *g_fibers[FIBER_MAX];
 static PlatMutex g_fiber_lock = PLAT_MUTEX_INIT;
 
-static Fiber *fiber_find(uint64_t addr) {
-    Fiber *f = NULL;
+// The table lock protects lookup and lifetime until the target has been claimed.
+// fiber_resumed releases the claim only after the host switch has completed.
+static Fiber *fiber_find_locked(uint64_t addr) {
+    for (int i = 0; i < FIBER_MAX; i++)
+        if (g_fibers[i] && g_fibers[i]->addr == addr) return g_fibers[i];
+    return NULL;
+}
+
+static Fiber *fiber_claim(uint64_t addr) {
     plat_mutex_lock_shared(&g_fiber_lock);
-    for (int i = 0; i < FIBER_MAX && !f; i++)
-        if (g_fibers[i] && g_fibers[i]->addr == addr) f = g_fibers[i];
+    Fiber *f = fiber_find_locked(addr);
+    int idle = 0;
+    if (f && !__atomic_compare_exchange_n(&f->running, &idle, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        rt_fatal("SwitchToFiber(%#llx): the fiber is running", (unsigned long long)addr);
     plat_mutex_unlock_shared(&g_fiber_lock);
     return f;
 }
@@ -2399,7 +2408,7 @@ static void fiber_main(void *p) {
     uint64_t next = rt_call(c, f->func, 1, f->arg);
     f->state = F_DONE;
     Fiber *n = NULL;
-    if (next && !(n = fiber_find(next)))
+    if (next && !(n = fiber_claim(next)))
         rt_fatal("fiber %#llx returned %#llx, which is not an initialized fiber", (unsigned long long)f->addr,
                  (unsigned long long)next);
     fiber_switch_to(tcur, c, n);   // NULL: back to the thread's own context
@@ -2414,9 +2423,6 @@ static void fiber_switch_to(RtThread *t, const Cpu *from, Fiber *to) {
     Cpu *dst = to ? to->cpu : t->cpu;
     if (to) {
         if (to->state == F_DONE) rt_fatal("SwitchToFiber(%#llx): the fiber has finished", (unsigned long long)to->addr);
-        int idle = 0;
-        if (!__atomic_compare_exchange_n(&to->running, &idle, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
-            rt_fatal("SwitchToFiber(%#llx): the fiber is running", (unsigned long long)to->addr);
         if (to->state == F_NEW) {
             dst->sp = (to->stack + to->size) & ~15ull;
             to->state = F_STARTED;
@@ -2441,19 +2447,18 @@ static void fiber_switch_to(RtThread *t, const Cpu *from, Fiber *to) {
 // InitializeFiber(x0 FiberType*, x1 function, x2 argument, x3 stack, x4 stack size, w5 flags)
 void kern_fiber_initialize(Cpu *c) {
     uint64_t addr = c->x[0];
-    Fiber *f = fiber_find(addr);
-    if (f && f->running) rt_fatal("InitializeFiber(%#llx): the fiber is running", (unsigned long long)addr);
+    plat_mutex_lock(&g_fiber_lock);
+    Fiber *f = fiber_find_locked(addr);
+    if (f && __atomic_load_n(&f->running, __ATOMIC_ACQUIRE)) rt_fatal("InitializeFiber(%#llx): the fiber is running", (unsigned long long)addr);
     if (!f) {
         f = calloc(1, sizeof *f);
         Cpu *fc = plat_aligned_alloc(sizeof(Cpu), 64);
         if (!f || !fc) rt_fatal("kernel: fiber allocation");
         f->cpu = fc;
-        plat_mutex_lock(&g_fiber_lock);
         int i = 0;
         while (i < FIBER_MAX && g_fibers[i]) i++;
         if (i == FIBER_MAX) rt_fatal("kernel: more than %d fibers", FIBER_MAX);
         g_fibers[i] = f;
-        plat_mutex_unlock(&g_fiber_lock);
     } else if (f->host) {
         plat_fiber_free(f->host);
     }
@@ -2469,6 +2474,7 @@ void kern_fiber_initialize(Cpu *c) {
     f->running = 0;
     f->host = plat_fiber_new(HOST_STACK, fiber_main, f);
     if (!f->host) rt_fatal("kernel: cannot create a host fiber");
+    plat_mutex_unlock(&g_fiber_lock);
 }
 
 // FinalizeFiber(x0 FiberType*)
@@ -2479,11 +2485,12 @@ void kern_fiber_finalize(Cpu *c) {
     for (int i = 0; i < FIBER_MAX && !f; i++)
         if (g_fibers[i] && g_fibers[i]->addr == addr) {
             f = g_fibers[i];
+            if (__atomic_load_n(&f->running, __ATOMIC_ACQUIRE))
+                rt_fatal("FinalizeFiber(%#llx): the fiber is running", (unsigned long long)addr);
             g_fibers[i] = NULL;
         }
     plat_mutex_unlock(&g_fiber_lock);
     if (!f) rt_fatal("FinalizeFiber(%#llx): not an initialized fiber", (unsigned long long)addr);
-    if (f->running) rt_fatal("FinalizeFiber(%#llx): the fiber is running", (unsigned long long)addr);
     plat_fiber_free(f->host);
     plat_aligned_free(f->cpu);
     free(f);
@@ -2493,9 +2500,9 @@ void kern_fiber_finalize(Cpu *c) {
 void kern_fiber_switch(Cpu *c) {
     RtThread *t = tcur;
     if (!t) rt_fatal("SwitchToFiber on a host thread");
-    Fiber *to = fiber_find(c->x[0]);
+    if (t->fiber && t->fiber->addr == c->x[0]) return;
+    Fiber *to = fiber_claim(c->x[0]);
     if (!to) rt_fatal("SwitchToFiber(%#llx): not an initialized fiber", (unsigned long long)c->x[0]);
-    if (to == t->fiber) return;
     fiber_switch_to(t, c, to);
 }
 

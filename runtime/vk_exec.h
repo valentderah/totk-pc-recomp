@@ -282,7 +282,7 @@ VkRect2D vk_exec_scissor(const VkExec *ex);
 void vk_exec_noatt_dims(const VkExec *ex, uint32_t *w, uint32_t *h);   // pass size when no attachment is set
 // Normally every target must have been rendered last frame to skip a pending draw. With any, one suffices.
 // A recent depth alone cannot qualify new colour targets or, with pipe_icon_wait, square D32 passes
-// with two or more colour targets.
+// with two or more colour targets, nor the passes after one in the same frame that keep its depth target.
 int vk_exec_targets_recent(VkExec *ex, int any);
 // The current pass's targets with their formats, extents and the frames they were last rendered in (diagnostics).
 void vk_exec_targets_describe(VkExec *ex, char *buf, size_t cap);

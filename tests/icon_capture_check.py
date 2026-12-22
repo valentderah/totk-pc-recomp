@@ -81,6 +81,39 @@ int main(void) {
     ex.color[1].image = 8;
     EXPECT(vk_exec_targets_recent(&ex, 1));  // One recent colour still suffices.
     EXPECT(!vk_exec_targets_recent(&ex, 0));
+
+    // The capture goes on with a full-screen pass into its light buffer alone, with the same depth. That image
+    // served another pass some frames ago, so nothing but the capture before it tells this pass from a cubemap face.
+    gfx_counters.frames = 1198;
+    memset(&ex, 0, sizeof ex);
+    ex.pass_w = ex.pass_h = 177;
+    ex.pass_depth = VK_FORMAT_D32_SFLOAT;
+    ex.depth.image = 20;
+    tfr_note(&ex.depth, 1198);               // the preview
+    for (int i = 0; i < 5; ++i) ex.color[slots[i]].image = 21 + i;
+    tfr_note(&ex.color[5], 1184);
+    EXPECT(!vk_exec_targets_recent(&ex, 1)); // the item's parts
+    tfr_note_pass(&ex, 1199);
+    VkExec light = ex;
+    memset(light.color, 0, sizeof light.color);
+    light.color[0] = ex.color[5];
+    EXPECT(!vk_exec_targets_recent(&light, 1));
+    pipe_icon_wait = 0;
+    EXPECT(vk_exec_targets_recent(&light, 1));
+    pipe_icon_wait = 1;
+    tfr_note_pass(&light, 1199);
+    EXPECT(!vk_exec_targets_recent(&light, 1)); // Its own end does not make it a per-frame pass.
+    // A cubemap face with a depth buffer of its own goes on in several passes of one frame and still skips.
+    VkExec face = {.pass_w = 64, .pass_h = 64, .pass_depth = VK_FORMAT_D32_SFLOAT};
+    face.color[0].image = 40, face.depth.image = 41;
+    tfr_note(&face.color[0], 1180);
+    tfr_note(&face.depth, 1198);
+    EXPECT(vk_exec_targets_recent(&face, 1));
+    tfr_note_pass(&face, 1199);
+    EXPECT(vk_exec_targets_recent(&face, 1));
+    // The next frame renders the capture again: recent colours, so its draws can skip as before.
+    gfx_counters.frames++;
+    EXPECT(vk_exec_targets_recent(&light, 1));
     puts("icon capture target history passed");
 }
 '''
