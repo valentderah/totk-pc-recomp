@@ -1534,7 +1534,7 @@ void vk_exec_drawcut_begin(void) {
     BF.cur = bf == 3 ? 3 : RT_KNOB_ON(bf);
     if (UL.mode < 0) {
         const char *e = cfg_get("TOTK_UBO_LEAN");
-        UL.mode = e && !strcmp(e, "check") ? 3 : rt_knob("UBO_LEAN", "0");
+        UL.mode = e && !strcmp(e, "check") ? 3 : rt_knob("UBO_LEAN", "1");
     }
     UL.cur = UL.mode == 3 ? 3 : RT_KNOB_ON(UL.mode);
     int sl = slot_desc_mode();
