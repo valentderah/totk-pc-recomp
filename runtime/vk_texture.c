@@ -422,6 +422,8 @@ static int shadow_scale_of(const nvn_texdesc *d, const TexVkFormat *f, uint32_t 
     return d->width * (uint32_t)scale <= most ? scale : 1;
 }
 
+static void tex_vram_alloc_note(const Tex *e);
+
 // defer_init: the caller records the image's first transition (init_image or alias_copy).
 static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init) {
     static volatile int32_t n_unmapped, n_unsupported, n_failed, n_unbound, n_thick;
@@ -590,6 +592,7 @@ static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init) {
     p->fb_usage = (uint8_t)fb_usage;
     p->scale = (uint8_t)scale;
 
+    if (e->alloc) tex_vram_alloc_note(e);
     if (!defer_init) init_new(e);
     return e;
 }
@@ -780,6 +783,23 @@ static void sweep_released(void) {
 static int vram_pressure = -1;
 static uint64_t released_cap;
 static uint64_t n_pressure_drops, n_pressure_overwritten;
+#define VRAM_QUERY_MS 250u
+#define VRAM_ALLOC_INVAL_BYTES (16ull << 20)
+static int vram_cached, vram_hot;
+static uint64_t vram_query_ms, vram_used_cached, vram_budget_cached, vram_alloc_bytes;
+static uint64_t sweep_chk_n, sweep_chk_mismatch;
+
+// 0: old path, 1: fast path, 2: ab, 3: check (compare fast vs full drop_overwritten candidate sets)
+static int tex_sweep_fast(void) {
+    static int mode = -1;
+    int m = __atomic_load_n(&mode, __ATOMIC_ACQUIRE);
+    if (m < 0) {
+        const char *e = cfg_get("TOTK_TEX_SWEEP_FAST");
+        m = e && !strcmp(e, "check") ? 3 : rt_knob("TEX_SWEEP_FAST", "1");
+        __atomic_store_n(&mode, m, __ATOMIC_RELEASE);
+    }
+    return m;
+}
 
 static int tex_by_addr(const void *a, const void *b) {
     const Tex *x = *(Tex *const *)a, *y = *(Tex *const *)b;
@@ -789,14 +809,18 @@ static int tex_by_addr(const void *a, const void *b) {
 // All entries sorted by storage address, with the highest storage end up to each one: the input of storage_taken.
 typedef struct { Tex **e; uint64_t *end; int n; } AddrIndex;
 
-static int addr_index(AddrIndex *x) {
+// Entries sorted by storage address, with the highest storage end up to each one. When min_seq > 0, only entries placed
+// after min_seq with non-empty storage can overwrite a candidate released at or after min_seq.
+static int addr_index_since(AddrIndex *x, uint64_t min_seq) {
     x->n = 0;
     x->e = malloc(sizeof *x->e * (size_t)(by_key.n + 1));
     x->end = malloc(sizeof *x->end * (size_t)(by_key.n + 1));
-    if (!x->e || !x->end) { free(x->e), free(x->end); return 0; }
-    for (uint32_t i = 0; i < by_key.cap; i++)
-        if (by_key.vals[i]) x->e[x->n++] = by_key.vals[i];
-    qsort(x->e, (size_t)x->n, sizeof *x->e, tex_by_addr);
+    if (!x->e || !x->end) { free(x->e), free(x->end); x->e = NULL; x->end = NULL; return 0; }
+    for (uint32_t i = 0; i < by_key.cap; i++) {
+        Tex *o = by_key.vals[i];
+        if (o && (!min_seq || (o->use_seq > min_seq && o->t.L.size))) x->e[x->n++] = o;
+    }
+    if (x->n > 1) qsort(x->e, (size_t)x->n, sizeof *x->e, tex_by_addr);
     uint64_t top = 0;
     for (int i = 0; i < x->n; i++) {
         uint64_t end = x->e[i]->pub.addr + x->e[i]->t.L.size;
@@ -805,7 +829,36 @@ static int addr_index(AddrIndex *x) {
     return 1;
 }
 
+static int addr_index(AddrIndex *x) { return addr_index_since(x, 0); }
+
 static void addr_index_free(AddrIndex *x) { free(x->e), free(x->end); }
+
+// Fast exact-address check through by_addr before building a full AddrIndex.
+static int exact_taken(const Tex *e) {
+    for (const Tex *o = nvn_hm_get(&by_addr, &e->key.addr); o; o = o->next_at)
+        if (o != e && o->use_seq > e->rel_seq && o->t.L.size) return 1;
+    return 0;
+}
+
+// A texture in x placed after the release of e overlaps e's storage. Safe when e is not in x.
+static int storage_taken_any(const AddrIndex *x, const Tex *e) {
+    uint64_t addr = e->pub.addr, end = addr + e->t.L.size;
+    int lo = 0, hi = x->n;
+    while (lo < hi) {
+        int m = lo + (hi - lo) / 2;
+        if (x->e[m]->pub.addr < addr) lo = m + 1;
+        else hi = m;
+    }
+    for (int j = lo; --j >= 0 && x->end[j] > addr;) {
+        const Tex *o = x->e[j];
+        if (o != e && o->pub.addr + o->t.L.size > addr && o->use_seq > e->rel_seq) return 1;
+    }
+    for (int j = lo; j < x->n && x->e[j]->pub.addr < end; j++) {
+        const Tex *o = x->e[j];
+        if (o != e && o->use_seq > e->rel_seq) return 1;
+    }
+    return 0;
+}
 
 // A texture placed after the release of x->e[i] overlaps its storage.
 static int storage_taken(const AddrIndex *x, int i) {
@@ -825,6 +878,16 @@ static uint64_t own_bytes(const Tex *e) {
     return ai.size;
 }
 
+// tex_lock held
+static void tex_vram_alloc_note(const Tex *e) {
+    if (!vram_cached || vram_hot || !e->alloc) return;
+    vram_alloc_bytes += own_bytes(e);
+    if (vram_alloc_bytes >= VRAM_ALLOC_INVAL_BYTES) {
+        vram_cached = 0;
+        vram_alloc_bytes = 0;
+    }
+}
+
 static int dead_candidate(const Tex *e) {
     return e->alloc && (!e->checked || submit_epoch - e->checked >= DEAD_QUIET_SUBMITS);
 }
@@ -840,29 +903,100 @@ static uint64_t drop_overwritten(uint64_t need, int *dropped, int step) {
     if (rest > 0 && !urgent) { rest--; return 0; }
     if (!rel_head || coarse_ms - rel_head->rel_ms < DEAD_AGE_MS) return 0;
     uint64_t t0 = plat_now_ns(), freed = 0;
-    AddrIndex x;
-    if (!addr_index(&x)) return 0;
-    Tex *cand[OOM_STEP];
-    int nc = 0;
-    for (Tex *e = rel_head; e && nc < step && coarse_ms - e->rel_ms >= DEAD_AGE_MS; e = e->rel_next) {
-        if (!dead_candidate(e)) continue;
-        int lo = 0, hi = x.n;   // the first entry at e's address, then e among those
-        while (lo < hi) {
-            int m = (lo + hi) / 2;
-            if (x.e[m]->pub.addr < e->pub.addr) lo = m + 1;
-            else hi = m;
+    int mode = tex_sweep_fast();
+    int check = mode == 3;
+    int fast = check || RT_KNOB_ON(mode);
+    int alloc_fail = 0;
+    Tex *cand[OOM_STEP], *clean_seen[OOM_STEP];
+    int nc = 0, nclean = 0;
+    if (fast) {
+        AddrIndex x = {0};
+        int have_idx = 0;
+        uint64_t cand_bytes = 0;
+        for (Tex *e = rel_head; e && nc < step && cand_bytes < need && coarse_ms - e->rel_ms >= DEAD_AGE_MS; e = e->rel_next) {
+            if (!dead_candidate(e)) continue;
+            if (exact_taken(e)) {
+                cand[nc++] = e;
+                cand_bytes += e->rel_bytes;
+                continue;
+            }
+            if (!have_idx) {
+                uint64_t min_seq = UINT64_MAX;
+                for (Tex *p = e; p && coarse_ms - p->rel_ms >= DEAD_AGE_MS; p = p->rel_next)
+                    if (dead_candidate(p) && p->rel_seq < min_seq) min_seq = p->rel_seq;
+                if (min_seq >= use_counter) break;
+                if (!addr_index_since(&x, min_seq)) { alloc_fail = 1; break; }
+                have_idx = 1;
+            }
+            if (storage_taken_any(&x, e)) {
+                cand[nc++] = e;
+                cand_bytes += e->rel_bytes;
+            } else if (check) {
+                if (nclean < OOM_STEP) clean_seen[nclean++] = e;
+            } else {
+                // No current texture overlaps e; advance rel_seq so future sweeps skip re-checking old entries.
+                e->rel_seq = use_counter;
+            }
         }
-        while (lo < x.n && x.e[lo] != e) lo++;
-        if (lo < x.n && storage_taken(&x, lo)) cand[nc++] = e;
+        if (have_idx) addr_index_free(&x);
+        if (check && !alloc_fail) {
+            AddrIndex rx;
+            if (addr_index(&rx)) {
+                Tex *ref[OOM_STEP];
+                int nref = 0;
+                uint64_t ref_bytes = 0;
+                for (Tex *e = rel_head; e && nref < step && ref_bytes < need && coarse_ms - e->rel_ms >= DEAD_AGE_MS; e = e->rel_next) {
+                    if (!dead_candidate(e)) continue;
+                    int lo = 0, hi = rx.n;
+                    while (lo < hi) {
+                        int m = (lo + hi) / 2;
+                        if (rx.e[m]->pub.addr < e->pub.addr) lo = m + 1;
+                        else hi = m;
+                    }
+                    while (lo < rx.n && rx.e[lo] != e) lo++;
+                    if (lo < rx.n && storage_taken(&rx, lo)) {
+                        ref[nref++] = e;
+                        ref_bytes += e->rel_bytes;
+                    }
+                }
+                addr_index_free(&rx);
+                sweep_chk_n++;
+                int same = nc == nref;
+                for (int i = 0; same && i < nc; i++) same = cand[i] == ref[i];
+                if (!same) {
+                    sweep_chk_mismatch++;
+                    if (sweep_chk_mismatch <= 8)
+                        rt_log("vk: tex_sweep_fast check: mismatch #%llu (fast %d vs full %d candidates)",
+                               (unsigned long long)sweep_chk_mismatch, nc, nref);
+                }
+            }
+            for (int i = 0; i < nclean; i++) clean_seen[i]->rel_seq = use_counter;
+        }
+    } else {
+        AddrIndex x;
+        if (!addr_index(&x)) return 0;
+        for (Tex *e = rel_head; e && nc < step && coarse_ms - e->rel_ms >= DEAD_AGE_MS; e = e->rel_next) {
+            if (!dead_candidate(e)) continue;
+            int lo = 0, hi = x.n;   // the first entry at e's address, then e among those
+            while (lo < hi) {
+                int m = (lo + hi) / 2;
+                if (x.e[m]->pub.addr < e->pub.addr) lo = m + 1;
+                else hi = m;
+            }
+            while (lo < x.n && x.e[lo] != e) lo++;
+            if (lo < x.n && storage_taken(&x, lo)) cand[nc++] = e;
+        }
+        addr_index_free(&x);
     }
-    addr_index_free(&x);
     for (int i = 0; i < nc && freed < need; i++) {
-        freed += own_bytes(cand[i]);
+        // Capture rel_bytes before destroy_tex() calls rel_unlink(), which zeroes it.
+        uint64_t b = fast ? cand[i]->rel_bytes : own_bytes(cand[i]);
+        freed += b;
         dropped_note(cand[i]);
         destroy_tex(cand[i]);
         (*dropped)++, n_pressure_drops++, n_pressure_overwritten++;
     }
-    if (!nc && !urgent) rest = DEAD_RETRY_QUERIES;
+    if (!nc && !urgent && !alloc_fail) rest = DEAD_RETRY_QUERIES;
     uint64_t ns = plat_now_ns() - t0;
     if (ns > pressure_search_ns) pressure_search_ns = ns;
     return freed;
@@ -892,13 +1026,47 @@ static void sweep_pressure(void) {   // tex_lock held
                vram_pressure ? "dropped above " : "off", vram_pressure, (unsigned long long)(released_cap >> 20),
                released_cap ? "dropped" : "no cap");
     }
-    if (!rel_head || submit_epoch & 7) return;   // the budget query every 8 submits
+    int mode = tex_sweep_fast();
+    int fast = mode == 3 || RT_KNOB_ON(mode);
+    if (fast) {
+        if (!rel_head || !rel_bytes_total || (submit_epoch & 7)) return;
+    } else {
+        if (!rel_head || submit_epoch & 7) return;   // the budget query every 8 submits
+    }
     uint64_t need = released_cap && rel_bytes_total > released_cap ? rel_bytes_total - released_cap : 0;
-    uint64_t used, budget;
-    int exact;
-    if (vram_pressure && vk_mem_vram(&used, &budget, &exact)) {
-        uint64_t line = budget / 100 * (uint64_t)vram_pressure;
-        if (used > line && used - line > need) need = used - line;
+    uint64_t used = 0, budget = 0;
+    int exact = 0;
+    if (vram_pressure) {
+        int ok;
+        if (fast) {
+            if (!vram_cached || vram_hot || coarse_ms - vram_query_ms >= VRAM_QUERY_MS) {
+                ok = vk_mem_vram(&used, &budget, &exact);
+                vram_alloc_bytes = 0;
+                if (ok) {
+                    vram_used_cached = used;
+                    vram_budget_cached = budget;
+                    vram_query_ms = coarse_ms;
+                    vram_cached = 1;
+                } else {
+                    vram_cached = 0;
+                }
+            } else {
+                ok = 1;
+                used = vram_used_cached;
+                budget = vram_budget_cached;
+            }
+        } else {
+            ok = vk_mem_vram(&used, &budget, &exact);
+        }
+        if (ok) {
+            uint64_t line = budget / 100 * (uint64_t)vram_pressure;
+            if (fast) vram_hot = used >= line - line / 8;
+            if (used > line && used - line > need) need = used - line;
+        } else if (fast) {
+            vram_hot = 0;
+        }
+    } else if (fast) {
+        vram_hot = 0;
     }
     if (!need) return;
     int dropped = 0;
@@ -910,6 +1078,8 @@ static void sweep_pressure(void) {   // tex_lock held
 // whatever the budget says, and the headroom blocks. Never GPU-written content that lives only in its image. The memory
 // comes back once the submission being recorded is done (destroy_tex defers the images). Texture lock held.
 static void oom_release(void) {
+    vram_cached = vram_hot = 0;
+    vram_alloc_bytes = 0;
     int dropped = 0;
     uint64_t freed = drop_overwritten(UINT64_MAX, &dropped, OOM_STEP);
     int overwritten = dropped;
@@ -3508,6 +3678,9 @@ void vk_texture_released_log(uint64_t frame) {
                gr[best].w, gr[best].h, gr[best].fmt, gr[best].n, gr[best].b / M);
         gr[best].n = 0;
     }
+    if (sweep_chk_n)
+        rt_log("vk: tex_sweep_fast check: %llu sweeps compared, %llu mismatches",
+               (unsigned long long)sweep_chk_n, (unsigned long long)sweep_chk_mismatch);
     unlock();
 }
 
@@ -3533,6 +3706,12 @@ void vk_texture_shutdown(void) {
     free(tslots), free(sslots);
     tslots = NULL, sslots = NULL, ntslots = nsslots = 0, nreleased = 0, rel_bytes_total = 0;
     rel_head = rel_tail = rel_scan = NULL;
+    if (sweep_chk_n)
+        rt_log("vk: tex_sweep_fast check: %llu sweeps compared, %llu mismatches",
+               (unsigned long long)sweep_chk_n, (unsigned long long)sweep_chk_mismatch);
+    vram_cached = vram_hot = 0;
+    vram_alloc_bytes = 0;
+    sweep_chk_n = sweep_chk_mismatch = 0;
     if (sinfo) memset(sinfo, 0, sizeof *sinfo << 20), memset(sepoch, 0, sizeof *sepoch << 20);   // no slot is registered: tokens 0
     unlock();
 }

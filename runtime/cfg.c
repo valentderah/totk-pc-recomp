@@ -414,6 +414,7 @@ static const char *const known[] = {
     "TEX_MEMO",
     "TEX_RAW",
     "TEX_RELEASED_MIB",
+    "TEX_SWEEP_FAST",
     "TEX_VRAM_PRESSURE",
     "TIMER_1MS",
     "TOGGLE_ZL",
