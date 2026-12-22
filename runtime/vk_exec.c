@@ -511,7 +511,8 @@ static void free_views(void *arg) {   // completion thread, once the submission 
 // into a lost target waited as one-shot instead of skipping a frame.
 #define TFR_SETS 512
 #define TFR_WAYS 8
-typedef struct { VkImage image; uint32_t level, layer; uint64_t last, prev; } TargetFrames;
+// icon: the frame a square D32 pass with two or more colour targets last used it as its depth target.
+typedef struct { VkImage image; uint32_t level, layer; uint64_t last, prev, icon; } TargetFrames;
 static TargetFrames tfr[TFR_SETS][TFR_WAYS];
 static PlatMutex tfr_lock = PLAT_MUTEX_INIT;   // the recording threads of a chunked replay
 
@@ -542,7 +543,7 @@ static void tfr_note(const VkExecTarget *t, uint64_t stamp) {
         e = s;
         for (int i = 1; i < TFR_WAYS; i++)
             if (s[i].last < e->last) e = &s[i];
-        *e = (TargetFrames){t->image, t->level, t->base_layer, 0, 0};
+        *e = (TargetFrames){t->image, t->level, t->base_layer, 0, 0, 0};
     }
     if (e->last != stamp) e->prev = e->last, e->last = stamp;
     plat_mutex_unlock(&tfr_lock);
@@ -559,7 +560,7 @@ int vk_exec_tfr_check(void) {
     }
     static const uint64_t last[TFR_WAYS] = {8, 7, 100, 6, 100, 100, 5, 100};
     TargetFrames next[TFR_WAYS];
-    for (int i = 0; i < TFR_WAYS; i++) tfr[0][i] = (TargetFrames){t[i].image, 0, 0, last[i], 0};
+    for (int i = 0; i < TFR_WAYS; i++) tfr[0][i] = (TargetFrames){t[i].image, 0, 0, last[i], 0, 0};
     memcpy(next, tfr[1], sizeof next);
     tfr_note(&t[TFR_WAYS], 200);
     plat_mutex_lock(&tfr_lock);
@@ -586,6 +587,34 @@ static int tfr_first(const VkExecTarget *t, uint64_t stamp) {
     return r;
 }
 
+// A square D32 pass: item captures and cubemap faces.
+static int icon_shape(const VkExec *ex) {
+    return ex->depth.image && ex->pass_w == ex->pass_h && ex->pass_depth == VK_FORMAT_D32_SFLOAT;
+}
+
+// The targets of a pass that ends.
+static void tfr_note_pass(const VkExec *ex, uint64_t stamp) {
+    int colors = 0;
+    for (int i = 0; i < 8; i++)
+        if (ex->color[i].image) tfr_note(&ex->color[i], stamp), colors++;
+    if (!ex->depth.image) return;
+    tfr_note(&ex->depth, stamp);
+    if (colors < 2 || !icon_shape(ex)) return;
+    plat_mutex_lock(&tfr_lock);
+    TargetFrames *e = tfr_find(&ex->depth);
+    if (e) e->icon = stamp;
+    plat_mutex_unlock(&tfr_lock);
+}
+
+// A square D32 pass with two or more colour targets used this depth target earlier in the frame.
+static int tfr_icon(const VkExecTarget *t, uint64_t stamp) {
+    plat_mutex_lock(&tfr_lock);
+    const TargetFrames *e = tfr_find(t);
+    int r = e && e->icon == stamp;
+    plat_mutex_unlock(&tfr_lock);
+    return r;
+}
+
 // With any, a recent colour target suffices. A shared depth buffer can stand in for one only when all the colour
 // targets have been rendered before.
 int vk_exec_targets_recent(VkExec *ex, int any) {
@@ -605,9 +634,9 @@ int vk_exec_targets_recent(VkExec *ex, int any) {
     if (!depth || color_first) return 0;
     // Item captures reuse an earlier item's colours with the preview's depth. A skipped draw stays missing
     // from the saved PNG. Require at least two colours (n includes depth) so rotating cubemap faces, which
-    // share a recent depth buffer with a single colour attachment, can still skip.
-    if (n >= 3 && ex->pass_w == ex->pass_h && ex->pass_depth == VK_FORMAT_D32_SFLOAT)
-        return !pipe_icon_wait;
+    // share a recent depth buffer with a single colour attachment, can still skip. A capture goes on with
+    // full-screen passes into one of its colours alone; they keep its depth buffer, which no cubemap face uses.
+    if (icon_shape(ex) && (n >= 3 || tfr_icon(&ex->depth, stamp))) return !pipe_icon_wait;
     return 1;
 }
 
@@ -869,8 +898,9 @@ void vk_exec_pass_end(VkExec *ex) {
     if (vk_dump_armed) vk_dump_pass_end(ex);
     uint64_t stamp = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) + 1;
     for (int i = 0; i < 8; i++)
-        if (ex->color[i].image) vk_texture_gpu_written(ex->color[i].tex), tfr_note(&ex->color[i], stamp);
-    if (ex->depth.image) vk_texture_gpu_written(ex->depth.tex), tfr_note(&ex->depth, stamp);
+        if (ex->color[i].image) vk_texture_gpu_written(ex->color[i].tex);
+    if (ex->depth.image) vk_texture_gpu_written(ex->depth.tex);
+    tfr_note_pass(ex, stamp);
 }
 
 VkCommandBuffer vk_exec_inline_begin(int *reopen) {
