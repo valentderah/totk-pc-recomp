@@ -64,7 +64,7 @@ void perf_replay_thread(void) { prof_replay_tid = plat_thread_id(); }
 void perf_main_thread(void) { prof_main_tid = plat_thread_id(); }
 
 void perf_core_thread(int role) {
-    static const char *const names[] = {"game main", "game render", "vk replay", "vk recorder", "vk present"};
+    static const char *const names[] = {"game main", "game render", "vk replay", "vk recorder", "vk present", "vk snapshot"};
     static int32_t said;
     int r = plat_thread_perf_core();
     if (r < 0 || role < 0 || role >= PCORE_N) return;

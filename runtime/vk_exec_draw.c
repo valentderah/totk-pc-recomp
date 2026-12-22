@@ -1163,6 +1163,7 @@ static void rs_forget(VkExec *ex) {   // the pipeline infos the lists are keyed 
 // Releases the stand-ins and the depth twins. The device must be idle; the game path leaves them to process exit like
 // the pipelines.
 void vk_exec_draw_shutdown(void) {
+    vk_usnap_shutdown();   // the snapshot worker can run for a submission that drew nothing
     if (!Z.ready) return;
     VkCtx *c = vk_ctx();
     twins_release(c);
@@ -1181,7 +1182,6 @@ void vk_exec_draw_shutdown(void) {
     for (int i = 0; i < nspare_pool; i++) vkDestroyDescriptorPool(c->device, spare_pool[i], NULL);
     for (int i = 0; i < nspare_chunk; i++) vmaDestroyBuffer(c->vma, spare_chunk[i].buf, spare_chunk[i].alloc);
     nspare_pool = nspare_chunk = 0;
-    vk_usnap_shutdown();
     rec_check_handle(REC_BUFFER_VIEW, (uint64_t)(uintptr_t)Z.zview, 1, 0, vk_sync_fence_done());
     vkDestroyBufferView(c->device, Z.zview, NULL);
     vmaDestroyBuffer(c->vma, Z.zbuf, Z.zalloc);

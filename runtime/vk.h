@@ -350,6 +350,9 @@ void vk_mem_gpu_wrote(const VkMemSpan *sp, uint64_t size);
 void vk_mem_gpu_wrote_shader(const VkMemSpan *sp, uint64_t size);
 // Uniform blocks as of the submit call (vk_usnap.c): vk_exec_record copies the uniform ranges a submission binds before
 // it records, ubo bindings take the copy (0: not copied, bind memory), GPU writes of the replay drop the copies they touch.
+// The sequential replay prepares the VRAM mirrors and the snapshot together (TOTK_USNAP_WORKER: on two threads); chunked
+// replay prepares the mirrors itself and calls vk_usnap_begin for the snapshot alone.
+void vk_usnap_prepare(const uint64_t *handles, int n, uint64_t fence);
 void vk_usnap_begin(const uint64_t *handles, int n, uint64_t fence);
 void vk_usnap_end(uint64_t fence);
 // at: the copies dropped at or before it are not found (vk_usnap_drop_at); UINT32_MAX outside a chunked replay.

@@ -213,6 +213,9 @@
 # and command copies off the render thread (rec_copy).
 # draw_memo = 1
 # usnap_fast = 1
+# Prepare the VRAM mirrors and the uniform snapshot of a submission on two threads (with 6 or more logical processors).
+# Off by default (opt-in).
+# usnap_worker = 0
 # pipe_keep = 1
 # prog_trim = 1
 # bind_fast = 1

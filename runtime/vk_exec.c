@@ -1993,7 +1993,7 @@ int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t 
         if (SC.per < SC.min_draws) SC.per = SC.min_draws;
         record_chunks(ex, handles, n, &cnt);
     } else {
-        if (n) vk_mem_mirror_begin(), vk_usnap_begin(handles, n, fence);
+        if (n) vk_usnap_prepare(handles, n, fence);
         for (int i = 0; i < n; i++) walk(ex, nvn_op_first(handles[i]), 0, NULL);
     }
     vk_exec_pass_end(ex);
