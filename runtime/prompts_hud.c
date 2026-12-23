@@ -194,7 +194,7 @@ static void draw_pill_label(float *buf, uint32_t w, uint32_t h, const char *labe
 
 static void draw_ps_shape(float *buf, uint32_t w, uint32_t h, char shape) {
     float cx = w * 0.5f, cy = h * 0.5f, r = minf(w, h) * 0.44f;
-    float s = r * 0.52f, t = r * 0.14f;
+    float s = r * 0.62f, t = r * 0.14f;
     for (uint32_t y = 0; y < h; y++) {
         for (uint32_t x = 0; x < w; x++) {
             float px = x + 0.5f, py = y + 0.5f;

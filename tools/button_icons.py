@@ -280,7 +280,7 @@ def ps_shape(shape, advance):
     other styles draw their face buttons: a disc the size of the game's A B X Y (y 20..585) with the symbol cut out of
     it, about as large as their letters. The ring, square and triangle are outlines PS_STROKE wide, the cross two bars
     as wide, so the four weigh the same and as much as a cut letter."""
-    cx, cy, k, t = advance / 2, CY, 0.5, PS_STROKE   # k: the symbol's size against the disc's
+    cx, cy, k, t = advance / 2, CY, 0.6, PS_STROKE   # k: the symbol's size against the disc's
 
     def disc(pen):
         circle(pen, cx, cy, R)

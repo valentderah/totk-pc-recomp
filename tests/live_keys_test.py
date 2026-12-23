@@ -13,10 +13,10 @@ import button_icons  # noqa: E402
 
 def runtime_key_names():
     """The names of runtime/input_map.c's key_names by id: each [KEY_x] = starts a group of consecutive ids."""
-    src = (ROOT / 'runtime' / 'input_map.c').read_text()
+    src = (ROOT / 'runtime' / 'input_map.c').read_text(encoding='utf-8')
     table = src[src.index('static const char *const key_names[KEY_COUNT]'):]
     table = table[table.index('{') + 1:table.index('};')]
-    enum = (ROOT / 'runtime' / 'input_map.h').read_text()
+    enum = (ROOT / 'runtime' / 'input_map.h').read_text(encoding='utf-8')
     enum = enum[enum.index('KEY_NONE = 0,'):enum.index('KEY_COUNT')]
     ids = {name: i for i, name in enumerate(re.findall(r'\b(KEY_\w+)', enum))}
     names, at = {}, None
