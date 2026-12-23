@@ -39,6 +39,7 @@ static const char *const known[] = {
     "AB",
     "ABILITY_GUARD",
     "AB_ORDER",
+    "ACQUIRE_PACE",
     "ADDR_REPORT",
     "ADRENO_TERRAIN",
     "AI_TURN_FIX",
@@ -477,6 +478,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"FPS_LIMIT", "frame rate"},
     {"FPS60", "frame rate"},
     {"FRAME_QUEUE", "frame rate"},
+    {"ACQUIRE_PACE", "frame rate"},
     {"FRAME_GEN", "frame rate"},
     {"REALTIME", "frame rate"},
     {"CLOTH_REALTIME", "frame rate"},
@@ -769,6 +771,7 @@ static const CfgMeta metas[] = {
     {"FPS_LIMIT", "60", "30|40|45|60|72|80|90|120|144|display", LIVE},
     {"FPS60", "1", "0|1", LIVE},
     {"FRAME_QUEUE", "0", "0|1", LIVE},
+    {"ACQUIRE_PACE", "0", "0|1", RESTART},
     {"FRAME_GEN", "off", "off|fsr3", LIVE},   // the generator; vk_fg.cpp vk_fg_engine maps it
     {"FG_ASYNC_FLIP", "0", "0|1", RESTART},   // vk_backend.c / gfx_present.c: decouple FG flip pacing from blit submission
     {"REALTIME", "1", "0|1", RESTART},
