@@ -147,6 +147,7 @@ typedef struct { uint64_t base, size; uint32_t state, attr, perm, ipc, device, p
 void mem_init(void);                                       // reserve every region; on a collision re-run the process
                                                            // (up to 20 times, TOTK_REEXEC), then fatal
 const RtGuestLayout *mem_layout(void);
+void mem_reserve_fixed(uint64_t base, uint64_t size, const char *what);   // startup only: may re-run the process
 uint32_t mem_set_heap_size(uint64_t size, uint64_t *addr);                      // 0x01
 uint32_t mem_set_permission(uint64_t a, uint64_t n, uint32_t perm);             // 0x02
 extern int mem_plugin_writes;   // plugin_init.c plugins_start: a mod plugin is on; read-only module data stays writable
@@ -161,6 +162,7 @@ uint32_t mem_unmap_physical(uint64_t a, uint64_t n);                            
 int mem_info(uint32_t id, uint64_t *out);                  // GetInfo memory ids 2-7, 12-17, 21, 22, 28; 0 if not a memory id
 void *mem_kernel_alloc(uint64_t size, uint64_t align);     // zeroed, guest-visible, in the kernel region; align <= 64 KiB
 uint64_t mem_written_pages(uint64_t addr, uint64_t size, uint64_t *pages, uint64_t max);
+uint64_t mem_written_pages_ex(uint64_t addr, uint64_t size, uint64_t *pages, uint64_t max, int *complete);
                                                            // GetWriteWatch(RESET): fills pages[] (4 KiB addresses)
                                                            // with the pages of [addr, addr+size) written since the
                                                            // last call, returns their count (at most max; a page
@@ -231,7 +233,7 @@ const char *ldr_describe(uint64_t a, char *buf, int n);    // "main+0x1234 (symb
 const char *ldr_label(uint64_t a, int *plugin);            // the name of the module holding a ("main", "plugin0 (<mod>)"),
                                                            // NULL outside every module; plugin: it is a mod's plugin
 int ldr_plugin_count(void);                                // mod plugins loaded
-uint64_t ldr_nso_size(const char *dir, const char *file);   // image size of an ExeFS NSO (SHA-256 checked)
+uint64_t ldr_nso_size(const char *dir, const char *file, int early);   // verified size; early returns 0 on read/hash failure
 void ldr_map_image(const char *dir, const char *file, uint64_t base, uint64_t *text_end, uint64_t *data_off);
                                                            // its segments at base (reserved by the caller), not
                                                            // linked: the plugin service run's rtld (plugin_init.c)
@@ -316,7 +318,7 @@ void cam_pack_served(void);                                // romfs.c serves the
 // ---- game resolution (resolution.c): TOTK_OUTPUT_RES, TOTK_RENDER_SCALE
 uint64_t res_grass_heap_extra_kib(void);                   // TOTK_GRASS_RANGE: added to the HeapDef grass heap; 0 = none
 uint64_t res_grass_heap_extra_bytes(void);                 // the same, added to the application pool, 2 MiB steps
-uint32_t res_grass_cut_px(void);                          // TOTK_GRASS_RANGE: grown grass cut map side; 0 = 128
+uint32_t res_grass_cut_px(void);                          // TOTK_GRASS_RANGE: grass cut map side; 0 = 128
 // ---- draw distance (draw_distance.c): TOTK_DRAW_DISTANCE
 uint64_t draw_distance_actor_heap_extra_kib(void);         // added to ActorInstanceHeap and Actor; 0 = off
 uint64_t draw_distance_actor_heap_extra_bytes(void);       // the same, added to the application pool, 2 MiB steps
@@ -342,6 +344,8 @@ float res_dlss_lod_bias(void);                             // TOTK_DLSS upscalin
 int res_dlss_mode(const char *mode);                       // TOTK_DLSS changed while running: new scene size
 int res_dlss_dll(void);                                    // the DLSS library is next to the executable
 int res_ffx_dlls(void);                                    // AMD's two FSR 4 libraries are (Windows; 0 elsewhere)
+int res_xess_lib(void);                                    // Intel's libxess is next to the executable (Windows; 0 elsewhere, intel/xess#71)
+enum { FNPROF_RES = 1, FNPROF_DIAMOND = 2 };
 void res_fn_hit(uint64_t addr, uint64_t x0);               // main.c fnprof_hit: catches the renderer at start
 void res_present(Cpu *c);                                  // nvnQueuePresentTexture: applies a pending scene size
 void res_sizes(unsigned out[2], unsigned scene[2]);      // the output and scene sizes in effect (the game's own
@@ -420,6 +424,7 @@ const RtConfig *rt_config(void);
 void rt_boot_event(const char *what, Cpu *c, const char *detail);   // checkpoint log; "nvn" ends --boot
 void rt_boot(void);                                        // boot.c
 void rt_boot_plugin_init(void);                            // boot.c: --plugin-init, the plugin service run
+void plugins_reserve_rtld(void);                           // plugin_init.c: after path selection, before the loading window
 void plugin_init_setup(void);                              // plugin_init.c: before ldr_load
 void plugin_init_run(Cpu *c, const RtLoaded *sdk);         // plugin_init.c: from the module-init callback; exits
 void plugins_setup(void);                                  // plugin_init.c: rt_boot, before ldr_load; nothing
@@ -439,6 +444,7 @@ void discord_init(void);                                   // discord_rpc.c: the
 void playtime_init(void);                                  // playtime.c: the play time thread, game runs only
 void playtime_save(void);                                  // playtime.c: writes <profile>/playtime.txt; at exit
 int playtime_get(uint64_t *total_s, uint64_t *session_s); // playtime.c: all runs and this one; 0 without a profile
+int playtime_preview(const char *file, uint64_t *seconds); // read an inactive player's counter without changing it
 int probe_playtime(void);                                  // playtime.c: the file, the ticks and the save
 int probe_discord(void);                                   // discord_rpc.c
 int probe_loader(void), probe_kernel(void), probe_ipc(void), probe_services(void), probe_fs(void);

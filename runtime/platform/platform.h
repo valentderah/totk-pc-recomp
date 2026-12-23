@@ -105,6 +105,9 @@ uint64_t plat_counter(void);              // the OS's raw monotonic counter (QPC
 uint64_t plat_counter_hz(void);
 void plat_timer_1ms(void);                // asks the OS for timed waits accurate to 1 ms or better (call before threads)
 int plat_power_full(void);                // opts the process out of OS power throttling: 1 done, 0 refused, -1 no such thing
+// Raises process priority (ABOVE_NORMAL) and sets a soft working-set floor on Windows to resist background trimming:
+// 1 if either succeeded, 0 skipped/refused, -1 no such thing (Linux). why gets a short summary.
+int plat_process_tune(char *why, size_t n);
 // Hybrid CPUs: finds the performance-core logical processors the process may use, once, before any thread asks; returns
 // their count (0: none to prefer, why says which case). plat_thread_perf_core: the calling thread prefers them; 1 done,
 // 0 refused, -1 nothing selected.
@@ -222,7 +225,7 @@ int plat_mem_protect(uint64_t addr, uint64_t n, int prot); // committed pages on
 int plat_mem_state(uint64_t addr, uint64_t limit, uint64_t *end);
 // The pages of a watched reservation written since the last reset, up to max page addresses into pages, in address
 // order; reset: those reported start over as unwritten. UINT64_MAX when writes to the range are not tracked.
-uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t max, int reset);
+uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t max, int reset, int *complete);
 // A write that faulted on a read-only page at addr goes to fn first; fn returns 1 when it made the page writable and
 // the write should run again, 0 to let the fault go on (to the crash handler). One hook per process.
 void plat_mem_fault_hook(int (*fn)(uint64_t addr));
@@ -267,7 +270,7 @@ void plat_crash_hook(void (*fn)(const PlatCrash *c));
 uintptr_t plat_code_start(uintptr_t pc);   // start of the function in this executable holding pc; 0 unknown (Linux)
 int plat_mem_read(uint64_t addr, void *out, size_t n);    // copies n bytes, 0 instead of faulting on unmapped memory
 int plat_screen_size(int *w, int *h);                    // the primary display's current mode in pixels; 0 unknown
-int plat_mem_readable(uint64_t addr, uint64_t n);         // every page of [addr, addr + n) can be read; no fault
+int plat_mem_readable(uint64_t addr, uint64_t n);         // every page of [addr, addr + n) can be read; no fault; 0 on wraparound
 void *plat_aligned_alloc(size_t size, size_t align);      // free with plat_aligned_free; NULL on failure
 void plat_aligned_free(void *p);
 
@@ -304,7 +307,7 @@ void plat_file_mkdir_p(const char *path);                 // creates every missi
 uint8_t *plat_file_read(const char *path, uint64_t *size);
 int plat_file_write(const char *path, const void *data, size_t n);   // create or truncate; 1 when all n bytes landed
 int plat_file_replace(const char *from, const char *to);  // rename, replacing to (write-through); 1 on success
-// Writes path.<pid>.<tid>.tmp, flushes it to the disk and renames it over path: a crash leaves the old file or the new
+// Writes a temporary file, flushes it to disk and renames it over path: a crash leaves the old file or the new
 // one, never a torn or zero-filled one. 1 on success.
 int plat_file_write_atomic(const char *path, const void *data, size_t n);
 int plat_file_flush(const char *path);                   // flushes a written file's data to the disk; 1 on success
@@ -421,6 +424,9 @@ int plat_font_path(const char *lang, char *out, size_t cap);
 // The operating system and its build ("Windows 10.0.28000") into out; 0 when unknown.
 int plat_os_version(char *out, size_t cap);
 int plat_is_wine(void);                                   // 1 when the Windows build runs under Wine; 0 elsewhere
+#ifdef _WIN32
+int plat_directinput_works(void);                         // 1 when DirectInput 8 COM creation and initialization succeed
+#endif
 // The file the process's stderr (the log) goes to, as a UTF-8 path; 0 when stderr is not a file (a console, a pipe).
 int plat_stderr_path(char *out, size_t cap);
 

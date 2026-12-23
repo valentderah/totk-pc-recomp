@@ -103,6 +103,7 @@ typedef struct PoolRec {
 static void mirror_forget(PoolRec *r);   // pool_lock exclusive: off the mirrored list
 static void retry_forget(PoolRec *r);    // pool_lock exclusive: off the retry list
 static int shadow_on;                    // shadow mode: imported pools get shadow storage instead (vk_mem_class_log)
+static int shadow_is_on(void) { return __atomic_load_n(&shadow_on, __ATOMIC_RELAXED); }
 static int shadow_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size);
 static void shadow_touch(PoolRec *r);
 static void shadow_forget(PoolRec *r);
@@ -165,7 +166,7 @@ static int import_pool_q(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size, uin
 
 // CPU-visible storage: the guest pages themselves become the buffer's memory (VK_EXT_external_memory_host).
 static int import_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
-    if (shadow_on) return shadow_pool(c, r, addr, size);
+    if (shadow_is_on()) return shadow_pool(c, r, addr, size);
     uint32_t kept = __atomic_load_n(&host_bits, __ATOMIC_RELAXED);
     if (import_pool_q(c, r, addr, size, kept)) return 1;
     return kept && import_pool_q(c, r, addr, size, 0);
@@ -267,7 +268,7 @@ static int alloc_physical(VkCtx *c, PoolRec *r) {
     }
     if (vk_fix_zero()) {   // Switch pool memory starts zeroed; once per pool, not per image placed in it
         VkCommandBuffer cb = vk_upload_begin();
-        vkCmdFillBuffer(cb, r->buf, 0, VK_WHOLE_SIZE, 0);
+        vk_cmd_fill(cb, r->buf, 0, r->size & ~3ull, 0);
         VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
                                .srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT, .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
                                .dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT};
@@ -654,7 +655,7 @@ static int rc_answer(uint64_t addr, uint64_t size, VkMemSpan *out, uint64_t base
     out->cls = cls;
     out->pool = pool;
     if (alloc) out->alloc_offset = out->offset;
-    if (shadow_on && pool && !((PoolRec *)pool)->stouched) shadow_touch(pool);
+    if (shadow_is_on() && pool && !((PoolRec *)pool)->stouched) shadow_touch(pool);
     if (resolve_check_on()) {
         VkMemSpan sp;
         if (!resolve_locked(addr, size, &sp, 0) || memcmp(&sp, out, sizeof sp))
@@ -727,7 +728,7 @@ int vk_mem_resolve_memo(uint64_t addr, uint64_t size, VkMemSpan *out, VkResolveM
 }
 
 int vk_mem_span_live(const VkMemSpan *sp) {
-    return sp->buffer && sp->pool && !sp->alloc && !shadow_on && ((const PoolRec *)sp->pool)->kind == POOL_IMPORT;
+    return sp->buffer && sp->pool && !sp->alloc && !shadow_is_on() && ((const PoolRec *)sp->pool)->kind == POOL_IMPORT;
 }
 
 // The pool index lookup under the lock; with fill, a non-overlapped import or physical pool goes into the thread's cache
@@ -1114,9 +1115,9 @@ static int ww_next(uint64_t n, uint64_t *lo) {
     return 1;
 }
 
-static uint64_t ww_query(uint64_t addr, uint64_t size) {
+static uint64_t ww_query(uint64_t addr, uint64_t size, int *complete) {
     uint64_t t0 = qpc();
-    uint64_t n = mem_written_pages(addr, size, gen_pages, sizeof gen_pages / sizeof *gen_pages);
+    uint64_t n = mem_written_pages_ex(addr, size, gen_pages, sizeof gen_pages / sizeof *gen_pages, complete);
     uint64_t dt = qpc() - t0;
     ww_ticks += dt, ww_calls++, ww_bytes += size;
     if (n && n != UINT64_MAX) ww_dirty_calls++, ww_dirty_ticks += dt, ww_pages += n;
@@ -1175,36 +1176,95 @@ static void stamp_range(uint64_t lo, uint64_t hi, uint32_t g) {
     for (uint64_t a = lo; a < hi; a += 1ull << GEN_PAGE_SHIFT) stamp_page(a, g);
 }
 
+typedef struct { uint64_t lo, hi; } GStamp;
+static GStamp *gstamp, *gdrain;
+static int ngstamp, cgstamp, cgdrain;
+static volatile int32_t gstamp_n;
+static PlatMutex gstamp_lock = PLAT_MUTEX_INIT;   // taken after gen_lock
+
+static void gen_drain(void) {   // gen_lock held exclusively
+    if (!__atomic_load_n(&gstamp_n, __ATOMIC_ACQUIRE)) return;
+    // Double-buffered swap under gstamp_lock so vk_guest_written never waits behind stamp_range loops.
+    plat_mutex_lock(&gstamp_lock);
+    GStamp *a = gstamp;
+    int n = ngstamp, cap = cgstamp;
+    gstamp = gdrain, cgstamp = cgdrain, ngstamp = 0;
+    gdrain = a, cgdrain = cap;
+    __atomic_store_n(&gstamp_n, 0, __ATOMIC_RELEASE);
+    plat_mutex_unlock(&gstamp_lock);
+    for (int i = 0; i < n; i++) stamp_range(a[i].lo, a[i].hi, ++gen_now);
+}
+
+static void gen_lock_x(void) {
+    plat_mutex_lock(&gen_lock);
+    gen_drain();
+}
+
+static void gen_lock_s(void) {
+    for (;;) {
+        plat_mutex_lock_shared(&gen_lock);
+        if (!__atomic_load_n(&gstamp_n, __ATOMIC_ACQUIRE)) return;
+        plat_mutex_unlock_shared(&gen_lock);
+        gen_lock_x();
+        plat_mutex_unlock(&gen_lock);
+    }
+}
+
 void vk_guest_written(uint64_t addr, uint64_t size) {
     if (!size || nvn_gpu_only(addr)) return;
     uint64_t lo = addr & ~0xfffull, hi = (addr + size + 0xfff) & ~0xfffull;
-    if (!plat_mutex_trylock(&gen_lock)) {
-        uint64_t t0 = plat_now_ns();
-        plat_mutex_lock(&gen_lock);
-        vk_wait_note(VKW_GENLOCK, plat_now_ns() - t0);
+    if (plat_mutex_trylock(&gen_lock)) {
+        gen_drain();
+        stamp_range(lo, hi, ++gen_now);
+        plat_mutex_unlock(&gen_lock);
+        return;
     }
-    stamp_range(lo, hi, ++gen_now);
-    plat_mutex_unlock(&gen_lock);
+    plat_mutex_lock(&gstamp_lock);
+    if (ngstamp && gstamp[ngstamp - 1].lo == lo && gstamp[ngstamp - 1].hi == hi) {
+        plat_mutex_unlock(&gstamp_lock);
+        return;
+    }
+    if (ngstamp == cgstamp) grow((void **)&gstamp, &cgstamp, sizeof *gstamp);
+    gstamp[ngstamp++] = (GStamp){lo, hi};
+    __atomic_store_n(&gstamp_n, ngstamp, __ATOMIC_RELEASE);
+    plat_mutex_unlock(&gstamp_lock);
+}
+
+// gen_lock held (shared or exclusive). Both direct queries and snapshots stamp pages through stamp_page. Skip a clean
+// 2 MiB region in one read; a newer neighbour outside the query only triggers a scan of the pages inside [lo, hi).
+// Adapted from xc2-recomp 81f8adc (MIT).
+static int pages_changed(uint64_t lo, uint64_t hi, uint32_t since) {
+    if (hi > RT_ADDRESS_LIMIT) hi = RT_ADDRESS_LIMIT;   // gen_slot is NULL beyond this point
+    while (lo < hi) {
+        uint64_t r = lo >> REG_SHIFT, end = (r + 1) << REG_SHIFT;
+        if (end > hi) end = hi;
+        if (reg_max[r] > since) {
+            for (uint64_t a = lo; a < end; a += 1ull << GEN_PAGE_SHIFT) {
+                const uint32_t *s = gen_slot(a, 0);
+                if (s && *s > since) return 1;
+            }
+        }
+        lo = end;
+    }
+    return 0;
 }
 
 int vk_mem_changed(uint64_t addr, uint64_t size, uint32_t since, uint32_t *now) {
     if (!size) { *now = since; return 0; }
     uint64_t lo = addr & ~0xfffull, hi = (addr + size + 0xfff) & ~0xfffull;
-    plat_mutex_lock(&gen_lock);
+    gen_lock_x();
     uint32_t g = ++gen_now;
     int tracked = 1, frozen = 1;
     for (uint64_t a = lo & ~((1ull << REG_SHIFT) - 1); a < hi && frozen; a += 1ull << REG_SHIFT) frozen = mem_frozen(a);
     for (uint64_t q = lo; !frozen && q < hi;) {
-        uint64_t n = ww_query(q, hi - q);
+        int complete;
+        uint64_t n = ww_query(q, hi - q, &complete);
         if (n == UINT64_MAX) { tracked = 0; break; }
         for (uint64_t k = 0; k < n; k++) stamp_page(gen_pages[k], g);
+        if (!complete) { tracked = 0; break; }
         if (!ww_next(n, &q)) break;   // a full answer may have left pages for the next call
     }
-    int changed = 0;
-    for (uint64_t a = lo; tracked && a < hi && !changed; a += 1ull << GEN_PAGE_SHIFT) {
-        uint32_t *s = gen_slot(a, 0);
-        if (s && *s > since) changed = 1;
-    }
+    int changed = tracked && pages_changed(lo, hi, since);
     plat_mutex_unlock(&gen_lock);
     *now = g;
     return tracked ? changed : -1;
@@ -1240,9 +1300,11 @@ static uint64_t snap_regions(uint64_t r0, uint64_t r1, uint32_t epoch) {
         int tracked = 1;
         if (!g) g = ++gen_now;
         for (uint64_t q = a; q < b;) {
-            uint64_t n = ww_query(q, b - q);
+            int complete;
+            uint64_t n = ww_query(q, b - q, &complete);
             if (n == UINT64_MAX) { tracked = 0; break; }
             for (uint64_t j = 0; j < n; j++) stamp_page(gen_pages[j], g);
+            if (!complete) { tracked = 0; break; }
             if (!ww_next(n, &q)) break;
         }
         calls++;
@@ -1267,26 +1329,17 @@ int vk_mem_changed_snap(uint64_t addr, uint64_t size, uint32_t since, uint32_t e
     uint64_t r0 = lo >> SNAP_SHIFT, r1 = (hi - 1) >> SNAP_SHIFT;
     if (!epoch || r1 >= SNAP_REGIONS) return vk_mem_changed(addr, size, since, now);
     int excl = 0;
-    plat_mutex_lock_shared(&gen_lock);
+    gen_lock_s();
     for (uint64_t r = r0; r <= r1; r++)
         if (snap_at[r] != epoch) { excl = 1; break; }
     if (excl) {
         plat_mutex_unlock_shared(&gen_lock);
-        plat_mutex_lock(&gen_lock);
+        gen_lock_x();
         n_snap_calls += snap_regions(r0, r1, epoch);
     }
-    int untracked = 0, changed = 0;
+    int untracked = 0;
     for (uint64_t r = r0; r <= r1; r++) untracked |= snap_untracked[r];
-    // Pages only in regions stamped after since (reg_max; REG_SHIFT is SNAP_SHIFT): an unchanged texture of 4 MiB was
-    // 1,024 page reads, at about 1,100 texture checks a frame.
-    for (uint64_t r = r0; !untracked && r <= r1 && !changed; r++) {
-        if (reg_max[r] <= since) continue;
-        uint64_t a = r << REG_SHIFT > lo ? r << REG_SHIFT : lo, b = (r + 1) << REG_SHIFT < hi ? (r + 1) << REG_SHIFT : hi;
-        for (; a < b && !changed; a += 1ull << GEN_PAGE_SHIFT) {
-            uint32_t *s = gen_slot(a, 0);
-            if (s && *s > since) changed = 1;
-        }
-    }
+    int changed = !untracked && pages_changed(lo, hi, since);
     *now = gen_now;   // every observation so far is in the table
     __atomic_add_fetch(&n_snap_checks, 1, __ATOMIC_RELAXED);
     if (untracked) __atomic_add_fetch(&n_snap_untracked, 1, __ATOMIC_RELAXED);
@@ -1303,6 +1356,7 @@ int vk_mem_changed_snap(uint64_t addr, uint64_t size, uint32_t since, uint32_t e
 // Returns VK_SNAP_CLEAN or the first reason a check is needed.
 int vk_mem_snap_clean(uint32_t r0, uint32_t n, uint32_t since, uint32_t epoch) {
     if ((uint64_t)r0 + n > SNAP_REGIONS) return VK_SNAP_UNSNAPPED;
+    if (__atomic_load_n(&gstamp_n, __ATOMIC_ACQUIRE)) return VK_SNAP_WRITTEN;
     for (uint32_t r = r0; r < r0 + n; r++) {
         if (__atomic_load_n(&snap_at[r], __ATOMIC_ACQUIRE) != epoch) return VK_SNAP_UNSNAPPED;
         if (__atomic_load_n(&snap_untracked[r], __ATOMIC_RELAXED)) return VK_SNAP_UNTRACKED;
@@ -1316,7 +1370,7 @@ uint32_t vk_mem_gen_now(void) { return __atomic_load_n(&gen_now, __ATOMIC_ACQUIR
 uint32_t vk_mem_newest(uint64_t addr, uint64_t size) {
     uint64_t lo = addr & ~0xfffull, hi = (addr + size + 0xfff) & ~0xfffull;
     uint32_t m = 0;
-    plat_mutex_lock_shared(&gen_lock);
+    gen_lock_s();
     for (uint64_t a = lo; a < hi && a < RT_ADDRESS_LIMIT; a += 1ull << GEN_PAGE_SHIFT) {
         const uint32_t *s = gen_slot(a, 0);
         if (s && *s > m) m = *s;
@@ -1379,9 +1433,11 @@ static uint64_t page_hi(const PoolRec *r) { return (r->lo + r->size + 0xfff) & ~
 // gen_lock held exclusively. 0: the range is not write-watched.
 static int query_stamp(uint64_t lo, uint64_t hi, uint32_t g) {
     for (uint64_t q = lo; q < hi;) {
-        uint64_t n = ww_query(q, hi - q);
+        int complete;
+        uint64_t n = ww_query(q, hi - q, &complete);
         if (n == UINT64_MAX) return 0;
         for (uint64_t k = 0; k < n; k++) stamp_page(gen_pages[k], g);
+        if (!complete) return 0;   // stamped pages count; unscanned rest falls back as untracked
         if (!ww_next(n, &q)) return 1;
     }
     return 1;
@@ -1395,7 +1451,7 @@ int vk_mem_span_inplace(const VkMemSpan *sp) {
 }
 
 uint32_t vk_mem_ahead_observe(const uint64_t (*iv)[2], int n, uint8_t *untracked) {
-    plat_mutex_lock(&gen_lock);
+    gen_lock_x();
     uint32_t g = ++gen_now;
     for (int i = 0; i < n; i++) {
         uint64_t lo = iv[i][0] & ~0xfffull, hi = (iv[i][1] + 0xfff) & ~0xfffull;
@@ -1412,7 +1468,7 @@ uint64_t vk_mem_ahead_written(uint64_t lo, uint64_t hi, uint32_t since, void (*f
                               void *arg) {
     uint64_t bytes = 0;
     if (hi <= lo || hi > RT_ADDRESS_LIMIT) return 0;
-    plat_mutex_lock_shared(&gen_lock);
+    gen_lock_s();
     for (uint64_t r = lo >> REG_SHIFT; r <= (hi - 1) >> REG_SHIFT; r++) {
         if (reg_max[r] <= since) continue;
         uint64_t a = r << REG_SHIFT > lo ? r << REG_SHIFT : lo & ~0xfffull;
@@ -1445,8 +1501,9 @@ int vk_mem_pool_info(uint64_t addr, uint64_t *lo, uint64_t *size, uint32_t *flag
 // write watch), a CPU-visible pool gets a host-visible buffer of its own instead, at the offsets the import would have:
 // - CPU -> shadow: right before each submit (vk_mem_shadow_sync), the pools the replay resolved since the last one are
 //   queried for written pages; pages stamped after a pool's sgen are copied in by the CPU.
-// - GPU -> guest: the replay notes each GPU write into CPU-visible memory at record time (vk_mem_gpu_pending) and
-//   reports it at the fence (vk_gpu_written), which copies the bytes the GPU changed back into guest memory.
+// - GPU -> guest: the replay notes each GPU write into CPU-visible memory at record time (vk_mem_gpu_pending).
+//   The fence callback (vk_gpu_written) copies the changed words back unless the game's invalidate already
+//   took them after the writing part finished (shadow_read_part).
 // Both directions go word by word while a write is pending, as the write-back merge does for imported pools: TotK's
 // particle emitters write a new particle's whole record into a free slot of a buffer the simulation shaders update
 // every frame, so that buffer is always pending. A whole-range copy back put the shadow's stale words over the fresh
@@ -1456,7 +1513,14 @@ int vk_mem_pool_info(uint64_t addr, uint64_t *lo, uint64_t *size, uint32_t *flag
 // copy back takes the words where the shadow differs from it. A word both changed takes the GPU's. TOTK_WB_MERGE=0
 // skips the pending ranges in the CPU copy and copies them back whole, as before.
 // TOTK_SHADOW=1/0 (shadow in totk.ini) forces the mode on or off; the default is on for Linux and Wine.
-typedef struct { uint64_t lo, hi; uint8_t *base; int refs; } SRange;
+typedef struct {
+    uint64_t lo, hi;
+    uint8_t *base;
+    int refs, published;    // published: the first callback's result has already reached guest memory
+    uint64_t fence, part;   // part 0: only the submission fence can publish it
+    PoolRec *pool;
+} SRange;
+static int shadow_parts;
 static PlatMutex shadow_lock = PLAT_MUTEX_INIT;   // after mirror_lock and pool_lock; before gen_lock
 static PoolRec **stouch;                          // shadow_lock: pools resolved since the last sync
 static int nstouch, cstouch;
@@ -1496,7 +1560,7 @@ static int shadow_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
         return 0;
     }
     r->smap = info.pMappedData;
-    plat_mutex_lock(&gen_lock);
+    gen_lock_x();
     r->sgen = gen_now;   // the copy below holds every write stamped so far; later stamps are copied again
     plat_mutex_unlock(&gen_lock);
     memcpy(r->smap, (const void *)(uintptr_t)r->import_lo, n);
@@ -1575,8 +1639,9 @@ static void bases_over(uint64_t a, uint64_t b, BaseSet *s) {
 }
 
 // shadow_lock held: src's bytes become guest [a, b) in p's base, where they overlap.
-static void base_put(const SRange *p, uint64_t a, uint64_t b, const uint8_t *src) {
+static void base_put(SRange *p, uint64_t a, uint64_t b, const uint8_t *src) {
     if (!p->base || p->lo >= b || p->hi <= a) return;
+    p->part = 0;   // the base can now include a CPU update queued for a later part
     uint64_t x = a > p->lo ? a : p->lo, y = b < p->hi ? b : p->hi;
     memcpy(p->base + (x - p->lo), src + (x - a), y - x);
 }
@@ -1768,15 +1833,17 @@ void vk_mem_shadow_fence(void) {
 // for the frame in flight. A range it has not read lately holds no such result. TotK reads single pixels back
 // (main+0x407ed8 on 1.4.3) through a 64-byte buffer per request, taken in turn from rings of 64 to 256 and read once,
 // right after the frame wait: read early, the pixel is 0 0 0 0 in a buffer never used, and the answer to another
-// request, about 27 s old, once the ring came round. In the Depths the zeros put Link in gloom where there is none. So
-// a range with a pending write that is not known waits for the guard here. Known: the game invalidated this very
-// range within the last SREAD_AGE fence values (about 30 frames), when it held a result or was waited for.
+// request, about 27 s old, once the ring came round. In the Depths the zeros put Link in gloom where there is none.
+// An unknown range waits for its writing part when that part alone can supply the result (shadow_read_part),
+// otherwise for the whole guard. Known: the game invalidated this very range within the last SREAD_AGE
+// fence values (about 30 frames), when it held a result or was waited for.
 #define SREAD_N 64
 #define SREAD_AGE 64
 typedef struct { uint64_t addr, size, at; } SRead;
 static SRead sread[SREAD_N];                  // shadow_lock: the ranges the game invalidated last, with the value issued then
 static uint64_t s_read_waits, s_read_ticks;   // shadow_lock: since the last log
 static uint64_t r_read_waits, r_read_ticks, r_read_max;   // shadow_lock: over the run (vk_mem_shadow_read_log)
+static uint64_t r_read_early;
 
 // ---------------------------------------------------------------- TOTK_SYNC_AHEAD=1 in place (vk_ahead.h)
 // Without shadow storage a GPU write into CPU-visible memory lands in guest memory on the GPU timeline: directly, or
@@ -1896,10 +1963,61 @@ static void ah_time(uint64_t *n, uint64_t *ns, uint64_t *mx, uint64_t dt) {
 // was not told is done is the game reading ahead of its own wait.
 static void ahead_read(uint64_t addr, uint64_t size);
 
+// shadow_lock held. Only one pending writer, covering exactly the invalidated bytes, may finish early.
+// Overlapping, repeated or untracked writes keep the submission wait.
+static SRange *shadow_writer(uint64_t lo, uint64_t hi) {
+    SRange *writer = NULL;
+    for (int i = 0; i < nspend; i++) {
+        SRange *p = &spend[i];
+        if (p->lo >= hi || p->hi <= lo) continue;
+        if (writer || !p->part || p->lo != lo || p->hi != hi) return NULL;
+        writer = p;
+    }
+    return writer;
+}
+
+// pool_lock and shadow_lock held. Keep CPU edits to words the GPU did not change, and advance
+// the common base so later shadow syncs see only guest writes made after this merge.
+static void shadow_pull(const uint8_t *s, SRange *p) {
+    uint64_t addr = p->lo, size = p->hi - addr;
+    uint64_t x = 0, y;
+    BaseSet bs;
+    bases_over(addr, p->hi, &bs);
+    while (diff_run(s, p->base, size, &x, &y)) {
+        memcpy((void *)(uintptr_t)(addr + x), s + x, y - x);
+        base_set(&bs, addr + x, addr + y, (const uint8_t *)(uintptr_t)(addr + x));
+        s_wb_bytes += y - x;
+        x = y;
+    }
+}
+
+// The part's host barrier and timeline signal cover the GPU write, not the fence callback that
+// normally copies it into guest memory. Re-find both the range and pool after dropping the locks:
+// completion, a newer write or a pool teardown can have changed either while the CPU waited.
+static int shadow_read_part(uint64_t addr, uint64_t size, uint64_t part, uint64_t fence) {
+    if (part >= vk_sync_last_part(fence) || !vk_sync_part_wait(part, fence)) return 0;
+    plat_mutex_lock_shared(&pool_lock);
+    const pidx_ent *e = pidx_find(&pool_index, addr, size);
+    plat_mutex_lock(&shadow_lock);
+    SRange *p = shadow_writer(addr, addr + size);
+    int ok = p && p->part == part && p->fence == fence && e && e->buf == p->pool;
+    if (ok) {
+        mem_thaw(addr, size);
+        shadow_pull(p->pool->smap + (addr - p->pool->import_lo), p);
+        p->part = 0;
+        p->published = 1;
+        r_read_early++;
+    }
+    plat_mutex_unlock(&shadow_lock);
+    plat_mutex_unlock_shared(&pool_lock);
+    if (ok) vk_guest_written(addr, size);
+    return ok;
+}
+
 void vk_mem_shadow_read(uint64_t addr, uint64_t size) {
     if (vk_ahead_g.reads && size) ahead_read(addr, size);
     if (vk_ahead_on) vk_ahead_invalidate(addr, size);
-    if (!shadow_on || !size || !nvn_sync_ahead_guard()) return;
+    if (!shadow_is_on() || !size || !nvn_sync_ahead_guard()) return;
     plat_mutex_lock(&shadow_lock);
     uint64_t now = vk_sync_issued();
     SRead *e = &sread[0];   // the range's entry, else the oldest
@@ -1910,6 +2028,8 @@ void vk_mem_shadow_read(uint64_t addr, uint64_t size) {
     int known = e->addr == addr && e->size == size && e->at + SREAD_AGE >= now, pending = 0;
     for (int i = 0; i < nspend && !pending; i++) pending = spend[i].lo < addr + size && spend[i].hi > addr;
     uint64_t g = nvn_sync_ahead_guard(), wait = pending && !known && g > vk_sync_fence_done() ? g : 0;
+    SRange *writer = wait && RT_KNOB_ON(shadow_parts) ? shadow_writer(addr, addr + size) : NULL;
+    uint64_t part = writer && writer->fence == wait ? writer->part : 0;
     // A pending write of a value the game was not told is done, in a range not known: the game reads ahead of its own
     // wait and the range stays unknown.
     if (known || !pending || wait) *e = (SRead){addr, size, now};
@@ -1918,7 +2038,7 @@ void vk_mem_shadow_read(uint64_t addr, uint64_t size) {
     uint64_t t0 = qpc();
     {
         NVN_BLOCKING();
-        vk_sync_fence_wait(wait, UINT64_MAX);
+        if (!part || !shadow_read_part(addr, size, part, wait)) vk_sync_fence_wait(wait, UINT64_MAX);
     }
     uint64_t dt = qpc() - t0;
     plat_mutex_lock(&shadow_lock);
@@ -2060,25 +2180,27 @@ void vk_mem_ahead_log(void) {
 // log lines come only at frames 600 and 1800.
 void vk_mem_shadow_read_log(void) {
     static int32_t done;
-    if (!shadow_on || !nvn_sync_ahead_on() || plat_xchg32(&done, 1)) return;
+    if (!shadow_is_on() || !nvn_sync_ahead_on() || plat_xchg32(&done, 1)) return;
     plat_mutex_lock(&shadow_lock);
     rt_log("mem: the game waited for a GPU write it reads %llu times, %.1f ms in all, longest %.2f ms",
            (unsigned long long)r_read_waits, qpc_ms(r_read_ticks), qpc_ms(r_read_max));
+    if (shadow_parts) rt_log("mem: %llu shadow reads used the writing part instead of the full submission",
+                             (unsigned long long)r_read_early);
     plat_mutex_unlock(&shadow_lock);
 }
 
-int vk_mem_shadow_on(void) { return shadow_on; }
+int vk_mem_shadow_on(void) { return shadow_is_on(); }
 int vk_mem_mirror_on(void) { return vk_mirror_on; }
 
 void vk_mem_shadow_sync(uint64_t fence) {
-    if (!shadow_on) return;
+    if (!shadow_is_on()) return;
     plat_mutex_lock(&shadow_lock);
     // The guard is read under the lock: see vk_mem_shadow_fence.
     uint64_t g = nvn_sync_ahead_guard(), done = g ? vk_sync_fence_done() : 0;
     if (!defer_on && nstouch) shadow_wait_guard(fence, &g, &done);
     uint64_t t0 = qpc();
     if (nstouch) {
-        plat_mutex_lock(&gen_lock);
+        gen_lock_x();
         for (int i = 0; i < nstouch; i++) {
             PoolRec *r = stouch[i];
             sdefer_now = defer_on && fence && shadow_defers(r, g, done);
@@ -2121,7 +2243,7 @@ void vk_mem_gpu_pending(uint64_t addr, uint64_t size) {
         }
         aw_put(addr, addr + size, f ? f : vk_sync_issued() + 1, seq, k);
     }
-    if (!shadow_on || !size) return;
+    if (!shadow_is_on() || !size) return;
     uint64_t lo = addr, hi = addr + size;
     plat_mutex_lock_shared(&pool_lock);
     const pidx_ent *e = pidx_find(&pool_index, addr, size);
@@ -2131,6 +2253,7 @@ void vk_mem_gpu_pending(uint64_t addr, uint64_t size) {
     while (i < nspend && (spend[i].lo != lo || spend[i].hi != hi)) i++;
     if (i < nspend) {
         spend[i].refs++;
+        spend[i].part = 0;
     } else {
         uint8_t *base = NULL;
         if (r && r->smap && lo >= r->import_lo && hi <= r->import_hi && merge_wanted() && (base = malloc(size))) {
@@ -2143,33 +2266,32 @@ void vk_mem_gpu_pending(uint64_t addr, uint64_t size) {
             }
         }
         if (nspend == cspend) grow((void **)&spend, &cspend, sizeof *spend);
-        spend[nspend++] = (SRange){lo, hi, base, 1};
+        uint64_t fence = base && shadow_parts ? vk_exec_recording_fence() : 0;
+        uint64_t part = fence ? part_seq_now() : 0;
+        if (part) part_direct = 1;   // vk_mem_mirror_part_end makes the shadow visible to the host
+        spend[nspend++] = (SRange){.lo = lo, .hi = hi, .base = base, .refs = 1, .fence = fence, .part = part, .pool = r};
     }
     plat_mutex_unlock(&shadow_lock);
     plat_mutex_unlock_shared(&pool_lock);
 }
 
 void vk_gpu_written(uint64_t addr, uint64_t size) {
-    if (shadow_on && size) {
+    if (shadow_is_on() && size) {
         plat_mutex_lock_shared(&pool_lock);
         const pidx_ent *e = pidx_find(&pool_index, addr, size);
         PoolRec *r = e ? e->buf : NULL;
         plat_mutex_lock(&shadow_lock);
         int k = 0;
         while (k < nspend && (spend[k].lo != addr || spend[k].hi != addr + size)) k++;
-        if (r && r->smap && addr >= r->import_lo && addr + size <= r->import_hi) {
+        // An early read leaves the ref for its callback. Don't pull again: the CPU may have reused
+        // the range already. A later writer has its own ref and callback, in submission order.
+        int published = k < nspend && spend[k].published;
+        if (published) spend[k].published = 0;
+        else if (r && r->smap && addr >= r->import_lo && addr + size <= r->import_hi) {
             mem_thaw(addr, size);
             const uint8_t *s = r->smap + (addr - r->import_lo);
             if (k < nspend && spend[k].base) {
-                uint64_t x = 0, y;
-                BaseSet bs;
-                bases_over(addr, addr + size, &bs);
-                while (diff_run(s, spend[k].base, size, &x, &y)) {
-                    memcpy((void *)(uintptr_t)(addr + x), s + x, y - x);
-                    base_set(&bs, addr + x, addr + y, (const uint8_t *)(uintptr_t)(addr + x));
-                    s_wb_bytes += y - x;
-                    x = y;
-                }
+                shadow_pull(s, &spend[k]);
             } else {
                 memcpy((void *)(uintptr_t)addr, s, size);
                 s_wb_bytes += size;
@@ -2178,12 +2300,13 @@ void vk_gpu_written(uint64_t addr, uint64_t size) {
         if (k < nspend && !--spend[k].refs) free(spend[k].base), spend[k] = spend[--nspend];
         plat_mutex_unlock(&shadow_lock);
         plat_mutex_unlock_shared(&pool_lock);
+        if (published) return;
     }
     vk_guest_written(addr, size);
 }
 
 static void shadow_log(uint64_t frame) {
-    if (!shadow_on) return;
+    if (!shadow_is_on()) return;
     plat_mutex_lock(&shadow_lock);
     rt_log("mem: shadow at frame %llu: %lld pools %.1f MiB; since the last: %llu pool syncs, %llu queries, %.1f MiB "
            "copied in (%llu untracked), %.1f MiB written back, %.2f ms, %d GPU writes pending",
@@ -2217,7 +2340,7 @@ void vk_mem_dirty_submit(void) {
         PoolRec *r = pool_index.e[i].buf;
         if (r->kind == POOL_IMPORT && r->bufbound) dlist[n++] = r;
     }
-    plat_mutex_lock(&gen_lock);
+    gen_lock_x();
     uint32_t g = ++gen_now, since = dirty_gen;
     dirty_gen = g;
     for (int i = 0; i < n;) {   // one query per run of pools (sorted by address)
@@ -2474,25 +2597,35 @@ static void mirror_mode(int discrete, int host_import) {
     if (freeze_idle < 0) freeze_idle = 0;
     const char *sh = cfg_get("TOTK_SHADOW");
 #ifdef _WIN32
-    shadow_on = sh && *sh ? strcmp(sh, "0") != 0 : plat_is_wine();
+    int sh_init = sh && *sh ? strcmp(sh, "0") != 0 : plat_is_wine();
 #else
-    shadow_on = !sh || !*sh || strcmp(sh, "0");
+    int sh_init = !sh || !*sh || strcmp(sh, "0");
 #endif
-    // Without VK_EXT_external_memory_host (Qualcomm Adreno's Windows driver, some mobile and older drivers, or
-    // TOTK_VK_NO_HOST_IMPORT=1) guest memory cannot be imported: every CPU-visible pool gets shadow storage, the path
-    // Wine already takes (import_pool -> shadow_pool), whatever TOTK_SHADOW says.
+    __atomic_store_n(&shadow_on, sh_init, __ATOMIC_RELAXED);
+    // Without VK_EXT_external_memory_host (some mobile and older drivers), with it disabled (Qualcomm's Windows driver,
+    // vk_device.c create_device) or with TOTK_VK_NO_HOST_IMPORT=1, guest memory is not imported: every CPU-visible pool
+    // gets shadow storage, the path Wine already takes (import_pool -> shadow_pool), whatever TOTK_SHADOW says.
     if (!host_import) {
-        if (!shadow_on) rt_log("mem: no host import (VK_EXT_external_memory_host): shadow storage%s",
+        if (!shadow_is_on()) rt_log("mem: no host import (VK_EXT_external_memory_host): shadow storage%s",
                                sh && *sh ? ", TOTK_SHADOW=0 overridden" : "");
-        shadow_on = 1;
+        __atomic_store_n(&shadow_on, 1, __ATOMIC_RELAXED);
     }
-    defer_on = shadow_on && cfg_bool("TOTK_SYNC_AHEAD") && strcmp(cfg_value("TOTK_SYNC_AHEAD"), "check") &&
+    defer_on = shadow_is_on() && cfg_bool("TOTK_SYNC_AHEAD") && strcmp(cfg_value("TOTK_SYNC_AHEAD"), "check") &&
                cfg_bool("TOTK_SHADOW_DEFER");   // check: the wait stays exact, nothing is deferred
     if (defer_on) rt_log("mem: TOTK_SHADOW_DEFER: shadow updates that wait for a reader are queued for the GPU instead");
-    if (shadow_on) rt_log("mem: shadow storage: CPU-visible pools are host-visible copies of guest memory, not imports%s",
+    // TOTK_SYNC_AHEAD_PARTS on shadow storage: a one-off pixel read waits for the part of the submission that wrote
+    // the pixel, as the in-place guards do (vk_ahead.c), instead of the whole submission (shadow_read_part). The game's
+    // one-pixel readbacks are written early in the frame, so on the Adreno X1-85 the whole-submission wait made a long
+    // frame about every 12 frames. On by default on Qualcomm's Windows driver, where it was measured; elsewhere (Linux
+    // and Wine, where shadow storage is the default) it stays off until measured there. A mirror would need its own
+    // write-back before the shadow could be read.
+    shadow_parts = defer_on && !vk_mirror_on ? rt_knob("SYNC_AHEAD_PARTS", vk_caps.qualcomm_win ? "1" : "0") : 0;
+    if (shadow_parts) rt_log("mem: shadow reads wait for the part that wrote them (TOTK_SYNC_AHEAD_PARTS)");
+    if (shadow_is_on()) rt_log("mem: shadow storage: CPU-visible pools are host-visible copies of guest memory, not imports%s",
                           sh && *sh ? " (TOTK_SHADOW)" : "");
     rt_log("mem: mode %s (%s): %s", mode == 2 ? "verify" : mode ? "mirror" : "import", why,
-           mode ? "pools used as buffers get a device-local mirror" : "every CPU-visible pool is imported host memory");
+           mode ? "pools used as buffers get a device-local mirror" :
+           shadow_is_on() ? "every CPU-visible pool uses shadow storage" : "every CPU-visible pool is imported host memory");
     vk_ahead_init();
     // Import is the integrated-GPU mode. On a discrete card every draw reads the pools over PCIe (the comment above
     // this section has the measurements), which is the difference between playable and 5 fps when it is not intended.
@@ -2554,6 +2687,53 @@ static void mbarrier(VkCommandBuffer cb, VkPipelineStageFlags2 ss, VkAccessFlags
                            .dstStageMask = ds, .dstAccessMask = da};
     VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &mb};
     vkCmdPipelineBarrier2(cb, &di);
+}
+
+// ---- fills past vk_caps.fill_limit (vk_caps.c vk_caps_driver says which drivers have one)
+// The part of a fill at or past the limit is copied from fill_src, which a fill below the limit sets to the value first.
+// fill_src serves every command buffer of the one queue the runtime submits to: the barrier before its refill waits
+// for the copies out of it that earlier commands in submission order made, from this command buffer or another.
+#define FILL_SRC_SIZE ((VkDeviceSize)16 << 20)
+static VkBuffer fill_src;
+static VmaAllocation fill_src_alloc;
+static PlatOnce fill_once = PLAT_ONCE_INIT;
+
+static void fill_src_init(void *arg) {
+    (void)arg;
+    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = FILL_SRC_SIZE,
+                             .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+    VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+    VkResult r = vmaCreateBuffer(vk_ctx()->vma, &bi, &ai, &fill_src, &fill_src_alloc, NULL);
+    if (r != VK_SUCCESS) rt_fatal("vk: fill source buffer of %llu MiB: vmaCreateBuffer failed (%d)",
+                                  (unsigned long long)(FILL_SRC_SIZE >> 20), (int)r);
+    rt_log("vk: fills past %llu MiB of a buffer are copies from a %llu MiB source (TOTK_VK_FILL_LIMIT_MIB)",
+           (unsigned long long)(vk_caps.fill_limit >> 20), (unsigned long long)(FILL_SRC_SIZE >> 20));
+}
+
+void vk_cmd_fill(VkCommandBuffer cb, VkBuffer b, VkDeviceSize off, VkDeviceSize size, uint32_t value) {
+    VkDeviceSize lim = vk_caps.fill_limit;
+    if (!lim || off + size <= lim) {
+        vkCmdFillBuffer(cb, b, off, size, value);
+        return;
+    }
+    if (off < lim) {
+        vkCmdFillBuffer(cb, b, off, lim - off, value);
+        size -= lim - off;
+        off = lim;
+    }
+    plat_once(&fill_once, fill_src_init, NULL);
+    mbarrier(cb, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, 0, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+             VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    vkCmdFillBuffer(cb, fill_src, 0, size < FILL_SRC_SIZE ? size : FILL_SRC_SIZE, value);
+    mbarrier(cb, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+             VK_ACCESS_2_TRANSFER_READ_BIT);
+    VkBufferCopy rg[64];
+    uint32_t k = 0;
+    for (VkDeviceSize o = 0; o < size; o += FILL_SRC_SIZE) {
+        rg[k++] = (VkBufferCopy){0, off + o, size - o < FILL_SRC_SIZE ? size - o : FILL_SRC_SIZE};
+        if (k == sizeof rg / sizeof *rg) vkCmdCopyBuffer(cb, fill_src, b, k, rg), k = 0;
+    }
+    if (k) vkCmdCopyBuffer(cb, fill_src, b, k, rg);
 }
 
 // pool_lock: r's position in pool_index, -1 when it is not there (finalized).
@@ -2753,7 +2933,7 @@ static void mirror_create(PoolRec *r) {
     mirror_room(&room);
     char why[256];
     if (!mirror_fits(c, &room, n, 0, 1, why, sizeof why)) return refuse(r, MR_BUDGET, why);
-    plat_mutex_lock(&gen_lock);
+    gen_lock_x();
     mrep.sync_queries += snap_regions(r0, r1, mepoch);
     int untracked = 0;
     for (uint64_t k = r0; k <= r1; k++) untracked |= snap_untracked[k];
@@ -2919,12 +3099,12 @@ static void mirror_sync(PoolRec *r) {
     uint64_t lo = r->import_lo, hi = r->import_hi;
     uint64_t r0 = lo >> SNAP_SHIFT, r1 = (hi - 1) >> SNAP_SHIFT;
     int excl = 0;
-    plat_mutex_lock_shared(&gen_lock);
+    gen_lock_s();
     for (uint64_t k = r0; k <= r1; k++)
         if (snap_at[k] != mepoch) { excl = 1; break; }
     if (excl) {
         plat_mutex_unlock_shared(&gen_lock);
-        plat_mutex_lock(&gen_lock);
+        gen_lock_x();
         mrep.sync_queries += snap_regions(r0, r1, mepoch);
     }
     uint32_t since = r->mgen;
@@ -3064,6 +3244,15 @@ static struct {
     VkPipeline pipe;
 } WM;
 
+// The write-back merge and staged mirror sync share this pipeline. Only destroy
+// handles created successfully, then forget the device entry point as well.
+static void merge_release(VkCtx *c) {
+    if (WM.pipe) vkDestroyPipeline(c->device, WM.pipe, NULL);
+    if (WM.layout) vkDestroyPipelineLayout(c->device, WM.layout, NULL);
+    if (WM.dsl) vkDestroyDescriptorSetLayout(c->device, WM.dsl, NULL);
+    memset(&WM, 0, sizeof WM);
+}
+
 static int merge_init(VkCtx *c) {
     WM.tried = 1;
     WM.push = (PFN_vkCmdPushDescriptorSetKHR)vkGetDeviceProcAddr(c->device, "vkCmdPushDescriptorSetKHR");
@@ -3078,21 +3267,28 @@ static int merge_init(VkCtx *c) {
     VkShaderModuleCreateInfo mi = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof wb_merge_spv,
                                    .pCode = wb_merge_spv};
     VkShaderModule m = VK_NULL_HANDLE;
-    if (!WM.push || vkCreateDescriptorSetLayout(c->device, &dci, NULL, &WM.dsl) != VK_SUCCESS) goto fail;
+    VkDescriptorSetLayout dsl;
+    VkPipelineLayout layout;
+    if (!WM.push || vkCreateDescriptorSetLayout(c->device, &dci, NULL, &dsl) != VK_SUCCESS) goto fail;
+    WM.dsl = dsl;
     VkPipelineLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1,
                                      .pSetLayouts = &WM.dsl, .pushConstantRangeCount = 1, .pPushConstantRanges = &pr};
-    if (vkCreatePipelineLayout(c->device, &li, NULL, &WM.layout) != VK_SUCCESS ||
-        vkCreateShaderModule(c->device, &mi, NULL, &m) != VK_SUCCESS)
-        goto fail;
+    if (vkCreatePipelineLayout(c->device, &li, NULL, &layout) != VK_SUCCESS) goto fail;
+    WM.layout = layout;
+    if (vkCreateShaderModule(c->device, &mi, NULL, &m) != VK_SUCCESS) goto fail;
     VkComputePipelineCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
                                       .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
                                                 .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = m, .pName = "main"},
                                       .layout = WM.layout};
-    VkResult res = vkCreateComputePipelines(c->device, VK_NULL_HANDLE, 1, &ci, NULL, &WM.pipe);
+    VkPipeline pipe;
+    VkResult res = vkCreateComputePipelines(c->device, VK_NULL_HANDLE, 1, &ci, NULL, &pipe);
     vkDestroyShaderModule(c->device, m, NULL);
     if (res != VK_SUCCESS) goto fail;
+    WM.pipe = pipe;
     return WM.ok = 1;
 fail:
+    merge_release(c);
+    WM.tried = 1;   // keep the fallback for this device
     rt_log("mem: write-back merge off: its pipeline could not be created");
     return 0;
 }
@@ -3227,7 +3423,7 @@ static int mask_take(VkCommandBuffer cb, PoolRec *r, uint64_t fence) {
     }
     int k = (int)(fence % MASK_SLOTS);
     if (r->kstamp[k] != fence) {
-        vkCmdFillBuffer(cb, r->kbuf, r->kslot * (uint64_t)k, r->kslot, 0);
+        vk_cmd_fill(cb, r->kbuf, r->kslot * (uint64_t)k, r->kslot, 0);
         r->kstamp[k] = fence;
     }
     return 1;
@@ -3272,7 +3468,7 @@ int vk_mem_merge_selftest(void) {
     memcpy(r2, l2, sizeof l2);
     vmaFlushAllocation(c->vma, a, 0, VK_WHOLE_SIZE);
     VkCommandBuffer cb = vk_upload_begin();
-    vkCmdFillBuffer(cb, b, off[MASK], sec, 0);
+    vk_cmd_fill(cb, b, off[MASK], sec, 0);
     mbarrier(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
              VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, WM.pipe);
@@ -3657,13 +3853,13 @@ int vk_mem_mirror_retry_probe(uint64_t addr, int stage) {
 }
 
 void vk_mem_mirror_begin(void) {
-    part_on = vk_ahead_g.lag && RT_KNOB_ON(vk_ahead_g.parts), part_direct = 0;
+    part_on = shadow_parts || (vk_ahead_g.lag && RT_KNOB_ON(vk_ahead_g.parts)), part_direct = 0;
     if (!vk_mirror_on) {   // import mode: the texture checks' snapshots still skip frozen regions
         // TOTK_SYNC_AHEAD=check notes in-place bindings where the replay resolves them: a new generation per submission
         // makes it resolve them again in each, as mirror mode does.
         if (vk_ahead_on) __atomic_add_fetch(&mirror_gen, 1, __ATOMIC_RELEASE), vk_bind_epoch_bump();
         if (!freeze_idle) return;
-        plat_mutex_lock(&gen_lock);
+        gen_lock_x();
         ww_ep++;
         freeze_pass();
         plat_mutex_unlock(&gen_lock);
@@ -3685,7 +3881,7 @@ void vk_mem_mirror_begin(void) {
     uint64_t q = 0, run0 = 0, run1 = 0;
     int have = 0;
     plat_mutex_lock_shared(&pool_lock);
-    plat_mutex_lock(&gen_lock);
+    gen_lock_x();
     ww_ep++;
     uint64_t b0 = ww_bytes;
     for (int i = 0; i < nm; i++) {
@@ -3981,7 +4177,8 @@ void vk_mem_mirror_prologue(VkCommandBuffer cb, uint64_t fence) {
                  (staged ? VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT : 0));
     // TOTK_MIRROR_LAZY=poison: the fills go before every copy into these mirrors, which are sealed with them or later
     if (pois_seal) {
-        for (int i = 0; i < pois_seal; i++) vkCmdFillBuffer(cb, pois[i]->mbuf, 0, VK_WHOLE_SIZE, MIRROR_POISON);
+        for (int i = 0; i < pois_seal; i++)
+            vk_cmd_fill(cb, pois[i]->mbuf, 0, (pois[i]->import_hi - pois[i]->import_lo) & ~3ull, MIRROR_POISON);
         mbarrier(cb, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
                  VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
         memmove(pois, pois + pois_seal, sizeof *pois * (size_t)(npois - pois_seal));
@@ -4029,7 +4226,7 @@ static int page_dirty(uint64_t a, uint32_t mgen) {
 // reads of page_dirty, unlocked, makes a page the CPU wrote look clean. No fence wait happens under gen_lock, so the
 // completion thread may take it.
 static int page_dirty_locked(uint64_t a, uint32_t mgen) {
-    plat_mutex_lock_shared(&gen_lock);
+    gen_lock_s();
     int d = page_dirty(a, mgen);
     plat_mutex_unlock_shared(&gen_lock);
     return d;
@@ -4183,6 +4380,9 @@ int vk_mem_mirror_end(VkCommandBuffer cb, uint64_t fence) {
     return rec;
 }
 
+// With a direct shadow, part_direct requests the same host barrier as an import. The CPU can then merge a
+// single writer's result at the part signal without waiting for the rest of the submission (shadow_read_part).
+//
 // TOTK_SYNC_AHEAD in place, at a split: the game reads a GPU result after its frame wait, which returns a frame early,
 // and the CPU copies a mirror sync out of guest memory at submit (stage_ranges); both wait for the GPU write to be in
 // guest memory. A mirror's merge at the submission's end made them wait for all of the value's GPU work: the reads in
@@ -4205,21 +4405,21 @@ int vk_mem_mirror_part_end(VkCommandBuffer cb, uint64_t fence) {
                  VK_ACCESS_2_HOST_READ_BIT);
         rec++;
     }
-    if (merged || (seq && part_direct)) {
+    if (vk_ahead_g.lag && (merged || (seq && part_direct))) {
         plat_mutex_lock(&aw_lock);
         if (merged) ah_part_merges++;
         else ah_part_barriers++;
         plat_mutex_unlock(&aw_lock);
     }
     part_direct = 0;
-    part_on = vk_ahead_g.lag && RT_KNOB_ON(vk_ahead_g.parts);   // for the next part
+    part_on = shadow_parts || (vk_ahead_g.lag && RT_KNOB_ON(vk_ahead_g.parts));   // for the next part
     return rec;
 }
 
 // One summary line: with TOTK_TRACE=perf every 60 frames, else at frames 600 and 1800.
 static void mirror_log(uint64_t frame) {
     static uint64_t last, ww_last;
-    plat_mutex_lock(&gen_lock);
+    gen_lock_x();
     uint64_t wc = ww_calls, wb = ww_bytes, wt = ww_ticks, dc = ww_dirty_calls, dt = ww_dirty_ticks, wp = ww_pages;
     ww_pages = 0;
     uint64_t nr = n_frz_refused;
@@ -4514,6 +4714,17 @@ static int staging_try(void *arg) {
     vk_mem_collect();   // upload batches and deferred objects the GPU finished meanwhile
     t->r = rt_oom_forced(RT_OOM_STAGING) ? VK_ERROR_OUT_OF_DEVICE_MEMORY
                                          : vmaCreateBuffer(vk_ctx()->vma, t->bi, t->aci, &t->b, &t->a, &t->info);
+    if ((t->r == VK_ERROR_OUT_OF_DEVICE_MEMORY || t->r == VK_ERROR_OUT_OF_HOST_MEMORY) && t->aci->pool) {
+        VmaAllocationCreateInfo fb = *t->aci;
+        fb.pool = NULL;
+        t->r = vmaCreateBuffer(vk_ctx()->vma, t->bi, &fb, &t->b, &t->a, &t->info);
+        if (t->r == VK_SUCCESS) {
+            static volatile int32_t logged;
+            if (!plat_xchg32(&logged, 1))
+                rt_log("vk: staging pool out of memory; fell back to VMA default pool for %llu bytes",
+                       (unsigned long long)t->bi->size);
+        }
+    }
     return t->r == VK_SUCCESS;
 }
 
@@ -4732,6 +4943,23 @@ VkResult vk_texture_image(const VkImageCreateInfo *ci, VkImage *img, VmaAllocati
     return vmaCreateImage(c->vma, ci, &ai, img, alloc, NULL);
 }
 
+// Fallback texture allocation when the texture pool and a retry after vk_oom_release() are still out of memory:
+// first tries VMA's default allocator (smaller blocks than the 64 MiB texture pool, still device-preferred),
+// then falls back to system memory (adapted from SavageWindRecomp textures.c create_image, #1592).
+VkResult vk_texture_image_fallback(const VkImageCreateInfo *ci, VkImage *img, VmaAllocation *alloc, int *in_host) {
+    VkCtx *c = vk_ctx();
+    if (in_host) *in_host = 0;
+    VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+    VkResult r = rt_oom_forced(RT_OOM_IMAGE) ? VK_ERROR_OUT_OF_DEVICE_MEMORY
+                                             : vmaCreateImage(c->vma, ci, &ai, img, alloc, NULL);
+    if (r == VK_ERROR_OUT_OF_DEVICE_MEMORY || r == VK_ERROR_OUT_OF_HOST_MEMORY) {
+        VmaAllocationCreateInfo host_ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST};
+        r = vmaCreateImage(c->vma, ci, &host_ai, img, alloc, NULL);
+        if (r == VK_SUCCESS && in_host) *in_host = 1;
+    }
+    return r;
+}
+
 // At device creation: the staging and scratch pools with their kept blocks, made through a first small buffer each
 // (freed at once), so the first world frame does not allocate them (staging was first used there once the GPU took
 // the early texture uploads).
@@ -4750,6 +4978,7 @@ uint64_t vk_upload_flush(int wait) {
     plat_rmutex_lock(&cmd_lock);
     VkCtx *c = vk_ctx();
     uint64_t seq = next_seq;
+    if (open_active) vk_texture_jobs_wait();
     if (c && open_active) {
         for (int i = 0; i < open_b.nstg; i++) vmaFlushAllocation(c->vma, open_b.stg[i].alloc, 0, VK_WHOLE_SIZE);
         vk_crumb(open_b.cb, VK_CRUMB_UPLOAD_END, open_b.seq);
@@ -4983,6 +5212,7 @@ void vk_mem_shutdown(void) {
     vk_queue_lock();
     vkDeviceWaitIdle(c->device);
     vk_queue_unlock();
+    merge_release(c);
     vk_texture_shutdown();
     plat_mutex_lock(&reap_lock);   // no completion-thread destroy in flight from here on (vk_mem_reap)
     plat_rmutex_lock(&cmd_lock);
@@ -5009,6 +5239,9 @@ void vk_mem_shutdown(void) {
     if (tex_pool) vmaDestroyPool(c->vma, tex_pool);   // textures went with vk_texture_shutdown, deferred ones above
     tex_pool = NULL;
     tex_pool_tried = 0;
+    if (fill_src) vmaDestroyBuffer(c->vma, fill_src, fill_src_alloc);   // the device is idle: no copy reads it
+    fill_src = VK_NULL_HANDLE, fill_src_alloc = NULL;
+    fill_once = (PlatOnce)PLAT_ONCE_INIT;   // a device made again (probes) makes its own on first use
     plat_rmutex_unlock(&cmd_lock);
     plat_mutex_unlock(&reap_lock);
     plat_mutex_lock(&pool_lock);
@@ -5032,7 +5265,13 @@ void vk_mem_shutdown(void) {
     GEN_BUMP(4);
     nphys = 0;
     plat_mutex_unlock(&pool_lock);
-    plat_mutex_lock(&gen_lock);
+    gen_lock_x();
     for (uint64_t i = 0; i < GEN_CHUNKS; i++) free(gen_chunk[i]), gen_chunk[i] = NULL;
+    plat_mutex_lock(&gstamp_lock);
+    free(gstamp), free(gdrain);
+    gstamp = gdrain = NULL;
+    ngstamp = cgstamp = cgdrain = 0;
+    __atomic_store_n(&gstamp_n, 0, __ATOMIC_RELEASE);
+    plat_mutex_unlock(&gstamp_lock);
     plat_mutex_unlock(&gen_lock);
 }

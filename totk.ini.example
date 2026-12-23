@@ -107,7 +107,8 @@
 # and the log says so.
 # sync_ahead = 1
 # Shadow storage, 0 or 1: each CPU-visible memory pool of the game gets a host-visible copy that the GPU reads, in
-# place of importing the game's memory. Default: on under Linux and Wine, off on native Windows.
+# place of importing the game's memory. Default: on under Linux and Wine, off on native Windows. Always on when
+# host imports are unavailable or disabled, including on Qualcomm's Windows driver to prevent save-load crashes.
 # Costs about 0.2 ms a frame and doubles the memory of those pools (about 1.1 GB; docs/building.md). Read at start.
 # shadow = 0
 # With sync_ahead = 1: when the game changes memory the GPU still reads, queue the copy into the GPU's shadow of that
@@ -121,6 +122,8 @@
 # Which draws are dropped instead of waiting for their pipeline: strict (only draws into per-frame passes), any (also
 # draws into passes whose target the previous frame rendered) or fullscreen (those and full-screen draws).
 # pipe_skip = fullscreen
+# Wait for missing shaders and pipelines when an item icon reuses a previous item's colour images.
+# pipe_icon_wait = 1
 # Build shader stage libraries in the background ahead of time, and the threads for it (1 to 16; default: a quarter of
 # the CPU threads).
 # lib_prebuild = 1
@@ -211,6 +214,9 @@
 # prog_trim = 1
 # bind_fast = 1
 # rec_copy = 1
+# Throttle cubemap/IBL environment probe updates to 30 Hz (console rate) above 30 fps (1.4.3 only). 0 (default) leaves
+# them updating every frame. Read at start.
+# cubemap_div = 0
 # Submit GPU work in parts every N draws between passes so the GPU starts earlier (0 to 1000; 0 = off), each part at
 # least split_us microseconds long (0 to 20000).
 # split_draws = 64
@@ -231,10 +237,11 @@
 # vk_dyn_a2c = 1
 # Pin the shader subgroup size to 32 when the GPU allows it.
 # vk_subgroup_pin = 1
-# 1 gives empty colour slots of a render pass a dummy image instead of none. Default: 0. A workaround to try if the
-# game crashes right after the Nintendo logo on an Intel HD or UHD graphics chip (6th to 10th generation, such as
-# HD 520 or UHD 620) with Intel's older driver (101.21xx); it costs a few MB of video memory.
-# null_attach = 0
+# auto gives empty colour slots a dummy image on AMD LLPC drivers with dynamic colour blending.
+# If Ultrahand cannot select objects and the log says "overriding AMD LLPC workaround", restore auto
+# and restart the game. 0 disables the workaround. 1 forces it on any driver and costs a few MB of VRAM.
+# Try 1 for a crash just after the logo on Intel HD 520 or UHD 620 with a legacy 101.21xx driver.
+# null_attach = auto
 
 [display]
 # Device profile: auto (the Steam Deck when this is one), desktop or deck. On a Steam Deck the keys this file does not
@@ -337,6 +344,9 @@
 # Sun shadow cascade range in percent of the game's (its cascades end at 20, 40, 80 and 160 m), 50 to 400: higher moves
 # the steps where shadows turn softer further away, and spreads the shadow map over more ground. Read at start.
 # shadow_range = 100
+# Blend the first two sun shadow maps over one metre to soften the moving dark band under trees.
+# 0 keeps the original shading. Set to 1 to try the blend, then restart.
+# shadow_cascade_blend = 0
 # How far around the camera grass grows, in percent of the game's (its near grass map covers 62.5 m), 50 to 400.
 # Higher keeps the grass in meadows further out instead of growing it in a short way in front of you, and draws more of
 # it; the grass map's textures grow with it, so its detail per metre stays the game's, and the grass heap grows by about
@@ -367,9 +377,11 @@
 # The temporal upscaler for the 3D scene: off (the game's own scaling and FXAA), dlss (NVIDIA DLSS, on NVIDIA RTX GPUs
 # with the DLSS model from NVIDIA's DLSS SDK next to the executable: Windows nvngx_dlss.dll next to totk.exe; Linux
 # libnvidia-ngx-dlss.so.<version> next to totk, with the NVIDIA driver's libnvidia-ngx.so.1 installed), fsr3 (AMD FSR
-# 3.1 from AMD's FidelityFX SDK, on any GPU) or fsr4 (AMD FSR 4, Windows only, on the Radeon GPUs AMD's FSR SDK
+# 3.1 from AMD's FidelityFX SDK, on any GPU), fsr4 (AMD FSR 4, Windows only, on the Radeon GPUs AMD's FSR SDK
 # libraries offer it for, with amd_fidelityfx_loader_vk.dll and amd_fidelityfx_upscaler_vk.dll next to totk.exe, which
-# the setup downloads; without FSR 4 for the GPU the log says so and the scene upscaler is off). FSR below native (dlss =
+# the setup downloads; without FSR 4 for the GPU the log says so and the scene upscaler is off) or xess (Intel XeSS,
+# Windows only, with Intel's libxess.dll next to totk.exe: taken from the Intel XeSS SDK or a game's XeSS runtime; an
+# Intel GPU or another one through XeSS's DP4a path). FSR below native (dlss =
 # quality and down) pays where the GPU limits the frame rate: integrated GPUs, weak cards, 4K output; where the CPU
 # limits it, its own GPU and CPU time make the game slower. An engine that cannot run here leaves the game's own scaling
 # in place. The HUD is drawn after it, at the output size, and is not touched. The present's upscaler and sharpness
@@ -407,6 +419,11 @@
 # for a frame. 0, the default: DLSS estimates the exposure itself, as before. Every DLSS mode. Changes while the game
 # runs take effect at once.
 # dlss_fixed_exposure = 0
+# With DLSS below native (dlss = quality to ultra_performance), how much sharper than the scene's own size asks for the
+# textures are sampled, as a texture LOD offset from -1 to 0. -1, the default, is NVIDIA's recommendation and keeps the
+# most detail in stone, grass and cloth. 0 is softer; try it, or a value between, if a fine pattern flickers or shows
+# moire while the camera moves. No effect with dlss = dlaa or FSR. Changes while the game runs take effect at once.
+# dlss_lod_bias = -1
 # With DLAA (dlaa = 1, dlss = dlaa), dust and other particles are drawn over the picture DLSS has already smoothed, as
 # the game draws them without DLSS, so small particles in fog (shrines) no longer vanish or leave trails. The fog layer
 # and the clouds still go through DLSS: drawn over its picture they left a flickering bright outline on distant ridges
@@ -479,6 +496,8 @@
 # audio_device = default
 
 [input]
+# Set to none to pass both stick clicks through to the game. F10 still cycles the performance overlay.
+# perf_overlay_pad = default
 # Gamepad motion controls (0 = off) and vibration (0 = off).
 # motion = 1
 # Gyro bias calibration (1 = on): the Controls tab's "Calibrate gyro" row measures the controller's resting drift over
@@ -518,11 +537,14 @@
 # pad_background = auto
 # The buttons the game's prompts show: nintendo (the game's own), xbox (LB RB LT RT, Menu, View and a d-pad cross,
 # and A B X Y as labelled on the button pad_layout presses: with nintendo, A shows as B and X as Y), playstation
-# (○ × △ □, L1 R1 L2 R2, Options and Share, on the button pad_layout presses: with nintendo, A shows as ○), or pc
+# (○ × △ □, L1 R1 L2 R2, Options and Share, on the button pad_layout presses: with nintendo, A shows as ○), pc
 # (the key or mouse button the keyboard defaults press each button with: E, Shift, Space, left click, Q, R, right
-# click, F, Tab, M, 1 to 4, W A S D, Ctrl, C, and the mouse for the right stick, whatever pad_layout). Read at start
-# (docs/controls.md, "Xbox and PlayStation button prompts", "PC button prompts").
-# prompts = nintendo
+# click, F, Tab, M, 1 to 4, W A S D, Ctrl, C, and the mouse for the right stick, whatever pad_layout), auto (picks the
+# static prompts matching the connected gamepad at start, or pc without one), or live (default on game 1.2.1 and 1.4.3:
+# switches prompts between keyboard/mouse, Xbox, PlayStation and Nintendo as you play, following live bind_ changes;
+# falls back to nintendo on 1.1.0).
+# Read at start (docs/controls.md, "Xbox and PlayStation button prompts", "PC button prompts").
+# prompts = live
 # Gamepad stick dead zone in percent of full deflection (0 to 50). Raise it for a stick that drifts: inside the circle
 # the stick reads centred, and the rest of its travel is scaled to start there.
 # stick_deadzone = 8
@@ -570,6 +592,9 @@
 # The keys of quick save and quick load: a key name of the bind_ lines below (f2-f7 f9 f12, letters, mouse buttons,
 # ...) or none; the Controls tab sets them by pressing the key. An unknown name is logged and the default is used.
 # Changes while the game runs.
+# While waiting for a quick save, let the next pad read check again if a disk commit is busy.
+# Set to 0 to wait for the commit on the reading thread instead. Read at the start of each quick save.
+# quicksave_poll = 1
 # quicksave_key = f6
 # quickload_key = f7
 # Exit to Desktop in the game's own menus, 1.4.3 only. 1: the System tab of the pause menu shows Exit to Desktop above
@@ -591,6 +616,10 @@
 # reads as a partial tilt only.
 # walk_key = lshift
 # walk_scale = 0.51
+# Toggle ZL for keyboard and mouse. Press a ZL binding (Z or right click by default) once to hold
+# ZL and again to release it. This also affects shielding and targeting. Switching to a gamepad,
+# opening settings or leaving the game window clears the hold. Gamepad triggers keep their usual behavior.
+# toggle_zl = 0
 # Free camera (game 1.4.3): 1 puts its hook in the game's camera update; 0, the default, runs the game's camera code
 # as shipped and the combo and key below do nothing. Read at start.
 # freecam_patch = 0

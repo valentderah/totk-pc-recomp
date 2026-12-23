@@ -219,7 +219,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_SCENE_UPSCALER_DESC] = "A temporal upscaler for the 3D scene: smoother edges and less shimmer, and in a mode below Native it draws "
                                     "the scene smaller and scales it up, which saves GPU time. NVIDIA DLSS needs an NVIDIA "
                                     "RTX GPU and " DLSS_FILE " next to " EXE_FILE "; AMD FSR 3.1 runs on any GPU; AMD FSR 4 "
-                                    "(Windows) needs a Radeon GPU AMD offers it for and " FFX_FILES " next to " EXE_FILE ". Off keeps "
+                                    "(Windows) needs a Radeon GPU AMD offers it for and " FFX_FILES " next to " EXE_FILE
+                                    "; Intel XeSS (Windows) needs libxess.dll next to " EXE_FILE ". Off keeps "
                                     "the game's own scaling and FXAA. The HUD is not touched; the upscaler and sharpness "
                                     "above still fit the game image to the window. Takes effect after a restart.",
     [UI_MENU_SCENE_UPSCALER_OFF] = "Off", [UI_MENU_SCENE_UPSCALER_DLSS] = "NVIDIA DLSS",
@@ -227,6 +228,10 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_GPU] = "FSR 4: not offered for this GPU",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_DLL] = "FSR 4: AMD's FSR libraries are missing",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_OS] = "FSR 4: Windows only",
+    [UI_MENU_SCENE_UPSCALER_XESS] = "Intel XeSS",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_GPU] = "XeSS: not offered for this GPU",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_DLL] = "XeSS: libxess.dll is missing",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_OS] = "XeSS: Windows only",
     [UI_MENU_SCENE_UPSCALER_NO_DLSS_GPU] = "DLSS: needs an NVIDIA RTX GPU",
     [UI_MENU_SCENE_UPSCALER_NO_DLSS_DLL] = "DLSS: " DLSS_FILE " is missing",
     [UI_MENU_FSR_SHARPNESS] = "FSR sharpness",
@@ -268,6 +273,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
                                   "window loses focus, as on the Switch when Home is pressed; a load interrupted that "
                                   "way can stop for good.",
 
+    [UI_MENU_SAVE_PROFILE] = "Save profile", [UI_MENU_PLAYER] = "Player %d",
+    [UI_MENU_SAVE_PROFILE_DESC] = "Each player has separate saves, quick saves and play time. Switching restarts the game.",
     [UI_MENU_PLAY_TIME] = "Play time",
     [UI_MENU_PLAY_TIME_DESC] = "Time in the game over all runs, counted while the game window has the focus and the game "
                                "draws frames. Kept in playtime.txt in the profile folder, next to the saves.",
@@ -340,6 +347,10 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Lower values make weak vibration stronger.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Trigger vibration (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Vibrates the triggers of an Xbox controller too.",
+    [UI_MENU_PERF_OVERLAY_PAD] = "Performance overlay shortcut",
+    [UI_MENU_PERF_OVERLAY_PAD_DEFAULT] = "Default (L3 + R3)",
+    [UI_MENU_PERF_OVERLAY_PAD_DESC] = "Default: press both stick clicks to cycle the overlay. Off: pass both clicks "
+                                     "through normally. F10 still cycles the overlay.",
     [UI_MENU_PAD_LAYOUT] = "Button layout",
     [UI_MENU_PAD_LAYOUT_DESC] = "Which button is A. Nintendo: the right one, as on a Switch. Xbox: the bottom one, as "
                                 "labelled on an Xbox controller (cross on a PlayStation controller). Automatic picks "
@@ -360,6 +371,7 @@ static const char *const text_en[UI_TEXT_COUNT] = {
                              "old prompt on screen.",
     [UI_MENU_PROMPTS_NINTENDO] = "Nintendo", [UI_MENU_PROMPTS_XBOX] = "Xbox",
     [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation", [UI_MENU_PROMPTS_PC] = "PC",
+    [UI_MENU_PROMPTS_AUTO] = "Automatic", [UI_MENU_PROMPTS_LIVE] = "Live (the device in use)",
     [UI_MENU_PROMPTS_MISSING] = "prompt files missing: run the setup again",
     [UI_MENU_PROMPTS_FAILED] = "prompt files damaged: run the setup again",
     [UI_MENU_PROMPTS_RESTART] = "prompts change after restart",
@@ -421,6 +433,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_WALK_KEY_DESC] = "Hold it to tilt the keyboard's sticks part of the way, so the keyboard walks instead of "
                               "runs. The walk scale sets how far. A controller and the mouse are not affected.",
     [UI_MENU_WALK_KEY_TAKEN] = "also %s",
+    [UI_MENU_TOGGLE_ZL] = "Toggle ZL",
+    [UI_MENU_TOGGLE_ZL_DESC] = "Press the keyboard or mouse binding for ZL once to hold it and again to release it. Gamepad controls stay the same.",
     [UI_MENU_WALK_SCALE] = "Walk scale",
     [UI_MENU_WALK_SCALE_DESC] = "The tilt the keyboard's sticks get while the walk key is held. Half is a walk, the "
                                 "full tilt a run.",
@@ -938,7 +952,8 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
                                     "рисует сцену меньше и увеличивает её, что экономит время видеокарты. NVIDIA DLSS "
                                     "нужна видеокарта NVIDIA RTX и " DLSS_FILE " рядом с " EXE_FILE "; AMD FSR 3.1 "
                                     "работает на любой видеокарте; AMD FSR 4 (Windows) нужна видеокарта Radeon, для "
-                                    "которой AMD его предлагает, и " FFX_FILES " рядом с " EXE_FILE ". «Выкл» оставляет собственное масштабирование игры и "
+                                    "которой AMD его предлагает, и " FFX_FILES " рядом с " EXE_FILE "; Intel XeSS (Windows) "
+                                    "требуется libxess.dll рядом с " EXE_FILE ". «Выкл» оставляет собственное масштабирование игры и "
                                     "FXAA. Интерфейс не затрагивается; масштабирование и резкость выше по-прежнему "
                                     "подгоняют изображение игры под окно. Действует после перезапуска.",
     [UI_MENU_SCENE_UPSCALER_OFF] = "Выкл", [UI_MENU_SCENE_UPSCALER_DLSS] = "NVIDIA DLSS",
@@ -946,6 +961,10 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_GPU] = "FSR 4: недоступен для этой видеокарты",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_DLL] = "FSR 4: нет библиотек FSR от AMD",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_OS] = "FSR 4: только Windows",
+    [UI_MENU_SCENE_UPSCALER_XESS] = "Intel XeSS",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_GPU] = "XeSS: недоступен для этой видеокарты",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_DLL] = "XeSS: нет библиотеки libxess.dll",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_OS] = "XeSS: только Windows",
     [UI_MENU_SCENE_UPSCALER_NO_DLSS_GPU] = "DLSS: нужна видеокарта NVIDIA RTX",
     [UI_MENU_SCENE_UPSCALER_NO_DLSS_DLL] = "DLSS: нет " DLSS_FILE,
     [UI_MENU_FSR_SHARPNESS] = "Резкость FSR",
@@ -986,6 +1005,8 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
                                   "когда окно теряет фокус, как на Switch при нажатии Home; прерванная так загрузка "
                                   "может остановиться насовсем.",
 
+    [UI_MENU_SAVE_PROFILE] = "Профиль сохранений", [UI_MENU_PLAYER] = "Игрок %d",
+    [UI_MENU_SAVE_PROFILE_DESC] = "У каждого игрока свои сохранения, быстрые сохранения и время игры. При смене профиля игра перезапустится.",
     [UI_MENU_PLAY_TIME] = "Время в игре",
     [UI_MENU_PLAY_TIME_DESC] = "Время в игре за все запуски. Считается, пока окно игры в фокусе и игра рисует кадры. "
                                "Хранится в playtime.txt в папке профиля, рядом с сохранениями.",
@@ -1057,6 +1078,10 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Чем ниже значение, тем сильнее слабая вибрация.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Вибрация триггеров (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Вибрация и в триггерах контроллера Xbox.",
+    [UI_MENU_PERF_OVERLAY_PAD] = "Сочетание оверлея производительности",
+    [UI_MENU_PERF_OVERLAY_PAD_DEFAULT] = "По умолчанию (L3 + R3)",
+    [UI_MENU_PERF_OVERLAY_PAD_DESC] = "По умолчанию: нажатие обоих стиков переключает оверлей. Выкл.: оба нажатия "
+                                     "передаются в игру как обычно. F10 по-прежнему переключает оверлей.",
     [UI_MENU_PAD_LAYOUT] = "Раскладка кнопок",
     [UI_MENU_PAD_LAYOUT_DESC] = "Какая кнопка работает как A. Nintendo: правая, как на Switch. Xbox: нижняя, как "
                                 "подписано на контроллере Xbox (крест на контроллере PlayStation). Автоматически: "
@@ -1077,6 +1102,7 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
                              "управления, на экране остаётся прежняя подсказка.",
     [UI_MENU_PROMPTS_NINTENDO] = "Nintendo", [UI_MENU_PROMPTS_XBOX] = "Xbox",
     [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation", [UI_MENU_PROMPTS_PC] = "PC",
+    [UI_MENU_PROMPTS_AUTO] = "Автоматически", [UI_MENU_PROMPTS_LIVE] = "Живые (текущее устройство)",
     [UI_MENU_PROMPTS_MISSING] = "нет файлов подсказок: запустите установку снова",
     [UI_MENU_PROMPTS_FAILED] = "файлы подсказок повреждены: запустите установку снова",
     [UI_MENU_PROMPTS_RESTART] = "подсказки сменятся после перезапуска",
@@ -1141,6 +1167,8 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_WALK_KEY_DESC] = "Удерживайте: стики клавиатуры отклоняются частично, и персонаж идёт, а не бежит. "
                               "Насколько — задаёт сила шага. Контроллер и мышь не затрагиваются.",
     [UI_MENU_WALK_KEY_TAKEN] = "также %s",
+    [UI_MENU_TOGGLE_ZL] = "Переключение ZL",
+    [UI_MENU_TOGGLE_ZL_DESC] = "Нажмите клавишу или кнопку мыши для ZL один раз, чтобы зажать ZL, и ещё раз, чтобы отпустить. Управление геймпадом не меняется.",
     [UI_MENU_WALK_SCALE] = "Сила шага",
     [UI_MENU_WALK_SCALE_DESC] = "Отклонение стиков клавиатуры при удержании клавиши шага. Половина — шаг, полное "
                                 "отклонение — бег.",
@@ -1490,6 +1518,8 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_TAB_SCREEN] = "Tela", [UI_MENU_TAB_GAME] = "Jogo", [UI_MENU_TAB_SOUND] = "Som",
     [UI_MENU_TAB_CONTROLS] = "Controles", [UI_MENU_TAB_AMIIBO] = "Amiibo", [UI_MENU_TAB_ADVANCED] = "Avançado",
     [UI_MENU_TAB_MODS] = "Mods",
+    [UI_MENU_SAVE_PROFILE] = "Perfil de salvamento", [UI_MENU_PLAYER] = "Jogador %d",
+    [UI_MENU_SAVE_PROFILE_DESC] = "Cada jogador tem seus próprios salvamentos, salvamentos rápidos e tempo de jogo. Trocar de perfil reinicia o jogo.",
     [UI_MENU_PLAY_TIME] = "Tempo de jogo",
     [UI_MENU_PLAY_TIME_DESC] = "Tempo no jogo somando todas as sessões, contado enquanto a janela do jogo está em foco e o "
                                "jogo desenha quadros. Fica em playtime.txt na pasta do perfil, junto dos saves.",
@@ -1666,6 +1696,10 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Valores menores deixam a vibração fraca mais forte.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Vibração dos gatilhos (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Também vibra os gatilhos de um controle de Xbox.",
+    [UI_MENU_PERF_OVERLAY_PAD] = "Atalho da sobreposição de desempenho",
+    [UI_MENU_PERF_OVERLAY_PAD_DEFAULT] = "Padrão (L3 + R3)",
+    [UI_MENU_PERF_OVERLAY_PAD_DESC] = "Padrão: apertar os dois analógicos alterna a sobreposição. Desligado: ambos os "
+                                     "cliques passam normalmente para o jogo. F10 continua alternando a sobreposição.",
     [UI_MENU_PAD_LAYOUT] = "Layout dos botões",
     [UI_MENU_PAD_LAYOUT_DESC] = "Qual botão é o A. Nintendo: o da direita, como no Switch. Xbox: o de baixo, como "
                                 "indicado no controle de Xbox (cruz no controle de PlayStation). Automático escolhe "
@@ -1972,6 +2006,8 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_PROMPTS_XBOX] = "Xbox",
     [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation",
     [UI_MENU_PROMPTS_PC] = "PC",
+    [UI_MENU_PROMPTS_AUTO] = "Automático",
+    [UI_MENU_PROMPTS_LIVE] = "Ao vivo (o dispositivo em uso)",
     [UI_MENU_MOUSE_MODE] = "Câmera com o mouse",
     [UI_MENU_MOUSE_MODE_DESC] = "Direta: a câmera gira o quanto o mouse se move, como num jogo de PC, sem zona morta nem curva do analógico. Emulação do analógico: o mouse age como o analógico direito.",
     [UI_MENU_MOUSE_STICK] = "Emulação do analógico",
@@ -2031,6 +2067,8 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_WALK_KEY_DESC] = "Segure para inclinar os analógicos do teclado só em parte, assim o teclado anda em vez "
                               "de correr. A intensidade do andar define quanto. Controle e mouse não são afetados.",
     [UI_MENU_WALK_KEY_TAKEN] = "também %s",
+    [UI_MENU_TOGGLE_ZL] = "Alternar ZL",
+    [UI_MENU_TOGGLE_ZL_DESC] = "Pressione a tecla ou o botão do mouse atribuído a ZL uma vez para segurar e outra para soltar. O controle continua igual.",
     [UI_MENU_WALK_SCALE] = "Intensidade do andar",
     [UI_MENU_WALK_SCALE_DESC] = "A inclinação dos analógicos do teclado enquanto a tecla de andar está segura. Metade "
                                 "é andar, a inclinação total é correr.",
@@ -2156,6 +2194,10 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_GPU] = "FSR 4: não oferecido para esta GPU",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_DLL] = "FSR 4: faltam as bibliotecas FSR da AMD",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_OS] = "FSR 4: só no Windows",
+    [UI_MENU_SCENE_UPSCALER_XESS] = "Intel XeSS",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_GPU] = "XeSS: não oferecido para esta GPU",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_DLL] = "XeSS: falta a biblioteca libxess.dll",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_OS] = "XeSS: só no Windows",
     [UI_MENU_SCENE_UPSCALER_NO_DLSS_GPU] = "DLSS: precisa de uma GPU NVIDIA RTX",
     [UI_MENU_SCENE_UPSCALER_NO_DLSS_DLL] = "DLSS: falta o " DLSS_FILE,
     [UI_MENU_FSR_SHARPNESS] = "Nitidez do FSR",
@@ -2258,6 +2300,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_TAB_AMIIBO] = "amiibo",
     [UI_MENU_TAB_ADVANCED] = "高级",
     [UI_MENU_TAB_MODS] = "模组",
+    [UI_MENU_SAVE_PROFILE] = "存档管理", [UI_MENU_PLAYER] = "玩家 %d",
+    [UI_MENU_SAVE_PROFILE_DESC] = "每位玩家的存档、快速存档和游戏时长互相独立。切换玩家会重启游戏。",
     [UI_MENU_PLAY_TIME] = "游戏时间",
     [UI_MENU_PLAY_TIME_DESC] = "所有运行累计的游戏时间，仅在游戏窗口处于焦点且游戏正在绘制画面时计时。"
                                "保存在配置文件夹的 playtime.txt 中，与存档放在一起。",
@@ -2462,6 +2506,9 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "数值越低，弱振动越强。",
     [UI_MENU_RUMBLE_TRIGGERS] = "扳机振动（Xbox）",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Xbox 手柄的扳机也会振动。",
+    [UI_MENU_PERF_OVERLAY_PAD] = "性能叠层快捷键",
+    [UI_MENU_PERF_OVERLAY_PAD_DEFAULT] = "默认 (L3 + R3)",
+    [UI_MENU_PERF_OVERLAY_PAD_DESC] = "默认：同时按下两个摇杆切换性能叠层。关：两个摇杆按键正常传递给游戏。F10 仍可切换叠层。",
     [UI_MENU_PAD_LAYOUT] = "按键布局",
     [UI_MENU_PAD_LAYOUT_DESC] = "哪个按键是 A。Nintendo：右侧按键，与 Switch 相同。Xbox：下方按键，"
                                 "与 Xbox 手柄上的标注一致（PlayStation 手柄上为叉键）。自动："
@@ -2829,6 +2876,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_PROMPTS_XBOX] = "Xbox",
     [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation",
     [UI_MENU_PROMPTS_PC] = "PC",
+    [UI_MENU_PROMPTS_AUTO] = "自动",
+    [UI_MENU_PROMPTS_LIVE] = "实时（当前使用的设备）",
     [UI_MENU_MOUSE_MODE] = "鼠标视角",
     [UI_MENU_MOUSE_MODE_DESC] = "直接：镜头按鼠标移动的距离转动，与电脑游戏相同，没有摇杆死区和响应曲线。摇杆模拟：鼠标相当于右摇杆。",
     [UI_MENU_MOUSE_STICK] = "摇杆模拟",
@@ -2883,6 +2932,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_WALK_KEY] = "步行键",
     [UI_MENU_WALK_KEY_DESC] = "按住时键盘模拟的摇杆只推到一部分，使键盘操作走路而不是奔跑。推动幅度由步行幅度决定。手柄和鼠标不受影响。",
     [UI_MENU_WALK_KEY_TAKEN] = "同时为 %s",
+    [UI_MENU_TOGGLE_ZL] = "切换 ZL",
+    [UI_MENU_TOGGLE_ZL_DESC] = "按一下绑定到 ZL 的键盘按键或鼠标按钮即可保持按住，再按一下松开。手柄操作不变。",
     [UI_MENU_WALK_SCALE] = "步行幅度",
     [UI_MENU_WALK_SCALE_DESC] = "按住步行键时键盘摇杆的推动幅度。一半为走路，推满为奔跑。",
     [UI_MENU_FREECAM] = "自由镜头",
@@ -2976,6 +3027,10 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_GPU] = "FSR 4：此显卡不提供",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_DLL] = "FSR 4：缺少 AMD 的 FSR 库",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_OS] = "FSR 4：仅限 Windows",
+    [UI_MENU_SCENE_UPSCALER_XESS] = "Intel XeSS",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_GPU] = "XeSS：此显卡不提供",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_DLL] = "XeSS：缺少 libxess.dll",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_OS] = "XeSS：仅限 Windows",
     [UI_MENU_SCENE_UPSCALER_NO_DLSS_GPU] = "DLSS：需要 NVIDIA RTX 显卡",
     [UI_MENU_SCENE_UPSCALER_NO_DLSS_DLL] = "DLSS：缺少 " DLSS_FILE,
     [UI_MENU_FSR_SHARPNESS] = "FSR 锐度",
@@ -3281,6 +3336,10 @@ static const char *const text_de[UI_TEXT_COUNT] = {
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_GPU] = "FSR 4: für diese GPU nicht angeboten",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_DLL] = "FSR 4: Die FSR-Bibliotheken von AMD fehlen",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_OS] = "FSR 4: nur unter Windows",
+    [UI_MENU_SCENE_UPSCALER_XESS] = "Intel XeSS",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_GPU] = "XeSS: für diese GPU nicht angeboten",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_DLL] = "XeSS: libxess.dll fehlt",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_OS] = "XeSS: nur unter Windows",
     [UI_MENU_FPS_LIMIT] = "Bildratenbegrenzung",
     [UI_MENU_FPS_LIMIT_DESC] = "Die höchste Bildrate, die das Spiel zeichnet. Über 60 ist experimentell und erfordert "
                                "„Spieltempo folgt der Uhr“.",
@@ -3329,6 +3388,8 @@ static const char *const text_de[UI_TEXT_COUNT] = {
                                   "und die Tastatur bleibt still, bis das Fenster wieder vorne ist. Aus: Es pausiert, "
                                   "wenn sein Fenster den Fokus verliert, wie auf der Switch beim Drücken von Home; "
                                   "ein so unterbrochener Ladevorgang kann dauerhaft hängen bleiben.",
+    [UI_MENU_SAVE_PROFILE] = "Speicherprofil", [UI_MENU_PLAYER] = "Spieler %d",
+    [UI_MENU_SAVE_PROFILE_DESC] = "Jeder Spieler hat eigene Spielstände, Schnellspeicherstände und Spielzeit. Ein Wechsel startet das Spiel neu.",
     [UI_MENU_PLAY_TIME] = "Spielzeit",
     [UI_MENU_PLAY_TIME_DESC] = "Zeit im Spiel über alle Sitzungen, gezählt, solange das Spielfenster den Fokus hat "
                                "und das Spiel Bilder zeichnet. Gespeichert in playtime.txt im Profilordner, neben den "
@@ -3412,6 +3473,10 @@ static const char *const text_de[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Niedrigere Werte verstärken schwache Vibration.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Trigger-Vibration (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Lässt auch die Trigger eines Xbox-Controllers vibrieren.",
+    [UI_MENU_PERF_OVERLAY_PAD] = "Leistungs-Overlay-Tastenkürzel",
+    [UI_MENU_PERF_OVERLAY_PAD_DEFAULT] = "Standard (L3 + R3)",
+    [UI_MENU_PERF_OVERLAY_PAD_DESC] = "Standard: Beide Stick-Klicks schalten das Overlay um. Aus: Beide Klicks werden "
+                                     "normal ans Spiel weitergegeben. F10 schaltet das Overlay weiterhin um.",
     [UI_MENU_PAD_LAYOUT] = "Tastenbelegung",
     [UI_MENU_PAD_LAYOUT_DESC] = "Welche Taste A ist. Nintendo: die rechte, wie auf der Switch. Xbox: die untere, wie "
                                 "auf einem Xbox-Controller beschriftet (Kreuz auf einem PlayStation-Controller). "
@@ -3437,6 +3502,8 @@ static const char *const text_de[UI_TEXT_COUNT] = {
     [UI_MENU_PROMPTS_XBOX] = "Xbox",
     [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation",
     [UI_MENU_PROMPTS_PC] = "PC",
+    [UI_MENU_PROMPTS_AUTO] = "Automatisch",
+    [UI_MENU_PROMPTS_LIVE] = "Live (das genutzte Gerät)",
     [UI_MENU_PROMPTS_MISSING] = "Symboldateien fehlen: Setup erneut ausführen",
     [UI_MENU_PROMPTS_FAILED] = "Symboldateien beschädigt: Setup erneut ausführen",
     [UI_MENU_PROMPTS_RESTART] = "Symbole ändern sich nach Neustart",
@@ -3532,6 +3599,8 @@ static const char *const text_de[UI_TEXT_COUNT] = {
                               "geht statt rennt. Der Geh-Anteil legt fest, wie weit. Controller und Maus sind nicht "
                               "betroffen.",
     [UI_MENU_WALK_KEY_TAKEN] = "auch %s",
+    [UI_MENU_TOGGLE_ZL] = "ZL umschalten",
+    [UI_MENU_TOGGLE_ZL_DESC] = "Die zugewiesene Tastatur- oder Maustaste einmal drücken, um ZL zu halten, und erneut, um loszulassen. Die Gamepad-Steuerung bleibt unverändert.",
     [UI_MENU_WALK_SCALE] = "Geh-Anteil",
     [UI_MENU_WALK_SCALE_DESC] = "Die Neigung der Tastatur-Sticks, solange die Gehen-Taste gehalten wird. Die Hälfte "
                                 "ist Gehen, volle Neigung Rennen.",
@@ -4256,6 +4325,10 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_GPU] = "FSR 4 : non proposé pour ce GPU",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_DLL] = "FSR 4 : les bibliothèques FSR d'AMD sont absentes",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_OS] = "FSR 4 : Windows uniquement",
+    [UI_MENU_SCENE_UPSCALER_XESS] = "Intel XeSS",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_GPU] = "XeSS : non proposé pour ce GPU",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_DLL] = "XeSS : la bibliothèque libxess.dll est absente",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_OS] = "XeSS : Windows uniquement",
     [UI_MENU_FPS_LIMIT] = "Limite d'images par seconde",
     [UI_MENU_FPS_LIMIT_DESC] = "Le nombre maximal d'images par seconde que dessine le jeu. Au-delà de 60, c'est "
                                "expérimental et demande « Vitesse du jeu selon l'horloge ».",
@@ -4303,6 +4376,8 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
                                   "et le clavier reste muet jusqu'au retour de la fenêtre au premier plan. Désactivé, "
                                   "il se met en pause quand sa fenêtre perd le focus, comme sur la Switch quand on "
                                   "appuie sur Home ; un chargement interrompu ainsi peut se bloquer définitivement.",
+    [UI_MENU_SAVE_PROFILE] = "Profil de sauvegarde", [UI_MENU_PLAYER] = "Joueur %d",
+    [UI_MENU_SAVE_PROFILE_DESC] = "Chaque joueur a ses propres sauvegardes, sauvegardes rapides et temps de jeu. Changer de profil relance le jeu.",
     [UI_MENU_PLAY_TIME] = "Temps de jeu",
     [UI_MENU_PLAY_TIME_DESC] = "Le temps passé dans le jeu sur toutes les sessions, compté tant que la fenêtre du jeu "
                                "a le focus et que le jeu dessine des images. Conservé dans playtime.txt dans le "
@@ -4388,6 +4463,10 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Des valeurs plus basses renforcent les vibrations faibles.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Vibration des gâchettes (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Fait aussi vibrer les gâchettes d'une manette Xbox.",
+    [UI_MENU_PERF_OVERLAY_PAD] = "Raccourci de l'overlay de performances",
+    [UI_MENU_PERF_OVERLAY_PAD_DEFAULT] = "Par défaut (L3 + R3)",
+    [UI_MENU_PERF_OVERLAY_PAD_DESC] = "Par défaut : appuyer sur les deux sticks fait défiler l'overlay. Désactivé : "
+                                     "les deux clics sont transmis au jeu normalement. F10 reste disponible.",
     [UI_MENU_PAD_LAYOUT] = "Disposition des boutons",
     [UI_MENU_PAD_LAYOUT_DESC] = "Quel bouton est A. Nintendo : celui de droite, comme sur une Switch. Xbox : celui du "
                                 "bas, comme indiqué sur une manette Xbox (croix sur une manette PlayStation). "
@@ -4413,6 +4492,8 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
     [UI_MENU_PROMPTS_XBOX] = "Xbox",
     [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation",
     [UI_MENU_PROMPTS_PC] = "PC",
+    [UI_MENU_PROMPTS_AUTO] = "Automatique",
+    [UI_MENU_PROMPTS_LIVE] = "En direct (l'appareil utilisé)",
     [UI_MENU_PROMPTS_MISSING] = "fichiers d'icônes manquants : relancez l'installation",
     [UI_MENU_PROMPTS_FAILED] = "fichiers d'icônes endommagés : relancez l'installation",
     [UI_MENU_PROMPTS_RESTART] = "les icônes changent après redémarrage",
@@ -4511,6 +4592,8 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
                               "marche au lieu de courir. Le facteur de marche fixe de combien. La manette et la "
                               "souris ne sont pas concernées.",
     [UI_MENU_WALK_KEY_TAKEN] = "aussi %s",
+    [UI_MENU_TOGGLE_ZL] = "Basculer ZL",
+    [UI_MENU_TOGGLE_ZL_DESC] = "Appuyez une fois sur la touche ou le bouton de souris associé à ZL pour maintenir ZL, puis à nouveau pour relâcher. La manette reste inchangée.",
     [UI_MENU_WALK_SCALE] = "Facteur de marche",
     [UI_MENU_WALK_SCALE_DESC] = "L'inclinaison des sticks du clavier pendant que la touche de marche est maintenue. "
                                 "La moitié est une marche, l'inclinaison complète une course.",
@@ -5246,6 +5329,10 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_GPU] = "FSR 4: no disponible para esta GPU",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_DLL] = "FSR 4: faltan las bibliotecas FSR de AMD",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_OS] = "FSR 4: solo en Windows",
+    [UI_MENU_SCENE_UPSCALER_XESS] = "Intel XeSS",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_GPU] = "XeSS: no disponible para esta GPU",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_DLL] = "XeSS: falta libxess.dll",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_OS] = "XeSS: solo en Windows",
     [UI_MENU_FPS_LIMIT] = "Límite de fotogramas",
     [UI_MENU_FPS_LIMIT_DESC] = "El máximo de fotogramas por segundo que dibuja el juego. Por encima de 60 es "
                                "experimental y requiere «Velocidad del juego según el reloj».",
@@ -5294,6 +5381,8 @@ static const char *const text_es[UI_TEXT_COUNT] = {
                                   "no responde hasta que la ventana vuelve al frente. No: se pausa cuando su ventana "
                                   "pierde el foco, como en Switch al pulsar Home; una carga interrumpida así puede "
                                   "quedarse bloqueada.",
+    [UI_MENU_SAVE_PROFILE] = "Perfil de guardado", [UI_MENU_PLAYER] = "Jugador %d",
+    [UI_MENU_SAVE_PROFILE_DESC] = "Cada jugador tiene sus propias partidas guardadas, guardados rápidos y tiempo de juego. Cambiar de perfil reinicia el juego.",
     [UI_MENU_PLAY_TIME] = "Tiempo de juego",
     [UI_MENU_PLAY_TIME_DESC] = "Tiempo en el juego en todas las sesiones, contado mientras la ventana del juego tiene "
                                "el foco y el juego dibuja fotogramas. Se guarda en playtime.txt en la carpeta del "
@@ -5376,6 +5465,10 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Los valores bajos refuerzan la vibración débil.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Vibración de gatillos (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Hace vibrar también los gatillos de un mando Xbox.",
+    [UI_MENU_PERF_OVERLAY_PAD] = "Atajo de la superposición de rendimiento",
+    [UI_MENU_PERF_OVERLAY_PAD_DEFAULT] = "Predeterminado (L3 + R3)",
+    [UI_MENU_PERF_OVERLAY_PAD_DESC] = "Predeterminado: pulsar ambos sticks alterna la superposición. No: ambos clics "
+                                     "llegan al juego normalmente. F10 sigue alternando la superposición.",
     [UI_MENU_PAD_LAYOUT] = "Distribución de botones",
     [UI_MENU_PAD_LAYOUT_DESC] = "Qué botón es A. Nintendo: el derecho, como en Switch. Xbox: el inferior, como está "
                                 "rotulado en un mando Xbox (cruz en un mando PlayStation). Automático elige Nintendo "
@@ -5400,6 +5493,8 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_MENU_PROMPTS_XBOX] = "Xbox",
     [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation",
     [UI_MENU_PROMPTS_PC] = "PC",
+    [UI_MENU_PROMPTS_AUTO] = "Automático",
+    [UI_MENU_PROMPTS_LIVE] = "En directo (el dispositivo en uso)",
     [UI_MENU_PROMPTS_MISSING] = "faltan archivos de iconos: vuelve a ejecutar el instalador",
     [UI_MENU_PROMPTS_FAILED] = "archivos de iconos dañados: vuelve a ejecutar el instalador",
     [UI_MENU_PROMPTS_RESTART] = "los iconos cambian tras reiniciar",
@@ -5495,6 +5590,8 @@ static const char *const text_es[UI_TEXT_COUNT] = {
                               "teclado camine en lugar de correr. La escala de caminar fija cuánto. El mando y el "
                               "ratón no se ven afectados.",
     [UI_MENU_WALK_KEY_TAKEN] = "también %s",
+    [UI_MENU_TOGGLE_ZL] = "Alternar ZL",
+    [UI_MENU_TOGGLE_ZL_DESC] = "Pulsa una vez la tecla o el botón del ratón asignado a ZL para mantenerlo pulsado y otra vez para soltarlo. El mando sigue igual.",
     [UI_MENU_WALK_SCALE] = "Escala de caminar",
     [UI_MENU_WALK_SCALE_DESC] = "La inclinación de los sticks del teclado mientras se mantiene la tecla de caminar. "
                                 "La mitad es caminar, la inclinación completa correr.",
@@ -6222,6 +6319,10 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_GPU] = "FSR 4: non disponibile per questa GPU",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_DLL] = "FSR 4: mancano le librerie FSR di AMD",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_OS] = "FSR 4: solo su Windows",
+    [UI_MENU_SCENE_UPSCALER_XESS] = "Intel XeSS",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_GPU] = "XeSS: non disponibile per questa GPU",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_DLL] = "XeSS: manca libxess.dll",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_OS] = "XeSS: solo su Windows",
     [UI_MENU_FPS_LIMIT] = "Limite fotogrammi",
     [UI_MENU_FPS_LIMIT_DESC] = "Il massimo di fotogrammi al secondo che il gioco disegna. Sopra 60 è sperimentale e "
                                "richiede «Velocità del gioco secondo l'orologio».",
@@ -6269,6 +6370,8 @@ static const char *const text_it[UI_TEXT_COUNT] = {
                                   "resta inattiva finché la finestra non torna in primo piano. No: si mette in pausa "
                                   "quando la finestra perde il focus, come su Switch premendo Home; un caricamento "
                                   "interrotto così può bloccarsi per sempre.",
+    [UI_MENU_SAVE_PROFILE] = "Profilo di salvataggio", [UI_MENU_PLAYER] = "Giocatore %d",
+    [UI_MENU_SAVE_PROFILE_DESC] = "Ogni giocatore ha i propri salvataggi, salvataggi rapidi e tempo di gioco. Il cambio di profilo riavvia il gioco.",
     [UI_MENU_PLAY_TIME] = "Tempo di gioco",
     [UI_MENU_PLAY_TIME_DESC] = "Tempo passato nel gioco in tutte le sessioni, contato mentre la finestra del gioco ha "
                                "il focus e il gioco disegna fotogrammi. Salvato in playtime.txt nella cartella del "
@@ -6353,6 +6456,10 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Valori più bassi rendono più forte la vibrazione debole.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Vibrazione dei grilletti (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Fa vibrare anche i grilletti di un controller Xbox.",
+    [UI_MENU_PERF_OVERLAY_PAD] = "Scorciatoia overlay prestazioni",
+    [UI_MENU_PERF_OVERLAY_PAD_DEFAULT] = "Predefinito (L3 + R3)",
+    [UI_MENU_PERF_OVERLAY_PAD_DESC] = "Predefinito: premi entrambe le levette per cambiare l'overlay. No: entrambi i "
+                                     "clic passano normalmente al gioco. F10 resta disponibile.",
     [UI_MENU_PAD_LAYOUT] = "Disposizione dei pulsanti",
     [UI_MENU_PAD_LAYOUT_DESC] = "Quale pulsante è A. Nintendo: quello a destra, come su Switch. Xbox: quello in "
                                 "basso, come indicato su un controller Xbox (croce su un controller PlayStation). "
@@ -6378,6 +6485,8 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_PROMPTS_XBOX] = "Xbox",
     [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation",
     [UI_MENU_PROMPTS_PC] = "PC",
+    [UI_MENU_PROMPTS_AUTO] = "Automatico",
+    [UI_MENU_PROMPTS_LIVE] = "In tempo reale (il dispositivo in uso)",
     [UI_MENU_PROMPTS_MISSING] = "file delle icone mancanti: esegui di nuovo l'installazione",
     [UI_MENU_PROMPTS_FAILED] = "file delle icone danneggiati: esegui di nuovo l'installazione",
     [UI_MENU_PROMPTS_RESTART] = "le icone cambiano dopo il riavvio",
@@ -6474,6 +6583,8 @@ static const char *const text_it[UI_TEXT_COUNT] = {
                               "tastiera cammina invece di correre. La scala di camminata stabilisce quanto. "
                               "Controller e mouse non sono coinvolti.",
     [UI_MENU_WALK_KEY_TAKEN] = "anche %s",
+    [UI_MENU_TOGGLE_ZL] = "Attiva/disattiva ZL",
+    [UI_MENU_TOGGLE_ZL_DESC] = "Premi il tasto della tastiera o del mouse assegnato a ZL per tenerlo premuto e premilo di nuovo per rilasciarlo. I comandi del controller restano invariati.",
     [UI_MENU_WALK_SCALE] = "Scala di camminata",
     [UI_MENU_WALK_SCALE_DESC] = "L'inclinazione delle levette della tastiera mentre il tasto camminata è premuto. "
                                 "Metà è camminare, l'inclinazione completa correre.",
@@ -7202,6 +7313,10 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_GPU] = "FSR 4: niet beschikbaar voor deze GPU",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_DLL] = "FSR 4: de FSR-bibliotheken van AMD ontbreken",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_OS] = "FSR 4: alleen op Windows",
+    [UI_MENU_SCENE_UPSCALER_XESS] = "Intel XeSS",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_GPU] = "XeSS: niet beschikbaar voor deze GPU",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_DLL] = "XeSS: libxess.dll ontbreekt",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_OS] = "XeSS: alleen op Windows",
     [UI_MENU_FPS_LIMIT] = "Beeldsnelheidslimiet",
     [UI_MENU_FPS_LIMIT_DESC] = "Het hoogste aantal beelden per seconde dat het spel tekent. Boven 60 is experimenteel "
                                "en vereist \"Spelsnelheid volgt de klok\".",
@@ -7249,6 +7364,8 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
                                   "toetsenbord blijft stil tot het venster weer voorop staat. Uit: het pauzeert als "
                                   "zijn venster de focus verliest, zoals op de Switch bij het indrukken van Home; een "
                                   "zo onderbroken laadactie kan voorgoed vastlopen.",
+    [UI_MENU_SAVE_PROFILE] = "Opslagprofiel", [UI_MENU_PLAYER] = "Speler %d",
+    [UI_MENU_SAVE_PROFILE_DESC] = "Elke speler heeft eigen opgeslagen spellen, snelle opslag en speeltijd. Bij het wisselen start het spel opnieuw.",
     [UI_MENU_PLAY_TIME] = "Speeltijd",
     [UI_MENU_PLAY_TIME_DESC] = "Tijd in het spel over alle sessies, geteld zolang het spelvenster de focus heeft en "
                                "het spel beelden tekent. Bewaard in playtime.txt in de profielmap, naast de "
@@ -7328,6 +7445,10 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Lagere waarden maken zwak trillen sterker.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Triggertrilling (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Laat ook de triggers van een Xbox-controller trillen.",
+    [UI_MENU_PERF_OVERLAY_PAD] = "Sneltoets prestatie-overlay",
+    [UI_MENU_PERF_OVERLAY_PAD_DEFAULT] = "Standaard (L3 + R3)",
+    [UI_MENU_PERF_OVERLAY_PAD_DESC] = "Standaard: beide stick-klikken schakelen de overlay. Uit: beide klikken gaan "
+                                     "normaal naar het spel. F10 blijft beschikbaar.",
     [UI_MENU_PAD_LAYOUT] = "Knopindeling",
     [UI_MENU_PAD_LAYOUT_DESC] = "Welke knop A is. Nintendo: de rechter, zoals op een Switch. Xbox: de onderste, zoals "
                                 "gelabeld op een Xbox-controller (kruis op een PlayStation-controller). Automatisch "
@@ -7352,6 +7473,8 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
     [UI_MENU_PROMPTS_XBOX] = "Xbox",
     [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation",
     [UI_MENU_PROMPTS_PC] = "PC",
+    [UI_MENU_PROMPTS_AUTO] = "Automatisch",
+    [UI_MENU_PROMPTS_LIVE] = "Live (het gebruikte apparaat)",
     [UI_MENU_PROMPTS_MISSING] = "symboolbestanden ontbreken: voer de installatie opnieuw uit",
     [UI_MENU_PROMPTS_FAILED] = "symboolbestanden beschadigd: voer de installatie opnieuw uit",
     [UI_MENU_PROMPTS_RESTART] = "symbolen veranderen na herstart",
@@ -7444,6 +7567,8 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
                               "zodat het toetsenbord loopt in plaats van rent. De loopschaal bepaalt hoeveel. "
                               "Controller en muis worden niet beïnvloed.",
     [UI_MENU_WALK_KEY_TAKEN] = "ook %s",
+    [UI_MENU_TOGGLE_ZL] = "ZL in- en uitschakelen",
+    [UI_MENU_TOGGLE_ZL_DESC] = "Druk één keer op de toets of muisknop voor ZL om ZL vast te houden en nogmaals om los te laten. De controller blijft hetzelfde werken.",
     [UI_MENU_WALK_SCALE] = "Loopschaal",
     [UI_MENU_WALK_SCALE_DESC] = "De kanteling van de toetsenbordsticks zolang de looptoets wordt ingedrukt. De helft "
                                 "is lopen, volledig kantelen rennen.",
@@ -8119,6 +8244,10 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_GPU] = "FSR 4: この GPU では利用できません",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_DLL] = "FSR 4: AMD の FSR ライブラリがありません",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_OS] = "FSR 4: Windows のみ",
+    [UI_MENU_SCENE_UPSCALER_XESS] = "Intel XeSS",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_GPU] = "XeSS: この GPU では利用できません",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_DLL] = "XeSS: libxess.dll がありません",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_OS] = "XeSS: Windows のみ",
     [UI_MENU_FPS_LIMIT] = "フレームレート上限",
     [UI_MENU_FPS_LIMIT_DESC] = "ゲームが描く 1 秒あたりの最大フレーム数です。60 を超える設定は実験的で、「ゲーム速度を時計に合わせる」が必要です。",
     [UI_MENU_FPS_30] = "30 FPS",
@@ -8157,6 +8286,8 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_ASSUME_FOCUS] = "フォーカスがなくても動かす",
     [UI_MENU_ASSUME_FOCUS_DESC] = "オン (既定) では、別のウィンドウにいる間もゲームは動き続け、ウィンドウが前面に戻るまでキーボードは反応しません。オフでは、Switch で HOME "
                                   "ボタンを押したときのように、ウィンドウがフォーカスを失うと一時停止します。この方法で中断された読み込みは止まったままになることがあります。",
+    [UI_MENU_SAVE_PROFILE] = "セーブプロフィール", [UI_MENU_PLAYER] = "プレイヤー %d",
+    [UI_MENU_SAVE_PROFILE_DESC] = "セーブデータ、クイックセーブ、プレイ時間はプレイヤーごとに記録されます。切り替えるとゲームが再起動します。",
     [UI_MENU_PLAY_TIME] = "プレイ時間",
     [UI_MENU_PLAY_TIME_DESC] = "すべての起動を合計したゲーム内の時間です。ゲームウィンドウにフォーカスがあり、ゲームがフレームを描いている間だけ数えます。プロファイルフォルダーの "
                                "playtime.txt (セーブデータと同じ場所) に保存されます。",
@@ -8223,6 +8354,9 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "値を下げると弱い振動が強くなります。",
     [UI_MENU_RUMBLE_TRIGGERS] = "トリガーの振動 (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Xbox コントローラーのトリガーも振動させます。",
+    [UI_MENU_PERF_OVERLAY_PAD] = "パフォーマンスオーバーレイのショートカット",
+    [UI_MENU_PERF_OVERLAY_PAD_DEFAULT] = "既定 (L3 + R3)",
+    [UI_MENU_PERF_OVERLAY_PAD_DESC] = "既定：両スティック押し込みでオーバーレイを切り替えます。オフ：両方ともゲームへそのまま渡します。F10 は引き続き使えます。",
     [UI_MENU_PAD_LAYOUT] = "ボタン配置",
     [UI_MENU_PAD_LAYOUT_DESC] = "どのボタンを A にするかです。Nintendo: Switch と同じく右のボタン。Xbox: Xbox コントローラーの表記どおり下のボタン "
                                 "(PlayStation コントローラーでは ×)。自動は、Nintendo 表記のコントローラーには Nintendo を、それ以外には Xbox "
@@ -8242,6 +8376,8 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_PROMPTS_XBOX] = "Xbox",
     [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation",
     [UI_MENU_PROMPTS_PC] = "PC",
+    [UI_MENU_PROMPTS_AUTO] = "自動",
+    [UI_MENU_PROMPTS_LIVE] = "ライブ（使用中のデバイス）",
     [UI_MENU_PROMPTS_MISSING] = "ボタン表示のファイルがありません: セットアップを再実行してください",
     [UI_MENU_PROMPTS_FAILED] = "ボタン表示のファイルが壊れています: セットアップを再実行してください",
     [UI_MENU_PROMPTS_RESTART] = "表示は再起動後に変わります",
@@ -8314,6 +8450,8 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_WALK_KEY] = "歩きキー",
     [UI_MENU_WALK_KEY_DESC] = "押している間、キーボードのスティック入力を途中までだけ傾け、走らずに歩くようにします。どれだけ傾けるかは歩きの度合いで決めます。コントローラーとマウスには影響しません。",
     [UI_MENU_WALK_KEY_TAKEN] = "%s にも割り当て",
+    [UI_MENU_TOGGLE_ZL] = "ZLの切り替え",
+    [UI_MENU_TOGGLE_ZL_DESC] = "ZLに割り当てたキーまたはマウスボタンを1回押すと押したままになり、もう1回押すと解除されます。コントローラーの操作は変わりません。",
     [UI_MENU_WALK_SCALE] = "歩きの度合い",
     [UI_MENU_WALK_SCALE_DESC] = "歩きキーを押している間のキーボードのスティックの傾きです。半分で歩き、いっぱいで走りです。",
     [UI_MENU_FREECAM] = "フリーカメラ",
@@ -8931,6 +9069,10 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_GPU] = "FSR 4: 이 GPU에서는 제공되지 않음",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_DLL] = "FSR 4: AMD FSR 라이브러리가 없음",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_OS] = "FSR 4: Windows 전용",
+    [UI_MENU_SCENE_UPSCALER_XESS] = "Intel XeSS",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_GPU] = "XeSS: 이 GPU에서는 제공되지 않음",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_DLL] = "XeSS: libxess.dll이 없음",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_OS] = "XeSS: Windows 전용",
     [UI_MENU_FPS_LIMIT] = "프레임 속도 제한",
     [UI_MENU_FPS_LIMIT_DESC] = "게임이 초당 그리는 최대 프레임 수입니다. 60을 넘는 설정은 실험적이며 '게임 속도를 시계에 맞추기'가 필요합니다.",
     [UI_MENU_FPS_30] = "30 FPS",
@@ -8970,6 +9112,8 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_ASSUME_FOCUS] = "포커스 없이도 실행",
     [UI_MENU_ASSUME_FOCUS_DESC] = "켜면(기본값) 다른 창에 있는 동안에도 게임이 계속 실행되며, 창이 다시 앞으로 올 때까지 키보드는 반응하지 않습니다. 끄면 Switch에서 "
                                   "HOME 버튼을 누른 것처럼 창이 포커스를 잃을 때 일시 정지합니다. 이렇게 중단된 로딩은 멈춘 채로 남을 수 있습니다.",
+    [UI_MENU_SAVE_PROFILE] = "저장 프로필", [UI_MENU_PLAYER] = "플레이어 %d",
+    [UI_MENU_SAVE_PROFILE_DESC] = "플레이어마다 저장 데이터, 빠른 저장, 플레이 시간이 따로 기록됩니다. 전환하면 게임이 다시 시작됩니다.",
     [UI_MENU_PLAY_TIME] = "플레이 시간",
     [UI_MENU_PLAY_TIME_DESC] = "모든 실행에 걸친 게임 시간으로, 게임 창에 포커스가 있고 게임이 프레임을 그리는 동안 셉니다. 프로필 폴더의 저장 데이터 옆 playtime.txt에 "
                                "보관됩니다.",
@@ -9035,6 +9179,9 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "값을 낮추면 약한 진동이 강해집니다.",
     [UI_MENU_RUMBLE_TRIGGERS] = "트리거 진동 (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Xbox 컨트롤러의 트리거도 진동시킵니다.",
+    [UI_MENU_PERF_OVERLAY_PAD] = "성능 오버레이 단축키",
+    [UI_MENU_PERF_OVERLAY_PAD_DEFAULT] = "기본값 (L3 + R3)",
+    [UI_MENU_PERF_OVERLAY_PAD_DESC] = "기본값: 양쪽 스틱을 눌러 오버레이를 전환합니다. 끄기: 두 클릭 모두 게임에 그대로 전달합니다. F10은 계속 사용할 수 있습니다.",
     [UI_MENU_PAD_LAYOUT] = "버튼 배치",
     [UI_MENU_PAD_LAYOUT_DESC] = "어느 버튼을 A로 할지입니다. Nintendo: Switch처럼 오른쪽 버튼. Xbox: Xbox 컨트롤러 표기대로 아래 버튼(PlayStation "
                                 "컨트롤러에서는 ×). 자동은 Nintendo 표기 컨트롤러에는 Nintendo를, 그 외에는 Xbox를 고릅니다. 게임의 버튼 표시에 어느 컨트롤러를 "
@@ -9054,6 +9201,8 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_PROMPTS_XBOX] = "Xbox",
     [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation",
     [UI_MENU_PROMPTS_PC] = "PC",
+    [UI_MENU_PROMPTS_AUTO] = "자동",
+    [UI_MENU_PROMPTS_LIVE] = "실시간 (사용 중인 기기)",
     [UI_MENU_PROMPTS_MISSING] = "버튼 표시 파일이 없습니다: 설치를 다시 실행하세요",
     [UI_MENU_PROMPTS_FAILED] = "버튼 표시 파일이 손상되었습니다: 설치를 다시 실행하세요",
     [UI_MENU_PROMPTS_RESTART] = "표시는 재시작 후 바뀝니다",
@@ -9126,6 +9275,8 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_WALK_KEY] = "걷기 키",
     [UI_MENU_WALK_KEY_DESC] = "누르고 있는 동안 키보드 스틱 입력을 일부만 기울여 뛰지 않고 걷게 합니다. 얼마나 기울일지는 걷기 정도로 정합니다. 컨트롤러와 마우스에는 영향이 없습니다.",
     [UI_MENU_WALK_KEY_TAKEN] = "%s에도 지정됨",
+    [UI_MENU_TOGGLE_ZL] = "ZL 전환",
+    [UI_MENU_TOGGLE_ZL_DESC] = "ZL에 지정한 키나 마우스 버튼을 한 번 누르면 누른 상태가 유지되고 다시 누르면 해제됩니다. 게임패드 조작은 바뀌지 않습니다.",
     [UI_MENU_WALK_SCALE] = "걷기 정도",
     [UI_MENU_WALK_SCALE_DESC] = "걷기 키를 누르고 있는 동안 키보드 스틱의 기울기입니다. 절반이면 걷기, 끝까지면 달리기입니다.",
     [UI_MENU_FREECAM] = "자유 카메라",
@@ -9733,6 +9884,10 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_GPU] = "FSR 4: không hỗ trợ GPU này",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_DLL] = "FSR 4: thiếu thư viện FSR của AMD",
     [UI_MENU_SCENE_UPSCALER_NO_FSR4_OS] = "FSR 4: chỉ trên Windows",
+    [UI_MENU_SCENE_UPSCALER_XESS] = "Intel XeSS",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_GPU] = "XeSS: không hỗ trợ GPU này",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_DLL] = "XeSS: thiếu libxess.dll",
+    [UI_MENU_SCENE_UPSCALER_NO_XESS_OS] = "XeSS: chỉ trên Windows",
 
     [UI_MENU_FPS_LIMIT] = "Giới hạn tốc độ khung hình",
     [UI_MENU_FPS_LIMIT_DESC] = "Số khung hình tối đa mỗi giây game vẽ. Trên 60 là thử nghiệm và cần bật Tốc độ game theo "
@@ -9768,6 +9923,8 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
                                   "sổ game lên trước lại. Tắt: game tạm dừng khi cửa sổ mất focus, như trên Switch khi nhấn "
                                   "Home; lần tải bị ngắt theo cách đó có thể dừng hẳn.",
 
+    [UI_MENU_SAVE_PROFILE] = "Hồ sơ lưu game", [UI_MENU_PLAYER] = "Người chơi %d",
+    [UI_MENU_SAVE_PROFILE_DESC] = "Mỗi người chơi có bản lưu, bản lưu nhanh và thời gian chơi riêng. Đổi hồ sơ sẽ khởi động lại trò chơi.",
     [UI_MENU_PLAY_TIME] = "Thời gian chơi",
     [UI_MENU_PLAY_TIME_DESC] = "Thời gian trong game qua mọi lần chạy, chỉ tính khi cửa sổ game có focus và game đang vẽ "
                                "khung hình. Lưu trong playtime.txt ở thư mục hồ sơ, cạnh các tệp save.",
@@ -9836,6 +9993,10 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Giá trị thấp hơn làm rung yếu mạnh lên.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Rung cò (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Rung cả các cò của tay cầm Xbox.",
+    [UI_MENU_PERF_OVERLAY_PAD] = "Phím tắt lớp phủ hiệu năng",
+    [UI_MENU_PERF_OVERLAY_PAD_DEFAULT] = "Mặc định (L3 + R3)",
+    [UI_MENU_PERF_OVERLAY_PAD_DESC] = "Mặc định: nhấn cả hai cần analog để chuyển lớp phủ. Tắt: truyền cả hai thao tác "
+                                     "nhấn vào game bình thường. F10 vẫn chuyển lớp phủ.",
     [UI_MENU_PAD_LAYOUT] = "Bố cục nút",
     [UI_MENU_PAD_LAYOUT_DESC] = "Nút nào là A. Nintendo: nút bên phải, như trên Switch. Xbox: nút phía dưới, như ghi trên tay "
                                 "cầm Xbox (dấu X trên tay cầm PlayStation). Tự động chọn Nintendo cho tay cầm có nhãn "
@@ -9855,6 +10016,7 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
                              "tượng cũ trên màn hình.",
     [UI_MENU_PROMPTS_NINTENDO] = "Nintendo", [UI_MENU_PROMPTS_XBOX] = "Xbox",
     [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation", [UI_MENU_PROMPTS_PC] = "PC",
+    [UI_MENU_PROMPTS_AUTO] = "Tự động", [UI_MENU_PROMPTS_LIVE] = "Trực tiếp (thiết bị đang dùng)",
     [UI_MENU_PROMPTS_MISSING] = "thiếu tệp biểu tượng: hãy chạy lại trình cài đặt",
     [UI_MENU_PROMPTS_FAILED] = "tệp biểu tượng bị hỏng: hãy chạy lại trình cài đặt",
     [UI_MENU_PROMPTS_RESTART] = "biểu tượng đổi sau khi khởi động lại",
@@ -9915,6 +10077,8 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
     [UI_MENU_WALK_KEY_DESC] = "Giữ nó để nghiêng các cần của bàn phím một phần, để bàn phím đi bộ thay vì chạy. Tỷ lệ đi bộ "
                               "đặt độ nghiêng. Tay cầm và chuột không bị ảnh hưởng.",
     [UI_MENU_WALK_KEY_TAKEN] = "cũng là %s",
+    [UI_MENU_TOGGLE_ZL] = "Bật/tắt ZL",
+    [UI_MENU_TOGGLE_ZL_DESC] = "Nhấn phím hoặc nút chuột được gán cho ZL một lần để giữ, nhấn lần nữa để nhả. Cách dùng tay cầm không đổi.",
     [UI_MENU_WALK_SCALE] = "Tỷ lệ đi bộ",
     [UI_MENU_WALK_SCALE_DESC] = "Độ nghiêng của các cần bàn phím khi giữ phím đi bộ. Một nửa là đi bộ, nghiêng hết là chạy.",
     [UI_MENU_FREECAM] = "Camera tự do",
