@@ -100,7 +100,9 @@ uint32_t fs_save_commits(char *slot, size_t cap);          // commits that chang
                                                            // (slot_00 ...) the last one wrote first
 // Nonblocking snapshot for a pad read. Returns 0 while busy and leaves both outputs untouched.
 int fs_save_try_commits(uint32_t *count, char *slot, size_t cap);
-int fs_save_copy_slot(const char *slot, const char *dst);  // a folder of the newest save copied to dst (replaced)
+// Quick save owns dst and the dst.new/dst.old siblings. 0 on success; recover before checking dst for quick load.
+int fs_save_recover_slot(const char *dst);                 // restores the previous complete copy after interruption
+int fs_save_copy_slot(const char *slot, const char *dst);  // copies and publishes a folder of the newest save
 void fs_save_read_from(const char *dir);                   // quick load: reads of save:/slot_NN/<file> open dir/<file>
                                                            // while dir is set; NULL ends it
 int fs_save_read_from_hits(void);                          // opens redirected since the last fs_save_read_from(dir)
