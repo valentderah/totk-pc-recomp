@@ -43,6 +43,8 @@ _Static_assert(sizeof(nvn_mapping_t) == 0x28, "NVNmappingRequest stride");
 
 const pool_t *nvn_pool_find(uint64_t addr, uint64_t len);  // GPU-visible pool holding [addr, addr+len], NULL if none
 uint64_t nvn_new_serial(void);                             // next tex_t / prog_t serial, from 1
+// Upload a 256x144 RGBA8 preview image into a bounded NVN texture pool slot (0..15). Returns pool slot ID, 0 on error.
+uint32_t nvn_save_preview_upload(unsigned cache_slot, const void *rgba_256x144);
 // TOTK_SYNC_AHEAD (nvn_api_core.c): nvnQueuePresentTexture notes the newest fence at each present; the newest
 // previous-frame value the game was told is done although it may not be (0: none). The back end's shadow copies
 // wait for it or are queued for the GPU (vk_sync.c prologue), so the GPU never reads CPU writes the game made under

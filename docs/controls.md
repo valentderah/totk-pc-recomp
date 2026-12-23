@@ -392,3 +392,19 @@ seconds, to check that no frame waits for it.
 ## RenderDoc capture (blocked)
 
 `TOTK_RDOC=<frame>[,...]` (`runtime/rdoc_win.c`; `TOTK_RDOC_DIR`, `TOTK_RDOC_DLL`) loads RenderDoc before `vkCreateInstance`. RenderDoc hides `VK_EXT_external_memory_host`, which guest pool imports need (`runtime/vk_memory.c`); without it the back end gives CPU-visible pools shadow storage, as on any GPU without the extension (`vk_no_host_import`). Captures on that path are untested.
+
+## Manual save history (1.4.3)
+
+F1 → Game → Save history lists manual saves by local time, newest first. During normal play, select a time and
+confirm Load. Unsaved progress is lost. The game reads the archived slot through quick load even when the quick
+save keys are disabled. The manual slot and rotating autosaves stay in place. Enable **Keep manual save history** in F1 → Game to archive
+new manual saves. It defaults to off. Switching it off stops new copies and leaves history available.
+
+When enabled at startup the port also archives the current manual slot. It keeps distinct copies under
+`<profile>/manual-history/` without automatic pruning. Back up this folder along with the save folder.
+When `native_save_history = 1` (off by default, opt-in via F1 → Game → Show history in Load screen), archived manual
+saves also appear inside the game's native Load screen (both Pause → System → Load and Title → Continue) with native
+scrolling, scrollbar, metadata and thumbnails, while F1 → Game → Save history stays available. See
+[docs/systems/load_save.md](systems/load_save.md) for the 1.4.3 layouts, patch sites, and invariants.
+An archive error leaves the game's save transaction intact. For a scripted test on a disposable profile,
+append `@5000 HISTORY` to a copy of `tools/input/load_save.txt` to load the latest checkpoint without confirmation.

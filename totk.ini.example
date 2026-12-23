@@ -708,6 +708,12 @@
 # textures at a quarter of it.
 # tex_heap_extra_mb = 0
 
+[gameplay]
+# Archive manual saves without a size limit (about 3 MB each). Off keeps existing copies.
+# manual_save_history = 0
+# Opt-in: show archived manual saves inside the game's own Load screen (1.4.3).
+# native_save_history = 0
+
 [files]
 # Developer overlay: a folder with RomFS files and a manifest.tsv (tools/make_romfs_patches.py format). Players put
 # their mods into the mods folder instead ([mods]). Default: none.
