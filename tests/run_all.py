@@ -58,6 +58,7 @@ TESTS = {
     'profile_lock_check': ('.venv', 'cc', ['--cc', '<cc>'], 'checks profile exclusion across real OS processes'),
     'check_isa_test':           ('.venv', None, [], ''),
     'build_command_test':       ('.venv', 'ninja', [], 'checks command arguments through Ninja'),
+    'hostcheck_test':           ('.venv-py314', None, [], ''),
     'compile_budget_test':      ('.venv', None, [], ''),
     'extract_skip_base_romfs_test': ('.venv-py314', None, [], ''),
     'perf_summary_test':        ('.venv', None, [], ''),
