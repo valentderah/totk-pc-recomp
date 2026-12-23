@@ -2588,8 +2588,27 @@ static volatile int64_t vt_pages, vt_skipped, vt_mismatch, vt_race, vt_late_wb; 
 
 static void mirror_mode(int discrete, int host_import) {
     const char *e = cfg_value("TOTK_MEMORY");
-    int mode = discrete ? 1 : 0;   // 0 import, 1 mirror, 2 verify
-    const char *why = discrete ? "auto, discrete gpu" : "auto, uma";
+    // AMD integrated GPUs on native Windows with at least 12 GiB of memory get the mirrors too: with them the game's
+    // frame wait can run a frame ahead (nvn_api_core.c sync_mode refuses that on imported memory). A Radeon 680M gained
+    // 5-27% at 1080p, render scale 50, for 560-700 MiB more of the process's memory. Below 12 GiB they stay on import:
+    // a pool refused a mirror for room (mirror_fits) stays imported while the frame wait still runs ahead, and nothing
+    // guards the GPU's vertex, index and storage reads of imported memory; with the old path such a machine never gets
+    // there. Intel integrated GPUs stay on import: the mirror uploads cost 4-6 ms of replay a frame there and brought
+    // hundreds of long frames (UHD 770, UHD 750). Linux is left out: there shadow storage already lets the frame wait
+    // run ahead, and the mirrors gained nothing on the same 680M under RADV (Mesa 26.2.4, -3 to +1%).
+    int amd_uma = 0;
+#ifdef _WIN32
+    if (!discrete && vk_caps.amd && !plat_is_wine()) {
+        float used_mb, total_mb, proc_mb;
+        plat_mem_info(&used_mb, &total_mb, &proc_mb);
+        amd_uma = total_mb >= 12 * 1024.f;
+        if (!amd_uma && strcmp(e, "auto") == 0)
+            rt_log("mem: AMD integrated GPU with %.0f MiB of memory, below 12 GiB: import (memory = mirror forces mirrors)",
+                   total_mb);
+    }
+#endif
+    int mode = discrete || amd_uma ? 1 : 0;   // 0 import, 1 mirror, 2 verify
+    const char *why = discrete ? "auto, discrete gpu" : amd_uma ? "auto, amd integrated gpu on windows" : "auto, uma";
     if (strcmp(e, "auto")) {
         if (!strcmp(e, "import")) mode = 0, why = "TOTK_MEMORY=import";
         else if (!strcmp(e, "mirror")) mode = 1, why = "TOTK_MEMORY=mirror";
