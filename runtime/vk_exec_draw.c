@@ -6944,6 +6944,157 @@ static int mo_prev_cached(int index, const p_bind_buf *u, VkDescriptorBufferInfo
     return r;
 }
 
+// ---- last frame's blocks by identity (vk_mvid.h)
+// TOTK_MVPREV_ID (default 0, read once; "ab" alternates): 1 takes last frame's bones, c6 and place blocks from the draw
+// that showed the same object last frame, whatever their values: a horse's legs and a rider's head turn 60-120 degrees
+// between two drawn frames, which mo_similar refuses, and those parts kept the camera's motion (frame generation drew
+// them twice, #1689). A pair seen MVID_SURE times is taken as it is, up to MO_ID_JUMP units a frame (nothing in the
+// game moves faster: 480 m/s at 30 fps; what jumped further was another object's copy or a teleport); a newer one
+// must also pass mo_similar. Without an answer the draw takes the lookup by address and values, as with 0.
+// TOTK_MVPREV_ID_LOG=1 (test): counts what identity, mo_similar and the address rule say of each other, with 0 too.
+#include "vk_mvid.h"
+#define MO_ID_JUMP 16.0f
+static Mvid mo_ids;   // under mo_lock, as MO
+static const int8_t mo_id_bank[MVID_BANKS] = {5, 6, 7};
+static struct {
+    uint64_t draws, res[MVID_RESULTS], unsure, unsure_ok, jump, gone;
+    // per bank and how the address rule found its copy (side, nearer): [identity: none, agrees, differs][mo_similar]
+    uint64_t x[MVID_BANKS][2][3][2];
+    uint64_t dist[MVID_BANKS][3][8];   // translation change of the address rule's copy, by the same identity verdict
+    uint64_t idist[MVID_BANKS][8];     // and of identity's own sure pairs
+    int samples;
+} MI;
+
+static int mo_id_log(void) {
+    static int on = -1;
+    if (on < 0) on = rt_knob("MVPREV_ID_LOG", "0") != 0;
+    return on;
+}
+
+// How far the translation of a block's first 3x4 matrix moved; a value that is no number counts as infinitely far.
+static float mo_moved(const uint8_t *cur, const uint8_t *old) {
+    float x[12], y[12];
+    memcpy(x, cur, sizeof x), memcpy(y, old, sizeof y);
+    float a = x[3] - y[3], b = x[7] - y[7], c = x[11] - y[11], d = sqrtf(a * a + b * b + c * c);
+    return d < INFINITY ? d : INFINITY;
+}
+static int mo_dist_bin(float d) {
+    static const float lim[7] = {0.01f, 1, 4, 16, 30, 300, 1000};
+    int i = 0;
+    while (i < 7 && !(d < lim[i])) i++;
+    return i;
+}
+
+static void mo_id_measure(VkExec *ex, uint32_t banks, int r, uint32_t turns, const uint64_t prev[MVID_BANKS]) {
+    MI.draws++, MI.res[r]++;
+    int sure = r == MVID_SELF || (r == MVID_PAIR && turns >= MVID_SURE);
+    for (int i = 0; i < MVID_BANKS; i++) {
+        const p_bind_buf *u = &ex->ubo[NVN_STAGE_VS][mo_id_bank[i] - 3];
+        uint64_t n = u->size < LIM.ubo_max ? u->size : LIM.ubo_max, pa;
+        int how, ch;
+        if (!(banks >> mo_id_bank[i] & 1) || !u->addr || n < 48) continue;
+        const uint8_t *cur = vk_usnap_bytes(u->addr, n), *old;
+        VkDescriptorBufferInfo bi;
+        if (!cur) continue;
+        float d = -1;
+        if (sure && prev[i] != u->addr && vk_usnap_prev(prev[i], n, LIM.ubo_align, &bi, &old))
+            d = mo_moved(cur, old), MI.idist[i][mo_dist_bin(d)]++;
+        if (d >= 16 && MI.samples < 60) {   // what is a sure pair that jumps: a place, or something else?
+            float x[12], y[12];
+            memcpy(x, cur, sizeof x), memcpy(y, old, sizeof y);
+            MI.samples++;
+            rt_log("mvid: c%d %#llx <- %#llx size %#llx banks %#x turns %u moved %g: now [%g %g %g %g | %g %g %g %g | %g %g %g %g] "
+                   "last [%g %g %g %g | %g %g %g %g | %g %g %g %g]", mo_id_bank[i], (unsigned long long)u->addr,
+                   (unsigned long long)prev[i], (unsigned long long)u->size, banks, turns, d, x[0], x[1], x[2], x[3], x[4], x[5],
+                   x[6], x[7], x[8], x[9], x[10], x[11], y[0], y[1], y[2], y[3], y[4], y[5], y[6], y[7], y[8], y[9], y[10], y[11]);
+        }
+        if (!vk_mvprev_find(mo_id_bank[i] - 3, u->addr, u->size, &pa, &how) || how == MVPREV_SELF) continue;
+        if (!vk_usnap_prev(pa, n, LIM.ubo_align, &bi, &old)) continue;
+        int v = !sure ? 0 : prev[i] == pa ? 1 : 2;
+        MI.x[i][how == MVPREV_NEARER][v][mo_similar(cur, old, n, &ch)]++;
+        MI.dist[i][v][mo_dist_bin(mo_moved(cur, old))]++;
+    }
+}
+
+static void mo_id_summary(void) {
+    if (!mo_id_log() || !MI.draws) return;
+    rt_log("mvid: %llu draws looked up: no candidate %llu, new draw %llu, unmoved %llu, only one %llu, known pair %llu, "
+           "ambiguous %llu; too new to be sure %llu (values agree %llu), jumped %llu, not in the snapshot %llu; notes lost %llu",
+           (unsigned long long)MI.draws, (unsigned long long)MI.res[MVID_NONE], (unsigned long long)MI.res[MVID_NEW_DRAW],
+           (unsigned long long)MI.res[MVID_SELF], (unsigned long long)MI.res[MVID_ONLY], (unsigned long long)MI.res[MVID_PAIR],
+           (unsigned long long)MI.res[MVID_AMBIG], (unsigned long long)MI.unsure, (unsigned long long)MI.unsure_ok,
+           (unsigned long long)MI.jump, (unsigned long long)MI.gone, (unsigned long long)mo_ids.lost);
+    static const char *const verdict[3] = {"unknown", "same object", "another object"};
+    for (int i = 0; i < MVID_BANKS; i++) {
+        for (int h = 0; h < 2; h++) {
+            const uint64_t (*x)[2] = MI.x[i][h];
+            if (!(x[0][0] | x[0][1] | x[1][0] | x[1][1] | x[2][0] | x[2][1])) continue;
+            rt_log("mvid: c%d %s: values refused/taken: same object %llu/%llu, another object %llu/%llu, unknown %llu/%llu",
+                   mo_id_bank[i], h ? "nearer of two" : "one neighbour", (unsigned long long)x[1][0], (unsigned long long)x[1][1],
+                   (unsigned long long)x[2][0], (unsigned long long)x[2][1], (unsigned long long)x[0][0], (unsigned long long)x[0][1]);
+        }
+        for (int v = 0; v < 4; v++) {
+            const uint64_t *q = v < 3 ? MI.dist[i][v] : MI.idist[i];
+            uint64_t t = 0;
+            for (int k = 0; k < 8; k++) t += q[k];
+            if (t) rt_log("mvid: c%d moved (%s): <0.01 %llu, <1 %llu, <4 %llu, <16 %llu, <30 %llu, <300 %llu, <1000 %llu, more %llu",
+                          mo_id_bank[i], v < 3 ? verdict[v] : "identity's sure pairs", (unsigned long long)q[0], (unsigned long long)q[1],
+                          (unsigned long long)q[2], (unsigned long long)q[3], (unsigned long long)q[4], (unsigned long long)q[5],
+                          (unsigned long long)q[6], (unsigned long long)q[7]);
+        }
+    }
+}
+
+// The draw's identity: its shader, mesh and index range. Vertex stream 0 only: the others may hold what an earlier draw
+// bound.
+static void mo_id_note(VkExec *ex, const p_draw_idx *d, uint32_t banks, uint32_t frame, uint64_t *draw, uint64_t a[MVID_BANKS],
+                       uint64_t step[MVID_BANKS]) {
+    uint64_t h = mvid_mix((uintptr_t)ex->draw->B.st.vs, ex->vbuf[0].address);
+    h = mvid_mix(h, d->ibuf), h = mvid_mix(h, (uint64_t)(uint32_t)d->count << 32 | (uint32_t)d->base_vertex);
+    *draw = mvid_mix(h, (uint64_t)(uint32_t)d->prim << 8 | (uint32_t)d->itype);
+    for (int i = 0; i < MVID_BANKS; i++) {
+        const p_bind_buf *u = &ex->ubo[NVN_STAGE_VS][mo_id_bank[i] - 3];
+        int on = banks >> mo_id_bank[i] & 1 && u->addr && u->size;
+        a[i] = on ? u->addr : 0, step[i] = on ? (u->size + 255) & ~(uint64_t)255 : 0;
+    }
+    mvid_note(&mo_ids, frame, *draw, a);
+}
+
+// Last frame's object blocks of a noted draw into prevb. 0: no safe answer (nothing written); else the banks found, and
+// the changed ones into *moving.
+static uint32_t mo_id_blocks(VkExec *ex, uint32_t banks, uint32_t frame, uint64_t draw, const uint64_t a[MVID_BANKS],
+                             const uint64_t step[MVID_BANKS], int use, VkDescriptorBufferInfo prevb[17], int *moving) {
+    uint64_t prev[MVID_BANKS] = {0};
+    uint32_t turns, have = 0;
+    int r = mvid_pick(&mo_ids, frame, draw, a, step, prev, &turns), chg = 0;
+    if (mo_id_log()) mo_id_measure(ex, banks, r, turns, prev);
+    if (!use || (r != MVID_SELF && r != MVID_ONLY && r != MVID_PAIR)) return 0;
+    int sure = r == MVID_SELF || (r == MVID_PAIR && turns >= MVID_SURE);
+    MI.unsure += !sure;
+    VkDescriptorBufferInfo out[MVID_BANKS];
+    for (int i = 0; i < MVID_BANKS; i++) {   // all of them or none: bones of one frame with a place of another tear
+        if (!a[i]) continue;
+        const p_bind_buf *u = &ex->ubo[NVN_STAGE_VS][mo_id_bank[i] - 3];
+        uint64_t n = u->size < LIM.ubo_max ? u->size : LIM.ubo_max;
+        const uint8_t *old, *cur;
+        int ch;
+        have |= 1u << mo_id_bank[i];
+        if (prev[i] == a[i]) {
+            if (!vk_usnap_find(a[i], n, UINT32_MAX, LIM.ubo_align, &out[i], NULL)) return MI.gone++, 0;
+            continue;
+        }
+        if (!vk_usnap_prev(prev[i], n, LIM.ubo_align, &out[i], &old) || !(cur = vk_usnap_bytes(a[i], n))) return MI.gone++, 0;
+        if (!sure && !mo_similar(cur, old, n, &ch)) return 0;
+        if (n >= 48 && !(mo_moved(cur, old) <= MO_ID_JUMP)) return MI.jump++, 0;
+        if (memcmp(cur, old, n)) chg |= 1 << mo_id_bank[i];
+    }
+    MI.unsure_ok += !sure;
+    for (int i = 0; i < MVID_BANKS; i++)
+        if (a[i]) prevb[mo_id_bank[i]] = out[i];
+    *moving |= chg;
+    return have;
+}
+
 static void mvobj_draw_(VkExec *ex, const p_draw_idx *d, VkBuffer ib, VkDeviceSize ib_off, uint64_t t0) {
     VkExecDraw *D = ex->draw;
     mvobj_banks(ex);
@@ -7036,6 +7187,12 @@ static void mvobj_draw_(VkExec *ex, const p_draw_idx *d, VkBuffer ib, VkDeviceSi
     // 16 bytes an entry, read for every candidate; the blocks of a moving one are kept apart (memo_b)
     static struct { uint64_t key; uint32_t frame, moving; } memo[8192];
     static struct { VkDescriptorBufferInfo b[17]; uint32_t have; } memo_b[8192];
+    static uint8_t memo_id[8192];   // TOTK_MVPREV_ID: identity had no answer; the object's next part may have one
+    static int id_knob = -1;
+    if (id_knob < 0) id_knob = rt_knob("MVPREV_ID", "0");
+    int id_use = RT_KNOB_ON(id_knob) != 0, id_on = id_knob || mo_id_log();
+    uint64_t id_draw = 0, id_a[MVID_BANKS], id_step[MVID_BANKS];
+    if (id_on) mo_id_note(ex, d, banks, (uint32_t)frame, &id_draw, id_a, id_step);
     uint64_t key = banks;
     for (int b = 3; b <= 16; b++)
         if (banks >> b & 1 && b != 4) key = (key ^ ex->ubo[NVN_STAGE_VS][b - 3].addr) * 0x100000001b3ull;
@@ -7046,7 +7203,7 @@ static void mvobj_draw_(VkExec *ex, const p_draw_idx *d, VkBuffer ib, VkDeviceSi
     uint64_t own = !addr_slot ? 0 : banks >> 7 & 1 ? vu[4].addr : banks >> 5 & 1 ? vu[2].addr : banks >> 6 & 1 ? vu[3].addr : 0;
     uint32_t mi = own ? vk_mv_slot(own) & 8191 : (uint32_t)(key * 0xff51afd7ed558ccdull >> 51);
     uint32_t have = 0;
-    if (memo[mi].frame == (uint32_t)frame && memo[mi].key == key) {
+    if (memo[mi].frame == (uint32_t)frame && memo[mi].key == key && !(id_use && memo_id[mi])) {
         if (!memo[mi].moving) {
             if (t0) MO.ns_still += kern_now_ns() - tp;
             return (void)MO.still++;
@@ -7055,8 +7212,10 @@ static void mvobj_draw_(VkExec *ex, const p_draw_idx *d, VkBuffer ib, VkDeviceSi
     } else {
         MO.misses++;
         int moving = 0;
+        if (id_on) have = mo_id_blocks(ex, banks, (uint32_t)frame, id_draw, id_a, id_step, id_use, prevb, &moving);
+        memo_id[mi] = id_use && !have;
         for (int b = 3; b <= 16; b++) {
-            if (!(banks >> b & 1) || b == 4) continue;
+            if (!(banks >> b & 1) || b == 4 || have >> b & 1) continue;
             const p_bind_buf *u = &ex->ubo[NVN_STAGE_VS][b - 3];
             int changed;
             if (u->addr && u->size && mo_prev_cached(b - 3, u, &prevb[b], &changed))
@@ -7234,6 +7393,7 @@ int vk_mvobj_execute(VkExec *ex, uint64_t cam, VkImageView mv, VkImageView depth
                    (unsigned long long)MO.storage, (unsigned long long)MO.no_fs, (unsigned long long)MO.other_cam,
                    (unsigned long long)MO.no_solid);
     }
+    if (frames % 600 == 0) mo_id_summary();
     if (frames % 600 == 0 && MO.pv_cmp)
         rt_log("vk_exec: per-object motion last-frame copies against the neighbour copies: %llu compared, %llu differ",
                (unsigned long long)MO.pv_cmp, (unsigned long long)MO.pv_diff);
