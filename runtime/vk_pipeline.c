@@ -48,7 +48,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "adreno_terrain_spv.h"
 #include "cfg.h"
 #include "gfx.h"
 #include "host.h"
@@ -91,7 +90,7 @@ static struct {
     uint32_t spv_mark;                 // nonzero: the value of the constant make_module adds (spirv_mark)
     int f_logic_op, f_depth_clamp, f_fill_non_solid, f_dual_src;
     int pv_last;                       // provokingVertexLast enabled: NVN's default is the last vertex
-    int adreno_terrain;                // pass Depths terrain triangles through a geometry stage
+    int adreno_terrain;                // pass cave and Depths ground triangles through a geometry stage
     VkShaderStageFlags sg32_stages;    // stages that accept requiredSubgroupSize = 32 (0: not available)
     VkDynamicState dyn[32];
     uint32_t n_dyn;
@@ -1650,20 +1649,97 @@ static uint32_t vs_union_missing(const VkPipeState *s, GfxShaderIo fin[32]) {
     return missing;
 }
 
-// Adreno X1-85 on Windows (148.0, 178.0 and 183.0) drops whole triangles from both depth and colour
-// with the Depths' close terrain material. The vertex positions are correct. Passing the same vertices
-// through a geometry stage restores coverage without changing the game's texture samples. Match the
-// terrain pointer (vk_exec_draw.c ubo_ptr), G-buffer outputs and the six vec4s the stage passes through.
-static int adreno_terrain(const GKey *k) {
+// SPIR-V of a geometry stage that passes each triangle on unchanged: gl_Position and the vec4 varyings whose Locations
+// are in mask, vertex by vertex, so a flat input still comes from the provoking vertex. Written here because the stage
+// must read exactly what both neighbours share. Its input block is the vertex stage's after spirv_fixup removed the
+// unused CullDistance. malloc'd, *words long.
+static uint32_t *triangle_pass_spirv(uint32_t mask, uint64_t *words) {
+    enum { T_VOID = 1, T_FN, T_FLOAT, T_VEC4, T_UINT, T_INT, U_8, U_3, T_CLIP, T_VERT, T_VERTS, T_VEC4S, T_OUT, P_VERTS,
+           P_VEC4S, P_OUT, P_IN_VEC4, P_OUT_VEC4, V_GL_IN, V_GL_OUT, F_MAIN, L_BODY, I_0, I_1, I_2, V_IN,
+           V_OUT = V_IN + 32, FREE = V_OUT + 32 };
+    enum { SC_INPUT = 1, BI_POSITION = 0, BI_POINT_SIZE = 1, BI_CLIP_DISTANCE = 3, DEC_BLOCK = 2 };
+    uint32_t *o = malloc(2048 * sizeof *o), n = 0, id = FREE;   // all 32 varyings take 1,942 words
+    if (!o) return NULL;
+#define PUT(...) do { const uint32_t w_[] = {__VA_ARGS__}; memcpy(o + n, w_, sizeof w_), n += sizeof w_ / sizeof *w_; } while (0)
+#define OP(code, ...) do { uint32_t at_ = n++; PUT(__VA_ARGS__); o[at_] = (n - at_) << 16 | (uint32_t)(code); } while (0)
+#define OP0(code) (o[n++] = 1u << 16 | (code))
+#define EACH(l) for (uint32_t l = 0; l < 32; l++) if (mask >> l & 1)
+    PUT(0x07230203, 0x00010300, 0, 0, 0);
+    OP(17, 2);                                                         // OpCapability Geometry
+    OP(17, 32);                                                        // ClipDistance
+    OP(14, 0, 1);                                                      // OpMemoryModel Logical GLSL450
+    uint32_t ep = n++;
+    PUT(3, F_MAIN, 0x6e69616d, 0, V_GL_IN, V_GL_OUT);                  // Geometry "main"
+    EACH(l) PUT(V_IN + l, V_OUT + l);
+    o[ep] = (n - ep) << 16 | SPV_OP_ENTRY_POINT;
+    OP(16, F_MAIN, 22); OP(16, F_MAIN, 0, 1); OP(16, F_MAIN, 29); OP(16, F_MAIN, 26, 3);   // Triangles, Invocations 1,
+                                                                       // OutputTriangleStrip, OutputVertices 3
+    OP(SPV_OP_DECORATE, T_VERT, DEC_BLOCK); OP(SPV_OP_DECORATE, T_OUT, DEC_BLOCK);
+    OP(72, T_VERT, 0, SPV_DEC_BUILTIN, BI_POSITION); OP(72, T_VERT, 1, SPV_DEC_BUILTIN, BI_POINT_SIZE);   // member
+    OP(72, T_VERT, 2, SPV_DEC_BUILTIN, BI_CLIP_DISTANCE); OP(72, T_OUT, 0, SPV_DEC_BUILTIN, BI_POSITION);
+    EACH(l) { OP(SPV_OP_DECORATE, V_IN + l, SPV_DEC_LOCATION, l); OP(SPV_OP_DECORATE, V_OUT + l, SPV_DEC_LOCATION, l); }
+    OP(19, T_VOID); OP(33, T_FN, T_VOID); OP(SPV_OP_TYPE_FLOAT, T_FLOAT, 32); OP(SPV_OP_TYPE_VECTOR, T_VEC4, T_FLOAT, 4);
+    OP(SPV_OP_TYPE_INT, T_UINT, 32, 0); OP(SPV_OP_TYPE_INT, T_INT, 32, 1);
+    OP(SPV_OP_CONSTANT, T_UINT, U_8, 8); OP(SPV_OP_CONSTANT, T_UINT, U_3, 3);
+    for (uint32_t i = 0; i < 3; i++) OP(SPV_OP_CONSTANT, T_INT, I_0 + i, i);
+    OP(28, T_CLIP, T_FLOAT, U_8); OP(30, T_VERT, T_VEC4, T_FLOAT, T_CLIP); OP(28, T_VERTS, T_VERT, U_3);   // array, struct
+    OP(28, T_VEC4S, T_VEC4, U_3); OP(30, T_OUT, T_VEC4);
+    OP(SPV_OP_TYPE_POINTER, P_VERTS, SC_INPUT, T_VERTS); OP(SPV_OP_TYPE_POINTER, P_VEC4S, SC_INPUT, T_VEC4S);
+    OP(SPV_OP_TYPE_POINTER, P_IN_VEC4, SC_INPUT, T_VEC4); OP(SPV_OP_TYPE_POINTER, P_OUT, SPV_SC_OUTPUT, T_OUT);
+    OP(SPV_OP_TYPE_POINTER, P_OUT_VEC4, SPV_SC_OUTPUT, T_VEC4);
+    OP(SPV_OP_VARIABLE, P_VERTS, V_GL_IN, SC_INPUT); OP(SPV_OP_VARIABLE, P_OUT, V_GL_OUT, SPV_SC_OUTPUT);
+    EACH(l) { OP(SPV_OP_VARIABLE, P_VEC4S, V_IN + l, SC_INPUT); OP(SPV_OP_VARIABLE, P_OUT_VEC4, V_OUT + l, SPV_SC_OUTPUT); }
+    OP(SPV_OP_FUNCTION, T_VOID, F_MAIN, 0, T_FN); OP(248, L_BODY);     // OpLabel
+    for (uint32_t v = I_0; v <= I_2; v++) {
+        uint32_t src = id++, val = id++, dst = id++;
+        OP(65, P_IN_VEC4, src, V_GL_IN, v, I_0); OP(61, T_VEC4, val, src);   // OpAccessChain, OpLoad
+        OP(65, P_OUT_VEC4, dst, V_GL_OUT, I_0); OP(62, dst, val);      // OpStore
+        EACH(l) {
+            src = id++, val = id++;
+            OP(65, P_IN_VEC4, src, V_IN + l, v); OP(61, T_VEC4, val, src); OP(62, V_OUT + l, val);
+        }
+        OP0(218);                                                      // OpEmitVertex
+    }
+    OP0(219), OP0(253), OP0(56);                                       // OpEndPrimitive, OpReturn, OpFunctionEnd
+#undef EACH
+#undef OP0
+#undef OP
+#undef PUT
+    o[3] = id;
+    *words = n;
+    return o;
+}
+
+// Qualcomm's Windows driver (148.0, 178.0 and 183.0 on the Adreno X1-85) drops triangles of the game's cave and Depths
+// ground meshes from both depth and colour: single ones in the Depths, whole walls and floors of a cave from frame to
+// frame while the camera stands still. The vertex positions are correct, and the same draws come out whole when any
+// draw of their pass has a geometry stage, so these get one that changes nothing (triangle_pass_spirv). They are the
+// pairs with fragment outputs 1, 3 and 7 whose vertex shader reads uniform blocks c6, c15 and c16: eight of the about
+// 19,500 pairs in the shader archives of 1.1.0, 1.2.1 and 1.4.3 each, all from Shader/cave, cave_variations and
+// cave_quadmesh. The stage drops built-ins other than the position; these vertex shaders write only that and the point
+// size. Returns the Locations the stage passes on, 0 for no stage.
+static uint32_t adreno_terrain(const GKey *k) {
     if (!P.adreno_terrain || k->topo_class != 2 || !k->fs || gfx_shader_outputs(k->fs, NULL) != 0x8a) return 0;
     const GfxShaderRes *r;
-    if (gfx_shader_resources(k->vs, GFX_RES_SSBO, &r) != 1 || r->cbuf_slot != 6 || r->handle != 0) return 0;
+    uint32_t banks = 0, want = 1u << 6 | 1u << 15 | 1u << 16;
+    for (int i = 0, n = gfx_shader_resources(k->vs, GFX_RES_UBO, &r); i < n; i++)
+        if (r[i].slot >= 0 && r[i].slot < 32) banks |= 1u << r[i].slot;
+    if ((banks & want) != want) return 0;
     GfxShaderIo out[32], in[32];
-    if (gfx_shader_outputs(k->vs, out) != 0x3f || gfx_shader_inputs(k->fs, in) != 0x3f) return 0;
-    for (int i = 0; i < 6; i++)
+    uint32_t have = gfx_shader_outputs(k->vs, out), need = gfx_shader_inputs(k->fs, in);
+    if (!need || need & ~have) return 0;
+    // A Location counts against the per-vertex limits by its number, four components each; gl_Position is one more vec4.
+    uint32_t span = 4 * (32 - (uint32_t)__builtin_clz(need)) + 4;
+    uint32_t total = 3 * (4 * (uint32_t)__builtin_popcount(need) + 4);
+    for (int i = 0; i < 32; i++) {
+        if (!(need >> i & 1)) continue;
         if (out[i].packed || out[i].type != GFX_TYPE_FLOAT || out[i].comps != 4 ||
             in[i].packed || in[i].type != GFX_TYPE_FLOAT || in[i].comps != 4) return 0;
-    return 1;
+    }
+    const VkPhysicalDeviceLimits *lim = &vk_ctx()->props.limits;
+    if (span > lim->maxGeometryInputComponents || span > lim->maxGeometryOutputComponents ||
+        total > lim->maxGeometryTotalOutputComponents) return 0;
+    return need;
 }
 
 static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Layout *l, uint32_t fs_off) {
@@ -1716,8 +1792,12 @@ static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Lay
     VkPipeline pipe = VK_NULL_HANDLE;
     if (!vm || (s->fs && !fm)) goto out;
 
-    if (adreno_terrain(k)) {
-        gm = make_module(adreno_terrain_spv, sizeof adreno_terrain_spv / sizeof *adreno_terrain_spv);
+    uint32_t pass = adreno_terrain(k);
+    if (pass) {
+        uint64_t gw = 0;
+        uint32_t *gcode = triangle_pass_spirv(pass, &gw);
+        if (gcode) gm = make_module(gcode, gw);
+        free(gcode);
         if (!gm) goto out;
         LOG_ONCE("vk_pipeline: Qualcomm terrain geometry pass-through on (TOTK_ADRENO_TERRAIN=0 turns it off)");
     }
