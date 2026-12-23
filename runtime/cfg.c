@@ -274,6 +274,7 @@ static const char *const known[] = {
     "MVOBJ_EXEC",
     "MVOBJ_NOC4",
     "MVOBJ_ONLY",
+    "MVOBJ_SURFACE",
     "MVOBJ_TIMES",
     "MVPREV_CHECK",
     "MVPREV_GROW",

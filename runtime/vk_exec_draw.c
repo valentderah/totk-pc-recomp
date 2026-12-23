@@ -6467,8 +6467,11 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
 #include "vk_mvobj_fs.h"
 static const char MO_FS_RES[] = "{\"key\":\"mvobj\",\"stage\":\"ps\",\"notes\":[],\"cbufs\":[{\"binding\":1,\"slot\":3}],"
                                 "\"sbufs\":[],\"textures\":[],\"images\":[]}";
+// the variant that reads the solid scene's depth: a combined 2D texture at binding 2 (mo_desc puts the copy there)
+static const char MO_FS_SOLID_RES[] = "{\"key\":\"mvobj\",\"stage\":\"ps\",\"notes\":[],\"cbufs\":[{\"binding\":1,\"slot\":3}],"
+                                      "\"sbufs\":[],\"textures\":[{\"binding\":2,\"type\":4,\"handle\":8}],\"images\":[]}";
 static struct {
-    const GfxShader *fs[16];     // per input Location
+    const GfxShader *fs[2][16];  // without and with the solid depth, per input Location
     int failed;
     uint64_t cand, still, draws, nodata, building, ran, dropped;
     uint64_t ns_check, ns_rec, n_rec, ns_emit, ns_still;
@@ -6476,6 +6479,7 @@ static struct {
     uint64_t why[5];             // nodata by cause: camera, bones, place, bones copy, place copy
     uint64_t no_out, storage, no_fs;   // variant without the extra output, with storage resources; no fs
     uint64_t other_cam;          // listed draws left out: their camera block is not the scene camera
+    uint64_t no_solid;           // lists dropped: the copy they were made to read was made again or not taken
     uint64_t lk[14][5];          // last-frame lookups per binding index: none, self, side, nearer, refused (another object)
     uint64_t pv_cmp, pv_diff;    // TOTK_MVPREV_CHECK: last-frame copies compared with this snapshot's neighbour, differing
     uint64_t e_draws, e_pipe, e_dyn, e_push, e_pushw, e_sets, e_vb, e_setw, e_setreuse;   // emitted commands (summary)
@@ -6515,6 +6519,8 @@ static struct {
     uint64_t vgen;
     float sup_in[SUP_IN];        // the support buffer last filled for the list and its inputs
     VkDescriptorBufferInfo sup;
+    uint32_t solid_gen;          // the copy the list reads (vk_dlaa_solid_depth), 0: none
+    VkDescriptorImageInfo solid;
     float par_in[4];             // the fragment shader's parameters last written and their inputs
     VkDescriptorBufferInfo par;
     VkDescriptorSetLayout aset_layout[2];   // the last allocated set per set number, with its descriptors
@@ -6564,19 +6570,22 @@ static void mo_begin(VkExec *ex, uint64_t frame) {
     MQ.frame = frame, MQ.fence = ex->fence, MQ.depth_fmt = ex->depth.format;
     memset(MQ.vin, 0, sizeof MQ.vin);
     MQ.vgen = 0, MQ.sup.buffer = MQ.par.buffer = VK_NULL_HANDLE;
+    MQ.solid_gen = vk_dlaa_solid_depth(&MQ.solid);
     memset(MQ.aset, 0, sizeof MQ.aset);
 }
 
-static const GfxShader *mo_fs(int loc) {
+static const GfxShader *mo_fs(int loc, int solid) {
     if (loc < 0 || loc >= 16) return NULL;
-    if (!MO.fs[loc]) {
-        uint32_t w[sizeof mvobj_fs_spv / 4];
-        memcpy(w, mvobj_fs_spv, sizeof w);
-        w[MVOBJ_FS_LOCATION_WORD] = (uint32_t)loc;
-        MO.fs[loc] = gfx_shader_own(w, sizeof w / 4, MO_FS_RES);
-        if (!MO.fs[loc]) MO.failed = 1, rt_log("vk_exec: the per-object motion fragment shader is malformed: off");
+    const GfxShader **fs = &MO.fs[solid][loc];
+    if (!*fs) {
+        uint32_t w[sizeof mvobj_fs_solid_spv / 4];   // the larger of the two
+        size_t bytes = solid ? sizeof mvobj_fs_solid_spv : sizeof mvobj_fs_spv;
+        memcpy(w, solid ? mvobj_fs_solid_spv : mvobj_fs_spv, bytes);
+        w[solid ? MVOBJ_FS_SOLID_LOCATION_WORD : MVOBJ_FS_LOCATION_WORD] = (uint32_t)loc;
+        *fs = gfx_shader_own(w, bytes / 4, solid ? MO_FS_SOLID_RES : MO_FS_RES);
+        if (!*fs) MO.failed = 1, rt_log("vk_exec: the per-object motion fragment shader is malformed: off");
     }
-    return MO.fs[loc];
+    return *fs;
 }
 
 // The write of binding b from its packed descriptors.
@@ -6627,6 +6636,8 @@ static int mo_desc(VkExec *ex, const VkPipeInfo *info, MoDraw *q) {
             for (uint32_t k = 0; k < cnt; k++) o[k].buffer = ubo_info(ex, st, r->slot + (int)k);
         } else if (b->kind == GFX_RES_SSBO && !(r->flags & 1)) {   // read only: instance data of foliage and such
             for (uint32_t k = 0; k < cnt; k++) o[k].buffer = ssbo_info(ex, st, r, 0);
+        } else if (b->kind == GFX_RES_TEX && st == NVN_STAGE_FS) {   // the motion shader's only texture
+            o->image = MQ.solid;
         } else if (b->kind == GFX_RES_TEX && b->type != VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER) {
             int locked = 0;   // tex_info takes the texture lock for the lookups that need it
             for (uint32_t k = 0; k < cnt; k++) {
@@ -7046,7 +7057,7 @@ static void mvobj_draw_(VkExec *ex, const p_draw_idx *d, VkBuffer ib, VkDeviceSi
         MO.storage++;
         return;
     }
-    const GfxShader *fs = mo_fs(31 - __builtin_clz(extra));
+    const GfxShader *fs = mo_fs(31 - __builtin_clz(extra), MQ.solid_gen != 0);
     if (!fs) {
         MO.no_fs++;
         return;
@@ -7149,7 +7160,7 @@ static void mvobj_draw_(VkExec *ex, const p_draw_idx *d, VkBuffer ib, VkDeviceSi
 }
 
 int vk_mvobj_execute(VkExec *ex, uint64_t cam, VkImageView mv, VkImageView depth, VkFormat depth_fmt, uint32_t w,
-                     uint32_t h) {
+                     uint32_t h, uint32_t solid_gen) {
     static uint64_t frames;
     if (++frames % 60 == 0)
         rt_log("vk_exec: per-object motion: %.2f ms a frame checking, %.2f ms listing (%.1f us a draw), %.2f ms recording",
@@ -7194,13 +7205,14 @@ int vk_mvobj_execute(VkExec *ex, uint64_t cam, VkImageView mv, VkImageView depth
         rt_log("vk_exec: per-object motion: %llu draws read place or bones, %llu of them still, %llu drawn again, %llu without last frame's data, %llu "
                "waiting for a shader or pipeline; %llu frames ran, %llu dropped (no data: camera %llu, bones %llu, place %llu, "
                "bones copy %llu, place copy %llu; uniform alignment %llu; variant without its output %llu, with storage %llu, "
-               "no fragment shader %llu; another camera %llu)",
+               "no fragment shader %llu; another camera %llu; no solid depth %llu)",
                (unsigned long long)MO.cand, (unsigned long long)MO.still, (unsigned long long)MO.draws, (unsigned long long)MO.nodata,
                (unsigned long long)MO.building,
                (unsigned long long)MO.ran, (unsigned long long)MO.dropped, (unsigned long long)MO.why[0],
                (unsigned long long)MO.why[1], (unsigned long long)MO.why[2], (unsigned long long)MO.why[3],
                (unsigned long long)MO.why[4], (unsigned long long)LIM.ubo_align, (unsigned long long)MO.no_out,
-               (unsigned long long)MO.storage, (unsigned long long)MO.no_fs, (unsigned long long)MO.other_cam);
+               (unsigned long long)MO.storage, (unsigned long long)MO.no_fs, (unsigned long long)MO.other_cam,
+               (unsigned long long)MO.no_solid);
     if (!MQ.n) return 0;
     static int exec = -1;
     if (exec < 0) exec = rt_knob("MVOBJ_EXEC", "1");   // TOTK_MVOBJ_EXEC=0: listed, never recorded (test)
@@ -7210,6 +7222,18 @@ int vk_mvobj_execute(VkExec *ex, uint64_t cam, VkImageView mv, VkImageView depth
     }
     uint64_t frame = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
     if (MQ.frame != frame || MQ.fence != ex->fence || MQ.depth_fmt != depth_fmt) {
+        mo_drop();
+        return 0;
+    }
+    // The solid scene's depth (vk_dlaa.c "motion depth") is from before the game draws what the camera is inside or right
+    // behind, faded, over the scene. Such a draw is listed as any other and nothing in that depth hides it: a person the
+    // camera passed through put its own motion on everything seen through it (TOTK_MV_CHECK in Lookout Landing: 53-88 %
+    // of the picture, warp error 0.243 against 0.027 with the camera's), and frame generation showed the scene twice. The
+    // upscalers read the same motion. So the motion shader keeps only the pixels where that depth holds the surface it
+    // draws (mvobj_fs_solid_spv; holes a cut-out material leaves go with them). TOTK_MVOBJ_SURFACE=0 (test): every pixel
+    // nothing nearer hides, as before.
+    if (MQ.solid_gen && MQ.solid_gen != solid_gen) {
+        MO.no_solid++;
         mo_drop();
         return 0;
     }
@@ -7235,7 +7259,8 @@ int vk_mvobj_execute(VkExec *ex, uint64_t cam, VkImageView mv, VkImageView depth
                                     .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
     VkRenderingAttachmentInfo da = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = depth,
                                     .imageLayout = VK_IMAGE_LAYOUT_GENERAL, .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
-                                    .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
+                                    .storeOp = MQ.solid_gen ? VK_ATTACHMENT_STORE_OP_NONE   // read by the shader too
+                                                            : VK_ATTACHMENT_STORE_OP_STORE};
     VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, {w, h}}, .layerCount = 1,
                           .colorAttachmentCount = 1, .pColorAttachments = &ca, .pDepthAttachment = &da};
     vkCmdBeginRendering(cb, &ri);   // through the recorder (vk_rec.h), in order with the draws and the end
