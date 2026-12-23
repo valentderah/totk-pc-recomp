@@ -1,7 +1,7 @@
-"""Run a build of the game headless on a copy of the user's profile with a backed-up save and scripted input.
+"""Run a build of the game unattended on a copy of the user's profile with a backed-up save and scripted input.
 
 The user's profile (build/profile) is never written: each run copies it to <exe dir>/prof-<tag>, swaps in the save
-backup, and deletes the copy afterwards. The log records how many other totk.exe and ninja.exe processes ran, because
+backup, and deletes the copy afterwards. The log records how many other game and Ninja processes ran, because
 timings taken next to them are not comparable.
 
     python tools/run_game.py build/v143 --save <backup> --seconds 15 --tag idle --env TOTK_TRACE=perf
@@ -34,15 +34,32 @@ SLOTS = ROOT / 'build' / 'run-slots'
 GPU_LOCK = ROOT / 'build' / '.gpu-run.lock'
 LOCK_OFFSET = 1 << 16   # Windows byte-range lock sits past the holder text, so other processes can still read it
 MAX_RUNS = int(os.environ.get('TOTK_MAX_RUNS', '3'))   # more parallel runs exhaust device memory (16 GB RX 9070)
+EXE, NINJA = ('totk', 'ninja') if sys.platform == 'linux' else ('totk.exe', 'ninja.exe')
 
 
 def count(image):
+    if sys.platform == 'linux':
+        # One entry per process. Match the whole name so totk_xlate does not count as another game.
+        name = image.encode() + b'\n'
+        total = 0
+        for pid in Path('/proc').iterdir():
+            if pid.name.isdecimal():
+                try:
+                    # A zombie keeps its name until its parent reaps it, so it must not count as a running game.
+                    total += (pid / 'comm').read_bytes() == name and b'\nState:\tZ' not in (pid / 'status').read_bytes()
+                except (FileNotFoundError, ProcessLookupError, PermissionError):
+                    pass   # exited or hidden from this user
+        return total
     out = subprocess.run(['tasklist', '/FI', f'IMAGENAME eq {image}', '/NH'], capture_output=True, text=True).stdout
     return sum(line.lower().startswith(image) for line in out.splitlines())
 
 
 def busy():
-    return count('totk.exe') + count('ninja.exe')
+    return count(EXE) + count(NINJA)
+
+
+def other_processes():
+    return f'{EXE} {count(EXE)}, {NINJA} {count(NINJA)}'
 
 
 def keep_in_background(proc, stop):
@@ -200,7 +217,7 @@ def stop_process(proc):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument('exe_dir', type=Path, help='build directory holding totk.exe')
+    ap.add_argument('exe_dir', type=Path, help=f'build directory holding {EXE}')
     ap.add_argument('--save', help='directory name under build/save-backup; default: the profile as it is')
     ap.add_argument('--script', type=Path, default=ROOT / 'tools' / 'input' / 'load_save.txt', help='TOTK_INPUT_SCRIPT')
     ap.add_argument('--seconds', type=float, required=True,
@@ -210,8 +227,8 @@ def main():
     ap.add_argument('--shot', type=Path, help='PNG of the last frame; turns async pipeline builds off (boot.c)')
     ap.add_argument('--log', type=Path, help='default: <exe dir>/logs/<tag>.log')
     ap.add_argument('--env', action='append', default=[], metavar='KEY=VALUE', help='extra environment, repeatable')
-    ap.add_argument('--quiet', action='store_true', help='wait until no other totk.exe or ninja.exe runs (benchmarks)')
-    ap.add_argument('--show', action='store_true', help='open the window on top; by default it opens behind other windows')
+    ap.add_argument('--quiet', action='store_true', help=f'wait until no other {EXE} or {NINJA} runs (benchmarks)')
+    ap.add_argument('--show', action='store_true', help='on Windows, open the window on top instead of behind other windows')
     ap.add_argument('--load-timeout', type=float, default=150,
                     help='stop the run with rc 124 when the world clock has not started this many seconds after launch '
                          '(stuck on the title or the save dialog; a normal load takes ~30 s); 0 turns the guard off')
@@ -234,17 +251,18 @@ def main():
         profile_copy(prof, a.save)
 
         env = dict(os.environ, TOTK_ASSUME_FOCUS='1', TOTK_INPUT='none', TOTK_INPUT_SCRIPT=str(a.script.resolve()))
-        if not a.show:
+        background = os.name == 'nt' and not a.show
+        if background:
             env['TOTK_BACKGROUND_WINDOW'] = '1'
         for kv in a.env:
             k, _, v = kv.partition('=')
             env[k] = v
-        args = [str(exe_dir / 'totk.exe'), '--profile', str(prof), '--seconds', str(a.seconds)]
+        args = [str(exe_dir / EXE), '--profile', str(prof), '--seconds', str(a.seconds)]
         if a.shot:
             args += ['--shot', str(a.shot.resolve())]
         try:
             with open(log, 'w', encoding='utf-8', errors='replace') as f:
-                f.write(f'run_game: others running before: totk.exe {count("totk.exe")}, ninja.exe {count("ninja.exe")}\n')
+                f.write(f'run_game: others running before: {other_processes()}\n')
                 f.flush()
                 start = time.time()
                 proc = subprocess.Popen(args, cwd=exe_dir, env=env, stdout=f, stderr=subprocess.STDOUT)
@@ -253,7 +271,7 @@ def main():
                 bg_thread = None
                 watch_thread = None
                 try:
-                    if not a.show:
+                    if background:
                         bg_thread = threading.Thread(target=keep_in_background, args=(proc, stop_threads), daemon=True)
                         bg_thread.start()
                     if a.load_timeout > 0:
@@ -273,8 +291,7 @@ def main():
                             f'or the save dialog)\n')
                     print(f'run_game: {log.name}: stuck before the world clock, stopped after {a.load_timeout:.0f} s',
                           flush=True)
-                f.write(f'run_game: rc={rc} wall={time.time() - start:.0f}s; others running after: '
-                        f'totk.exe {count("totk.exe")}, ninja.exe {count("ninja.exe")}\n')
+                f.write(f'run_game: rc={rc} wall={time.time() - start:.0f}s; others running after: {other_processes()}\n')
         finally:
             shutil.rmtree(prof, ignore_errors=True)
     finally:
