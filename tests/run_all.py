@@ -72,6 +72,7 @@ TESTS = {
     'exefs_patches_test':       ('.venv', None, [], ''),
     'exefs_plugins_test':       ('.venv', None, [], ''),
     'lift_cache_test':          ('.venv', None, [], ''),
+    'ab_series_test':           ('.venv', None, [], ''),
     'ab_summary_test':          ('.venv', None, [], ''),
     'steam_hidden_test':        ('.venv', 'cc', ['--cc', '<cc>'], 'checks Steam Input controller lists'),
     'settings_doc_check':       ('.venv', None, [], ''),
