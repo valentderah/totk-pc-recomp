@@ -251,6 +251,7 @@ class App:
         for name in ('base', 'update'):
             self.vars[name].trace_add('write', lambda *_, n=name: self.touched.add(n) if not self.programmatic else None)
         self.lang_code = default_game_language(ui_lang)
+        self.pack_langs = ()             # ini.PACK_LANGUAGES the chosen install uses: only then in the list
         self.screen = None
         self.fitted = None               # the (width, height) fit last gave the window
 
@@ -414,15 +415,18 @@ class App:
     def lang_label(self, code):
         return self.cat('lang.' + code)
 
+    def offered_langs(self):
+        return ini.LANGUAGE_CHOICES + self.pack_langs
+
     def fill_languages(self):
         code = self.selected_lang()
-        self.lang_box.configure(values=[self.lang_label(c) for c in ini.LANGUAGE_CHOICES])
+        self.lang_box.configure(values=[self.lang_label(c) for c in self.offered_langs()])
         self.vars['lang'].set(self.lang_label(code))
 
     def selected_lang(self):
         """The game language code behind the combobox text (kept when it is not one of the labels)."""
         shown = self.vars['lang'].get()
-        for code in ini.LANGUAGE_CHOICES:
+        for code in self.offered_langs():
             for lang in UI_LANGUAGES:
                 if shown == Catalog(lang)('lang.' + code):
                     return code
@@ -681,10 +685,14 @@ class App:
         form = self.form()
         state = form.installed_state()
         self.match_prefill(state)
+        recorded = ini.installed_language(form.dest.strip(), state) if state is not None else None
+        packs = (recorded,) if recorded in ini.PACK_LANGUAGES else ()
+        if packs != self.pack_langs:
+            self.pack_langs = packs
+            self.fill_languages()   # a pack language no longer offered goes back to the form's own
         if state is not None:
             self.update_hint.configure(text=self.cat('ui.update_mode'))
-            recorded = ini.installed_language(form.dest.strip(), state)
-            if recorded in ini.LANGUAGE_CHOICES and not self.lang_touched:
+            if recorded in self.offered_langs() and not self.lang_touched:
                 self.vars['lang'].set(self.lang_label(recorded))
         else:
             self.update_hint.configure(text='')

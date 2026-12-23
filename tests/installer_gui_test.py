@@ -766,6 +766,31 @@ class FakeVar:
 
 
 @unittest.skipIf(gui is None, 'no tkinter')
+class PackLanguageTest(unittest.TestCase):
+    def test_arabic_is_offered_only_for_an_install_that_uses_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            arabic, french, new = (Path(tmp) / n for n in ('arabic', 'french', 'new'))
+            for dest, lang in ((arabic, 'ar'), (french, 'fr')):
+                dest.mkdir()
+                statefile.save(dest, {**statefile.empty('old'), 'lang': 'en-US'})
+                (dest / 'totk.ini').write_text(f'[language]\nlang = {lang}\n')
+            with unittest.mock.patch.dict(os.environ, {recent.ENV: str(Path(tmp) / 'recent.json')}):
+                gui.fix_tcl_paths()
+                root = gui.tk.Tk()
+                self.addCleanup(root.destroy)
+                app = gui.App(root, 'en', layouts.dev_layout(ROOT))
+                for dest, lang in ((new, 'en-US'), (arabic, 'ar'), (french, 'fr'), (arabic, 'ar'), (new, 'en-US')):
+                    with self.subTest(dest=dest.name, lang=lang):
+                        app.vars['dest'].set(str(dest))
+                        self.assertEqual(app.form().lang, lang)
+                        self.assertEqual('Arabic' in app.lang_box.cget('values'), lang == 'ar')
+                app.vars['dest'].set(str(arabic))
+                app.ui_var.set('de')
+                app.switch_language()
+                self.assertEqual((app.vars['lang'].get(), app.form().lang), ('Arabisch', 'ar'))
+
+
+@unittest.skipIf(gui is None, 'no tkinter')
 class PrefillTest(unittest.TestCase):
     """App.match_prefill on a stand-in object: no window needed."""
 

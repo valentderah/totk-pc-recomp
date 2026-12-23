@@ -16,6 +16,9 @@ from uuid import uuid4
 LANGUAGES = ('ja', 'en-US', 'en-GB', 'fr', 'fr-CA', 'de', 'it', 'es', 'es-419', 'nl', 'pt', 'pt-BR', 'ru', 'ko',
              'zh-Hans', 'zh-Hant')
 LANGUAGE_CHOICES = LANGUAGES + ('auto',)   # installer-only; omit LANG in the runtime INI
+# These need a separate pack in the install folder (docs/settings.md): the player sets them after the setup. A new
+# install does not offer them, an update keeps them.
+PACK_LANGUAGES = ('ar',)
 # Older installer builds wrote these two codes; they are read as the canonical ones and rewritten on the next install.
 ALIASES = {'zh-CN': 'zh-Hans', 'zh-TW': 'zh-Hant'}
 # Their text falls back to the Switch shared fonts (runtime/ov_system.c), which the fonts step extracts from the
@@ -93,7 +96,7 @@ def read_language(dest, *, automatic=False):
 def installed_language(dest, state):
     """For updates, prefer the player's current supported language to the install record."""
     current = read_language(dest, automatic=True)
-    return current if current in LANGUAGE_CHOICES else canonical_language(state.get('lang'))
+    return current if current in LANGUAGE_CHOICES + PACK_LANGUAGES else canonical_language(state.get('lang'))
 
 
 def write(dest, lang, example=None):

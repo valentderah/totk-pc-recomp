@@ -1066,6 +1066,19 @@ class CleanupTest(unittest.TestCase):
         self.assertEqual(ini.get_language(path.read_text(encoding='utf-8-sig')), 'de')
         self.assertEqual(self.ctx.state['lang'], 'de')
 
+    def test_update_preserves_a_pack_language(self):
+        # the player set it after the setup (docs/settings.md), so the install record has another one
+        path = self.dest / 'totk.ini'
+        path.write_text('[language]\nlang = ar\n')
+        self.ctx.mode = 'update'
+        self.ctx.options = SimpleNamespace(lang=None)
+        self.ctx.state['lang'] = 'en-US'
+        self.ctx.lang = steps.requested_lang(self.ctx)
+        self.assertEqual(self.run_cleanup(), 'ok')
+        self.assertEqual(ini.get_language(path.read_text()), 'ar')
+        self.assertEqual(self.ctx.state['lang'], 'ar')
+        self.assertNotIn('ar', ini.LANGUAGE_CHOICES)   # a new install does not offer it
+
     def test_update_preserves_automatic_language(self):
         path = self.dest / 'totk.ini'
         path.write_text('[language]\n# lang = en-US\nlocale = fr-CA\n')
