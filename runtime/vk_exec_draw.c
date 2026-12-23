@@ -84,6 +84,7 @@ typedef struct {
     int npools, cpools;
     Range *written;
     int nwritten, cwritten;
+    int write_part, first_write;         // shadow readbacks: coalesce writes only within the same part
     uint64_t fence;                      // the value cb_done waits for
     uint64_t serial;                     // unique per CbRes, for the descriptor pool journal
 } CbRes;
@@ -287,6 +288,8 @@ typedef struct {
                                          // every write of PipeMemo): TOTK_BIND_INC skips the compare of st
     int dyn_valid;                       // vk_pipeline_set_dynamic_delta's record of this command buffer's dynamic state
                                          // holds (TOTK_DYN_DELTA); pipeline binds keep it, the memset clears it
+    uint32_t st_wmask[2];                // effective stencil write masks last recorded (0 when all ops are KEEP)
+    int st_wmask_valid;
     uint32_t vmask;                      // the vertex bindings st's vertex input reads (valid with st_valid)
     uint32_t vres;                       // the streams whose vb entry was resolved from vin (others: the zero buffer)
     VkBuffer vb[17];                     // vertex buffers last bound
@@ -461,12 +464,12 @@ typedef struct {
 } BiSparse;
 // TOTK_BIND_FAST (bind_fast_ok): whether a draw of this pipeline may skip bind_resources when nothing it reads changed
 // (ok: every binding of the vertex or fragment stage, a dirty map, sets with templates, a non-empty set 0, no binding
-// built on every draw but the support buffer), the support buffer's descriptor index (sup, UINT16_MAX: none) and per set
-// the packed bytes bind_resources' set step compares (0: the set has no bindings).
+// built on every draw other than up to two support-buffer bindings — set 0 VS and set 1 FS under GPL two-set layouts),
+// their descriptor indices (sup[0..nsup-1]) and per set the packed bytes bind_resources' set step compares (0: empty).
 // why: when not ok, the first reason bf_info found (BFL_*, the TOTK_TRACE=perf census of bind_draw).
-typedef struct { uint8_t ok, why; uint16_t sup; uint32_t bytes[2]; } BfInfo;
-// BFL_ALWAYS*: a binding other than one support buffer is built on every draw (bi_tests' BT_ALWAYS): a storage buffer
-// the shader writes, one whose address is not in c0's table (a user uniform block holds it, ssbo_slot -1), or else.
+typedef struct { uint8_t ok, why, nsup; uint16_t sup[2]; uint32_t bytes[2]; } BfInfo;
+// BFL_ALWAYS*: a binding other than up to two support buffers is built on every draw (bi_tests' BT_ALWAYS): a storage
+// buffer the shader writes, one whose address is not in c0's table (a user uniform block holds it, ssbo_slot -1), or else.
 enum { BFL_NOTGFX, BFL_SPARSE, BFL_SIZE, BFL_ALWAYS_WRITTEN, BFL_ALWAYS_UBOADDR, BFL_ALWAYS, BFL_EMPTY0, BFL_NOTPL, BFL_N };
 typedef struct { uint32_t n, bytes; uint8_t sup, c0, ok, np; RsPtr p[RS_PTRS]; BiMask m; BiTest *t; BiSparse *sp; RsFrag f; BfInfo bf; RsRange r[]; } RsList;
 // (program, stage, answers) -> shader, 4-way set-associative, most recently used first. A miss costs a SHA-256 of the
@@ -931,7 +934,13 @@ static void ub_written(VkExec *ex, uint64_t addr, uint64_t n);
 
 static void note_written(VkExec *ex, uint64_t addr, uint64_t size) {
     CbRes *r = cb_res(ex);
-    for (int i = 0; i < r->nwritten; i++)
+    // A second writer in a later part must reach vk_mem_gpu_pending too: otherwise the first part's
+    // signal could let the game read the shadow while that later part still writes it.
+    if (r->write_part != ex->part_start) {
+        r->write_part = ex->part_start;
+        if (vk_mem_shadow_on() && vk_mem_parts_on()) r->first_write = r->nwritten;
+    }
+    for (int i = r->first_write; i < r->nwritten; i++)
         if (r->written[i].addr == addr && r->written[i].size == size) return;
     if (r->nwritten == r->cwritten) r->written = grow(r->written, &r->cwritten, sizeof *r->written);
     r->written[r->nwritten++] = (Range){addr, size};
@@ -1991,14 +2000,21 @@ static VkDescriptorBufferInfo c0_info(VkExec *ex, int st) {
     int k = st == NVN_STAGE_VS ? 0 : st == NVN_STAGE_FS ? 1 : 2;
     // vk_c0_fill reads the storage slots, and the uniform slots and dispatch size for compute or the base instance for
     // graphics: equal inputs give the same bank, so neither the fill nor the 2 KiB compare is needed.
-    typeof(D->B.c0_in[0]) in;
-    memset(&in, 0, sizeof in);
-    memcpy(in.ssbo, ex->ssbo[st], sizeof in.ssbo);
-    if (st == NVN_STAGE_CS) memcpy(in.ubo, ex->ubo[st], sizeof in.ubo), memcpy(in.dim, D->c0_dim, sizeof in.dim);
-    else in.binst = D->c0_binst;
-    if (D->B.c0_valid[k] && MX_EQ(&in, &D->B.c0_in[k], sizeof in))
-        return (VkDescriptorBufferInfo){D->B.c0_buf[k], D->B.c0_off[k], VK_C0_BYTES};
-    D->B.c0_in[k] = in;
+    if (st == NVN_STAGE_VS || st == NVN_STAGE_FS) {
+        if (D->B.c0_valid[k] && D->B.c0_in[k].binst == D->c0_binst &&
+            MX_EQ(D->B.c0_in[k].ssbo, ex->ssbo[st], sizeof D->B.c0_in[k].ssbo))
+            return (VkDescriptorBufferInfo){D->B.c0_buf[k], D->B.c0_off[k], VK_C0_BYTES};
+        MX_CPY(D->B.c0_in[k].ssbo, ex->ssbo[st], sizeof D->B.c0_in[k].ssbo);
+        D->B.c0_in[k].binst = D->c0_binst;
+    } else {
+        typeof(D->B.c0_in[0]) in;
+        memset(&in, 0, sizeof in);
+        memcpy(in.ssbo, ex->ssbo[st], sizeof in.ssbo);
+        memcpy(in.ubo, ex->ubo[st], sizeof in.ubo), memcpy(in.dim, D->c0_dim, sizeof in.dim);
+        if (D->B.c0_valid[k] && MX_EQ(&in, &D->B.c0_in[k], sizeof in))
+            return (VkDescriptorBufferInfo){D->B.c0_buf[k], D->B.c0_off[k], VK_C0_BYTES};
+        D->B.c0_in[k] = in;
+    }
     uint8_t tmp[VK_C0_BYTES];
     vk_c0_fill(tmp, st, ex->ssbo[st], ex->ubo[st], D->c0_dim, D->c0_binst);
     if (!D->B.c0_valid[k] || MX_NE(tmp, D->B.c0[k], VK_C0_BYTES)) {
@@ -2412,7 +2428,7 @@ static int fs_textures(const VkExecDraw *D, const GfxShader *fs, const GfxShader
 
 static uint32_t feedback_scan(VkExec *ex, const GfxShader *fs) {
     VkExecDraw *D = ex->draw;
-    if (ex->fb_fs == fs && ex->fb_serial == ex->tex_serial && ex->fb_pass == ex->pass_serial) return ex->fb_sampled;
+    if (ex->fb_fs == fs && ex->fb_serial == ex->fs_tex_serial && ex->fb_pass == ex->pass_serial) return ex->fb_sampled;
     // TOTK_BIND_INC: the memo holds the last prepared draw's scan (BL.fb_ok) of this shader in this pass, and since then
     // no op changed a fragment texture slot the shader reads (the pipeline's BiMask.ftex) and no slot was registered:
     // a texture bind elsewhere (tex_serial) no longer forces the scan.
@@ -2422,7 +2438,7 @@ static uint32_t feedback_scan(VkExec *ex, const GfxShader *fs) {
         const BiMask *bm = &rs_list(ex, D->BL.info)->m;
         keep = !(ex->dirt.tex[NVN_STAGE_FS][0] & bm->ftex[0]) && !(ex->dirt.tex[NVN_STAGE_FS][1] & bm->ftex[1]);
         if (keep && bim == 1) {
-            ex->fb_serial = ex->tex_serial;
+            ex->fb_serial = ex->fs_tex_serial;
             return ex->fb_sampled;
         }
     }
@@ -2445,7 +2461,7 @@ static uint32_t feedback_scan(VkExec *ex, const GfxShader *fs) {
         if (locked) vk_texture_unlock(), locked = 0;
         FKS.delta++;
         if (fk == 1) {
-            ex->fb_fs = fs, ex->fb_serial = ex->tex_serial, ex->fb_pass = ex->pass_serial, ex->fb_sampled = fk_m;
+            ex->fb_fs = fs, ex->fb_serial = ex->fs_tex_serial, ex->fb_pass = ex->pass_serial, ex->fb_sampled = fk_m;
             return fk_m;
         }
         fk_hit = 1;
@@ -2489,8 +2505,18 @@ static uint32_t feedback_scan(VkExec *ex, const GfxShader *fs) {
                    (unsigned long long)FKS.delta, (unsigned long long)FKS.looked, (unsigned long long)FKS.checked,
                    (unsigned long long)FKS.differ);
     }
-    ex->fb_fs = fs, ex->fb_serial = ex->tex_serial, ex->fb_pass = ex->pass_serial, ex->fb_sampled = m;
+    ex->fb_fs = fs, ex->fb_serial = ex->fs_tex_serial, ex->fb_pass = ex->pass_serial, ex->fb_sampled = m;
     return m;
+}
+
+// True when face f (0 front, 1 back) can modify stencil under state s and write mask ex->st_wmask[f].
+// vk_pipeline.c stencil_op maps values outside 2..8 (including 0 and NVN_STENCIL_OP_KEEP) to VK_STENCIL_OP_KEEP.
+static int stencil_writes_face(const VkExec *ex, const VkPipeState *s, int f) {
+    if (!s->ds.st || !(ex->st_wmask[f] & 0xff)) return 0;
+    uint8_t fail = f ? s->ds.fail_b : s->ds.fail_f;
+    uint8_t zpass = f ? s->ds.zpass_b : s->ds.zpass_f;
+    uint8_t zfail = f ? s->ds.zfail_b : s->ds.zfail_f;
+    return (fail >= 2 && fail <= 8) || (zpass >= 2 && zpass <= 8) || (zfail >= 2 && zfail <= 8);
 }
 
 // Before the pipeline lookup of a draw with fragment shader fs: learns and restarts as the mode says. Returns the
@@ -2498,6 +2524,9 @@ static uint32_t feedback_scan(VkExec *ex, const GfxShader *fs) {
 static uint32_t feedback_prepare(VkExec *ex, const GfxShader *fs) {
     int mode = vk_ctx()->feedback;
     if (mode == VK_FEEDBACK_OFF || !fs || !ex->in_pass) return 0;
+    // No attachment written since the last barrier and none in the feedback layout: feedback_prepare does nothing and
+    // returns 0, so skip feedback_scan.
+    if (!ex->fb_dirty && !ex->fbl_mask) return 0;
     uint32_t m = feedback_scan(ex, fs);
     uint32_t d = m & ex->fb_dirty;
     if (d) ex->fr.fb_draws++;
@@ -2522,7 +2551,11 @@ static void feedback_barrier(VkExec *ex) {
                            .srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
                            .dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                            .dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT};
-    VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT,
+    // Gate VK_DEPENDENCY_FEEDBACK_LOOP_BIT_EXT on VK_FEEDBACK_LAYOUT so non-layout callers (anv_vs_barrier under
+    // VK_FEEDBACK_RESTART) stay spec-valid (SavageWindRecomp 33b0869, MIT).
+    VkDependencyFlags dflags = VK_DEPENDENCY_BY_REGION_BIT;
+    if (vk_ctx()->feedback == VK_FEEDBACK_LAYOUT) dflags |= VK_DEPENDENCY_FEEDBACK_LOOP_BIT_EXT;
+    VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .dependencyFlags = dflags,
                            .memoryBarrierCount = 1, .pMemoryBarriers = &mb};
     vkCmdPipelineBarrier2(ex->cb, &di);
     ex->recorded++;
@@ -2531,10 +2564,12 @@ static void feedback_barrier(VkExec *ex) {
 }
 
 // Marks the attachments the draw with state s writes: colour targets with a nonzero effective write mask, depth with
-// depth writes or the stencil test on.
+// depth writes or a stencil face whose ops can modify stencil with a nonzero write mask.
 static void feedback_written(VkExec *ex, const VkPipeState *s) {
     if (vk_ctx()->feedback == VK_FEEDBACK_OFF) return;
-    if (ex->depth.image && !(ex->fb_dirty & 0x100) && ((s->ds.dt && s->ds.dw) || s->ds.st)) ex->fb_dirty |= 0x100;
+    if (ex->depth.image && !(ex->fb_dirty & 0x100) &&
+        ((s->ds.dt && s->ds.dw) || (ex->pass_stencil && (stencil_writes_face(ex, s, 0) || stencil_writes_face(ex, s, 1)))))
+        ex->fb_dirty |= 0x100;
     for (uint32_t i = 0; i < ex->pass_ncolor; i++)
         if (ex->color[i].image && !(ex->fb_dirty >> i & 1) && vk_pipeline_target_wmask(s, (int)i)) ex->fb_dirty |= 1u << i;
 }
@@ -3451,7 +3486,6 @@ static inline uint32_t bi_next(const uint64_t want[2], uint32_t i, uint32_t n) {
 static void bf_info(const VkPipeInfo *info, RsList *l) {
     BfInfo *f = &l->bf;
     memset(f, 0, sizeof *f);
-    f->sup = UINT16_MAX;
     const BiSparse *x = l->sp;
     uint32_t n_sets = info->n_sets ? info->n_sets : 1, lo[2] = {0, 0}, hi[2] = {0, 0};
     f->why = !l->m.gfx ? BFL_NOTGFX : !x->ok ? BFL_SPARSE : BFL_SIZE;
@@ -3461,14 +3495,14 @@ static void bf_info(const VkPipeInfo *info, RsList *l) {
     for (uint32_t i = 0; i < info->n_bindings; i++) {
         if (!(l->t[i].f & BT_ALWAYS)) continue;
         const VkPipeBinding *b = &info->bindings[i];
-        if (b->kind != VK_PIPE_SUPPORT || b->count > 1 || f->sup != UINT16_MAX) {
+        if (b->kind != VK_PIPE_SUPPORT || b->count > 1 || f->nsup >= 2) {
             int ubo = 0, st = nvn_stage_of(b->stage), slot = 0;
             if (b->kind == GFX_RES_SSBO) slot = ssbo_slot(b->res, st >= 0 && st < 6 ? st : 0, &ubo);
             f->why = b->kind != GFX_RES_SSBO ? BFL_ALWAYS : (b->res->flags & 1) ? BFL_ALWAYS_WRITTEN
                    : slot < 0 || ubo ? BFL_ALWAYS_UBOADDR : BFL_ALWAYS;
             return;
         }
-        f->sup = x->doff[i];
+        f->sup[f->nsup++] = x->doff[i];
     }
     uint32_t d1 = n_sets == 2 ? (lo[1] < info->n_bindings ? x->doff[lo[1]] : x->nd) : x->nd;
     for (uint32_t s = 0; s < n_sets; s++) {
@@ -4514,6 +4548,11 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info, const uint64_t *b
     want[0] = w2[0], want[1] = w2[1];
     D->BS.dirty_pass2++;
     }
+    // A pipeline without fragment bindings (no fragment shader: depth, shadow and capture passes) has an empty set 1 that
+    // the loop above never reaches, so d0[1] stayed 0, set 0's size (d0[1] - d0[0]) came out 0 in the bind loop below and
+    // set 0 was neither pushed nor bound: the draw read the descriptors of the draw before it, under another layout.
+    // The empty set 1 starts where the descriptors end.
+    if (n_sets == 2 && lo[1] >= nb) d0[1] = nd;
     if (why) bw_sets(ex, info, d, d0, nd, n_sets, lo, hi);
     if (fbuilt) {
         D->RS.frec = 0, D->RS.fvol = D->RS.volatile_;
@@ -4675,14 +4714,30 @@ static void record_fixed(VkExec *ex) {
         vkCmdSetBlendConstants(cb, ex->blend_color);
         ex->recorded++;
     }
+    VkExecDraw *D = ex->draw;
     if (ex->dirty & VK_EXEC_DIRTY_STENCIL) {
         for (int f = 0; f < 2; f++) {
             VkStencilFaceFlags face = f ? VK_STENCIL_FACE_BACK_BIT : VK_STENCIL_FACE_FRONT_BIT;
+            // Clamp the dynamic write mask to 0 when all stencil ops are KEEP so drivers keep Early-Stencil active.
+            uint32_t wm = stencil_writes_face(ex, &ex->pipe, f) ? ex->st_wmask[f] : 0;
             vkCmdSetStencilCompareMask(cb, face, ex->st_vmask[f]);
-            vkCmdSetStencilWriteMask(cb, face, ex->st_wmask[f]);
+            vkCmdSetStencilWriteMask(cb, face, wm);
             vkCmdSetStencilReference(cb, face, ex->st_ref[f]);
+            D->B.st_wmask[f] = wm;
             ex->recorded += 3;
         }
+        D->B.st_wmask_valid = 1;
+    } else if (!D->B.st_wmask_valid || ex->pipe.ds.st) {
+        for (int f = 0; f < 2; f++) {
+            uint32_t wm = stencil_writes_face(ex, &ex->pipe, f) ? ex->st_wmask[f] : 0;
+            if (!D->B.st_wmask_valid || D->B.st_wmask[f] != wm) {
+                VkStencilFaceFlags face = f ? VK_STENCIL_FACE_BACK_BIT : VK_STENCIL_FACE_FRONT_BIT;
+                vkCmdSetStencilWriteMask(cb, face, wm);
+                D->B.st_wmask[f] = wm;
+                ex->recorded++;
+            }
+        }
+        D->B.st_wmask_valid = 1;
     }
     ex->dirty = 0;
 }
@@ -4773,8 +4828,9 @@ static void bind_vertex_buffers(VkExec *ex) {
 //   that was not counts as one-shot and waits.
 // any (1): also draws in a pass with at least one target rendered in the previous frame (a per-frame depth
 //   buffer or g-buffer with a colour target the frame before did not use: half-resolution effect buffers in fights).
-//   Passes with none (volumes, LUTs, shadow layers seen for the first time) still wait, and so do passes whose only
-//   recent target is the depth buffer while a colour target is rendered for the first time (item icon captures).
+//   Passes with none (volumes, LUTs, shadow layers seen for the first time) still wait. A recent depth buffer
+//   alone does not qualify new colour targets or, with pipe_icon_wait, square D32 passes with two or more
+//   colour targets (including item captures, see vk_exec.c vk_exec_targets_recent).
 // fullscreen (2, default): as any, and full-screen draws into such passes are skipped instead of waiting from their
 //   budget. A full-screen pass whose stage libraries are cold in the driver cache took 86 ms on average (up to 194 ms)
 //   in a fight on an RX 9070: three frames in a row each spent the 50 ms budget, and some of the draws were skipped
@@ -5023,7 +5079,8 @@ static uint32_t merge_unwritten_reads(const VkExec *ex, const VkPipeState *s, ui
     uint32_t r = fbl & ex->fb_dirty;
     for (uint32_t i = 0; r & 0xff && i < ex->pass_ncolor && i < 8; i++)
         if ((r >> i & 1) && vk_pipeline_target_wmask(s, (int)i)) r &= ~(1u << i);
-    if ((r & 0x100) && ((s->ds.dt && s->ds.dw) || s->ds.st)) r &= ~0x100u;
+    if ((r & 0x100) && ((s->ds.dt && s->ds.dw) || (ex->pass_stencil && (stencil_writes_face(ex, s, 0) || stencil_writes_face(ex, s, 1)))))
+        r &= ~0x100u;
     return r;
 }
 
@@ -5223,12 +5280,13 @@ static const RsList *bind_fast_ok(VkExec *ex, const VkPipeInfo *info, const uint
         if (dt->ssbo[st] && (x->c0ss[s][0] | x->c0ss[s][1])) BF_FAIL(BFW_C0SS);
     }
     if (bind_why_on() || bind_stats_on() || drawtrim() == 3) BF_FAIL(BFW_MODES);   // their counts need the build
-    if (l->bf.sup != UINT16_MAX) {   // the support buffer's build: the same inputs give the buffer the last build bound
+    if (l->bf.nsup) {   // the support buffer's build: the same inputs give the buffer the last build bound
         float in[SUP_IN];
         support_in(ex, in);
         if (!D->B.sup_valid || MX_NE(in, D->B.sup_in, sizeof in)) BF_FAIL(BFW_SUPPORT);
         VkDescriptorBufferInfo sb = {D->B.sup_buf, D->B.sup_off, SUPPORT_BYTES};
-        if (memcmp(&D->BI.d[l->bf.sup].buffer, &sb, sizeof sb)) BF_FAIL(BFW_SUPPORT);
+        for (uint8_t k = 0; k < l->bf.nsup; k++)
+            if (memcmp(&D->BI.d[l->bf.sup[k]].buffer, &sb, sizeof sb)) BF_FAIL(BFW_SUPPORT);
     }
     if (info->layout != D->B.ds_layout) BF_FAIL(BFW_LAYOUT);
     uint32_t n_sets = info->n_sets ? info->n_sets : 1;
@@ -5514,7 +5572,7 @@ static void bi_done(VkExec *ex, const VkPipeInfo *info, const VkPipeState *s, co
     L->vmask = D->B.vmask, L->vgen = D->B.vgen;
     L->vused = vb_used_on() && D->B.st_valid ? D->B.vmask : VK_PIPE_ALL_BINDINGS;
     L->sm_ok = (uint8_t)(D->SM.valid && D->SM.vs == s->vs && D->SM.fs == s->fs && D->SM.k.prog == ex->prog);
-    L->fb_ok = (uint8_t)(s->fs && ex->fb_fs == s->fs && ex->fb_serial == ex->tex_serial && ex->fb_pass == ex->pass_serial);
+    L->fb_ok = (uint8_t)(s->fs && ex->fb_fs == s->fs && ex->fb_serial == ex->fs_tex_serial && ex->fb_pass == ex->pass_serial);
     memset(&ex->dirt, 0, sizeof ex->dirt);
     D->B.bi_valid = 1;
 }
@@ -5779,8 +5837,10 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
         if (ex->in_pass && (w > ex->pass_w || h > ex->pass_h)) vk_exec_pass_end(ex);
         if (!ex->in_pass) ex->rt_resolved = 0;
     }
-    if (!ex->in_pass) ex->dirty |= VK_EXEC_DIRTY_VIEWPORT | VK_EXEC_DIRTY_SCISSOR;
-    vk_exec_pass_begin(ex);
+    if (!ex->in_pass) {
+        ex->dirty |= VK_EXEC_DIRTY_VIEWPORT | VK_EXEC_DIRTY_SCISSOR;
+        vk_exec_pass_begin(ex);
+    }
     if (vk_dlaa_fg_on) vk_dlaa_hud(ex);   // frame generation: the picture before the HUD's first draw (vk_dlaa.c)
     VkRect2D sc = vk_exec_scissor(ex);
     if (!sc.extent.width || !sc.extent.height) return 0;
@@ -7701,8 +7761,11 @@ int vk_exec_bind(VkExec *ex, uint32_t op, const void *payload) {
     case OP_BIND_TEX: {
         const p_bind_handles *b = payload;
         uint32_t chg = bind_handles(b->stage >= 0 && b->stage < 6 ? ex->tex[b->stage] : NULL, 128, b);
-        if (chg) dirty_slots(ex->dirt.tex[b->stage], b->first, chg), gen = 1;
-        ex->tex_serial++;
+        if (chg) {
+            dirty_slots(ex->dirt.tex[b->stage], b->first, chg), gen = 1;
+            ex->tex_serial++;
+            if (b->stage == NVN_STAGE_FS) ex->fs_tex_serial++;
+        }
         break;
     }
     case OP_BIND_SAMP: {   // not read by the bind path: a texture handle carries its sampler id (h >> 20)
@@ -7713,8 +7776,7 @@ int vk_exec_bind(VkExec *ex, uint32_t op, const void *payload) {
     case OP_BIND_IMG: {
         const p_bind_handles *b = payload;
         uint32_t chg = bind_handles(b->stage >= 0 && b->stage < 6 ? ex->img[b->stage] : NULL, 32, b);
-        if (chg) ex->dirt.img[b->stage] |= chg << b->first, gen = 1;
-        ex->tex_serial++;   // the shader memo's handle check (feedback_scan reads only textures: a rescan at most)
+        if (chg) ex->dirt.img[b->stage] |= chg << b->first, gen = 1, ex->tex_serial++;
         break;
     }
     default: rt_fatal("vk: op %s is not a bind op", nvn_op_name(op));

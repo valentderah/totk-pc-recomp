@@ -694,10 +694,43 @@ class LiftRunTest(unittest.TestCase):
         self.assertIn('unsupported', steps.plugins_status(self.ctx).read_text())
         self.assertNotIn('warn.plugins_skipped', self.ctx.reporter.out.getvalue())
 
+    def plugin_crash(self, failures):
+        self.plugin_setup('plugin')
+        run = steps.run_tool
+        attempts = []
+
+        def crash(ctx, step, script, args, *rest):
+            if script.name == 'build_game.py':
+                attempts.append((step, args))
+                if len(attempts) <= failures:
+                    log = ctx.temp / f'{step}-build_game.log'
+                    log.write_text('clang-23: error: clang frontend command failed due to signal (use -v to see invocation)\n')
+                    return 1, log
+            return run(ctx, step, script, args, *rest)
+
+        with mock.patch.object(steps, 'run_tool', crash):
+            steps.Lift().run(self.ctx)
+        return attempts
+
+    def test_plugin_compile_recovers_from_one_clang_crash(self):
+        attempts = self.plugin_crash(1)
+        self.assertEqual(len(attempts), 2)
+        self.assertNotEqual(attempts[0][0], attempts[1][0])  # keep the first log
+        self.assertEqual(attempts[0][1], attempts[1][1])
+        self.assertIn('--plugins', self.calls[-2][1])
+        self.assertTrue(steps.plugins_status(self.ctx).is_file())
+        self.assertNotIn('warn.plugins_skipped', self.ctx.reporter.out.getvalue())
+
+    def test_repeated_clang_crash_still_skips_plugins(self):
+        self.assertEqual(len(self.plugin_crash(3)), 2)
+        self.assertNotIn('--plugins', self.calls[-2][1])
+        self.assertIn('warn.plugins_skipped', self.ctx.reporter.out.getvalue())
+
     def test_failed_plugin_build_warns(self):
         self.plugin_setup('plugin')
         self.fail = {'build_game.py'}
         steps.Lift().run(self.ctx)
+        self.assertEqual([n for n, _ in self.calls].count('build_game.py'), 1)
         self.assertNotIn('--plugins', self.calls[-2][1])
         self.assertFalse(steps.plugins_status(self.ctx).is_file())
         self.assertIn('warn.plugins_skipped', self.ctx.reporter.out.getvalue())
@@ -1125,6 +1158,29 @@ class KitCancellationTest(unittest.TestCase):
         self.addCleanup(uses.stop)
         self.addCleanup(items.stop)
 
+    def test_interrupted_swap_restores_the_installed_kit_before_copying(self):
+        old = self.kit.with_name(layouts.KIT + '.old')
+        self.kit.rename(old)
+        with mock.patch.object(steps.shutil, 'copy2', side_effect=OSError('disk full')):
+            with self.assertRaises(steps.InstallError) as error:
+                steps.Kit().run(self.ctx)
+        self.assertEqual(error.exception.id, 'kit.copy_failed')
+        self.assertEqual((self.kit / 'old-only.txt').read_text(), 'installed tools')
+        self.assertFalse(old.exists())
+
+    def test_blocked_recovery_keeps_the_backup_for_the_next_run(self):
+        old = self.kit.with_name(layouts.KIT + '.old')
+        self.kit.rename(old)
+        with mock.patch.object(steps.os, 'replace', side_effect=PermissionError('kit in use')), \
+             mock.patch.object(steps, 'KIT_RETRY_SECONDS', 0):
+            with self.assertRaises(steps.InstallError) as error:
+                steps.Kit().run(self.ctx)
+        self.assertEqual(error.exception.id, 'kit.in_use')
+        self.assertEqual((old / 'old-only.txt').read_text(), 'installed tools')
+        steps.Kit().run(self.ctx)
+        self.assertEqual((self.kit / 'VERSION').read_text(), 'new release')
+        self.assertFalse(old.exists())
+
     def test_cancel_during_publication_restores_the_installed_kit(self):
         replace = os.replace
         new = self.kit.with_name(layouts.KIT + '.new')
@@ -1469,7 +1525,7 @@ class ShapesTest(unittest.TestCase):
         self.assertEqual([screens.prompts_style(t) for t in ('', 'prompts = pc', 'prompts = xbox',
                                                              'pad_layout = nintendo\nprompts = xbox',
                                                              'pad_layout = xbox_prompts', 'prompts = nintendo')],
-                         [None, 'pc', 'xbox-label', 'xbox', 'xbox', None])
+                         ['live', 'pc', 'xbox-label', 'xbox', 'xbox', None])
         self.assertEqual([screens.prompts_style(t) for t in ('prompts = playstation', 'prompts = PS',
                                                              'pad_layout = nintendo\nprompts = playstation',
                                                              'pad_layout = xbox\nprompts = playstation')],
@@ -1493,11 +1549,11 @@ class ShapesTest(unittest.TestCase):
         (self.dest / 'totk.ini').write_text('[display]\noutput_res = 3000x2000\n[input]\nprompts = pc\n')
         self.assertEqual(screens.wanted(self.dest, [(3440, 1440), (1920, 1080), (800, 1280)]),
                          (['2560x1080', '3440x1440', '1280x800', '1920x1280'], 'pc'))
-        self.assertEqual(screens.wanted(self.dest / 'none', [(2560, 1440)]), ([], None))
+        self.assertEqual(screens.wanted(self.dest / 'none', [(2560, 1440)]), ([], 'live'))
 
     def test_wanted_unlisted_output_res_gets_its_own_size(self):
         (self.dest / 'totk.ini').write_text('output_res = 2560x1200\n')
-        self.assertEqual(screens.wanted(self.dest, [(2560, 1200), (1600, 1200)]), (['1440x1080', '2560x1200'], None))
+        self.assertEqual(screens.wanted(self.dest, [(2560, 1200), (1600, 1200)]), (['1440x1080', '2560x1200'], 'live'))
 
     def test_layout_settings_keep_the_last_nonempty_value(self):
         for empty in ('', '   ', '""'):
@@ -1666,9 +1722,11 @@ class ShapesTest(unittest.TestCase):
     def test_pc_prompts_writes_only_the_16_9_folder(self):
         (self.dest / 'totk.ini').write_text('[input]\nbind_attack = key:f\n')
         self.assertEqual(steps.PcPrompts().run(self.ctx), {})
-        self.assertEqual([p.name for p in self.dest.iterdir() if p.is_dir()], ['romfs-patches-pc'])
-        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(sorted(p.name for p in self.dest.iterdir() if p.is_dir()),
+                         ['romfs-patches-live', 'romfs-patches-pc'])
+        self.assertEqual(len(self.calls), 2)
         self.assertEqual(self.calls[0][-2:], ['--binds', str(self.dest / 'totk.ini')])
+        self.assertEqual(self.calls[1][-2:], ['--prompts', 'live'])
 
     def test_pc_prompts_pass_prefixed_and_bom_bindings_and_track_changes(self):
         self.ctx.keys['extract'] = 'e'
@@ -1680,7 +1738,7 @@ class ShapesTest(unittest.TestCase):
         path.write_text('\ufeffTOTK_BIND_A = "key:g"\n', encoding='utf-8')
         self.assertNotEqual(step.key(self.ctx), before)
         self.assertEqual(step.run(self.ctx), {})
-        self.assertEqual(self.calls[-1][-2:], ['--binds', str(path)])
+        self.assertEqual(self.calls[0][-2:], ['--binds', str(path)])
 
 
 class FontsTest(unittest.TestCase):
@@ -1910,6 +1968,27 @@ class FontsTest(unittest.TestCase):
 
 
 class EventsTest(unittest.TestCase):
+    def test_locked_temporary_file_keeps_original_error(self):
+        with tempfile.TemporaryDirectory() as d:
+            src = Path(d) / 'source'
+            src.write_text('fixture')
+            with mock.patch('os.replace', side_effect=OSError('replace failed')), \
+                    mock.patch.object(Path, 'unlink', side_effect=PermissionError('locked')), \
+                    self.assertRaisesRegex(OSError, 'replace failed'):
+                steps.replace_file(src, Path(d) / 'target')
+
+    def test_replace_failure_preserves_existing_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            src, dst, other = (Path(d) / name for name in ('source', 'target', 'target.tmp'))
+            for p in (src, dst, other):
+                p.write_text(p.name)
+            for op in ('shutil.copy2', 'os.replace'):
+                with mock.patch(op, side_effect=OSError('fixture')), self.assertRaises(OSError):
+                    steps.replace_file(src, dst)
+                self.assertEqual(set(Path(d).iterdir()), {src, dst, other})
+                self.assertEqual(dst.read_text(), dst.name)
+                self.assertEqual(other.read_text(), other.name)
+
     def test_lines_are_json_and_the_log_is_english(self):
         with tempfile.TemporaryDirectory() as d:
             out = io.StringIO()

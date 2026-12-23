@@ -45,7 +45,7 @@ def interp(venv):
 
 # name: (venv, needs, args, why the need is there)
 #   venv: .venv | .venv-py314 | system (the standalone base interpreter)
-#   needs: None | needs joined by '+' (exefs | exe | romfs | embed | gui | cc | ninja)
+#   needs: None | needs joined by '+' (exefs | exe | romfs | embed | gui | cc | clang | linux-user | ninja)
 #   name: the script below tests/, without .py (diff/simd is tests/diff/simd.py)
 TESTS = {
     # ---- no game files, no build ----
@@ -63,6 +63,7 @@ TESTS = {
     'prof_report_test':         ('.venv', None, [], ''),
     'worktree_test':            ('.venv', None, [], ''),
     'run_game_test':            ('.venv', None, [], ''),
+    'save_recovery_test':       ('system', 'clang+linux-user', [], 'checks save recovery after a partial deletion'),
     'installer_test':           ('.venv-py314', None, [], ''),
     'ncz_test':                 ('.venv-py314', None, [], ''),
     'romfs_prompts_test':       ('.venv-py314', None, [], ''),
@@ -76,6 +77,7 @@ TESTS = {
     'settings_doc_check':       ('.venv', None, [], ''),
     'mouse_direct_check':       ('.venv', 'cc', ['--cc', '<cc>'], 'compiles its checks with clang'),
     'cheats_vm_check':          ('.venv', 'cc', ['--cc', '<cc>'], 'compiles runtime/cheats.c into a harness with clang'),
+    'cheats_tab_check':         ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the Cheats tab into a harness with clang'),
     'cursor_art_check':         ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the cursor with zero and pattern stack initialization'),
     'romfs_shapes_check':       ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the production overlay selection helpers'),
     'swapchain_setup_check':    ('system', 'cc', ['--cc', '<cc>'], 'checks partial swapchain setup and recovery'),
@@ -201,6 +203,11 @@ def resolve(needs):
             p = find_cc()
             if p is None: missing.append('no clang (MSYS2 UCRT64 on Windows)')
             else: vals['<cc>'] = str(p)
+        elif need == 'clang':
+            if not shutil.which('clang'): missing.append('no clang on PATH')
+        elif need == 'linux-user':
+            if sys.platform != 'linux' or os.geteuid() == 0:
+                missing.append('needs an unprivileged Linux user for directory permissions')
         elif need == 'vkheaders':
             if '<cc>' not in vals: continue
             probe = subprocess.run([vals['<cc>'], '-E', '-x', 'c', '-'], capture_output=True,

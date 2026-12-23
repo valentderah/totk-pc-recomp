@@ -13,6 +13,51 @@ extern "C" {
 #include "ui_text.h"
 }
 
+// The value a cheat's name adds to the heading above it: "2x" of "Run Speed (2x)" under "Run Speed", "Rain" of
+// "Weather: Rain" under "Weather". false when the name is not of that form.
+static bool choice_value(const char *heading, const char *name, char *out, size_t cap) {
+    size_t k = strlen(heading);
+    if (!k || strncmp(name, heading, k)) return false;
+    const char *v = name + k, *close = strchr(v, ')');
+    if (!strncmp(v, ": ", 2) && v[2]) snprintf(out, cap, "%s", v + 2);
+    else if (strncmp(v, " (", 2) || !close || name[strlen(name) - 1] != ')') return false;
+    else if (!close[1]) snprintf(out, cap, "%.*s", (int)(close - v - 2), v + 2);
+    else snprintf(out, cap, "%s", v + 1);   // "(2x) (hold A)": more than one bracket stays as written
+    return true;
+}
+
+// A heading followed by two or more cheats named "<heading> (<value>)" or "<heading>: <value>" is one setting: a row
+// < Off / value / ... > that keeps at most one of them on. Returns how many cheats it took, 0 when heading i is plain
+// text or one of them cannot be switched (their own rows then say why).
+static int choice_row(int i) {
+    static char value[256], desc[768], buttons[192];
+    const CheatInfo *h = cheats_info(i);
+    int n = 0, cur = 0;   // cur: 0 off, else the cheat i + cur
+    for (const CheatInfo *c; (c = cheats_info(i + n + 1)) && !strcmp(c->mod, h->mod) && c->kind != CHEAT_HEADING &&
+                             choice_value(h->name, c->name, value, sizeof value); n++) {
+        if (c->kind != CHEAT_CODE && c->kind != CHEAT_KEY && c->kind != CHEAT_DATA) return 0;
+        // several on (switched on before they were a group): the first code cheat acts, the last data cheat
+        if (cheats_on(i + n + 1) && (!cur || c->kind == CHEAT_DATA)) cur = n + 1;
+    }
+    if (n < 2) return 0;
+    const CheatInfo *c = cheats_info(i + (cur ? cur : 1));
+    snprintf(desc, sizeof desc, menu_text(c->kind == CHEAT_KEY    ? UI_MENU_CHEAT_KEY_DESC
+                                          : c->kind == CHEAT_DATA ? UI_MENU_CHEAT_DATA_DESC
+                                                                  : UI_MENU_CHEAT_CODE_DESC),
+             cheats_buttons(c->buttons, buttons, sizeof buttons));
+    if (cur) choice_value(h->name, c->name, value, sizeof value);
+    else snprintf(value, sizeof value, "%s", menu_text(UI_MENU_OFF));
+    int step = opt_text_row(cheats_info(i + 1)->key, h->name, value, NULL, desc, false, true);
+    int to = step == 2 ? (cur + 1) % (n + 1) : cur + step;   // A / click goes round, left / right stop at the ends
+    if (step && to >= 0 && to <= n) {
+        for (int k = 1; k <= n; k++)
+            if (k != to && cheats_on(i + k)) cheats_set(i + k, 0);
+        if (to) cheats_set(i + to, 1);
+        opt_save_soon();
+    }
+    return n;
+}
+
 // Returns true when "Rebuild the game now" was chosen: the menu then asks to restart (ui/menu.cpp restart_confirm).
 extern "C" bool tab_cheats(float scale) {
     opt_begin("##cheats", scale);
@@ -38,6 +83,12 @@ extern "C" bool tab_cheats(float scale) {
         UiTextId text = UI_MENU_CHEAT_CODE_DESC;
         switch (c->kind) {
         case CHEAT_HEADING:
+            if (int took = choice_row(i)) {
+                i += took;
+                const CheatInfo *end = cheats_info(i + 1);   // a folder's closing line repeats its name
+                if (end && end->kind == CHEAT_HEADING && !strcmp(end->name, c->name)) i++;
+                continue;
+            }
             if (!strstr(c->name, "TID=")) opt_text_str(c->name);   // the file's title line only names the game
             continue;
         case CHEAT_CODE: break;

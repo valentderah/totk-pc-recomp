@@ -34,6 +34,7 @@ import json
 import os
 import re
 import shutil
+import tempfile
 import signal
 import subprocess
 import sys
@@ -76,7 +77,8 @@ def file_sha256(path, progress=None):
     total = path.stat().st_size
     done = 0
     with open(path, 'rb', buffering=0) as f:
-        buf = bytearray(8 << 20)
+        # Fingerprinting walks many small headers. Keep a nonempty buffer even if the file grows after stat.
+        buf = bytearray(max(1, min(total, 8 << 20)))
         view = memoryview(buf)
         while n := f.readinto(buf):
             h.update(view[:n])
@@ -152,9 +154,20 @@ def retrying(action, rep, what, seconds=None):
 
 def replace_file(src, dst):
     """Copy src over dst through a temporary name, so a cancelled copy never leaves half a file under dst's name."""
-    tmp = dst.with_name(dst.name + '.tmp')
-    shutil.copy2(src, tmp)
-    os.replace(tmp, dst)
+    with tempfile.NamedTemporaryFile(dir=dst.parent, prefix=dst.name + '.', suffix='.tmp', delete=False) as f:
+        tmp = Path(f.name)
+    try:
+        shutil.copy2(src, tmp)
+        os.replace(tmp, dst)
+    except BaseException:
+        try:
+            if os.name == 'nt':
+                # copy2 can propagate a read-only attribute on Windows.
+                tmp.chmod(0o600)
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass   # Preserve the copy or replacement error even if cleanup fails.
+        raise
 
 
 def kill_tree(proc):
@@ -317,6 +330,14 @@ def linux_kernel():
         return None
     m = re.match(r'(\d+)\.(\d+)', os.uname().release)
     return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def clang_frontend_crashed(log):
+    try:
+        with Path(log).open(encoding='utf-8', errors='replace') as lines:
+            return any(': error: clang frontend command failed due to signal' in line for line in lines)
+    except OSError:
+        return False
 
 
 def link_output_locked(log):
@@ -943,8 +964,12 @@ class Kit(Step):
             return {}
         new, old = kit.with_name(layouts.KIT + '.new'), kit.with_name(layouts.KIT + '.old')
         try:
+            # A previous swap may have stopped between renames. Restore the installed tools before cleanup can fail.
+            if kit.exists():
+                retrying(lambda: remove(old), rep, f'delete {old}')
+            elif old.exists():
+                retrying(lambda: os.replace(old, kit), rep, f'put back {kit}')
             retrying(lambda: remove(new), rep, f'delete {new}')   # what a cancelled or failed run left
-            retrying(lambda: remove(old), rep, f'delete {old}')
         except OSError as e:
             raise InstallError('kit.in_use', path=str(e.filename or old)) from None
         files = []
@@ -1438,11 +1463,19 @@ class Lift(Step):
             # names those addresses (--entries-out), and one more lift with them as `entry` lines lets the init go on
             # (Zonai Fieldworks calls the second word of a 1.4.3 function). Each round adds what the last one found.
             lift_patches, found = patches, []
+            build_step = 'lift'
             for _ in range(PLUGIN_ENTRY_ROUNDS):
                 code, log = run_tool(ctx, 'lift', layout.recomp / 'gen.py', args + ['--patches', lift_patches] + listed,
                                      parse)
                 if not code:
-                    code, log = run_tool(ctx, 'lift', layout.tools / 'build_game.py', build_args(ctx, gen))
+                    build = layout.tools / 'build_game.py'
+                    options = build_args(ctx, gen)
+                    code, log = run_tool(ctx, build_step, build, options)
+                    # A transient Clang crash here skips every plugin (#1918). Give Ninja one more
+                    # attempt across all entry rounds, keeping the crash log and completed objects.
+                    if code and build_step == 'lift' and clang_frontend_crashed(log):
+                        build_step = 'lift-retry'
+                        code, log = run_tool(ctx, build_step, build, options)
                 if not code:
                     # the service run's totk.exe loads its DLLs from its own folder, as the installed one does
                     for dll in layout.dlls:
@@ -1729,35 +1762,61 @@ def pc_binds(dest):
     return ['--binds', dest / 'totk.ini'] if bind_lines(dest) else []
 
 
+def live_wanted(ctx):
+    """totk.ini picks prompts = live (or leaves prompts unset) on game 1.4.3 or 1.2.1."""
+    if game_version(ctx) not in ('1.4.3', '1.2.1'):
+        return False
+    try:
+        text = (ctx.dest / 'totk.ini').read_text(encoding='utf-8-sig', errors='replace')
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return screens.prompts_style(text) == 'live'
+
+
+def pc_prompt_styles(ctx):
+    """The prompts folders PcPrompts draws: the keyboard's, and the live one when live_wanted(ctx) (default on 1.4.3
+    and 1.2.1). Picked later in the menu, or at a start without it, the game builds the live folder in the background
+    (runtime/romfs.c romfs_folders_prepare)."""
+    return ('pc', 'live') if live_wanted(ctx) else ('pc',)
+
+
 class PcPrompts(Step):
     """romfs-patches-pc (16:9), for prompts = pc: the prompts drawn as the keys and mouse buttons of totk.ini's bind_
-    lines (make_romfs_patches.py --prompts pc --binds), the keyboard defaults without them. Its own step, keyed by those
-    lines, so running the setup again after a change of the bindings draws the prompts again and leaves the shaders
-    alone. The shaped romfs-patches-pc-<w>x<h> are the Shapes step's, which follows this key. Optional like the Xbox
-    prompts: a failure warns, and the game keeps the Switch prompts."""
+    lines (make_romfs_patches.py --prompts pc --binds), the keyboard defaults without them; and, when live_wanted(ctx)
+    (default on 1.4.3 and 1.2.1), romfs-patches-live (every device's glyphs in one font, runtime/prompts_live.c).
+    Its own step, keyed by those lines, so running the setup again after a change of the bindings draws the prompts
+    again and leaves the shaders alone. The shaped romfs-patches-pc-<w>x<h> and -live-<w>x<h> are the Shapes step's,
+    which follows this key. Optional like the Xbox prompts: a failure warns, and the game keeps the Switch prompts."""
     id = 'pc_prompts'
 
     def key(self, ctx):
         layout = ctx.layout
         tools = [layout.tools / n for n in ('make_romfs_patches.py', 'ultrawide_layout.py', 'button_icons.py')]
-        return fingerprint('pc-prompts-1', ctx.keys['extract'], *tools, bind_lines(ctx.dest))
+        live = ('live',) if 'live' in pc_prompt_styles(ctx) else ()
+        return fingerprint('pc-prompts-1', ctx.keys['extract'], *tools, bind_lines(ctx.dest), *live)
 
     def current(self, ctx, record):
-        return record.get('failed') or (ctx.dest / 'romfs-patches-pc' / 'manifest.tsv').is_file()
+        return record.get('failed') or all((ctx.dest / f'romfs-patches-{style}' / 'manifest.tsv').is_file()
+                                           for style in pc_prompt_styles(ctx))
 
     def run(self, ctx):
         layout, rep, dest = ctx.layout, ctx.reporter, ctx.dest
         rep.progress('pc_prompts', 'draw', force=True)
-        plain = dest / 'romfs-patches-pc'
-        remove(plain)
-        code, log = run_tool(ctx, 'prepare-pc', layout.tools / 'make_romfs_patches.py',
-                             ['--version', version_tag(game_version(ctx)), '--romfs', dest / 'romfs', '--out', plain,
-                              '--prompts', 'pc', *pc_binds(dest)])
-        if code:
+        failed = False
+        for style in pc_prompt_styles(ctx):
+            plain = dest / f'romfs-patches-{style}'
             remove(plain)
-            rep.warning('warn.xbox_prompts_failed', code=code, log=str(log))
-            return {'failed': True}
-        return {}
+            code, log = run_tool(ctx, f'prepare-{style}', layout.tools / 'make_romfs_patches.py',
+                                 ['--version', version_tag(game_version(ctx)), '--romfs', dest / 'romfs', '--out',
+                                  plain, '--prompts', style, *(pc_binds(dest) if style == 'pc' else ())])
+            if code:
+                remove(plain)
+                if not failed:
+                    rep.warning('warn.xbox_prompts_failed', code=code, log=str(log))
+                failed = True
+        return {'failed': True} if failed else {}
 
 
 # ---- 6b. screen shapes
@@ -1820,13 +1879,16 @@ class Shapes(Step):
 
     def wanted(self, ctx):
         if not hasattr(ctx, 'shapes_wanted'):
-            ctx.shapes_wanted = screens.wanted(ctx.dest)
+            sizes, style = screens.wanted(ctx.dest)
+            if style == 'live' and 'live' not in pc_prompt_styles(ctx):
+                style = None
+            ctx.shapes_wanted = sizes, style
         return ctx.shapes_wanted
 
     def key(self, ctx):
         sizes, style = self.wanted(ctx)
         # The pc prompts' shaped folders are drawn from the same bindings as romfs-patches-pc, so they follow its key
-        prompts = ctx.keys.get('pc_prompts', '') if style == 'pc' else ''
+        prompts = ctx.keys.get('pc_prompts', '') if style in ('pc', 'live') else ''
         # Without a capped folder to write (hud_width full, or no shape wider than the cap) the key stays the one a
         # setup before hud_width wrote, so an existing install does not prepare its shaped folders again
         hud = hud_width(ctx.dest)
