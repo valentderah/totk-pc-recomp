@@ -84,6 +84,13 @@ its draw count or its targets, not by its number. RenderDoc cannot capture this 
 A single run proves little: runs of one script on one build spread by a third in their 1% lows. Compare medians of at
 least two whole runs per side, on a quiet machine.
 
+On Linux, check a counterbalanced pair with a 2 ms spin in the B blocks of replay. `taskset` applies the
+`--affinity` mask (hexadecimal, `FF` for CPUs 0-7 by default) to each run. Use a backup named `town`:
+
+```sh
+.venv/bin/python tools/ab_series.py build/v143 --save town --script tools/input/load_save.txt --seconds 60 --pairs 1 --switch INJ_REPLAY --env TOTK_INJECT_US=2000
+```
+
 ## Probes
 
 Each probe is a mode of `totk.exe`, run from the build folder; the list with what each covers is at the top of
