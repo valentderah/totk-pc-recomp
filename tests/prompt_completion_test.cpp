@@ -10,6 +10,7 @@
 #include <cstring>
 
 enum { ROMFS_NEED_LAYOUT = 1, ROMFS_NEED_PROMPTS = 2, ROMFS_NEED_SHAPED_PROMPTS = 4 };
+enum { PROMPTS_AUTO = -1 };
 enum { ROMFS_PROMPTS_FAILED = 1, ROMFS_PROMPTS_MODS, ROMFS_PROMPTS_PATCHES };
 enum {
     UI_MENU_PROMPTS_PREPARING, UI_MENU_SHAPE_PREPARE_FAILED, UI_MENU_PROMPTS_MISSING,
@@ -38,6 +39,7 @@ static const char *cfg_value(const char *key) {
 }
 static const char *cfg_get(const char *key) { return !strcmp(key, "TOTK_PROMPTS") ? choice : nullptr; }
 static int cfg_screen_size(unsigned *) { return 0; }
+static int cfg_display_size(const char *, unsigned out[2]) { out[0] = 1280; out[1] = 800; return 1; }
 static int input_prompts_pick(const char *value, const char *) { return !strcmp(value, "pc") ? 1 : 2; }
 static const char *input_prompts_folder(int pick, const char *) {
     return pick == 1 ? "romfs-patches-pc" : "romfs-patches-playstation";
@@ -59,6 +61,7 @@ static int romfs_folders_missing(unsigned, unsigned, const char *) {
 static int romfs_folders_can_prepare() { return can_prepare; }
 static int romfs_folders_prepare(unsigned, unsigned, const char *) { launches++; return prepare_ok; }
 static const char *romfs_prompts() { return used; }
+static int romfs_prompts_pick() { return 1; }
 static int romfs_prompts_off(const char *) { return off_reason; }
 
 // Real host mutexes, condition variables and one real worker; only its clock/readiness input is synthetic.
