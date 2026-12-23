@@ -71,6 +71,7 @@ TESTS = {
     'installer_test':           ('.venv-py314', None, [], ''),
     'ncz_test':                 ('.venv-py314', None, [], ''),
     'romfs_prompts_test':       ('.venv-py314', None, [], ''),
+    'prompt_completion_test': ('.venv', 'cc', ['--out', '<out>'], 'compiles production prompt scheduling and completion checks'),
     'hud_layout_test':          ('.venv-py314', None, [], ''),
     'release_linux_apprun_test': ('system', None, [], ''),
     'exefs_patches_test':       ('.venv', None, [], ''),
