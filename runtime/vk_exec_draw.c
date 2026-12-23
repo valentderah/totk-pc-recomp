@@ -6467,8 +6467,11 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
 #include "vk_mvobj_fs.h"
 static const char MO_FS_RES[] = "{\"key\":\"mvobj\",\"stage\":\"ps\",\"notes\":[],\"cbufs\":[{\"binding\":1,\"slot\":3}],"
                                 "\"sbufs\":[],\"textures\":[],\"images\":[]}";
+// the variant that reads the solid scene's depth: a combined 2D texture at binding 2 (mo_desc puts the copy there)
+static const char MO_FS_SOLID_RES[] = "{\"key\":\"mvobj\",\"stage\":\"ps\",\"notes\":[],\"cbufs\":[{\"binding\":1,\"slot\":3}],"
+                                      "\"sbufs\":[],\"textures\":[{\"binding\":2,\"type\":4,\"handle\":8}],\"images\":[]}";
 static struct {
-    const GfxShader *fs[16];     // per input Location
+    const GfxShader *fs[2][16];  // without and with the solid depth, per input Location
     int failed;
     uint64_t cand, still, draws, nodata, building, ran, dropped;
     uint64_t ns_check, ns_rec, n_rec, ns_emit, ns_still;
@@ -6476,10 +6479,23 @@ static struct {
     uint64_t why[5];             // nodata by cause: camera, bones, place, bones copy, place copy
     uint64_t no_out, storage, no_fs;   // variant without the extra output, with storage resources; no fs
     uint64_t other_cam;          // listed draws left out: their camera block is not the scene camera
+    uint64_t no_solid;           // lists dropped: the copy they were made to read was made again or not taken
     uint64_t lk[14][5];          // last-frame lookups per binding index: none, self, side, nearer, refused (another object)
     uint64_t pv_cmp, pv_diff;    // TOTK_MVPREV_CHECK: last-frame copies compared with this snapshot's neighbour, differing
     uint64_t e_draws, e_pipe, e_dyn, e_push, e_pushw, e_sets, e_vb, e_setw, e_setreuse;   // emitted commands (summary)
 } MO;
+
+// TOTK_MVOBJ_TIMES=1: periodic object-motion summary, logs, and clock/rdtsc reads. Returns v != 0 (matching
+// vk_mvprev.c) so "ab" does not toggle timing mid-run and corrupt cumulative frame averages.
+static int mo_times(void) {
+    static int m = -1;
+    int v = __atomic_load_n(&m, __ATOMIC_ACQUIRE);
+    if (v < 0) {
+        v = rt_knob("MVOBJ_TIMES", "0");
+        __atomic_store_n(&m, v, __ATOMIC_RELEASE);
+    }
+    return v != 0;
+}
 
 // The motion draws of the frame, kept as a list while the scene replays and recorded into the replay's own command
 // buffer by vk_mvobj_execute, through the recorder thread (vk_rec.h) like every other draw: recording them straight
@@ -6515,6 +6531,8 @@ static struct {
     uint64_t vgen;
     float sup_in[SUP_IN];        // the support buffer last filled for the list and its inputs
     VkDescriptorBufferInfo sup;
+    uint32_t solid_gen;          // the copy the list reads (vk_dlaa_solid_depth), 0: none
+    VkDescriptorImageInfo solid;
     float par_in[4];             // the fragment shader's parameters last written and their inputs
     VkDescriptorBufferInfo par;
     VkDescriptorSetLayout aset_layout[2];   // the last allocated set per set number, with its descriptors
@@ -6564,19 +6582,25 @@ static void mo_begin(VkExec *ex, uint64_t frame) {
     MQ.frame = frame, MQ.fence = ex->fence, MQ.depth_fmt = ex->depth.format;
     memset(MQ.vin, 0, sizeof MQ.vin);
     MQ.vgen = 0, MQ.sup.buffer = MQ.par.buffer = VK_NULL_HANDLE;
+    MQ.solid_gen = vk_dlaa_solid_depth(&MQ.solid);
     memset(MQ.aset, 0, sizeof MQ.aset);
 }
 
-static const GfxShader *mo_fs(int loc) {
+static const GfxShader *mo_fs(int loc, int solid) {
     if (loc < 0 || loc >= 16) return NULL;
-    if (!MO.fs[loc]) {
-        uint32_t w[sizeof mvobj_fs_spv / 4];
-        memcpy(w, mvobj_fs_spv, sizeof w);
-        w[MVOBJ_FS_LOCATION_WORD] = (uint32_t)loc;
-        MO.fs[loc] = gfx_shader_own(w, sizeof w / 4, MO_FS_RES);
-        if (!MO.fs[loc]) MO.failed = 1, rt_log("vk_exec: the per-object motion fragment shader is malformed: off");
+    const GfxShader **fs = &MO.fs[solid][loc];
+    if (!*fs) {
+        uint32_t w[sizeof mvobj_fs_solid_spv / 4];   // the larger of the two
+        size_t bytes = solid ? sizeof mvobj_fs_solid_spv : sizeof mvobj_fs_spv;
+        memcpy(w, solid ? mvobj_fs_solid_spv : mvobj_fs_spv, bytes);
+        w[solid ? MVOBJ_FS_SOLID_LOCATION_WORD : MVOBJ_FS_LOCATION_WORD] = (uint32_t)loc;
+        *fs = gfx_shader_own(w, bytes / 4, solid ? MO_FS_SOLID_RES : MO_FS_RES);
+        if (!*fs) {
+            __atomic_store_n(&MO.failed, 1, __ATOMIC_RELAXED);
+            rt_log("vk_exec: the per-object motion fragment shader is malformed: off");
+        }
     }
-    return MO.fs[loc];
+    return *fs;
 }
 
 // The write of binding b from its packed descriptors.
@@ -6627,6 +6651,8 @@ static int mo_desc(VkExec *ex, const VkPipeInfo *info, MoDraw *q) {
             for (uint32_t k = 0; k < cnt; k++) o[k].buffer = ubo_info(ex, st, r->slot + (int)k);
         } else if (b->kind == GFX_RES_SSBO && !(r->flags & 1)) {   // read only: instance data of foliage and such
             for (uint32_t k = 0; k < cnt; k++) o[k].buffer = ssbo_info(ex, st, r, 0);
+        } else if (b->kind == GFX_RES_TEX && st == NVN_STAGE_FS) {   // the motion shader's only texture
+            o->image = MQ.solid;
         } else if (b->kind == GFX_RES_TEX && b->type != VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER) {
             int locked = 0;   // tex_info takes the texture lock for the lookups that need it
             for (uint32_t k = 0; k < cnt; k++) {
@@ -6768,9 +6794,8 @@ static void mo_emit(VkCommandBuffer cb) {
 static void mvobj_draw_(VkExec *ex, const p_draw_idx *d, VkBuffer ib, VkDeviceSize ib_off, uint64_t t0);
 static void mvobj_draw(VkExec *ex, const p_draw_idx *d, VkBuffer ib, VkDeviceSize ib_off) {
     VkExecDraw *D = ex->draw;
-    if (MO.failed || !vk_mvprev_on() || !D->B.st_valid) return;
-    static int timed = -1;
-    if (timed < 0) timed = rt_knob("MVOBJ_TIMES", "0");   // TOTK_MVOBJ_TIMES=1: the summary's times (the clock reads cost)
+    if (__atomic_load_n(&MO.failed, __ATOMIC_RELAXED) || !vk_mvprev_on() || !D->B.st_valid) return;
+    int timed = mo_times();
     if (ex->chunked) plat_mutex_lock(&mo_lock);
     uint64_t t0 = timed ? kern_now_ns() : 0;
     mvobj_draw_(ex, d, ib, ib_off, t0);
@@ -6862,10 +6887,11 @@ static int mo_prev_block(int index, const p_bind_buf *u, VkDescriptorBufferInfo 
     // the turning run is as good (object warp error 0.46 of the camera's). Why their copies are wrong is not known.
     // TOTK_MVPREV_SKIP=<hex bank mask> (test) replaces the default a00 (bit n: cn).
     if (mo_skip() >> (index + 3) & 1) return 0;
-    uint64_t c0 = __builtin_ia32_rdtsc();
+    int timed = mo_times();
+    uint64_t c0 = timed ? __builtin_ia32_rdtsc() : 0;
     int found = vk_mvprev_find(index, u->addr, u->size, &pa, &how);
-    uint64_t c1 = __builtin_ia32_rdtsc();
-    MO.cyc[0] += c1 - c0, MO.ncyc++, MO.big += n;
+    uint64_t c1 = timed ? __builtin_ia32_rdtsc() : 0;
+    if (timed) MO.cyc[0] += c1 - c0, MO.ncyc++, MO.big += n;
     if (index >= 0 && index < 14) MO.lk[index][found ? how : MVPREV_NONE]++;
     if (!found) return 0;
     // bound at the same address last frame: not written again, this frame's copy
@@ -6877,8 +6903,8 @@ static int mo_prev_block(int index, const p_bind_buf *u, VkDescriptorBufferInfo 
         if (nb) MO.pv_cmp++, MO.pv_diff += memcmp(nb, old, n) != 0;
     }
     cur = vk_usnap_bytes(u->addr, n);
-    uint64_t c2 = __builtin_ia32_rdtsc();
-    MO.cyc[1] += c2 - c1;
+    uint64_t c2 = timed ? __builtin_ia32_rdtsc() : 0;
+    if (timed) MO.cyc[1] += c2 - c1;
     if (!cur) return 0;
     static long trust = -2;   // TOTK_MVPREV_TRUST=<hex bank mask> (test): the copy found is taken without the check
     if (trust == -2) {
@@ -6890,7 +6916,7 @@ static int mo_prev_block(int index, const p_bind_buf *u, VkDescriptorBufferInfo 
         return 1;
     }
     int r = mo_similar(cur, old, n, changed);
-    MO.cyc[2] += __builtin_ia32_rdtsc() - c2;
+    if (timed) MO.cyc[2] += __builtin_ia32_rdtsc() - c2;
     if (!r && index >= 0 && index < 14) MO.lk[index][4]++;
     return r;
 }
@@ -6994,7 +7020,7 @@ static void mvobj_draw_(VkExec *ex, const p_draw_idx *d, VkBuffer ib, VkDeviceSi
         exact = e && *e ? strtol(e, NULL, 16) : -1;
     }
     if (exact >= 0 && banks != (uint32_t)exact) return;
-    mo_mask_note(banks, D->B.st.vs);
+    if (t0) mo_mask_note(banks, D->B.st.vs);
     // last frame's camera and blocks; held still when none of the position's blocks changed (most of the scenery)
     VkDescriptorBufferInfo cam, prevb[17];
     float jit[2];
@@ -7046,7 +7072,7 @@ static void mvobj_draw_(VkExec *ex, const p_draw_idx *d, VkBuffer ib, VkDeviceSi
         MO.storage++;
         return;
     }
-    const GfxShader *fs = mo_fs(31 - __builtin_clz(extra));
+    const GfxShader *fs = mo_fs(31 - __builtin_clz(extra), MQ.solid_gen != 0);
     if (!fs) {
         MO.no_fs++;
         return;
@@ -7099,7 +7125,7 @@ static void mvobj_draw_(VkExec *ex, const p_draw_idx *d, VkBuffer ib, VkDeviceSi
         pmemo[pi].st = ms, pmemo[pi].p = pipe, pmemo[pi].info = info, pmemo[pi].used = 1;
     }
     plast = (int)pi;
-    uint64_t t1 = kern_now_ns();
+    uint64_t t1 = t0 ? kern_now_ns() : 0;
     if (t0) MO.ns_part[2] += t1 - tp, MO.n_part[2]++;
     if (t0) MO.ns_check -= t1 - t0;   // counted as recording below
     // into the frame's list, past the primary's binding caches (mo_desc); mo_emit records it
@@ -7149,58 +7175,63 @@ static void mvobj_draw_(VkExec *ex, const p_draw_idx *d, VkBuffer ib, VkDeviceSi
 }
 
 int vk_mvobj_execute(VkExec *ex, uint64_t cam, VkImageView mv, VkImageView depth, VkFormat depth_fmt, uint32_t w,
-                     uint32_t h) {
+                     uint32_t h, uint32_t solid_gen) {
     static uint64_t frames;
-    if (++frames % 60 == 0)
-        rt_log("vk_exec: per-object motion: %.2f ms a frame checking, %.2f ms listing (%.1f us a draw), %.2f ms recording",
-               MO.ns_check / 1e6 / (frames ? frames : 1), MO.ns_rec / 1e6 / (frames ? frames : 1),
-               MO.n_rec ? MO.ns_rec / 1e3 / MO.n_rec : 0.0, MO.ns_emit / 1e6 / (frames ? frames : 1));
-    if (frames % 600 == 0) {
-        char l[1400];
-        int o = 0;
-        for (int i = 0; i < 32 && MM[i].n && o < 1300; i++)
-            o += snprintf(l + o, sizeof l - o, " %#x:%llu (u%d s%d t%d)", MM[i].mask, (unsigned long long)MM[i].n, MM[i].ubo,
-                          MM[i].ssbo, MM[i].tex);
-        if (o) rt_log("vk_exec: per-object motion position banks (bit n: cn) and draws:%s", l);
-        o = 0;
-        for (int i = 0; i < 14 && o < 1300; i++)
-            if (MO.lk[i][0] + MO.lk[i][1] + MO.lk[i][2] + MO.lk[i][3])
-                o += snprintf(l + o, sizeof l - o, " c%d %llu/%llu/%llu/%llu/%llu", i + 3, (unsigned long long)MO.lk[i][0],
-                              (unsigned long long)MO.lk[i][1], (unsigned long long)MO.lk[i][2],
-                              (unsigned long long)MO.lk[i][3], (unsigned long long)MO.lk[i][4]);
-        if (o) rt_log("vk_exec: per-object motion last-frame lookups (none/self/side/nearer/refused):%s", l);
-        if (MO.pv_cmp)
-            rt_log("vk_exec: per-object motion last-frame copies against the neighbour copies: %llu compared, %llu differ",
-                   (unsigned long long)MO.pv_cmp, (unsigned long long)MO.pv_diff);
+    frames++;
+    int timed = mo_times();
+    if (timed) {
+        if (frames % 60 == 0)
+            rt_log("vk_exec: per-object motion: %.2f ms a frame checking, %.2f ms listing (%.1f us a draw), %.2f ms recording",
+                   MO.ns_check / 1e6 / (frames ? frames : 1), MO.ns_rec / 1e6 / (frames ? frames : 1),
+                   MO.n_rec ? MO.ns_rec / 1e3 / MO.n_rec : 0.0, MO.ns_emit / 1e6 / (frames ? frames : 1));
+        if (frames % 600 == 0) {
+            char l[1400];
+            int o = 0;
+            for (int i = 0; i < 32 && MM[i].n && o < 1300; i++)
+                o += snprintf(l + o, sizeof l - o, " %#x:%llu (u%d s%d t%d)", MM[i].mask, (unsigned long long)MM[i].n, MM[i].ubo,
+                              MM[i].ssbo, MM[i].tex);
+            if (o) rt_log("vk_exec: per-object motion position banks (bit n: cn) and draws:%s", l);
+            o = 0;
+            for (int i = 0; i < 14 && o < 1300; i++)
+                if (MO.lk[i][0] + MO.lk[i][1] + MO.lk[i][2] + MO.lk[i][3])
+                    o += snprintf(l + o, sizeof l - o, " c%d %llu/%llu/%llu/%llu/%llu", i + 3, (unsigned long long)MO.lk[i][0],
+                                  (unsigned long long)MO.lk[i][1], (unsigned long long)MO.lk[i][2],
+                                  (unsigned long long)MO.lk[i][3], (unsigned long long)MO.lk[i][4]);
+            if (o) rt_log("vk_exec: per-object motion last-frame lookups (none/self/side/nearer/refused):%s", l);
+        }
+        if (frames % 60 == 0 && MO.ran)
+            rt_log("vk_exec: per-object motion recorded a frame: %.0f draws, %.0f pipeline binds, %.0f dynamic states, %.0f "
+                   "pushes of %.1f bindings, %.0f set binds, %.0f vertex buffer binds; sets written %.0f, reused %.0f",
+                   (double)MO.e_draws / MO.ran, (double)MO.e_pipe / MO.ran, (double)MO.e_dyn / MO.ran, (double)MO.e_push / MO.ran,
+                   MO.e_push ? (double)MO.e_pushw / MO.e_push : 0.0, (double)MO.e_sets / MO.ran, (double)MO.e_vb / MO.ran,
+                   (double)MO.e_setw / MO.ran, (double)MO.e_setreuse / MO.ran);
+        if (frames % 60 == 0)
+            rt_log("vk_exec: per-object motion checks: filter %.2f ms (%.0f a frame), data %.2f ms (%.0f), variant and "
+                   "pipeline %.2f ms (%.0f); %.0f objects looked up; still draws %.2f ms", MO.ns_part[0] / 1e6 / frames,
+                   (double)MO.n_part[0] / frames,
+                   MO.ns_part[1] / 1e6 / frames, (double)MO.n_part[1] / frames, MO.ns_part[2] / 1e6 / frames,
+                   (double)MO.n_part[2] / frames, (double)MO.misses / frames, MO.ns_still / 1e6 / frames);
+        if (frames % 60 == 0 && MO.ncyc)
+            rt_log("vk_exec: per-object motion lookups: %llu cycles finding last frame's, %llu the copies, %llu comparing, "
+                   "a lookup; %llu bytes a lookup", (unsigned long long)(MO.cyc[0] / MO.ncyc),
+                   (unsigned long long)(MO.cyc[1] / MO.ncyc), (unsigned long long)(MO.cyc[2] / MO.ncyc),
+                   (unsigned long long)(MO.big / MO.ncyc));
+        if (frames % 60 == 0)
+            rt_log("vk_exec: per-object motion: %llu draws read place or bones, %llu of them still, %llu drawn again, %llu without last frame's data, %llu "
+                   "waiting for a shader or pipeline; %llu frames ran, %llu dropped (no data: camera %llu, bones %llu, place %llu, "
+                   "bones copy %llu, place copy %llu; uniform alignment %llu; variant without its output %llu, with storage %llu, "
+                   "no fragment shader %llu; another camera %llu; no solid depth %llu)",
+                   (unsigned long long)MO.cand, (unsigned long long)MO.still, (unsigned long long)MO.draws, (unsigned long long)MO.nodata,
+                   (unsigned long long)MO.building,
+                   (unsigned long long)MO.ran, (unsigned long long)MO.dropped, (unsigned long long)MO.why[0],
+                   (unsigned long long)MO.why[1], (unsigned long long)MO.why[2], (unsigned long long)MO.why[3],
+                   (unsigned long long)MO.why[4], (unsigned long long)LIM.ubo_align, (unsigned long long)MO.no_out,
+                   (unsigned long long)MO.storage, (unsigned long long)MO.no_fs, (unsigned long long)MO.other_cam,
+                   (unsigned long long)MO.no_solid);
     }
-    if (frames % 60 == 0 && MO.ran)
-        rt_log("vk_exec: per-object motion recorded a frame: %.0f draws, %.0f pipeline binds, %.0f dynamic states, %.0f "
-               "pushes of %.1f bindings, %.0f set binds, %.0f vertex buffer binds; sets written %.0f, reused %.0f",
-               (double)MO.e_draws / MO.ran, (double)MO.e_pipe / MO.ran, (double)MO.e_dyn / MO.ran, (double)MO.e_push / MO.ran,
-               MO.e_push ? (double)MO.e_pushw / MO.e_push : 0.0, (double)MO.e_sets / MO.ran, (double)MO.e_vb / MO.ran,
-               (double)MO.e_setw / MO.ran, (double)MO.e_setreuse / MO.ran);
-    if (frames % 60 == 0)
-        rt_log("vk_exec: per-object motion checks: filter %.2f ms (%.0f a frame), data %.2f ms (%.0f), variant and "
-               "pipeline %.2f ms (%.0f); %.0f objects looked up; still draws %.2f ms", MO.ns_part[0] / 1e6 / frames,
-               (double)MO.n_part[0] / frames,
-               MO.ns_part[1] / 1e6 / frames, (double)MO.n_part[1] / frames, MO.ns_part[2] / 1e6 / frames,
-               (double)MO.n_part[2] / frames, (double)MO.misses / frames, MO.ns_still / 1e6 / frames);
-    if (frames % 60 == 0 && MO.ncyc)
-        rt_log("vk_exec: per-object motion lookups: %llu cycles finding last frame's, %llu the copies, %llu comparing, "
-               "a lookup; %llu bytes a lookup", (unsigned long long)(MO.cyc[0] / MO.ncyc),
-               (unsigned long long)(MO.cyc[1] / MO.ncyc), (unsigned long long)(MO.cyc[2] / MO.ncyc),
-               (unsigned long long)(MO.big / MO.ncyc));
-    if (frames % 60 == 0)
-        rt_log("vk_exec: per-object motion: %llu draws read place or bones, %llu of them still, %llu drawn again, %llu without last frame's data, %llu "
-               "waiting for a shader or pipeline; %llu frames ran, %llu dropped (no data: camera %llu, bones %llu, place %llu, "
-               "bones copy %llu, place copy %llu; uniform alignment %llu; variant without its output %llu, with storage %llu, "
-               "no fragment shader %llu; another camera %llu)",
-               (unsigned long long)MO.cand, (unsigned long long)MO.still, (unsigned long long)MO.draws, (unsigned long long)MO.nodata,
-               (unsigned long long)MO.building,
-               (unsigned long long)MO.ran, (unsigned long long)MO.dropped, (unsigned long long)MO.why[0],
-               (unsigned long long)MO.why[1], (unsigned long long)MO.why[2], (unsigned long long)MO.why[3],
-               (unsigned long long)MO.why[4], (unsigned long long)LIM.ubo_align, (unsigned long long)MO.no_out,
-               (unsigned long long)MO.storage, (unsigned long long)MO.no_fs, (unsigned long long)MO.other_cam);
+    if (frames % 600 == 0 && MO.pv_cmp)
+        rt_log("vk_exec: per-object motion last-frame copies against the neighbour copies: %llu compared, %llu differ",
+               (unsigned long long)MO.pv_cmp, (unsigned long long)MO.pv_diff);
     if (!MQ.n) return 0;
     static int exec = -1;
     if (exec < 0) exec = rt_knob("MVOBJ_EXEC", "1");   // TOTK_MVOBJ_EXEC=0: listed, never recorded (test)
@@ -7210,6 +7241,18 @@ int vk_mvobj_execute(VkExec *ex, uint64_t cam, VkImageView mv, VkImageView depth
     }
     uint64_t frame = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
     if (MQ.frame != frame || MQ.fence != ex->fence || MQ.depth_fmt != depth_fmt) {
+        mo_drop();
+        return 0;
+    }
+    // The solid scene's depth (vk_dlaa.c "motion depth") is from before the game draws what the camera is inside or right
+    // behind, faded, over the scene. Such a draw is listed as any other and nothing in that depth hides it: a person the
+    // camera passed through put its own motion on everything seen through it (TOTK_MV_CHECK in Lookout Landing: 53-88 %
+    // of the picture, warp error 0.243 against 0.027 with the camera's), and frame generation showed the scene twice. The
+    // upscalers read the same motion. So the motion shader keeps only the pixels where that depth holds the surface it
+    // draws (mvobj_fs_solid_spv; holes a cut-out material leaves go with them). TOTK_MVOBJ_SURFACE=0 (test): every pixel
+    // nothing nearer hides, as before.
+    if (MQ.solid_gen && MQ.solid_gen != solid_gen) {
+        MO.no_solid++;
         mo_drop();
         return 0;
     }
@@ -7228,14 +7271,15 @@ int vk_mvobj_execute(VkExec *ex, uint64_t cam, VkImageView mv, VkImageView depth
         mo_drop();
         return 0;
     }
-    uint64_t t0 = kern_now_ns();
+    uint64_t t0 = timed ? kern_now_ns() : 0;
     VkCommandBuffer cb = ex->cb;
     VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = mv,
                                     .imageLayout = VK_IMAGE_LAYOUT_GENERAL, .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
                                     .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
     VkRenderingAttachmentInfo da = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = depth,
                                     .imageLayout = VK_IMAGE_LAYOUT_GENERAL, .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
-                                    .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
+                                    .storeOp = MQ.solid_gen ? VK_ATTACHMENT_STORE_OP_NONE   // read by the shader too
+                                                            : VK_ATTACHMENT_STORE_OP_STORE};
     VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, {w, h}}, .layerCount = 1,
                           .colorAttachmentCount = 1, .pColorAttachments = &ca, .pDepthAttachment = &da};
     vkCmdBeginRendering(cb, &ri);   // through the recorder (vk_rec.h), in order with the draws and the end
@@ -7247,7 +7291,7 @@ int vk_mvobj_execute(VkExec *ex, uint64_t cam, VkImageView mv, VkImageView depth
     ex->recorded += MQ.n;
     MQ.n = MQ.nst = MQ.nvb = 0, MQ.ndesc = 0, MQ.frame = 0;
     MO.ran++;
-    MO.ns_emit += kern_now_ns() - t0;
+    if (timed) MO.ns_emit += kern_now_ns() - t0;
     return 1;
 }
 
@@ -7500,6 +7544,7 @@ static void op_dispatch(VkExec *ex, const p_dispatch *d) {
     vk_pass_mark_end(ex->cb, m);
     ex->recorded++;
     if (vk_dump_armed) vk_dump_dispatch(ex, cs, p, info, d);
+    else if (d->x == 1 && d->y == 1 && d->z == 1) vk_exec_visibility_split(ex, cs);
 }
 
 // DispatchComputeIndirect: vkCmdDispatchIndirect from the pool buffer. The shader reads the group counts from c0 0x200,

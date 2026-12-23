@@ -406,6 +406,7 @@ static struct {
     VkImage zc;
     VmaAllocation zc_mem;
     VkImageView zc_view;
+    uint32_t zc_gen;             // counts the copies made (atomic); 0 none yet
     uint32_t zc_w, zc_h;
     VkImage zc_src;              // the scene depth it was copied from this frame, VK_NULL_HANDLE: none this frame
 } D = {.mv_ok = -1, .cfg_seen = ~0u};
@@ -755,6 +756,28 @@ static int inv4(const double m[16], double o[16]) {
     return 1;
 }
 
+// TOTK_MVOBJ_SURFACE: the per-object motion is checked against the solid scene's depth (vk_mvobj_execute).
+static int solid_check(void) {
+    static int on = -1;
+    if (on < 0) on = rt_knob("MVOBJ_SURFACE", "1");
+    return on;
+}
+
+// Outside a pass: the number of the copy of the scene depth for the motion draws' check, 0: there is none. It holds the
+// depth from this frame's arming; a frame that armed where no copy is taken (DLAA before the effects) gets one here.
+static uint32_t solid_gen(VkCommandBuffer cb) {
+    const VkExecTarget *z = &D.depth;
+    if (!solid_check() || !D.zc || !D.zc_view || D.zc_w != z->width || D.zc_h != z->height) return 0;
+    if (D.zc_src != z->image) {
+        if (z->format != VK_FORMAT_D32_SFLOAT || z->is3d) return 0;
+        VkImageCopy c = {.srcSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, z->level, z->base_layer, 1},
+                         .dstSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1}, .extent = {z->width, z->height, 1}};
+        vkCmdCopyImage(cb, z->image, VK_IMAGE_LAYOUT_GENERAL, D.zc, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+        full_barrier(cb);
+    }
+    return __atomic_load_n(&D.zc_gen, __ATOMIC_ACQUIRE);
+}
+
 // The pass, recorded through the recorder like the replay's own commands. 0: no camera this frame (the vectors stay
 // zero and DLSS starts a new history). objects: the per-object pass and the TOTK_MV_CHECK hooks after the camera's
 // (DLSS and FSR 3.1, and frame generation unless TOTK_FG_OBJECTS=0). bias > 0 with this frame's G-buffer classes (D.ids)
@@ -866,7 +889,7 @@ static int mv_pass(VkExec *ex, struct Size *e, VkImageView zv, float jx, float j
     // softness). The jittered rows go back for these draws and come off again after them.
     int rejit = cb_bytes && unj_rows(cb, cb_bytes, 0.0f, 0.0f, cam.buffer, cam.offset, 1);
     if (rejit) full_barrier(cb);
-    if (vk_mvobj_execute(ex, D.cam_addr, e->mv_view, zv, D.depth.format, w, h)) full_barrier(cb);
+    if (vk_mvobj_execute(ex, D.cam_addr, e->mv_view, zv, D.depth.format, w, h, solid_gen(cb))) full_barrier(cb);
     if (rejit && unj_put(cb, cb_bytes, osx, osy, cam.buffer, cam.offset)) full_barrier(cb);
     if (T.on > 0) T.cpu_mv += kern_now_ns() - c0;
     times_mark(cb, T_OBJ);
@@ -1029,20 +1052,13 @@ static void mask_snapshot(VkExec *ex, const VkExecTarget *t) {
 // Opaque geometry is drawn into the G-buffer before arming; what that pass draws is blended.
 // With frame generation off DLSS and FSR read the scene depth at the end of the scene, as before the copy: on DLSS in an
 // ordinary forest the copy moved the camera warp error from 0.0209 to 0.0229 (PR #1496 thread, RTX 4080 SUPER), so the
-// upscalers alone keep their inputs until the copy is judged for them.
+// upscalers alone keep their inputs until the copy is judged for them. The per-object motion alone reads it there too
+// (solid_check): what fades over the scene must not give its motion to what shows through it.
 static int zc_alloc(VkCommandBuffer cb, uint32_t w, uint32_t h) {
     if (D.zc && D.zc_w == w && D.zc_h == h) return 1;
     const VkCtx *c = vk_ctx();
-    if (D.zc) {
-        vk_queue_lock();
-        VkResult idle = vkDeviceWaitIdle(c->device);
-        vk_queue_unlock();
-        if (idle != VK_SUCCESS) {
-            vk_device_fault_report(idle);
-            return 0;
-        }
-        vkDestroyImageView(c->device, D.zc_view, NULL);
-        vmaDestroyImage(c->vma, D.zc, D.zc_mem);
+    if (D.zc) {   // deferred: this frame's list of motion draws may still write descriptors with the old view
+        vk_defer_view(D.zc_view), vk_defer_image(D.zc, D.zc_mem);
         D.zc = VK_NULL_HANDLE, D.zc_view = VK_NULL_HANDLE;
     }
     VkImageCreateInfo ii = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
@@ -1072,18 +1088,20 @@ static int zc_alloc(VkCommandBuffer cb, uint32_t w, uint32_t h) {
                            .pImageMemoryBarriers = &ib};
     vkCmdPipelineBarrier2(cb, &di);
     D.zc_w = w, D.zc_h = h;
+    __atomic_add_fetch(&D.zc_gen, 1, __ATOMIC_RELEASE);
     return 1;
 }
 
-// At arming, outside any pass, with frame generation on: D.depth (just set by vk_dlaa_plan) into the copy.
-// TOTK_MV_DEPTH_COPY=0 takes no copy, and the motion, the upscaler and frame generation read the scene depth as it is at
-// the end of the scene.
+// At arming, outside any pass, with frame generation or the motion draws' check on: D.depth (just set by
+// vk_dlaa_plan) into the copy. TOTK_MV_DEPTH_COPY=0 takes no copy: no check, and the motion, the upscaler and frame
+// generation read the scene depth as it is at the end of the scene.
 static void depth_snapshot(VkExec *ex) {
     static int on = -1;
     if (on < 0) on = rt_knob("MV_DEPTH_COPY", "1");
     const VkExecTarget *z = &D.depth;
     D.zc_src = VK_NULL_HANDLE;
-    if (!on || !D.fg || !z->image || z->format != VK_FORMAT_D32_SFLOAT || z->is3d || !zc_alloc(ex->cb, z->width, z->height))
+    if (!on || !(D.fg || solid_check()) || !z->image || z->format != VK_FORMAT_D32_SFLOAT || z->is3d ||
+        !zc_alloc(ex->cb, z->width, z->height))
         return;
     vk_exec_barrier(ex);
     VkImageCopy c = {.srcSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, z->level, z->base_layer, 1},
@@ -1107,6 +1125,13 @@ static const VkExecTarget *motion_depth(VkExecTarget *tmp, VkImageView *zv) {
     *zv = vk_exec_target_view(z->img, z->format, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_DEPTH_BIT, z->level,
                               z->base_layer, 1, 0);
     return z;
+}
+
+uint32_t vk_dlaa_solid_depth(VkDescriptorImageInfo *out) {
+    uint32_t gen = __atomic_load_n(&D.zc_gen, __ATOMIC_ACQUIRE);   // before the view: a copy made meanwhile has another number
+    if (!gen || !solid_check() || !D.zc || !D.zc_view || !D.mv_samp) return 0;
+    *out = (VkDescriptorImageInfo){D.mv_samp, D.zc_view, VK_IMAGE_LAYOUT_GENERAL};
+    return gen;
 }
 
 // Before DLSS: the mask from the copy and the light target (view cv). NULL: none this frame.

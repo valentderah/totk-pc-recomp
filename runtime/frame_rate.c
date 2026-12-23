@@ -124,7 +124,7 @@ int frame_step_realtime(void) { return step_word != NULL; }
 static int fps60_set = -2;
 static unsigned limit_seen;
 static int limit_read;
-static int limit_hz = -1;   // 0: display; -1 before the first read
+static int limit_hz = -1;   // 0: display; -1 before the first read (atomic)
 
 static int limit_parse(void) {
     const char *e = cfg_get("TOTK_FPS_LIMIT"), *old = cfg_get("TOTK_FPS60");
@@ -148,8 +148,8 @@ static void frame_limit_live(void) {
     limit_read = 1;
     limit_seen = v;
     int hz = limit_parse();
-    if (hz == limit_hz) return;
-    limit_hz = hz;
+    if (hz == __atomic_load_n(&limit_hz, __ATOMIC_ACQUIRE)) return;
+    __atomic_store_n(&limit_hz, hz, __ATOMIC_RELEASE);
     if (fps60_set == -2) fps60_set = rt_patch_set("fps60");
     if (fps60_set >= 0) rt_patch_switch(fps60_set, hz != 30);
     if ((hz > 60 || hz == 0) && !step_word)
@@ -183,27 +183,41 @@ static double monitor_locked_hz(int limit) {
     return m;
 }
 
-uint64_t frame_step_cap_ns(void) {
-    frame_limit_live();
-    double hz = limit_hz ? monitor_locked_hz(limit_hz) : gfx_window_refresh_hz();
+static double pace_hz_for(int limit) {
+    double hz = limit ? monitor_locked_hz(limit) : gfx_window_refresh_hz();
     if (hz < LIMIT_MIN_HZ * 0.99) hz = 60;   // display rate unknown (no window yet)
     if (hz > LIMIT_MAX_HZ) hz = LIMIT_MAX_HZ;
+    if (!step_word && hz > 60) hz = 60;
     // Frame generation (vk_backend.c present_pair) shows two pictures for each frame the game draws: the limit counts
     // the pictures shown and the game draws half, 30 at least (Savage Wind's framepace_period_ns, PR #1089). Only
     // while the last frame went out with a generated picture: a menu or a fade, which has none, keeps the whole limit.
     // The real-time step follows the game's presents (frame_step_present), so it is the drawn frames' interval.
     if (gfx_frame_gen_live()) hz = hz / 2 < LIMIT_MIN_HZ * 0.99 ? LIMIT_MIN_HZ : hz / 2;
+    return hz;
+}
+
+uint64_t frame_step_cap_ns(void) {
+    frame_limit_live();
+    double hz = pace_hz_for(__atomic_load_n(&limit_hz, __ATOMIC_ACQUIRE));
     return (uint64_t)(1e9 / hz + 0.5);
 }
 
 // The frame rate the limit gives, for the performance overlay: the setting, the monitor's rate for "display", 60 at
 // most without the real-time step; 0 before the first frame read the setting.
 double frame_step_limit_hz(void) {
-    int hz = limit_hz;
+    int hz = __atomic_load_n(&limit_hz, __ATOMIC_ACQUIRE);
     if (hz < 0) return 0;
     double r = hz ? hz : gfx_window_refresh_hz();
     if (r < LIMIT_MIN_HZ) r = 60;
     return !step_word && r > 60 ? 60 : r > LIMIT_MAX_HZ ? LIMIT_MAX_HZ : r;
+}
+
+// The effective frame rate the pacer holds (halved during frame generation, monitor-locked on non-immediate presents),
+// for Reflex and Anti-Lag; 0 before the first read. Computed live from atomics so it stays accurate even when
+// TOTK_REALTIME=0 or display/present/frame-gen state changes.
+double frame_step_pace_hz(void) {
+    int hz = __atomic_load_n(&limit_hz, __ATOMIC_ACQUIRE);
+    return hz < 0 ? 0.0 : pace_hz_for(hz);
 }
 
 // ---- TOTK_TRACE=perf speed lines
