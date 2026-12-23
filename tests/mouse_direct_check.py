@@ -947,6 +947,7 @@ int menu_cursor_pointer(void) { return 0; }
 int menu_cursor_map(void) { return 0; }
 int menu_cursor_dialogue(void) { return 0; }
 int menu_cursor_shortcut(void) { return 0; }
+int menu_cursor_shortcut_kind(void) { return 0; }
 int input_direct_mouse_shake(void) { return 0; }
 uint64_t input_map_buttons(const uint8_t d[KEY_COUNT]) { return d[KEY_MOUSE_L] ? 1ull<<B_Y : 0; }
 int input_map_held(const uint8_t d[KEY_COUNT],int a) { (void)d;(void)a;return 0; }
