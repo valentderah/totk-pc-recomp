@@ -67,6 +67,7 @@ TESTS = {
     'prof_report_test':         ('.venv', None, [], ''),
     'worktree_test':            ('.venv', None, [], ''),
     'quicksave_preservation_test': ('.venv', 'cc', ['--cc', '<cc>', '--out', '<out>'], 'compiles quicksave publication and recovery with injected faults'),
+    'native_save_history_test': ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the Load screen save history with synthetic saves'),
     'run_game_test':            ('.venv', None, [], ''),
     'save_recovery_test':       ('system', 'clang+linux-user', [], 'checks save recovery after a partial deletion'),
     'installer_test':           ('.venv-py314', None, [], ''),
