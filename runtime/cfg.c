@@ -355,6 +355,7 @@ static const char *const known[] = {
     "REPLAY_WORKERS",
     "REPORT_GUARD",
     "RESOLVE_CHECK",
+    "RESTART_ACCESS",
     "RESTART_WAIT",
     "RESTBL_CACHE",
     "ROMFS",
@@ -654,6 +655,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"DRAW_RUNS", "performance"},
     {"USNAP_FAST", "performance"},
     {"USNAP_WORKER", "performance"},
+    {"RESTART_ACCESS", "performance"},
     {"PIPE_KEEP", "performance"},
     {"PIPE_WAYS", "performance"},
     {"PROG_TRIM", "performance"},
@@ -916,6 +918,7 @@ static const CfgMeta metas[] = {
     {"DRAW_RUNS", "1", "0|1|ab", RESTART},
     {"USNAP_FAST", "1", "0|1|check|ab", RESTART},
     {"USNAP_WORKER", "0", "0|1|ab", RESTART},
+    {"RESTART_ACCESS", "1", "0|1|ab", RESTART},   // vk_exec.c: Intel GPUs on the feedback restart path only
     {"PIPE_KEEP", "1", "0|1|check|ab", RESTART},
     {"PIPE_WAYS", "1", "0|1|ab", RESTART},
     {"PROG_TRIM", "1", "0|1|check|ab", RESTART},
