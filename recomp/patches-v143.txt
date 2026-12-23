@@ -1208,17 +1208,12 @@ site grassfloor main e6ed84 bd4009c0 bd4009c0 f81f0ff1 fc1f0ff0 @page:x17 bd40ce
 site grassfloor main 5f6b6c bd4009c0 bd4009c0 f81f0ff1 fc1f0ff0 @page:x17 bd40ce30 1e303800 1e281010 1e304800 fc4107f0 f84107f1   # turf: s0 = max(s0 - [page+204], 0.125)
 
 # Max grass density (TOTK_GRASS_MAX_DENSITY percent, live, page +208, the same set, so only with a full density
-# radius): each family turns the cell's distance into the share of the cell's tufts it draws (1 - clamp(c - b * K /
+# radius): the blades' draw turns the cell's distance into the share of the cell's tufts it draws (1 - clamp(c - b * K /
 # distance); 0 skips the cell) in one fsub after the load above; fmin holds that share at the maximum, so no cell is
-# denser than it. The density falls with distance, so this flattens the grass within the radius to the density the game
-# draws a little further out. The cover family draws whole cells in a distance band and has no share to hold; it keeps
-# the game's fall-off anyway.
-site grassfloor main e77bb8 1e203960 1e203960 f81f0ff1 fc1f0ff0 @page:x17 bd40d230 1e305800 fc4107f0 f84107f1   # cross: fsub s0, s11, s0; s0 = min(s0, [page+208])
+# denser than it. The density falls with distance, so this flattens the blades within the radius to the density the game
+# draws a little further out. Only the blades, which cover most of the ground, look cluttered at full density over a wide
+# area: the flowers, the turf blades and the cross grass keep theirs.
 site grassfloor main e741c8 1e203909 1e203909 f81f0ff1 fc1f0ff0 @page:x17 bd40d230 1e305929 fc4107f0 f84107f1   # blade (both models): fsub s9, s8, s0; s9 = min(s9, [page+208])
-site grassfloor main e6c79c 1e20390c 1e20390c f81f0ff1 fc1f0ff0 @page:x17 bd40d230 1e30598c fc4107f0 f84107f1   # flower long: fsub s12, s8, s0; s12 = min(s12, [page+208])
-site grassfloor main e713f0 1e20390c 1e20390c f81f0ff1 fc1f0ff0 @page:x17 bd40d230 1e30598c fc4107f0 f84107f1   # petal: fsub s12, s8, s0; s12 = min(s12, [page+208])
-site grassfloor main e6ede0 1e20390c 1e20390c f81f0ff1 fc1f0ff0 @page:x17 bd40d230 1e30598c fc4107f0 f84107f1   # flower normal: fsub s12, s8, s0; s12 = min(s12, [page+208])
-site grassfloor main 5f6bc4 1e20390d 1e20390d f81f0ff1 fc1f0ff0 @page:x17 bd40d230 1e3059ad fc4107f0 f84107f1   # turf: fsub s13, s8, s0; s13 = min(s13, [page+208])
 
 # Grass grid size (TOTK_GRASS_GRID cells per side, restart; 32 is the game's own). The near grass families (turf
 # blades, blades, flowers, stones, cover) keep their cells in a square grid of N x N cells of about 2 m around the

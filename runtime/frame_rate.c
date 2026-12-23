@@ -371,9 +371,9 @@ static void world_clock(double dt, double step) {
 
 // TOTK_GRASS_FLOOR (metres, 0 to 120, live; the menu's Full density radius): cells closer than this keep their full
 // density, the grass draws' fall-off starting that much further out (patch set grassfloor, page +204).
-// TOTK_GRASS_MAX_DENSITY (percent, 0 to 100, live): the most of each cell's tufts those draws give (page +208, the same
-// set), so the cells within the radius, and the start of the fall-off beyond it, are no denser than that. It only acts
-// with a radius: at 0 the set stays off and the grass is the game's.
+// TOTK_GRASS_MAX_DENSITY (percent, 0 to 100, live): the most of each cell's tufts the grass blades' draw gives (page +208,
+// the same set), so the blades within the radius, and the start of their fall-off beyond it, are no denser than that. The
+// other families keep their full density. It only acts with a radius: at 0 the set stays off and the grass is the game's.
 static void grass_floor_live(void) {
     static unsigned seen;
     static int read, set = -2;

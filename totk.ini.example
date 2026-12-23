@@ -373,9 +373,9 @@
 # you move. Stones, fallen leaves and ground cover keep the game's fall-off. Beyond 31 m it needs grass_grid = 128.
 # 80 m with the big grid costs about 15 % fps while moving through tall grass (CPU time). 0 is the game's.
 # grass_floor = 0
-# Max grass density (menu, game version 1.4.3), in percent of the game's, 0 to 100: the most of each grass cell those
-# families draw inside the full density radius (and where the fall-off starts beyond it). Only acts with grass_floor
-# above 0. 50 is close to what the game shows at a medium distance; lower values save GPU time.
+# Max grass density (menu, game version 1.4.3), in percent of the game's, 0 to 100: the most grass blades drawn inside
+# the full density radius (and where their fall-off starts beyond it). Flowers and turf keep their full density. Only acts
+# with grass_floor above 0. 50 is close to what the game shows at a medium distance; lower values save GPU time.
 # grass_max_density = 50
 # Draw distance for static scenery (terrain props, trees, rocks, ruins, caves): scales the display and load radii
 # (1.20x, 1.35x, 1.50x) and widens the LOD middle band (50 -> 60, 70, 80 m). Display radius capped at 1000 m;
