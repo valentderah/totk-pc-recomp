@@ -53,8 +53,9 @@ typedef struct Arena {
     uint64_t size;
 } Arena;
 
-// host: a vertex-stage binding of a bank the per-object motion compares (vk_mvprev_kept) or of the camera (c4), whose
-// bytes the CPU reads (vk_exec_draw.c mo_prev_block, vk_mvprev_find, vk_dlaa.c): its region also gets a host copy
+// host: a vertex-stage binding of a bank the per-object motion compares (vk_mvprev_kept), of the camera (c4) or, with
+// feedback bounds, of the model (c7), whose bytes the CPU reads (vk_exec_draw.c mo_prev_block, fb_rect, vk_mvprev_find,
+// vk_dlaa.c): its region also gets a host copy
 typedef struct { uint64_t lo, hi; uint32_t host; } Rng;
 // drop_at: dropped from this position on; UINT64_MAX not. other: a drop came from a GPU write other than an
 // UpdateUniformBuffer of a replay that is not chunked (vk_usnap_bytes_ub)
@@ -73,6 +74,7 @@ static struct {
     Wrote *wr;                  // GPU writes of submissions not known to be complete
     int nwr, cwr;
     int nwr_sorted;             // wr[0, nwr_sorted) is the last wr_prune's result (sorted, disjoint); drops append
+    int bounds;                 // TOTK_FEEDBACK_BOUNDS this submission: the model block (vertex c7) gets a host copy too
     int fast_now;               // this submission's snapshot was built by the fast path (drop skips repeated writes)
     // since the last summary; hits: those of callers without a counter of their own and those vk_usnap_hits_add brings
     // in from the replay contexts' counters
@@ -165,7 +167,7 @@ static inline __attribute__((always_inline)) int bind_ranges(const p_bind_buf *b
     // TOTK_MVPREV_CHECK: the vertex stage's object and bone blocks, also the game's other copy on either side, which
     // still holds last frame's (vk_mvprev.c compares it with the last-frame copy)
     uint64_t step = vk_mvprev_step(b->stage, b->index, b->size);
-    uint32_t host = b->stage == 0 && (b->index == 1 || vk_mvprev_kept(b->index));
+    uint32_t host = b->stage == 0 && (b->index == 1 || (b->index == 4 && U.bounds) || vk_mvprev_kept(b->index));
     if (!step) {
         out[0] = (Rng){b->addr & ~(uint64_t)(ALIGN - 1), b->addr + n, host};
         return 1;
@@ -801,6 +803,7 @@ static void snapshot_begin(const uint64_t *handles, int n, uint64_t fence, int w
     // the A blocks of TOTK_USNAP_FAST=ab) or with no snapshot at all, where binds_build does not run.
     BR.cur = BR.mode == 3 ? 3 : RT_KNOB_ON(BR.mode) ? 1 : 0, BR.on = 0, BR.list = NULL, BR.serial++;
     U.on = 0, U.fence = fence, U.gen++, U.fast_now = 0;
+    U.bounds = vk_sync_feedback_bounds() != 0;   // read once per submission, before any range is built
     vk_bind_epoch_bump();
     IX.ok = 0;
     summary();
@@ -836,7 +839,7 @@ static void snapshot_begin(const uint64_t *handles, int n, uint64_t fence, int w
         return;
     }
     uint8_t *map = U.arena->map, *cpu = NULL;
-    if (vk_objmv_wanted()) {
+    if (vk_objmv_wanted() || U.bounds) {
         if (!U.arena->cpu && !(U.arena->cpu = malloc(U.arena->size))) rt_fatal("vk_usnap: out of memory");
         cpu = U.arena->cpu;
     } else {
@@ -1146,6 +1149,16 @@ void vk_usnap_drop_ub(uint64_t addr, uint64_t n) { drop(addr, n, 0, 1); }
 void vk_usnap_drop_at(uint64_t addr, uint64_t n, uint32_t at) { drop(addr, n, at, 0); }
 
 uint64_t vk_usnap_gen(void) { return __atomic_load_n(&U.gen, __ATOMIC_RELAXED); }
+
+// The exact constants the driver reads for this descriptor. Reject a scratch overlay, a dropped region or a
+// different binding at the same guest address. The feedback test never falls back to live guest memory or the BAR.
+const float *vk_usnap_bound_floats(uint64_t addr, uint64_t n, const VkDescriptorBufferInfo *bound) {
+    if (!U.on || !U.arena->cpu || bound->buffer != U.arena->buf || bound->range < n || (bound->offset & 3)) return NULL;
+    int i = IX.ok ? ix_find(addr) : region_of(addr);
+    uint64_t off;
+    if (!find_in(i, addr, n, UINT32_MAX, 1, &off) || off != bound->offset || !U.reg[i].host) return NULL;
+    return (const float *)(U.arena->cpu + off);
+}
 
 // the host copy of a host region, else the device copy (slow to read through the BAR, read rarely)
 const uint8_t *vk_usnap_bytes(uint64_t addr, uint64_t n) {

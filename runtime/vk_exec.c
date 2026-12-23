@@ -2107,6 +2107,7 @@ int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t 
     if (n) ex->recorded += vk_mem_mirror_end(ex->cb, fence), vk_usnap_end(fence);   // VRAM mirror bytes the GPU wrote go back to guest memory
     views_release(ex);
     ex->cb = VK_NULL_HANDLE;
+    vk_sync_feedback_draws(ex->fr.fb_draws);
     frame_add(ex);
     if (n) n_subs++;
     if (n && (rt_trace & RT_TRACE_PERF)) vk_exec_ub_perf();

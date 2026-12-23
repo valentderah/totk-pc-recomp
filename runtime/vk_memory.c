@@ -55,6 +55,7 @@ typedef struct PoolRec {
     // TOTK_TRACE=perf dirty census (vk_mem_dirty_submit), replay thread under the submit lock only:
     uint32_t bound_sub;                // last submit that bound it as a buffer (dirty_sub), 0 never
     uint32_t synced_gen;               // page generation its lazy-mirror count covers; DIRTY_UNSYNCED until scanned
+    uint8_t gpu_written;               // TOTK_FEEDBACK_BOUNDS: gpu_wrote saw a GPU write in this pool's lifetime
     uint8_t bufbound;                  // ever bound as a vertex, index, uniform, storage or indirect buffer
     uint8_t untracked;                 // the last dirty scan found no write watch over it
     // VRAM mirror (POOL_IMPORT, "VRAM mirror" below). mstate and mbuf change on the replay thread only.
@@ -3229,6 +3230,18 @@ void vk_mem_use(VkMemSpan *sp, uint64_t n) {
     if (on) sp->buffer = r->mbuf;
 }
 
+// The bounds test uses the resolved vertex and index bindings on the sequential replay thread. Only a previously
+// populated mirror of a write-watched import can use the page stamps from mirror_sync. Never read a GPU-written
+// pool, a virtual mapping, a shadow or a newly created mirror. mk_sub distinguishes successive mirrors.
+uint32_t vk_mem_geometry_source(void *pool, VkBuffer buf, uint64_t off, uint64_t addr, uint64_t size) {
+    const PoolRec *r = pool;
+    if (!r || r->kind != POOL_IMPORT || r->smap || r->mstate != MS_ON || r->mbuf != buf || r->acc_sub != msub ||
+        r->mk_sub == msub || r->wb_sub || __atomic_load_n(&r->gpu_written, __ATOMIC_RELAXED) ||
+        addr < r->import_lo || addr - r->import_lo != off || addr >= r->import_hi || size > r->import_hi - addr ||
+        !gran_all(r, off, size)) return 0;
+    return r->mk_sub;
+}
+
 void vk_mem_pick(VkMemSpan *sp, uint64_t n) {
     PoolRec *r = sp->pool;
     int on;
@@ -3682,7 +3695,10 @@ static void gpu_writes(const PoolRec *r, uint64_t off, uint64_t size) {
 
 static void gpu_wrote(const VkMemSpan *sp, uint64_t size, int shader) {
     PoolRec *r = sp->pool;
-    if (r && size) gpu_writes(r, sp->offset, size);
+    if (r && size) {
+        if (vk_ctx()->feedback_bounds) __atomic_store_n(&r->gpu_written, 1, __ATOMIC_RELAXED);
+        gpu_writes(r, sp->offset, size);
+    }
     if (!r || r->mstate != MS_ON || sp->buffer != r->mbuf || !size) return;
     plat_mutex_lock(&mirror_lock);
     if (!gran_all(r, sp->offset, size)) {   // the caller's VK_MEM_USE / VK_MEM_PICK covered less than it writes

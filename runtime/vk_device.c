@@ -9,6 +9,7 @@
 #include "cfg.h"
 #include "host.h"
 #include "memx.h"
+#include "nvn_api.h"
 #include "vk.h"
 #include "platform/platform.h"
 #include "vk_dlaa.h"
@@ -494,6 +495,17 @@ static int create_device(void) {
                          : want_restart ? "pass restart + full barrier (TOTK_FEEDBACK=restart)"
                          : !layout_ok ? "pass restart + full barrier (missing extension/feature)"
                          : "pass restart + full barrier (default on Intel GPUs)";
+        // fb_model projects the bound vertex range and counts out-of-range fetches as the origin, which only
+        // robustBufferAccess2 guarantees, and it reads only mirrored imports (vk_memory.c vk_mem_geometry_source).
+        const char *fb_mode = cfg_get("TOTK_FEEDBACK_BOUNDS");
+        int bounds = fb_mode && !strcmp(fb_mode, "check") ? VK_BOUNDS_CHECK :
+                     fb_mode && !strcmp(fb_mode, "force") ? VK_BOUNDS_FORCE : rt_knob("FEEDBACK_BOUNDS", "1");
+        g_vk.feedback_bounds = g_vk.feedback == VK_FEEDBACK_LAYOUT && g_vk.has_robustness2 && c->rob2.robustBufferAccess2 &&
+                               vk_mirror_on && g_vk.has_external_memory_host && !vk_mem_shadow_on() &&
+                               !vk_caps.qualcomm_win ? bounds : 0;
+        if (bounds) rt_log("vk: bounded feedback barriers (TOTK_FEEDBACK_BOUNDS) %s",
+                           !g_vk.feedback_bounds ? "unavailable" : bounds == VK_BOUNDS_CHECK ? "check" :
+                           bounds == VK_BOUNDS_FORCE ? "forced" : bounds == 2 ? "adaptive in B blocks" : "adaptive");
         rt_log("vk: feedback loops: %s (attachmentFeedbackLoopLayout %d, dynamicRenderingLocalRead %d)",
                mode, has_fbl && c->fbl.attachmentFeedbackLoopLayout, has_lr && c->lr.dynamicRenderingLocalRead);
     }
