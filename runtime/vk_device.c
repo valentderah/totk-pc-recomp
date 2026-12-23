@@ -15,6 +15,7 @@
 #include "vk_fg.h"
 #include "vk_ffx.h"
 #include "vk_xess.h"
+#include "vk_vesta.h"
 #include "vk_fsr3.h"
 
 static VkCtx g_vk;
@@ -561,6 +562,7 @@ static void destroy_all(void) {
     if (g_vk.device) fsr3_release();
     if (g_vk.device) vk_ffx_release();
     if (g_vk.device) vk_xess_release();
+    if (g_vk.device) vk_vesta_release();
     if (g_vk.device) vk_astc_release();
     if (g_vk.device) vk_deswz_release();
     if (g_vk.device) vk_crumbs_release();

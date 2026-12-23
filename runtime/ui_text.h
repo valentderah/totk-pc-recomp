@@ -82,6 +82,8 @@ typedef enum {
     UI_MENU_SCENE_UPSCALER_NO_FSR4_DLL, UI_MENU_SCENE_UPSCALER_NO_FSR4_OS,
     UI_MENU_SCENE_UPSCALER_XESS, UI_MENU_SCENE_UPSCALER_NO_XESS_GPU, UI_MENU_SCENE_UPSCALER_NO_XESS_DLL,
     UI_MENU_SCENE_UPSCALER_NO_XESS_OS,
+    UI_MENU_SCENE_UPSCALER_VESTA, UI_MENU_SCENE_UPSCALER_NO_VESTA_GPU,
+    UI_MENU_SCENE_UPSCALER_NO_VESTA_DLL,
 
     // Game
     UI_MENU_FPS_LIMIT, UI_MENU_FPS_LIMIT_DESC, UI_MENU_FPS_30, UI_MENU_FPS_40, UI_MENU_FPS_45, UI_MENU_FPS_60,
@@ -313,6 +315,7 @@ typedef enum {
     UI_MENU_OV_FMT_FSR,       // "AMD FSR 1, sharpness %d%%"
     UI_MENU_OV_SCALE_NONE, UI_MENU_OV_SCALE_BILINEAR,
     UI_MENU_OV_SCALE_DOWN,    // FSR is selected but the image is larger than the window: FSR only enlarges
+    UI_MENU_OV_SCALE_SCENE,   // the scene upscaler ran: it scaled the scene; the window blit is plain bilinear
     // the Cheats tab (cheats.c): the file, the kinds of cheat and why one cannot be switched
     UI_MENU_TAB_CHEATS,
     UI_MENU_CHEATS_NONE,      // "%s": <build id>.txt

@@ -149,12 +149,33 @@ int res_xess_lib(void) {
     return lib;
 }
 
+// VestaSR (vk_vesta.c) is a Vulkan provider next to totk: amd_fidelityfx_vk.dll on Windows, libamd_fidelityfx_vk.so
+// on Linux. 0 where it is missing.
+static int vesta_lib(void) {
+    char exe[1024], path[1024 + 48];
+    if (!plat_exe_path(exe, sizeof exe)) return 1;
+    char *last = plat_last_sep(exe);
+    if (!last) return 1;
+#ifdef _WIN32
+    snprintf(path, sizeof path, "%.*s/amd_fidelityfx_vk.dll", (int)(last - exe), exe);
+#else
+    snprintf(path, sizeof path, "%.*s/libamd_fidelityfx_vk.so", (int)(last - exe), exe);
+#endif
+    return plat_file_exists(path);
+}
+
+int res_vesta_lib(void) {
+    static int lib = -1;
+    if (lib < 0) lib = vesta_lib();
+    return lib;
+}
+
 // The engine picked at start can run, as far as is known before the device exists: DLSS needs its DLL (dlss_dll), FSR
-// 4 AMD's two libraries (ffx_dlls), XeSS Intel's libxess (xess_lib); FSR 3.1 is built in (vk_fsr3.cpp). Off: nothing.
+// 4 AMD's two libraries (ffx_dlls), XeSS Intel's libxess (xess_lib), VestaSR its DLL (vesta_lib); FSR 3.1 is built in (vk_fsr3.cpp). Off: nothing.
 static int upscaler_ready(void) {
     int e = vk_upscaler_engine();
     return e == UPSCALER_DLSS ? res_dlss_dll() : e == UPSCALER_FSR4 ? res_ffx_dlls()
-         : e == UPSCALER_XESS ? res_xess_lib() : e == UPSCALER_FSR3;
+         : e == UPSCALER_XESS ? res_xess_lib() : e == UPSCALER_VESTA ? res_vesta_lib() : e == UPSCALER_FSR3;
 }
 
 static uint64_t shadow_kib(void);
@@ -817,7 +838,7 @@ void res_dynres_live(void) {
     static int set = -2, shown = -1;
     if (set == -2) set = rt_patch_set("fixres");
     int e = vk_upscaler_engine();
-    int fsr = vk_upscaler_on() && (e == UPSCALER_FSR3 || e == UPSCALER_FSR4 || e == UPSCALER_XESS);
+    int fsr = vk_upscaler_on() && (e == UPSCALER_FSR3 || e == UPSCALER_FSR4 || e == UPSCALER_XESS || e == UPSCALER_VESTA);
     int dyn = cfg_bool("TOTK_DYNAMIC_RES") && !fsr;
     int state = dyn | fsr << 1;
     if (state == shown) return;
