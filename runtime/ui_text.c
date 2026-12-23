@@ -180,6 +180,9 @@ static const char *const text_en[UI_TEXT_COUNT] = {
                                  "less of it. On game version 1.4.3 it also moves where grass blades pop in: blades "
                                  "reach the square root of the setting as far (twice as far at 400 %), and high values "
                                  "draw more far grass, which costs CPU and GPU time. Takes effect at the next start.",
+    [UI_MENU_GRASS_FADE] = "Grass fade-in",
+    [UI_MENU_GRASS_FADE_DESC] = "Near grass, flowers and small stones fade in as you get closer. In the game they pop "
+                                "in. Game version 1.4.3 only.",
     [UI_MENU_DRAW_DISTANCE] = "Draw distance",
     [UI_MENU_DRAW_DISTANCE_DESC] = "How far the game keeps static scenery (terrain props, trees, rocks, ruins, caves) alive. "
                                    "Higher scales the display and load radii (1.20x, 1.35x, 1.50x) and widens the LOD middle "
@@ -911,6 +914,9 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
                                  "настройка также отодвигает место, где появляются травинки: они видны на корень из "
                                  "значения дальше (вдвое дальше при 400 %), а высокие значения рисуют больше дальней "
                                  "травы и нагружают процессор и видеокарту. Действует после перезапуска.",
+    [UI_MENU_GRASS_FADE] = "Плавное появление травы",
+    [UI_MENU_GRASS_FADE_DESC] = "Ближняя трава, цветы и мелкие камни проявляются плавно, когда вы приближаетесь. В "
+                                "игре они появляются резко. Только для версии игры 1.4.3.",
     [UI_MENU_DRAW_DISTANCE] = "Дальность отрисовки",
     [UI_MENU_DRAW_DISTANCE_DESC] = "Как далеко игра сохраняет статичную сцену (объекты ландшафта, деревья, камни, руины, пещеры). "
                                    "Выше: масштабирует радиусы отображения и загрузки (1,20x, 1,35x, 1,50x) и расширяет "
@@ -2135,6 +2141,9 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
                                  "grama surgem: elas vão a raiz quadrada do valor mais longe (o dobro a 400 %), e "
                                  "valores altos desenham mais grama distante, o que custa tempo de CPU e de GPU. Vale "
                                  "no próximo início.",
+    [UI_MENU_GRASS_FADE] = "Surgimento gradual da grama",
+    [UI_MENU_GRASS_FADE_DESC] = "A grama próxima, as flores e as pedrinhas surgem aos poucos quando você se aproxima. "
+                                "No jogo elas aparecem de repente. Só na versão 1.4.3 do jogo.",
     [UI_MENU_DRAW_DISTANCE] = "Alcance de renderização",
     [UI_MENU_DRAW_DISTANCE_DESC] = "Até onde objetos estáticos do cenário (árvores, rochas, ruínas e cavernas) "
                                    "permanecem visíveis. Níveis mais altos aumentam a distância de exibição e "
@@ -2981,6 +2990,9 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_GRASS_RANGE] = "草地范围",
     [UI_MENU_GRASS_RANGE_DESC] = "镜头周围长草的距离（游戏中为 62.5 米）。调高后草地延伸得更远，不会在你面前才长出来；调低则少画一些草。在游戏 1.4.3 版本中，它还会推远草叶突然出现的位置：草叶可见距离为设定值的平方根倍（400% 时为两倍），"
                                  "设定值较高时会绘制更多远处的草，占用更多 CPU 和 GPU 时间。下次启动时生效。",
+    [UI_MENU_GRASS_FADE] = "草地淡入",
+    [UI_MENU_GRASS_FADE_DESC] = "靠近时，近处的草、花和小石子会逐渐显现。在原版游戏中它们会突然出现。仅适用于游戏 1.4.3"
+                                " 版本。",
     [UI_MENU_DRAW_DISTANCE] = "绘制距离",
     [UI_MENU_DRAW_DISTANCE_DESC] = "游戏保留静态场景（地形道具、树木、岩石、废墟、洞穴）的距离。调高后缩放显示与加载半径（1.20x、1.35x、1.50x）并扩展中间 LOD 带（50 -> 60、70、80 米）。显示半径上限 1000 米；加载半径至少比显示半径多 20 米且上限 1050 米。下次启动时生效。",
     [UI_MENU_DRAW_DISTANCE_SUBTLE] = "微弱 (1.20x)",
@@ -3273,6 +3285,9 @@ static const char *const text_de[UI_TEXT_COUNT] = {
                                  "Grashalme auftauchen: Sie reichen um die Wurzel des Werts weiter (bei 400 % doppelt "
                                  "so weit), und hohe Werte zeichnen mehr fernes Gras, was CPU- und GPU-Zeit kostet. "
                                  "Wirkt beim nächsten Start.",
+    [UI_MENU_GRASS_FADE] = "Gras einblenden",
+    [UI_MENU_GRASS_FADE_DESC] = "Nahes Gras, Blumen und kleine Steine werden beim Näherkommen allmählich sichtbar. Im "
+                                "Spiel tauchen sie plötzlich auf. Nur für Spielversion 1.4.3.",
     [UI_MENU_DRAW_DISTANCE] = "Zeichendistanz",
     [UI_MENU_DRAW_DISTANCE_DESC] = "Wie weit das Spiel statische Szenerie (Geländeobjekte, Bäume, Felsen, Ruinen, Höhlen) "
                                    "lädt. Höher skaliert Anzeige- und Laderadius (1,20x, 1,35x, 1,50x) und verbreitert "
@@ -4261,6 +4276,9 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
                                  "brins d'herbe apparaissent : ils portent la racine carrée du réglage plus loin (deux "
                                  "fois plus loin à 400 %), et les valeurs élevées dessinent plus d'herbe lointaine, ce "
                                  "qui coûte du temps CPU et GPU. Prend effet au prochain démarrage.",
+    [UI_MENU_GRASS_FADE] = "Apparition progressive de l'herbe",
+    [UI_MENU_GRASS_FADE_DESC] = "L'herbe proche, les fleurs et les petites pierres apparaissent peu à peu quand vous "
+                                "approchez. Dans le jeu, elles surgissent d'un coup. Version 1.4.3 du jeu uniquement.",
     [UI_MENU_DRAW_DISTANCE] = "Distance de rendu",
     [UI_MENU_DRAW_DISTANCE_DESC] = "Jusqu'où le jeu garde le décor statique (objets de terrain, arbres, rochers, ruines, grottes). "
                                    "Plus haut met à l'échelle les rayons d'affichage et de chargement (1,20x, 1,35x, 1,50x) et "
@@ -5267,6 +5285,9 @@ static const char *const text_es[UI_TEXT_COUNT] = {
                                  "también aleja el punto donde aparecen las briznas: llegan la raíz cuadrada del valor "
                                  "más lejos (el doble a 400 %), y los valores altos dibujan más hierba lejana, lo que "
                                  "cuesta tiempo de CPU y de GPU. Se aplica en el próximo inicio.",
+    [UI_MENU_GRASS_FADE] = "Aparición gradual de la hierba",
+    [UI_MENU_GRASS_FADE_DESC] = "La hierba cercana, las flores y las piedras pequeñas aparecen poco a poco al "
+                                "acercarte. En el juego aparecen de golpe. Solo en la versión 1.4.3 del juego.",
     [UI_MENU_DRAW_DISTANCE] = "Distancia de dibujo",
     [UI_MENU_DRAW_DISTANCE_DESC] = "Hasta dónde el juego mantiene el escenario estático (objetos de terreno, árboles, rocas, ruinas, cuevas). "
                                    "Más alto escala los radios de visualización y carga (1,20x, 1,35x, 1,50x) y ensancha la "
@@ -6257,6 +6278,9 @@ static const char *const text_it[UI_TEXT_COUNT] = {
                                  "il punto in cui compaiono i fili d'erba: arrivano la radice quadrata del valore più "
                                  "lontano (il doppio a 400 %), e valori alti disegnano più erba lontana, che costa "
                                  "tempo di CPU e GPU. Ha effetto al prossimo avvio.",
+    [UI_MENU_GRASS_FADE] = "Comparsa graduale dell'erba",
+    [UI_MENU_GRASS_FADE_DESC] = "L'erba vicina, i fiori e i sassolini compaiono gradualmente quando ti avvicini. Nel "
+                                "gioco compaiono all'improvviso. Solo per la versione 1.4.3 del gioco.",
     [UI_MENU_DRAW_DISTANCE] = "Distanza di disegno",
     [UI_MENU_DRAW_DISTANCE_DESC] = "Fino a dove il gioco mantiene lo scenario statico (oggetti del terreno, alberi, rocce, rovine, grotte). "
                                    "Più alto scala i raggi di visualizzazione e caricamento (1,20x, 1,35x, 1,50x) e allarga la "
@@ -7252,6 +7276,9 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
                                  "grassprieten verschijnen: ze reiken de wortel van de waarde verder (twee keer zo ver "
                                  "bij 400 %), en hoge waarden tekenen meer ver gras, wat CPU- en GPU-tijd kost. Werkt "
                                  "bij de volgende start.",
+    [UI_MENU_GRASS_FADE] = "Gras geleidelijk tonen",
+    [UI_MENU_GRASS_FADE_DESC] = "Gras dichtbij, bloemen en kleine stenen verschijnen geleidelijk als je dichterbij "
+                                "komt. In het spel verschijnen ze plotseling. Alleen voor spelversie 1.4.3.",
     [UI_MENU_DRAW_DISTANCE] = "Tekenafstand",
     [UI_MENU_DRAW_DISTANCE_DESC] = "Hoe ver het spel statische decor (terreinobjecten, bomen, rotsen, ruïnes, grotten) laadt. "
                                    "Hoger schaalt de weergave- en laadradius (1,20x, 1,35x, 1,50x) en verbreeft de "
@@ -8193,6 +8220,9 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_GRASS_RANGE_DESC] = "カメラの周りのどこまで草が生えるかです (ゲームでは 62.5 m)。高くすると草原の草がより遠くまで残り、目の前で生えてく"
                                  "ることがなくなります。低くすると描かれる草が減ります。ゲームのバージョン 1.4.3 では、草の葉が現れる位置も遠ざけます: "
                                  "葉が見える距離は設定値の平方根倍になり (400% で 2 倍)、高い値では遠くの草が多く描かれ、CPU と GPU の負荷が増えます。次回の起動時に反映されます。",
+    [UI_MENU_GRASS_FADE] = "草のフェードイン",
+    [UI_MENU_GRASS_FADE_DESC] = "近づくと、近くの草、花、小石が徐々に現れます。元のゲームでは突然現れます。ゲームバージ"
+                                "ョン 1.4.3 のみ対応です。",
     [UI_MENU_DRAW_DISTANCE] = "描画距離",
     [UI_MENU_DRAW_DISTANCE_DESC] = "ゲームが静的な風景 (地形オブジェクト、木、岩、遺跡、洞窟) をどこまで保持するかです。高くすると表示半径と読み込み半径をスケール (1.20x、1.35x、1.50x) し、中間 LOD バンドを拡張 (50 -> 60、70、80 m) します。表示半径は最大 1000 m。読み込み半径は表示半径より最低 20 m 必要で、最大 1050 m です。次回の起動時に反映されます。",
     [UI_MENU_DRAW_DISTANCE_SUBTLE] = "控えめ (1.20x)",
@@ -9019,6 +9049,9 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_GRASS_RANGE_DESC] = "카메라 주변 어디까지 풀이 자라는지입니다(게임: 62.5 m). 높이면 초원의 풀이 바로 앞에서 자라나지 않고 더 멀리까지 보이며, 낮추면 풀을 덜 "
                                  "그립니다. 게임 버전 1.4.3에서는 풀잎이 갑자기 나타나는 지점도 멀어집니다: 풀잎은 설정값의 제곱근 배만큼 멀리 보이며(400%에서 2배), "
                                  "값이 높으면 먼 풀을 더 많이 그려 CPU와 GPU 시간이 더 듭니다. 다음 실행 시 적용됩니다.",
+    [UI_MENU_GRASS_FADE] = "풀 서서히 나타나기",
+    [UI_MENU_GRASS_FADE_DESC] = "가까이 다가가면 근처의 풀, 꽃, 작은 돌이 서서히 나타납니다. 원래 게임에서는 갑자기 "
+                                "나타납니다. 게임 버전 1.4.3 전용입니다.",
     [UI_MENU_DRAW_DISTANCE] = "그리기 거리",
     [UI_MENU_DRAW_DISTANCE_DESC] = "게임이 정적 배경(지형 오브젝트, 나무, 바위, 유적, 동굴)을 어디까지 유지하는지입니다. 높이면 표시/로드 반경을 스케일(1.20x, 1.35x, 1.50x)하고 중간 LOD 대역을 확장(50 -> 60, 70, 80 m)합니다. 표시 반경 최대 1000 m; 로드 반경은 표시 반경보다 최소 20 m 더, 최대 1050 m. 다음 실행 시 적용됩니다.",
     [UI_MENU_DRAW_DISTANCE_SUBTLE] = "은은함 (1.20x)",
@@ -9835,6 +9868,9 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
                                  "1.4.3, nó còn đẩy xa chỗ các ngọn cỏ hiện ra: ngọn cỏ vươn xa gấp căn bậc hai của "
                                  "giá trị (gấp đôi ở 400 %), và giá trị cao vẽ nhiều cỏ ở xa hơn, tốn thêm thời gian "
                                  "CPU và GPU. Có hiệu lực từ lần khởi động kế tiếp.",
+    [UI_MENU_GRASS_FADE] = "Cỏ hiện dần",
+    [UI_MENU_GRASS_FADE_DESC] = "Cỏ gần, hoa và đá nhỏ hiện dần khi bạn đến gần. Trong game chúng hiện ra đột ngột. "
+                                "Chỉ dành cho phiên bản game 1.4.3.",
     [UI_MENU_DRAW_DISTANCE] = "Khoảng cách vẽ",
     [UI_MENU_DRAW_DISTANCE_DESC] = "Game giữ cảnh vật tĩnh (đối tượng địa hình, cây, đá, tàn tích, hang động) đến đâu. Cao hơn thì tỷ lệ bán kính hiển thị và tải (1,20x, 1,35x, 1,50x) và mở rộng dải LOD giữa (50 -> 60, 70, 80 m). Bán kính hiển thị tối đa 1000 m; bán kính tải ít nhất 20 m hơn hiển thị và tối đa 1050 m. Có hiệu lực từ lần khởi động kế tiếp.",
     [UI_MENU_DRAW_DISTANCE_SUBTLE] = "Nhẹ (1,20x)",

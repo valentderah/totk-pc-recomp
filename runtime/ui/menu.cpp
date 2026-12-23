@@ -874,6 +874,7 @@ static void tab_screen(float scale) {
     row_shadow_scale();
     row_shadow_range();
     row_grass_range();
+    opt_toggle("TOTK_GRASS_FADE", UI_MENU_GRASS_FADE, UI_MENU_GRASS_FADE_DESC);
     row_draw_distance();
     opt_toggle("TOTK_LOD_STEADY", UI_MENU_LOD_STEADY, UI_MENU_LOD_STEADY_DESC);
     opt_slider("TOTK_PCSS", UI_MENU_PCSS, 0, 200, UI_MENU_PCSS_DESC, 10, "%.0f %%");

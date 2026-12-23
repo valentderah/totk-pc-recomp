@@ -365,6 +365,9 @@
 # pop in: blades reach sqrt(percent / 100) times as far (twice as far at 400), and high values draw more far grass,
 # which costs CPU and GPU time. Read at start.
 # grass_range = 100
+# 1 fades near grass, flowers and small stones in as you get closer; in the game they pop in. They start to appear up to
+# twice as far away, and are solid where the game would first draw them. Game version 1.4.3 only. Applies at once.
+# grass_fade = 0
 # Draw distance for static scenery (terrain props, trees, rocks, ruins, caves): scales the display and load radii
 # (1.20x, 1.35x, 1.50x) and widens the LOD middle band (50 -> 60, 70, 80 m). Display radius capped at 1000 m;
 # load radius at least 20 m beyond display and capped at 1050 m. To avoid Panic Blood Moons with high grass range

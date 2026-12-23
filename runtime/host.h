@@ -361,6 +361,13 @@ void res_asked(unsigned out[2]);                           // the same before a 
 void res_fov_live(void);                                   // TOTK_FOV to the camera (set fov); on a settings change
 void res_dynres_live(void);                                // TOTK_DYNAMIC_RES to the game (set fixres); on a settings change
 // ---- code patches (patches.c) and the frame step (frame_rate.c)
+// frame_rate.c, TOTK_GRASS_FADE: how the plants of the grass draw being recorded (the caller in c) fade in, 0 for any
+// other draw. It travels in the draw's base instance to vk_pipeline.c spirv_grass_fade; *count and *indices are cut to
+// the plants that show at all, *count 0 for none.
+uint32_t grass_fade_word(const Cpu *c, int *count, uint64_t *indices);
+// The triangles of a plant a fade word may name, its 3 bit code picking a byte: 1, 2, 4, 8, 20, 3, 6, 16
+#define GRASS_FADE_TRIS_LO 0x08040201u
+#define GRASS_FADE_TRIS_HI 0x10060314u
 void rt_patches_init(void);                                // after ldr_load: switches from the environment, the patch
                                                            // page committed; logs the sets
 int rt_patch_set(const char *name);                        // index of a set of generated patches.h, -1 if absent

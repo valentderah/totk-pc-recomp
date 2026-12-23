@@ -13,6 +13,7 @@ set scene    TOTK_PATCH_SCENE    0
 set shadow   TOTK_PATCH_SHADOW   0
 set cascade  TOTK_PATCH_CASCADE  0
 set grass    TOTK_PATCH_GRASS    0
+set grassfade TOTK_PATCH_GRASSFADE 0
 # Load-dependent quality (patches-v121.txt, set steady). The graphics settings setup (main+0x5868c4) inlines the
 # three getters 1.2.1 calls: the value 1.2.1 reads at
 # main+0xc7eb24 is the ldr w10, [x10, #0x38] at main+0x58692c, and the getters' slow paths (main+0x586bc8, 0x586c18,
@@ -1227,6 +1228,20 @@ site grass  main 1f08cb0 bd404d05 f81f0fea 3c9f0ff0 bd404d05 @page:x10 bd40a950 
 # ring 0 and 1 for the rest, so ring 0 moves out linearly with grass_range (4x at 400 %), inside the far grass map,
 # and ring 1 keeps sqrt. The fade-in stays, so no gap opens between the blades and ring 0.
 site grass  main e772a0 2d468101 f81f0fea 3c9f0ff0 2d468101 @page:x10 9102b14a bc767950 1e300821 1e300800 3cc107f0 f84107ea
+
+# Near grass fade-in (runtime/frame_rate.c grass_fade_live, grass_fade_word). A cell of near grass at distance v draws
+# the share 1 - clamp(c - b * K / v) of its plants, K the float at [model+0x10]+0x1a0. Each site multiplies K by page
+# +200 where a draw function loads it, so a cell gets its plants from that much further out and the runtime can fade
+# them in. push x17 and q16; the original ldr; ldr s16, [page+200]; fmul; pop. The families without a fade are left out:
+# Grass cross and Turf cross, the fallen leaves, and Grass cover, a mesh without a share.
+site grassfade main e73ff4 bd41a122 bd41a122 f81f0ff1 fc1f0ff0 @page:x17 bd40ca30 1e300842 fc4107f0 f84107f1   # blade
+site grassfade main e741a8 bd41a161 bd41a161 f81f0ff1 fc1f0ff0 @page:x17 bd40ca30 1e300821 fc4107f0 f84107f1   # blade
+site grassfade main e6a51c bd41a1c1 bd41a1c1 f81f0ff1 fc1f0ff0 @page:x17 bd40ca30 1e300821 fc4107f0 f84107f1   # stone
+site grassfade main e6c768 bd41a1c1 bd41a1c1 f81f0ff1 fc1f0ff0 @page:x17 bd40ca30 1e300821 fc4107f0 f84107f1   # flower long
+site grassfade main e6c9b4 bd41a123 bd41a123 f81f0ff1 fc1f0ff0 @page:x17 bd40ca30 1e300863 fc4107f0 f84107f1   # flower long
+site grassfade main e713bc bd41a1c1 bd41a1c1 f81f0ff1 fc1f0ff0 @page:x17 bd40ca30 1e300821 fc4107f0 f84107f1   # petal
+site grassfade main e6edac bd41a1c1 bd41a1c1 f81f0ff1 fc1f0ff0 @page:x17 bd40ca30 1e300821 fc4107f0 f84107f1   # flower normal
+site grassfade main 5f6b90 bd41a1c1 bd41a1c1 f81f0ff1 fc1f0ff0 @page:x17 bd40ca30 1e300821 fc4107f0 f84107f1   # turf
 
 
 # Optional reference with an invalid value (#1005). main+0x1bd0138 reads an optional reference at object +0x6b0 (null or
