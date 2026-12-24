@@ -7308,7 +7308,13 @@ static void bind_index(VkExec *ex, const void *data, uint64_t bytes, VkIndexType
     ex->recorded++;
 }
 
+// Whether the draw takes the shader variants of a fading grass draw (p_draw_idx.grass_fade)
+static inline void grass_fade_state(VkExec *ex, uint8_t on) {
+    if (ex->pipe.grass_fade != on) ex->pipe.grass_fade = on, ex->pipe_gen++;
+}
+
 static void op_draw(VkExec *ex, const p_draw *d) {
+    grass_fade_state(ex, 0);
     VkExecDraw *D = ex->draw;
     D->c0_binst = (uint32_t)d->base_instance;
     if (d->count <= 0 || !prepare_draw(ex, d->prim, d->count, 0)) return;
@@ -7360,7 +7366,8 @@ static int restart_for(const VkExec *ex, int prim, int itype) {
 
 static void op_draw_idx(VkExec *ex, const p_draw_idx *d) {
     VkExecDraw *D = ex->draw;
-    D->c0_binst = (uint32_t)d->base_instance;
+    D->c0_binst = d->grass_fade ? 0 : (uint32_t)d->base_instance;
+    grass_fade_state(ex, d->grass_fade != 0);
     static const uint32_t isize[3] = {1, 2, 4};
     if (d->itype < 0 || d->itype > 2) return warn_once(W_INDEX, "index type %d is unknown: draw skipped", d->itype);
     int restart = restart_for(ex, d->prim, d->itype);
@@ -7401,6 +7408,7 @@ static void op_draw_idx(VkExec *ex, const p_draw_idx *d) {
 // dispatch), as nxnative nvn_mtl.m does. The base instance stays out of c0 (0x644): c0 cannot be patched by a transfer
 // inside a pass; gl_BaseInstance of the Vulkan draw is the argument's. Byte indices need the count to be widened: skipped.
 static void op_draw_idx_ind(VkExec *ex, const p_draw_idx_ind *d) {
+    grass_fade_state(ex, 0);
     VkExecDraw *D = ex->draw;
     D->c0_binst = 0;
     if (d->itype != NVN_INDEX_TYPE_UNSIGNED_SHORT && d->itype != NVN_INDEX_TYPE_UNSIGNED_INT)

@@ -788,6 +788,132 @@ static uint32_t *spirv_dual_source(const uint32_t *w, uint64_t n, uint64_t *out_
     return o;
 }
 
+// TOTK_GRASS_FADE (frame_rate.c grass_fade_word has the word's layout): the grass shaders with an opacity for each
+// plant. The vertex shader hands the word in InstanceIndex, the draw's base instance, on in a varying of its own. The fragment
+// shader (`frag`) finds its plant from PrimitiveId, since a family's index buffer may take its vertices from anywhere, and the
+// opacity is h + d / W, d the plants between this one and the cut. The scene is lit after the grass is drawn, from one
+// surface a pixel, so a plant cannot be blended: pixels whose noise (interleaved gradient noise, moved by the phase) is not
+// below the opacity are dropped. Both go in front of the entry function's own code. NULL when the module does not have the
+// expected layout.
+#define GRASS_FADE_LOC 15   // the grass shaders use 0 to 6
+static uint32_t *spirv_grass_fade(const uint32_t *w, uint64_t n, int frag, uint64_t *out_n) {
+    enum { OP_CAPABILITY = 17, OP_BOOL = 20, OP_LOAD = 61, OP_STORE = 62, OP_EXTRACT = 81, OP_U2F = 112, OP_IADD = 128,
+           OP_FADD = 129, OP_ISUB = 130, OP_FMUL = 133, OP_UDIV = 134, OP_FDIV = 136, OP_FMOD = 141, OP_SELECT = 169, OP_IEQ = 170,
+           OP_FGE = 190, OP_SHL = 196, OP_BFE_U = 203, OP_MERGE = 247, OP_LABEL = 248, OP_BRANCH_IF = 250, OP_KILL = 252,
+           CAP_GEOMETRY = 2, IN = 1, OUT = 3 };
+    // The built-ins read: InstanceIndex, or FragCoord and PrimitiveId
+    uint32_t bi[2] = {frag ? 15 : 43, frag ? 7 : ~0u}, has[2] = {0, 0}, ptype[2] = {0, 0}, np = 0, ptrs[64][2];
+    uint32_t id = w[3], fl = 0, ui = 0, bo = 0, v4 = 0, entry = 0, new_ui, new_bo, new_v4;
+    uint64_t ep_at = 0, ann_end = 0, fn_at = 0, label = 0, body = 0;
+    for (uint64_t i = 5; i < n;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (!len || i + len > n) return NULL;
+        const uint32_t *a = w + i + 1;
+        if (op == SPV_OP_ENTRY_POINT && !ep_at) ep_at = i, entry = a[1];
+        else if (op == SPV_OP_TYPE_POINTER && np < 64) ptrs[np][0] = a[0], ptrs[np++][1] = a[2];
+        else if (op == SPV_OP_VARIABLE && (a[1] == has[0] || a[1] == has[1])) ptype[a[1] == has[1]] = a[0];
+        else if (op == SPV_OP_DECORATE || op == 72 || op == 73 || op == 74 || op == 75 || op == 332 || op == 5632 || op == 5633) {
+            ann_end = i + len;
+            for (int k = 0; k < 2; k++)
+                if (op == SPV_OP_DECORATE && len == 4 && a[1] == SPV_DEC_BUILTIN && a[2] == bi[k]) has[k] = a[0];
+        }
+        else if (op == SPV_OP_TYPE_FLOAT && len >= 3 && a[1] == 32) fl = a[0];
+        else if (op == SPV_OP_TYPE_INT && len >= 4 && a[1] == 32 && !a[2]) ui = a[0];
+        else if (op == OP_BOOL) bo = a[0];
+        else if (op == SPV_OP_TYPE_VECTOR && a[1] == fl && a[2] == 4) v4 = a[0];
+        else if (op == SPV_OP_FUNCTION) {
+            if (!fn_at) fn_at = i;
+            if (a[1] == entry) label = i + len;
+        } else if (label && i > label && !body && op != SPV_OP_VARIABLE) body = i;
+        i += len;
+    }
+    if (!ep_at || !ann_end || !fn_at || !body || (w[label] & 0xffff) != OP_LABEL || !fl || ann_end < ep_at || fn_at < ann_end) return NULL;
+    // A built-in the module already reads is read through its own variable: a module may declare each once
+    for (int k = 0; k < 2; k++) {
+        uint32_t t = 0;
+        for (uint32_t m = 0; m < np; m++)
+            if (ptrs[m][0] == ptype[k]) t = ptrs[m][1];
+        if (has[k] && (!t || t != (frag && !k ? v4 : ui))) return NULL;
+    }
+    uint32_t *o = malloc((n + 400) * 4), *p = o;
+    if (!o) return NULL;
+    new_ui = !ui, new_bo = frag && !bo, new_v4 = frag && !v4;
+    if (new_ui) ui = id++;
+    if (new_bo) bo = id++;
+    if (new_v4) v4 = id++;
+    uint32_t in0 = has[0] ? has[0] : id++, in1 = has[1] ? has[1] : id++, var = id++, pin = id++, pio = id++, pv4 = id++;
+#define E(...) do { const uint32_t e_[] = {__VA_ARGS__}; memcpy(p, e_, sizeof e_), *p = (uint32_t)(sizeof e_ / 4) << 16 | *p, p += sizeof e_ / 4; } while (0)
+#define U(v) ({ uint32_t c_ = id++; E(SPV_OP_CONSTANT, ui, c_, (v)); c_; })
+#define F(v) ({ uint32_t c_ = id++, b_; float f_ = (v); memcpy(&b_, &f_, 4); E(SPV_OP_CONSTANT, fl, c_, b_); c_; })
+#define I(op, type, ...) ({ uint32_t r_ = id++; E(op, type, r_, __VA_ARGS__); r_; })
+    memcpy(p, w, 5 * 4), p += 5;
+    if (frag) E(OP_CAPABILITY, CAP_GEOMETRY);   // PrimitiveId in a fragment shader
+    uint32_t eplen = w[ep_at] >> 16, *ep = p + (ep_at - 5);
+    memcpy(p, w + 5, (ep_at + eplen - 5) * 4), p += ep_at + eplen - 5;
+    if (!has[0]) *ep += 1u << 16, *p++ = in0;   // the entry point's interface
+    if (frag && !has[1]) *ep += 1u << 16, *p++ = in1;
+    *ep += 1u << 16, *p++ = var;
+    memcpy(p, w + ep_at + eplen, (ann_end - ep_at - eplen) * 4), p += ann_end - ep_at - eplen;
+    E(SPV_OP_DECORATE, var, SPV_DEC_LOCATION, GRASS_FADE_LOC);
+    if (!has[0]) E(SPV_OP_DECORATE, in0, SPV_DEC_BUILTIN, bi[0]);
+    if (frag) {
+        E(SPV_OP_DECORATE, var, 14);            // Flat
+        if (!has[1]) {
+            E(SPV_OP_DECORATE, in1, SPV_DEC_BUILTIN, bi[1]);
+            E(SPV_OP_DECORATE, in1, 14);
+        }
+    }
+    memcpy(p, w + ann_end, (fn_at - ann_end) * 4), p += fn_at - ann_end;
+    if (new_ui) E(SPV_OP_TYPE_INT, ui, 32, 0);
+    if (new_bo) E(OP_BOOL, bo);
+    if (new_v4) E(SPV_OP_TYPE_VECTOR, v4, fl, 4);
+    E(SPV_OP_TYPE_POINTER, pin, IN, ui);
+    if (frag) E(SPV_OP_TYPE_POINTER, pv4, IN, v4);
+    else E(SPV_OP_TYPE_POINTER, pio, OUT, ui);
+    if (!has[0]) E(SPV_OP_VARIABLE, frag ? pv4 : pin, in0, IN);
+    if (frag && !has[1]) E(SPV_OP_VARIABLE, pin, in1, IN);
+    E(SPV_OP_VARIABLE, frag ? pin : pio, var, frag ? IN : OUT);
+    if (frag) {
+        uint32_t one = F(1), two = F(2), inv = F(1.0f / 64.0f), step = F(5.588238f), kx = F(0.06711056f), ky = F(0.00583715f);
+        uint32_t kn = F(52.9829189f), c0 = U(0), c1 = U(1), c3 = U(3), c6 = U(6), c8 = U(8), c11 = U(11), c12 = U(12), c2 = U(2);
+        uint32_t c14 = U(14), c15 = U(15), c21 = U(21), c29 = U(29), lo = U(GRASS_FADE_TRIS_LO), hi = U(GRASS_FADE_TRIS_HI);
+        uint32_t first = id++, kill = id++;
+        memcpy(p, w + fn_at, (label - fn_at) * 4), p += label - fn_at;
+        E(OP_LABEL, first);
+        memcpy(p, w + label + 2, (body - label - 2) * 4), p += body - label - 2;   // the function's variables
+        uint32_t word = I(OP_LOAD, ui, var), prim = I(OP_LOAD, ui, in1), at = I(OP_LOAD, v4, in0);
+        uint32_t high = I(OP_IEQ, bo, I(OP_BFE_U, ui, word, c14, c1), c1), tab = I(OP_SELECT, ui, high, hi, lo);
+        uint32_t tris = I(OP_BFE_U, ui, tab, I(OP_SHL, ui, I(OP_BFE_U, ui, word, c12, c2), c3), c8);
+        uint32_t plant = I(OP_UDIV, ui, prim, tris), start = I(OP_IEQ, bo, I(OP_BFE_U, ui, word, c11, c1), c1);
+        uint32_t d = I(OP_SELECT, ui, start, plant, I(OP_ISUB, ui, I(OP_BFE_U, ui, word, c0, c11), plant));
+        uint32_t h = I(OP_FMUL, fl, I(OP_U2F, fl, I(OP_BFE_U, ui, word, c15, c6)), inv);
+        uint32_t wide = I(OP_FMUL, fl, I(OP_U2F, fl, I(OP_BFE_U, ui, word, c21, c8)), two);
+        uint32_t f = I(OP_FADD, fl, h, I(OP_FDIV, fl, I(OP_U2F, fl, d), wide));
+        uint32_t move = I(OP_FMUL, fl, I(OP_U2F, fl, I(OP_BFE_U, ui, word, c29, c3)), step);
+        uint32_t x = I(OP_FADD, fl, I(OP_EXTRACT, fl, at, 0), move), y = I(OP_FADD, fl, I(OP_EXTRACT, fl, at, 1), move);
+        uint32_t s = I(OP_FADD, fl, I(OP_FMUL, fl, x, kx), I(OP_FMUL, fl, y, ky));
+        uint32_t noise = I(OP_FMOD, fl, I(OP_FMUL, fl, I(OP_FMOD, fl, s, one), kn), one);
+        uint32_t drop = I(OP_FGE, bo, noise, f);
+        E(OP_MERGE, w[label + 1], 0);
+        E(OP_BRANCH_IF, drop, kill, w[label + 1]);
+        E(OP_LABEL, kill);
+        E(OP_KILL);
+        E(OP_LABEL, w[label + 1]);   // the entry block's own label, which later blocks may name
+    } else {
+        memcpy(p, w + fn_at, (body - fn_at) * 4), p += body - fn_at;
+        uint32_t word = I(OP_LOAD, ui, in0);
+        E(OP_STORE, var, word);
+    }
+#undef E
+#undef U
+#undef F
+#undef I
+    memcpy(p, w + body, (n - body) * 4), p += n - body;
+    o[3] = id;
+    *out_n = (uint64_t)(p - o);
+    return o;
+}
+
 // Adds an Output variable for each Location of `missing` (type and width from io) to a module, declared in the entry
 // point interface and initialised as Maxwell reads an unwritten output: (0, 0, 0, 1), the w as the bits of 1.0f whatever
 // the type (attribute memory is untyped); fewer than 4 components are all zero. Existing scalar, vector and pointer types
@@ -1527,7 +1653,8 @@ typedef struct {                       // normalized: zero where the state is dy
     uint32_t color[8], depth, stencil; // VkFormat
     uint8_t n_color, samples, topo_class, minus_w;
     uint8_t clamp, poly_mode, a2c, logic_op;   // logic_op: VkLogicOp + 1 when enabled
-    uint8_t blend_en, dsb, fbl, pad;  // dsb: an enabled target blends with a SRC1 factor; fbl: VkPipeState.feedback
+    uint8_t blend_en, dsb, fbl, fade;  // dsb: an enabled target blends with a SRC1 factor; fbl: VkPipeState.feedback;
+                                       // fade: VkPipeState.grass_fade
     uint32_t wmask;
     uint8_t blend[8][6];               // src, dst, op, src alpha, dst alpha, alpha op (VkBlendFactor / VkBlendOp)
     uint32_t attr_fmt[32], attr_off[32];
@@ -1595,6 +1722,7 @@ static void gkey_fill(const VkPipeState *s, GKey *k) {
     k->minus_w = s->depth_minus_w != 0;
     k->dsb = s->fs && P.f_dual_src && uses_src1(s);
     k->fbl = s->fs ? s->feedback : 0;
+    k->fade = s->grass_fade;
     if (!P.dyn_clamp) k->clamp = s->depth_clamp && P.f_depth_clamp;
     if (!P.dyn_poly) k->poly_mode = (uint8_t)polygon_mode(s->poly.mode);
     if (!P.dyn_a2c) k->a2c = s->ms.a2c != 0;
@@ -1779,6 +1907,12 @@ static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Lay
             if (d) fcode = fpatched = d, fw = n2;
             else LOG_ONCE("vk_pipeline: SRC1 blend factors but the fragment shader writes no colour output 1");
         }
+        if (k->fade && fcode) {
+            uint64_t n2 = 0;
+            uint32_t *d = spirv_grass_fade(fcode, fw, 1, &n2);
+            if (d) free(fpatched), fcode = fpatched = d, fw = n2;
+            else LOG_ONCE("vk_pipeline: grass fade: cannot add the opacity to a fragment shader");
+        }
         if (l->set1 || fs_off) {
             uint32_t *r = !fcode ? NULL : l->set1 ? spirv_set(fcode, fw, 1) : spirv_rebind(fcode, fw, fs_off);
             free(fpatched);
@@ -1786,6 +1920,12 @@ static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Lay
         }
         // A bound colour target outside the shader's output map gets write mask 0 (target_wmask)
         if (fcode) fm = make_module(fcode, fw);
+    }
+    if (k->fade) {
+        uint64_t n2 = 0;
+        uint32_t *d = spirv_grass_fade(vcode, vw, 0, &n2);
+        if (d) free(vpatched), vcode = vpatched = d, vw = n2;
+        else LOG_ONCE("vk_pipeline: grass fade: cannot add the opacity to a vertex shader");
     }
     vm = make_module(vcode, vw);
     free(vpatched), free(fpatched);
@@ -1907,8 +2047,8 @@ typedef struct Lib { struct Lib *next; uint64_t hash; VkPipeline pipe; uint32_t 
 static Lib *libs[LIB_BUCKETS];
 
 typedef struct { uint32_t kind, topo_class, attr_fmt[32], attr_off[32]; uint8_t attr_bind[32], rate[17], pad[3]; } ViKey;
-typedef struct { uint32_t kind, missing; const GfxShader *vs; uint8_t clamp, poly_mode, minus_w, pad; GfxShaderIo fin[32]; } PrKey;
-typedef struct { uint32_t kind; uint8_t dsb, samples, a2c, pad; const GfxShader *fs; } FsKey;
+typedef struct { uint32_t kind, missing; const GfxShader *vs; uint8_t clamp, poly_mode, minus_w, fade; GfxShaderIo fin[32]; } PrKey;
+typedef struct { uint32_t kind; uint8_t dsb, samples, a2c, fade; const GfxShader *fs; } FsKey;
 typedef struct { uint32_t kind; uint8_t n_color, samples, a2c, logic_op, blend_en, pad[3]; uint32_t color[8], depth, stencil, wmask;
                  uint8_t blend[8][6]; } FoKey;
 
@@ -1983,6 +2123,9 @@ static VkPipeline lib_create(int kind, const VkPipeState *s, const GKey *k, VkPi
         sw = vw;
         if (pk->missing && (patched = spirv_add_outputs(vcode, vw, pk->missing, pk->fin, &n2))) vcode = patched, vw = n2;
         else if (pk->missing) LOG_ONCE("vk_pipeline: cannot add missing vertex outputs (mask %#x)", pk->missing);
+        uint32_t *fd = pk->fade ? spirv_grass_fade(vcode, vw, 0, &n2) : NULL;
+        if (fd) free(patched), vcode = patched = fd, vw = n2;
+        else if (pk->fade) LOG_ONCE("vk_pipeline: grass fade: cannot add the opacity to a vertex shader");
         if (!(m = make_module(vcode, vw))) goto out;
         st.stage = VK_SHADER_STAGE_VERTEX_BIT, st.module = m;
         pin_subgroup32(&st, &rq, scode, sw);
@@ -1998,8 +2141,11 @@ static VkPipeline lib_create(int kind, const VkPipeState *s, const GKey *k, VkPi
                 if ((d = spirv_dual_source(fcode, fw, &n2))) fcode = d, fw = n2;
                 else LOG_ONCE("vk_pipeline: SRC1 blend factors but the fragment shader writes no colour output 1");
             }
+            uint32_t *fd = k->fade && fcode ? spirv_grass_fade(fcode, fw, 1, &n2) : NULL;
+            if (fd) fcode = fd, fw = n2;
+            else if (k->fade) LOG_ONCE("vk_pipeline: grass fade: cannot add the opacity to a fragment shader");
             patched = fcode ? spirv_set(fcode, fw, 1) : NULL;
-            free(d);
+            free(d), free(fd);
             if (!patched || !(m = make_module(patched, fw))) goto out;
             st.stage = VK_SHADER_STAGE_FRAGMENT_BIT, st.module = m;
             pin_subgroup32(&st, &rq, scode, sw);
@@ -2173,11 +2319,12 @@ static void lib_keys(const VkPipeState *s, const GKey *k, ViKey *v, PrKey *pk, F
     memset(pk, 0, sizeof *pk);
     GfxShaderIo fin[32];
     pk->kind = LIB_PR, pk->vs = s->vs, pk->clamp = k->clamp, pk->poly_mode = k->poly_mode, pk->minus_w = k->minus_w;
+    pk->fade = k->fade;
     pk->missing = vs_union_missing(s, fin);
     for (int i = 0; i < 32; i++)
         if (pk->missing >> i & 1) pk->fin[i] = fin[i];
     memset(fk, 0, sizeof *fk);
-    fk->kind = LIB_FS, fk->fs = s->fs, fk->dsb = k->dsb, fk->samples = k->samples, fk->a2c = k->a2c;
+    fk->kind = LIB_FS, fk->fs = s->fs, fk->dsb = k->dsb, fk->samples = k->samples, fk->a2c = k->a2c, fk->fade = k->fade;
     memset(ok, 0, sizeof *ok);
     ok->kind = LIB_FO, ok->n_color = k->n_color, ok->samples = k->samples, ok->a2c = k->a2c, ok->logic_op = k->logic_op;
     ok->blend_en = k->blend_en, ok->depth = k->depth, ok->stencil = k->stencil, ok->wmask = k->wmask;

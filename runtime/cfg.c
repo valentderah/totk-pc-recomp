@@ -201,6 +201,7 @@ static const char *const known[] = {
     "GPU",
     "GPU_INDEX",
     "GPU_NAME",
+    "GRASS_FADE",
     "GRASS_RANGE",
     "GYRO_AUTO_BIAS",
     "GYRO_BIAS_PAD",
@@ -538,6 +539,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"SHADOW_SCALE", "display"},
     {"SHADOW_RANGE", "display"},
     {"SHADOW_CASCADE_BLEND", "display"},
+    {"GRASS_FADE", "display"},
     {"GRASS_RANGE", "display"},
     {"CONTACT_SHADOWS", "display"},
     {"PCSS", "display"},
@@ -766,6 +768,7 @@ static const CfgMeta metas[] = {
     {"SHADOW_SCALE", "1", "1..4", RESTART},
     {"SHADOW_RANGE", "100", "50..400", RESTART},
     {"SHADOW_CASCADE_BLEND", "0", "0|1", RESTART},
+    {"GRASS_FADE", "0", "0|1", LIVE},   // frame_rate.c grass_fade_live
     {"GRASS_RANGE", "100", "50..400", RESTART},
     {"CONTACT_SHADOWS", "0", "0..100", RESTART},
     {"PCSS", "0", "0..200", RESTART},
