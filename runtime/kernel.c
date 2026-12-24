@@ -933,13 +933,13 @@ void kern_core_diag_frame(uint64_t frame, uint64_t interval_ns) {
                fr[0] / 1e6, fr[1] / 1e6, fr[2] / 1e6, fr[3] / 1e6);
     if (!rep) return;
     char s[1024];
-    int o = 0;
+    size_t o = 0;
     for (int c = 0; c < DG_N; c++) {
-        o += snprintf(s + o, sizeof s - o, "%s %.3f ms/frame %llu waits [", dg_name[c], w.ns[c] / 60e6,
+        if (o < sizeof s) o += snprintf(s + o, sizeof s - o, "%s %.3f ms/frame %llu waits [", dg_name[c], w.ns[c] / 60e6,
                       (unsigned long long)w.n[c]);
         for (int b = 0; b < DG_NB; b++)
-            o += snprintf(s + o, sizeof s - o, "%s%llu", b ? " " : "", (unsigned long long)w.hist[c][b]);
-        o += snprintf(s + o, sizeof s - o, "]%s", c < DG_N - 1 ? "; " : "");
+            if (o < sizeof s) o += snprintf(s + o, sizeof s - o, "%s%llu", b ? " " : "", (unsigned long long)w.hist[c][b]);
+        if (o < sizeof s) o += snprintf(s + o, sizeof s - o, "]%s", c < DG_N - 1 ? "; " : "");
     }
     rt_log("core-diag: frames %llu-%llu: %s; long frames %llu (game wait > 1 ms in %llu); SVC 0x36 %llu (flag set %llu)",
            (unsigned long long)frame - 59, (unsigned long long)frame, s, (unsigned long long)w.long_frames,
@@ -950,7 +950,7 @@ void kern_core_diag_frame(uint64_t frame, uint64_t interval_ns) {
         for (int i = 0; i < DG_OWN; i++)
             if (w.own[i].ns && (bi < 0 || w.own[i].ns > w.own[bi].ns)) bi = i;
         if (bi < 0) break;
-        o += snprintf(s + o, sizeof s - o, " %#x p%d %s %.3f;", w.own[bi].h, w.own[bi].prio, dg_name[w.own[bi].cls],
+        if (o < sizeof s) o += snprintf(s + o, sizeof s - o, " %#x p%d %s %.3f;", w.own[bi].h, w.own[bi].prio, dg_name[w.own[bi].cls],
                       w.own[bi].ns / 60e6);
         w.own[bi].ns = 0;
     }
@@ -1618,6 +1618,9 @@ static void thr_link(RtThread *t) {   // holding G
 }
 
 static void thr_free(RtThread *t) {   // holding G; t has exited and its handle is closed
+    // Walk g_all (not only g_core_wait): core_grant() unlinks a waiter without clearing w->target before dg_done() reads it.
+    for (RtThread *w = g_all; w; w = w->all)
+        if (w->target == t) w->target = NULL;
     for (RtThread **p = &g_all; *p; p = &(*p)->all)
         if (*p == t) {
             *p = t->all;

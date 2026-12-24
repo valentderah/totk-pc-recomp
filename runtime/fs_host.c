@@ -189,6 +189,7 @@ static int remove_tree_retry(const char *path) {
 //
 //   <profile>/save/<uid>/          committed save: what the next start loads when no finished commit waits
 //   <profile>/save-tx/work/        working copy, the save mount's root; deleted at the last Unmount and at start
+//                                  (work-<n> in a run that could not delete the one before)
 //   <profile>/save-tx/new/         Commit's staging copy of the working copy
 //   <profile>/save-tx/ready-<n>/   a finished commit not swapped in yet: the newest save
 //   <profile>/save-tx/old/         the committed save a Commit replaced, on its way to save-backup
@@ -287,13 +288,15 @@ static int same_file(const char *a, const char *b) {
 }
 
 // The folder of the save (slot_00 ...) whose file the running commit wrote first, for quick save (fs_save_commits):
-// note_changed takes the first path component under new_root of each file copy_tree copies instead of linking.
+// note_changed takes the first path component under new_root of each file copy_tree copies instead of linking. Only a
+// slot counts: photos written since the last commit (album/) come before the slots in the listing.
 static char changed_slot[64], last_slot[64];
 static uint32_t commits;   // commits that changed a file, under tx_lock
 static void note_changed(const char *dst) {
     size_t n = strlen(new_root);
     if (changed_slot[0] || !n || strncmp(dst, new_root, n) || dst[n] != '/') return;
     const char *rel = dst + n + 1, *sl = strchr(rel, '/');
+    if (strncmp(rel, "slot_", 5)) return;
     size_t len = sl ? (size_t)(sl - rel) : sizeof changed_slot;
     if (len < sizeof changed_slot) memcpy(changed_slot, rel, len), changed_slot[len] = 0;
 }
@@ -520,6 +523,27 @@ static void ready_scan(void) {
     listing_free(l.e, l.n);
 }
 
+// Startup: delete the last run's working copy and any older work-<n> leftovers that can go now. If Windows refuses to
+// remove one (for example OS error 5 from a prior elevated run or a file held by another program), leave it for a later
+// start and work in save-tx/work-<n> instead of ending the game (adapted from mkw-recomp runtime/sdk/fs/fs_host.c, MIT).
+static int work_clear(void) {
+    Listing l;
+    list_dir(tx_root, &l);
+    for (int i = 0; i < l.n; i++)
+        if (l.e[i].kind == PLAT_FS_DIR && !strncmp(l.e[i].name, "work-", 5)) {
+            char *p = join(tx_root, l.e[i].name);
+            remove_tree(p);
+            free(p);
+        }
+    listing_free(l.e, l.n);
+    if (!exists(work_root)) return 0;
+    if (!remove_tree_retry(work_root)) return 1;
+    for (int n = 2; exists(work_root); n++) snprintf(work_root, sizeof work_root, "%s/work-%d", tx_root, n);
+    rt_log("fs: cannot delete the old save working copy: %s (OS error %d); this run's is %s", remove_failed, remove_error,
+           work_root);
+    return 1;
+}
+
 // Startup: finish or roll back an interrupted Commit and drop uncommitted changes (the rule above).
 static void save_recover(void) {
     const char *did = "nothing to recover";
@@ -544,12 +568,8 @@ static void save_recover(void) {
     if (*ready_root)
         did = swap_in() ? "a finished commit still waits in save-tx; the game loads it from there"
                         : "completed a finished commit";
-    if (exists(work_root)) {
-        if (remove_tree_retry(work_root))
-            rt_fatal("fs: cannot delete the old save working copy: %s (OS error %d)", remove_failed, remove_error);
-        if (!strcmp(did, "nothing to recover"))
-            did = "deleted the last run's working copy (changes after its last Commit)";
-    }
+    if (work_clear() && !strcmp(did, "nothing to recover"))
+        did = "dropped the last run's working copy (changes after its last Commit)";
     rt_log("host save recovery: %s", did);
 }
 
@@ -558,7 +578,8 @@ static void work_create(void) {
     int n = 0, linked = 0;
     uint64_t bytes = 0;
     if (remove_tree(work_root) || copy_tree(newest_save(), work_root, NULL, 0, &n, &linked, &bytes))
-        rt_fatal("fs: cannot make the save working copy");
+        rt_fatal("fs: cannot make the save working copy in %s: the game must be able to write there without "
+                 "administrator rights (move its folder out of Program Files)", work_root);
     rt_log("host save working copy: %d files, %.1f MiB", n, bytes / 1048576.0);
 }
 
@@ -1612,7 +1633,7 @@ typedef struct {
 typedef struct { FsFail *slot; uint32_t cap; volatile int32_t count; } FailRing;
 
 static FsFail fail_slots[FAIL_RING], plugin_slots[PLUGIN_RING];
-static FailRing fail_all = {fail_slots, FAIL_RING}, fail_plugin = {plugin_slots, PLUGIN_RING};
+static FailRing fail_all = {fail_slots, FAIL_RING, 0}, fail_plugin = {plugin_slots, PLUGIN_RING, 0};
 static volatile int32_t fail_opens, fail_plugin_opens;
 static uint32_t fail_logged[FAIL_LOGGED];
 static int fail_nlogged, fail_closed;
@@ -2875,6 +2896,14 @@ static void probe_storage(void) {
     CHECK(fs_save_busy(), "closed but uncommitted save data does not count as a save in progress");
     CHECK(tx_commit() == 0 && !fs_save_busy(), "Commit");
     CHECK(RES(S_COMMIT, U("nomount")) == FS_R_PATH_NOT_FOUND, "Commit of an unknown mount");
+
+    // the slot a commit wrote, with a photo written in the same commit
+    char slot[64];
+    CHECK(RES(S_CREATE_DIRECTORY, U("save:/album")) == 0 && RES(S_CREATE_FILE, U("save:/album/000_Photo.jpg"), 4) == 0 &&
+          RES(S_CREATE_DIRECTORY, U("save:/slot_03")) == 0 && RES(S_CREATE_FILE, U("save:/slot_03/a.sav"), 4) == 0 &&
+          tx_commit() == 0 && fs_save_commits(slot, sizeof slot) && !strcmp(slot, "slot_03"), "the slot a commit wrote");
+    CHECK(RES(S_DELETE_RECURSIVE, U("save:/album")) == 0 && RES(S_DELETE_RECURSIVE, U("save:/slot_03")) == 0 &&
+          tx_commit() == 0, "the slot and the photo deleted");
 
     // paths
     CHECK(RES(S_CREATE_FILE, U("save:/../x"), 0) == FS_R_INVALID_PATH, "save:/../x");

@@ -55,10 +55,12 @@ typedef struct PoolRec {
     // TOTK_TRACE=perf dirty census (vk_mem_dirty_submit), replay thread under the submit lock only:
     uint32_t bound_sub;                // last submit that bound it as a buffer (dirty_sub), 0 never
     uint32_t synced_gen;               // page generation its lazy-mirror count covers; DIRTY_UNSYNCED until scanned
+    uint8_t gpu_written;               // TOTK_FEEDBACK_BOUNDS: gpu_wrote saw a GPU write in this pool's lifetime
     uint8_t bufbound;                  // ever bound as a vertex, index, uniform, storage or indirect buffer
     uint8_t untracked;                 // the last dirty scan found no write watch over it
     // VRAM mirror (POOL_IMPORT, "VRAM mirror" below). mstate and mbuf change on the replay thread only.
-    uint8_t mstate;                    // MS_NONE until the first buffer use, then MS_ON or MS_REFUSED (refused for
+    uint64_t import_write;             // last fence writing the imported buffer before mirror creation
+    uint8_t mstate;                    // MS_NONE until the first safe buffer use, then MS_ON or MS_REFUSED (refused for
                                        // room: MS_ON later from mirror_retry_pass, at a submission's start)
     uint8_t rwhy;                      // MS_REFUSED for room (MR_BUDGET, MR_ALLOC): the reason, while on the retry list
     uint8_t rlisted;                   // pool_lock: on the retry list (rlist)
@@ -3220,13 +3222,34 @@ void vk_mem_use(VkMemSpan *sp, uint64_t n) {
     int on;
     if (!mirror_settled(r, &on) || (on && !gran_all(r, sp->offset, n))) {
         plat_mutex_lock(&mirror_lock);
-        if (r->mstate == MS_NONE) mirror_create(r);
+        if (r->mstate == MS_NONE) {
+            // A transfer can write the imported buffer before its first binding. Wait for that fence to complete
+            // before taking the mirror's initial CPU snapshot (adapted from xcx-recomp runtime/vk_memory.c, MIT).
+            uint64_t iw = __atomic_load_n(&r->import_write, __ATOMIC_ACQUIRE);
+            if (iw && iw > vk_sync_fence_done()) {
+                plat_mutex_unlock(&mirror_lock);
+                return;
+            }
+            mirror_create(r);
+        }
         on = r->mstate == MS_ON;
         if (on && r->acc_sub != msub) mirror_sync(r);
         if (on) mirror_touch(r, sp->offset, n);
         plat_mutex_unlock(&mirror_lock);
     }
     if (on) sp->buffer = r->mbuf;
+}
+
+// The bounds test uses the resolved vertex and index bindings on the sequential replay thread. Only a previously
+// populated mirror of a write-watched import can use the page stamps from mirror_sync. Never read a GPU-written
+// pool, a virtual mapping, a shadow or a newly created mirror. mk_sub distinguishes successive mirrors.
+uint32_t vk_mem_geometry_source(void *pool, VkBuffer buf, uint64_t off, uint64_t addr, uint64_t size) {
+    const PoolRec *r = pool;
+    if (!r || r->kind != POOL_IMPORT || r->smap || r->mstate != MS_ON || r->mbuf != buf || r->acc_sub != msub ||
+        r->mk_sub == msub || r->wb_sub || __atomic_load_n(&r->gpu_written, __ATOMIC_RELAXED) ||
+        addr < r->import_lo || addr - r->import_lo != off || addr >= r->import_hi || size > r->import_hi - addr ||
+        !gran_all(r, off, size)) return 0;
+    return r->mk_sub;
 }
 
 void vk_mem_pick(VkMemSpan *sp, uint64_t n) {
@@ -3682,8 +3705,17 @@ static void gpu_writes(const PoolRec *r, uint64_t off, uint64_t size) {
 
 static void gpu_wrote(const VkMemSpan *sp, uint64_t size, int shader) {
     PoolRec *r = sp->pool;
-    if (r && size) gpu_writes(r, sp->offset, size);
-    if (!r || r->mstate != MS_ON || sp->buffer != r->mbuf || !size) return;
+    if (r && size) {
+        if (vk_ctx()->feedback_bounds) __atomic_store_n(&r->gpu_written, 1, __ATOMIC_RELAXED);
+        gpu_writes(r, sp->offset, size);
+    }
+    if (!r || !size) return;
+    if (vk_mirror_on && r->mstate == MS_NONE && sp->buffer == r->buf) {
+        // vk_sync_submit publishes the next fence value only after recording all parts of this submission.
+        __atomic_store_n(&r->import_write, vk_sync_issued() + 1, __ATOMIC_RELEASE);
+        return;
+    }
+    if (r->mstate != MS_ON || sp->buffer != r->mbuf) return;
     plat_mutex_lock(&mirror_lock);
     if (!gran_all(r, sp->offset, size)) {   // the caller's VK_MEM_USE / VK_MEM_PICK covered less than it writes
         static volatile int32_t logged;
@@ -4773,8 +4805,11 @@ static void retire(VkCtx *c, int wait_all) {
     int k = 0;
     for (; k < ninflight; k++) {
         Batch *b = &inflight[k];
-        if (wait_all) vkWaitForFences(c->device, 1, &b->fence, VK_TRUE, UINT64_MAX);
-        else if (vkGetFenceStatus(c->device, b->fence) != VK_SUCCESS) break;
+        if (wait_all) {
+            uint64_t p0 = perf_begin();
+            vkWaitForFences(c->device, 1, &b->fence, VK_TRUE, UINT64_MAX);
+            perf_end(PERF_FENCE, p0);
+        } else if (vkGetFenceStatus(c->device, b->fence) != VK_SUCCESS) break;
         free_staging(c, b);
         done_seq = b->seq;
         if (nspare == cap_spare) grow((void **)&spare, &cap_spare, sizeof *spare);
@@ -5162,7 +5197,9 @@ uint64_t vk_upload_flush(int wait) {
         // retire stops at a fence that is not VK_SUCCESS, so a lost device must end here: else the loop spins
         // forever with no report (the completion thread only notices a loss while a submission is pending).
         while (ninflight && done_seq < seq) {
+            uint64_t p0 = perf_begin();
             VkResult r = vkWaitForFences(c->device, 1, &inflight[0].fence, VK_TRUE, UINT64_MAX);
+            perf_end(PERF_FENCE, p0);
             if (r != VK_SUCCESS) {
                 vk_device_fault_report(r);
                 rt_fatal("vk: upload fence wait failed (%d; device lost?)", (int)r);

@@ -15,9 +15,11 @@
 #include <string.h>
 
 #include "gfx.h"
+#include "cfg.h"
 #include "host.h"
 #include "nvn_api.h"
 #include "vk.h"
+#include "vk_feedback_bounds.h"
 #include "platform/platform.h"
 
 #define WEAK __attribute__((weak))
@@ -85,7 +87,32 @@ static volatile int64_t ts_idle_ns, ts_starved_ns, ts_gaps, ts_max_gap_ns, ts_qu
 static int64_t cal_tick, cal_ns, cal_at;   // completion thread: a calibrated (GPU tick, CPU ns) pair and when it was taken
 static PFN_vkGetCalibratedTimestampsKHR cal_fn;
 
-// On the first submission that wants timing (perf_gpu_timing: TOTK_TRACE=perf or the full performance overlay).
+// Latched under sub_lock for the entire submission, including any worker doing
+// the uniform copy. The completion thread publishes timing through perf_gpu_busy.
+// Missing or late timestamps never add a wait.
+static FbBudget bounds;
+static int time_bounds, active_bounds, bounds_on;
+
+int vk_sync_feedback_bounds(void) { return active_bounds; }
+
+void vk_sync_feedback_draws(uint64_t n) {
+    if (time_bounds) bounds.draws += n;
+}
+
+static void bounds_begin(const VkCtx *c) {
+    active_bounds = !bounds_on ? 0 : c->feedback_bounds == VK_BOUNDS_FORCE ? 1 : RT_KNOB_ON(c->feedback_bounds);
+    if (!time_bounds) return;
+    uint64_t frame = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
+    int was = bounds.active;
+    if (!fb_budget(&bounds, frame, perf_gpu_busy_total())) active_bounds = 0;
+    if (was != bounds.active && (rt_trace & RT_TRACE_PERF))
+        rt_log("perf: frame %llu: feedback bounds budget %s", (unsigned long long)frame,
+               bounds.active ? "available" : "inactive");
+}
+
+static int need_timestamps(void) { return time_bounds || perf_gpu_timing(); }
+
+// The first submission that needs GPU timing creates the pool for subsequent submissions.
 static void ts_setup(VkCtx *c) {
     __atomic_store_n(&ts_state, -1, __ATOMIC_RELEASE);
     uint32_t nq = 0;
@@ -202,7 +229,7 @@ static int ts_take(void) {
 
 // At the start of a command buffer (sub_lock held): the pair it times, -1 untimed.
 static int ts_open(VkCommandBuffer cb) {
-    if (!perf_gpu_timing()) return -1;
+    if (!need_timestamps()) return -1;
     if (!__atomic_load_n(&ts_state, __ATOMIC_ACQUIRE))
         ts_setup(vk_ctx());   // the overlay turned full: timestamps from now on
     if (__atomic_load_n(&ts_state, __ATOMIC_ACQUIRE) != 1) return -1;
@@ -234,7 +261,7 @@ static RecSubmitTimes ts_submit_times(int pre, int part) {
 }
 
 int vk_sync_ts_open(VkCommandBuffer cb) {
-    if (__atomic_load_n(&ts_state, __ATOMIC_ACQUIRE) != 1 || !perf_gpu_timing()) return -1;
+    if (__atomic_load_n(&ts_state, __ATOMIC_ACQUIRE) != 1 || !need_timestamps()) return -1;
     int p = ts_take();
     if (p < 0) return -1;
     vkCmdResetQueryPool(cb, ts_pool, 2 * (uint32_t)p, 2);
@@ -514,7 +541,12 @@ void vk_sync_start(void) {
                                       .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
                                       .queueFamilyIndex = c->gfx_family};
         if (vkCreateCommandPool(c->device, &pi, NULL, &cmd_pool) != VK_SUCCESS) rt_fatal("vk: submission command pool");
-        if (!__atomic_load_n(&ts_state, __ATOMIC_ACQUIRE) && perf_gpu_timing()) ts_setup(c);
+        // Chunked replay (replay_workers) never bounds a draw: no uniform copies and no timestamps for it.
+        int chunked = cfg_int("TOTK_REPLAY_WORKERS") > 0;
+        time_bounds = !chunked && (c->feedback_bounds == 1 || c->feedback_bounds == 2);
+        bounds_on = !chunked && c->feedback_bounds;
+        bounds = (FbBudget){0};
+        if (!__atomic_load_n(&ts_state, __ATOMIC_ACQUIRE) && need_timestamps()) ts_setup(c);
         perf_gpu_stats = gpu_stats;
         uint64_t now = 0;
         vkGetSemaphoreCounterValue(c->device, c->timeline, &now);
@@ -735,6 +767,7 @@ uint64_t vk_sync_submit(const uint64_t *handles, int n) {
     // defer), since the recording may already name it.
     vk_mem_note_fence(fence);
     CmdSlot *s = take_slot(c, fence);
+    bounds_begin(c);
     uint64_t t0 = perf_begin();
     rec_begin(s->cb, fence, VK_CRUMB_SUBMIT, fence);   // begun by the recorder when it records the part
     ts_begin(s->cb);
@@ -747,7 +780,8 @@ uint64_t vk_sync_submit(const uint64_t *handles, int n) {
     else ts_drop();
     // The recorder is done with the part: the end-of-submission crumb, then the end, by the recorder when it records.
     if (!rec_end_cb(s->cb, VK_CRUMB_SUBMIT_END, fence)) vkEndCommandBuffer(s->cb);
-    perf_replay(t0);
+    uint64_t replay_ns = perf_replay(t0);
+    if (time_bounds) bounds.replay += replay_ns;
     // After the recording: the uploads it asked for (and every earlier one) precede it in queue order.
     vk_upload_flush(0);
     VkCommandBuffer pro = prologue(c, fence, 0, &pre);

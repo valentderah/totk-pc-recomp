@@ -383,6 +383,159 @@ static void world_clock(double dt, double step) {
     atomic_store_explicit(&world_us, w + (int64_t)(step * 1e6 + 0.5), memory_order_relaxed);
 }
 
+// TOTK_GRASS_FADE (0 or 1, live; the menu's Grass fade-in): plants of the near grass fade in from up to twice as far as the
+// game draws them, and are solid where it first would. A cell at distance v shows the share S = 1 - c + B * K / v of its
+// plants, 0 to 1, from the first one on or, in every other pair of cells of a checkerboard, from the last. With K times k
+// (patch set grassfade, page +200) it draws E = 1 - c + k * B * K / v, and the plant at the rank q (0 to 1) gets the
+// opacity (E - q) / (E - S): none where it is first drawn, all of it once q <= S. That is linear in v, over the last
+// (1 - 1 / k) of the way. Towards the edge of the grass grid k falls to 1, so no plant starts outside of it, and the draw
+// is cut to the smaller E.
+// The word: bits 0..10 the last plant drawn, 11 the cut is at the start, 12..14 the triangles of a plant (GRASS_FADE_TRIS_LO),
+// 15..20 the opacity of the plant at the cut (/ 64), 21..28 half the plants from none to solid, 29..31 the dither's phase.
+static _Atomic int grass_fading;
+static _Atomic uint32_t grass_fade_frame;   // presents, the dither's phase while a temporal upscaler blends the frames
+
+static void grass_fade_live(void) {
+    static unsigned seen;
+    static int read, set = -2;
+    atomic_fetch_add_explicit(&grass_fade_frame, 1, memory_order_relaxed);
+    unsigned v = cfg_version();
+    if (read && v == seen) return;
+    read = 1, seen = v;
+    if (set == -2) set = rt_patch_set("grassfade");
+    if (set < 0) return;
+    int on = cfg_int("TOTK_GRASS_FADE") > 0;
+    float k = on ? 2.0f : 1.0f;
+    memcpy((uint8_t *)rt_patch_page() + 200, &k, sizeof k);   // before the switch: a site that sees it on reads it
+    rt_patch_switch(set, on);
+    if (atomic_exchange_explicit(&grass_fading, on, memory_order_relaxed) != on) rt_log("grass: fade-in %s", on ? "on" : "off");
+}
+
+enum { GRASS_BLADE, GRASS_STONE, GRASS_FLOWER_LONG, GRASS_FLOWER_PETAL, GRASS_FLOWER_NORMAL, GRASS_TURF };
+#define G16(a) (*(const uint16_t *)(uintptr_t)(a))
+#define G32(a) (*(const uint32_t *)(uintptr_t)(a))
+#define G64(a) (*(const uint64_t *)(uintptr_t)(a))
+#define GF(a) (*(const float *)(uintptr_t)(a))
+// What a family's draw function knows of the draw it records. The families thin their cells by one rule, but each keeps the
+// terms of it elsewhere: the readers below collect them.
+typedef struct {
+    uint64_t grid;      // the cell grid, and the cell in it: column and row (<< 8)
+    uint32_t cell;
+    float share, c, bk; // the share drawn as the game computed it (< 0: not at hand), and S = 1 - c + bk / v
+    uint32_t tris;      // triangles of a plant
+} GrassDraw;
+
+static uint32_t grass_queue_cell(uint64_t q, uint64_t i) { return G16(q + (uint64_t)((int64_t)(int32_t)i * 4) + 12); }
+static float grass_reg(const Cpu *c, int r) {
+    float f;
+    memcpy(&f, &c->v[r], 4);
+    return f;
+}
+static float grass_scale(uint64_t model) { return GF(G64(model + 0x10) + 0x1a0); }
+
+// The family a draw call belongs to and its terms, by the call's return address: -1 for draws without a fade.
+static int grass_draw_family(uint64_t lr) {
+    switch (lr) {
+    case 0xe74bcc: return GRASS_BLADE;
+    case 0x5f77c4: return GRASS_TURF;
+    case 0xe6da3c: return GRASS_FLOWER_LONG;
+    case 0xe7225c: return GRASS_FLOWER_PETAL;
+    case 0xe6fc6c: return GRASS_FLOWER_NORMAL;
+    case 0xe6b420: case 0xe6ba98: return GRASS_STONE;
+    }
+    return -1;
+}
+static GrassDraw grass_read(const Cpu *c, int family, const uint16_t *ix, uint32_t count) {
+    uint64_t sp = c->sp;
+    switch (family) {
+    case GRASS_BLADE:   // GrassBlade0 is a triangle, GrassBlade1 two on 4 vertices
+        return (GrassDraw){G64(G64(sp + 0xc8)), grass_queue_cell(G64(sp + 0xc8), G64(sp + 0xd0)), grass_reg(c, 9), grass_reg(c, 14),
+                           grass_reg(c, 15) * grass_scale(G64(sp + 0x98)), count >= 6 && ix[3] <= ix[2] ? 2 : 1};
+    case GRASS_TURF:
+        if (G32(G64(sp + 0xa8) + 0x98) & 1) break;   // a set density, whatever the distance (likewise below)
+        return (GrassDraw){G64(G64(sp + 0xe0)), (uint32_t)c->x[20] & 0xffff, grass_reg(c, 13), 1.58823526f,
+                           grass_reg(c, 9) * grass_scale(G64(sp + 0xa8)), 1};
+    case GRASS_FLOWER_LONG:
+        if (G32(G64(sp + 0xe0) + 0x98) & 1) break;
+        return (GrassDraw){G64(G64(sp + 0x120)), (uint32_t)c->x[21] & 0xffff, grass_reg(c, 12), 1.58823526f,
+                           grass_reg(c, 9) * grass_scale(G64(sp + 0xe0)), G32(sp + 0x94) / 3};
+    case GRASS_FLOWER_PETAL:
+        if (G32(G64(sp + 0x118) + 0x98) & 1) break;
+        return (GrassDraw){G64(G64(sp + 0x110)), G32(sp + 0xac) & 0xffff, grass_reg(c, 12), 1.58823526f,
+                           grass_reg(c, 9) * grass_scale(G64(sp + 0x118)), G32(sp + 0xc4) / 3};
+    case GRASS_FLOWER_NORMAL:
+        if (G32(G64(sp + 0x118) + 0x98) & 1) break;
+        return (GrassDraw){G64(G64(sp + 0x110)), G32(sp + 0xd8) & 0xffff, grass_reg(c, 12), 1.58823526f,
+                           grass_reg(c, 9) * grass_scale(G64(sp + 0x118)), G32(sp + 0xc0) / 3};
+    case GRASS_STONE:
+        if (G32(G64(sp + 0x110) + 0x98) & 1) break;
+        return (GrassDraw){G64(G64(sp + 0x108)), grass_queue_cell(G64(sp + 0x108), G64(sp + 0x100)), -1.0f, 1.16666675f,
+                           grass_reg(c, 9) * grass_scale(G64(sp + 0x110)), 20};
+    }
+    return (GrassDraw){0};
+}
+
+// The side a cell is thinned from, as main+0xe744e8..0xe747f0 and main+0x5f6da8..0x5f7124 pick it: bit 1 of the cell's column
+// and row in the field (grid +0x24 cells wide, wrapped at +0x28 and +0x2a, from +0x30 and +0x32). A full cell does not
+// show its side in the draw.
+static uint32_t grass_side(const GrassDraw *g) {
+    uint32_t wrap = G32(g->grid + 0x24), col = g->cell & 0xff, row = g->cell >> 8;
+    col += ((int32_t)col < (int16_t)G16(g->grid + 0x28) ? wrap : 0) - G16(g->grid + 0x30);
+    row += ((int32_t)row < (int16_t)G16(g->grid + 0x2a) ? wrap : 0) - G16(g->grid + 0x32);
+    return ((col ^ row) >> 1) & 1;
+}
+
+uint32_t grass_fade_word(const Cpu *c, int *pcount, uint64_t *pix) {
+    if (!atomic_load_explicit(&grass_fading, memory_order_relaxed)) return 0;
+    int family = grass_draw_family(c->x[30] - MOD_MAIN_BASE);
+    if (family < 0 || *pcount < 3 || (int)c->x[2] != NVN_INDEX_TYPE_UNSIGNED_SHORT) return 0;
+    uint32_t count = (uint32_t)*pcount;
+    GrassDraw g = grass_read(c, family, (const uint16_t *)(uintptr_t)*pix, count);
+    if (!g.grid) return 0;
+    float k = GF(rt_patch_page() + 200);
+    float v = GF(G64(g.grid + 0x10) + 0x14ull * ((g.cell >> 8) * G32(g.grid + 8) + (g.cell & 0xff)) + 8);
+    if (!(k > 1.0f) || !(v >= 0.01f)) return 0;   // the cell the camera is in is full
+    // With a full density radius (patch set grassfloor, which leaves the stones alone) the fall-off starts that much further
+    // out, and no cell shows more blades than the max grass density
+    float dist = v, cap = 1.0f, floor_m = GF(rt_patch_page() + 204);
+    if (floor_m > 0.0f && family != GRASS_STONE) v = fmaxf(v - floor_m, 0.125f), cap = family == GRASS_BLADE ? GF(rt_patch_page() + 208) : 1.0f;
+    float x = g.bk / v, drawn = fminf(1.0f - g.c + k * x, cap);
+    uint32_t code = 0, per = 3 * g.tris;
+    static const uint32_t tab[2] = {GRASS_FADE_TRIS_LO, GRASS_FADE_TRIS_HI};
+    while (code < 8 && (tab[code >> 2] >> 8 * (code & 3) & 0xff) != g.tris) code++;
+    if (code == 8 || !(drawn > 0.0f) || (g.share >= 0.0f && !(fabsf(drawn - g.share) < 0.002f)) || count / per > 2048) {
+        static _Atomic int said;   // also the draws of the frame the setting changes in
+        if (!atomic_load_explicit(&said, memory_order_relaxed) && !atomic_exchange(&said, 1))
+            rt_log("grass: fade: unexpected draw of family %d left solid: count %u, %u triangles a plant, share %.4f, own %.4f, distance %.2f",
+                   family, count, g.tris, (double)g.share, (double)drawn, (double)dist);
+        return 0;
+    }
+    float s = 1.0f - g.c + x;
+    if (s >= cap) return 0;   // all plants it may show are solid
+    // All plants of the cell (`all`) from those of the draw: the game rounds to whole ones, which moves no plant's rank by
+    // more than one. The rounding may also leave part of a plant at the cut, which goes
+    uint32_t plants = count / per, start = grass_side(&g);
+    if (!plants) return *pcount = 0;
+    uint32_t cells = G32(rt_patch_page() + 256);   // the grid's cells a side (grass_grid_init), 1.97 m each
+    float all = (float)plants / drawn, reach = 0.93f * (float)(cells ? cells : 32);   // the camera is in the middle
+    float edge = fminf(fmaxf((reach - dist) / (0.25f * reach), 0.0f), 1.0f);
+    float wide = (k - 1.0f) * edge * x * all;
+    wide = wide < 2.0f ? 2.0f : wide > 510.0f ? 510.0f : 2.0f * floorf(0.5f * wide + 0.5f);
+    float end = s * all + wide, keep = floorf(fminf(end, cap * all) + 0.5f);
+    if (keep < 1.0f) return *pcount = 0;
+    uint32_t left = (uint32_t)keep < plants ? (uint32_t)keep : plants;
+    float h = (end - (float)left + 0.5f) / wide * 64.0f;
+    uint32_t hi = h <= 0.0f ? 0 : h >= 63.0f ? 63 : (uint32_t)(h + 0.5f);
+    *pcount = (int)(left * per);
+    if (start) *pix += 2 * (uint64_t)(count - left * per);
+    uint32_t phase = vk_upscaler_running() != UPSCALER_OFF ? atomic_load_explicit(&grass_fade_frame, memory_order_relaxed) & 7 : 0;
+    return (left - 1) | start << 11 | code << 12 | hi << 15 | (uint32_t)wide / 2 << 21 | phase << 29;
+}
+#undef G16
+#undef G32
+#undef G64
+#undef GF
+
 // TOTK_GRASS_FLOOR (metres, 0 to 120, live; the menu's Full density radius): cells closer than this keep their full
 // density, the grass draws' fall-off starting that much further out (patch set grassfloor, page +204).
 // TOTK_GRASS_MAX_DENSITY (percent, 0 to 100, live): the most of each cell's tufts the grass blades' draw gives (page +208,
@@ -434,6 +587,7 @@ void grass_grid_init(void) {
 
 void frame_step_present(uint64_t display_ns, int interval) {
     grass_floor_live();
+    grass_fade_live();
     frame_limit_live();
     // Account for the step the presented frame ran with, before publishing the next one. A reset keeps
     // the previous step on the patch page, so timed and untimed input must both count it.
