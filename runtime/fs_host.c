@@ -288,13 +288,15 @@ static int same_file(const char *a, const char *b) {
 }
 
 // The folder of the save (slot_00 ...) whose file the running commit wrote first, for quick save (fs_save_commits):
-// note_changed takes the first path component under new_root of each file copy_tree copies instead of linking.
+// note_changed takes the first path component under new_root of each file copy_tree copies instead of linking. Only a
+// slot counts: photos written since the last commit (album/) come before the slots in the listing.
 static char changed_slot[64], last_slot[64];
 static uint32_t commits;   // commits that changed a file, under tx_lock
 static void note_changed(const char *dst) {
     size_t n = strlen(new_root);
     if (changed_slot[0] || !n || strncmp(dst, new_root, n) || dst[n] != '/') return;
     const char *rel = dst + n + 1, *sl = strchr(rel, '/');
+    if (strncmp(rel, "slot_", 5)) return;
     size_t len = sl ? (size_t)(sl - rel) : sizeof changed_slot;
     if (len < sizeof changed_slot) memcpy(changed_slot, rel, len), changed_slot[len] = 0;
 }
@@ -2894,6 +2896,14 @@ static void probe_storage(void) {
     CHECK(fs_save_busy(), "closed but uncommitted save data does not count as a save in progress");
     CHECK(tx_commit() == 0 && !fs_save_busy(), "Commit");
     CHECK(RES(S_COMMIT, U("nomount")) == FS_R_PATH_NOT_FOUND, "Commit of an unknown mount");
+
+    // the slot a commit wrote, with a photo written in the same commit
+    char slot[64];
+    CHECK(RES(S_CREATE_DIRECTORY, U("save:/album")) == 0 && RES(S_CREATE_FILE, U("save:/album/000_Photo.jpg"), 4) == 0 &&
+          RES(S_CREATE_DIRECTORY, U("save:/slot_03")) == 0 && RES(S_CREATE_FILE, U("save:/slot_03/a.sav"), 4) == 0 &&
+          tx_commit() == 0 && fs_save_commits(slot, sizeof slot) && !strcmp(slot, "slot_03"), "the slot a commit wrote");
+    CHECK(RES(S_DELETE_RECURSIVE, U("save:/album")) == 0 && RES(S_DELETE_RECURSIVE, U("save:/slot_03")) == 0 &&
+          tx_commit() == 0, "the slot and the photo deleted");
 
     // paths
     CHECK(RES(S_CREATE_FILE, U("save:/../x"), 0) == FS_R_INVALID_PATH, "save:/../x");
