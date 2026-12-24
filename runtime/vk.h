@@ -47,6 +47,7 @@ typedef struct VkCtx {
     // (attachable images get feedback usage, a by-region barrier inside the pass); else (or TOTK_FEEDBACK=restart)
     // VK_FEEDBACK_RESTART (the pass ends and restarts behind the full barrier).
     int feedback;                           // VK_FEEDBACK_*
+    int feedback_bounds;                    // TOTK_FEEDBACK_BOUNDS after the device checks (vk_device.c), 0 off
     int has_external_memory_host;           // VK_EXT_external_memory_host; without it CPU-visible pools get shadow
                                             // storage (vk_memory.c mirror_mode), as under Wine
     uint32_t min_imported_host_alignment;   // VK_EXT_external_memory_host
@@ -54,6 +55,8 @@ typedef struct VkCtx {
     int device_index;                       // index in vkEnumeratePhysicalDevices
 } VkCtx;
 enum { VK_FEEDBACK_OFF, VK_FEEDBACK_RESTART, VK_FEEDBACK_LAYOUT };
+// VkCtx.feedback_bounds beside rt_knob's 0, 1 and 2 (ab).
+enum { VK_BOUNDS_CHECK = 3, VK_BOUNDS_FORCE = 4 };
 
 // vk_caps.c: fallbacks for GPUs other than the RX 9070, decided at device creation.
 typedef struct {
@@ -381,6 +384,8 @@ void vk_drawplan_check_log(void);   // vk_exec_draw.c: the TOTK_DRAWPLAN_CHECK c
 // vk_mem_resolve's cache by pool range and region instead of by page, the replay's paired shader lookups and memo
 // prefetches, the pipeline's copies of its bindings' reflection entries and set ranges.
 extern int vk_drawrest;
+// The snapshot's host copy of [addr, addr+n) when bound is exactly its descriptor (TOTK_FEEDBACK_BOUNDS), else NULL.
+const float *vk_usnap_bound_floats(uint64_t addr, uint64_t n, const VkDescriptorBufferInfo *bound);
 const uint8_t *vk_usnap_bytes(uint64_t addr, uint64_t n);   // the copy of [addr, addr+n) as of the submit, NULL: none
 void vk_usnap_drop(uint64_t addr, uint64_t n);   // the replay makes the GPU write [addr, addr+n) of guest memory
 void vk_usnap_drop_ub(uint64_t addr, uint64_t n);   // the same by an UpdateUniformBuffer outside a chunked replay
@@ -589,6 +594,9 @@ void vk_deswz_release(void);            // vk_device.c, before the device goes
 // 1 when sp (from vk_mem_resolve) is an imported pool's buffer over guest memory itself, so a GPU read in a submission
 // sees every CPU write made before the submit; 0 for device memory and shadow storage (synced after the upload batch).
 int vk_mem_span_live(const VkMemSpan *sp);
+// The mirror submission serial of a synced mirror over a CPU-written vertex or index range; 0 when its bytes cannot be
+// trusted (vk_memory.c vk_mem_geometry_source).
+uint32_t vk_mem_geometry_source(void *pool, VkBuffer buf, uint64_t off, uint64_t addr, uint64_t size);
 // vk_sync.c, when it starts recording the submission that will signal ctx->timeline with this value: objects destroyed
 // from then on are freed once the timeline reaches it.
 void vk_mem_note_fence(uint64_t timeline_value);
@@ -745,6 +753,8 @@ void rt_write_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h)
 // ---- submission, synchronisation, completion (vk_sync.c, vk_backend.c)
 // Fence values are ctx->timeline values: each submission signals the next one, in submit order. A value counts as done
 // once the GPU reached it and the completion thread ran its side effects. Guest or host threads.
+int vk_sync_feedback_bounds(void);          // TOTK_FEEDBACK_BOUNDS for the submission being recorded: 0 off, 3 check
+void vk_sync_feedback_draws(uint64_t n);    // feedback draws of the submission just recorded, for the timing decision
 void vk_sync_start(void);                  // vk_init (fatal without a device) and the completion thread; idempotent
 uint64_t vk_sync_submit(const uint64_t *handles, int n);   // records with vk_exec_record, submits; returns the value
 uint64_t vk_sync_reserve(void);            // asynchronous replay: the value the next queued submission signals

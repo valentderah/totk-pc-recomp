@@ -138,6 +138,10 @@
 # particles; 0 brings back a full barrier each time (report it). Needs the feedback layout (the default). Read at start.
 # Default: 1.
 # barrier_merge = 1
+# On NVIDIA and AMD under Windows: while the GPU is the limit, let small terrain and surface detail draws that do not
+# touch each other on screen run together instead of one after another. 0 if surface detail flickers. force does it
+# whatever the limit; check only tests the rectangles, slowly. Read at start.
+# feedback_bounds = 1
 # Build known pipelines ahead of time.
 # pipe_prebuild = 1
 # Threads that translate known shaders at start (1 to 64; default: half the CPU threads, at most 16).

@@ -99,11 +99,12 @@ void perf_gpu_wait(uint64_t t0) {
 static volatile int64_t replay_ns;         // perf_replay: summed over the window, any thread
 static volatile int64_t frame_replay_ns;   // the same since the previous present (frame-time summary)
 
-void perf_replay(uint64_t t0) {
-    if (!t0) return;
+uint64_t perf_replay(uint64_t t0) {
+    if (!t0) return 0;
     int64_t d = (int64_t)(kern_now_ns() - t0);
     plat_add64(&frame_replay_ns, d);
     if (__atomic_load_n(&perf_on, __ATOMIC_RELAXED)) plat_add64(&replay_ns, d);
+    return (uint64_t)d;
 }
 
 static volatile int64_t counts[PERF_CNT_N];   // running totals: the perf log and the flight recorder take differences
