@@ -1350,7 +1350,7 @@ static int add_stage(Bindings *B, const GfxShader *s, uint32_t off) {
     VkShaderStageFlags bit = stage_bit(stage);
     if (!B->n) {
         B->b[0] = (VkDescriptorSetLayoutBinding){0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, 0, NULL};
-        B->pb[0] = (VkPipeBinding){0, (uint8_t)stage, VK_PIPE_SUPPORT, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, 0, NULL};
+        B->pb[0] = (VkPipeBinding){0, (uint8_t)stage, VK_PIPE_SUPPORT, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, 0, .res = NULL};
         B->n = 1;
     }
     B->b[0].stageFlags |= bit;
@@ -1363,7 +1363,7 @@ static int add_stage(Bindings *B, const GfxShader *s, uint32_t off) {
             VkDescriptorType t = descriptor_type(k, &r[i]);
             uint32_t binding = r[i].binding + off, count = r[i].count ? r[i].count : 1;
             B->b[B->n] = (VkDescriptorSetLayoutBinding){binding, t, count, bit, NULL};
-            B->pb[B->n] = (VkPipeBinding){(uint16_t)binding, (uint8_t)stage, (uint8_t)k, t, (uint16_t)count, bit, &r[i]};
+            B->pb[B->n] = (VkPipeBinding){(uint16_t)binding, (uint8_t)stage, (uint8_t)k, t, (uint16_t)count, bit, .res = &r[i]};
             B->pb[B->n].rc = r[i];
             B->n++;
         }
@@ -1624,7 +1624,7 @@ static void pipe_info(VkPipeInfo *info, VkPipeline pipeline, const Layout *l, co
         if (bindings) memcpy(bindings, B->pb, B->n * sizeof *bindings);
     }
     *info = (VkPipeInfo){pipeline, l ? l->layout : VK_NULL_HANDLE, l ? l->set : VK_NULL_HANDLE, l ? l->push : 0, bp,
-                         bindings ? B->n : 0, bindings, vs_inputs};
+                         bindings ? B->n : 0, bindings, .vs_inputs = vs_inputs};
     info->set_layout1 = l ? l->set1 : VK_NULL_HANDLE;
     info->push1 = l ? l->push1 : 0;
     info->n_sets = l && l->set1 ? 2 : 1;
