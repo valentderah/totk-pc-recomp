@@ -132,9 +132,11 @@ void rt_log(const char *fmt, ...) {
 void prof_write(void) {}
 int ldr_count(void) { return 1; }
 const RtLoaded *ldr_module(int i) { static RtLoaded m; (void)i; return &m; }
-int rt_patch_set(const char *name) { (void)name; return -1; }
+static int nsets, switched[4];   // nsets < 0: the build holds no patch sets
+static char status_text[512];
+int rt_patch_set(const char *name) { (void)name; return status_text[0] ? nsets++ : -1; }
 int rt_patch_enabled(int set) { (void)set; return 0; }
-void rt_patch_switch(int set, int on) { (void)set; (void)on; }
+void rt_patch_switch(int set, int on) { if (set >= 0 && set < 4) switched[set] = on; }
 void input_poll(uint64_t *b, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) { *b = 0, *lx = *ly = *rx = *ry = 0; }
 void mods_scan(void) {}
 int mods_count(void) { return 1; }
@@ -156,6 +158,10 @@ int64_t plat_file_pread(PlatFile *f, void *buf, uint32_t n, uint64_t off) {
     return n;
 }
 uint8_t *plat_file_read(const char *path, uint64_t *size) {
+    if (strstr(path, "cheats.status") && status_text[0]) {
+        *size = strlen(status_text);
+        return (uint8_t *)strdup(status_text);
+    }
     if (!strstr(path, g_file)) return NULL;
     const char *text = "[Same]\n40000000 00000000 00000001\n[Same]\n40000000 00000000 00000002\n"
                        "[Group]\n[Broken]\nFFFFFFFF\n{Master}\n40000000 00000000 00000003\n";
@@ -316,6 +322,19 @@ int main(void) {
     assert(g_cheats[before].words[0] == 0xC1030A10);
     assert(!strcmp(g_cheats[before + 1].info.name, "second") && g_cheats[before + 1].n == 1);
     assert(g_cheats[before + 1].words[0] == 0xC2100C00);
+
+    // Built code cheats: rt_patches_init leaves their sets off, cheats_init switches on what the saved settings say.
+    // Same is saved off, Same#2 and Broken (a button cheat: on only while held) on, Master needs no switch.
+    static const struct { int i; const char *kind; } built[] = {{0, "code"}, {1, "code"}, {3, "key"}, {4, "master"}};
+    g_n = 0, g_files = 0;
+    cheats_init();
+    size_t n = 0;
+    for (int k = 0; k < 4; k++)
+        n += (size_t)snprintf(status_text + n, sizeof status_text - n, "%s\t%08X\t%s\t1\t\n",
+                              g_cheats[built[k].i].info.key + 11, g_cheats[built[k].i].content, built[k].kind);
+    g_n = 0, g_files = 0;
+    cheats_init();
+    assert(nsets == 4 && !switched[0] && switched[1] && !switched[2] && switched[3]);
 
     puts("cheats_vm_check: runtime/cheats.c ok");
     return 0;
