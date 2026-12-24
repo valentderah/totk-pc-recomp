@@ -981,7 +981,7 @@ static void tab_screen(float scale) {
     opt_group(UI_MENU_GRASS_GROUP);
     row_grass_range();
     bool big = cfg_int("TOTK_GRASS_GRID") > 32;   // the game's 32x32 cells or 128x128, nothing between
-    if (opt_toggle_text("##grass_big_grid", menu_text(UI_MENU_GRASS_BIG_GRID), menu_text(UI_MENU_GRASS_BIG_GRID_DESC),
+    if (opt_toggle_text("TOTK_GRASS_GRID", menu_text(UI_MENU_GRASS_BIG_GRID), menu_text(UI_MENU_GRASS_BIG_GRID_DESC),
                         big))
         cfg_set("TOTK_GRASS_GRID", big ? "32" : "128"), opt_save_soon();
     opt_slider("TOTK_GRASS_FLOOR", UI_MENU_GRASS_FLOOR, 0.0f, 120.0f, UI_MENU_GRASS_FLOOR_DESC, 5.0f, "%.0f m");
