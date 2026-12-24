@@ -512,6 +512,15 @@ static int input_script_mouse_recent(void) {
 
 // Selector 1 is a radial wheel, 2..4 are distinct horizontal quick lists; only a wheel retains a virtual cursor.
 // Under `lock`.
+static int mouse_shortcut(uint64_t b, int *kind) {
+    int wheel = (b & (1ull << B_L)) != 0;
+    int strip = b & (1ull << B_UP) ? 2 : b & (1ull << B_LEFT) ? 3 : b & (1ull << B_RIGHT) ? 4 : 0;
+    if (!wheel && !strip) return 0;
+    if (*kind == -2) *kind = menu_cursor_shortcut_kind();
+    if (*kind < 0) return wheel ? 1 : strip;   // menu cursor disabled: rely on the buttons alone
+    return *kind == SHORTCUT_WHEEL ? wheel : *kind == SHORTCUT_STRIP ? strip : 0;
+}
+
 static void mouse_camera(int32_t out[2], int selector) {
     static uint64_t frame = ~0ull, t0;
     static int32_t held[2];
@@ -1124,9 +1133,15 @@ static int32_t wheel_stick(int32_t notches, int where) {
     return dir * STICK_MAX;
 }
 
+// With shortcut keys held, scroll only the visible strip. It can also stay open after key release.
+static int scroll_strip(uint64_t b, int *kind) {
+    if (b & (1ull << B_L | 1ull << B_UP | 1ull << B_LEFT | 1ull << B_RIGHT)) return mouse_shortcut(b, kind) >= 2;
+    return menu_cursor_strip();
+}
+
 // After the keys, the gamepad and the script: where the wheel goes this poll (b holds the script's D-pad too, so a
 // scripted strip takes scripted notches). Under lock.
-static void wheel_route(uint64_t *bp, int32_t sl[2], int32_t sr[2]) {
+static void wheel_route(uint64_t *bp, int32_t sl[2], int32_t sr[2], int *kind) {
     uint64_t b = *bp;
     int32_t real = state > 0 ? ikb_wheel_take() : 0, notches = real + script_wheel;   // the script's under TOTK_INPUT=none too
     script_wheel = 0;
@@ -1135,10 +1150,7 @@ static void wheel_route(uint64_t *bp, int32_t sl[2], int32_t sr[2]) {
         __atomic_store_n(&g_kbm_last, 1, __ATOMIC_RELAXED);   // the pointer comes to a menu the wheel turns in
         rec_wheel(real);
     }
-    // A strip is its D-pad direction held with its screen open; with the menu cursor off (the screens not read,
-    // menu_cursor_shortcut -1) the buttons alone decide, as for the mouse's selectors
-    int sc = b & (1ull << B_UP | 1ull << B_LEFT | 1ull << B_RIGHT) && !(b & 1ull << B_L) ? menu_cursor_shortcut() : 0;
-    int strip = sc == -1 || sc == 1 || (sc == 0 && menu_cursor_strip());
+    int strip = scroll_strip(b, kind);
     int where = menu_cursor_map()      ? WHEEL_MAP
                 : strip                ? WHEEL_STRIP
                 : menu_cursor_camera() ? WHEEL_CAMERA
@@ -1283,7 +1295,7 @@ static float trigger_unit(int16_t v) {   // 0..1 past a 5 % dead zone
 // input_direct_mouse_sample then keeps from the game's camera. ZL, ZR, L and R are the merged Switch buttons, so the
 // keys bound to them count. Locked, the game gets the input as it is (freecam.c: the game steers Link by the camera it
 // draws). Off for other updates and with the freecam patch set off. Under lock.
-static void freecam_gate(uint64_t *b, int32_t sl[2], int32_t sr[2], const uint8_t *sampled) {
+static void freecam_gate(uint64_t *b, int32_t sl[2], int32_t sr[2], const uint8_t *sampled, int blocked) {
     static int held, key_held, available = -1, shoulder[2];
     if (available < 0) available = freecam_available();
     uint32_t mask = available ? freecam_pad_mask() : 0, raw = 0;
@@ -1301,7 +1313,7 @@ static void freecam_gate(uint64_t *b, int32_t sl[2], int32_t sr[2], const uint8_
     else if (held) held = raw != 0;
     else if (raw == mask) {
         held = 1;
-        freecam_cycle();
+        if (!blocked) freecam_cycle();
     }
     int key = available ? freecam_key() : KEY_NONE;
     // Keyboard taps are consumed into sampled[] by this poll, so the physical bit is already up.
@@ -1309,8 +1321,15 @@ static void freecam_gate(uint64_t *b, int32_t sl[2], int32_t sr[2], const uint8_
     int key_down = 0;
     if (key > KEY_NONE && key < KEY_COUNT && ikb_foreground())
         key_down = (key >= KEY_MOUSE_L && key <= KEY_MOUSE_X2) ? ikb_down(key) : sampled[key];
-    if (key_down && !key_held) freecam_cycle();
+    if (!blocked && key_down && !key_held) freecam_cycle();
     key_held = key_down;
+    // Track shortcut edges through the menu and text entry, including their release wait. Leave their inputs
+    // intact and stop the last flight command until play resumes.
+    if (blocked) {
+        if (available && freecam_state() == FREECAM_MOVE) freecam_pad(&(FreecamPad){0});
+        shoulder[0] = shoulder[1] = 1;
+        return;
+    }
     if (available && freecam_state() == FREECAM_MOVE) {
         float lt = trigger_unit(trigger_seen[0]), rt = trigger_unit(trigger_seen[1]);
         if (*b >> B_ZL & 1) lt = 1;
@@ -1361,6 +1380,8 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
     int32_t sl[2] = {0, 0}, sr[2] = {0, 0};
     uint8_t down[KEY_COUNT] = {0};   // sampled keys for this poll; freecam_gate reads them after the tap is consumed
     plat_mutex_lock(&lock);
+    // Motion and scrolling must agree even if the guest changes screens between them.
+    int shortcut = -2;   // no shortcut screen read yet this poll
     if (!state) start();
     if (state > 0) {
         if (!psw_inited) { psw_inited = 1; prompts_switch_init(&psw, PROMPTS_PC); }
@@ -1453,12 +1474,8 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
             input_map_stick(down, 1, k);
             if (walk) k[0] = (int32_t)(k[0] * walk_scale), k[1] = (int32_t)(k[1] * walk_scale);
             pick(&sr[0], &sr[1], k[0], k[1]);
-            int selector = b & (1ull << B_L) ? 1 : b & (1ull << B_UP) ? 2 :
-                           b & (1ull << B_LEFT) ? 3 : b & (1ull << B_RIGHT) ? 4 : 0;
-            // Only while the wheel or a strip is on screen (menu_cursor.c reads the focused screen): L also soothes the
-            // horse and turns menu tabs, the D-pad does other things too, and then the mouse stays on the camera.
-            // Before the screens were read (the menu cursor off) the buttons alone decide, as before.
-            if (selector && menu_cursor_shortcut() == 0) selector = 0;
+            // A second key can be pressed while a shortcut is open. Keep the mouse on the visible selector.
+            int selector = mouse_shortcut(b, &shortcut);
             mouse_camera(k, selector);
             // On the map the left stick moves the cursor and the right one zooms: the mouse moves the cursor there
             // (the scroll wheel zooms, wheel_route)
@@ -1495,7 +1512,7 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
     script_seen = 0;
     script_apply(&script_seen, sl, sr);
     b |= script_seen;
-    wheel_route(&b, sl, sr);
+    wheel_route(&b, sl, sr, &shortcut);
     gameplay_tweaks_apply(__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), keyboard_items || input_gameplay_active(),
                           &b, &sl[0], &sl[1], &sr[0], &sr[1]);
     rec_apply(b, sl, sr);
@@ -1508,7 +1525,7 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
     int toggle = input_menu_gate(&combo_held, menu_is_open(), &b, st);
     if (toggle || g_menu || g_block) overlay = 0;
     sl[0] = st[0], sl[1] = st[1], sr[0] = st[2], sr[1] = st[3];
-    freecam_gate(&b, sl, sr, down);   // free camera takes the pad while moving; the key reads this poll's sample (freecam.c)
+    freecam_gate(&b, sl, sr, down, toggle || g_menu || g_block);   // free camera takes the pad while moving; the key reads this poll's sample (freecam.c)
     plat_mutex_unlock(&lock);
     if (toggle) menu_toggle();
     if (overlay) menu_perf_cycle();

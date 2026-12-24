@@ -235,11 +235,10 @@ static void decide(void) {
     R.ow = R.aw = BASE_W;
     R.oh = R.ah = BASE_H;
     const char *o = cfg_value("TOTK_OUTPUT_RES");
-    unsigned w = 0, h = 0;
-    char tail;
-    if (sscanf(o, "%ux%u%c", &w, &h, &tail) == 2 && w >= 1280 && h >= 720 && w <= 7680 && h <= 4320) {
-        R.ow = R.aw = w & ~1u;
-        R.oh = R.ah = h & ~1u;
+    unsigned size[2];
+    if (cfg_display_size("TOTK_OUTPUT_RES", size)) {
+        R.ow = R.aw = size[0] & ~1u;
+        R.oh = R.ah = size[1] & ~1u;
         shape_fallback();
     } else {
         rt_log("resolution: TOTK_OUTPUT_RES=%s is not <width>x<height> in 1280x720..7680x4320; 1920x1080", o);
@@ -258,7 +257,7 @@ static void decide(void) {
     }
     const char *sr = cfg_value("TOTK_SHADOW_RES");
     if (strcmp(sr, "game")) {
-        unsigned n = (unsigned)atoi(sr);
+        int n = cfg_int("TOTK_SHADOW_RES");
         if (n >= 256 && n <= 4096 && !(n & 7)) R.shadow = n;
         else rt_log("resolution: TOTK_SHADOW_RES=%s is not game or a size 256..4096 (a multiple of 8); game", sr);
     }

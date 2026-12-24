@@ -197,6 +197,7 @@ static const char *const known[] = {
     "GAMEPLAY_WEAPON_WHEEL",
     "GPL",
     "GPL_DRAW_BUILD",
+    "GPL_PUSH",
     "GPU",
     "GPU_INDEX",
     "GPU_NAME",
@@ -362,6 +363,7 @@ static const char *const known[] = {
     "REPLAY_WORKERS",
     "REPORT_GUARD",
     "RESOLVE_CHECK",
+    "RESTART_ACCESS",
     "RESTART_WAIT",
     "RESTBL_CACHE",
     "ROMFS",
@@ -638,6 +640,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"PIPE_PREBUILD", "performance"},
     {"PREWARM_XLATE", "performance"},
     {"GPL", "performance"},
+    {"GPL_PUSH", "performance"},
     {"ASTC", "performance"},
     {"MEMORY", "performance"},
     {"MIRROR_LAZY", "performance"},
@@ -665,6 +668,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"DRAW_RUNS", "performance"},
     {"USNAP_FAST", "performance"},
     {"USNAP_WORKER", "performance"},
+    {"RESTART_ACCESS", "performance"},
     {"PIPE_KEEP", "performance"},
     {"PIPE_WAYS", "performance"},
     {"PROG_TRIM", "performance"},
@@ -893,6 +897,7 @@ static const CfgMeta metas[] = {
     {"PIPE_PREBUILD", "1", "0|1", RESTART},
     {"PREWARM_XLATE", "", "1..64", RESTART},
     {"GPL", "1", "0|1", RESTART},
+    {"GPL_PUSH", "1", "0|1", RESTART},
     // textures and memory
     {"ASTC", "auto", "auto|gpu|native|cpu", RESTART},
     {"MEMORY", "auto", "auto|import|mirror|verify", RESTART},
@@ -931,6 +936,7 @@ static const CfgMeta metas[] = {
     {"DRAW_RUNS", "1", "0|1|ab", RESTART},
     {"USNAP_FAST", "1", "0|1|check|ab", RESTART},
     {"USNAP_WORKER", "0", "0|1|ab", RESTART},
+    {"RESTART_ACCESS", "1", "0|1|ab", RESTART},   // vk_exec.c: Intel GPUs on the feedback restart path only
     {"PIPE_KEEP", "1", "0|1|check|ab", RESTART},
     {"PIPE_WAYS", "1", "0|1|ab", RESTART},
     {"PROG_TRIM", "1", "0|1|check|ab", RESTART},
@@ -1023,6 +1029,16 @@ static void migrate(void) {
            prompts ? prompts->value : "xbox");
 }
 
+// The setup accepts CR, LF and CRLF. Use the same boundaries when reading settings and editing the file.
+static size_t line_size(const char *s, size_t n, size_t *body) {
+    size_t i = 0;
+    while (i < n && s[i] != '\r' && s[i] != '\n') i++;
+    *body = i;
+    if (i < n && s[i] == '\r') i++;
+    if (i < n && s[i] == '\n') i++;
+    return i;
+}
+
 int cfg_load(const char *path) {
     clear();
     uint64_t size = 0;
@@ -1030,9 +1046,10 @@ int cfg_load(const char *path) {
     if (!data) return 0;
     char *p = (char *)data;
     if (size >= 3 && !memcmp(p, "\xEF\xBB\xBF", 3)) p += 3;   // editors add a BOM
-    for (int line = 1; *p; line++) {
-        char *eol = strchr(p, '\n');
-        if (eol) *eol = 0;
+    const char *end = (char *)data + size;
+    for (int line = 1; p < end && *p; line++) {
+        size_t body, span = line_size(p, (size_t)(end - p), &body);
+        p[body] = 0;
         char *s = trim(p);
         char *eq = strchr(s, '=');
         if (*s && *s != '#' && *s != ';' && *s != '[') {
@@ -1042,8 +1059,7 @@ int cfg_load(const char *path) {
                 add(trim(s), trim(eq + 1), line);
             }
         }
-        if (!eol) break;
-        p = eol + 1;
+        p += span;
     }
     free(data);
     migrate();
@@ -1362,6 +1378,27 @@ const char *cfg_value(const char *name) {
     return m->def;
 }
 
+// Check both components before narrowing. Scanning straight into a 32-bit integer can turn a huge
+// dimension into a valid preset, and accepting a prefix lets the menu and the renderer disagree.
+static int parse_display_size(const char *text, int window, unsigned out[2]) {
+    char *end;
+    long w = strtol(text, &end, 10);
+    if (end == text || *end != 'x' || w < (window ? 640 : 1280) || w > 7680) return 0;
+    const char *height = end + 1;
+    long h = strtol(height, &end, 10);
+    if (end == height || *end || h < (window ? 360 : 720) || h > 4320) return 0;
+    out[0] = (unsigned)w;
+    out[1] = (unsigned)h;
+    return 1;
+}
+
+int cfg_display_size(const char *name, unsigned out[2]) {
+    int window = !strcmp(name, "TOTK_WINDOW_SIZE");
+    if (parse_display_size(cfg_value(name), window, out)) return 1;
+    parse_display_size(cfg_meta(name)->def, window, out);
+    return 0;
+}
+
 // The row's default as a number, for a set value that does not parse.
 static double default_number(const char *name) {
     return strtod(cfg_meta(name)->def, NULL);
@@ -1388,20 +1425,19 @@ int cfg_perf_overlay_pad_enabled(void) {
 }
 
 // ---- cfg_save: the file as lines, each with its line ending
-typedef struct { const char *s; size_t n; } Line;   // n includes the '\n' (and '\r') when present
+typedef struct { const char *s; size_t n, body; } Line;   // n includes the line ending, body excludes it
 
 static int line_count(const char *p, size_t size) {
     int n = 0;
-    for (size_t i = 0; i < size; i++) n += p[i] == '\n';
-    return n + 1;
+    for (size_t at = 0, body; at < size; n++) at += line_size(p + at, size - at, &body);
+    return n;
 }
 
 // The line's text without its ending, BOM and surrounding blanks, into out.
 static void line_text(const Line *l, int first, char *out, size_t cap) {
-    size_t n = l->n;
+    size_t n = l->body;
     const char *s = l->s;
     if (first && n >= 3 && !memcmp(s, "\xEF\xBB\xBF", 3)) s += 3, n -= 3;
-    while (n && (s[n - 1] == '\n' || s[n - 1] == '\r')) n--;
     if (n >= cap) n = cap - 1;
     memcpy(out, s, n);
     out[n] = 0;
@@ -1502,15 +1538,15 @@ int cfg_save_to(const char *path) {
     int *replace = malloc(sizeof(int) * ((size_t)nl + 1)), *after_key = malloc(sizeof(int) * (size_t)(n + 1));
     char *drop = calloc((size_t)nl + 1, 1);   // lines of a reset key
     if (!lines || !replace || !after_key || !drop) rt_fatal("cfg: out of memory writing totk.ini");
-    for (int i = 0, at = 0; i < nl; i++) {
-        size_t start = (size_t)at;
-        while ((uint64_t)at < size && text[at] != '\n') at++;
-        if ((uint64_t)at < size) at++;
-        lines[i] = (Line){text + start, (size_t)at - start};
+    size_t at = 0;
+    const char *eol = "\n";   // new lines follow the first ending; existing lines retain their own
+    for (int i = 0; i < nl; i++) {
+        size_t body, span = line_size(text + at, size - at, &body);
+        lines[i] = (Line){text + at, span, body};
+        if (i == 0 && span > body) eol = span - body == 2 ? "\r\n" : text[body] == '\r' ? "\r" : "\n";
+        at += span;
         replace[i] = -1;
     }
-    if (nl && !lines[nl - 1].n) nl--;   // the text ended with a newline: no last empty line
-    const char *eol = data && strstr(text, "\r\n") ? "\r\n" : "\n";
     char t[1024], k[128], sec[128];
     for (int e = 0; e < n; e++) {
         after_key[e] = -2;   // -2 clean, -1 append in a new section at the end, >= 0 insert after that line
@@ -1547,7 +1583,8 @@ int cfg_save_to(const char *path) {
     Out o = {0};
     for (int i = 0; i < nl; i++) {
         if (drop[i]) {
-            // the line leaves the file; keys inserted after it still need a line ending before them
+            // A reset removes the key, not the file's UTF-8 marker.
+            if (i == 0 && size >= 3 && !memcmp(text, "\xEF\xBB\xBF", 3)) put(&o, text, 3);
         } else if (replace[i] >= 0) {
             // keep the line's indentation and key spelling, put the new value after " = "
             const char *s = lines[i].s;
@@ -1559,14 +1596,13 @@ int cfg_save_to(const char *path) {
             put(&o, s, kn);
             puts_(&o, " = ");
             puts_(&o, entries[replace[i]].value);
-            int had_eol = len && s[len - 1] == '\n';
-            if (had_eol) puts_(&o, eol);
+            put(&o, lines[i].s + lines[i].body, lines[i].n - lines[i].body);
         } else {
             put(&o, lines[i].s, lines[i].n);
         }
         for (int e = 0; e < n; e++)
             if (after_key[e] == i) {
-                if (o.n && o.buf[o.n - 1] != '\n') puts_(&o, eol);
+                if (o.n && o.buf[o.n - 1] != '\n' && o.buf[o.n - 1] != '\r') puts_(&o, eol);
                 put_entry(&o, &entries[e], eol);
             }
     }
@@ -1574,7 +1610,7 @@ int cfg_save_to(const char *path) {
     for (int e = 0; e < n; e++) {
         if (after_key[e] != -1) continue;
         const char *want = section_of(entries[e].key);
-        if (o.n && o.buf[o.n - 1] != '\n') puts_(&o, eol);
+        if (o.n && o.buf[o.n - 1] != '\n' && o.buf[o.n - 1] != '\r') puts_(&o, eol);
         if (want) {
             if (o.n) puts_(&o, eol);
             puts_(&o, "[");
