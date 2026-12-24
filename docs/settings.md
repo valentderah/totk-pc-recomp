@@ -268,6 +268,7 @@ Many rows below are developer tools that only act together with another setting 
 
 | Setting | What it does | Effect of changing it | Safety |
 | --- | --- | --- | --- |
+| `loop_checkpoint` (default `1`) | With `async_preempt = 1`, a background worker checks in five long loops of 1.4.3 whether a more important thread waits for its virtual core, and gives the core up there. | `0` leaves the worker on the core until its next indirect call, system call or interrupt; on a test PC one frame in 301 then took up to 4 ms longer. No effect on 1.2.1. | Caution |
 | `ap_first_us` (default `250`) | With `async_preempt` on, microseconds a thread waiting for a virtual core spends spinning before it first interrupts the owner; 10 to 1000, clamped. | A shorter wait hands a busy core over sooner in a scene whose waits outlast it, at the cost of more switches between the two threads; `async_preempt = 0` turns the interruption off. | Caution |
 | `app_pool` | Size in bytes of the guest application memory pool; accepts decimal or `0x` hex. | The default depends on the resolution settings; `0` stops the start with a message, and too small a pool leaves the game without memory. | Risky |
 | `audio_off` | Any value mixes audio without opening an output device. | The game runs in silence and reports two channels; same as `audio = none`. | Caution |
