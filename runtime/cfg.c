@@ -438,6 +438,7 @@ static const char *const known[] = {
     "USNAP_WORKER",
     "VB_USED",
     "VERT_PLUS",
+    "VKBASALT",
     "VK_DYN_A2C",
     "VK_DYN_VERTEX",
     "VK_FILL_LIMIT_MIB",

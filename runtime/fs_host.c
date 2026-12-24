@@ -189,6 +189,7 @@ static int remove_tree_retry(const char *path) {
 //
 //   <profile>/save/<uid>/          committed save: what the next start loads when no finished commit waits
 //   <profile>/save-tx/work/        working copy, the save mount's root; deleted at the last Unmount and at start
+//                                  (work-<n> in a run that could not delete the one before)
 //   <profile>/save-tx/new/         Commit's staging copy of the working copy
 //   <profile>/save-tx/ready-<n>/   a finished commit not swapped in yet: the newest save
 //   <profile>/save-tx/old/         the committed save a Commit replaced, on its way to save-backup
@@ -520,6 +521,27 @@ static void ready_scan(void) {
     listing_free(l.e, l.n);
 }
 
+// Startup: delete the last run's working copy and any older work-<n> leftovers that can go now. If Windows refuses to
+// remove one (for example OS error 5 from a prior elevated run or a file held by another program), leave it for a later
+// start and work in save-tx/work-<n> instead of ending the game (adapted from mkw-recomp runtime/sdk/fs/fs_host.c, MIT).
+static int work_clear(void) {
+    Listing l;
+    list_dir(tx_root, &l);
+    for (int i = 0; i < l.n; i++)
+        if (l.e[i].kind == PLAT_FS_DIR && !strncmp(l.e[i].name, "work-", 5)) {
+            char *p = join(tx_root, l.e[i].name);
+            remove_tree(p);
+            free(p);
+        }
+    listing_free(l.e, l.n);
+    if (!exists(work_root)) return 0;
+    if (!remove_tree_retry(work_root)) return 1;
+    for (int n = 2; exists(work_root); n++) snprintf(work_root, sizeof work_root, "%s/work-%d", tx_root, n);
+    rt_log("fs: cannot delete the old save working copy: %s (OS error %d); this run's is %s", remove_failed, remove_error,
+           work_root);
+    return 1;
+}
+
 // Startup: finish or roll back an interrupted Commit and drop uncommitted changes (the rule above).
 static void save_recover(void) {
     const char *did = "nothing to recover";
@@ -544,12 +566,8 @@ static void save_recover(void) {
     if (*ready_root)
         did = swap_in() ? "a finished commit still waits in save-tx; the game loads it from there"
                         : "completed a finished commit";
-    if (exists(work_root)) {
-        if (remove_tree_retry(work_root))
-            rt_fatal("fs: cannot delete the old save working copy: %s (OS error %d)", remove_failed, remove_error);
-        if (!strcmp(did, "nothing to recover"))
-            did = "deleted the last run's working copy (changes after its last Commit)";
-    }
+    if (work_clear() && !strcmp(did, "nothing to recover"))
+        did = "dropped the last run's working copy (changes after its last Commit)";
     rt_log("host save recovery: %s", did);
 }
 
@@ -558,7 +576,8 @@ static void work_create(void) {
     int n = 0, linked = 0;
     uint64_t bytes = 0;
     if (remove_tree(work_root) || copy_tree(newest_save(), work_root, NULL, 0, &n, &linked, &bytes))
-        rt_fatal("fs: cannot make the save working copy");
+        rt_fatal("fs: cannot make the save working copy in %s: the game must be able to write there without "
+                 "administrator rights (move its folder out of Program Files)", work_root);
     rt_log("host save working copy: %d files, %.1f MiB", n, bytes / 1048576.0);
 }
 

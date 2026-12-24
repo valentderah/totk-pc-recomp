@@ -143,8 +143,27 @@ void vk_validation_summary(char out[64], long errors) {
     else snprintf(out, 64, "%ld validation errors", errors);
 }
 
+// vkBasalt can abort during first swapchain creation on Steam Deck / Linux when loaded globally through
+// ENABLE_VKBASALT=1 or an implicit layer config. The game has its own sharpening and anti-aliasing, so disable it for
+// this process unless TOTK_VKBASALT=1 keeps it (adapted from xc2-recomp runtime/vk_device.c vkbasalt_off, MIT).
+static void vkbasalt_off(void) {
+#ifndef _WIN32
+    char v[16];
+    if (plat_getenv("DISABLE_VKBASALT", v, sizeof v)) return;
+    const char *keep = cfg_get("TOTK_VKBASALT");
+    if (keep && *keep && strcmp(keep, "0")) {
+        rt_log("vk: vkBasalt layer kept (TOTK_VKBASALT=%s)", keep);
+        return;
+    }
+    plat_setenv("DISABLE_VKBASALT", "1");
+    if (plat_getenv("ENABLE_VKBASALT", v, sizeof v))
+        rt_log("vk: vkBasalt layer off for the game (ENABLE_VKBASALT is set; TOTK_VKBASALT=1 keeps it)");
+#endif
+}
+
 static int create_instance(void) {
     mesa_cache_beside_exe();
+    vkbasalt_off();
     const char *ext[12];
     uint32_t n_ext = (uint32_t)gfx_window_vk_extensions(ext, 7);
     const char *layers[] = {"VK_LAYER_KHRONOS_validation"};
@@ -545,6 +564,9 @@ static int create_device(void) {
     // after 10 minutes in the field one 256 MiB block held 53 MiB of them, and the headroom thread kept half a block of
     // each device-local type ahead (128 MiB each). Larger buffers than half a block get memory of their own.
     g_vk.vma_block = (VkDeviceSize)cfg_int("TOTK_VMA_BLOCK_MIB") << 20;
+    // Integrated GPUs share system memory: 64 MiB blocks (and the spare headroom block per type) avoid reserving over
+    // a gigabyte of unused memory compared to VMA's 256 MiB default (adapted from xc2-recomp runtime/vk_device.c, MIT).
+    if (!g_vk.vma_block && g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) g_vk.vma_block = 64ull << 20;
     if (!g_vk.vma_block) g_vk.vma_block = 256ull << 20;   // VMA_DEFAULT_LARGE_HEAP_BLOCK_SIZE
     VmaAllocatorCreateInfo ai = {.physicalDevice = g_vk.phys, .device = g_vk.device, .instance = g_vk.instance,
                                  .vulkanApiVersion = VK_API_VERSION_1_3, .preferredLargeHeapBlockSize = g_vk.vma_block,
