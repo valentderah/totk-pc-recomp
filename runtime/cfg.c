@@ -740,7 +740,7 @@ static const CfgMeta metas[] = {
     {"DLAA", "0", "0|1", RESTART},
     {"DLSS", "dlaa", "dlaa|quality|balanced|performance|ultra_performance", LIVE},
     {"FSR_SHARPNESS", "80", "0..100", LIVE},   // vk_dlaa.c fsr_evaluate
-    {"DLSS_PRESET", "default", "default|k|j", LIVE},
+    {"DLSS_PRESET", "default", "default|k|j|m|l", LIVE},
     {"DLSS_FIXED_EXPOSURE", "0", "0|1", LIVE},
     {"DLSS_LOD_BIAS", "-1", "-1..0", LIVE},   // vk_dlaa.c dlss_mode
     {"DLAA_EFFECTS_AFTER", "0", "0|1", LIVE},
