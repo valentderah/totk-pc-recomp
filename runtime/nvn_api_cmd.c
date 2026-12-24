@@ -1812,21 +1812,25 @@ NVN_API(nvnCommandBufferDrawArraysInstanced) {
 // NVNbufferAddress indices)
 NVN_API(nvnCommandBufferDrawElements) {
     cmd_t *o = cmd_of(c);
-    *REC(o, OP_DRAW_IDX, p_draw_idx) = (p_draw_idx){(int)arg_x(c, 1), (int)arg_x(c, 2), (int)arg_x(c, 3), 0, 0, 1, arg_x(c, 4)};
+    int count = (int)arg_x(c, 3);
+    uint64_t ibuf = arg_x(c, 4);
+    uint32_t fade = grass_fade_word(c, &count, &ibuf);
+    if (count || !arg_x(c, 3))
+        *REC(o, OP_DRAW_IDX, p_draw_idx) = (p_draw_idx){(int16_t)arg_x(c, 1), fade != 0, (int)arg_x(c, 2), count, 0, (int)fade, 1, ibuf};
     hw_fix(o, 48);
 }
 // void nvnCommandBufferDrawElementsBaseVertex(..., NVNbufferAddress indices, int base_vertex)
 NVN_API(nvnCommandBufferDrawElementsBaseVertex) {
     cmd_t *o = cmd_of(c);
     *REC(o, OP_DRAW_IDX, p_draw_idx) =
-        (p_draw_idx){(int)arg_x(c, 1), (int)arg_x(c, 2), (int)arg_x(c, 3), (int)arg_x(c, 5), 0, 1, arg_x(c, 4)};
+        (p_draw_idx){(int16_t)arg_x(c, 1), 0, (int)arg_x(c, 2), (int)arg_x(c, 3), (int)arg_x(c, 5), 0, 1, arg_x(c, 4)};
     hw_fix(o, 44);
 }
 // void nvnCommandBufferDrawElementsInstanced(..., NVNbufferAddress indices, int base_vertex, int base_instance,
 // int instances): assumed to use the 6-parameter draw macro of the base-vertex form (unverified)
 NVN_API(nvnCommandBufferDrawElementsInstanced) {
     cmd_t *o = cmd_of(c);
-    *REC(o, OP_DRAW_IDX, p_draw_idx) = (p_draw_idx){(int)arg_x(c, 1), (int)arg_x(c, 2), (int)arg_x(c, 3),
+    *REC(o, OP_DRAW_IDX, p_draw_idx) = (p_draw_idx){(int16_t)arg_x(c, 1), 0, (int)arg_x(c, 2), (int)arg_x(c, 3),
                                                     (int)arg_x(c, 5), (int)arg_x(c, 6), (int)arg_x(c, 7), arg_x(c, 4)};
     hw_fix(o, 44);
 }
