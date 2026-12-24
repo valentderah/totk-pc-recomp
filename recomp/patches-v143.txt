@@ -1234,14 +1234,14 @@ site grass  main e772a0 2d468101 f81f0fea 3c9f0ff0 2d468101 @page:x10 9102b14a b
 # +200 where a draw function loads it, so a cell gets its plants from that much further out and the runtime can fade
 # them in. push x17 and q16; the original ldr; ldr s16, [page+200]; fmul; pop. The families without a fade are left out:
 # Grass cross and Turf cross, the fallen leaves, and Grass cover, a mesh without a share.
-site grassfade main e73ff4 bd41a122 bd41a122 f81f0ff1 fc1f0ff0 @page:x17 bd40ca30 1e300842 fc4107f0 f84107f1   # blade
-site grassfade main e741a8 bd41a161 bd41a161 f81f0ff1 fc1f0ff0 @page:x17 bd40ca30 1e300821 fc4107f0 f84107f1   # blade
-site grassfade main e6a51c bd41a1c1 bd41a1c1 f81f0ff1 fc1f0ff0 @page:x17 bd40ca30 1e300821 fc4107f0 f84107f1   # stone
-site grassfade main e6c768 bd41a1c1 bd41a1c1 f81f0ff1 fc1f0ff0 @page:x17 bd40ca30 1e300821 fc4107f0 f84107f1   # flower long
-site grassfade main e6c9b4 bd41a123 bd41a123 f81f0ff1 fc1f0ff0 @page:x17 bd40ca30 1e300863 fc4107f0 f84107f1   # flower long
-site grassfade main e713bc bd41a1c1 bd41a1c1 f81f0ff1 fc1f0ff0 @page:x17 bd40ca30 1e300821 fc4107f0 f84107f1   # petal
-site grassfade main e6edac bd41a1c1 bd41a1c1 f81f0ff1 fc1f0ff0 @page:x17 bd40ca30 1e300821 fc4107f0 f84107f1   # flower normal
-site grassfade main 5f6b90 bd41a1c1 bd41a1c1 f81f0ff1 fc1f0ff0 @page:x17 bd40ca30 1e300821 fc4107f0 f84107f1   # turf
+site grassfade main e73ff4 bd41a122 bd41a122 f81f0ff1 3c9f0ff0 @page:x17 bd40ca30 1e300842 3cc107f0 f84107f1   # blade
+site grassfade main e741a8 bd41a161 bd41a161 f81f0ff1 3c9f0ff0 @page:x17 bd40ca30 1e300821 3cc107f0 f84107f1   # blade
+site grassfade main e6a51c bd41a1c1 bd41a1c1 f81f0ff1 3c9f0ff0 @page:x17 bd40ca30 1e300821 3cc107f0 f84107f1   # stone
+site grassfade main e6c768 bd41a1c1 bd41a1c1 f81f0ff1 3c9f0ff0 @page:x17 bd40ca30 1e300821 3cc107f0 f84107f1   # flower long
+site grassfade main e6c9b4 bd41a123 bd41a123 f81f0ff1 3c9f0ff0 @page:x17 bd40ca30 1e300863 3cc107f0 f84107f1   # flower long
+site grassfade main e713bc bd41a1c1 bd41a1c1 f81f0ff1 3c9f0ff0 @page:x17 bd40ca30 1e300821 3cc107f0 f84107f1   # petal
+site grassfade main e6edac bd41a1c1 bd41a1c1 f81f0ff1 3c9f0ff0 @page:x17 bd40ca30 1e300821 3cc107f0 f84107f1   # flower normal
+site grassfade main 5f6b90 bd41a1c1 bd41a1c1 f81f0ff1 3c9f0ff0 @page:x17 bd40ca30 1e300821 3cc107f0 f84107f1   # turf
 
 
 # Optional reference with an invalid value (#1005). main+0x1bd0138 reads an optional reference at object +0x6b0 (null or
