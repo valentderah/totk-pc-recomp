@@ -485,6 +485,7 @@ int vk_objmv_wanted(void) { return objmv || vk_fg_objects_on(); }
 static void dl_fail(const char *what, NgxResult r) {
     rt_log("dlaa: %s failed (%08x): DLAA off for this run", what, (unsigned)r);
     D.failed = 1;
+    D.jit_ok = 0;   // frame generation may follow the scene on without the upscaler: nothing resolves the jitter then
 }
 
 static int image2d(uint32_t w, uint32_t h, VkFormat f, VkImageUsageFlags usage, VkImage *img, VmaAllocation *mem,
@@ -1725,7 +1726,10 @@ static void evaluate(VkExec *ex, const VkExecTarget *dst) {
         p_setu(p, "DLSS.Hint.Render.Preset.Performance", (unsigned)pm);
         p_setu(p, "DLSS.Hint.Render.Preset.UltraPerformance", (unsigned)pl);
         NgxResult r = N.create(cb, NGX_FEATURE_SUPERSAMPLING, p, &e->feat);
-        if (!NGX_OK(r) || !e->feat) return dl_fail("DLSS feature creation", r);
+        if (!NGX_OK(r) || !e->feat) {
+            vk_exec_draw_new_cb(ex);   // as after a failed evaluation below
+            return dl_fail("DLSS feature creation", r);
+        }
         D.reset = 1;
         int q = perf_quality(w, ow), pr = q == 0 ? pm : q == 3 ? pl : pk;
         rt_log("dlaa: DLSS feature created at %ux%u -> %ux%u, quality value %d, preset %c (scene format %d, depth format "
@@ -1765,7 +1769,12 @@ static void evaluate(VkExec *ex, const VkExecTarget *dst) {
     c0 = timed ? kern_now_ns() : 0;
     NgxResult r = N.evaluate(cb, e->feat, p, NULL);
     if (timed) T.cpu_ngx += kern_now_ns() - c0;
-    if (!NGX_OK(r)) return dl_fail("DLSS evaluation", r);
+    if (!NGX_OK(r)) {
+        // the motion pass, frame generation's prepare and NGX may have bound pipelines and descriptor sets of their
+        // own: the next draw binds everything again, as after a DLSS frame
+        vk_exec_draw_new_cb(ex);
+        return dl_fail("DLSS evaluation", r);
+    }
 engine_done:
     if (timed) times_mark(cb, T_DL1);   // through the recorder, after NGX's or FSR's own commands
     D.reset = 0;
@@ -2288,13 +2297,7 @@ void vk_dlaa_frame(void) {
               : N.available;
     int on = ready && vk_upscaler_on();
     vk_fg_frame();
-    // DLSS beside frame generation is not tried on a GPU yet: off there until it is
-    int dlss = on && !fsr && !D.failed;
-    int fg = dlss ? 0 : vk_fg_wanted();
-    if (dlss && vk_fg_engine() == VK_FG_FSR3) {
-        static int said;
-        if (!said) said = 1, rt_log("fg: frame generation off while DLSS runs");
-    }
+    int fg = vk_fg_wanted();
     D.bloom = D.hud = D.hud_wait = D.fin = D.fin_scan = D.gen = D.fg_mv_ok = D.fx_copy = 0;
     if (on != D.on || fg != D.fg) {
         if (on != D.on)
