@@ -185,6 +185,41 @@ int main(void) {
 '''
 
 
+HASH_HARNESS = r'''
+#include <assert.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+HASH_FN
+
+#define COUNT(a) (sizeof(a) / sizeof((a)[0]))
+#define HEAD 0x07230203u, 0x00010300u, 0u, 8u, 0u
+#define CAP(c) (2u << 16 | 17u), (c)   // 1 Shader, 46 SampledBuffer, 10 Float64, 5378 the pixel interlock
+#define TAIL (3u << 16 | 14u), 0u, 1u
+
+static uint64_t bytes(const void *p, size_t n) {   // as vk_dump.c names shaders and FXAA_FS lists them
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (size_t i = 0; i < n; i++) h = (h ^ ((const uint8_t *)p)[i]) * 0x100000001b3ull;
+    return h;
+}
+
+int main(void) {
+    const uint32_t with[] = {HEAD, CAP(1u), CAP(46u), CAP(10u), CAP(5378u), TAIL};
+    const uint32_t without[] = {HEAD, CAP(1u), CAP(46u), CAP(5378u), TAIL};
+    const uint32_t foreign[] = {HEAD, CAP(1u), CAP(5378u), TAIL};
+    // A module that declares Float64 keeps its hash, and the one a host without 64-bit floats gets has the same.
+    assert(module_hash(with, COUNT(with)) == bytes(with, sizeof with));
+    assert(module_hash(without, COUNT(without)) == bytes(with, sizeof with));
+    assert(bytes(without, sizeof without) != bytes(with, sizeof with));
+    // Not the translator's head: hashed as it is. No module: the empty hash.
+    assert(module_hash(foreign, COUNT(foreign)) == bytes(foreign, sizeof foreign));
+    assert(module_hash(NULL, 0) == bytes(NULL, 0));
+    puts("module_hash passed");
+    return 0;
+}
+'''
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--cc", default=shutil.which("clang") or r"C:\msys64\ucrt64\bin\clang.exe")
@@ -207,6 +242,10 @@ def main():
     sw_end = tex_src.index("// TOTK_TEX_VRAM_PRESSURE", sw_i)
     sweep_fn = tex_src[sw_i:sw_end]
 
+    dlaa_src = (ROOT / "runtime/vk_dlaa.c").read_text(encoding="utf-8")
+    hash_i = dlaa_src.index("static uint64_t fnv_word(")
+    hash_fn = dlaa_src[hash_i:dlaa_src.index("// Chunks of one submission", hash_i)]
+
     (ROOT / "build").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="gfx-fixes-test-", dir=ROOT / "build") as tmp:
         d = Path(tmp)
@@ -214,6 +253,7 @@ def main():
             ("nan_minmax", NAN_MINMAX_HARNESS.replace("NAN_FN", nan_fn)),
             ("cascade", CASCADE_HARNESS.replace("CASCADE_FN", cascade_fn)),
             ("sweep_rel", SWEEP_HARNESS.replace("REL_HELPERS", rel_helpers).replace("SWEEP_FN", sweep_fn)),
+            ("module_hash", HASH_HARNESS.replace("HASH_FN", hash_fn)),
         ]:
             src, exe = d / f"{name}.c", d / f"{name}.exe"
             src.write_text(code, encoding="utf-8")
