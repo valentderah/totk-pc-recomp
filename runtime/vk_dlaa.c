@@ -615,6 +615,8 @@ static struct {
     VkQueryPool pool;
     uint32_t slot;
     int used[TIMES_SLOTS];       // the slot holds a frame's timestamps (all T_N written)
+    // Only count CPU costs when this same slot returns a complete set of GPU timestamps.
+    struct { uint64_t drain, ngx, mv; } cpu[TIMES_SLOTS];
     double gpu[3];               // ms summed: camera motion, object motion, DLSS
     uint64_t frames, cpu_drain, cpu_ngx, cpu_mv;   // ns summed
 } T = {.on = -1};
@@ -644,6 +646,9 @@ static void times_begin(VkCommandBuffer cb) {
             double ns = vk_ctx()->props.limits.timestampPeriod / 1e6;   // ticks to ms
             T.gpu[0] += (double)(q[T_MV1] - q[T_MV0]) * ns, T.gpu[1] += (double)(q[T_OBJ] - q[T_MV1]) * ns;
             T.gpu[2] += (double)(q[T_DL1] - q[T_DL0]) * ns;
+            T.cpu_drain += T.cpu[T.slot].drain;
+            T.cpu_ngx += T.cpu[T.slot].ngx;
+            T.cpu_mv += T.cpu[T.slot].mv;
             if (++T.frames % TIMES_SUMMARY == 0) {
                 rt_log("dlaa times: gpu camera motion %.3f ms, object motion %.3f ms, DLSS %.3f ms (%llu frames timed); "
                        "cpu: recorder drain %.3f ms, NGX evaluate %.3f ms, motion pass recording %.3f ms",
@@ -893,9 +898,8 @@ static int mv_pass(VkExec *ex, struct Size *e, VkImageView zv, float jx, float j
     if (rejit) full_barrier(cb);
     if (vk_mvobj_execute(ex, D.cam_addr, e->mv_view, zv, D.depth.format, w, h, solid_gen(cb))) full_barrier(cb);
     if (rejit && unj_put(cb, cb_bytes, osx, osy, cam.buffer, cam.offset)) full_barrier(cb);
-    if (T.on > 0) T.cpu_mv += kern_now_ns() - c0;
+    if (T.on > 0) T.cpu[T.slot].mv = kern_now_ns() - c0;
     times_mark(cb, T_OBJ);
-    if (T.on > 0) T.used[T.slot] = 1;   // the DLSS marks follow in evaluate
     vk_mvcheck_final(cb, ex->fence, e->mv, D.color.image, D.color.format, D.color.level, D.color.base_layer, w, h, jx, jy);
     D.mv_frames++;
     if (use) e->chars_cur ^= 1, e->chars_ok = 1, D.masked++;
@@ -1577,7 +1581,7 @@ static int fsr_evaluate(VkExec *ex, struct Size *e, const VkExecTarget *t, const
                         .sharpness = sharp / 100.0f, .fence = ex->fence};
         ok = fsr3_dispatch(ex->cb, &fr);
     }
-    if (timed) T.cpu_ngx += kern_now_ns() - c0;
+    if (timed) T.cpu[T.slot].ngx = kern_now_ns() - c0;
     if (!ok) {
         // the SDK may have bound a pipeline or descriptor sets of its own before it failed: the next draw binds
         // everything again, and the game's own scaling and FXAA run from the next frame (DLAA off for the run)
@@ -1639,7 +1643,8 @@ static void evaluate(VkExec *ex, const VkExecTarget *dst) {
     if (no_mv < 0) no_mv = !rt_knob("DLAA_MV", "1");   // TOTK_DLAA_MV=0: zero motion (test)
     int masked = 0;
     if (D.fg) vk_fg_mark(cb, FG_T_MV0);
-    if (no_mv || !mv_pass(ex, e, zv, jx, jy, D.fsr ? 0.0f : char_bias(), &masked, 1)) {
+    int have_mv = !no_mv && mv_pass(ex, e, zv, jx, jy, D.fsr ? 0.0f : char_bias(), &masked, 1);
+    if (!have_mv) {
         VkClearColorValue zero = {{0, 0, 0, 0}};
         VkImageSubresourceRange all = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         vkCmdClearColorImage(cb, e->mv, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &all);
@@ -1660,11 +1665,11 @@ static void evaluate(VkExec *ex, const VkExecTarget *dst) {
                                          t->base_layer, 1, 0);
     struct Snap *mk = !D.fsr && D.mv_samp ? mask_pass(cb, cv, w, h) : NULL;   // a bias mask is DLSS's only
     if (D.fg) fg_prepare(ex, e, z, &cam, jx, jy, D.reset || cut || !rows);
-    int timed = T.on > 0 && T.used[T.slot];   // mv_pass began this frame's slot
+    int timed = have_mv && T.on > 0;   // mv_pass began this frame's slot
     if (timed) times_mark(cb, T_DL0);
     uint64_t c0 = timed ? kern_now_ns() : 0;
     rec_drain();   // NGX and FSR record into the command buffer themselves: the recorder thread must have made every call
-    if (timed) T.cpu_drain += kern_now_ns() - c0;
+    if (timed) T.cpu[T.slot].drain = kern_now_ns() - c0;
     if (D.fsr) {
         if (!fsr_evaluate(ex, e, t, z, ow, oh, jx, jy, timed, &cam)) return;
         goto engine_done;
@@ -1736,10 +1741,13 @@ static void evaluate(VkExec *ex, const VkExecTarget *dst) {
     p_setf(p, "FrameTimeDeltaInMsec", dt > 0 && dt < 100 ? (float)dt : 16.67f);
     c0 = timed ? kern_now_ns() : 0;
     NgxResult r = N.evaluate(cb, e->feat, p, NULL);
-    if (timed) T.cpu_ngx += kern_now_ns() - c0;
+    if (timed) T.cpu[T.slot].ngx = kern_now_ns() - c0;
     if (!NGX_OK(r)) return dl_fail("DLSS evaluation", r);
 engine_done:
-    if (timed) times_mark(cb, T_DL1);   // through the recorder, after NGX's or FSR's own commands
+    if (timed) {
+        times_mark(cb, T_DL1);   // through the recorder, after NGX's or FSR's own commands
+        T.used[T.slot] = 1;
+    }
     D.reset = 0;
     D.last = e, e->used = D.evals + 1;
     full_barrier(cb);
