@@ -93,6 +93,8 @@ ROOT = Path(__file__).resolve().parent.parent
 MAIN_ROOT = (ROOT / 'build').resolve().parent
 UCRT = Path(r'C:\msys64\ucrt64\bin')
 EXE = 'totk.exe' if WIN else 'totk'
+CONFIG_SOURCE = 'configurator/launch.c'
+CONFIG_FLAGS = ['-O2', '-fuse-ld=lld', '-mwindows' if WIN else '-no-pie']
 
 
 def on_path(name):
@@ -429,7 +431,8 @@ def install_stamp(out, runtime_lib):
     link depend on this file, which is rewritten only when the hash changes, so new contents rebuild them whatever the
     file dates are."""
     files = sorted((p for p in RUNTIME.rglob('*') if p.is_file() and
-                    (p.suffix in ('.h', '.inc') or (p.parent == RUNTIME and p.name in INSTALL_SIDE))),
+                    (p.suffix in ('.h', '.inc') or (p.parent == RUNTIME and p.name in INSTALL_SIDE)
+                     or p == RUNTIME / CONFIG_SOURCE)),
                    key=lambda p: p.relative_to(RUNTIME).as_posix())
     h = hashlib.sha256()
     for p in files:
@@ -627,7 +630,7 @@ def ninja_file(gen, out, mods, pool_depth, skip=(), prebuilt=(), runtime_lib=Non
         exe = out / LIB_NAME
         lines += ['', 'rule ar', f'  command = {tool_arg(AR)} rcs $out $in', '  description = AR $out', '', f'build {ninja_path(exe)}: ar ' + ' '.join(ninja_path(o) for o in every),
                   'build objects: phony ' + ' '.join(ninja_path(o) for o in every), f'default {ninja_path(exe)}', '']
-        return '\n'.join(lines), objs, exe
+        return '\n'.join(lines), objs, exe, None
     rule = 'link'
     if runtime_lib:
         # Whole archive: the runtime's weak defaults (nvn_procs.c, nvn_api_core.c, vk_sync.c) would otherwise satisfy
@@ -636,10 +639,18 @@ def ninja_file(gen, out, mods, pool_depth, skip=(), prebuilt=(), runtime_lib=Non
         lines += ['', 'rule link_lib',
                   f'  command = $cc $ldflags @$out.rsp -Wl,--whole-archive {cmd_path(runtime_lib)} -Wl,--no-whole-archive $libs -o $out',
                   '  rspfile = $out.rsp', '  rspfile_content = $in_newline', '  description = LINK $out']
+    launch_src = RUNTIME / CONFIG_SOURCE
+    launch = out / ('totk-config.exe' if WIN else 'totk-config')
+    launch_dep = f' | {ninja_path(stamp)}' if stamp else ''
+    lines += ['', 'rule link_cfg',
+              f'  command = {tool_arg(CLANG)} {" ".join(CONFIG_FLAGS)} $in -o $out',
+              '  description = LINK $out', '',
+              f'build {ninja_path(launch)}: link_cfg {ninja_path(launch_src)}{launch_dep}']
     lines += ['', f'build {ninja_path(exe)}: {rule} ' + ' '.join(ninja_path(o) for o in every) +
               (f' | {ninja_path(runtime_lib)}' if runtime_lib else '') + (f' {ninja_path(stamp)}' if stamp else ''),
-              'build objects: phony ' + ' '.join(ninja_path(o) for o in every), f'default {ninja_path(exe)}', '']
-    return '\n'.join(lines), objs, exe
+              'build objects: phony ' + ' '.join(ninja_path(o) for o in every),
+              f'default {ninja_path(exe)} {ninja_path(launch)}', '']
+    return '\n'.join(lines), objs, exe, launch
 
 
 # Environment variables through which clang adds include directories or options that build.ninja does not show.
@@ -1314,7 +1325,7 @@ def main():
         sys.exit(f'build_game: {", ".join(missing)} missing from {flag_path(RUNTIME)}: the release must ship every '
                  f'INSTALL_SIDE source beside {runtime_lib.name}')
     stamp = install_stamp(out, runtime_lib) if runtime_lib else None
-    text, objs, exe = ninja_file(gen, out, mods, jobs, skip, pairs or {}, runtime_lib, args.make_runtime_lib, stamp)
+    text, objs, exe, launch = ninja_file(gen, out, mods, jobs, skip, pairs or {}, runtime_lib, args.make_runtime_lib, stamp)
     write_if_changed(out / 'build.ninja', text)
 
     env = dict(os.environ)
@@ -1342,7 +1353,8 @@ def main():
         return
     if args.make_runtime_lib:
         exe.unlink(missing_ok=True)   # ar rcs would keep members of deleted sources
-    code, dt, peak_one, _ = run_measured(base + [flag_path(exe)], env)
+    targets = [flag_path(exe)] + ([flag_path(launch)] if launch else [])
+    code, dt, peak_one, _ = run_measured(base + targets, env)
     print(f'link: {dt:.1f} s, peak {mib(peak_one)}')
     if code:
         print(f'build_game: link failed, {flag_path(exe)} is the old one (a running totk.exe from this dir, or an '

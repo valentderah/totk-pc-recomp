@@ -29,6 +29,7 @@
 #include <string.h>
 
 #include "cfg.h"
+#include "config_app.h"
 #include "fs.h"
 #include "host.h"
 #include "layout.h"
@@ -750,7 +751,31 @@ static void portable_paths(RtConfig *c, char *exe, size_t cap) {
     c->profile = portable_path(exe, "TOTK_PROFILE_DIR", "profile", NULL, pp_profile, sizeof pp_profile, c->profile);
 }
 
+int config_prepare_paths(int argc, char **argv) {
+    cfg = (RtConfig){.exefs = rt_default_exefs, .romfs = rt_default_romfs, .profile = rt_default_profile,
+                     .gpu = cfg_get("TOTK_GPU")};
+    char exe[PLAT_PATH_MAX * 2];
+    portable_paths(&cfg, exe, sizeof exe);
+    int profile_arg = 0;
+    for (int i = 1; i < argc; i++) {
+        const char **path = !strcmp(argv[i], "--exefs") ? &cfg.exefs : !strcmp(argv[i], "--romfs") ? &cfg.romfs
+                          : !strcmp(argv[i], "--profile") ? &cfg.profile : NULL;
+        if (!path) continue;
+        if (++i == argc) {
+            fprintf(stderr, "usage: %s --config [--tab NAME] [--exefs DIR] [--romfs DIR] [--profile DIR]\n",
+                    argc ? argv[0] : "totk");
+            return 2;
+        }
+        if (path == &cfg.profile) profile_arg = 1;
+        *path = argv[i];
+    }
+    if (!profile_arg && cfg.profile == pp_profile) save_profiles_init(exe);
+    return 0;
+}
+
 int main(int argc, char **argv) {
+    for (int i = 1; i < argc; i++)
+        if (!strcmp(argv[i], "--config")) return config_main(argc, argv);   // no guest memory: the settings window
     mem_init();   // first: claim the guest address space before anything else can land there; reads totk.ini
     // The build that wrote the log, at its top: an attached log from another install or version shows at a glance.
     rt_log("version: TotK Recomp %s, game %d.%d.%d", rt_port_version, rt_game_version / 100, rt_game_version / 10 % 10,

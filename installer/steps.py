@@ -1633,6 +1633,13 @@ class Compile(Step):
             replace_file(exe, dest / exe.name)
         except PermissionError:
             raise InstallError('compile.exe_in_use', path=str(dest / exe.name)) from None
+        cfg_name = 'totk-config' + EXE
+        cfg_built = build / cfg_name
+        if cfg_built.is_file():
+            try:
+                replace_file(cfg_built, dest / cfg_name)
+            except PermissionError:
+                raise InstallError('compile.exe_in_use', path=str(dest / cfg_name)) from None
         replace_file(build / 'romfs-index.bin', dest / 'romfs-index.bin')
         for dll in layout.dlls:
             replace_file(dll, dest / dll.name)

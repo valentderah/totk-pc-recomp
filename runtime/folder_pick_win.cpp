@@ -14,6 +14,9 @@ extern "C" {
 
 struct PickReq {
     std::string start;
+    std::string filter_name;
+    std::string filter_ext;
+    bool pick_file;
     FolderPickDone done;
     void *ctx;
 };
@@ -54,9 +57,24 @@ static void pick_main(void *arg) {
     if (SUCCEEDED(hr)) {
         FILEOPENDIALOGOPTIONS opt = 0;
         d->GetOptions(&opt);
-        d->SetOptions(opt | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+        DWORD flags = opt | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST;
+        if (r->pick_file) flags |= FOS_FILEMUSTEXIST;
+        else flags |= FOS_PICKFOLDERS;
+        d->SetOptions(flags);
+        std::wstring wname, wext;
+        COMDLG_FILTERSPEC spec;
+        if (r->pick_file && !r->filter_ext.empty()) {
+            wname = wide(r->filter_name.empty() ? "Files" : r->filter_name);
+            std::string pat = r->filter_ext.find('*') == std::string::npos ? "*." + r->filter_ext : r->filter_ext;
+            wext = wide(pat);
+            spec.pszName = wname.c_str();
+            spec.pszSpec = wext.c_str();
+            d->SetFileTypes(1, &spec);
+        }
         set_start(d, r->start);
-        hr = d->Show(gfx_window_handle());
+        HWND owner = gfx_window_handle();
+        if (!owner) owner = input_config_window_get();
+        hr = d->Show(owner);
         IShellItem *item = NULL;
         if (SUCCEEDED(hr) && SUCCEEDED(hr = d->GetResult(&item))) {
             PWSTR path = NULL;
@@ -68,16 +86,28 @@ static void pick_main(void *arg) {
         }
         d->Release();
     }
-    if (FAILED(hr) && hr != HRESULT_FROM_WIN32(ERROR_CANCELLED)) rt_log("folder_pick: the folder dialog failed (0x%08lx)", (unsigned long)hr);
+    if (FAILED(hr) && hr != HRESULT_FROM_WIN32(ERROR_CANCELLED))
+        rt_log("folder_pick: the dialog failed (0x%08lx)", (unsigned long)hr);
     r->done(chosen.empty() ? NULL : chosen.c_str(), r->ctx);
     if (SUCCEEDED(co)) CoUninitialize();
     delete r;
 }
 
 extern "C" void folder_pick(const char *start, FolderPickDone done, void *ctx) {
-    PickReq *r = new PickReq{start ? start : "", done, ctx};
+    PickReq *r = new PickReq{start ? start : "", "", "", false, done, ctx};
     if (!plat_thread_spawn(pick_main, r, "folder dialog", 0)) {
         rt_log("folder_pick: cannot start the dialog thread");
+        done(NULL, ctx);
+        delete r;
+    }
+}
+
+extern "C" void file_pick(const char *start, const char *filter_name, const char *filter_ext, FolderPickDone done,
+                          void *ctx) {
+    PickReq *r = new PickReq{start ? start : "", filter_name ? filter_name : "", filter_ext ? filter_ext : "", true,
+                             done, ctx};
+    if (!plat_thread_spawn(pick_main, r, "file dialog", 0)) {
+        rt_log("folder_pick: cannot start the file dialog thread");
         done(NULL, ctx);
         delete r;
     }

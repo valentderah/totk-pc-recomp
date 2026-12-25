@@ -12,7 +12,9 @@ The port reads Atmosphère cheat files, the format Switch homebrew and the emula
    | 1.4.3 | `277178B7DBA1B6D4.txt` |
 
    The Cheats tab names the file the installed game reads when no mod holds one, and `logs\totk.log` says `cheats: no enabled mod holds cheats/<id>.txt`.
-2. Put it in the `cheats` folder of a mod, a folder of its own under `mods`:
+2. Choose **+ Load .txt** on the Cheats tab to copy an Atmosphère `.txt` file into `mods\<name>\cheats\<build id>.txt`
+   (picking `<build id>.txt` directly puts it under `mods\Cheats\cheats\`), or choose **Open mods folder** and place it
+   in the `cheats` folder of a mod under `mods`:
 
    ```
    mods\
