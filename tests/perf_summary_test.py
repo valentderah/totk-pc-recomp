@@ -11,11 +11,20 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def window(frame, fps, count=60):
+def window(frame, fps, count=60, replay=1.0):
     # Synthetic text in runtime/perf.c perf_present's format; no game log is read.
     line = (f'perf: frame {frame}: interval avg {1000 / fps:.2f} ms max 50.00 ms ({fps:.1f} fps); '
             'render thread blocked: pacing 0% fence 0% drain 0% pipeline build 0% shader xlate 0% texture 0%')
-    return line + (f'; replay avg 1.00 ms; ab 0/{count}; world 20.0 s' if count is not None else '') + '\n'
+    if replay is not None:
+        line += f'; render busy avg 90.00 ms; replay avg {replay:.2f} ms'
+    if count is not None:
+        line += f'; ab 0/{count}; world 20.0 s'
+    return line + '\n'
+
+
+def gpu_window(frame, timing, memory='n/a'):
+    return (f'perf: frame {frame}: gpu avg {timing}; fence wait per frame: render thread 0.00 ms, '
+            f'other threads 0.05 ms; vram {memory}; ram working set 2100 MiB, private 3000 MiB; bound: pace\n')
 
 
 class PerfSummaryTest(unittest.TestCase):
@@ -39,7 +48,7 @@ class PerfSummaryTest(unittest.TestCase):
         self.assertIn('mean fps 33.3,', out)
 
     def test_older_logs_without_counts_keep_equal_window_weights(self):
-        out = self.summarize(window(60, 100, None) + window(120, 25, None))
+        out = self.summarize(window(60, 100, None, None) + window(120, 25, None, None))
         self.assertIn('mean fps 40.0,', out)
 
     def test_frame_bounds_only_include_the_selected_windows(self):
@@ -48,6 +57,88 @@ class PerfSummaryTest(unittest.TestCase):
         self.assertIn('SUMMARY frames 60-180: mean fps 33.3, min window fps 25.0,', out)
         self.assertNotIn('perf 60:', out)
         self.assertNotIn('perf 240:', out)
+
+    def test_replay_mean_compares_the_same_selected_weighted_windows(self):
+        def log(delta):
+            return (window(3000, 60, replay=80) + window(3060, 60, 60, 10 + delta) +
+                    gpu_window(3060, '7.00 ms') + window(3080, 60, 20, 14 + delta) +
+                    gpu_window(3080, '7.00 ms') + window(4801, 60, replay=80))
+
+        before = self.summarize(log(0), lo=3000, hi=4800)
+        after = self.summarize(log(2), lo=3000, hi=4800)
+        self.assertIn('SUMMARY replay: mean 11.00 ms (2 windows, 80/80 frames timed)', before)
+        self.assertIn('SUMMARY replay: mean 13.00 ms (2 windows, 80/80 frames timed)', after)
+        self.assertIn('SUMMARY gpu: gpu mean 7.00 ms', before)
+        self.assertIn('SUMMARY gpu: gpu mean 7.00 ms', after)
+
+    def test_replay_missing_samples_are_not_counted_as_zero(self):
+        text = window(60, 60, 60, None) + window(120, 60, 20, 5)
+        out = self.summarize(text)
+        self.assertIn('SUMMARY replay: mean 5.00 ms (1 window, 20/80 frames timed)', out)
+
+    def test_replay_absent_in_older_log(self):
+        out = self.summarize(window(60, 60, None, None))
+        self.assertIn('SUMMARY frames 0-1000: mean fps 60.0,', out)
+        self.assertIn('SUMMARY replay: n/a', out)
+
+    def test_replay_zero_is_valid_and_defaults_to_sixty_frames_without_count(self):
+        samples = window(60, 60, None, 0) + window(80, 60, 20, 4)
+        self.assertIn('SUMMARY replay: mean 1.00 ms (2 windows, 80/80 frames timed)', self.summarize(samples))
+
+    def test_independent_weighted_case_missing_at_inclusive_endpoint(self):
+        text = (window(3000, 60, replay=80) + window(3060, 60, 60, 10) +
+                window(3120, 60, 30, 20) + window(3180, 60, 60, None) +
+                window(3181, 60, replay=90))
+        out = self.summarize(text, lo=3000, hi=3180)
+        self.assertIn('SUMMARY replay: mean 13.33 ms (2 windows, 90/150 frames timed)', out)
+        self.assertIn('perf 3180:', out)
+        self.assertNotIn('perf 3000:', out)
+        self.assertNotIn('perf 3181:', out)
+
+    def test_logged_zero_count_is_ignored_not_replaced_by_fallback(self):
+        zero_count = window(60, 60, 0, 90)
+        self.assertNotIn('SUMMARY frames', self.summarize(zero_count))
+        out = self.summarize(zero_count + window(120, 60, 30, 5))
+        self.assertNotIn('perf 60:', out)
+        self.assertIn('SUMMARY replay: mean 5.00 ms (1 window, 30/30 frames timed)', out)
+
+    def test_gpu_timing_skips_empty_window_but_keeps_memory_sample(self):
+        text = (window(60, 60, 30) + gpu_window(60, '5.00 ms', '2500 of 8000 MiB') +
+                window(90, 60, 0) + gpu_window(90, '20.00 ms', '7000 of 8000 MiB'))
+        out = self.summarize(text)
+        self.assertIn('SUMMARY gpu: gpu mean 5.00 ms, vram max 7000 of 8000 MiB', out)
+
+    def test_gpu_timing_is_unavailable_when_only_empty_window_is_timed(self):
+        out = self.summarize(window(60, 60, 0) + gpu_window(60, '20.00 ms', '7000 of 8000 MiB'))
+        self.assertIn('SUMMARY gpu: gpu n/a, vram max 7000 of 8000 MiB', out)
+
+    def test_frame_weight_uses_explicit_count_at_end_of_line(self):
+        partial = window(80, 25, 20, 40).partition('; world')[0].removesuffix(';')
+        for newline in ('', '\n', '\r\n'):
+            with self.subTest(newline=newline):
+                out = self.summarize(window(60, 100, 60, 10) + partial + newline)
+                self.assertIn('mean fps 57.1,', out)
+                self.assertIn('SUMMARY replay: mean 17.50 ms (2 windows, 80/80 frames timed)', out)
+
+    def test_explicit_zero_count_at_eof_is_not_a_legacy_missing_count(self):
+        partial = window(60, 60, 0, 90).partition('; world')[0].removesuffix(';')
+        out = self.summarize(partial)
+        self.assertNotIn('SUMMARY frames', out)
+        self.assertNotIn('SUMMARY replay', out)
+
+    def test_gpu_time_uses_only_the_frame_counts_of_timed_windows(self):
+        text = (window(60, 60, 30) + gpu_window(60, '2.00 ms') +
+                window(120, 60) + gpu_window(120, 'n/a') +
+                window(180, 60) + gpu_window(180, '8.00 ms'))
+        self.assertIn('gpu mean 6.00 ms', self.summarize(text))
+
+    def test_unpaired_gpu_line_does_not_reuse_a_partial_window(self):
+        text = window(60, 60, 30) + gpu_window(60, '2.00 ms') + gpu_window(120, '8.00 ms')
+        self.assertIn('gpu mean 6.00 ms', self.summarize(text))
+
+    def test_vram_budget_is_from_the_peak_sample(self):
+        text = gpu_window(60, 'n/a', '7000 of 8000 MiB') + gpu_window(120, 'n/a', '4000 of 6000 MiB')
+        self.assertIn('gpu n/a, vram max 7000 of 8000 MiB', self.summarize(text))
 
     def test_constant_rate_is_unchanged(self):
         out = self.summarize(window(60, 60) + window(120, 60))

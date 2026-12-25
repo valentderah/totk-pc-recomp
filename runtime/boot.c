@@ -24,6 +24,7 @@
 #include "nvn_api.h"
 #include "platform/platform.h"
 #include "vk.h"
+#include "vk_dlaa.h"
 #include "gameplay_tweaks.h"
 
 #define SYM_INIT_START "_ZN2nn4init5StartEmmPFvvES2_S2_"
@@ -399,6 +400,9 @@ void rt_boot(void) {
     uint64_t held = plat_now_ms();
     if (warm) plat_thread_join(warm);
     else vk_pipeline_prewarm();
+    // A screenshot run skips asynchronous prewarm, so the device may not exist yet.
+    const char *gpu = rt_config()->gpu;
+    if ((!gpu || strcmp(gpu, "null")) && vk_dlaa_wanted() && vk_init()) vk_dlss_start();
     held = plat_now_ms() - held;
     lw_begin(LW_GAME);   // to the game window (gfx_window_win.c window_main, lw_game_window)
     rt_log("boot: guest starts %llu ms after process start (%llu ms of it waiting for the prewarm)",

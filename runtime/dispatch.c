@@ -10,9 +10,11 @@
 // The table is filled once by rt_dispatch_init and then made read-only, so any number of threads read it without
 // locks or per-thread caches. Host (HLE) functions at addresses outside the modules live in a small hash table that
 // is also fixed at init; they are looked up only after the flat table misses.
+#include "crash_explain.h"
 #include "dispatch.h"
 #include "host.h"
 #include "loadwin.h"
+#include "mods.h"
 #include "platform/platform.h"
 #include "pltdirect.h"
 
@@ -70,9 +72,23 @@ void rt_fatal(const char *fmt, ...) {
     plat_commit_info(&proc, &used, &limit);
     rt_log("fatal: memory commit: this process %.0f MB, the system %.0f of %.0f MB", proc, used, limit);
     kern_free_cores_note();
+    int emods = 0;
+    for (int i = 0; i < mods_count(); i++) {
+        const ModInfo *m = mods_at(i);
+        if (m && m->enabled) emods++;
+    }
+    CrashInfo ci = {
+        .fatal_msg = why,
+        .commit_used_mb = used,
+        .commit_limit_mb = limit,
+        .enabled_mods = emods,
+    };
+    char head[192], advice[640];
+    crash_explain_text(&ci, head, sizeof head, advice, sizeof advice);
+    rt_log("[crash] %s", head);
     fflush(stdout);
     fflush(stderr);
-    lw_fatal(why);   // before the game window: the loading window shows the report until the player closes it
+    lw_fatal_explained(head, advice, why);
     _Exit(70);
 }
 

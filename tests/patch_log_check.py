@@ -24,9 +24,14 @@ void rt_log(const char *fmt, ...) {
 }
 
 int main(void) {
+    #define X_NAME(i, name, key, on) {#name},
+    static const struct { const char *name; } sets[] = { RT_PATCH_SETS(X_NAME) };
+    #undef X_NAME
     rt_patches_init();
-    for (int i = 0; i < RT_PATCH_COUNT; i++)
-        if (rt_patch_enabled(i) != i % 2) return 1;
+    for (int i = 0; i < RT_PATCH_COUNT; i++) {
+        int want = (strncmp(sets[i].name, "cheat_", 6) == 0) ? 0 : (i % 2);
+        if (rt_patch_enabled(i) != want) return 1;
+    }
     return 0;
 }
 """
@@ -43,7 +48,7 @@ def check(cc, names):
         subprocess.run([cc, '-std=gnu11', '-I', folder, '-I', ROOT / 'runtime', folder / 'check.c', '-o', exe],
                        check=True)
         lines = subprocess.check_output([exe], text=True).splitlines()
-    expected = [f'{name} {"on" if i % 2 else "off"}' for i, name in enumerate(names)]
+    expected = [f'{name} {"on" if (i % 2 and not name.startswith("cheat_")) else "off"}' for i, name in enumerate(names)]
     assert all(line.startswith('patches: ') for line in lines)
     assert lines[-1].endswith(' (page 0x1000)')
     actual = ', '.join(line.removeprefix('patches: ') for line in lines).removesuffix(' (page 0x1000)')
