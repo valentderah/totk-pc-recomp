@@ -234,7 +234,10 @@ strip on screen (L soothes the horse, turns menu tabs) leaves the mouse on the c
 (`menu_cursor = 0`) the screens are not read and the buttons alone decide.
 The horizontal quick lists (D-pad up/left/right: materials, shields and weapons) use separate 32 ms right-stick steps,
 with at least 32 ms of neutral between them. At sensitivity 1, 32 horizontal counts request a step; a large flick
-cannot queue continued scrolling after the mouse stops. Vertical movement is ignored in these lists. Switching or
+cannot queue continued scrolling after the mouse stops. Vertical movement is ignored in these lists by default; turning
+on `mouse_strip_vertical = 1` (*Vertical mouse in quick lists* on the Controls tab, live) enables the same discrete
+up/down right-stick steps for 2D quick-select mods such as Material Columns, picking only the dominant axis per step
+and clearing the orthogonal remainder so slight diagonal motion does not jump across axes. Switching or
 releasing a selector resets its cursor/step state without sending the last movement to the camera. Selector input is
 not consumed by the direct camera or Ultrahand hooks. The scroll wheel steps these lists too: each notch is one step,
 away from you to the left, towards you to the right.

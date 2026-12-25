@@ -109,30 +109,46 @@ void input_direct_mouse_radial(int32_t dx, int32_t dy, float sensitivity, float 
     out[1] = (int32_t)lrint(cursor[1] * 32767);
 }
 
-void input_direct_mouse_row(int32_t dx, float sensitivity, uint64_t now, InputMouseRow *row, int32_t out[2]) {
+void input_direct_mouse_row(int32_t dx, int32_t dy, float sensitivity, uint64_t now, InputMouseRow *row, int32_t out[2]) {
     const float step_counts = 32;
     out[0] = out[1] = 0;
     if (!(sensitivity > 0)) { *row = (InputMouseRow){0}; return; }
-    if (dx) {
+    float delta[2] = {(float)dx, -(float)dy};
+    float raw[2] = {row->distance[0], row->distance[1]};
+    for (int i = 0; i < 2; i++) {
+        if (!delta[i]) continue;
         // Reversing direction cancels any remainder from the previous drag. Bound a fast flick to one pending step;
         // a stopped mouse never starts another pulse, regardless of how often HID is polled.
-        if ((dx < 0 && row->distance > 0) || (dx > 0 && row->distance < 0)) row->distance = 0;
-        row->distance = fmaxf(-2 * step_counts, fminf(2 * step_counts, row->distance + dx * sensitivity));
+        if ((delta[i] < 0 && row->distance[i] > 0) || (delta[i] > 0 && row->distance[i] < 0)) row->distance[i] = 0;
+        raw[i] = row->distance[i] + delta[i] * sensitivity;
+        row->distance[i] = fmaxf(-2 * step_counts, fminf(2 * step_counts, raw[i]));
     }
     if (row->direction) {
-        if (now < row->pulse_until && (!dx || (dx > 0 ? 1 : -1) == row->direction)) {
-            out[0] = row->direction * 32767;
+        int a = row->axis;
+        if (now < row->pulse_until && (!delta[a] || (delta[a] > 0 ? 1 : -1) == row->direction)) {
+            out[a] = row->direction * 32767;
             return;
         }
         row->direction = 0;
         row->neutral_until = now + 32000000ull;
         return;   // publish neutral even when a slow frame skipped the pulse's deadline
     }
-    if (!dx || now < row->neutral_until || fabsf(row->distance) < step_counts) return;
-    row->direction = row->distance > 0 ? 1 : -1;
-    row->distance = fmodf(row->distance, step_counts);
+    if (now < row->neutral_until) return;
+    int ready[2] = {
+        delta[0] != 0 && fabsf(row->distance[0]) >= step_counts,
+        delta[1] != 0 && fabsf(row->distance[1]) >= step_counts,
+    };
+    if (!ready[0] && !ready[1]) return;
+    // Only one axis steps at a time; clearing the orthogonal remainder keeps slight diagonal wobble from accumulating
+    // into an unintended cross-axis step. Compare unclamped magnitudes so a fast diagonal flick keeps its dominant axis
+    // even when both axes clamp.
+    int a = ready[1] && (!ready[0] || fabsf(raw[1]) > fabsf(raw[0])) ? 1 : 0;
+    row->axis = a;
+    row->direction = row->distance[a] > 0 ? 1 : -1;
+    row->distance[a] = fmodf(row->distance[a], step_counts);
+    row->distance[1 - a] = 0;
     row->pulse_until = now + 32000000ull;
-    out[0] = row->direction * 32767;
+    out[a] = row->direction * 32767;
 }
 
 #ifdef RT_PATCH_PAGE

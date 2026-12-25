@@ -18,9 +18,9 @@ int input_direct_mouse_active(void);
 int input_direct_mouse_enabled(void);
 // A radial selector uses a persistent virtual cursor while its opening button is held.
 void input_direct_mouse_radial(int32_t dx, int32_t dy, float sensitivity, float cursor[2], int32_t out[2]);
-// Horizontal quick selectors receive short, separated steps instead of a latched radial-cursor direction.
-typedef struct { float distance; uint64_t pulse_until, neutral_until; int direction; } InputMouseRow;
-void input_direct_mouse_row(int32_t dx, float sensitivity, uint64_t now, InputMouseRow *row, int32_t out[2]);
+// Quick-select strips receive short, separated steps instead of a latched radial-cursor direction.
+typedef struct { float distance[2]; uint64_t pulse_until, neutral_until; int axis, direction; } InputMouseRow;
+void input_direct_mouse_row(int32_t dx, int32_t dy, float sensitivity, uint64_t now, InputMouseRow *row, int32_t out[2]);
 int input_direct_mouse_selector_active(void);
 // Consume direct mouse counts, including one-shot MOUSE events from an input script. enabled=0 discards scripted
 // counts while leaving the real mouse for menu input. Live counts require cursor capture and foreground focus.

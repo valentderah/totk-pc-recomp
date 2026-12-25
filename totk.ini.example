@@ -637,6 +637,11 @@
 # The mouse's camera motion times this while the bow is drawn (0.1 to 3; mouse_mode = direct, game 1.4.3), on top of
 # the 0.08 degrees per count every camera turns, the bow's included. Changes while the game runs.
 # mouse_aim_scale = 1
+# Vertical mouse steps in D-pad quick-select strips under mouse_mode = direct (for 2D quick-select mods such as
+# Material Columns). 1: vertical mouse motion emits discrete right-stick up/down steps along the dominant axis so
+# slight diagonal movement does not cross axes. 0 (the default): horizontal steps only, vertical mouse motion is
+# ignored in D-pad strips. Changes while the game runs.
+# mouse_strip_vertical = 0
 # The keyboard's sticks are all or nothing, so the game only sees a full tilt from them; while this key is held the
 # keyboard-driven stick values shrink and the keyboard can walk instead of run. Key names as in the bind_ lines below,
 # none turns it off. 0.2 to 0.9, the default holds for anything else. Only the keyboard is scaled: the mouse camera and

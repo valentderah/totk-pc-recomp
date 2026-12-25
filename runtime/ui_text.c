@@ -435,6 +435,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_QS_LOAD_FAILED] = "Quick load failed: see totk.log",
     [UI_MENU_MOUSE_SENS] = "Mouse camera sensitivity",
     [UI_MENU_MOUSE_SENS_DESC] = "How fast the mouse turns the camera.",
+    [UI_MENU_MOUSE_STRIP_VERTICAL] = "Vertical mouse in quick lists",
+    [UI_MENU_MOUSE_STRIP_VERTICAL_DESC] = "With Direct mouse camera, vertical mouse movement steps the right stick up and down in D-pad quick-select lists (for 2D quick-select mods such as Material Columns). Only the dominant axis steps at a time.",
     [UI_MENU_WALK_KEY] = "Walk key",
     [UI_MENU_WALK_KEY_DESC] = "Hold it to tilt the keyboard's sticks part of the way, so the keyboard walks instead of "
                               "runs. The walk scale sets how far. A controller and the mouse are not affected.",
@@ -1176,6 +1178,8 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_QS_LOAD_FAILED] = "Быстрая загрузка не удалась: см. totk.log",
     [UI_MENU_MOUSE_SENS] = "Чувствительность мыши",
     [UI_MENU_MOUSE_SENS_DESC] = "Как быстро мышь поворачивает камеру.",
+    [UI_MENU_MOUSE_STRIP_VERTICAL] = "Вертикальная мышь в быстрых списках",
+    [UI_MENU_MOUSE_STRIP_VERTICAL_DESC] = "В прямом режиме мыши вертикальное движение шагает правым стиком вверх и вниз в списках крестовины (для двумерных модов вроде Material Columns). За шаг срабатывает только основная ось.",
     [UI_MENU_WALK_KEY] = "Клавиша шага",
     [UI_MENU_WALK_KEY_DESC] = "Удерживайте: стики клавиатуры отклоняются частично, и персонаж идёт, а не бежит. "
                               "Насколько — задаёт сила шага. Контроллер и мышь не затрагиваются.",
@@ -1733,6 +1737,8 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_STICK_DEADZONE_NOW] = "analógico agora: %.0f %%",
     [UI_MENU_MOUSE_SENS] = "Sensibilidade da câmera no mouse",
     [UI_MENU_MOUSE_SENS_DESC] = "Quão rápido o mouse gira a câmera.",
+    [UI_MENU_MOUSE_STRIP_VERTICAL] = "Mouse vertical nas listas rápidas",
+    [UI_MENU_MOUSE_STRIP_VERTICAL_DESC] = "Com a câmera de mouse direta, mover o mouse na vertical dá passos para cima e para baixo no analógico direito nas listas do direcional (para mods 2D como Material Columns). Apenas o eixo dominante avança por passo.",
 
     [UI_BINDS_HELP] = "Selecione uma célula e aperte A ou Enter, depois a tecla, o botão do mouse ou o botão do "
                       "controle. Delete ou X limpa a célula. Uma tecla já em uso vem para cá; um botão do controle "
@@ -2548,6 +2554,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_STICK_DEADZONE_NOW] = "当前摇杆：%.0f %%",
     [UI_MENU_MOUSE_SENS] = "鼠标视角灵敏度",
     [UI_MENU_MOUSE_SENS_DESC] = "鼠标转动视角的速度。",
+    [UI_MENU_MOUSE_STRIP_VERTICAL] = "快捷栏垂直鼠标步进",
+    [UI_MENU_MOUSE_STRIP_VERTICAL_DESC] = "使用直接鼠标视角时，在十字键快捷栏中上下移动鼠标可触发右摇杆上下步进（适用于 Material Columns 等二维快捷栏模组）。每次步进仅响应主轴方向。",
 
     [UI_BINDS_HELP] = "选中一个格子后按 A 或 Enter，再按键、鼠标键或手柄按键。"
                       "Delete 或 X 清除格子。已占用的按键会移到这里；"
@@ -3627,6 +3635,8 @@ static const char *const text_de[UI_TEXT_COUNT] = {
     [UI_QS_LOAD_FAILED] = "Schnellladen fehlgeschlagen: siehe totk.log",
     [UI_MENU_MOUSE_SENS] = "Mausempfindlichkeit der Kamera",
     [UI_MENU_MOUSE_SENS_DESC] = "Wie schnell die Maus die Kamera dreht.",
+    [UI_MENU_MOUSE_STRIP_VERTICAL] = "Vertikale Maus in Schnelllisten",
+    [UI_MENU_MOUSE_STRIP_VERTICAL_DESC] = "Im direkten Mausmodus erzeugt vertikale Mausbewegung in Steuerkreuz-Schnelllisten Schritte nach oben und unten auf dem rechten Stick (für 2D-Mods wie Material Columns). Pro Schritt zählt nur die dominante Achse.",
     [UI_MENU_WALK_KEY] = "Gehen-Taste",
     [UI_MENU_WALK_KEY_DESC] = "Gedrückt halten, um die Tastatur-Sticks nur teilweise zu neigen, sodass die Tastatur "
                               "geht statt rennt. Der Geh-Anteil legt fest, wie weit. Controller und Maus sind nicht "
@@ -4626,6 +4636,8 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
     [UI_QS_LOAD_FAILED] = "Échec du chargement rapide : voir totk.log",
     [UI_MENU_MOUSE_SENS] = "Sensibilité de la caméra à la souris",
     [UI_MENU_MOUSE_SENS_DESC] = "La vitesse à laquelle la souris tourne la caméra.",
+    [UI_MENU_MOUSE_STRIP_VERTICAL] = "Souris verticale dans les listes rapides",
+    [UI_MENU_MOUSE_STRIP_VERTICAL_DESC] = "En mode souris directe, le mouvement vertical envoie des pas haut et bas sur le stick droit dans les listes de la croix directionnelle (pour les mods 2D comme Material Columns). Seul l'axe dominant avance à la fois.",
     [UI_MENU_WALK_KEY] = "Touche de marche",
     [UI_MENU_WALK_KEY_DESC] = "Maintenez-la pour n'incliner qu'en partie les sticks du clavier, afin que le clavier "
                               "marche au lieu de courir. Le facteur de marche fixe de combien. La manette et la "
@@ -5631,6 +5643,8 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_QS_LOAD_FAILED] = "La carga rápida falló: consulta totk.log",
     [UI_MENU_MOUSE_SENS] = "Sensibilidad de cámara con ratón",
     [UI_MENU_MOUSE_SENS_DESC] = "Lo rápido que el ratón gira la cámara.",
+    [UI_MENU_MOUSE_STRIP_VERTICAL] = "Ratón vertical en listas rápidas",
+    [UI_MENU_MOUSE_STRIP_VERTICAL_DESC] = "Con el modo de ratón directo, mover el ratón en vertical envía pasos arriba y abajo en el stick derecho en las listas de la cruceta (para mods 2D como Material Columns). Solo avanza el eje dominante cada vez.",
     [UI_MENU_WALK_KEY] = "Tecla de caminar",
     [UI_MENU_WALK_KEY_DESC] = "Mantenla pulsada para inclinar los sticks del teclado solo en parte, de modo que el "
                               "teclado camine en lugar de correr. La escala de caminar fija cuánto. El mando y el "
@@ -6631,6 +6645,8 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_QS_LOAD_FAILED] = "Caricamento rapido non riuscito: vedi totk.log",
     [UI_MENU_MOUSE_SENS] = "Sensibilità telecamera con mouse",
     [UI_MENU_MOUSE_SENS_DESC] = "Quanto velocemente il mouse gira la telecamera.",
+    [UI_MENU_MOUSE_STRIP_VERTICAL] = "Mouse verticale nelle liste rapide",
+    [UI_MENU_MOUSE_STRIP_VERTICAL_DESC] = "Con la modalità mouse diretta, il movimento verticale invia passi su e giù sullo stick destro nelle liste del D-pad (per mod 2D come Material Columns). Avanza solo l'asse dominante per volta.",
     [UI_MENU_WALK_KEY] = "Tasto camminata",
     [UI_MENU_WALK_KEY_DESC] = "Tienilo premuto per inclinare solo in parte le levette della tastiera, così la "
                               "tastiera cammina invece di correre. La scala di camminata stabilisce quanto. "
@@ -7622,6 +7638,8 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
     [UI_QS_LOAD_FAILED] = "Snel laden mislukt: zie totk.log",
     [UI_MENU_MOUSE_SENS] = "Muisgevoeligheid camera",
     [UI_MENU_MOUSE_SENS_DESC] = "Hoe snel de muis de camera draait.",
+    [UI_MENU_MOUSE_STRIP_VERTICAL] = "Verticale muis in snellijsten",
+    [UI_MENU_MOUSE_STRIP_VERTICAL_DESC] = "Bij directe muisbesturing geeft verticale muisbeweging stappen omhoog en omlaag op de rechterstick in D-pad-snellijsten (voor 2D-mods zoals Material Columns). Per stap telt alleen de dominante as.",
     [UI_MENU_WALK_KEY] = "Looptoets",
     [UI_MENU_WALK_KEY_DESC] = "Houd hem ingedrukt om de sticks van het toetsenbord maar gedeeltelijk te kantelen, "
                               "zodat het toetsenbord loopt in plaats van rent. De loopschaal bepaalt hoeveel. "
@@ -8513,6 +8531,8 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_QS_LOAD_FAILED] = "クイックロードに失敗しました: totk.log を確認してください",
     [UI_MENU_MOUSE_SENS] = "マウスのカメラ感度",
     [UI_MENU_MOUSE_SENS_DESC] = "マウスでカメラが回る速さです。",
+    [UI_MENU_MOUSE_STRIP_VERTICAL] = "クイックリストでマウス縦移動",
+    [UI_MENU_MOUSE_STRIP_VERTICAL_DESC] = "ダイレクトマウス有効時、十字ボタンのクイックリストでマウスの上下移動を右スティックの上下ステップとして送ります（Material Columns などの 2D MOD 向け）。1 ステップごとに主軸のみ反応します。",
     [UI_MENU_WALK_KEY] = "歩きキー",
     [UI_MENU_WALK_KEY_DESC] = "押している間、キーボードのスティック入力を途中までだけ傾け、走らずに歩くようにします。どれだけ傾けるかは歩きの度合いで決めます。コントローラーとマウスには影響しません。",
     [UI_MENU_WALK_KEY_TAKEN] = "%s にも割り当て",
@@ -9344,6 +9364,8 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_QS_LOAD_FAILED] = "빠른 불러오기 실패: totk.log를 확인하세요",
     [UI_MENU_MOUSE_SENS] = "마우스 카메라 감도",
     [UI_MENU_MOUSE_SENS_DESC] = "마우스로 카메라가 도는 속도입니다.",
+    [UI_MENU_MOUSE_STRIP_VERTICAL] = "빠른 목록에서 마우스 세로 이동",
+    [UI_MENU_MOUSE_STRIP_VERTICAL_DESC] = "직접 마우스 모드에서 십자 버튼 빠른 목록을 열었을 때 마우스 상하 이동을 오른쪽 스틱 상하 단계로 입력합니다(Material Columns 같은 2D 모드용). 한 단계마다 주축 하나만 반응합니다.",
     [UI_MENU_WALK_KEY] = "걷기 키",
     [UI_MENU_WALK_KEY_DESC] = "누르고 있는 동안 키보드 스틱 입력을 일부만 기울여 뛰지 않고 걷게 합니다. 얼마나 기울일지는 걷기 정도로 정합니다. 컨트롤러와 마우스에는 영향이 없습니다.",
     [UI_MENU_WALK_KEY_TAKEN] = "%s에도 지정됨",
@@ -10151,6 +10173,8 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
     [UI_QS_LOAD_FAILED] = "Tải nhanh thất bại: xem totk.log",
     [UI_MENU_MOUSE_SENS] = "Độ nhạy camera chuột",
     [UI_MENU_MOUSE_SENS_DESC] = "Chuột xoay camera nhanh đến đâu.",
+    [UI_MENU_MOUSE_STRIP_VERTICAL] = "Chuột dọc trong danh sách nhanh",
+    [UI_MENU_MOUSE_STRIP_VERTICAL_DESC] = "Khi bật chế độ chuột trực tiếp, di chuyển chuột dọc sẽ gửi bước lên/xuống trên cần phải trong danh sách nhanh D-pad (cho các mod 2D như Material Columns). Mỗi bước chỉ nhận trục chính.",
     [UI_MENU_WALK_KEY] = "Phím đi bộ",
     [UI_MENU_WALK_KEY_DESC] = "Giữ nó để nghiêng các cần của bàn phím một phần, để bàn phím đi bộ thay vì chạy. Tỷ lệ đi bộ "
                               "đặt độ nghiêng. Tay cầm và chuột không bị ảnh hưởng.",

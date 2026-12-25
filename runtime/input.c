@@ -449,6 +449,17 @@ static float mouse_sens_get(void) {
     return mouse_sens;
 }
 
+static int mouse_strip_vertical;           // TOTK_MOUSE_STRIP_VERTICAL; live (cfg_version)
+static unsigned mouse_strip_vertical_seen = ~0u;
+
+static int mouse_strip_vertical_get(void) {
+    unsigned ver = cfg_version();
+    if (ver == mouse_strip_vertical_seen) return mouse_strip_vertical;
+    mouse_strip_vertical_seen = ver;
+    mouse_strip_vertical = cfg_bool("TOTK_MOUSE_STRIP_VERTICAL");
+    return mouse_strip_vertical;
+}
+
 
 // ---- walk key: the keyboard's stick samples scaled down while a key is held (TOTK_WALK_KEY, TOTK_WALK_SCALE)
 // A keyboard key is all or nothing, so every keyboard-driven stick sample is +/-32767 and the game only ever sees a
@@ -525,7 +536,7 @@ static int mouse_shortcut(uint64_t b, int *kind) {
 static void mouse_camera(int32_t out[2], int selector) {
     static uint64_t frame = ~0ull, t0;
     static int32_t held[2];
-    static int was_selector;
+    static int was_selector, was_vertical;
     static float cursor[2];
     static InputMouseRow row;
     uint64_t now = plat_now_ns();
@@ -533,16 +544,19 @@ static void mouse_camera(int32_t out[2], int selector) {
     if (!input_direct_mouse_enabled() || !ikb_captured()) selector = 0;
     __atomic_store_n(&mouse_selector, selector, __ATOMIC_RELAXED);
     if (selector) {
+        int vertical = selector >= 2 && mouse_strip_vertical_get();
         if (was_selector != selector) cursor[0] = cursor[1] = 0, row = (InputMouseRow){0};
+        else if (was_vertical != vertical) row = (InputMouseRow){0};
         was_selector = selector;
+        was_vertical = vertical;
         ikb_mouse_take(&dx, &dy);
         if (selector == 1) input_direct_mouse_radial(dx, dy, mouse_sens_get(), cursor, out);
-        else input_direct_mouse_row(dx, mouse_sens_get(), now, &row, out);
+        else input_direct_mouse_row(dx, vertical ? dy : 0, mouse_sens_get(), now, &row, out);
         held[0] = held[1] = 0; frame = ~0ull;
         return;
     }
     if (was_selector) {
-        was_selector = 0; cursor[0] = cursor[1] = 0; row = (InputMouseRow){0};
+        was_selector = 0; was_vertical = 0; cursor[0] = cursor[1] = 0; row = (InputMouseRow){0};
         ikb_mouse_take(&dx, &dy);   // release the wheel without sending its last movement to the camera
         held[0] = held[1] = out[0] = out[1] = 0; frame = ~0ull;
         return;
