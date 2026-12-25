@@ -116,7 +116,30 @@ void perf_count(int kind) {
 // ---- Frame-time summary, always on: every 60 s of play and at exit one line of frame count, mean fps, 1% low and the
 // frames over 25/50/100 ms, then the worst frames of the period with the render thread's waits in them. Per frame: a
 // histogram increment, the compare against the worst list, a memset of the wait array. No allocation.
-#define FT_BINS 1024              // 0.25 ms bins up to 256 ms; slower frames land in the last bin
+// Keep quarter-millisecond resolution below 256 ms. Above that, 128 bins per doubling
+// cover the rest of the minute without making a long stall look like a 256 ms frame.
+#define FT_FINE 1024
+#define FT_TAIL 128
+#define FT_BINS (FT_FINE + 8 * FT_TAIL)
+
+static unsigned ft_bin(uint64_t ns) {
+    uint64_t ticks = ns / 250000ull;
+    if (ticks < FT_FINE) return (unsigned)ticks;
+    unsigned base = FT_FINE;
+    while (ticks >= 2 * FT_FINE) {
+        ticks >>= 1;
+        base += FT_TAIL;
+        if (base >= FT_BINS) return FT_BINS - 1;
+    }
+    return base + (unsigned)(ticks - FT_FINE) / (FT_FINE / FT_TAIL);
+}
+
+static uint64_t ft_upper(unsigned bin) {
+    if (bin < FT_FINE) return (bin + 1) * 250000ull;
+    unsigned tail = bin - FT_FINE;
+    return (FT_TAIL + tail % FT_TAIL + 1) * (250000ull * (FT_FINE / FT_TAIL)) << (tail / FT_TAIL);
+}
+
 #define FT_WORST 5
 #define FT_PERIOD_NS 60000000000ull
 typedef struct { uint64_t frame, ns, wait[PERF_N], replay; } FtWorst;
@@ -133,7 +156,7 @@ static void ft_report(uint64_t now, const char *tag) {
         uint64_t cut = (ft.frames + 99) / 100, acc = 0, low = 0;   // the slowest 1% of frames
         for (int b = FT_BINS - 1; b >= 0; b--) {
             acc += ft.hist[b];
-            if (acc >= cut) { low = (uint64_t)(b + 1) * 250000ull; break; }   // upper edge of the bin
+            if (acc >= cut) { low = ft_upper(b); break; }   // upper edge of the bin
         }
         rt_log("frametime: %s: %llu frames in %.1f s, mean %.1f fps, 1%% low %.1f fps, over 25 ms %llu, 50 ms %llu, 100 ms %llu",
                tag, (unsigned long long)ft.frames, (now - ft.t0) / 1e9, ft.frames * 1e9 / ft.sum, low ? 1e9 / low : 0.0,
@@ -170,8 +193,7 @@ static uint64_t ft_frame(uint64_t frame, uint64_t now, uint64_t d) {
     }
     ft.frames++;
     ft.sum += d;
-    uint64_t b = d / 250000ull;
-    ft.hist[b < FT_BINS ? b : FT_BINS - 1]++;
+    ft.hist[ft_bin(d)]++;
     if (d > 25000000ull) ft.over25++;
     if (d > 50000000ull) ft.over50++;
     if (d > 100000000ull) ft.over100++;
