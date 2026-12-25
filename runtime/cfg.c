@@ -236,6 +236,7 @@ static const char *const known[] = {
     "LOCALE",
     "LOD_GUARD",
     "LOD_STEADY",
+    "LOOP_CHECKPOINT",
     "LSTICK_DEADZONE",
     "MAP_CLICK",
     "MAP_VIEW_PATCH",
@@ -627,6 +628,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"BIND_SHAKE", "input"},
     {"ASYNC_PREEMPT", "performance"},
     {"HOST_CHECKPOINT", "performance"},
+    {"LOOP_CHECKPOINT", "performance"},
     {"REPLAY_ASYNC", "performance"},
     {"REPLAY_WORKERS", "performance"},
     {"FREE_CORES", "performance"},
@@ -871,6 +873,7 @@ static const CfgMeta metas[] = {
     // Advanced: scheduling
     {"ASYNC_PREEMPT", "1", "0|1|2", RESTART},
     {"HOST_CHECKPOINT", "1", "0|1", RESTART},
+    {"LOOP_CHECKPOINT", "1", "0|1", RESTART},
     {"REPLAY_ASYNC", "0", "0|1", RESTART},
     {"REPLAY_WORKERS", "0", "0..16", RESTART},
     {"REPLAY_CHUNKS", "0", "0..64", RESTART},

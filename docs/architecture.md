@@ -93,6 +93,10 @@ Every guest thread is a host thread. TotK assumes Horizon's scheduler: three app
 - Spin waits. Loops that only another thread can end (857 in 1.4.3, 864 in 1.2.1, found by `tools/spin_waits.py`, the
   nxnative search) send their back-edges through `rt_spin_gate`, which pauses the core once per pass and hands it to a
   waiter after 50 us of polling (`TOTK_SPIN`, `TOTK_SPIN_HANDOFF_US`).
+- Long loops. A background worker of 1.4.3 computes for milliseconds in loops without an indirect call or a system call,
+  so it reaches no checkpoint while a more important thread waits for its core. Five of them, the `poll` lines of
+  `recomp/patches-v143.txt`, look for a pending preempt request before each taken back-edge (`rt_loop_poll`) and then act
+  as at an indirect call (`TOTK_LOOP_CHECKPOINT`, only with `TOTK_ASYNC_PREEMPT=1`).
 - `free_cores = 1` (`TOTK_FREE_CORES=1`) turns the gate off, for experiments only: the game crashes or hangs, usually
   at start, because its job workers all report core 0 and share per-core memory (#212).
 
