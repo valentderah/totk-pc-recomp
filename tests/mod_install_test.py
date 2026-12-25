@@ -28,6 +28,12 @@ HARNESS = r'''
 #include "mod_zip.h"
 #include "platform/platform.h"
 
+#ifndef _WIN32
+#include <stdbool.h>
+int cfg_bool(const char *key) { (void)key; return 0; }
+bool SDL_SetClipboardText(const char *text) { (void)text; return false; }
+#endif
+
 int main(int argc, char **argv) {
     if (argc < 2) { fprintf(stderr, "usage: harness <workdir>\n"); return 2; }
     const char *work = argv[1];
@@ -133,6 +139,32 @@ int main(int argc, char **argv) {
         fails++;
     }
 
+    // 7. Regressions: empty mods_root, embedded ".." mod name, bogus ZIP64, trailing space/dot, Windows reserved names
+    if (mod_install_apply(p, "", 0, &res) == MOD_INST_OK) {
+        fprintf(stderr, "FAIL 10 empty mods_root accepted\n");
+        fails++;
+    }
+    snprintf(p, sizeof p, "%s/dotdot_name", work);
+    if (mod_install_apply(p, mods, 1, &res) != MOD_INST_OK || !mod_remove(mods, "v1..2")) {
+        fprintf(stderr, "FAIL 11 mod_remove rejected valid embedded '..' name\n");
+        fails++;
+    }
+    snprintf(p, sizeof p, "%s/zip64_bomb.zip", work);
+    ModZip *zb = NULL;
+    if (mod_zip_open(p, &zb) != MOD_ZIP_CORRUPT) {
+        fprintf(stderr, "FAIL 12 zip64_bomb expected CORRUPT\n");
+        if (zb) mod_zip_close(zb);
+        fails++;
+    }
+    const char *bad_zips[] = {"dotspace.zip", "reserved_con.zip"};
+    for (int i = 0; i < 2; i++) {
+        snprintf(p, sizeof p, "%s/%s", work, bad_zips[i]);
+        if (mod_install_probe(p, mods, &plan) != MOD_INST_UNSAFE) {
+            fprintf(stderr, "FAIL 13 %s expected UNSAFE, got %d\n", bad_zips[i], plan.status);
+            fails++;
+        }
+    }
+
     if (fails) return 1;
     printf("mod_install_test: all checks passed\n");
     return 0;
@@ -171,6 +203,21 @@ def main():
         fmod = d / 'folder_mod' / 'romfs'
         fmod.mkdir(parents=True)
         (fmod / 'hi.txt').write_text('hello', encoding='utf-8')
+
+        dmod = d / 'dotdot_name' / 'v1..2' / 'romfs'
+        dmod.mkdir(parents=True)
+        (dmod / 'hi.txt').write_text('hello', encoding='utf-8')
+
+        import struct
+        z64 = struct.pack('<IQHHIIQQQQ', 0x06064B50, 44, 45, 45, 0, 0, 200000, 200000, 0, 0)
+        loc = struct.pack('<IIQI', 0x07064B50, 0, 0, 1)
+        eocd = struct.pack('<IHHHHIIH', 0x06054B50, 0, 0, 0xFFFF, 0xFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0)
+        (d / 'zip64_bomb.zip').write_bytes(z64 + loc + eocd)
+
+        with zipfile.ZipFile(d / 'dotspace.zip', 'w', compression=zipfile.ZIP_STORED) as zf:
+            zf.writestr('romfs/.. /escape.txt', 'bad')
+        with zipfile.ZipFile(d / 'reserved_con.zip', 'w', compression=zipfile.ZIP_STORED) as zf:
+            zf.writestr('romfs/CON.txt', 'bad')
 
         cmd = [args.cc, '-O1', '-Wall', '-Wextra', '-I', str(ROOT / 'runtime'),
                str(harness), str(ROOT / 'runtime' / 'mod_zip.c'),

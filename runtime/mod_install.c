@@ -101,22 +101,51 @@ static void add_root(ModInstallPlan *plan, const char *fallback_name, const char
 
 static void ensure_unique_names(ModInstallPlan *plan) {
     for (int i = 0; i < plan->count; i++) {
-        int dup = 0;
+        int taken = 0;
         for (int j = 0; j < i; j++)
-            if (!strcasecmp(plan->items[i].name, plan->items[j].name)) dup++;
-        if (dup > 0) {
-            char base[256];
-            snprintf(base, sizeof base, "%s", plan->items[i].name);
-            snprintf(plan->items[i].name, sizeof plan->items[i].name, "%s (%d)", base, dup + 1);
+            if (!strcasecmp(plan->items[i].name, plan->items[j].name)) { taken = 1; break; }
+        if (!taken) continue;
+        char base[256];
+        snprintf(base, sizeof base, "%s", plan->items[i].name);
+        size_t base_len = strlen(base);
+        for (int suffix = 2; suffix < 10000; suffix++) {
+            char tag[16];
+            int tlen = snprintf(tag, sizeof tag, " (%d)", suffix);
+            if (tlen < 0 || (size_t)tlen >= sizeof plan->items[i].name) break;
+            size_t keep = base_len;
+            if (keep + (size_t)tlen >= sizeof plan->items[i].name)
+                keep = sizeof plan->items[i].name - 1 - (size_t)tlen;
+            memcpy(plan->items[i].name, base, keep);
+            memcpy(plan->items[i].name + keep, tag, (size_t)tlen + 1);
+            int clash = 0;
+            for (int j = 0; j < i; j++)
+                if (!strcasecmp(plan->items[i].name, plan->items[j].name)) { clash = 1; break; }
+            if (!clash) break;
         }
     }
+}
+
+static int join_prefix_segs(char *const *segs, int count, char *out_prefix, size_t cap) {
+    if (!cap) return 0;
+    size_t k = 0;
+    out_prefix[0] = 0;
+    for (int j = 0; j < count; j++) {
+        int wrote = snprintf(out_prefix + k, cap - k, "%s%s", k ? "/" : "", segs[j]);
+        if (wrote < 0 || (size_t)wrote >= cap - k) {
+            out_prefix[0] = 0;
+            return 0;
+        }
+        k += (size_t)wrote;
+    }
+    return 1;
 }
 
 // Finds the mod root prefix for an archive/folder relative path pointing to a file or directory.
 // Returns 1 when a mod root was inferred into out_prefix.
 static int infer_mod_root_from_rel(const char *rel, int is_dir, char *out_prefix, size_t cap, int *saw_pkg) {
     char buf[1024];
-    snprintf(buf, sizeof buf, "%s", rel);
+    int rlen = snprintf(buf, sizeof buf, "%s", rel);
+    if (rlen < 0 || (size_t)rlen >= sizeof buf) return 0;
     // Split into segments
     char *segs[32];
     int ns = 0;
@@ -134,24 +163,12 @@ static int infer_mod_root_from_rel(const char *rel, int is_dir, char *out_prefix
             *saw_pkg = 1;
     }
     for (int i = 0; i < dir_segs && i <= MAX_DEPTH; i++) {
-        if (is_mod_part_name(segs[i])) {
-            out_prefix[0] = 0;
-            for (int j = 0; j < i; j++) {
-                size_t k = strlen(out_prefix);
-                snprintf(out_prefix + k, cap - k, "%s%s", k ? "/" : "", segs[j]);
-            }
-            return 1;
-        }
+        if (is_mod_part_name(segs[i]))
+            return join_prefix_segs(segs, i, out_prefix, cap);
         if (is_mod_container_dir(segs[i]) && !strcasecmp(segs[i], "atmosphere")) {
             if (i + 1 < dir_segs &&
-                (!strcasecmp(segs[i + 1], "contents") || !strcasecmp(segs[i + 1], "exefs_patches"))) {
-                out_prefix[0] = 0;
-                for (int j = 0; j < i; j++) {
-                    size_t k = strlen(out_prefix);
-                    snprintf(out_prefix + k, cap - k, "%s%s", k ? "/" : "", segs[j]);
-                }
-                return 1;
-            }
+                (!strcasecmp(segs[i + 1], "contents") || !strcasecmp(segs[i + 1], "exefs_patches")))
+                return join_prefix_segs(segs, i, out_prefix, cap);
         }
     }
     return 0;
@@ -286,14 +303,20 @@ typedef struct {
     int ok;
 } RmCtx;
 
+static int unlink_entry(const char *path, int kind) {
+    if (plat_fs_unlink(path) == PLAT_FS_OK) return 1;
+    // On Windows, directory symlinks and NTFS junctions report PLAT_FS_LINK and require RemoveDirectoryW.
+    if (kind == PLAT_FS_LINK && plat_fs_rmdir(path) == PLAT_FS_OK) return 1;
+    return 0;
+}
+
 static int rm_tree_cb(const char *name, int kind, uint64_t size, void *ctx);
 static int rm_tree(const char *path) {
     int k = plat_fs_kind(path);
     if (k == PLAT_FS_MISSING) return 1;
-    if (k == PLAT_FS_FILE || k == PLAT_FS_LINK) return plat_fs_unlink(path) == PLAT_FS_OK;
+    if (k == PLAT_FS_FILE || k == PLAT_FS_LINK) return unlink_entry(path, k);
     RmCtx rc = {path, 1};
-    plat_fs_list(path, rm_tree_cb, &rc);
-    if (!rc.ok) return 0;
+    if (plat_fs_list(path, rm_tree_cb, &rc) != PLAT_FS_OK || !rc.ok) return 0;
     return plat_fs_rmdir(path) == PLAT_FS_OK;
 }
 
@@ -306,7 +329,7 @@ static int rm_tree_cb(const char *name, int kind, uint64_t size, void *ctx) {
     if (kind == PLAT_FS_DIR) {
         if (!rm_tree(full)) rc->ok = 0;
     } else {
-        if (plat_fs_unlink(full) != PLAT_FS_OK) rc->ok = 0;
+        if (!unlink_entry(full, kind)) rc->ok = 0;
     }
     return rc->ok;
 }
@@ -314,7 +337,7 @@ static int rm_tree_cb(const char *name, int kind, uint64_t size, void *ctx) {
 int mod_remove(const char *mods_root, const char *mod_name) {
     if (!mods_root || !mods_root[0] || !mod_name || !mod_name[0]) return 0;
     if (!strcmp(mod_name, ".") || !strcmp(mod_name, "..")) return 0;
-    if (strchr(mod_name, '/') || strchr(mod_name, '\\') || strstr(mod_name, "..")) return 0;
+    if (strchr(mod_name, '/') || strchr(mod_name, '\\')) return 0;
     char full[2600];
     if (snprintf(full, sizeof full, "%s/%s", mods_root, mod_name) >= (int)sizeof full) return 0;
     if (plat_fs_kind(full) == PLAT_FS_MISSING) return 0;
@@ -365,8 +388,9 @@ typedef struct {
 static int copy_tree_cb(const char *name, int kind, uint64_t size, void *ctx);
 static int copy_tree(const char *src, const char *dst) {
     plat_file_mkdir_p(dst);
+    if (plat_fs_kind(dst) != PLAT_FS_DIR) return 0;
     CpCtx cc = {src, dst, 1};
-    plat_fs_list(src, copy_tree_cb, &cc);
+    if (plat_fs_list(src, copy_tree_cb, &cc) != PLAT_FS_OK) return 0;
     return cc.ok;
 }
 
@@ -388,22 +412,27 @@ static int copy_tree_cb(const char *name, int kind, uint64_t size, void *ctx) {
     return cc->ok;
 }
 
-static void mkdir_parent(const char *file_path) {
+static int mkdir_parent(const char *file_path) {
     char buf[2600];
-    snprintf(buf, sizeof buf, "%s", file_path);
+    int n = snprintf(buf, sizeof buf, "%s", file_path);
+    if (n < 0 || (size_t)n >= sizeof buf) return 0;
     char *slash = plat_last_sep(buf);
     if (slash) {
         *slash = 0;
         plat_file_mkdir_p(buf);
+        if (plat_fs_kind(buf) != PLAT_FS_DIR) return 0;
     }
+    return 1;
 }
 
 ModInstallStatus mod_install_apply(const char *src_path, const char *mods_root, int overwrite, ModInstallResult *res) {
     memset(res, 0, sizeof *res);
+    if (!src_path || !src_path[0] || !mods_root || !mods_root[0]) return (res->status = MOD_INST_IO);
     ModInstallPlan plan;
     ModInstallStatus st = mod_install_probe(src_path, mods_root, &plan);
     if (st != MOD_INST_OK) return (res->status = st);
     plat_file_mkdir_p(mods_root);
+    if (plat_fs_kind(mods_root) != PLAT_FS_DIR) return (res->status = MOD_INST_IO);
 
     ModZip *z = NULL;
     if (plan.is_zip) {
@@ -415,11 +444,24 @@ ModInstallStatus mod_install_apply(const char *src_path, const char *mods_root, 
     for (int i = 0; i < plan.count; i++) {
         const ModInstallItem *it = &plan.items[i];
         if (it->exists && !overwrite) continue;
-        char tmp[2600], dst[2600];
-        snprintf(tmp, sizeof tmp, "%s/%s.installing-%llu", mods_root, it->name, (unsigned long long)pid);
-        snprintf(dst, sizeof dst, "%s/%s", mods_root, it->name);
-        rm_tree(tmp);
+        char tmp[2600], dst[2600], bak[2600];
+        int tn = snprintf(tmp, sizeof tmp, "%s/%s.installing-%llu", mods_root, it->name, (unsigned long long)pid);
+        int dn = snprintf(dst, sizeof dst, "%s/%s", mods_root, it->name);
+        int bn = snprintf(bak, sizeof bak, "%s/%s.replacing-%llu", mods_root, it->name, (unsigned long long)pid);
+        if (tn < 0 || (size_t)tn >= sizeof tmp || dn < 0 || (size_t)dn >= sizeof dst ||
+            bn < 0 || (size_t)bn >= sizeof bak) {
+            res->failed++;
+            continue;
+        }
+        if (!rm_tree(tmp)) {
+            res->failed++;
+            continue;
+        }
         plat_file_mkdir_p(tmp);
+        if (plat_fs_kind(tmp) != PLAT_FS_DIR) {
+            res->failed++;
+            continue;
+        }
 
         int ok = 1;
         if (plan.is_zip) {
@@ -432,24 +474,34 @@ ModInstallStatus mod_install_apply(const char *src_path, const char *mods_root, 
                 else if (!strncasecmp(e->name, it->prefix, pl) && e->name[pl] == '/') rel = e->name + pl + 1;
                 if (!rel || !rel[0]) continue;
                 char out_path[2600];
-                if (snprintf(out_path, sizeof out_path, "%s/%s", tmp, rel) >= (int)sizeof out_path) { ok = 0; break; }
+                int on = snprintf(out_path, sizeof out_path, "%s/%s", tmp, rel);
+                if (on < 0 || (size_t)on >= sizeof out_path) { ok = 0; break; }
                 if (e->is_dir) {
                     plat_file_mkdir_p(out_path);
+                    if (plat_fs_kind(out_path) != PLAT_FS_DIR) ok = 0;
                 } else {
-                    mkdir_parent(out_path);
-                    if (mod_zip_extract_file(z, ei, out_path) != MOD_ZIP_OK) ok = 0;
+                    if (!mkdir_parent(out_path) || mod_zip_extract_file(z, ei, out_path) != MOD_ZIP_OK) ok = 0;
                 }
             }
         } else {
             char src_item[2600];
-            if (it->prefix[0]) snprintf(src_item, sizeof src_item, "%s/%s", src_path, it->prefix);
-            else snprintf(src_item, sizeof src_item, "%s", src_path);
-            ok = copy_tree(src_item, tmp);
+            int sn = it->prefix[0] ? snprintf(src_item, sizeof src_item, "%s/%s", src_path, it->prefix)
+                                   : snprintf(src_item, sizeof src_item, "%s", src_path);
+            if (sn < 0 || (size_t)sn >= sizeof src_item) ok = 0;
+            else ok = copy_tree(src_item, tmp);
         }
 
         if (ok) {
-            if (it->exists && !rm_tree(dst)) ok = 0;
-            if (ok && plat_fs_rename(tmp, dst, 1) != PLAT_FS_OK) ok = 0;
+            int had_bak = 0;
+            if (it->exists) {
+                if (!rm_tree(bak) || plat_fs_rename(dst, bak, 0) != PLAT_FS_OK) ok = 0;
+                else had_bak = 1;
+            }
+            if (ok && plat_fs_rename(tmp, dst, 0) != PLAT_FS_OK) {
+                ok = 0;
+                if (had_bak) plat_fs_rename(bak, dst, 0);
+            }
+            if (ok && had_bak) rm_tree(bak);
         }
         if (ok) {
             res->installed++;

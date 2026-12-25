@@ -12,6 +12,7 @@
 #include "platform/platform.h"
 
 #define MAX_ZIP_ENTRIES 200000u
+#define MAX_ZIP_CD_BYTES (256ull * 1024ull * 1024ull)
 #define MAX_ZIP_TOTAL_BYTES (16ull * 1024ull * 1024ull * 1024ull)
 #define EOCD_SEARCH_MAX (65536u + 22u)
 
@@ -30,15 +31,20 @@ static uint64_t rd64(const uint8_t *p) { return (uint64_t)rd32(p) | ((uint64_t)r
 
 static uint32_t crc_table[256];
 static int crc_ready;
+static int crc_lock;
 
 static void crc_init(void) {
-    if (crc_ready) return;
-    for (uint32_t i = 0; i < 256; i++) {
-        uint32_t c = i;
-        for (int b = 0; b < 8; b++) c = (c & 1) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
-        crc_table[i] = c;
+    if (__atomic_load_n(&crc_ready, __ATOMIC_ACQUIRE)) return;
+    while (__atomic_exchange_n(&crc_lock, 1, __ATOMIC_ACQUIRE)) {}
+    if (!crc_ready) {
+        for (uint32_t i = 0; i < 256; i++) {
+            uint32_t c = i;
+            for (int b = 0; b < 8; b++) c = (c & 1) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+            crc_table[i] = c;
+        }
+        __atomic_store_n(&crc_ready, 1, __ATOMIC_RELEASE);
     }
-    crc_ready = 1;
+    __atomic_store_n(&crc_lock, 0, __ATOMIC_RELEASE);
 }
 
 static uint32_t crc_update(uint32_t crc, const uint8_t *buf, size_t n) {
@@ -74,7 +80,25 @@ static int read_exact(PlatFile *f, void *buf, uint32_t n, uint64_t off) {
     return 1;
 }
 
-// Normalizes separators to '/' and rejects unsafe archive paths (absolute, drive letter, '..', NUL).
+static int is_win_reserved_name(const char *s, size_t slen) {
+    size_t stem = slen;
+    for (size_t i = 0; i < slen; i++) {
+        if (s[i] == '.') { stem = i; break; }
+    }
+    if (stem == 3) {
+        char u[3];
+        for (size_t i = 0; i < 3; i++) u[i] = (char)(s[i] >= 'a' && s[i] <= 'z' ? s[i] - 32 : s[i]);
+        if (!memcmp(u, "CON", 3) || !memcmp(u, "PRN", 3) || !memcmp(u, "AUX", 3) || !memcmp(u, "NUL", 3)) return 1;
+    } else if (stem == 4) {
+        char u[4];
+        for (size_t i = 0; i < 4; i++) u[i] = (char)(s[i] >= 'a' && s[i] <= 'z' ? s[i] - 32 : s[i]);
+        if ((!memcmp(u, "COM", 3) || !memcmp(u, "LPT", 3)) && u[3] >= '1' && u[3] <= '9') return 1;
+    }
+    return 0;
+}
+
+// Normalizes separators to '/' and rejects unsafe archive paths (absolute, drive letter, '..', trailing '.'/' ',
+// Windows reserved device names, embedded ':', NUL).
 static int sanitize_entry_name(const char *raw, uint16_t len, char *out, size_t cap, int *is_dir) {
     if (!len || len >= cap) return 0;
     if (memchr(raw, '\0', len)) return 0;
@@ -95,12 +119,14 @@ static int sanitize_entry_name(const char *raw, uint16_t len, char *out, size_t 
         *is_dir = 1;
         out[--k] = 0;
     }
-    // Check every path segment for ".." or embedded ':'.
+    // Check every path segment for "..", trailing '.'/' ', Windows reserved device names, or embedded ':'.
     const char *s = out;
     while (*s) {
         const char *slash = strchr(s, '/');
         size_t slen = slash ? (size_t)(slash - s) : strlen(s);
         if (slen == 2 && s[0] == '.' && s[1] == '.') return 0;
+        if (!(slen == 1 && s[0] == '.') && slen > 0 && (s[slen - 1] == '.' || s[slen - 1] == ' ')) return 0;
+        if (is_win_reserved_name(s, slen)) return 0;
         if (memchr(s, ':', slen)) return 0;
         if (!slash) break;
         s = slash + 1;
@@ -179,7 +205,7 @@ ModZipStatus mod_zip_open(const char *path, ModZip **out) {
         if (rd32(loc) == 0x07064B50u) {
             uint64_t z64_off = rd64(loc + 8);
             uint8_t z64[56];
-            if (z64_off + 56 > fsize || !read_exact(f, z64, 56, z64_off) || rd32(z64) != 0x06064B50u) {
+            if (z64_off > fsize || fsize - z64_off < 56 || !read_exact(f, z64, 56, z64_off) || rd32(z64) != 0x06064B50u) {
                 plat_file_close(f);
                 return MOD_ZIP_CORRUPT;
             }
@@ -188,11 +214,11 @@ ModZipStatus mod_zip_open(const char *path, ModZip **out) {
             cd_off = rd64(z64 + 48);
         }
     }
-    if (cd_entries > MAX_ZIP_ENTRIES) {
+    if (cd_entries > MAX_ZIP_ENTRIES || cd_size > MAX_ZIP_CD_BYTES) {
         plat_file_close(f);
         return MOD_ZIP_UNSAFE;
     }
-    if (cd_off > fsize || cd_size > fsize - cd_off) {
+    if (cd_off > fsize || cd_size > fsize - cd_off || cd_entries > cd_size / 46u) {
         plat_file_close(f);
         return MOD_ZIP_CORRUPT;
     }
@@ -564,11 +590,13 @@ ModZipStatus mod_zip_extract_file(ModZip *z, uint64_t i, const char *dest_path) 
     const ModZipEntry *e = &z->entries[i];
     if (e->is_dir) return MOD_ZIP_OK;
     uint8_t lfh[30];
-    if (e->local_off + 30 > z->file_size || !read_exact(z->f, lfh, 30, e->local_off) ||
-        rd32(lfh) != 0x04034B50u)
+    if (e->local_off > z->file_size || z->file_size - e->local_off < 30 ||
+        !read_exact(z->f, lfh, 30, e->local_off) || rd32(lfh) != 0x04034B50u)
         return MOD_ZIP_CORRUPT;
-    uint64_t data_off = e->local_off + 30u + rd16(lfh + 26) + rd16(lfh + 28);
-    if (data_off > z->file_size || e->comp_size > z->file_size - data_off) return MOD_ZIP_CORRUPT;
+    uint64_t skip = 30u + (uint64_t)rd16(lfh + 26) + (uint64_t)rd16(lfh + 28);
+    if (skip > z->file_size - e->local_off) return MOD_ZIP_CORRUPT;
+    uint64_t data_off = e->local_off + skip;
+    if (e->comp_size > z->file_size - data_off) return MOD_ZIP_CORRUPT;
 
     FILE *out = utf8_fopen_wb(dest_path);
     if (!out) return MOD_ZIP_IO;
