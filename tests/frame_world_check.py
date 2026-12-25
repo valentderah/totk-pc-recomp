@@ -1,4 +1,4 @@
-"""Check the production player-position walk used to start the game-time clock.
+"""Check the player-position walk and the game-time clocks used by input scripts.
 
     python tests/frame_world_check.py --cc path/to/clang
 """
@@ -11,6 +11,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parent.parent
 HARNESS = r'''
 #include <assert.h>
+#include <stdatomic.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -30,6 +31,14 @@ static int plat_mem_read(uint64_t address, void *out, size_t size) {
 }
 static void put64(uint64_t address, uint64_t value) { memcpy(memory + address, &value, 8); }
 static void put32(uint64_t address, int32_t value) { memcpy(memory + address, &value, 4); }
+static void frame_limit_live(void) {}
+static uint64_t rt_guest_start_ns;
+static uint64_t kern_now_ns(void) { return 0; }
+static void rt_log(const char *fmt, ...) { (void)fmt; }
+#define rt_trace 1
+#define RT_TRACE_PERF 1
+static double reported;
+static void speed_report(uint64_t ns, double step, int interval) { reported = step; }
 PRODUCTION
 static void fixture(void) {
     memset(memory, 0, sizeof memory);
@@ -44,6 +53,39 @@ static void fixture(void) {
     put64(0x6000 + 0x218, 0x7000); memcpy(memory + 0x7000, "Player", 7);
     float position[3] = {-700.0f, 140.0f, 870.0f};
     memcpy(memory + 0x6000 + 0x2b4, position, sizeof position);
+}
+static void check_steps(void) {
+    static _Atomic uint64_t page;
+    static _Atomic uint32_t interval;
+    step_word = &page;
+    step_interval = &interval;
+    step_store((float)STEP_FIRST_S);
+    fixture();
+    uint64_t now = 1000000000;
+    frame_step_present(now, 1);
+    assert(frame_step_world_us() == 0);
+    // Change cadence, reset on a long gap and a short interval, then resume.
+    const uint64_t gaps[] = { 10000000, 30000000, 400000000, 500000, 8000000, 18000000 };
+    const int64_t expected[] = { 16667, 10000, 20000, 20000, 20000, 8000 };
+    for (unsigned i = 0; i < sizeof gaps / sizeof *gaps; ++i) {
+        double ran = frame_step_now_s();
+        int64_t us = expected[i];
+        assert((int64_t)(ran * 1e6 + 0.5) == us);
+        int64_t world = frame_step_world_us();
+        uint64_t game = atomic_load(&game_us);
+        now += gaps[i];
+        frame_step_present(now, 1);
+        assert(frame_step_world_us() - world == us);
+        assert(atomic_load(&game_us) - game == (uint64_t)us);
+        assert(reported == ran);
+    }
+    step_word = NULL;
+    int64_t world = frame_step_world_us();
+    uint64_t game = atomic_load(&game_us);
+    frame_step_present(now + 10000000, 2);
+    assert(frame_step_world_us() - world == 10000);
+    assert(atomic_load(&game_us) - game == 33333);
+    puts("input clocks: cadence changes, resets and whole vsyncs passed");
 }
 int main(void) {
     const int versions[] = {110, 121, 143};
@@ -62,6 +104,7 @@ int main(void) {
         assert(!player_pos(position));
         printf("world-clock player walk: version %d passed\n", version);
     }
+    check_steps();
 }
 '''
 
@@ -74,10 +117,12 @@ def main():
     source = args.source.read_text()
     start = source.index("static int read_guest(")
     end = source.index("static void speed_report(", start)
+    timing = source[source.index("#define STEP_SAMPLES"):source.index("static void frame_limit_live(void);")]
+    production = timing + source[start:end] + source[source.index("static _Atomic int64_t world_us"):]
     with tempfile.TemporaryDirectory(prefix="world-clock-", dir=ROOT / "build") as directory:
         directory = Path(directory)
         path, exe = directory / "check.c", directory / "check.exe"
-        path.write_text(HARNESS.replace("PRODUCTION", source[start:end]))
+        path.write_text(HARNESS.replace("PRODUCTION", production))
         subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Werror", str(path), "-o", str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
 

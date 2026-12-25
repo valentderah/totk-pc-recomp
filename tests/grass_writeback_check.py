@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 HARNESS = r'''
 #include <assert.h>
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,6 +35,7 @@ static uint64_t vk_sync_fence_done(void) { return completed; }
 #define wb_cfg_init() ((void)0)
 #define wb_note(e, kind) ((void)0)
 #define eager_sweep(fence) ((void)0)
+#define vk_texture_jobs_wait() ((void)0)
 #define perf_count(kind) ((void)0)
 #define vk_ahead_small(addr, fence) ((void)0)
 #define rt_fatal(msg) abort()
@@ -110,11 +112,37 @@ static void render(unsigned frame) {
     *map.eager = (struct EagerSnap){.frame=frame, .value=guard, .gen=generation, .np=1, .p=&parts[slot]};
 }
 
-static void stream(unsigned side) {
+// Exercise the size chosen by the patch, including rounding below the default range.
+static int percent;
+static uint8_t patch_page[192];
+#define grass_pct() percent
+#define rt_patch_set(name) 0
+#define rt_patch_page() patch_page
+#define rt_patch_switch(set, on) ((void)0)
+#define rt_log(...) ((void)0)
+#define RT_V110 0
+#define RT_V143 1
+RESOLUTION
+
+static void stream(int pct, unsigned side) {
     memset(oneoff_last, 0, sizeof oneoff_last);
-    grass_cut_px = side == 128 ? 0 : side;
+    percent = pct;
+    grass_cut_px = 0;
+    res_grass_range();
+    if (pct != 100) {
+        uint32_t written;
+        memcpy(&written, patch_page + 140, sizeof written);
+        assert(written == side);
+    }
+    grass_cut_px = res_grass_cut_px();
     map = (Tex){.pub.addr=0x100000, .t.d={side, side, NVN_FORMAT_RGBA8, NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET}};
     max_owned = map.t.L.size = side * side * 4;
+    // Only grown maps bypass an explicit write-back limit after consecutive draws.
+    map.run = WB_RUN;
+    wb_limit = 0;
+    assert(wb_wanted(&map) == (side > 128));
+    wb_limit = WB_SMALL_DEFAULT;
+    map.run = 0;
     render(1);
     assert(vk_texture_oneshot(0, 2) == 2);
     completed = 2;
@@ -152,9 +180,16 @@ static void rejected(void) {
 }
 
 int main(void) {
-    stream(128);
-    stream(192);
-    assert(grass_previous_taken == 2 * 99);
+    stream(50, 64);
+    stream(62, 64);
+    stream(63, 96);
+    stream(75, 96);
+    stream(87, 96);
+    stream(88, 128);
+    stream(100, 128);
+    stream(400, 512);
+    stream(150, 192);
+    assert(grass_previous_taken == 9 * 99);
     Tex other = map;
     other.run = 2;
     other.run_frame++;
@@ -237,11 +272,14 @@ def main():
         section("#define ONEOFF_N ", "// The image is the newest"),
         section("static void write_previous_grass(", "// -----"),
     ])
+    resolution = (ROOT / "runtime/resolution.c").read_text()
+    resolution = resolution[resolution.index("uint32_t res_grass_cut_px("):resolution.index("void res_init(")]
     (ROOT / "build").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="grass-writeback-", dir=ROOT / "build") as directory:
         path, exe = Path(directory) / "check.c", Path(directory) / "check.exe"
-        path.write_text(HARNESS.replace("SNAPSHOT", snapshot).replace("PRODUCTION", production))
-        subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Werror", str(path), "-o", str(exe)], check=True)
+        harness = HARNESS.replace("SNAPSHOT", snapshot).replace("PRODUCTION", production)
+        path.write_text(harness.replace("RESOLUTION", resolution))
+        subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Werror", str(path), "-lm", "-o", str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
 
 

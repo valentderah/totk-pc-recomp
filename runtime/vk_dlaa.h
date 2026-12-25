@@ -9,10 +9,11 @@
 
 int vk_dlaa_wanted(void);   // DLSS is the scene upscaler picked at start (the device may still lack it)
 // vk_device.c: NGX's instance and device extensions join the lists (room for max names); vk_dlaa_init after the
-// device exists brings NGX up and checks that DLSS is available.
+// device exists sets up FSR. The game renderer starts NGX separately before the first frame.
 void vk_dlaa_instance_exts(const char **ext, uint32_t *n, uint32_t max);
 void vk_dlaa_device_exts(const VkExtensionProperties *have, uint32_t nhave, const char **ext, uint32_t *n, uint32_t max);
 void vk_dlaa_init(void);
+void vk_dlss_start(void);
 // 1 when dlaa is on and NGX came up with DLSS (after vk_dlaa_init): a DLSS mode's smaller scene is scaled up by DLSS.
 int vk_dlaa_available(void);
 // 1 when the per-object motion runs (the upscaler's half after vk_dlaa_init, frame generation's live): DLSS with NGX
@@ -55,7 +56,11 @@ void vk_mvprev_draw(VkExec *ex);   // vk_mvprev.c: notes the scene draw's object
 // leaves every binding of the replay to be set again; draws whose camera block is not cam are left out).
 // vk_dlaa_prev_camera: last frame's camera block and this frame's jitter, 0 when there is no history.
 int vk_mvobj_execute(VkExec *ex, uint64_t cam, VkImageView mv, VkImageView depth, VkFormat depth_fmt, uint32_t w,
-                     uint32_t h);
+                     uint32_t h, uint32_t solid_gen);
+// The copy of the scene depth without what the game fades over the scene (vk_dlaa.c "motion depth"), for a list of motion
+// draws: it is filled by the time vk_mvobj_execute records them, which gets the number of the copy it may read as
+// solid_gen. Returns the number of this one; 0: none.
+uint32_t vk_dlaa_solid_depth(VkDescriptorImageInfo *out);
 int vk_dlaa_prev_camera(VkDescriptorBufferInfo *out, float jitter[2]);
 // nvn_api_core.c ov_memcpy, after a 64-byte copy on the game's thread: the camera jitter of 1.4.3 (vk_dlaa.c).
 void vk_dlaa_camera_copied(uint64_t lr, uint64_t dst, uint64_t off);

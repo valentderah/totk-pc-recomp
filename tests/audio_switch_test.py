@@ -26,6 +26,7 @@ typedef struct {
     SDL_AudioDeviceID open_id, failed_id;
     uint64_t stall_ns;
     _Atomic uint64_t pulled_ns;
+    _Atomic int device_ok;
 } Mixer;
 static SDL_AudioStream old_stream={1,1}, next_stream;
 static Mixer *mixer;
@@ -116,6 +117,7 @@ typedef struct {
     SDL_AudioDeviceID open_id,failed_id;
     uint64_t stall_ns;
     _Atomic uint64_t pulled_ns;
+    _Atomic int device_ok;
 } Mixer;
 static SDL_AudioStream *old_stream;
 static int old_closed,fail_open,fail_pause,fail_resume,fail_restore,switched;

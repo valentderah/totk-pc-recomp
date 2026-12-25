@@ -245,16 +245,29 @@ static int pads_at_defaults(const InputMap *m, int layout) {
 int input_map_set_pad(InputMap *m, int action, int layout, int pad) {
     uint8_t mine[INPUT_PAD_BINDING_MAX];
     int n = input_map_pads_of(m, action, layout, mine, INPUT_PAD_BINDING_MAX), other = -1;
-    if (pad != PAD_NONE)
-        for (int i = 0; i < m->npads[layout]; i++)
-            if (m->pads[layout][i].pad == pad && m->pads[layout][i].action != action) other = m->pads[layout][i].action;
-    if (other >= 0) {   // the other action gives up pad and takes this action's old button
-        uint8_t list[INPUT_PAD_BINDING_MAX];
-        int c = 0;
-        for (int i = 0; i < m->npads[layout]; i++)
-            if (m->pads[layout][i].action == other && m->pads[layout][i].pad != pad) list[c++] = m->pads[layout][i].pad;
-        if (n && mine[0] != pad && c < INPUT_PAD_BINDING_MAX) list[c++] = mine[0];
-        pads_put(m, layout, other, list, c);
+    uint32_t changed = (1u << B_A) | (1u << B_B) | (1u << B_X) | (1u << B_Y) | (1u << action);
+    if (pad != PAD_NONE) {
+        // Explicit lines can share a physical button. Every previous action swaps it for this action's old
+        // button; leaving any of them in place would make the newly assigned button press them too.
+        for (int a = 0; a < B_SL_LEFT; a++) {
+            if (a == action) continue;
+            uint8_t list[INPUT_PAD_BINDING_MAX];
+            int c = 0, found = 0, have_old = 0;
+            for (int i = 0; i < m->npads[layout]; i++) {
+                if (m->pads[layout][i].action != a) continue;
+                int p = m->pads[layout][i].pad;
+                if (p == pad) found = 1;
+                else {
+                    list[c++] = (uint8_t)p;
+                    if (n && p == mine[0]) have_old = 1;
+                }
+            }
+            if (!found) continue;
+            if (n && mine[0] != pad && !have_old && c < INPUT_PAD_BINDING_MAX) list[c++] = mine[0];
+            pads_put(m, layout, a, list, c);
+            other = a;
+            changed |= 1u << a;
+        }
     }
     uint8_t p = (uint8_t)pad;
     pads_put(m, layout, action, &p, pad != PAD_NONE);
@@ -263,12 +276,20 @@ int input_map_set_pad(InputMap *m, int action, int layout, int pad) {
         memcpy(m->npads, defaults.npads, sizeof m->npads);
         return other;
     }
-    int pin[6] = {B_A, B_B, B_X, B_Y, action, other}, npin = other >= 0 ? 6 : 5;
-    for (int i = 0; i < npin; i++) {
-        uint8_t list[INPUT_PAD_BINDING_MAX];
-        int c = input_map_pads_of(m, pin[i], layout, list, INPUT_PAD_BINDING_MAX);
-        for (int l = 0; l < PAD_LAYOUT_COUNT; l++)
-            if (l != layout) pads_put(m, l, pin[i], list, c);
+    for (int l = 0; l < PAD_LAYOUT_COUNT; l++) {
+        if (l == layout) continue;
+        // Free the changed rows before adding their replacements: a full table must not drop a growing row
+        // while the row that gives up its button is still waiting to shrink.
+        int keep = 0;
+        for (int i = 0; i < m->npads[l]; i++)
+            if (!(changed & (1u << m->pads[l][i].action))) m->pads[l][keep++] = m->pads[l][i];
+        m->npads[l] = keep;
+        for (int a = 0; a < B_SL_LEFT; a++) {
+            if (!(changed & (1u << a))) continue;
+            uint8_t list[INPUT_PAD_BINDING_MAX];
+            int c = input_map_pads_of(m, a, layout, list, INPUT_PAD_BINDING_MAX);
+            pads_put(m, l, a, list, c);
+        }
     }
     return other;
 }
@@ -328,15 +349,38 @@ int input_pad_background_pick(const char *setting, int under_steam) {
     return !under_steam;
 }
 
+void input_pad_pause_gate(int paused, uint8_t *down, uint8_t *held, int n) {
+    for (int i = 0; i < n; i++) {
+        if (paused) held[i] = down[i] != 0, down[i] = 0;
+        else if (!down[i]) held[i] = 0;
+        else if (held[i]) down[i] = 0;
+    }
+}
+
+int input_prompts_live_ok(void) { return rt_game_version == 143 || rt_game_version == 121; }
+
+int input_prompts_for_pad(int kind) {
+    if (kind == PAD_KIND_NONE) return PROMPTS_PC;
+    if (kind == PAD_KIND_PLAYSTATION) return PROMPTS_PLAYSTATION;
+    if (kind == PAD_KIND_XBOX || kind == PAD_KIND_OTHER) return PROMPTS_XBOX;
+    return PROMPTS_NINTENDO;
+}
+
 int input_prompts_pick(const char *prompts, const char *pad_layout) {
-    if (prompts && *prompts)
-        return !strcasecmp(prompts, "xbox") ? PROMPTS_XBOX
-             : !strcasecmp(prompts, "playstation") || !strcasecmp(prompts, "ps") ? PROMPTS_PLAYSTATION
-             : !strcasecmp(prompts, "pc") ? PROMPTS_PC : PROMPTS_NINTENDO;
-    return pad_layout && !strcasecmp(pad_layout, "xbox_prompts") ? PROMPTS_XBOX : PROMPTS_NINTENDO;
+    if (prompts && *prompts) {
+        if (!strcasecmp(prompts, "xbox")) return PROMPTS_XBOX;
+        if (!strcasecmp(prompts, "playstation") || !strcasecmp(prompts, "ps")) return PROMPTS_PLAYSTATION;
+        if (!strcasecmp(prompts, "pc")) return PROMPTS_PC;
+        if (!strcasecmp(prompts, "auto")) return PROMPTS_AUTO;
+        if (!strcasecmp(prompts, "live")) return input_prompts_live_ok() ? PROMPTS_LIVE : PROMPTS_NINTENDO;
+        return PROMPTS_NINTENDO;
+    }
+    return pad_layout && !strcasecmp(pad_layout, "xbox_prompts") ? PROMPTS_XBOX
+                                                                : (input_prompts_live_ok() ? PROMPTS_LIVE : PROMPTS_NINTENDO);
 }
 
 const char *input_prompts_folder(int prompts, const char *pad_layout) {
+    if (prompts == PROMPTS_LIVE) return "romfs-patches-live";
     if (prompts == PROMPTS_PC) return "romfs-patches-pc";
     if (prompts == PROMPTS_PLAYSTATION)
         return input_pad_layout_pick(pad_layout, 0) == PAD_LAYOUT_NINTENDO ? "romfs-patches-playstation"
@@ -353,6 +397,16 @@ uint64_t input_map_pad_buttons(const uint8_t down[PAD_COUNT], int layout) {
     for (int i = 0; i < input_map.npads[layout]; i++)
         if (down[t[i].pad]) b |= 1ull << t[i].action;
     return b;
+}
+
+uint64_t input_toggle_zl(InputZlToggle *state, uint64_t keys, int active, unsigned capture) {
+    const uint64_t zl = 1ull << B_ZL;
+    int down = (keys & zl) != 0;
+    if (!active || capture != state->capture) state->latched = 0;
+    else if (down && !state->held) state->latched ^= 1;
+    state->held = down;
+    state->capture = capture;
+    return active ? (keys & ~zl) | (state->latched ? zl : 0) : keys;
 }
 
 uint64_t input_map_buttons(const uint8_t down[KEY_COUNT]) {
@@ -439,4 +493,13 @@ int input_menu_gate(int *held, int menu_open, uint64_t *buttons, int32_t sticks[
 // Game Mode). The same latch as the menu's above; the game sees neither click while it holds.
 int input_overlay_gate(int *held, uint64_t *buttons) {
     return chord(held, buttons, 1ull << B_STICK_L | 1ull << B_STICK_R);
+}
+
+int input_overlay_pad_gate(int enabled, int *held, uint64_t *buttons) {
+    if (!enabled || *held < 0) {
+        // Keep both buttons visible, even across a live re-enable, until both are released.
+        *held = (*buttons & (1ull << B_STICK_L | 1ull << B_STICK_R)) ? -1 : 0;
+        return 0;
+    }
+    return input_overlay_gate(held, buttons);
 }

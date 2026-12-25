@@ -13,6 +13,7 @@ set scene    TOTK_PATCH_SCENE    0
 set shadow   TOTK_PATCH_SHADOW   0
 set cascade  TOTK_PATCH_CASCADE  0
 set grass    TOTK_PATCH_GRASS    0
+set grassfade TOTK_PATCH_GRASSFADE 0
 # Load-dependent quality (patches-v121.txt, set steady). The graphics settings setup (main+0x5868c4) inlines the
 # three getters 1.2.1 calls: the value 1.2.1 reads at
 # main+0xc7eb24 is the ldr w10, [x10, #0x38] at main+0x58692c, and the getters' slow paths (main+0x586bc8, 0x586c18,
@@ -275,6 +276,14 @@ site zstd   main 27ce4dc 9761af45 944c46c5  # bl ZSTD_decompressMultiFrame -> pa
 site zstd   main 5f574c 97e912a5 94d3aa25   # bl ZSTD_decompress_usingDDict -> page+0xfe0
 site zstd   main bdc910 97d17634 94bc0db4   # bl ZSTD_decompress_usingDDict -> page+0xfe0
 site zstd   main 1852314 979f9fb3 948a3733  # bl ZSTD_decompress_usingDDict -> page+0xfe0
+
+# The background worker can keep a virtual core between indirect calls for several milliseconds.
+# These compute loops accounted for most pending preemptions in the prologue platform trace.
+poll main 59b694 59b754
+poll main 59f7d0 59f808
+poll main 5a0df4 5a0e34
+poll main 5ab274 5ab2d8
+poll main 5ab614 5ab64c
 
 # Spin waits, from tools/spin_waits.py --exefs build/extracted/v143/exefs --patches recomp/patches-v143.txt: loops that only
 # another thread can end; their back-edges pass rt_spin_gate (runtime/kernel.c), TOTK_SPIN=0 keeps the core.
@@ -1228,6 +1237,20 @@ site grass  main 1f08cb0 bd404d05 f81f0fea 3c9f0ff0 bd404d05 @page:x10 bd40a950 
 # and ring 1 keeps sqrt. The fade-in stays, so no gap opens between the blades and ring 0.
 site grass  main e772a0 2d468101 f81f0fea 3c9f0ff0 2d468101 @page:x10 9102b14a bc767950 1e300821 1e300800 3cc107f0 f84107ea
 
+# Near grass fade-in (runtime/frame_rate.c grass_fade_live, grass_fade_word). A cell of near grass at distance v draws
+# the share 1 - clamp(c - b * K / v) of its plants, K the float at [model+0x10]+0x1a0. Each site multiplies K by page
+# +200 where a draw function loads it, so a cell gets its plants from that much further out and the runtime can fade
+# them in. push x17 and q16; the original ldr; ldr s16, [page+200]; fmul; pop. The families without a fade are left out:
+# Grass cross and Turf cross, the fallen leaves, and Grass cover, a mesh without a share.
+site grassfade main e73ff4 bd41a122 bd41a122 f81f0ff1 3c9f0ff0 @page:x17 bd40ca30 1e300842 3cc107f0 f84107f1   # blade
+site grassfade main e741a8 bd41a161 bd41a161 f81f0ff1 3c9f0ff0 @page:x17 bd40ca30 1e300821 3cc107f0 f84107f1   # blade
+site grassfade main e6a51c bd41a1c1 bd41a1c1 f81f0ff1 3c9f0ff0 @page:x17 bd40ca30 1e300821 3cc107f0 f84107f1   # stone
+site grassfade main e6c768 bd41a1c1 bd41a1c1 f81f0ff1 3c9f0ff0 @page:x17 bd40ca30 1e300821 3cc107f0 f84107f1   # flower long
+site grassfade main e6c9b4 bd41a123 bd41a123 f81f0ff1 3c9f0ff0 @page:x17 bd40ca30 1e300863 3cc107f0 f84107f1   # flower long
+site grassfade main e713bc bd41a1c1 bd41a1c1 f81f0ff1 3c9f0ff0 @page:x17 bd40ca30 1e300821 3cc107f0 f84107f1   # petal
+site grassfade main e6edac bd41a1c1 bd41a1c1 f81f0ff1 3c9f0ff0 @page:x17 bd40ca30 1e300821 3cc107f0 f84107f1   # flower normal
+site grassfade main 5f6b90 bd41a1c1 bd41a1c1 f81f0ff1 3c9f0ff0 @page:x17 bd40ca30 1e300821 3cc107f0 f84107f1   # turf
+
 
 # Optional reference with an invalid value (#1005). main+0x1bd0138 reads an optional reference at object +0x6b0 (null or
 # a holder whose first word is the target, bit 0 a tag) and checks it only for null: ldr x8, [x19, #0x6b0]; cbz x8;
@@ -1286,6 +1309,7 @@ site qstamp  main 6e1324 540000c1 540000c8            # b.ne 0x6e133c -> b.hi 0x
 # hook. main+0x585bd0 sets the render size (runtime/resolution.c SET_RENDER_SIZE): res_fn_hit takes the renderer from
 # the game's own call at start, so a DLSS mode can change while the game runs.
 hook main 585bd0
+hook main 26a1c
 
 # Sound command lists above 200 updates a second (issue #337): as in patches-v121.txt, which also says when the game's
 # guard fires. The audio thread's check of the command ring is main+0x148aec, which wants x8 = the engine (as 0x148ae0
@@ -1377,3 +1401,53 @@ set spurchime TOTK_HORSE_SPUR_CHIME_FIX 1
 site spurchime main 215028c f9400d00 f9400d00 bd405000 1e203920 1e260009 37f800c9
 #   ldr x0, [x8, #0x18] (Recover); ldr s0, [x0, #0x50] (speed); fsub s0, s9, s0; fmov w9, s0;
 #   tbnz w9, #31, 0x21502a4 (frame < speed: skip Play)
+
+# Exit to Desktop on the System tab (runtime/exit_buttons.c): the slide list's hidden Nintendo Switch 2 Edition button
+# (Pa_Button_05, drawn above To Title Screen) shows, reads as Exit to Desktop and asks before closing the game. The
+# list's constructor stores +0xf1 = !upgrade purchased && running on Switch 2; its two calls become those constants here
+# only. The button's "seen" flag (GameData bool 0xa9dc3920, x1 points at the result byte) reads true, so no "New" tag
+# shows. The message lookup's calls go to a host function that gives the button's label and the yes/no window's question
+# (SystemWindow_00 0017) from the port's catalog and calls the lookup for every other text. Yes runs the game's action,
+# whose nn::ec::ShowShopApplicationInformationForUpgrade call the runtime observes. The title menu's slot of the same
+# button shows when the title's sequences ask SeqQueryIsOunce: the query's call goes to a host function that answers yes
+# for the title's modules only (the save-slot sequences ask it too). Off by default (exit_buttons).
+set exitbtn  TOTK_EXIT_BUTTONS  0
+# The layout's pane texts take another path: a pane's label ("<part>-<pane>-<text pane>") goes straight to the MSBT
+# label lookup (main+0x858e44, result through x8) from the layout message provider (main+0x858ca8).
+site exitbtn main b162c4 94000006 94bf26db            # SeqQueryIsOunce: bl 0xb162dc -> page+0xe30 (title modules only)
+site exitbtn main 858d24 94000048 94ca1c3f            # bl 0x858e44 (pane text) -> page+0xe20
+site exitbtn main b4d380 9400533b 52800000            # bl 0xb6206c (upgrade purchased) -> mov w0, #0
+site exitbtn main b4d388 97ff23d5 52800020            # bl 0xb162dc (running on Switch 2) -> mov w0, #1
+site exitbtn main 2118fb0 977cb19b 52800028 39000028  # bl 0x4561c (GameData bool) -> mov w8, #1; strb w8, [x1]
+site exitbtn main 21196bc 977cafd8 52800028 39000028  # bl 0x4561c (GameData bool) -> mov w8, #1; strb w8, [x1]
+site exitbtn main 3ce998 941dbe8a 94dc451e  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main 94c91c 9407c6a9 94c64d3d  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main b3e318 9400002a 94be86be  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main ba0254 97fe785b 94bcfeef  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main ba03a4 97fe7807 94bcfe9b  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main ba04a0 97fe77c8 94bcfe5c  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main ba04f0 97fe77b4 94bcfe48  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main ba0540 97fe77a0 94bcfe34  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main ba0590 97fe778c 94bcfe20  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main ba1b94 97fe720b 94bcf89f  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main ba1bfc 97fe71f1 94bcf885  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main ba20b0 97fe70c4 94bcf758  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main ba2170 97fe7094 94bcf728  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main ba2a44 97fe6e5f 94bcf4f3  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main ba42ec 97fe6835 94bceec9  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main ba43e8 97fe67f6 94bcee8a  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main cdada8 97f98d86 94b8141a  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main cdaed0 97f98d3c 94b813d0  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main d49764 97f7d317 94b659ab  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main eba5bc 97f20f81 94b09615  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main edd2f4 97f18433 94b00ac7  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main edd350 97f1841c 94b00ab0  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main 2192efc 97a6ad31 946533c5  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main 2193044 97a6acdf 94653373  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+site exitbtn main 2b79e80 977f1150 943d97e4  # bl 0xb3e3c0 (message lookup) -> page+0xe10
+
+# Cubemap/IBL probe update divider at 30 Hz (runtime/frame_rate.c cubemap_hook, page +0xf40).
+# f_70000bf340 checks [x8 + 0x530] at main+0xbf360 before calling f_70000c04b0 and queueing probe jobs;
+# x0 holds mgr, x30 is already saved in the prologue, and NZCV is dead around the site.
+set cubemap_div TOTK_CUBEMAP_DIV 0
+site cubemap_div main bf360 3954c108 94e882f8   # ldrb w8, [x8, #0x530] -> bl page+0xf40
