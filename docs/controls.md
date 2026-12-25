@@ -350,7 +350,10 @@ Steam overlay and Steam's menus (the Quick Access menu and the Steam menu in Ste
 they are open, and the presses meant for them must not reach the game too (#1462). Steam sets `SteamGameId` for its
 own games and for non-Steam shortcuts; the log then says `input: the gamepad pauses while the window has no focus`.
 `pad_background = 1` keeps the gamepad playing behind other windows under Steam too, `0` pauses it everywhere
-(`runtime/input.c`, `start`; read at start). On Windows the game window is not SDL's, and the gamepad always plays.
+(`runtime/input.c`, `sdl_start`; read at start). On Windows the game window is not SDL's, so there `auto` and `1` keep
+the gamepad playing, and with `0` the port itself clears buttons, triggers and sticks and stops feeding the gyro while
+another program's window is in front (`pad_main`); the game's own text entry window keeps the gamepad. The gamepad stays
+connected and rumble goes on. A button or trigger held when the game is back in front does nothing until it is released.
 
 ## Scripted input
 

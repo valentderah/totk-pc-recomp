@@ -349,6 +349,14 @@ int input_pad_background_pick(const char *setting, int under_steam) {
     return !under_steam;
 }
 
+void input_pad_pause_gate(int paused, uint8_t *down, uint8_t *held, int n) {
+    for (int i = 0; i < n; i++) {
+        if (paused) held[i] = down[i] != 0, down[i] = 0;
+        else if (!down[i]) held[i] = 0;
+        else if (held[i]) down[i] = 0;
+    }
+}
+
 int input_prompts_live_ok(void) { return rt_game_version == 143 || rt_game_version == 121; }
 
 int input_prompts_for_pad(int kind) {
