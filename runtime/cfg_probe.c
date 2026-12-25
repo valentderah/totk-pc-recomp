@@ -350,6 +350,20 @@ int probe_cfg(void) {
           "pad background: automatic is on, off when Steam started the game (its overlay takes the gamepad, #1462)");
     CHECK(input_pad_background_pick("1", 1) && !input_pad_background_pick("0", 0),
           "pad background: 1 and 0 win over the Steam check");
+    // The pause the gamepad thread does itself (input_map.c, input.c pad_main)
+    uint8_t down[2] = {1, 0}, kept[2] = {0};
+    input_pad_pause_gate(0, down, kept, 2);
+    CHECK(down[0], "pad pause: a button counts while the game is in front");
+    input_pad_pause_gate(1, down, kept, 2);
+    CHECK(!down[0] && !down[1], "pad pause: nothing is pressed behind another program");
+    down[0] = down[1] = 1;
+    input_pad_pause_gate(0, down, kept, 2);
+    CHECK(!down[0] && down[1], "pad pause: a button held through its end does nothing, a new press counts");
+    down[0] = 0;
+    input_pad_pause_gate(0, down, kept, 2);
+    down[0] = 1;
+    input_pad_pause_gate(0, down, kept, 2);
+    CHECK(down[0], "pad pause: a held button counts again after it was released");
     // Button prompts (input_map.c)
     int def_prompts = input_prompts_live_ok() ? PROMPTS_LIVE : PROMPTS_NINTENDO;
     CHECK(input_prompts_pick(NULL, "auto") == def_prompts && input_prompts_pick("", "xbox") == def_prompts &&
