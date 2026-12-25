@@ -649,7 +649,7 @@
 # ZL and again to release it. This also affects shielding and targeting. Switching to a gamepad,
 # opening settings or leaving the game window clears the hold. Gamepad triggers keep their usual behavior.
 # toggle_zl = 0
-# Free camera (game 1.4.3): 1 puts its hook in the game's camera update; 0, the default, runs the game's camera code
+# Free camera (games 1.1.0 and 1.4.3): 1 puts its hook in the game's camera update; 0, the default, runs the game's camera code
 # as shipped and the combo and key below do nothing. Read at start.
 # freecam_patch = 0
 # The gamepad combo that steps it through move, lock and off, buttons by position joined with +, the pad: names of the
