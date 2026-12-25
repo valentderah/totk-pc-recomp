@@ -98,6 +98,11 @@ int input_pad_layout_pick(const char *setting, int east_labelled_a);
 // open (#1462); elsewhere the gamepad keeps playing while another window has the focus (#971).
 int input_pad_background_pick(const char *setting, int under_steam);
 
+// The same pause done by the gamepad thread where SDL does not drop events for focus (input.c pad_main, Windows). While
+// paused, all n inputs of down are cleared. An input still down when the pause ends stays cleared until it has been
+// released once. held is the caller's memory of those, all 0 at the start.
+void input_pad_pause_gate(int paused, uint8_t *down, uint8_t *held, int n);
+
 // Button prompts (TOTK_PROMPTS): the controller whose buttons the game's prompts show. Nintendo: the game's own. Xbox:
 // LB RB LT RT, Menu, View and a d-pad cross for the other buttons, and the face buttons named by the label of the
 // button the pad layout presses (runtime/romfs.c overlay_init, tools/make_romfs_patches.py --prompts). PlayStation: the

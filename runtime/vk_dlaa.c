@@ -2304,7 +2304,8 @@ void vk_dlaa_frame(void) {
 // scratch target, the other draws the anti-aliased result back over the scene (found by diffing frame dumps with the
 // game's own switch, ModelSceneExtensionParam EnableFXAA, on and off). With fxaa = 0 the draws of that second pass's
 // fragment shader are skipped, so the scene reaches the HUD as it was. Shaders are known by the FNV-1a hash of their
-// SPIR-V, as vk_dump.c names them; a translator change gives new hashes and the switch then does nothing.
+// SPIR-V, as vk_dump.c names them (on a host without 64-bit floats module_hash gives another one, and the log prints
+// that); a translator change gives new hashes and the switch then does nothing.
 // With a scene smaller than the output (the game's own 5/6 render scale, or a DLSS mode) the same shader draws the
 // scaled picture into the output-sized target, in a pass without the depth attachment the in-place FXAA has: there it
 // is always drawn, whatever fxaa says (skipping it would leave the 3D picture out), unless DLSS already wrote that
@@ -2332,6 +2333,30 @@ static const uint64_t FXAA_FS[] = {0xf450003ebeb3dc52ull, 0x0a12f4bc2a9a4fbeull,
 // and washed out (frame dumps with scene_upscaler = off and fsr3 at Lookout Landing: 12 % higher mean), so
 // vk_dlaa_skip_draw never skips it.
 
+static uint64_t fnv_word(uint64_t h, uint32_t v) {
+    for (int k = 0; k < 4; k++, v >>= 8) h = (h ^ (v & 0xff)) * 0x100000001b3ull;
+    return h;
+}
+
+// The FNV-1a hash of a module as the translator writes it for a host with 64-bit floats. There it declares Float64 in
+// every shader (Ryujinx SpirvGenerator.cs, right after SampledBuffer); for a host without shaderFloat64, such as an
+// Intel Iris Xe, it leaves that out. This alone gave the FXAA another hash than FXAA_FS lists, so the scaling draw was
+// not found and the picture was zoomed into its top left (#1521). The missing instruction is hashed at its place, so
+// one entry serves both kinds of host.
+static uint64_t module_hash(const uint32_t *w, uint64_t words) {
+    enum { OP_CAPABILITY = 2 << 16 | 17, CAP_FLOAT64 = 10, CAP_SAMPLED_BUFFER = 46 };
+    uint64_t h = 0xcbf29ce484222325ull, missing = 0;   // missing: the word Float64 would start at; 0: it is there
+    for (uint64_t i = 5; i + 1 < words && w[i] == OP_CAPABILITY; i += 2) {
+        if (w[i + 1] == CAP_FLOAT64) { missing = 0; break; }
+        if (w[i + 1] == CAP_SAMPLED_BUFFER) missing = i + 2;
+    }
+    for (uint64_t i = 0; i < words; i++) {
+        if (missing && i == missing) h = fnv_word(fnv_word(h, OP_CAPABILITY), CAP_FLOAT64);
+        h = fnv_word(h, w[i]);
+    }
+    return h;
+}
+
 // Chunks of one submission look shaders up side by side: an entry's hash is stored before its shader, and entries are
 // added under the lock.
 static uint64_t spirv_hash(const GfxShader *s) {
@@ -2345,9 +2370,9 @@ static uint64_t spirv_hash(const GfxShader *s) {
         plat_mutex_lock(&lk);
         e = tab[j].s;
         if (!e) {
-            uint64_t words = 0, h = 0xcbf29ce484222325ull;
-            const uint8_t *b = (const uint8_t *)gfx_shader_spirv(s, &words);
-            for (uint64_t n = 0; b && n < words * 4; n++) h = (h ^ b[n]) * 0x100000001b3ull;
+            uint64_t words = 0;
+            const uint32_t *w = gfx_shader_spirv(s, &words);
+            uint64_t h = module_hash(w, w ? words : 0);
             tab[j].h = h;
             __atomic_store_n(&tab[j].s, s, __ATOMIC_RELEASE);
             plat_mutex_unlock(&lk);

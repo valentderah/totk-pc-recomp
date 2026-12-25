@@ -886,6 +886,8 @@ double input_stick_percent(int32_t x, int32_t y) { (void)x;(void)y;abort(); }
 float input_pad_deadzone(int stick) { (void)stick;abort(); }
 void input_pad_stick(int32_t x,int32_t y,float dead,int32_t out[2]) { (void)x;(void)y;(void)dead;(void)out;abort(); }
 int input_pad_background_pick(const char *setting,int steam) { (void)setting;(void)steam;abort(); }
+void input_pad_pause_gate(int paused,uint8_t *d,uint8_t *h,int n) { (void)paused;(void)d;(void)h;(void)n;abort(); }
+int ikb_other_program(void) { abort(); }
 int input_pad_layout_pick(const char *setting,int east) { (void)setting;(void)east;return PAD_LAYOUT_XBOX; }
 uint64_t input_map_pad_buttons(const uint8_t d[PAD_COUNT],int layout) { (void)d;(void)layout;abort(); }
 int input_key_id(const char *name) { (void)name;abort(); }

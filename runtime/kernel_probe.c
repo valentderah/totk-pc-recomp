@@ -807,6 +807,11 @@ static void test_crash_report(void) {
     CHECK(strstr(out, "guest stack sp+0x00:"), "crash report: no guest stack words");
     CHECK(report_line(out, "  memory commit: this process ", line, sizeof line) && !strstr(line, "process -1 MB"),
           "crash report: no memory commit line");
+    // the closing line is the last one, and on a guest thread it ends with the link register
+    const char *end = strstr(out, "\ncrash: access violation at totk+");
+    const char *after = end ? end + 1 + strcspn(end + 1, "\r\n") : NULL;
+    CHECK(end && strstr(end, ", reading address 0x10, lr ") && !after[strspn(after, "\r\n")],
+          "crash report: the last line does not repeat the fault (%s)", end ? end + 1 : "none");
     printf("crash report: exit code %d, host registers, code bytes, memory at rbx and x19, guest stack, commit %s\n", code,
            failures ? "checked with failures" : "present");
     if (rt_game_version != 121) return;

@@ -1,0 +1,142 @@
+name: Comment guard
+
+on:
+  issue_comment:
+    types: [created, edited]
+  discussion_comment:
+    types: [created, edited]
+
+permissions:
+  issues: write
+  discussions: write
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check comment for malware dropper patterns
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const comment = context.payload.comment;
+            if (!comment) {
+              return;
+            }
+            if (comment.user && comment.user.type === 'Bot') {
+              return;
+            }
+            const UNTRUSTED_ASSOCIATIONS = new Set([
+              'NONE',
+              'FIRST_TIME_CONTRIBUTOR',
+              'FIRST_TIMER',
+            ]);
+            const association = comment.author_association || 'NONE';
+            if (!UNTRUSTED_ASSOCIATIONS.has(association)) {
+              return;
+            }
+
+            // Strip invisible Unicode characters and PowerShell backtick obfuscation between letters.
+            function normalize(text) {
+              let s = (text || '').replace(/[\u200B-\u200F\u2060\uFEFF\u00AD]/g, '');
+              let prev;
+              do {
+                prev = s;
+                s = s.replace(/([A-Za-z])`([A-Za-z])/g, '$1$2');
+              } while (s !== prev);
+              return s;
+            }
+
+            function detectMalware(rawText) {
+              const text = normalize(rawText);
+              const matched = [];
+
+              const hasPsExec =
+                /\b(?:iex|invoke-expression)\b/i.test(text) ||
+                /&\s*\(\s*['"]iex['"]\s*\)/i.test(text);
+              const hasDownload =
+                /\b(?:irm|iwr|invoke-restmethod|invoke-webrequest|downloadstring|downloadfile|downloaddata|start-bitstransfer)\b/i.test(text) ||
+                /\bnet\.webclient\b/i.test(text) ||
+                /\b(?:curl|wget)\b/i.test(text);
+              if (hasPsExec && hasDownload) {
+                matched.push('ps_iex_download');
+              }
+
+              if (/\b(?:irm|iwr|invoke-restmethod|invoke-webrequest)\b[^\n]{0,120}-f\s+["']/i.test(text)) {
+                matched.push('ps_irm_obfuscated');
+              }
+
+              if (/\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]{0,160}(?:^|\s)[-/](?:e|ec|en|enc|enco|encod|encode|encoded|encodedcommand)\s+[A-Za-z0-9+/=]{20,}/im.test(text)) {
+                matched.push('ps_encoded_command');
+              }
+
+              const hasPsHiddenOrBypass =
+                /\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]{0,200}(?:[-/]w(?:indowstyle)?\s+h(?:idden)?|[-/]exec(?:utionpolicy)?\s+bypass)/i.test(text);
+              const hasPsFetchOrUrl =
+                /\b(?:irm|iwr|iex|invoke-restmethod|invoke-webrequest|invoke-expression|downloadstring|downloadfile|net\.webclient)\b/i.test(text) ||
+                /https?:\/\//i.test(text);
+              if (hasPsHiddenOrBypass && hasPsFetchOrUrl) {
+                matched.push('ps_hidden_download');
+              }
+
+              if (/\bmshta(?:\.exe)?\b[^\n]{0,160}(?:https?:\/\/|javascript:|vbscript:|about:|\.hta\b|-f\s+["'])/i.test(text)) {
+                matched.push('mshta_exec');
+              }
+
+              if (
+                /\bcertutil(?:\.exe)?\b[^\n]{0,120}[-/]urlcache\b/i.test(text) ||
+                /\bbitsadmin(?:\.exe)?\b[^\n]{0,120}[-/]transfer\b/i.test(text) ||
+                /\bregsvr32(?:\.exe)?\b[^\n]{0,120}[-/]i:https?:\/\//i.test(text) ||
+                /\bmsiexec(?:\.exe)?\b[^\n]{0,120}[-/]i\s+["']?https?:\/\//i.test(text) ||
+                /\brundll32(?:\.exe)?\b[^\n]{0,120}(?:javascript:|https?:\/\/)/i.test(text)
+              ) {
+                matched.push('lolbin_download_exec');
+              }
+
+              if (/\b(?:curl|wget)(?:\.exe)?\b[^\n]{0,200}\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|powershell|pwsh|iex|cmd)\b/i.test(text)) {
+                matched.push('pipe_to_shell');
+              }
+
+              return matched;
+            }
+
+            const matched = detectMalware(comment.body);
+            if (matched.length === 0) {
+              return;
+            }
+
+            const authorLogin = comment.user ? comment.user.login : 'unknown';
+            const authorId = comment.user ? comment.user.id : 'unknown';
+            const authorUrl = comment.user ? comment.user.html_url : 'unknown';
+            const targetUrl =
+              (context.payload.issue && context.payload.issue.html_url) ||
+              (context.payload.discussion && context.payload.discussion.html_url) ||
+              comment.html_url ||
+              'unknown';
+
+            if (context.eventName === 'issue_comment') {
+              await github.rest.issues.deleteComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: comment.id,
+              });
+            } else if (context.eventName === 'discussion_comment') {
+              await github.graphql(
+                'mutation($id: ID!) { deleteDiscussionComment(input: { id: $id }) { clientMutationId } }',
+                { id: comment.node_id }
+              );
+            }
+
+            const rules = matched.join(', ');
+            core.warning(
+              `Deleted ${context.eventName} by ${authorLogin} (id=${authorId}, association=${association}) on ${targetUrl}; rules=${rules}`
+            );
+            await core.summary
+              .addHeading('Comment guard removed a suspicious comment')
+              .addList([
+                `Event: ${context.eventName}`,
+                `Author: ${authorLogin} (id=${authorId}, ${authorUrl})`,
+                `Association: ${association}`,
+                `Target: ${targetUrl}`,
+                `Matched rules: ${rules}`,
+              ])
+              .write();

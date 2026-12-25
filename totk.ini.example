@@ -68,6 +68,10 @@
 # interrupt that lands inside a port function is refused. 0 or 1. Default: on. On a Ryzen 9 7900X with 4 cores the
 # frame on the sky islands was about 5% shorter.
 # host_checkpoint = 1
+# With async_preempt on, a background worker of 1.4.3 also gives its virtual core to a waiting, more important thread
+# inside five long loops, where it used to hold the core for milliseconds. 0 or 1. Default: on. On a test PC every
+# 301st frame took up to 4 ms longer without it.
+# loop_checkpoint = 1
 # With async_preempt on, microseconds a waiting thread spins for a virtual core before it first interrupts the owner,
 # then interrupts it at most every millisecond: 10 to 1000, default 250. A shorter wait hands a busy core over sooner
 # in a scene whose waits outlast it, at the cost of more switches between the two threads; async_preempt = 0 turns
@@ -570,9 +574,9 @@
 # labels, xbox for the others). The bind_ lines below apply on top. Changes while the game runs take effect at once.
 # 0.1.9's xbox_prompts is read as nintendo with prompts = xbox.
 # pad_layout = auto
-# The gamepad while the game window has no focus (Linux; on Windows it always plays): 1 keeps it playing behind other
-# windows, 0 pauses it, auto pauses it only when Steam started the game, so the Steam overlay and Steam's menus
-# (the Quick Access menu in SteamOS's Game Mode) get the gamepad while they are open. Read at start.
+# The gamepad while the game window has no focus: 1 keeps it playing behind other windows, 0 pauses it, auto pauses
+# it only on Linux when Steam started the game, so the Steam overlay and Steam's menus (the Quick Access menu in
+# SteamOS's Game Mode) get the gamepad while they are open (on Windows auto keeps it playing). Read at start.
 # pad_background = auto
 # The buttons the game's prompts show: nintendo (the game's own), xbox (LB RB LT RT, Menu, View and a d-pad cross,
 # and A B X Y as labelled on the button pad_layout presses: with nintendo, A shows as B and X as Y), playstation

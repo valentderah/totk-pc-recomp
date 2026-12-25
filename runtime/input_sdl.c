@@ -373,6 +373,7 @@ void input_sdl_event(const SDL_Event *e) {
 
 // ---- input_wsys.h
 int ikb_foreground(void) { return focused != 0; }
+int ikb_other_program(void) { return 0; }   // SDL drops the gamepad's events itself (input.c sdl_start)
 int ikb_escape(void) { return esc_held != 0; }
 int ikb_captured(void) { return __atomic_load_n(&captured, __ATOMIC_ACQUIRE) != 0; }
 unsigned ikb_capture_generation(void) { return __atomic_load_n(&capture_generation, __ATOMIC_ACQUIRE); }

@@ -273,7 +273,9 @@ the lift cache of `recomp/gen.py` (`<mod>/lift_cache.json`), passes `.venv\Scrip
 which lifts a module it makes itself with and without the cache and compares the output (no game files); a new input
 of the chunk text goes into `chunk_key` with a case there. On game files, a lift with the cache into a used output
 folder and a `--no-cache` lift into an empty one give the same files apart from `manifest.json` and
-`lift_cache.json`.
+`lift_cache.json`. A change to the `poll` lines of a patch table, to their lift in `recomp/gen.py` or to `rt_loop_poll`
+(`runtime/cpu.h`) passes `.venv\Scripts\python tests\loop_poll_test.py`, which lifts a small loop of its own and runs it
+with and without a pending preempt request (no game files; clang from PATH, `CC` names another).
 
 The lifter (`recomp/`) and the CPU headers (`runtime/cpu.h`, `runtime/simd.h`) are checked against Unicorn. Every lifter
 change passes these, all run with `.venv`:

@@ -185,6 +185,7 @@ static const SDL_GamepadButton pad_sdl[PAD_COUNT] = {
 typedef struct { uint8_t pd[PAD_COUNT + 1]; int16_t axis[SDL_GAMEPAD_AXIS_COUNT]; } PadState;
 static PadState pad_now;
 static int pad_now_on;               // a gamepad is open and connected; under lock
+static int pad_pause;                // Windows with pad_background = 0 (sdl_start); gamepad thread only
 
 // TOTK_INPUT_SCRIPT=<file>: lines "<frame> <button> [hold]", "<frame> LSTICK|RSTICK <x> <y> [hold]", "<frame> MOUSE
 // <dx> <dy>" or "<frame> WHEEL <notches>" (+ away from the player), ORed into the real input.
@@ -1025,7 +1026,8 @@ static int sdl_start(void) {
     // Steam's overlay and menus take the focus while they are open, and the presses meant for them reached the game
     // too (#1462). Steam sets SteamGameId for its own games and for non-Steam shortcuts, SteamOverlayGameId with the
     // overlay. TOTK_PAD_BACKGROUND = 1 or 0 decides it either way. On Windows the game window is not SDL's, so SDL never
-    // drops events for focus there and the Steam check is left out: the hint stays as it was.
+    // drops events for focus there and the Steam check is left out: auto and 1 keep the gamepad playing, and for 0 the
+    // gamepad thread clears what it read while another program is in front (pad_main).
 #ifdef _WIN32
     int under_steam = 0;
 #else
@@ -1034,9 +1036,13 @@ static int sdl_start(void) {
 #endif
     const char *bg = cfg_value("TOTK_PAD_BACKGROUND");
     if (input_pad_background_pick(bg, under_steam)) SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
-    else
+    else {
         rt_log("input: the gamepad pauses while the window has no focus (%s)",
                strcmp(bg, "0") ? "Steam started the game; pad_background = 1 keeps it" : "pad_background = 0");
+#ifdef _WIN32
+        pad_pause = 1;   // here only for an explicit 0
+#endif
+    }
 #ifdef _WIN32
     if (!SDL_GetHint(SDL_HINT_JOYSTICK_DIRECTINPUT) && !plat_directinput_works()) {
         rt_log("input: DirectInput failed to start: controllers will use XInput without it");
@@ -1907,6 +1913,10 @@ int input_motion_enabled(void) {
 // and accelerometer sample into the fusion. Without a gamepad with sensors, or with motion off (TOTK_MOTION=0, live),
 // nothing is fed and the six-axis sensor reads at rest. The game reads pad_now when it polls, so its input is at most
 // one pass old.
+// With pad_pause, and another program in front, the gamepad stays connected but is published with nothing pressed and
+// the sticks centred, and the sensors are not fed: SDL on Linux drops sensor samples then too. Rumble goes on, as SDL
+// does not stop it for focus. A button or trigger held when the game is back in front does nothing until it is
+// released, like a mouse button held as the capture begins (poll_merged).
 #define PAD_POLL_NS 2000000ull
 static void pad_main(void *arg) {
     (void)arg;
@@ -1918,6 +1928,7 @@ static void pad_main(void *arg) {
     plat_mutex_unlock(&sdl_lock);
     if (!ok) return;
     int motion = 0;
+    uint8_t held[PAD_COUNT + 1] = {0};   // input_pad_pause_gate
     for (unsigned n = 0;; n++) {
         PadState s = {0};
         float a[3], g[3];
@@ -1930,12 +1941,17 @@ static void pad_main(void *arg) {
                    SDL_GetGamepadSensorData(src, SDL_SENSOR_GYRO, g, 3);
         }
         plat_mutex_unlock(&sdl_lock);
+        int paused = pad_pause && ikb_other_program();
+        input_pad_pause_gate(paused, s.pd, held, PAD_COUNT + 1);
+        if (paused) memset(s.axis, 0, sizeof s.axis);
+        if (held[PAD_ZL]) s.axis[SDL_GAMEPAD_AXIS_LEFT_TRIGGER] = 0;   // the combos and the free camera read the axis
+        if (held[PAD_ZR]) s.axis[SDL_GAMEPAD_AXIS_RIGHT_TRIGGER] = 0;
         plat_mutex_lock(&lock);
         pad_now = s;
         pad_now_on = on;
         motion = motion_want;
         plat_mutex_unlock(&lock);
-        if (have && input_motion_enabled()) {
+        if (have && !paused && input_motion_enabled()) {
             double acc[3], gyro[3];
             input_motion_axes(a, g, acc, gyro);
             motion_feed(motion_global(), acc, gyro, kern_now_ns());
