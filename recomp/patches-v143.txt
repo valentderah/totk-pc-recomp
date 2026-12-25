@@ -69,6 +69,9 @@ site cloth main 246eac 1e200940 @page:x8 bd400100 1e200940 bd0367e0 bd400500 1e2
 site cloth main 345904 1e210801 @page:x8 bd400101 1e210801 bd0117e1 bd400501 1e210801   # fmul s1, s0, s1
 site cloth main 24944c 94015e7d @page:x8 bd400104 1e240842 1e240863 94015e7d   # bl 0x2a0e40
 site cloth main 28bc98 9400546a @page:x8 bd400104 1e240842 1e240863 9400546a   # bl 0x2a0e40
+# At the cloth constraint dispatch, s0 holds this set's strength. The real-time clock shortens the force
+# integration step but the links still project once per pass per frame. Normalize only the garment links.
+site cloth main 1517b18 39468668 @call:main+3adfb50 39468668   # ldrb w8, [x19, #0x1a1]
 
 # Trampolines: the contact code scales the bounce vector by 0.1 when time object +0x28 (30 / (ratio * time scale)) is
 # over 100; compare +0x28 * +0x38 (30 / time scale) instead, the same value at 30 Hz and independent of the frame rate.

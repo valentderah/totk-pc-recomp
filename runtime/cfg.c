@@ -96,7 +96,6 @@ static const char *const known[] = {
     "BIND_ZR",
     "BLOCK_VIEWS_3D",
     "CLIMB_FIX",
-    "CLOTH_REALTIME",
     "COLOR_BRIGHTNESS",
     "COLOR_CONTRAST",
     "COLOR_GAMMA",
@@ -487,7 +486,6 @@ static const struct { const char *key, *section; } sections[] = {
     {"FRAME_QUEUE", "frame rate"},
     {"FRAME_GEN", "frame rate"},
     {"REALTIME", "frame rate"},
-    {"CLOTH_REALTIME", "frame rate"},
     {"AI_TURN_FIX", "frame rate"},
     {"HIGHFPS_FIX", "frame rate"},
     {"CLIMB_FIX", "frame rate"},
@@ -786,7 +784,6 @@ static const CfgMeta metas[] = {
     {"FRAME_GEN", "off", "off|fsr3", LIVE},   // the generator; vk_fg.cpp vk_fg_engine maps it
     {"FG_ASYNC_FLIP", "0", "0|1", RESTART},   // vk_backend.c / gfx_present.c: decouple FG flip pacing from blit submission
     {"REALTIME", "1", "0|1", RESTART},
-    {"CLOTH_REALTIME", "1", "0|1", RESTART},
     {"MODS_REBUILD", "auto", "auto|off", RESTART},
     {"MODS_WITHOUT_CODE", "0", "0|1", RESTART},   // 1: a mod is used without the code module it cannot run (mods.c)
     {"AI_TURN_FIX", "1", "0|1", RESTART},   // romfs.c: 1.2.1 Colgera turn rate
