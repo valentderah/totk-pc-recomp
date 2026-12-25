@@ -5,7 +5,7 @@
   worktree.py remove <tag> [--delete-branch] [--force]
 
 A worktree holds tracked files only. build/, generated/, refs/, toolchain/, .venv/, .venv-py314/, game/, and the local
-agent setup .claude/ and notes/ of the main checkout appear in it as junctions or symlinks, config.local.toml and
+agent setup .claude/, .agents/ and notes/ of the main checkout appear in it as junctions or symlinks, config.local.toml and
 CLAUDE.local.md as hard links. Nothing is copied.
 `remove` deletes the links first (os.rmdir / os.unlink never follow a junction), checks that none is left, and only
 then lets git delete the worktree. Stdlib only.
@@ -17,7 +17,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-LINK_DIRS = ['build', 'generated', 'refs', 'toolchain', '.venv', '.venv-py314', 'game', '.claude', 'notes']
+LINK_DIRS = ['build', 'generated', 'refs', 'toolchain', '.venv', '.venv-py314', 'game', '.claude', '.agents', 'notes']
 LINK_FILES = ['config.local.toml', 'CLAUDE.local.md']
 # Task branches start from and merge into dev; main moves only at a release.
 BASE_BRANCH = 'dev'
