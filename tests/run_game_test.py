@@ -14,6 +14,13 @@ import run_game as run  # noqa: E402
 
 
 class ProfileTest(unittest.TestCase):
+    def test_run_slots_are_exclusive(self):
+        with patch.object(run, 'SLOTS', self.folder / 'slots'), patch.object(run, 'MAX_RUNS', 2):
+            with run.take_slot() as first, run.take_slot() as second:
+                self.assertNotEqual(first.name, second.name)
+            with run.take_slot() as again:
+                self.assertEqual(again.name, first.name)
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -63,12 +70,32 @@ class ProfileTest(unittest.TestCase):
             self.assertEqual(error.exception.code, 2)
         self.assertEqual((self.profile / 'marker').read_text(), 'original profile')
 
+    @unittest.skipUnless(sys.platform == 'linux', 'Linux process names')
+    def test_busy_counts_only_live_games_and_builds(self):
+        for pid, name in enumerate((b'totk', b'ninja', b'totk_xlate', b'ninja-helper', b'\xff', None), 1):
+            process = self.folder / str(pid)
+            process.mkdir()
+            if name is not None:   # the last process exited before its name was read
+                (process / 'comm').write_bytes(name + b'\n')
+                (process / 'status').write_bytes(b'Name:\t?\nState:\tR (running)\n')
+        zombie = self.folder / '7'   # keeps its name until its parent reaps it
+        zombie.mkdir()
+        (zombie / 'comm').write_bytes(b'totk\n')
+        (zombie / 'status').write_bytes(b'Name:\ttotk\nState:\tZ (zombie)\n')
+        with patch.object(run, 'Path', return_value=self.folder):
+            self.assertEqual(run.count('totk'), 1)
+            self.assertEqual(run.count('ninja'), 1)
+            self.assertEqual(run.busy(), 2)
+
     def test_normal_run_cleans_its_copy_and_keeps_the_source(self):
-        build = self.folder / 'build'
+        build = (self.folder / 'build').resolve()   # the runner resolves it; on macOS that follows the /var link
         proc = unittest.mock.Mock()
         proc.wait.return_value = 0
         proc.poll.return_value = 0
-        with patch.object(sys, 'argv', ['run_game.py', str(build), '--seconds', '1', '--tag', 'bench-1', '--show']), \
+        with patch.object(sys, 'argv', ['run_game.py', str(build), '--seconds', '1', '--tag', 'bench-1',
+                                        '--quiet', '--load-timeout', '0']), \
+             patch.object(run, 'GPU_LOCK', self.folder / 'gpu.lock'), \
+             patch.object(run.threading, 'Thread') as thread, \
              patch.object(run, 'take_slot', return_value=None), patch.object(run, 'count', return_value=0), \
              patch.object(run.subprocess, 'Popen', return_value=proc) as launch, \
              contextlib.redirect_stdout(io.StringIO()):
@@ -77,8 +104,18 @@ class ProfileTest(unittest.TestCase):
             self.assertEqual(error.exception.code, 0)
         self.assertEqual((self.profile / 'marker').read_text(), 'original profile')
         self.assertFalse((build / 'prof-bench-1').exists())
-        self.assertIn('rc=0', (build / 'logs' / 'bench-1.log').read_text())
+        log = (build / 'logs' / 'bench-1.log').read_text()
+        self.assertIn('rc=0', log)
         launch.assert_called_once()
+        exe, ninja = ('totk', 'ninja') if sys.platform == 'linux' else ('totk.exe', 'ninja.exe')
+        self.assertEqual(launch.call_args.args[0][:3], [str(build / exe), '--profile', str(build / 'prof-bench-1')])
+        for when in ('before', 'after'):
+            self.assertIn(f'others running {when}: {exe} 0, {ninja} 0', log)
+        if sys.platform == 'win32':
+            self.assertEqual(launch.call_args.kwargs['env']['TOTK_BACKGROUND_WINDOW'], '1')
+            self.assertIs(thread.call_args.kwargs['target'], run.keep_in_background)
+        else:
+            thread.assert_not_called()
         proc.terminate.assert_not_called()
 
     def test_interrupted_wait_stops_the_owned_child_before_cleanup(self):

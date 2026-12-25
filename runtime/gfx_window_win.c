@@ -62,6 +62,10 @@ static int is_fullscreen(HWND h) { return !(GetWindowLongW(h, GWL_STYLE) & WS_OV
 
 unsigned gfx_window_dpi(void) { return (unsigned)plat_cas32(&g_dpi, 0, 0); }
 
+void gfx_window_note_dpi(unsigned dpi) {
+    if (dpi) plat_xchg32(&g_dpi, (int32_t)dpi);
+}
+
 // The outer size of a framed window whose client area is cw x ch. The frame is measured at the window's DPI, or the
 // system DPI before the window exists: plain AdjustWindowRect always takes the system DPI, which is wrong on a monitor
 // at another display scale.
@@ -149,6 +153,7 @@ void gfx_window_apply_settings(void) {
 
 
 void gfx_window_request_close(void) {
+    gfx_window_mark_user_close();
     if (g_hwnd) PostMessageW(g_hwnd, WM_CLOSE, 0, 0);
 }
 
@@ -195,10 +200,12 @@ static void refresh_rate_update(HWND h, int force) {
 
 int gfx_window_monitor_size(int *w, int *h) {
     MONITORINFO mi = {sizeof mi};
-    if (!g_hwnd || !GetMonitorInfoW(MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTOPRIMARY), &mi)) return 0;
-    *w = mi.rcMonitor.right - mi.rcMonitor.left;
-    *h = mi.rcMonitor.bottom - mi.rcMonitor.top;
-    return 1;
+    if (g_hwnd && GetMonitorInfoW(MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTOPRIMARY), &mi)) {
+        *w = mi.rcMonitor.right - mi.rcMonitor.left;
+        *h = mi.rcMonitor.bottom - mi.rcMonitor.top;
+        return 1;
+    }
+    return gfx_window_monitor_cached(w, h);
 }
 
 static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {

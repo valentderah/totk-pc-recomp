@@ -99,11 +99,14 @@ omfs`): no build step reads it, and
    .venv\Scripts\python tools\build_game.py --version <ver>
    ```
 
-   Two speedups are on by default and keep the results bit for bit: `gen.py` binds each PLT stub of a game module to
+   Two bit-identical speedups are on by default: `gen.py` binds each PLT stub of a game module to
    the function its symbol resolves to, so a call through the PLT skips `rt_dispatch` while the GOT holds that
    function (`runtime/pltdirect.h`; at boot `rt_plt_check` logs a `plt-direct:` line per module), and `build_game.py`
    compiles the generated code with `RT_FPFORM`, cheaper exact forms of the FP result check and FPCR tests
-   (`runtime/simd_fp.h`). `gen.py --no-plt-direct` and `build_game.py --no-fpform` turn them off for A/B builds.
+   (`runtime/simd_fp.h`). `build_game.py` also compiles with `RT_FPNATIVE` by default, skipping the FP result check for
+   IEEE add, sub, mul, nmul, div, abd, sqrt and madd (relying on host IEEE NaN bit patterns and round-to-nearest
+   `FPCR.RMode`, while keeping `FMINMAX`, `MULX`, `RECPS` and `RSQRTS` exact). `gen.py --no-plt-direct`,
+   `build_game.py --no-fpform` and `build_game.py --no-fpnative` turn them off for A/B builds.
 
    `--cpu v2` targets x86-64-v2 (SSE4.2, no AVX2/FMA) for older CPUs; the default `v3` needs AVX2. The v2 build links
    `runtime/fma.c`, a correctly rounded software fma the FP lowering needs, and runs slower. Inline assembly,
@@ -264,12 +267,15 @@ A change to the mods' ExeFS patches
 `.venv\Scripts\python tests\exefs_patches_test.py`, which makes its own modules and runs `gen.py` on one with a jump
 table (no game files), and `totk.exe --probe-mods`. A change to the cheat VM or the cheat opcode tables
 (`runtime/cheats.c`, `tools/cheats.py`) passes `.venv\Scripts\python tests\cheats_vm_check.py`, which runs both on
-cheats of its own with clang from PATH (`--cc` names another). A change to what a generated chunk depends on, or to
+cheats of its own with clang from PATH (`--cc` names another); one to the Cheats tab
+(`runtime/ui/cheats_tab.cpp`) passes `tests\cheats_tab_check.py` the same way. A change to what a generated chunk depends on, or to
 the lift cache of `recomp/gen.py` (`<mod>/lift_cache.json`), passes `.venv\Scripts\python tests\lift_cache_test.py`,
 which lifts a module it makes itself with and without the cache and compares the output (no game files); a new input
 of the chunk text goes into `chunk_key` with a case there. On game files, a lift with the cache into a used output
 folder and a `--no-cache` lift into an empty one give the same files apart from `manifest.json` and
-`lift_cache.json`.
+`lift_cache.json`. A change to the `poll` lines of a patch table, to their lift in `recomp/gen.py` or to `rt_loop_poll`
+(`runtime/cpu.h`) passes `.venv\Scripts\python tests\loop_poll_test.py`, which lifts a small loop of its own and runs it
+with and without a pending preempt request (no game files; clang from PATH, `CC` names another).
 
 The lifter (`recomp/`) and the CPU headers (`runtime/cpu.h`, `runtime/simd.h`) are checked against Unicorn. Every lifter
 change passes these, all run with `.venv`:
