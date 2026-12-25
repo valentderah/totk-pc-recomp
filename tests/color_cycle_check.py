@@ -25,6 +25,7 @@ void cfg_set(const char *key, const char *value) {
     config[key] = values.back().c_str();
 }
 void cfg_save() { saves++; }
+void opt_save_soon() { saves++; }
 bool cfg_from_env(const char *key) { return !strcmp(key, blocked); }
 void menu_toast(int id, int ms) { assert(ms > 0); toast = id; }
 
@@ -35,12 +36,12 @@ void check(int id, const char *b, const char *c, const char *s, const char *g) {
     const char *want[] = {b, c, s, g};
     for (int k = 0; k < 4; k++) assert(!strcmp(cfg_value(color_keys[k]), want[k]));
 }
-void press() { menu_cycle_color(); color_tick(); }
+void press() { menu_cycle_color(); tab_screen_color_tick(); }
 int main() {
     cfg_set("TOTK_COLOR_PRESET", "default");
     const char *initial[] = {"0", "100.0", "100", "1.00"};
     for (int i = 0; i < 4; i++) cfg_set(color_keys[i], initial[i]);
-    color_tick();
+    tab_screen_color_tick();
     assert(!saves);
     press(); check(1, "0", "115", "135", "0.95");
     press(); check(2, "2", "110", "115", "1");
@@ -71,7 +72,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cc', default='clang')
     args = parser.parse_args()
-    menu = (Path(__file__).resolve().parents[1] / 'runtime/ui/menu.cpp').read_text(encoding='utf-8')
+    menu = (Path(__file__).resolve().parents[1] / 'runtime/ui/tab_screen.cpp').read_text(encoding='utf-8')
     code = menu[menu.index('static const UiTextId color_names'):menu.index('static void rows_color(')]
     with tempfile.TemporaryDirectory() as tmp:
         exe = Path(tmp) / 'cycle.exe'

@@ -23,6 +23,11 @@ extern "C" {
 #endif
 
 // ---- state, any thread
+typedef enum { MENU_IN_GAME = 0, MENU_CONFIG = 1 } MenuMode;
+void menu_set_mode(MenuMode mode);
+MenuMode menu_mode(void);
+void menu_request_tab_name(const char *name);
+int menu_config_flush(void);              // finish pending folder requests and save before leaving --config
 int menu_is_open(void);
 void menu_toggle(void);                   // F1 / Esc on the keyboard, Minus+Plus on the pad
 void menu_perf_cycle(void);               // F10: the performance overlay off, fps, full
@@ -32,6 +37,7 @@ void menu_toast(int text, int ms);         // a short line (a UiTextId) at the t
 // ---- events from the window adapter, used only while the menu is open. key: an ImGuiKey; coordinates in pixels of the
 // window's client area, which is the swapchain image.
 void menu_event_key(int key, int down);
+void menu_event_text(const char *utf8);
 void menu_event_mouse_pos(float x, float y);
 void menu_event_mouse_button(int button, int down);   // 0 left, 1 right, 2 middle
 void menu_event_wheel(float dx, float dy);

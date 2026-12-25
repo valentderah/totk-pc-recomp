@@ -63,19 +63,20 @@ void audio_reverb_update(Reverb3d *s, const Reverb3dParam *p) {
 void audio_reverb_process(Reverb3d *s, float *const input[6], float *const output[6], int frames) {
     static const unsigned stereo[20]={0,0,0,1,1,1,1,0,0,0,1,1,1,0,0,0,0,1,1,1};
     static const unsigned quad[20]={0,0,0,1,1,1,1,2,2,2,1,1,1,0,0,0,0,3,3,3};
-    /* Preserve the reference's legacy surround channel ordering (L,R,BL,BR,C,LFE). */
-    static const unsigned surround[20]={4,5,0,5,0,5,1,5,1,5,1,5,1,5,2,5,2,5,2,5};
+    /* Each surround tap routes to its mapped channel and to LFE (L,R,BL,BR,C,LFE); mkw-recomp @ 521be41 (MIT). */
+    static const unsigned surround[20]={4,0,0,1,1,1,1,2,2,2,1,1,1,0,0,0,0,3,3,3};
     const int channels=s->p.channels;
     for (int k=0;k<frames;k++) {
         float dry[6],early[6]={0},fb[4],v[4],sum=0,tap=delay_tap(&s->pre,s->reflection_time);
-        for (int i=0;i<20;i++) { unsigned out=channels==1?0:channels==2?stereo[i]:channels==4?quad[i]:surround[i]; float x=delay_tap(&s->pre,s->early_time[i])*early_gains[i]; early[out]+=x; if(channels==6)early[out]+=x; }
+        for (int i=0;i<20;i++) { unsigned out=channels==1?0:channels==2?stereo[i]:channels==4?quad[i]:surround[i]; float x=delay_tap(&s->pre,s->early_time[i])*early_gains[i]; early[out]+=x; if(channels==6)early[5]+=x; }
         for (int c=0;c<channels;c++) { dry[c]=input[c][k]; sum+=dry[c]; }
         s->pre_previous=sum*s->pre_target+s->pre_previous*s->pre_gain; delay_update(&s->pre,s->pre_previous);
         for (int i=0;i<4;i++) { float x=s->fdn[i].data[s->fdn[i].read]; fb[i]=x*s->direct[i]+s->history[i]; s->history[i]=x*s->current[i]+fb[i]*s->output[i]; }
         const float feedback[4]={fb[2]+fb[1],-fb[0]-fb[3],fb[0]-fb[3],fb[1]-fb[2]};
         for (int i=0;i<4;i++) { v[i]=allpass(&s->allpass2[i],allpass(&s->allpass1[i],tap*s->late_gain+feedback[i],s->diffusion),-.9f*s->diffusion); delay_update(&s->fdn[i],v[i]); }
         for (int c=0;c<channels;c++) {
-            if(channels==6 && c==4) output[c][k]+=early[c]*s->early_gain+delay_update(&s->center,(v[2]-v[3])*.5f)+dry[c]*s->p.dry_gain;
+            /* Overwrite center channel like the other channels instead of accumulating over stale/in-place samples; mkw-recomp @ c885141 (MIT). */
+            if(channels==6 && c==4) output[c][k]=early[c]*s->early_gain+delay_update(&s->center,(v[2]-v[3])*.5f)+dry[c]*s->p.dry_gain;
             else output[c][k]=early[c]*s->early_gain+v[c==5?3:c]+dry[c]*s->p.dry_gain;
         }
         if(channels==1)output[0][k]+=v[1];
