@@ -495,7 +495,11 @@ uint32_t grass_fade_word(const Cpu *c, int *pcount, uint64_t *pix) {
     float k = GF(rt_patch_page() + 200);
     float v = GF(G64(g.grid + 0x10) + 0x14ull * ((g.cell >> 8) * G32(g.grid + 8) + (g.cell & 0xff)) + 8);
     if (!(k > 1.0f) || !(v >= 0.01f)) return 0;   // the cell the camera is in is full
-    float x = g.bk / v, drawn = fminf(1.0f - g.c + k * x, 1.0f);
+    // With a full density radius (patch set grassfloor, which leaves the stones alone) the fall-off starts that much further
+    // out, and no cell shows more blades than the max grass density
+    float dist = v, cap = 1.0f, floor_m = GF(rt_patch_page() + 204);
+    if (floor_m > 0.0f && family != GRASS_STONE) v = fmaxf(v - floor_m, 0.125f), cap = family == GRASS_BLADE ? GF(rt_patch_page() + 208) : 1.0f;
+    float x = g.bk / v, drawn = fminf(1.0f - g.c + k * x, cap);
     uint32_t code = 0, per = 3 * g.tris;
     static const uint32_t tab[2] = {GRASS_FADE_TRIS_LO, GRASS_FADE_TRIS_HI};
     while (code < 8 && (tab[code >> 2] >> 8 * (code & 3) & 0xff) != g.tris) code++;
@@ -503,20 +507,21 @@ uint32_t grass_fade_word(const Cpu *c, int *pcount, uint64_t *pix) {
         static _Atomic int said;   // also the draws of the frame the setting changes in
         if (!atomic_load_explicit(&said, memory_order_relaxed) && !atomic_exchange(&said, 1))
             rt_log("grass: fade: unexpected draw of family %d left solid: count %u, %u triangles a plant, share %.4f, own %.4f, distance %.2f",
-                   family, count, g.tris, (double)g.share, (double)drawn, (double)v);
+                   family, count, g.tris, (double)g.share, (double)drawn, (double)dist);
         return 0;
     }
     float s = 1.0f - g.c + x;
-    if (s >= 1.0f) return 0;   // all plants are solid
+    if (s >= cap) return 0;   // all plants it may show are solid
     // All plants of the cell (`all`) from those of the draw: the game rounds to whole ones, which moves no plant's rank by
     // more than one. The rounding may also leave part of a plant at the cut, which goes
     uint32_t plants = count / per, start = grass_side(&g);
     if (!plants) return *pcount = 0;
-    float all = (float)plants / drawn, reach = 0.93f * 32;   // 32 cells of 1.97 m across, the camera in the middle
-    float edge = fminf(fmaxf((reach - v) / (0.25f * reach), 0.0f), 1.0f);
+    uint32_t cells = G32(rt_patch_page() + 256);   // the grid's cells a side (grass_grid_init), 1.97 m each
+    float all = (float)plants / drawn, reach = 0.93f * (float)(cells ? cells : 32);   // the camera is in the middle
+    float edge = fminf(fmaxf((reach - dist) / (0.25f * reach), 0.0f), 1.0f);
     float wide = (k - 1.0f) * edge * x * all;
     wide = wide < 2.0f ? 2.0f : wide > 510.0f ? 510.0f : 2.0f * floorf(0.5f * wide + 0.5f);
-    float end = s * all + wide, keep = floorf(fminf(end, all) + 0.5f);
+    float end = s * all + wide, keep = floorf(fminf(end, cap * all) + 0.5f);
     if (keep < 1.0f) return *pcount = 0;
     uint32_t left = (uint32_t)keep < plants ? (uint32_t)keep : plants;
     float h = (end - (float)left + 0.5f) / wide * 64.0f;
@@ -531,7 +536,57 @@ uint32_t grass_fade_word(const Cpu *c, int *pcount, uint64_t *pix) {
 #undef G64
 #undef GF
 
+// TOTK_GRASS_FLOOR (metres, 0 to 120, live; the menu's Full density radius): cells closer than this keep their full
+// density, the grass draws' fall-off starting that much further out (patch set grassfloor, page +204).
+// TOTK_GRASS_MAX_DENSITY (percent, 0 to 100, live): the most of each cell's tufts the grass blades' draw gives (page +208,
+// the same set), so the blades within the radius, and the start of their fall-off beyond it, are no denser than that. The
+// other families keep their full density. It only acts with a radius: at 0 the set stays off and the grass is the game's.
+static void grass_floor_live(void) {
+    static unsigned seen;
+    static int read, set = -2;
+    unsigned v = cfg_version();
+    if (read && v == seen) return;
+    read = 1, seen = v;
+    if (set == -2) set = rt_patch_set("grassfloor");
+    if (set < 0) return;
+    float fl = (float)cfg_double("TOTK_GRASS_FLOOR");
+    if (!(fl >= 0.0f)) fl = 0.0f;
+    if (fl > 120.0f) fl = 120.0f;   // the big grid ends at about 119 m: no cell lies further out
+    float cap = (float)cfg_double("TOTK_GRASS_MAX_DENSITY") / 100.0f;
+    if (!(cap >= 0.0f) || cap > 1.0f) cap = 1.0f;
+    memcpy((uint8_t *)rt_patch_page() + 204, &fl, sizeof fl);
+    memcpy((uint8_t *)rt_patch_page() + 208, &cap, sizeof cap);
+    rt_patch_switch(set, fl > 0.0f);
+    rt_log("grass: floor %g m, max density %g %%", (double)fl, (double)cap * 100);
+}
+
+// TOTK_GRASS_GRID (cells per side, 32 or 128, restart; the menu's Big grass grid): the size of the near grass grids,
+// which game::grass init builds once (patch set grassgrid; its comment in recomp/patches-v143.txt lists the page words
+// filled here).
+void grass_grid_init(void) {
+    int set = rt_patch_set("grassgrid");
+    if (set < 0 || !rt_patch_page()) return;
+    const char *e = cfg_get("TOTK_GRASS_GRID");
+    uint64_t n = e && *e ? (uint64_t)cfg_double("TOTK_GRASS_GRID") : 32;
+    n = n > 32 ? 128 : 32;   // the game's grid or the big one; 144 and more build the grids but draw no near grass
+    uint64_t w[6] = {n << 32 | n, n * n * 20, n * n * 64, n * n * 112, n * n, n};
+    memcpy((uint8_t *)rt_patch_page() + 256, w, sizeof w);
+    // the moved cell queues (patch set grassgrid): the three blocks of each of the three layers, N*N entries each
+    if (n != 32) {
+        uint64_t *tab = (uint64_t *)((uint8_t *)rt_patch_page() + 400);
+        for (int layer = 0; layer < 3; layer++)
+            for (int q = 0; q < 3; q++) {
+                void *b = calloc(1, 0x10 + 4 * n * n);
+                if (!b) rt_fatal("grass: cannot allocate the cell queues");
+                tab[layer * 4 + q] = (uint64_t)(uintptr_t)b;
+            }
+    }
+    rt_patch_switch(set, n != 32);
+    rt_log("grass: grid %llu x %llu cells", (unsigned long long)n, (unsigned long long)n);
+}
+
 void frame_step_present(uint64_t display_ns, int interval) {
+    grass_floor_live();
     grass_fade_live();
     frame_limit_live();
     // Account for the step the presented frame ran with, before publishing the next one. A reset keeps

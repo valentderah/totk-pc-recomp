@@ -322,13 +322,36 @@ uint64_t res_heap_extra_bytes(void) { return ((res_heap_extra_kib() << 10) + 0x1
 // 1.4.3, times the textures' growth in area (k^2 - 1). On 1.4.3 the map already covers more than the blades reach, so
 // the set also moves the blade patches and the far grass fade rings out by sqrt(pct / 100) (res_grass_range).
 #define GRASS_HEAP_KIB 9318
-static int grass_pct(void) {
+// TOTK_GRASS_GRID (frame_rate.c grass_grid_init): the near grass grids' cells per side, 32 the game's own
+static uint64_t grass_grid_n(void) {
+    const char *e = cfg_get("TOTK_GRASS_GRID");
+    uint64_t n = e && *e ? (uint64_t)cfg_double("TOTK_GRASS_GRID") : 32;
+    return n > 32 ? 128 : 32;   // the game's grid or the big one (frame_rate.c grass_grid_init)
+}
+// A grid of N cells reaches N/32 times as far as the game's, and the blades past the map's edge read its clamped or
+// repeated border: they vanish in a square about 31 m out, cell by cell as the camera moves, and show again further on.
+// So the map's range is at least 100 * N / 32 percent, whatever TOTK_GRASS_RANGE asks. Only the map: the blade and far
+// ring distances follow the player's own grass range (grass_pct_asked, res_grass_range).
+static int grass_pct_asked(void) {
     int pct = cfg_int("TOTK_GRASS_RANGE");
     return pct < 50 ? 50 : pct > 400 ? 400 : pct;
 }
+static int grass_pct(void) {
+    int pct = cfg_int("TOTK_GRASS_RANGE"), grid = (int)(100 * grass_grid_n() / 32);
+    if (pct < grid) pct = grid;
+    return pct < 50 ? 50 : pct > 400 ? 400 : pct;
+}
+// The grid's per-cell storage comes from the same heap: without room the game stops at world load, writing through an
+// allocation that came back empty (game::grass init, main+0xa39d28 on 1.4.3). It grows like the range's textures, by
+// the heap's size times the cells' growth ((N/32)^2 - 1); the two needs add up.
+static uint64_t grass_grid_extra_kib(void) {
+    uint64_t n = grass_grid_n();
+    return (uint64_t)GRASS_HEAP_KIB * (n * n - 1024) / 1024;
+}
 uint64_t res_grass_heap_extra_kib(void) {
     int pct = grass_pct();
-    return pct > 100 ? (uint64_t)GRASS_HEAP_KIB * (uint64_t)(pct * pct - 10000) / 10000 : 0;
+    uint64_t range = pct > 100 ? (uint64_t)GRASS_HEAP_KIB * (uint64_t)(pct * pct - 10000) / 10000 : 0;
+    return range + grass_grid_extra_kib();
 }
 uint64_t res_grass_heap_extra_bytes(void) { return ((res_grass_heap_extra_kib() << 10) + 0x1fffff) & ~0x1fffffull; }
 
@@ -648,14 +671,17 @@ static void res_grass_range(void) {
     // 1.4.3: blade patch selection and the far grass fade rings divide their distances by the view's LOD factor; the
     // set multiplies that factor by page +168, so the blades reach sqrt(pct / 100) times as far (2x at 400 %). The
     // first far ring's fade-out distances are multiplied by page +172 (page +176.. for the other rings, left at 1), so
-    // that ring moves out pct / 100 times (4x at 400 %), as far as the far grass map reaches.
-    float lod = sqrtf(100.0f / (float)pct), lodv[5] = {lod, lod, 1.0f, 1.0f, 1.0f};
+    // that ring moves out pct / 100 times (4x at 400 %), as far as the far grass map reaches. These follow the grass
+    // range the player asked for, not the larger one a big grass grid needs for its map: the grid's own reach comes
+    // from its cells, and the stretch costs CPU time on every cell in range.
+    int asked = grass_pct_asked();
+    float lod = sqrtf(100.0f / (float)asked), lodv[5] = {lod, lod, 1.0f, 1.0f, 1.0f};
     if (RT_V143) memcpy(page + 168, lodv, sizeof lodv);
     rt_patch_switch(set, 1);
     if (t[1] != 128) grass_cut_px = t[1];
     rt_log("resolution: grass map %g m, textures %ux%u and %ux%u, blade distance x%.2f, first far ring x%.2f "
-           "(TOTK_GRASS_RANGE=%d)",
-           f[0], t[0], t[0], t[1], t[1], RT_V143 ? 1.0f / lod : 1.0f, RT_V143 ? 1.0f / (lod * lod) : 1.0f, pct);
+           "(TOTK_GRASS_RANGE=%d; the map at %d %%, at least what TOTK_GRASS_GRID needs)",
+           f[0], t[0], t[0], t[1], t[1], RT_V143 ? 1.0f / lod : 1.0f, RT_V143 ? 1.0f / (lod * lod) : 1.0f, asked, pct);
 }
 
 void res_init(void) {

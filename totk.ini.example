@@ -371,16 +371,30 @@
 # Blend the first two sun shadow maps over one metre to soften the moving dark band under trees.
 # 0 keeps the original shading. Set to 1 to try the blend, then restart.
 # shadow_cascade_blend = 0
-# How far around the camera grass grows, in percent of the game's (its near grass map covers 62.5 m), 50 to 400.
-# Higher keeps the grass in meadows further out instead of growing it in a short way in front of you, and draws more of
-# it; the grass map's textures grow with it, so its detail per metre stays the game's, and the grass heap grows by about
-# 9 MiB times (percent / 100)^2 - 1. Lower draws less grass. On game version 1.4.3 it also moves where grass blades
-# pop in: blades reach sqrt(percent / 100) times as far (twice as far at 400), and high values draw more far grass,
-# which costs CPU and GPU time. Read at start.
+# Far grass distance (menu): how far around the camera grass grows, in percent of the game's (its near grass map covers
+# 62.5 m), 50 to 400. Higher keeps the grass in meadows further out instead of growing it in a short way in front of
+# you, and draws more of it; the grass map's textures grow with it, so its detail per metre stays the game's, and the
+# grass heap grows by about 9 MiB times (percent / 100)^2 - 1. Lower draws less grass. On game version 1.4.3 it also
+# moves where grass blades pop in: blades reach sqrt(percent / 100) times as far (twice as far at 400), and high values
+# draw more far grass, which costs CPU and GPU time. With grass_grid = 128 the map is at least 400 % whatever this says;
+# the blade and far grass distances still follow it. Read at start.
 # grass_range = 100
 # 1 fades near grass, flowers and small stones in as you get closer; in the game they pop in. They start to appear up to
 # twice as far away, and are solid where the game would first draw them. Game version 1.4.3 only. Applies at once.
 # grass_fade = 0
+# Increased grass grid size (menu, game version 1.4.3): the near grass grid, 32 (the game's, about 31 m) or 128 cells a
+# side (about 119 m). The grass heap and the grass map grow to fit it. On its own it shows little, as the game thins
+# the grass out within about 27 m: use it with grass_floor. Costs about 3 % fps while moving. Read at start.
+# grass_grid = 32
+# Full density radius (menu, game version 1.4.3), in metres, 0 to 120: grass blades, flowers and turf nearer than this
+# keep their full density, and their fall-off starts this far out, so the grass near you no longer pops in and out as
+# you move. Stones, fallen leaves and ground cover keep the game's fall-off. Beyond 31 m it needs grass_grid = 128.
+# 80 m with the big grid costs about 15 % fps while moving through tall grass (CPU time). 0 is the game's.
+# grass_floor = 0
+# Max grass density (menu, game version 1.4.3), in percent of the game's, 0 to 100: the most grass blades drawn inside
+# the full density radius (and where their fall-off starts beyond it). Flowers and turf keep their full density. Only acts
+# with grass_floor above 0. 50 is close to what the game shows at a medium distance; lower values save GPU time.
+# grass_max_density = 50
 # Draw distance for static scenery (terrain props, trees, rocks, ruins, caves): scales the display and load radii
 # (1.20x, 1.35x, 1.50x) and widens the LOD middle band (50 -> 60, 70, 80 m). Display radius capped at 1000 m;
 # load radius at least 20 m beyond display and capped at 1050 m. To avoid Panic Blood Moons with high grass range

@@ -366,6 +366,7 @@ uint32_t grass_fade_word(const Cpu *c, int *count, uint64_t *indices);
 // The triangles of a plant a fade word may name, its 3 bit code picking a byte: 1, 2, 4, 8, 20, 3, 6, 16
 #define GRASS_FADE_TRIS_LO 0x08040201u
 #define GRASS_FADE_TRIS_HI 0x10060314u
+void grass_grid_init(void);                                // frame_rate.c: fills the grass grid size on the patch page
 void rt_patches_init(void);                                // after ldr_load: switches from the environment, the patch
                                                            // page committed; logs the sets
 int rt_patch_set(const char *name);                        // index of a set of generated patches.h, -1 if absent
