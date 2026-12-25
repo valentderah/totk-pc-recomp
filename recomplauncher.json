@@ -13,7 +13,7 @@
     },
     {
       "id": "update",
-      "label": "Its update 1.4.3, 1.2.1 or 1.1.0 as NSP or NSZ (1.4.3 is the one most players use)",
+      "label": "Its update 1.4.3, 1.2.1, 1.1.1 or 1.1.0 as NSP or NSZ (1.4.3 is the one most players use)",
       "role": "update",
       "formats": [{ "type": "file", "extensions": ["nsp", "nsz"], "requires": ["keys"] }],
       "check": { "ids": ["0100F2C0115B6800"] }
