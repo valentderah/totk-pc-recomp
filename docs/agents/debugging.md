@@ -40,7 +40,9 @@ cheap steps decide as much as they can before the game starts. Each step ends on
 - **A crash that looks like a race.** Try the save first: some saves crash the same way on a real Switch.
 - **A change to the crash report** (`crash_handler` in `runtime/main.c`): `totk.exe --probe-crash-host`,
   `--probe-crash-race`, `--probe-crash-call` and `--probe-crash-null` fault on purpose in our code, in two threads at
-  once, in a DLL and at address 0.
+  once, in a DLL and at address 0. The report ends with one `crash:` line that repeats the fault (module+offset,
+  address, lifted function, link register), so the tail of a log that a player pastes still names it;
+  `python tests\crash_report_check.py build\<dir>\totk.exe` checks that on the four probes.
 - **Theories about locks and threads.** Read the game's own protocol in Ghidra before running anything. Ten runs on
   lock theories once went where one read of the game's double-buffer code would have narrowed it.
 - **Numbers from a fast machine.** A change neutral on a fast desktop can matter on a weak laptop or the Steam Deck,

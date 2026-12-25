@@ -221,12 +221,7 @@ def runtime_lib(out, llvm, sysroot, pgo):
              '--version', version, '--gen', MAIN_ROOT / 'generated' / version, '--out', build,
              *(['--pgo', newest[0][1]] if newest else [])])
         shutil.copy2(build / 'libtotkrt.a', rt / name)
-    for p in sorted((ROOT / 'runtime').rglob('*')):
-        if p.suffix in mr.RUNTIME_SUFFIXES and p.is_file():
-            (rt / p.relative_to(ROOT / 'runtime')).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(p, rt / p.relative_to(ROOT / 'runtime'))
-    for name in build_game.INSTALL_SIDE:
-        shutil.copy2(ROOT / 'runtime' / name, rt / name)
+    mr.copy_runtime_sources(rt)
     from PIL import Image   # Tk loads no .ico off Windows: the window and the AppImage take a PNG
     with Image.open(ROOT / 'runtime' / 'totk.ico') as ico:
         ico.size = max(ico.ico.sizes())
@@ -247,6 +242,7 @@ def used_sysroot_files(out, llvm, sysroot, rtlib_build):
     cc = [llvm / 'bin' / 'clang', '--target=x86_64-linux-gnu', f'--sysroot={sysroot}', '-I', out / 'runtime',
           '-I', out / 'runtime' / 'deps' / 'include', '-I', CHECK / 'rtlib']
     for i, src in enumerate([*(out / 'runtime' / n for n in sorted(build_game.INSTALL_SIDE)),
+                             out / 'runtime' / build_game.CONFIG_SOURCE,
                              ROOT / 'installer' / 'hostcheck.c']):
         # romfs.c needs the per-install romfs_config.h: whatever it reads up to there still lands in the .d file
         subprocess.run([str(c) for c in [*cc, '-fsyntax-only', '-MD', '-MF', probe / f'{i}.d', src]],
