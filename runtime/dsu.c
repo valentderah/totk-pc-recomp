@@ -217,6 +217,8 @@ static bool dsu_decode(const uint8_t* p, size_t n, DsuPacket* out) {
     return true;
 }
 
+static unsigned dsu_dropped;   // samples dropped since the last log line
+
 static void handle_data_packet(DsuClientState* state, const DsuPacket* packet) {
     if (state->slot < 0 && packet->state == 2 && packet->model == 2 && packet->slot == 0) {
         // only accept slot 0
@@ -243,16 +245,32 @@ static void handle_data_packet(DsuClientState* state, const DsuPacket* packet) {
     }
 
     if (packet->timestamp <= state->last_timestamp) {
-        return;
+        // A server that started again counts its microseconds from zero: a packet more than a second behind the last
+        // one is its first, not a late one (motion_feed_ts takes a step back in time as a gap).
+        if (state->last_timestamp - packet->timestamp < 1000000) return;
+        rt_log("dsu: the server's clock started again.");
+        state->sample_count = 0;
     }
 
     state->last_timestamp = packet->timestamp;
     state->last_received_ns = kern_now_ns();
     memcpy(state->acc, packet->acc, sizeof(state->acc));
     memcpy(state->gyro, packet->gyro, sizeof(state->gyro));
+
+    if (state->sample_count == DSU_MAX_SAMPLES) {
+        // keep the newest: drop the oldest
+        memmove(state->samples, state->samples + 1, (DSU_MAX_SAMPLES - 1) * sizeof(state->samples[0]));
+        state->sample_count--;
+        dsu_dropped++;
+    }
+    DsuSample* sample = &state->samples[state->sample_count++];
+    sample->timestamp = packet->timestamp;
+    memcpy(sample->acc, packet->acc, sizeof(sample->acc));
+    memcpy(sample->gyro, packet->gyro, sizeof(sample->gyro));
 }
 
 void dsu_process_incoming_packets(socket_t sock, DsuClientState* state) {
+    state->sample_count = 0;
     if (state->slot == 0 && kern_now_ns() - state->last_received_ns >= 2e9) {
         rt_log("dsu: motion receive timeout.");
         state->slot = -1;
@@ -286,5 +304,13 @@ void dsu_process_incoming_packets(socket_t sock, DsuClientState* state) {
         if (packet.type == DSU_TYPE_DATA) {
             handle_data_packet(state, &packet);
         }
+    }
+
+    static uint64_t last_drop_log;
+    uint64_t now = kern_now_ns();
+    if (dsu_dropped && now - last_drop_log >= 5000000000ULL) {
+        rt_logf("dsu: %u motion packets dropped (more than %d in one poll)\n", dsu_dropped, DSU_MAX_SAMPLES);
+        dsu_dropped = 0;
+        last_drop_log = now;
     }
 }

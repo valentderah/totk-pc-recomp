@@ -1556,7 +1556,6 @@ static void dsu_motion_poll(void) {
 
     DsuClientState state = { .slot = -1 };
     uint64_t last_request_time = 0;
-    uint64_t last_fed_ts = 0;
 
     while (strcmp(get_motion_mode(), "dsu") == 0) {
         plat_wait_ns(4000000);
@@ -1593,13 +1592,13 @@ static void dsu_motion_poll(void) {
         plat_mutex_unlock(&lock);
 
 
-        // It's possible that state wasn't updated because we are faster than the DSU server.
-        // We don't want to feed duplicated data. We can check if the state is new with its timestamp.
-        if (state.last_timestamp != last_fed_ts) {
-            last_fed_ts = state.last_timestamp;
+        // Feed every packet received since the last poll, in order, each with its own timestamp: a server can send
+        // several at once, and the fusion integrates the gaps between their timestamps.
+        for (int i = 0; i < state.sample_count; i++) {
+            const DsuSample *sample = &state.samples[i];
             double acc[3], gyro[3];
-            dsu_axes(state.acc, state.gyro, acc, gyro);
-            motion_feed_ts(motion_global(), acc, gyro, kern_now_ns(), state.last_timestamp * 1000);
+            dsu_axes(sample->acc, sample->gyro, acc, gyro);
+            motion_feed_ts(motion_global(), acc, gyro, kern_now_ns(), sample->timestamp * 1000);
         }
     }
 

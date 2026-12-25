@@ -329,7 +329,7 @@ void motion_feed_ts(MotionFusion *m, const double acc[3], const double gyro_raw[
     int ended = 0, timed_out = 0, samples = 0, settled = 0;
     uint64_t started = 0;
     plat_mutex_lock(&m->lock);
-    double dt = m->last_sensor_ts && now > m->last_kern_time ? (double)(ts - m->last_sensor_ts) / 1e9 : 0.004;
+    double dt = m->last_sensor_ts && now >= m->last_kern_time ? (double)(ts - m->last_sensor_ts) / 1e9 : 0.004;
     if (dt > 0.05) {   // a gap (no controller, sensors were off): no integration and no rest across it
         dt = 0.004;
         m->rest_s = 0;

@@ -23,6 +23,15 @@
     #define INVALID_SOCKET (-1)
 #endif
 
+// Most motion packets one dsu_process_incoming_packets call hands back; when more arrive, the oldest are dropped.
+#define DSU_MAX_SAMPLES 16
+
+typedef struct {
+    uint64_t timestamp;   // microseconds, as the server sends it
+    double acc[3];
+    double gyro[3];
+} DsuSample;
+
 typedef struct {
     int slot;
     uint32_t server_id;
@@ -31,6 +40,10 @@ typedef struct {
     uint64_t last_received_ns;
     double acc[3];
     double gyro[3];
+    // Every new packet accepted by the last dsu_process_incoming_packets call, oldest first. A server may send
+    // several packets at the same instant, so feeding only acc/gyro above would skip samples.
+    DsuSample samples[DSU_MAX_SAMPLES];
+    int sample_count;
 } DsuClientState;
 
 void dsu_close(socket_t* sock);
