@@ -295,6 +295,7 @@ static int g_failed_flag() { return g_failed.load(std::memory_order_relaxed); }
 static int g_vk_ok;               // back end initialised for g_vk_fmt
 static VkFormat g_vk_fmt;
 static float g_font_scale;        // the scale of the uploaded font atlas; 0 when none is uploaded
+static ImFont *g_title_font;      // native-size font for the header title (UI_MENU_TITLE)
 static char g_font_lang[16];      // the menu language whose system font the atlas merged first (menu_text_lang)
 static float g_style_scale;       // the scale the style was last sized for
 static ImGuiStyle g_base_style;   // the menu's style at 1080 lines
@@ -352,6 +353,8 @@ static void style_init(ImGuiStyle &s) {
     c[ImGuiCol_SliderGrab] = gold_soft;
     c[ImGuiCol_SliderGrabActive] = gold;
     c[ImGuiCol_TextSelectedBg] = ImVec4(0.86f, 0.72f, 0.42f, 0.30f);
+    c[ImGuiCol_PlotLines] = gold;
+    c[ImGuiCol_PlotLinesHovered] = ImVec4(0.95f, 0.84f, 0.56f, 1.0f);
 }
 
 static void make_context(void) {
@@ -371,6 +374,7 @@ static void vk_down(void) {
     ImGui_ImplVulkan_Shutdown();
     g_vk_ok = 0;
     g_font_scale = 0;
+    g_title_font = nullptr;
 }
 
 static int vk_up(const MenuTarget *t) {
@@ -461,6 +465,7 @@ static int fonts_up(float scale) {
     enum { N = sizeof kCjk / sizeof *kCjk };
     ImFontAtlas *fa = ImGui::GetIO().Fonts;
     fa->Clear();
+    g_title_font = nullptr;
     // A whole pixel size. stb_truetype lays a glyph out at the size it is handed, and 26 * (1440 / 1080) = 34.67 puts
     // every horizontal stem on a 0.67 pixel edge, which draws as a thin, washed-out line: on a 1440-line window with a
     // 125% display (the usual 2K desktop) the whole menu reads light and fuzzy. Rounded, the stems keep their weight
@@ -471,6 +476,7 @@ static int fonts_up(float scale) {
     fc.FontDataOwnedByAtlas = false;
     fa->AddFontFromMemoryTTF((void *)roboto_ttf, (int)sizeof roboto_ttf, px, &fc, kRanges);
     uint8_t *data[N] = {};
+    uint64_t sizes[N] = {};
     ImVector<ImWchar> ranges[N];
     // The menu's own language first: Dear ImGui keeps the glyph that reached the atlas first ("Don't overwrite existing
     // glyphs", imgui_draw.cpp). Japanese merged first drew every code point the Japanese and the Simplified Chinese
@@ -496,6 +502,7 @@ static int fonts_up(float scale) {
             continue;
         }
         merged++;
+        sizes[i] = size;
         ImFontGlyphRangesBuilder b;
         b.AddText(ui_text_in("en", kCjk[i].name));
         ui_text_visit(kCjk[i].lang, add_row_glyphs, &b);
@@ -513,6 +520,26 @@ static int fonts_up(float scale) {
         mc.MergeMode = true;
         mc.FontDataOwnedByAtlas = false;
         fa->AddFontFromMemoryTTF(data[i], (int)size, px, &mc, ranges[i].Data);
+    }
+    // Native-size header title font so UI_MENU_TITLE is not upscaled from the 26 px body font.
+    const float title_px = floorf(26.0f * 1.45f * scale + 0.5f);
+    ImVector<ImWchar> title_ranges;
+    {
+        ImFontGlyphRangesBuilder tb;
+        tb.AddText(menu_text(UI_MENU_TITLE));
+        tb.BuildRanges(&title_ranges);
+    }
+    ImFontConfig tfc;
+    tfc.FontDataOwnedByAtlas = false;
+    g_title_font = fa->AddFontFromMemoryTTF((void *)roboto_ttf, (int)sizeof roboto_ttf, title_px, &tfc,
+                                            title_ranges.Data);
+    for (int i = 0; i < N; i++) {
+        if (!strcmp(kCjk[i].lang, lang) && data[i]) {
+            ImFontConfig tmc;
+            tmc.MergeMode = true;
+            tmc.FontDataOwnedByAtlas = false;
+            fa->AddFontFromMemoryTTF(data[i], (int)sizes[i], title_px, &tmc, title_ranges.Data);
+        }
     }
     vk_queue_lock();   // the upload submits on the queue and waits for it
     int ok = ImGui_ImplVulkan_CreateFontsTexture();
@@ -1026,7 +1053,6 @@ static void layout_menu(uint32_t w, uint32_t h, float scale, const updates::Stat
     snprintf(version, sizeof version, menu_text(UI_MENU_VERSION), rt_port_version, game);
     float ver_w = ImGui::CalcTextSize(version).x;
     const char *title = menu_text(UI_MENU_TITLE);
-    float title_w = ImGui::CalcTextSize(title).x;
     float win_inner = ImGui::GetContentRegionAvail().x;
 
     // Compute sidebar width before header and footer so search aligns with middlebar and Reset matches sidebar
@@ -1044,9 +1070,11 @@ static void layout_menu(uint32_t w, uint32_t h, float scale, const updates::Stat
     ImVec2 hdr_p = ImGui::GetCursorScreenPos();
     float hdr_h = ImGui::GetFrameHeight();
     float fs = ImGui::GetFontSize();
-    float title_fs = fmaxf(fs, fminf(fs * 1.45f, fs * (sidebar_w - 6 * scale) / fmaxf(1.0f, title_w)));
-    ImGui::GetWindowDrawList()->AddText(ImGui::GetFont(), title_fs,
-                                        ImVec2(hdr_p.x, hdr_p.y + (hdr_h - title_fs) * 0.5f),
+    ImFont *tf = g_title_font ? g_title_font : ImGui::GetFont();
+    float tf_w = tf->CalcTextSizeA(tf->FontSize, FLT_MAX, 0, title).x;
+    float title_fs = fmaxf(fs, fminf(tf->FontSize, tf->FontSize * (sidebar_w - 6 * scale) / fmaxf(1.0f, tf_w)));
+    ImGui::GetWindowDrawList()->AddText(tf, title_fs,
+                                        ImVec2(floorf(hdr_p.x + 0.5f), floorf(hdr_p.y + (hdr_h - title_fs) * 0.5f + 0.5f)),
                                         IM_COL32(220, 184, 108, 255), title);
     ImGui::Dummy(ImVec2(sidebar_w, hdr_h));
 
@@ -1584,21 +1612,40 @@ static void perf_picture(const MenuTarget *t, const ImVec4 &c) {
     ImGui::EndTable();
 }
 
+static void perf_divider(float scale) {
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    float avail = ImGui::GetContentRegionAvail().x;
+    float h = 14 * scale;
+    ImGui::Dummy(ImVec2(0, h));
+    float x0 = p.x, x1 = p.x + avail, cx = (x0 + x1) * 0.5f, cy = p.y + h * 0.5f;
+    float r = 3.0f * scale, gap = r + 6 * scale;
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    dl->AddQuadFilled(ImVec2(cx, cy - r), ImVec2(cx + r, cy), ImVec2(cx, cy + r), ImVec2(cx - r, cy),
+                      IM_COL32(220, 184, 108, 220));
+    if (cx - gap > x0) {
+        dl->AddLine(ImVec2(x0, cy), ImVec2(cx - gap, cy), IM_COL32(220, 184, 108, 95), 1.0f);
+        dl->AddLine(ImVec2(cx + gap, cy), ImVec2(x1, cy), IM_COL32(220, 184, 108, 95), 1.0f);
+    }
+}
+
 static void perf_full_draw(const MenuTarget *t, float scale) {
     float w = (float)t->width;
     PerfStats s;
     perfmon_snapshot(&s);
     ImGui::SetNextWindowPos(ImVec2(w - 12 * scale, 12 * scale), ImGuiCond_Always, ImVec2(1, 0));
-    ImGui::SetNextWindowBgAlpha(0.6f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 10.0f * scale);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16 * scale, 16 * scale));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(10 * scale, 6 * scale));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.24f, 0.24f, 0.23f, 0.85f));
     ImGui::Begin("##perf", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
                                         ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav |
                                         ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoSavedSettings);
     // under the menu while it is open (the settings stay readable), else over everything
     if (g_open.load(std::memory_order_relaxed)) ImGui::BringWindowToDisplayBack(ImGui::GetCurrentWindow());
     else ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
-    ImGui::SetWindowFontScale(0.72f);
-    const ImVec4 gpu_c(0.55f, 0.83f, 0.31f, 1), cpu_c(0.18f, 0.59f, 0.80f, 1), ram_c(0.80f, 0.45f, 0.70f, 1),
-        fps_c(0.95f, 0.95f, 0.95f, 1), wait_c(0.93f, 0.76f, 0.33f, 1), pic_c(0.62f, 0.70f, 0.95f, 1);
+    ImGui::SetWindowFontScale(0.80f);
+    const ImVec4 label_c(0.68f, 0.67f, 0.64f, 1.0f), gold_c(0.86f, 0.72f, 0.42f, 1.0f);
     // the port version and the game update first, so a screenshot in a bug report carries both; formatted once per
     // menu language
     static char ver[96];
@@ -1609,7 +1656,10 @@ static void perf_full_draw(const MenuTarget *t, float scale) {
         snprintf(game, sizeof game, "%d.%d.%d", rt_game_version / 100, rt_game_version / 10 % 10, rt_game_version % 10);
         snprintf(ver, sizeof ver, ver_fmt, rt_port_version, game);
     }
-    ImGui::TextDisabled("%s", ver);
+    ImGui::TextColored(ImVec4(0.88f, 0.87f, 0.83f, 1.0f), "%s", ver);
+    ImGui::SetWindowFontScale(0.72f);
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 6 * scale);
+    perf_divider(scale);
     if (ImGui::BeginTable("##perft", 4, ImGuiTableFlags_SizingFixedFit)) {
         static const UiTextId labels[] = {UI_MENU_OV_GPU, UI_MENU_OV_VRAM, UI_MENU_OV_CPU, UI_MENU_OV_RAM,
                                           UI_MENU_OV_FPS_LABEL, UI_MENU_OV_FRAME_LABEL};
@@ -1623,62 +1673,72 @@ static void perf_full_draw(const MenuTarget *t, float scale) {
         perf_column("##c1", c1, 4);
         perf_column("##c2", c2, 4);
         perf_column("##c3", c3, 5);
-        perf_label(UI_MENU_OV_GPU, gpu_c);
+        perf_label(UI_MENU_OV_GPU, label_c);
         perf_cell(UI_MENU_OV_FMT_PCT, s.gpu_pct);
         perf_cell(UI_MENU_OV_FMT_TEMP, s.gpu_temp_c);
         perf_cell(UI_MENU_OV_FMT_POWER, s.gpu_power_w);
-        perf_label(UI_MENU_OV_VRAM, gpu_c);
+        perf_label(UI_MENU_OV_VRAM, label_c);
         perf_cell(UI_MENU_OV_FMT_GB, perf_gb(s.vram_used_mb));
         perf_cell(UI_MENU_OV_FMT_GB_OF, perf_gb(s.vram_total_mb));
         perf_cell(UI_MENU_OV_FMT_MHZ, s.gpu_clock_mhz);
-        perf_label(UI_MENU_OV_CPU, cpu_c);
+        perf_label(UI_MENU_OV_CPU, label_c);
         perf_cell(UI_MENU_OV_FMT_PCT, s.cpu_total_pct);
         perf_cell(UI_MENU_OV_FMT_TEMP, s.cpu_temp_c);
         perf_cell(UI_MENU_OV_GAME_PCT, s.cpu_game_pct);
-        perf_label(UI_MENU_OV_RAM, ram_c);
+        perf_label(UI_MENU_OV_RAM, label_c);
         perf_cell(UI_MENU_OV_FMT_GB, perf_gb(s.ram_used_mb));
         perf_cell(UI_MENU_OV_FMT_GB_OF, perf_gb(s.ram_total_mb));
         perf_cell(UI_MENU_OV_GAME_GB, perf_gb(s.ram_game_mb));
         ImGui::TableNextRow(ImGuiTableRowFlags_None, 6 * scale);   // a gap between the machine and the frames
         // the frames: the rate over the last second with the lows over the last ten seconds, then the frame times
-        perf_label(UI_MENU_OV_FPS_LABEL, fps_c);
+        perf_label(UI_MENU_OV_FPS_LABEL, gold_c);
         perf_cell(UI_MENU_OV_FMT_FPS, s.fps);
         perf_cell(UI_MENU_OV_LOW1, s.low1_fps);
         perf_cell(UI_MENU_OV_LOW01, s.low01_fps);
-        perf_label(UI_MENU_OV_FRAME_LABEL, fps_c);
+        perf_label(UI_MENU_OV_FRAME_LABEL, gold_c);
         perf_cell(UI_MENU_OV_FRAME_MS, s.frame_ms_avg);
         perf_cell(UI_MENU_OV_MAX_MS, s.frame_ms_max);
         ImGui::TableNextColumn();
         ImGui::EndTable();
     }
     float top = s.frame_ms_max > 50 ? s.frame_ms_max : 50;
+    ImGui::Dummy(ImVec2(0, 2 * scale));
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.12f, 0.115f, 0.105f, 0.30f));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.28f, 0.27f, 0.25f, 0.55f));
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f * scale);
     // as wide as the panel the tables size; the plot does not count toward that width, so the panel can still shrink
     ImGuiWindow *win = ImGui::GetCurrentWindow();
     float max_x = win->DC.CursorMaxPos.x;
     ImGui::PlotLines("##ft", s.frame_ms, PERF_HISTORY, 0, nullptr, 0, top, ImVec2(-FLT_MIN, 48 * scale));
     win->DC.CursorMaxPos.x = max_x;
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor(2);
+    ImGui::Dummy(ImVec2(0, 2 * scale));
     // per frame, averaged over the last half second; the labels' column stretches, so the numbers end at the panel's
     // right edge, and the table still asks for no more than its widest label and number
     if (ImGui::BeginTable("##perfw", 2, ImGuiTableFlags_SizingFixedFit)) {
         static const PerfCol c1[] = {{UI_MENU_OV_FMT_MS, 888.88f}, {UI_MENU_OV_PER_FRAME, 888.8f}};
         ImGui::TableSetupColumn("##w0", ImGuiTableColumnFlags_WidthStretch);
         perf_column("##w1", c1, 2);
-        perf_label(UI_MENU_OV_REPLAY, wait_c);
+        perf_label(UI_MENU_OV_REPLAY, label_c);
         perf_cell(UI_MENU_OV_FMT_MS, s.replay_ms);
-        perf_label(UI_MENU_OV_GPU_TIME, wait_c);
+        perf_label(UI_MENU_OV_GPU_TIME, label_c);
         perf_cell(UI_MENU_OV_FMT_MS, s.gpu_ms);
-        perf_label(UI_MENU_OV_PIPE_WAIT, wait_c);
+        perf_label(UI_MENU_OV_PIPE_WAIT, label_c);
         perf_cell(UI_MENU_OV_FMT_MS, s.pipe_wait_ms);
-        perf_label(UI_MENU_OV_SHADER_WAIT, wait_c);
+        perf_label(UI_MENU_OV_SHADER_WAIT, label_c);
         perf_cell(UI_MENU_OV_FMT_MS, s.xlate_ms);
-        perf_label(UI_MENU_OV_TEX_UPLOADS, wait_c);
+        perf_label(UI_MENU_OV_TEX_UPLOADS, label_c);
         perf_cell(UI_MENU_OV_PER_FRAME, s.tex_uploads);
         ImGui::EndTable();
     }
-    perf_picture(t, pic_c);
+    ImGui::Dummy(ImVec2(0, 4 * scale));
+    perf_picture(t, label_c);
     if (s.gpu_name[0]) ImGui::TextDisabled("%s", s.gpu_name);
     if (s.cpu_name[0]) ImGui::TextDisabled("%s", s.cpu_name);
     ImGui::End();
+    ImGui::PopStyleColor(1);
+    ImGui::PopStyleVar(4);
 }
 
 static void perf_draw(const MenuTarget *t, float scale) {
@@ -1688,10 +1748,12 @@ static void perf_draw(const MenuTarget *t, float scale) {
     // with the menu open: under its window, over the dimming layout_menu drew before
     ImDrawList *dl = g_open.load(std::memory_order_relaxed) ? ImGui::GetBackgroundDrawList() : ImGui::GetForegroundDrawList();
     ImVec2 sz = ImGui::CalcTextSize(g_perf_text);
-    float pad = 6 * scale;
-    ImVec2 p(w - 12 * scale - sz.x - pad * 2, 12 * scale);   // the top right corner: the game's HUD leaves it empty
-    dl->AddRectFilled(p, ImVec2(p.x + sz.x + pad * 2, p.y + sz.y + pad * 2), IM_COL32(0, 0, 0, 150), 4 * scale);
-    dl->AddText(ImVec2(p.x + pad, p.y + pad), IM_COL32(255, 255, 255, 235), g_perf_text);
+    float pad_x = 10 * scale, pad_y = 6 * scale, r = 8 * scale;
+    ImVec2 p(w - 12 * scale - sz.x - pad_x * 2, 12 * scale);   // the top right corner: the game's HUD leaves it empty
+    ImVec2 q(p.x + sz.x + pad_x * 2, p.y + sz.y + pad_y * 2);
+    dl->AddRectFilled(p, q, IM_COL32(18, 17, 16, 245), r);
+    dl->AddRect(p, q, IM_COL32(61, 61, 59, 217), r, 0, 1.0f);
+    dl->AddText(ImVec2(p.x + pad_x, p.y + pad_y), IM_COL32(242, 240, 232, 255), g_perf_text);
 }
 
 // ---- a toast: one short line of ui_text at the top centre of the picture, over the game, for a few seconds and fading
