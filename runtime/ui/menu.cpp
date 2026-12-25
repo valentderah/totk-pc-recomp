@@ -300,6 +300,8 @@ static char g_font_lang[16];      // the menu language whose system font the atl
 static float g_style_scale;       // the scale the style was last sized for
 static ImGuiStyle g_base_style;   // the menu's style at 1080 lines
 static uint64_t g_last_ns;
+static bool g_drawn;              // the last laid-out frame was drawn: there was memory for it
+static float g_undrawn_s;         // how long the open menu has not been drawn
 static uint64_t g_cost_ns, g_cost_frames;   // CPU time of layout and recording while open, logged per 600 frames
 
 // Sizes are tuned for 1080 lines and follow the window's height. Under 720 lines at 100% display scale they stay at the
@@ -1880,6 +1882,7 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
     ImGuiIO &io = ImGui::GetIO();
     int reset = g_reset.exchange(0);
     if (reset) {
+        g_drawn = true;
         io.ClearInputKeys();
         io.ClearInputMouse();
         osk_cancel();
@@ -1893,6 +1896,16 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
     double dt = g_last_ns ? (t0 - g_last_ns) / 1e9 : 1 / 60.0;
     io.DeltaTime = (float)(dt < 1e-4 ? 1e-4 : dt > 0.1 ? 0.1 : dt);
     g_last_ns = t0;
+    // An open menu takes the game's input, also when there is no memory to draw it. Memory often comes back within a few
+    // frames (oom.c), so it closes only after a second. An update install keeps it open, and --config has no game behind it.
+    g_undrawn_s = g_drawn ? 0 : g_undrawn_s + io.DeltaTime;
+    if (open && !is_cfg && !g_installing.load() && g_undrawn_s >= 1) {
+        rt_log("menu: no memory to draw it for a second; closed");
+        g_test.page = -1;
+        set_open(0);
+        return 0;
+    }
+    g_drawn = false;   // until menu_overlay_draw
     if (!open) {   // the overlay alone: no input reaches ImGui
     } else if (g_test.page < 0) {
         drain_events(io);
@@ -1938,7 +1951,7 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
 
 extern "C" void menu_overlay_draw(VkCommandBuffer cb) {
     uint64_t t0 = plat_now_ns();
-    ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cb);
+    g_drawn = ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cb);
     g_cost_ns += plat_now_ns() - t0;
     if (++g_cost_frames == 600) {
         rt_log("menu: %.3f ms CPU per open frame (layout and recording, mean of 600)", g_cost_ns / 600 / 1e6);
