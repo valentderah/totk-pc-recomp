@@ -156,7 +156,11 @@ static int remove_tree(const char *path) {
     int bad = 0;
     if (kind == PLAT_FS_DIR) {
         Listing l;
-        list_dir(path, &l);
+        if (list_dir(path, &l)) {
+            remove_note(path);
+            listing_free(l.e, l.n);
+            return -1;
+        }
         for (int i = 0; i < l.n; i++) {
             char *child = join(path, l.e[i].name);
             bad |= remove_tree(child);
@@ -310,7 +314,10 @@ static int copy_tree(const char *src, const char *dst, const char *base, int dur
                      uint64_t *bytes) {
     if (plat_fs_mkdir(dst)) return -1;
     Listing l;
-    if (list_dir(src, &l)) return -1;
+    if (list_dir(src, &l)) {
+        listing_free(l.e, l.n);
+        return -1;
+    }
     int bad = 0;
     for (int i = 0; i < l.n && !bad; i++) {
         if (l.e[i].kind == PLAT_FS_LINK) continue;
@@ -407,10 +414,15 @@ static int backup_cmp(const void *a, const void *b) {
 
 // A restored archive can contain more than 64 backups. Include every valid name when picking the newest
 // and pruning, regardless of the order the filesystem returns them in.
+// An incomplete listing returns NULL: rotation must neither choose a name nor prune from it.
 typedef char BackupName[48];
 static BackupName *backup_names(int *count) {
     Listing l;
-    list_dir(backup_root, &l);
+    if (list_dir(backup_root, &l)) {
+        listing_free(l.e, l.n);
+        *count = -1;
+        return NULL;
+    }
     BackupName *names = calloc((size_t)l.n + 1, sizeof *names);
     need(names != NULL, "save backup names");
     int n = 0;
@@ -430,6 +442,10 @@ static void rotate_backup(void) {
     if (!exists(old_root)) return;
     int n;
     BackupName *names = backup_names(&n);
+    if (!names) {
+        rt_log("fs: cannot list save-backup; the replaced save stays in save-tx/old for a later retry");
+        return;
+    }
     uint64_t ns = plat_unix_time_ns();
     struct tm t;
     plat_gmtime((int64_t)(ns / 1000000000u), &t);
@@ -448,6 +464,10 @@ static void rotate_backup(void) {
     free(dst);
     free(names);
     names = backup_names(&n);
+    if (!names) {
+        rt_log("fs: cannot list save-backup; no backups pruned");
+        return;
+    }
     for (int i = 0; i + SAVE_BACKUPS < n; i++) {
         char *p = join(backup_root, names[i]);
         remove_tree(p);
@@ -506,9 +526,13 @@ static unsigned ready_number(const char *name) {
 }
 
 // Startup: the newest finished commit into ready_root; the older ones, which it supersedes, are deleted.
+// Recovery must see every finished commit before selecting or deleting any of them.
 static void ready_scan(void) {
     Listing l;
-    list_dir(tx_root, &l);
+    if (list_dir(tx_root, &l)) {
+        listing_free(l.e, l.n);
+        rt_fatal("fs: cannot list save-tx; save recovery stopped without changing any commits");
+    }
     *ready_root = 0, ready_seq = 0;
     for (int i = 0; i < l.n; i++)
         if (l.e[i].kind == PLAT_FS_DIR && ready_number(l.e[i].name) > ready_seq) ready_seq = ready_number(l.e[i].name);
