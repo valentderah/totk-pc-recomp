@@ -90,11 +90,11 @@ void vk_exec_frame_log(const tex_t *p, uint64_t frame) {
             o += (size_t)snprintf(list + o, sizeof list - o, " %p:%ux%u/%#x*%u", (const void *)fw[i].mem, fw[i].w,
                                   fw[i].h, fw[i].fmt, fw[i].n);
     }
-    rt_log("frame %llu: submits %llu passes %llu draws %llu/%llu clears %llu copies %llu dispatches %llu; present %p "
+    rt_log("frame %llu: submits %llu passes %llu draws %llu/%llu clears %llu (%llu load_op) copies %llu dispatches %llu; present %p "
            "%ux%u/%#x written %d; pass ends: targets %llu barrier %llu (%llu merged, %llu undone, unwritten reads %llu colour %llu depth) bits %llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu; feedback draws %llu barriers %llu restarts %llu layouts %llu; targets%s",
            (unsigned long long)frame, (unsigned long long)f->submits,
            (unsigned long long)f->passes, (unsigned long long)f->draws, (unsigned long long)f->draws_seen,
-           (unsigned long long)f->clears, (unsigned long long)f->copies, (unsigned long long)f->dispatches,
+           (unsigned long long)f->clears, (unsigned long long)f->clears_load_op, (unsigned long long)f->copies, (unsigned long long)f->dispatches,
            p ? (const void *)p->mem : NULL, p ? p->d.width : 0, p ? p->d.height : 0, p ? (uint32_t)p->d.format : 0,
            hit, (unsigned long long)f->pass_end_rt, (unsigned long long)f->pass_end_barrier, (unsigned long long)f->barrier_merged, (unsigned long long)f->barrier_undone, (unsigned long long)f->undone_color, (unsigned long long)f->undone_depth, (unsigned long long)f->barrier_bit[0], (unsigned long long)f->barrier_bit[1], (unsigned long long)f->barrier_bit[2], (unsigned long long)f->barrier_bit[3], (unsigned long long)f->barrier_bit[4], (unsigned long long)f->barrier_bit[5], (unsigned long long)f->barrier_bit[6], (unsigned long long)f->barrier_bit[7], (unsigned long long)f->fb_draws, (unsigned long long)f->fb_barriers, (unsigned long long)f->fb_restarts,
            (unsigned long long)f->fb_layouts, list);
@@ -137,6 +137,7 @@ static void state_reset(VkExec *ex) {
     ex->depth_range[1] = 1.0f;
     vk_pipe_state_defaults(&ex->pipe);
     ex->barrier_at = -1;
+    ex->clear_pending = 0;
     ex->oq_open = -1;
     ex->bmerge = (uint8_t)vk_exec_barrier_merge_on();
     vk_exec_dirty_all(ex);
@@ -687,6 +688,9 @@ static VkImageMemoryBarrier2 layout_barrier(VkImage img, VkImageAspectFlags aspe
 
 static int restart_access;   // TOTK_RESTART_ACCESS on Intel's restart path, read at the first sequential replay
 static uint64_t restart_count;
+static int load_op_clear_mode = -1;   // TOTK_LOAD_OP_CLEAR, read at the first sequential replay
+
+static void clear_flush(VkExec *ex);
 
 // Full barrier unless the caller narrows its source (vk_exec_feedback_end). The images in the feedback layout become
 // want[] (pass begin) or none (every other barrier): the others go back to GENERAL and the new ones leave it, in the
@@ -721,7 +725,10 @@ static void barrier_to(VkExec *ex, const VkImage *want, const VkImageAspectFlags
     ex->barrier_at = ++ex->recorded;
 }
 
-void vk_exec_barrier(VkExec *ex) { barrier_to(ex, NULL, NULL, 0, VK_ACCESS_2_MEMORY_WRITE_BIT); }
+void vk_exec_barrier(VkExec *ex) {
+    clear_flush(ex);
+    barrier_to(ex, NULL, NULL, 0, VK_ACCESS_2_MEMORY_WRITE_BIT);
+}
 
 // A feedback restart ends an active pass and reopens the same targets. That pass
 // began with a full barrier. If its only writes were to the attachments, those
@@ -855,6 +862,8 @@ void vk_exec_pass_begin(VkExec *ex) {
         want[nwant] = t->image, wasp[nwant++] = i < 8 ? VK_IMAGE_ASPECT_COLOR_BIT : t->img->aspect;
     }
     barrier_to(ex, want, wasp, nwant, VK_ACCESS_2_MEMORY_WRITE_BIT);   // passes, clears, copies and dispatches see each other's results
+    uint32_t pending = ex->clear_pending;
+    ex->clear_pending = 0;
     ex->fbl_mask = fbl;
     ex->fb_dirty = 0;
     ex->pass_serial++;
@@ -879,16 +888,40 @@ void vk_exec_pass_begin(VkExec *ex) {
         }
         ca[i].imageView = view_of(ex, t);
         ca[i].imageLayout = fbl >> i & 1 ? VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT : VK_IMAGE_LAYOUT_GENERAL;
-        ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-        ca[i].storeOp = VK_ATTACHMENT_STORE_OP_STORE;    }
+        if ((pending >> i) & 1) {
+            ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            ca[i].clearValue.color = ex->clear_cval[i];
+            ex->fb_dirty |= 1u << i;
+            ex->fr.clears_load_op++;
+        } else {
+            ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        }
+        ca[i].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    }
     const VkExecTarget *d = &ex->depth;
     if (d->image) {
         VkRenderingAttachmentInfo a = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = view_of(ex, d),
                                        .imageLayout = fbl >> 8 & 1 ? VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT
                                                                    : VK_IMAGE_LAYOUT_GENERAL,
                                        .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
-        if (d->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) da = a;
-        if (d->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) sa = a;
+        if (d->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) {
+            da = a;
+            if (pending & 0x100u) {
+                da.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+                da.clearValue.depthStencil = ex->clear_dval;
+                ex->fb_dirty |= 0x100u;
+                ex->fr.clears_load_op++;
+            }
+        }
+        if (d->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) {
+            sa = a;
+            if (pending & 0x200u) {
+                sa.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+                sa.clearValue.depthStencil = ex->clear_dval;
+                ex->fb_dirty |= 0x100u;
+                ex->fr.clears_load_op++;
+            }
+        }
     }
     // The start mark goes between the barrier and vkCmdBeginRendering, its end right after vkCmdEndRendering
     // (vk_exec_pass_end): outside the pass, and without breaking it.
@@ -988,15 +1021,44 @@ VkRect2D vk_exec_scissor(const VkExec *ex) {
 
 // ---- clears
 
-// Outside a pass, a clear of a whole target (no narrower scissor, the target as large as the render area) clears the
-// image directly instead of opening a pass for it.
+// Outside a pass, a clear of a whole target (no narrower scissor, the target as large as the render area) defers
+// into VK_ATTACHMENT_LOAD_OP_CLEAR at the next pass begin, or falls back to vkCmdClear*Image in clear_flush.
 static int whole_target(const VkExec *ex, const VkExecTarget *t) {
     // vkCmdClear*Image addresses a 3D level whole, not one depth plane: slices of a 3D target clear in a pass; it
     // cannot clear a compressed image: views of BC blocks clear in a pass too
-    if (ex->in_pass || t->is3d || t->blocks || t->width != ex->pass_w || t->height != ex->pass_h) return 0;
+    if (ex->in_pass || t->is3d || t->blocks || t->width != ex->pass_w || t->height != ex->pass_h ||
+        t->layers != ex->pass_layers)
+        return 0;
     if (!ex->has_scissor) return 1;
     const p_scissor *s = &ex->scissor;
     return s->x <= 0 && s->y <= 0 && (int64_t)s->x + s->w >= t->width && (int64_t)s->y + s->h >= t->height;
+}
+
+static void clear_flush(VkExec *ex) {
+    if (!ex->clear_pending) return;
+    uint32_t pending = ex->clear_pending;
+    ex->clear_pending = 0;
+    barrier_to(ex, NULL, NULL, 0, VK_ACCESS_2_MEMORY_WRITE_BIT);
+    for (int i = 0; i < 8; i++) {
+        if (!((pending >> i) & 1) || !ex->color[i].image) continue;
+        const VkExecTarget *t = &ex->color[i];
+        VkImageSubresourceRange r = {VK_IMAGE_ASPECT_COLOR_BIT, t->level, 1, t->base_layer, t->layers};
+        vkCmdClearColorImage(ex->cb, t->image, VK_IMAGE_LAYOUT_GENERAL, &ex->clear_cval[i], 1, &r);
+        ex->recorded++;
+        vk_texture_gpu_written(t->tex);
+    }
+    if ((pending & 0x300u) && ex->depth.image) {
+        const VkExecTarget *t = &ex->depth;
+        VkImageAspectFlags asp = 0;
+        if ((pending & 0x100u) && (t->aspect & VK_IMAGE_ASPECT_DEPTH_BIT)) asp |= VK_IMAGE_ASPECT_DEPTH_BIT;
+        if ((pending & 0x200u) && (t->aspect & VK_IMAGE_ASPECT_STENCIL_BIT)) asp |= VK_IMAGE_ASPECT_STENCIL_BIT;
+        if (asp) {
+            VkImageSubresourceRange r = {asp, t->level, 1, t->base_layer, t->layers};
+            vkCmdClearDepthStencilImage(ex->cb, t->image, VK_IMAGE_LAYOUT_GENERAL, &ex->clear_dval, 1, &r);
+            ex->recorded++;
+            vk_texture_gpu_written(t->tex);
+        }
+    }
 }
 
 static void clear_attachment(VkExec *ex, const VkClearAttachment *a) {
@@ -1027,6 +1089,11 @@ static void clear_color(VkExec *ex, const p_clear_color *c) {
     VkClearColorValue cv;
     memcpy(cv.float32, c->rgba, sizeof cv.float32);   // integer targets: the payload's bits as the front end stored them
     if (whole_target(ex, t)) {
+        if (RT_KNOB_ON(load_op_clear_mode)) {
+            ex->clear_cval[i] = cv;
+            ex->clear_pending |= 1u << i;
+            return;
+        }
         vk_exec_barrier(ex);
         VkImageSubresourceRange r = {VK_IMAGE_ASPECT_COLOR_BIT, t->level, 1, t->base_layer, t->layers};
         vkCmdClearColorImage(ex->cb, t->image, VK_IMAGE_LAYOUT_GENERAL, &cv, 1, &r);
@@ -1055,6 +1122,11 @@ static void clear_ds(VkExec *ex, const p_clear_ds *c) {
     float d = c->depth < 0.0f ? 0.0f : c->depth > 1.0f ? 1.0f : c->depth;
     VkClearDepthStencilValue v = {d, (uint32_t)c->stencil & 0xff};
     if (whole_target(ex, t)) {
+        if (RT_KNOB_ON(load_op_clear_mode)) {
+            if (asp & VK_IMAGE_ASPECT_DEPTH_BIT) { ex->clear_dval.depth = v.depth; ex->clear_pending |= 0x100u; }
+            if (asp & VK_IMAGE_ASPECT_STENCIL_BIT) { ex->clear_dval.stencil = v.stencil; ex->clear_pending |= 0x200u; }
+            return;
+        }
         vk_exec_barrier(ex);
         VkImageSubresourceRange r = {asp, t->level, 1, t->base_layer, t->layers};
         vkCmdClearDepthStencilImage(ex->cb, t->image, VK_IMAGE_LAYOUT_GENERAL, &v, 1, &r);
@@ -1102,6 +1174,7 @@ static int barrier_merges(const VkExec *ex, int bits) {
 
 static void set_rt(VkExec *ex, const p_set_rt *r) {
     if (!memcmp(&ex->rt, r, sizeof *r)) return;   // the same targets again: the pass goes on
+    clear_flush(ex);
     if (ex->in_pass) ex->fr.pass_end_rt++;
     vk_exec_pass_end(ex);
     ex->rt = *r;
@@ -1159,6 +1232,7 @@ static void maybe_split(VkExec *ex, int readback) {
         if (need_ns && kern_now_ns() - ex->part_t0 < need_ns) return;   // split_draws stays: the next draw asks again
     }
     ex->split_draws = 0;
+    clear_flush(ex);
     if (ex->recorded == ex->part_start) return;
     // A part's GPU writes count as landing at its end (vk_mem_mirror_part_end): overlaid uniform updates still waiting
     // for their copies get them now, behind the barrier, or the copies would land in the next part, after the merge
@@ -1276,6 +1350,7 @@ static void run_job(VkExec *ex) {
     VkExecJob j = ex->jobs[ex->job_i++];
     if (j.kind == VK_JOB_DLSS) chunks_wait(j.chunk);
     while (__atomic_load_n(&job_turn, __ATOMIC_ACQUIRE) != turn) plat_yield();
+    clear_flush(ex);
     vk_exec_pass_end(ex);
     if (j.kind != VK_JOB_CONTACT) {
         vk_dlaa_exec(ex, &j);
@@ -1659,7 +1734,8 @@ static void chunk_record(Rec *r, int k) {
     c->start = t0 - SC.t0;
     const Chunk *next = k + 1 < __atomic_load_n(&SC.nch, __ATOMIC_ACQUIRE) ? &SC.ch[k + 1] : NULL;
     ex->cb = rec_cb(r, RP.fence);
-    ex->fence = RP.fence, ex->recorded = 0, ex->in_pass = 0, ex->nviews = 0, ex->barrier_at = -1, ex->nfbl = 0;
+    ex->fence = RP.fence, ex->recorded = 0, ex->in_pass = 0, ex->nviews = 0, ex->barrier_at = -1,
+    ex->clear_pending = 0, ex->nfbl = 0;
     ex->fbl_serial++;
     ex->part_start = 0;
     x_cur = ex;
@@ -2058,6 +2134,9 @@ int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t 
                              ? rt_knob("RESTART_ACCESS", "1") : 0;
         if (restart_access) rt_log("vk_exec: attachment write access at feedback restarts (TOTK_RESTART_ACCESS) %s",
                                    restart_access == 2 ? "in B blocks" : "on");
+        load_op_clear_mode = rt_knob("LOAD_OP_CLEAR", "1");
+        rt_log("vk_exec: whole-target clear coalescing (TOTK_LOAD_OP_CLEAR) %s",
+               load_op_clear_mode == 2 ? "in B blocks" : load_op_clear_mode ? "on" : "off");
     }
     const tex_t *keep[9];   // the render targets carry over to this submission (set_rt compares them by pointer)
     memcpy(keep, ex->rt.color, sizeof ex->rt.color);
@@ -2073,6 +2152,7 @@ int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t 
     ex->rt_resolved = 0;   // images may have changed since the last command buffer
     ex->nviews = 0;
     ex->barrier_at = -1;
+    ex->clear_pending = 0;
     ex->nfbl = 0;   // the previous command buffer ended with a full barrier: every image is in GENERAL
     ex->fbl_serial++;
     ex->fr.submits++;
@@ -2096,6 +2176,7 @@ int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t 
         if (n) vk_usnap_prepare(handles, n, fence);
         for (int i = 0; i < n; i++) walk(ex, nvn_op_first(handles[i]), 0, NULL);
     }
+    clear_flush(ex);
     vk_exec_pass_end(ex);
     // frame generation after the frame's window texture (vk_dlaa.c); after a chunked replay every chunk is recorded
     // and submitted, and this goes into the submission's last part
