@@ -260,8 +260,15 @@ int input_flight_key(void) {
 }
 
 // ---- input_wsys.h
+static HWND config_window;
+
+void input_config_window(HWND w) { __atomic_store_n(&config_window, w, __ATOMIC_RELEASE); }
+
+HWND input_config_window_get(void) { return __atomic_load_n(&config_window, __ATOMIC_ACQUIRE); }
+
 int ikb_foreground(void) {
     HWND w = gfx_window_handle();
+    if (!w) w = __atomic_load_n(&config_window, __ATOMIC_ACQUIRE);
     return w && w == GetForegroundWindow();
 }
 

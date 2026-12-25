@@ -437,6 +437,7 @@ int vk_upscaler_missing(int engine) {
 #else
         if (!res_ffx_dlls()) return UPSCALER_MISSING_DLL;
         if (vk_ffx_tried()) return vk_ffx_available() ? 0 : UPSCALER_MISSING_GPU;
+        if (!vk_ctx()) return 0;   // settings window before the game device exists
         return vk_ctx()->props.vendorID == 0x1002 ? 0 : UPSCALER_MISSING_GPU;
 #endif
     }
@@ -455,6 +456,7 @@ int vk_upscaler_missing(int engine) {
     if (engine != UPSCALER_DLSS) return 0;
     if (!res_dlss_dll()) return UPSCALER_MISSING_DLL;
     if (N.tried) return N.available ? 0 : UPSCALER_MISSING_GPU;
+    if (!vk_ctx()) return 0;   // settings window before the game device exists
     return vk_ctx()->props.vendorID == 0x10de ? 0 : UPSCALER_MISSING_GPU;
 }
 

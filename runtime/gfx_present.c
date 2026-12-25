@@ -114,6 +114,14 @@ void gfx_window_request_restart(void) {
     gfx_window_request_close();
 }
 
+static volatile int32_t g_user_close;
+
+void gfx_window_mark_user_close(void) { plat_xchg32(&g_user_close, 1); }
+
+int gfx_window_user_close(void) { return plat_cas32(&g_user_close, 0, 0) != 0; }
+
+int gfx_window_restart_pending(void) { return plat_cas32(&g_restart, 0, 0) != 0; }
+
 // TOTK_FULLSCREEN=1: borderless window over the monitor. TOTK_WINDOW_SIZE=<w>x<h>: client area of the window (the
 // swapchain follows the window; the game image is scaled to it).
 int gfx_cfg_fullscreen(void) { return cfg_bool("TOTK_FULLSCREEN"); }
@@ -132,6 +140,22 @@ static volatile int32_t g_rate_mhz;   // millihertz, 0 unknown
 void gfx_window_set_refresh(double hz) {
     int32_t mhz = (int32_t)(hz * 1000 + 0.5);
     if (plat_xchg32(&g_rate_mhz, mhz) != mhz) rt_log("gfx: monitor refresh rate %.3f Hz", hz);
+}
+
+static volatile int32_t g_mon_w, g_mon_h;
+
+void gfx_window_set_monitor(int w, int h) {
+    if (w <= 0 || h <= 0) return;
+    plat_xchg32(&g_mon_w, w);
+    plat_xchg32(&g_mon_h, h);
+}
+
+int gfx_window_monitor_cached(int *w, int *h) {
+    int ww = (int)plat_cas32(&g_mon_w, 0, 0), hh = (int)plat_cas32(&g_mon_h, 0, 0);
+    if (ww <= 0 || hh <= 0) return 0;
+    *w = ww;
+    *h = hh;
+    return 1;
 }
 
 double gfx_window_refresh_hz(void) { return __atomic_load_n(&g_rate_mhz, __ATOMIC_ACQUIRE) / 1000.0; }

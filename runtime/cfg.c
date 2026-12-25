@@ -565,6 +565,8 @@ static const struct { const char *key, *section; } sections[] = {
     {"VOLUME_VOICE", "audio"},
     {"AUDIO_CHANNELS", "audio"},
     {"AUDIO_DEVICE", "audio"},
+    {"AUDIO_PREFILL_MS", "audio"},
+    {"PCORE", "performance"},
     {"MOTION", "input"},
     {"GYRO_CALIBRATION", "input"},
     {"GYRO_AUTO_BIAS", "input"},
@@ -789,6 +791,9 @@ static const CfgMeta metas[] = {
     {"CLOTH_REALTIME", "1", "0|1", RESTART},
     {"MODS_REBUILD", "auto", "auto|off", RESTART},
     {"MODS_WITHOUT_CODE", "0", "0|1", RESTART},   // 1: a mod is used without the code module it cannot run (mods.c)
+    {"TEX_HEAP_EXTRA_MB", "0", NULL, RESTART},
+    {"AUDIO_PREFILL_MS", "20", NULL, RESTART},
+    {"PCORE", "1", "0|1", RESTART},
     {"AI_TURN_FIX", "1", "0|1", RESTART},   // romfs.c: 1.2.1 Colgera turn rate
     {"HIGHFPS_FIX", "1", "0|1", RESTART},
     {"CLIMB_FIX", "1", "0|1", RESTART},
