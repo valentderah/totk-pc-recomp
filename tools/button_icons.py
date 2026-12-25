@@ -182,6 +182,26 @@ def dpad_key(*lit, advance=640):   # a cross with an arrow cut into each directi
     return advance, draw
 
 
+def round_dpad_key(*lit, advance=640):
+    """The Steam Controller's d-pad: a plus of broad arms with round ends (its picture in the Controls page art,
+    steam_dpad: arms 0.365 of their length across, the ends rounded by 0.38 of that), an arrow cut into each direction
+    the prompt means as dpad_key cuts them."""
+    def draw(pen):
+        cx, length = advance / 2, R
+        arm = length * 0.365
+        end = arm * 0.76
+        rounded(pen, cx - length, CY - arm, cx + length, CY + arm, end)   # two overlapping arms: nonzero fills both
+        rounded(pen, cx - arm, CY - length, cx + arm, CY + length, end)
+        m, t, h = (length + arm) / 2, arm * 0.72, arm * 0.80
+        heads = {'up': [(cx - t, CY + m - h / 2), (cx, CY + m + h / 2), (cx + t, CY + m - h / 2)],
+                 'down': [(cx + t, CY - m + h / 2), (cx, CY - m - h / 2), (cx - t, CY - m + h / 2)],
+                 'left': [(cx - m + h / 2, CY - t), (cx - m - h / 2, CY), (cx - m + h / 2, CY + t)],
+                 'right': [(cx + m - h / 2, CY + t), (cx + m + h / 2, CY), (cx + m - h / 2, CY - t)]}
+        for d in lit:
+            polygon(pen, heads[d])   # clockwise: a hole
+    return advance, draw
+
+
 def xbox_icons(g, adv=None):
     """Code point -> (advance, draw(pen)) for the buttons an Xbox controller names differently from a Switch: L R = LB
     RB, ZL ZR = LT RT, Plus and Minus = Menu and View, the d-pad as a cross. g: Glyphs for the letters. The face
@@ -201,6 +221,31 @@ def xbox_icons(g, adv=None):
     }
 
 
+def deck_icons(g, adv=None):
+    """The Steam Deck's names (--prompts live only; its built-in controls and the handhelds that present theirs as a
+    Deck, runtime/pad_family.h): the Xbox icons with the shoulders and triggers named as the Deck prints them, L1 R1 L2
+    R2. The face buttons are A B X Y where an Xbox pad has them, so they keep the game's glyphs as the Xbox variants do."""
+    def a(cp, default):
+        return adv[cp] if adv else default
+    return xbox_icons(g, adv) | {
+        0xE044: bumper(g, 'L1', a(0xE044, 820)), 0xE045: bumper(g, 'R1', a(0xE045, 820)),
+        0xE046: trigger(g, 'L2', a(0xE046, 760)), 0xE047: trigger(g, 'R2', a(0xE047, 760))}
+
+
+def steam_controller_icons(g, adv=None):
+    """The Steam Controller's own set (--prompts live only; runtime/pad_family.h PAD_FAMILY_STEAM): the shoulders and
+    triggers named as the Steam Deck's (the Steam Controller names them as the Deck does), View and Menu, and the
+    d-pad drawn as the Steam Controller's broad round-ended plus (round_dpad_key) instead of the Xbox cross."""
+    def a(cp, default):
+        return adv[cp] if adv else default
+    return deck_icons(g, adv) | {
+        0xE049: round_dpad_key('up', 'down', 'left', 'right', advance=a(0xE049, 640)),
+        0xE060: round_dpad_key('up', advance=a(0xE060, 640)), 0xE061: round_dpad_key('down', advance=a(0xE061, 640)),
+        0xE062: round_dpad_key('left', advance=a(0xE062, 640)), 0xE063: round_dpad_key('right', advance=a(0xE063, 640)),
+        0xE064: round_dpad_key('up', 'down', advance=a(0xE064, 640)),
+        0xE065: round_dpad_key('left', 'right', advance=a(0xE065, 640))}
+
+
 # ---- PlayStation prompts (--prompts playstation, playstation-xbox): the shapes on a PlayStation pad, in the same
 # filled-shape style. The game's text fonts have ○ U+25CB, × U+00D7, △ U+25B3 and □ U+25A1, so the diamond's letters
 # become those characters (make_romfs_patches.py pane_letters). The face buttons are the shapes; the shoulders and
@@ -213,30 +258,59 @@ PS_HUD_TEXTURES = {'Nt_KeyTexA_00': 0xE040, 'Nt_KeyTexB_00': 0xE041, 'Nt_KeyTexX
                    'Nt_KeyTexY_00': 0xE043, 'Nt_KeyTexL_00': 0xE044, 'Nt_KeyTexZL_00': 0xE046}
 
 
+# The PlayStation symbols' stroke, in font units: about the stem of the game's letters cut into its A B X Y (Rodin B at
+# the size hole() cuts them), so ○ △ □ weigh as much as the letters of the other styles and, rasterized from the same
+# drawing for the button guide (live_hud_glyphs), as much there as in text.
+PS_STROKE = 56.0
+
+
+def _inset_triangle(points, d):
+    """The triangle points moved inwards by d on every side (towards its incentre, by d over its inradius)."""
+    (ax, ay), (bx, by), (cx, cy) = points
+    a, b, c = ((bx - cx) ** 2 + (by - cy) ** 2) ** 0.5, ((ax - cx) ** 2 + (ay - cy) ** 2) ** 0.5, \
+        ((ax - bx) ** 2 + (ay - by) ** 2) ** 0.5
+    ix, iy = (a * ax + b * bx + c * cx) / (a + b + c), (a * ay + b * by + c * cy) / (a + b + c)
+    area = abs((bx - ax) * (cy - ay) - (cx - ax) * (by - ay)) / 2
+    k = 1 - d / (2 * area / (a + b + c))
+    return [(ix + (x - ix) * k, iy + (y - iy) * k) for x, y in points]
+
+
 def ps_shape(shape, advance):
-    """The filled outline of a PlayStation face button (○ × △ □) in the font's 1000-unit em, centred on the glyph's
-    advance. The ring, square and triangle are outlines about a tenth of their size wide, as on the controller; the
-    cross is a thick X."""
-    cx, cy = advance / 2, CY
+    """A PlayStation face button (○ × △ □) in the font's 1000-unit em, centred on the glyph's advance, drawn as the
+    other styles draw their face buttons: a disc the size of the game's A B X Y (y 20..585) with the symbol cut out of
+    it, about as large as their letters. The ring, square and triangle are outlines PS_STROKE wide, the cross two bars
+    as wide, so the four weigh the same and as much as a cut letter."""
+    cx, cy, k, t = advance / 2, CY, 0.5, PS_STROKE   # k: the symbol's size against the disc's
+
+    def disc(pen):
+        circle(pen, cx, cy, R)
+        return ReverseContourPen(pen)   # the symbol's outer contours cut holes; its inner ones fill back
+
     if shape == '○':
         def draw(pen):
-            circle(pen, cx, cy, R)
-            circle(ReverseContourPen(pen), cx, cy, R * 0.81)
+            hole = disc(pen)
+            circle(hole, cx, cy, R * k)
+            circle(pen, cx, cy, R * k - t)
     elif shape == '×':
         def draw(pen):
-            l, w = 270.0, 55.0
-            polygon(pen, [(cx - l, cy - l + w), (cx - l + w, cy - l), (cx, cy - w), (cx + l - w, cy - l),
-                          (cx + l, cy - l + w), (cx + w, cy), (cx + l, cy + l - w), (cx + l - w, cy + l),
-                          (cx, cy + w), (cx - l + w, cy + l), (cx - l, cy + l - w), (cx - w, cy)])
+            hole = disc(pen)
+            l, w = 270.0 * k, t / 2 ** 0.5   # w: the bars' half width along the axes (t across)
+            polygon(hole, [(cx - l, cy - l + w), (cx - l + w, cy - l), (cx, cy - w), (cx + l - w, cy - l),
+                           (cx + l, cy - l + w), (cx + w, cy), (cx + l, cy + l - w), (cx + l - w, cy + l),
+                           (cx, cy + w), (cx - l + w, cy + l), (cx - l, cy + l - w), (cx - w, cy)])
     elif shape == '△':
         def draw(pen):
-            polygon(pen, [(cx - 280, cy - 270), (cx + 280, cy - 270), (cx, cy + 270)])
-            polygon(ReverseContourPen(pen), [(cx - 215, cy - 205), (cx + 215, cy - 205), (cx, cy + 205)])
+            hole = disc(pen)
+            outer = [(cx - 300 * k, cy - 250 * k), (cx + 300 * k, cy - 250 * k), (cx, cy + 290 * k)]
+            polygon(hole, outer)
+            polygon(pen, _inset_triangle(outer, t))
     elif shape == '□':
         def draw(pen):
-            polygon(pen, [(cx - 270, cy - 270), (cx + 270, cy - 270), (cx + 270, cy + 270), (cx - 270, cy + 270)])
-            polygon(ReverseContourPen(pen), [(cx - 216, cy - 216), (cx + 216, cy - 216), (cx + 216, cy + 216),
-                                             (cx - 216, cy + 216)])
+            hole = disc(pen)
+            a = 250.0 * k
+            polygon(hole, [(cx - a, cy - a), (cx + a, cy - a), (cx + a, cy + a), (cx - a, cy + a)])
+            i = a - t
+            polygon(pen, [(cx - i, cy - i), (cx + i, cy - i), (cx + i, cy + i), (cx - i, cy + i)])
     else:
         raise ValueError(f'no PlayStation shape {shape!r}')
     return draw
@@ -491,7 +565,11 @@ def redraw_font(otf, icons, swaps=()):
 # ---- live prompts (--prompts live): the font holds every style block at U+F000 + 0x40 * variant (PR #1716) and
 # individual keycap glyphs at 0xE900 + KEY_* id (PR #1641) so runtime/prompts_live.c switches styles and live
 # keyboard/pad bindings cleanly via nn::fontll observers and ScreenMgr's glyph-cache reset.
-LIVE_STYLES = ('nintendo', 'xbox', 'xbox-label', 'playstation', 'playstation-xbox', 'pc')
+# Block v is runtime/prompts_live.h PL_VAR_* v (tests/live_prompts_ids_test.py). 'deck': the Steam Deck's controls and
+# the handhelds that present theirs as a Deck; 'steam': the Steam Controller (runtime/pad_family.h); '-label' the face
+# buttons by label (pad layout xbox or auto), without it by position (nintendo), as for 'xbox'.
+LIVE_STYLES = ('nintendo', 'xbox', 'xbox-label', 'playstation', 'playstation-xbox', 'pc', 'deck', 'deck-label', 'steam',
+               'steam-label')
 BUTTON_FIRST, BUTTON_LAST, LIVE_BASE, LIVE_BLOCK = 0xE040, 0xE068, 0xF000, 0x40
 LIVE_KEY_BASE = 0xE900
 # Exact runtime/input_map.h KEY_* order (index 0 is KEY_NONE).
@@ -668,6 +746,99 @@ def bntx_redraw(data, base, textures, icons):
     missing = sorted(set(textures) - set(done))
     assert not missing, f'not in the texture list: {", ".join(missing)}'
     return done
+
+
+def bntx_textures(data, base):
+    """Name (without the ^ suffix) -> (format, width, height, mips, block height, start, size) of each texture of the
+    BNTX at data[base:]."""
+    assert data[base:base + 4] == b'BNTX' and data[base + 0x20:base + 0x24] == b'NX  '
+    count, table = struct.unpack_from('<IQ', data, base + 0x24)
+    out = {}
+    for k in range(count):
+        info = base + struct.unpack_from('<Q', data, base + table + 8 * k)[0]
+        at = base + struct.unpack_from('<Q', data, info + 0x60)[0]
+        name = data[at + 2:at + 2 + struct.unpack_from('<H', data, at)[0]].decode().split('^')[0]
+        mips, fmt = struct.unpack_from('<H', data, info + 0x16)[0], struct.unpack_from('<I', data, info + 0x1c)[0]
+        (w, h), layout = struct.unpack_from('<II', data, info + 0x24), struct.unpack_from('<I', data, info + 0x34)[0]
+        start = base + struct.unpack_from('<Q', data, base + struct.unpack_from('<Q', data, info + 0x70)[0])[0]
+        out[name] = (fmt, w, h, mips, 1 << (layout & 7), start, struct.unpack_from('<I', data, info + 0x50)[0])
+    return out
+
+
+# ---- live prompts' button guide images (--prompts live): hud_glyphs.bin next to the live font, the guide's images
+# rasterized from the very drawings the text prompts use, so the button guide and the text show one set of art. The
+# runtime (runtime/prompts_hud.c prompts_hud_load) reads it once at start; at the Vulkan upload of a Nt_KeyTex* image
+# (vk_texture.c upload_hud_glyph) it copies the image of the button the action is bound to in the variant in use, or
+# leaves the game's own image where the drawing is the game's own glyph of that very button (the Switch style unbound)
+# or where the file has none (the sticks with a pad). Guest memory is never written.
+#
+# Layout, little endian: 'TKHG', u32 version (1), u32 side (108 on 1.4.3, 72 on 1.2.1), u32 variants (LIVE_STYLES),
+# u32 codes, u32 keys (KEY_NAMES), u32 images; u16 code[codes] (LIVE_HUD_CODES); u32 entry[variants][codes] and
+# u32 key_entry[keys]: an image index in the low 16 bits (0xffff none), bit 16 set when the drawing is the game's own
+# glyph of that code; then the images, side x side R8 coverage rows top down; then the FNV-1a 64 of all bytes before.
+LIVE_HUD_CODES = (0xE040, 0xE041, 0xE042, 0xE043, 0xE044, 0xE045, 0xE046, 0xE047, 0xE04B, 0xE04C, 0xE056, 0xE057,
+                  0xE060, 0xE061, 0xE062, 0xE063)
+HUD_GLYPHS_FILE = 'hud_glyphs.bin'
+HUD_NONE, HUD_OWN = 0xFFFF, 0x10000
+
+
+def fnv1a64(data):
+    h = 0xcbf29ce484222325
+    for b in data:
+        h = ((h ^ b) * 0x100000001b3) & 0xffffffffffffffff
+    return h
+
+
+def live_hud_glyphs(otf, variants, keys, side):
+    """hud_glyphs.bin (above) for the live font otf (the game's External.bfotf, before add_live_glyphs) and the
+    variants and keycaps add_live_glyphs takes: each variant's drawing of every LIVE_HUD_CODES button (its icon, else
+    the game's glyph of the button its swaps pair it with, else of the button itself) and every key's keycap, each
+    rasterized once (identical drawings share an image)."""
+    font = TTFont(io.BytesIO(otf))
+    glyphs, cmap = font.getGlyphSet(), font.getBestCmap()
+    images, index = [], {}
+
+    def image_of(draw):
+        rec = RecordingPen()
+        try:
+            draw(rec)
+        except (KeyError, ValueError, AssertionError, ZeroDivisionError):
+            return HUD_NONE   # a label the text fonts lack: the runtime keeps the game's image
+        key = repr(rec.value)
+        if not rec.value:
+            return HUD_NONE
+        if key not in index:
+            index[key] = len(images)
+            images.append(rasterize(rec.replay, side))
+        return index[key]
+
+    def own_glyph(cp):
+        return lambda pen: glyphs[cmap[cp]].draw(pen)
+
+    entries = []
+    for icons, swaps in variants:
+        trade = {**dict(swaps), **{b: a for a, b in swaps}}
+        for cp in LIVE_HUD_CODES:
+            if cp in icons:
+                entries.append(image_of(icons[cp][1]))
+            elif trade.get(cp, cp) in cmap:
+                source = trade.get(cp, cp)
+                at = image_of(own_glyph(source))
+                entries.append(at | (HUD_OWN if source == cp and at != HUD_NONE else 0))
+            else:
+                entries.append(HUD_NONE)
+    key_entries = [image_of(keys[LIVE_KEY_BASE + i][1]) if name and LIVE_KEY_BASE + i in keys else HUD_NONE
+                   for i, name in enumerate(KEY_NAMES)]
+    assert len(images) < HUD_NONE, 'too many images'
+    out = bytearray(b'TKHG')
+    out += struct.pack('<6I', 1, side, len(variants), len(LIVE_HUD_CODES), len(KEY_NAMES), len(images))
+    out += struct.pack(f'<{len(LIVE_HUD_CODES)}H', *LIVE_HUD_CODES)
+    out += struct.pack(f'<{len(entries)}I', *entries)
+    out += struct.pack(f'<{len(key_entries)}I', *key_entries)
+    for image in images:
+        out += image
+    out += struct.pack('<Q', fnv1a64(out))
+    return bytes(out)
 
 
 # ---- the resource size table: System/Resource/ResourceSizeTable.Product.<n>.Nin_NX_NVN.rsizetable.zs, a RESTBL whose

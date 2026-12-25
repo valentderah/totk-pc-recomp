@@ -1243,6 +1243,8 @@ static void rows_freecam(void) {
 // bring the prompts asked for. NULL when they match.
 static const char *prompts_note(bool *restart) {
     *restart = false;
+    // The live prompts hold every style (prompts_live.c), so a pick changes at once and needs no folder of its own
+    if (romfs_prompts_live_loaded()) return nullptr;
     const char *layout = cfg_value("TOTK_PAD_LAYOUT"), *used = romfs_prompts();
     int pick = input_prompts_pick(cfg_get("TOTK_PROMPTS"), layout);
     if (pick == PROMPTS_AUTO) pick = romfs_prompts_pick();

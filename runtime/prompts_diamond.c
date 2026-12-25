@@ -1,5 +1,13 @@
-// Adapted from PR #1716 (IamSwan) runtime/prompts_diamond.c; updated so PC/KBM labels follow live input_map bindings.
+// Adapted from PR #1716 (IamSwan) runtime/prompts_diamond.c; updated so PC/KBM labels follow live input_map bindings,
+// and, after PR #1641 (dx09271, runtime/ov_diamond.c), so a pad's letters and slots follow the pad bindings.
 // Hooks nn::ui2d::Layout::Calculate (main+0x26a1c, hook main 26a1c in recomp/patches-v143.txt) via FNPROF_DIAMOND.
+//
+// The diamond's two slot pairs move on their own (diamond_swaps): with a pad's prompts (not the game's own, nor the
+// keyboard's) A and B trade places when A's first binding in the layout in effect is the bottom button and B's the
+// right one, X and Y when X's is the left button and Y's the top one. The Xbox layout's defaults trade both (the Xbox
+// shape #1716 drew for every label variant), the Nintendo layout's trade neither; bind_x = pad:north and
+// bind_y = pad:west on the Xbox layout trade only A and B. Each letter is the label, in the variant's family, of the
+// face button its action is bound to (pad_letter), so the letters and the text prompts (prompts_live.c remap_cp) agree.
 #include <ctype.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -11,6 +19,7 @@
 #include "input_map.h"
 #include "layout.h"
 #include "platform/platform.h"
+#include "prompts_controls.h"
 #include "prompts_diamond.h"
 #include "prompts_live.h"
 
@@ -39,7 +48,7 @@ enum { R_NONE, R_LETTER, R_MOVE, R_LOOP, R_MIRROR, R_BASE };
 typedef struct {
     uint64_t addr, vtable, parent, buf, mat;
     char name[25], like[25];
-    uint8_t role, letter, text, origin, position, alt_origin, alt_position;
+    uint8_t role, letter, pair, text, origin, position, alt_origin, alt_position;
     uint16_t ch;
     float xf[XF_N], alt[XF_N];
     uint64_t tex, alt_tex;
@@ -80,6 +89,15 @@ static const struct { const char *name, *like; int role; } FIXED[] = {
 
 static const float SLOTS[4][2] = {{39, 1}, {2, -39}, {1, 39}, {-38, 0}};
 
+// The slot pair a followed pane belongs to: the key letter before its name's last '_' (N_BtnA_00, P_CaptureB_01,
+// N_LoopA_03: A and B; W_BaseX_00, T_GuideY_TW: X and Y); a letter pane's own letter.
+enum { SWAP_AB = 1, SWAP_XY = 2 };
+static int pane_pair(const char *nm, int role, int letter) {
+    if (role == R_LETTER) return letter < 2 ? SWAP_AB : SWAP_XY;
+    const char *u = strrchr(nm, '_');
+    return u && u > nm && (u[-1] == 'A' || u[-1] == 'B') ? SWAP_AB : SWAP_XY;
+}
+
 static int letter_index(char c) {
     const char *at = c ? strchr("ABXY", c) : NULL;
     return at ? (int)(at - "ABXY") : -1;
@@ -107,38 +125,82 @@ static uint16_t pc_letter_for_key(int key) {
     }
 }
 
-static uint16_t letter_for_variant(int v, int idx) {
-    if (v == PL_VAR_XBOX) {
-        static const uint16_t swapped[4] = {'B', 'A', 'Y', 'X'};
-        return swapped[idx & 3];
-    }
-    if (v == PL_VAR_PS) {
-        static const uint16_t ps_nint[4] = {0x25CB, 0x00D7, 0x25B3, 0x25A1};   // ○ × △ □
-        return ps_nint[idx & 3];
-    }
-    if (v == PL_VAR_PS_XBOX) {
-        static const uint16_t ps_xbox[4] = {0x00D7, 0x25CB, 0x25A1, 0x25B3};   // × ○ □ △
-        return ps_xbox[idx & 3];
-    }
-    if (v == PL_VAR_PC) {
-        static const int acts[4] = {B_A, B_B, B_X, B_Y};
-        static const int defs[4] = {KEY_E, KEY_LSHIFT, KEY_SPACE, KEY_MOUSE_L};
-        InputMap m;
-        input_map_snapshot(&m);
-        int key = defs[idx & 3];
-        for (int i = 0; i < m.nkeys; i++) {
-            if (m.keys[i].action == acts[idx & 3] && m.keys[i].key > KEY_NONE && m.keys[i].key < KEY_COUNT) {
-                key = m.keys[i].key;
-                break;
-            }
-        }
-        return pc_letter_for_key(key);
-    }
-    static const uint16_t plain[4] = {'A', 'B', 'X', 'Y'};
-    return plain[idx & 3];
+static int is_ps_variant(int v) { return v == PL_VAR_PS || v == PL_VAR_PS_XBOX; }
+
+// The label of face button pad (PAD_SOUTH..PAD_NORTH) in the variant's family, 0 for any other input.
+static uint16_t pad_letter(int v, int pad) {
+    static const uint16_t xbox[4] = {'A', 'B', 'X', 'Y'};               // south, east, west, north
+    static const uint16_t ps[4] = {0x00D7, 0x25CB, 0x25A1, 0x25B3};     // × ○ □ △
+    if (pad < PAD_SOUTH || pad > PAD_NORTH) return 0;
+    return (is_ps_variant(v) ? ps : xbox)[pad - PAD_SOUTH];
 }
 
-static int variant_is_xbox_shape(int v) { return v == PL_VAR_XBOX_LABEL || v == PL_VAR_PS_XBOX; }
+static int first_pad_of(const InputMap *m, int action, int layout) {
+    for (int i = 0; i < m->npads[layout]; i++)
+        if (m->pads[layout][i].action == action) return m->pads[layout][i].pad;
+    return PAD_NONE;
+}
+
+// The face button each of A, B, X and Y is on by default in a layout (input_map.c's tables)
+static int default_pad(int idx, int layout) {
+    static const int nintendo[4] = {PAD_EAST, PAD_SOUTH, PAD_NORTH, PAD_WEST}, xbox[4] = {PAD_SOUTH, PAD_EAST, PAD_WEST, PAD_NORTH};
+    return (layout == PAD_LAYOUT_NINTENDO ? nintendo : xbox)[idx & 3];
+}
+
+// What the diamond shows for variant v under the bindings m: the four letters and the slot pairs that trade places.
+static void diamond_plan(int v, const InputMap *m, int layout, uint16_t letters[4], int *swaps) {
+    static const int acts[4] = {B_A, B_B, B_X, B_Y};
+    *swaps = 0;
+    if (v == PL_VAR_PC) {
+        static const int defs[4] = {KEY_E, KEY_LSHIFT, KEY_SPACE, KEY_MOUSE_L};
+        for (int idx = 0; idx < 4; idx++) {
+            int key = defs[idx];
+            for (int i = 0; i < m->nkeys; i++) {
+                if (m->keys[i].action == acts[idx] && m->keys[i].key > KEY_NONE && m->keys[i].key < KEY_COUNT) {
+                    key = m->keys[i].key;
+                    break;
+                }
+            }
+            letters[idx] = pc_letter_for_key(key);
+        }
+        return;
+    }
+    int pads[4];
+    for (int idx = 0; idx < 4; idx++) {
+        pads[idx] = first_pad_of(m, acts[idx], layout);
+        // An action on no face button (a stick, a shoulder) keeps the letter of its default button
+        letters[idx] = pad_letter(v, pads[idx]);
+        if (!letters[idx]) letters[idx] = pad_letter(v, default_pad(idx, layout));
+    }
+    if (v == PL_VAR_NINTENDO) {
+        static const uint16_t plain[4] = {'A', 'B', 'X', 'Y'};
+        memcpy(letters, plain, sizeof plain);
+        return;
+    }
+    *swaps = (pads[0] == PAD_SOUTH && pads[1] == PAD_EAST ? SWAP_AB : 0) |
+             (pads[2] == PAD_WEST && pads[3] == PAD_NORTH ? SWAP_XY : 0);
+}
+
+// diamond_plan for the variant and bindings in effect, worked out again only when the variant or the prompts'
+// generation (style, family, layout, bindings: input.c prompts_publish) changed, so a Calculate of the open screen does
+// not copy the input map. Game thread only (the Calculate hook runs under `busy`).
+static void plan_now(int v, uint16_t letters[4], int *swaps) {
+    static int seen_v = -1;
+    static uint32_t seen_gen;
+    static uint16_t seen_letters[4];
+    static int seen_swaps;
+    uint32_t gen = input_prompts_generation();
+    if (v != seen_v || gen != seen_gen) {
+        InputMap m;
+        input_map_snapshot(&m);
+        int layout = input_prompts_pad_layout();
+        if (layout < 0 || layout >= PAD_LAYOUT_COUNT) layout = PAD_LAYOUT_XBOX;
+        diamond_plan(v, &m, layout, seen_letters, &seen_swaps);
+        seen_v = v, seen_gen = gen;
+    }
+    memcpy(letters, seen_letters, sizeof seen_letters);
+    *swaps = seen_swaps;
+}
 
 static int role_of(const char *nm, char like[25], int *letter) {
     like[0] = 0;
@@ -198,6 +260,7 @@ static int record(void *ctx, uint64_t pane) {
     Pane *p = &in->p[in->n++];
     memset(p, 0, sizeof *p);
     p->addr = pane; p->role = (uint8_t)role; p->letter = (uint8_t)letter; p->parent = rd64(pane + PANE_PARENT); p->vtable = vt;
+    p->pair = (uint8_t)pane_pair(nm, role, letter);
     memcpy(p->name, nm, sizeof p->name);
     memcpy(p->like, like, sizeof p->like);
     p->text = nm[0] == 'T';
@@ -364,19 +427,22 @@ static int apply_pane(const Pane *p, int shape, int v, int geo, int through, con
     return w;
 }
 
+// in->shape_now: the slot pairs (SWAP_*) traded on screen now.
 static int apply(Instance *in, int v) {
-    int shape = v > 0 && variant_is_xbox_shape(v), w = 0;
+    int swaps = 0, w = 0;
+    uint16_t letters[4];
+    plan_now(v, letters, &swaps);
+    if (!v) swaps = 0;
     if (!tree_live(in)) return -1;
     for (int i = 0; i < in->n; i++)
         if (in->p[i].role && !pane_ok(&in->p[i])) return -1;
-    uint16_t letters[4];
-    for (int i = 0; i < 4; i++) letters[i] = letter_for_variant(v, i);
-    int geo = shape || in->shape_now;
     for (int i = 0; i < in->n; i++) {
-        if (!in->p[i].role) continue;
-        w += apply_pane(&in->p[i], shape, v, geo, 1, letters);
+        Pane *p = &in->p[i];
+        if (!p->role) continue;
+        int geo = (swaps | in->shape_now) & p->pair;
+        w += apply_pane(p, (swaps & p->pair) != 0, v, geo, 1, letters);
     }
-    in->shape_now = shape;
+    in->shape_now = swaps;
     return w;
 }
 
@@ -407,7 +473,9 @@ static int is_ours(uint64_t name) {
 }
 
 void prompts_diamond_fn_hit(uint64_t addr, uint64_t x0) {
-    if (addr != layout_calculate_addr() || !__atomic_load_n(&on, __ATOMIC_ACQUIRE)) return;
+    if (addr != layout_calculate_addr()) return;
+    prompts_controls_layout_hit(x0);   // the Controls page's lines (prompts_controls.c)
+    if (!__atomic_load_n(&on, __ATOMIC_ACQUIRE)) return;
     int v = __atomic_load_n(&want, __ATOMIC_ACQUIRE);
     if (v < 0 || v >= PL_VAR_COUNT) return;
     uint64_t name = rd64(x0 + LYT_NAME);

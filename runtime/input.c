@@ -30,6 +30,7 @@
 #include "platform/platform.h"
 #include "gameplay_tweaks.h"
 #include "prompts_live.h"
+#include "pad_family.h"
 #include "prompts_switch.h"
 #include "sdl_init.h"
 
@@ -62,12 +63,13 @@ static int pad_layout = -1;          // PAD_LAYOUT_* in effect for the open game
 static unsigned pad_layout_seen;
 static volatile int32_t pad_layout_shown = -1;   // pad_layout for the menu (any thread), -1 without a gamepad
 // Live prompt switching (prompts_switch.h, PR #1716) + multi-pad / Steam Input family tracking (PR #1641).
-enum { PAD_FAMILY_NONE, PAD_FAMILY_XBOX, PAD_FAMILY_PLAYSTATION, PAD_FAMILY_NINTENDO };
-static volatile int32_t pad_family_now;
+static volatile int32_t pad_family_now;   // PAD_FAMILY_* (pad_family.h) of the open gamepad, any thread
 static PromptsSwitch psw = {.style = PROMPTS_NINTENDO, .want = -1};
 static int psw_inited;
 static volatile int32_t g_prompts_style = PROMPTS_NINTENDO;
 static volatile int32_t g_prompts_forced = -1;
+static volatile int32_t g_prompts_forced_family = -1;   // PAD_FAMILY_* the live prompts keep (TOTK_PROMPTS_LIVE_FORCE)
+static volatile int32_t g_prompts_family = PAD_FAMILY_XBOX;   // the family prompts_publish last published
 static volatile uint32_t g_prompts_gen = 1;
 static volatile int32_t g_psw_blocked;
 static unsigned binds_gen;
@@ -92,13 +94,16 @@ static int pad_kind_of(SDL_GamepadType type) {
     return PAD_KIND_OTHER;
 }
 
+// The table is in pad_family.h (tests/pad_family_check.py): the Steam Deck's controls and the handhelds that present
+// theirs as a Deck, the Steam Controllers, PlayStation and Nintendo pads by type, everything else Xbox.
+static const char *pad_family_name(int f) {
+    return f == PAD_FAMILY_DECK ? "Steam Deck" : f == PAD_FAMILY_STEAM ? "Steam Controller"
+           : f == PAD_FAMILY_PLAYSTATION ? "PlayStation" : f == PAD_FAMILY_NINTENDO ? "Nintendo"
+           : f == PAD_FAMILY_XBOX ? "Xbox" : "none";
+}
+
 static int pad_family_of(int type, unsigned vendor, unsigned product, const char *name) {
-    (void)product; (void)name;
-    int k = pad_kind_of((SDL_GamepadType)type);
-    if (k == PAD_KIND_PLAYSTATION) return PAD_FAMILY_PLAYSTATION;
-    if (k == PAD_KIND_NINTENDO) return PAD_FAMILY_NINTENDO;
-    (void)vendor;
-    return PAD_FAMILY_XBOX;
+    return pad_family_for(pad_kind_of((SDL_GamepadType)type), vendor, product, name);
 }
 
 static int pad_prompt_style_now(void) {
@@ -118,9 +123,17 @@ static void prompts_publish(int layout) {
     int forced = __atomic_load_n(&g_prompts_forced, __ATOMIC_RELAXED);
     int style = forced >= 0 ? forced : psw.style;
     if (layout < 0) layout = PAD_LAYOUT_XBOX;
+    // The Steam Deck and the Steam Controller show the Xbox style's face letters with their own names for the rest
+    // (prompts_live.c prompts_live_variant_for); the family is part of the generation, so a change between them and an
+    // Xbox pad redraws the prompts though the style stays.
+    int ff = __atomic_load_n(&g_prompts_forced_family, __ATOMIC_RELAXED);
+    int family = ff >= 0 ? ff : __atomic_load_n(&pad_family_now, __ATOMIC_RELAXED);
+    if (family == PAD_FAMILY_NONE) family = PAD_FAMILY_XBOX;
     __atomic_store_n(&g_prompts_style, style, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_prompts_family, family, __ATOMIC_RELAXED);
     uint32_t h = 2166136261u;
     h = prompts_fnv_u32(h, (uint32_t)style);
+    if (style != PROMPTS_PC) h = prompts_fnv_u32(h, (uint32_t)family);
     h = prompts_fnv_u32(h, (uint32_t)layout);
     h = prompts_fnv_u32(h, binds_gen);
     if (style == PROMPTS_PC) {
@@ -139,13 +152,15 @@ static void prompts_publish(int layout) {
 }
 
 int input_prompts_active_style(void) { return __atomic_load_n(&g_prompts_style, __ATOMIC_RELAXED); }
+int input_prompts_pad_family(void) { return __atomic_load_n(&g_prompts_family, __ATOMIC_RELAXED); }
 int input_prompts_pad_layout(void) {
     int l = __atomic_load_n(&pad_layout_shown, __ATOMIC_RELAXED);
     return l >= 0 ? l : input_pad_layout_pick(cfg_value("TOTK_PAD_LAYOUT"), 0);
 }
 uint32_t input_prompts_generation(void) { return __atomic_load_n(&g_prompts_gen, __ATOMIC_ACQUIRE); }
-void input_prompts_force_style(int style) {
+void input_prompts_force_style(int style, int family) {
     __atomic_store_n(&g_prompts_forced, style, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_prompts_forced_family, family, __ATOMIC_RELAXED);
     plat_mutex_lock(&lock);
     prompts_publish(pad_layout >= 0 ? pad_layout : input_pad_layout_pick(cfg_value("TOTK_PAD_LAYOUT"), 0));
     plat_mutex_unlock(&lock);
@@ -686,16 +701,10 @@ static void pad_release(void) {
     plat_xchg32(&pad_family_now, PAD_FAMILY_NONE);
 }
 
-// Under sdl_lock: read identity, labels, family and capabilities of `pad`.
-static void pad_adopt(void) {
-    pad_hidden = steam_hidden_n && steam_hidden_id(SDL_GetGamepadID(pad));
-    pad_rumble = SDL_GetBooleanProperty(SDL_GetGamepadProperties(pad), SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, false);
-    plat_xchg32(&rumble_ready, pad_rumble);
-    int east_a = SDL_GetGamepadButtonLabel(pad, SDL_GAMEPAD_BUTTON_EAST) == SDL_GAMEPAD_BUTTON_LABEL_A;
-    plat_mutex_lock(&lock);
-    pad_east_a = east_a;
-    pad_layout = -1;
-    plat_mutex_unlock(&lock);
+// Under sdl_lock: the labels of the open pad's south, east, west and north buttons (pad_labels, the Controls tab's
+// names for them). SDL answers them from the type the pad reports, which Steam's virtual pad changes with the
+// controller behind it, so pad_family_watch reads them again too.
+static void pad_labels_read(void) {
     for (int i = 0; i < 4; i++) {
         SDL_GamepadButtonLabel lb = SDL_GetGamepadButtonLabel(pad, pad_sdl[PAD_SOUTH + i]);
         plat_xchg32(&pad_labels[i], lb == SDL_GAMEPAD_BUTTON_LABEL_A          ? PAD_LABEL_A
@@ -708,6 +717,19 @@ static void pad_adopt(void) {
                                             : lb == SDL_GAMEPAD_BUTTON_LABEL_TRIANGLE ? PAD_LABEL_TRIANGLE
                                                                                       : PAD_LABEL_NONE);
     }
+}
+
+// Under sdl_lock: read identity, labels, family and capabilities of `pad`.
+static void pad_adopt(void) {
+    pad_hidden = steam_hidden_n && steam_hidden_id(SDL_GetGamepadID(pad));
+    pad_rumble = SDL_GetBooleanProperty(SDL_GetGamepadProperties(pad), SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, false);
+    plat_xchg32(&rumble_ready, pad_rumble);
+    int east_a = SDL_GetGamepadButtonLabel(pad, SDL_GAMEPAD_BUTTON_EAST) == SDL_GAMEPAD_BUTTON_LABEL_A;
+    plat_mutex_lock(&lock);
+    pad_east_a = east_a;
+    pad_layout = -1;
+    plat_mutex_unlock(&lock);
+    pad_labels_read();
     family_v = SDL_GetGamepadVendor(pad);
     family_p = SDL_GetGamepadProduct(pad);
     family_t = SDL_GetGamepadType(pad);
@@ -718,9 +740,9 @@ static void pad_adopt(void) {
     int motion = SDL_GamepadHasSensor(pad, SDL_SENSOR_GYRO) && SDL_GamepadHasSensor(pad, SDL_SENSOR_ACCEL);
     uint16_t rv, rp;
     raw_ids(SDL_GetGamepadID(pad), &rv, &rp);
-    rt_log("input: gamepad \"%s\" %04x:%04x%s (%s, %s, east button %s, family %d)", SDL_GetGamepadName(pad), rv, rp,
+    rt_log("input: gamepad \"%s\" %04x:%04x%s (%s, %s, east button %s, %s prompts)", SDL_GetGamepadName(pad), rv, rp,
            steam_virtual(pad) ? " Steam Input" : "", pad_rumble ? "rumble" : "no rumble",
-           motion ? "gyro and accelerometer" : "no motion sensors", east_a ? "labelled A" : "not labelled A", f);
+           motion ? "gyro and accelerometer" : "no motion sensors", east_a ? "labelled A" : "not labelled A", pad_family_name(f));
 }
 
 // Re-poll Steam Input virtual pad identity every 250 ms (PR #1641).
@@ -736,12 +758,16 @@ static void pad_family_watch(void) {
     family_v = v; family_p = p; family_t = t;
     copy_str(family_name, sizeof family_name, name);
     int f = pad_family_of((int)t, v, p, family_name);
-    plat_xchg32(&pad_family_now, f);
+    int was = plat_xchg32(&pad_family_now, f);
     int east_a = SDL_GetGamepadButtonLabel(pad, SDL_GAMEPAD_BUTTON_EAST) == SDL_GAMEPAD_BUTTON_LABEL_A;
     plat_mutex_lock(&lock);
     pad_east_a = east_a;
     pad_layout = -1;
     plat_mutex_unlock(&lock);
+    pad_labels_read();
+    // Each change is logged, for a report of prompts that stay on another controller
+    rt_log("input: the gamepad in use reports \"%s\" %04x:%04x, SDL type %d, %s prompts%s (east button %s)", family_name,
+           v, p, (int)t, pad_family_name(f), f != was ? ", they change" : "", east_a ? "labelled A" : "not labelled A");
 }
 
 // Keep up to 8 connected pads open and switch active `pad` on button/axis press (PR #1641).
@@ -1502,6 +1528,17 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
             prompts_switch_keys_lost(&psw);
             zl_toggle.latched = 0;
             zl_toggle.held = 1;   // require a release after focus returns
+        }
+        // A gamepad open at the start, with no key or mouse used yet, shows its own prompts from the first frame: the
+        // rule above starts on the keyboard's, and the player's first press would switch them (the game redraws its
+        // text on a switch, a blink on the title screen). Once a key or the mouse was used first, the keyboard's stay.
+        static int psw_seeded;
+        if (!psw_seeded) {
+            if (kbm_used) psw_seeded = 1;
+            else if (pad_ok && __atomic_load_n(&pad_family_now, __ATOMIC_RELAXED) != PAD_FAMILY_NONE) {
+                psw_seeded = 1;
+                prompts_switch_set(&psw, pad_prompt_style_now());
+            }
         }
         prompts_publish(pad_layout);
         // A press or a full-way stick on the pad wins over keys held in the same poll: the player picked it up

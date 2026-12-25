@@ -1,7 +1,16 @@
 // Adapted from SavageWindRecomp runtime/nvn/glyphs.c (MIT, Copyright (c) 2026 Revivedx and the Savage Wind Recomp
 // contributors, Copyright (c) 2026 Peiikai). Renders TotK's R8 HUD button guide textures (Nt_KeyTex*) directly into a
-// Vulkan staging buffer using SDF shapes and imstb_truetype with the embedded Roboto-Medium font (Apache-2.0, already
-// shipped in runtime/ui/fonts/). Guest RAM is never modified.
+// Vulkan staging buffer. Guest RAM is never modified.
+//
+// The images come from the drawings the text prompts use (after PR #1641, button_icons.live_hud_icons): the live
+// folder's hud_glyphs.bin (tools/button_icons.py live_hud_glyphs) holds, rasterized at the game's size, each variant's
+// glyph of every button a guide image can show and every key's keycap. prompts_hud_load reads it once at start (the
+// thread that loads the RomFS overlays, never the render thread); prompts_hud_draw copies the image of the button or
+// key the image's action is bound to, and keeps the game's own image where the variant's drawing is the game's glyph of
+// that very button (the Switch style as bound by default) or where there is no drawing (a pad's stick images, a key
+// label the fonts lack). A live folder from an older setup has no hud_glyphs.bin: then the images are drawn here with
+// SDF shapes and imstb_truetype with the embedded Roboto-Medium font (Apache-2.0, already shipped in runtime/ui/fonts/),
+// as before.
 #include <ctype.h>
 #include <math.h>
 #include <stdint.h>
@@ -9,10 +18,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "host.h"
 #include "input.h"
 #include "input_map.h"
 #include "platform/platform.h"
 #include "prompts_hud.h"
+#include "prompts_live.h"
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-function"
@@ -362,14 +373,176 @@ static void draw_pad_stick(float *buf, uint32_t w, uint32_t h, int up_only) {
     cut_text(buf, w, h, "L", cx, cy, r * 0.95f, r * 1.4f);
 }
 
-void prompts_hud_draw(int glyph_id, uint32_t w, uint32_t h, uint8_t *dst) {
-    float *buf = calloc((size_t)w * h, sizeof(float));
-    if (!buf) { memset(dst, 0, (size_t)w * h); return; }
+// ---- hud_glyphs.bin (tools/button_icons.py live_hud_glyphs): read once by prompts_hud_load, then read-only.
+enum { HG_NONE = 0xffff, HG_OWN = 0x10000, HG_MAX_CODES = 64, HG_MAX_SIDE = 108 };
+static struct {
+    uint8_t *data;             // the whole file (plat_file_read), NULL when there is none
+    uint32_t side, variants, ncodes, nkeys, nimages;
+    const uint8_t *codes;      // u16 [ncodes]
+    const uint8_t *entries;    // u32 [variants][ncodes]
+    const uint8_t *keys;       // u32 [nkeys]
+    const uint8_t *images;     // side * side bytes each
+} hg;
+
+static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+static uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
+
+int prompts_hud_load(const char *dir, uint32_t side) {
+    char path[2200];
+    if (snprintf(path, sizeof path, "%s/hud_glyphs.bin", dir) >= (int)sizeof path) return 0;
+    uint64_t n = 0;
+    uint8_t *d = plat_file_read(path, &n);
+    if (!d) {
+        rt_log("prompts: hud: no %s (a live folder from an older setup); the button guide is drawn in Roboto", path);
+        return 0;
+    }
+    const char *why = NULL;
+    uint32_t s = 0, nv = 0, nc = 0, nk = 0, ni = 0;
+    uint64_t need = 0;
+    if (n < 28 + 8 || memcmp(d, "TKHG", 4) || le32(d + 4) != 1) why = "not a version 1 file";
+    else {
+        s = le32(d + 8), nv = le32(d + 12), nc = le32(d + 16), nk = le32(d + 20), ni = le32(d + 24);
+        need = 28 + 2ull * nc + 4ull * nv * nc + 4ull * nk + (uint64_t)s * s * ni + 8;
+        if (s != side) why = "made for another game version";
+        else if (s > HG_MAX_SIDE || !nv || nv > PL_VAR_COUNT || !nc || nc > HG_MAX_CODES || nk > 4096 || ni >= HG_NONE)
+            why = "out of range";
+        else if (need != n) why = "of the wrong size";
+        else {
+            uint64_t h = 0xcbf29ce484222325ull;
+            for (uint64_t i = 0; i < n - 8; i++) h = (h ^ d[i]) * 0x100000001b3ull;
+            uint64_t want = (uint64_t)le32(d + n - 8) | (uint64_t)le32(d + n - 4) << 32;
+            if (h != want) why = "damaged (checksum)";
+        }
+    }
+    if (why) {
+        rt_log("prompts: hud: %s is %s; the button guide is drawn in Roboto", path, why);
+        free(d);
+        return 0;
+    }
+    hg.side = s, hg.variants = nv, hg.ncodes = nc, hg.nkeys = nk, hg.nimages = ni;
+    hg.codes = d + 28;
+    hg.entries = hg.codes + 2ull * nc;
+    hg.keys = hg.entries + 4ull * nv * nc;
+    hg.images = hg.keys + 4ull * nk;
+    for (uint32_t i = 0; i < nv * nc; i++) {   // every index in range, so the lookups need no check
+        uint32_t e = le32(hg.entries + 4ull * i) & 0xffff;
+        if (e != HG_NONE && e >= ni) { rt_log("prompts: hud: %s has a bad index; Roboto drawing", path); free(d); return 0; }
+    }
+    for (uint32_t i = 0; i < nk; i++) {
+        uint32_t e = le32(hg.keys + 4ull * i) & 0xffff;
+        if (e != HG_NONE && e >= ni) { rt_log("prompts: hud: %s has a bad index; Roboto drawing", path); free(d); return 0; }
+    }
+    __atomic_store_n(&hg.data, d, __ATOMIC_RELEASE);   // the fields above first: the render thread reads them after
+    rt_log("prompts: hud: %u images of %ux%u for %u variants and %u keys from %s", ni, s, s, nv, nk, path);
+    return (int)nv;
+}
+
+static const uint8_t *hg_image(uint32_t entry) {
+    entry &= 0xffff;
+    return entry == HG_NONE ? NULL : hg.images + (size_t)entry * hg.side * hg.side;
+}
+
+static uint32_t hg_code_entry(int v, uint32_t cp) {
+    if (v < 0 || (uint32_t)v >= hg.variants) return HG_NONE;
+    for (uint32_t i = 0; i < hg.ncodes; i++)
+        if (le16(hg.codes + 2ull * i) == cp) return le32(hg.entries + 4ull * ((uint32_t)v * hg.ncodes + i));
+    return HG_NONE;
+}
+
+static const uint8_t *hg_key(int key) {
+    return key > KEY_NONE && (uint32_t)key < hg.nkeys ? hg_image(le32(hg.keys + 4ull * (uint32_t)key)) : NULL;
+}
+
+// The keycap image src (side x side) shrunk into the cell of side `cell` at (x0, y0) of dst (w x h), each pixel the
+// mean of the source pixels it covers, kept where it is darker than what dst holds (the cells do not overlap).
+static void hg_blit_cell(uint8_t *dst, uint32_t w, uint32_t h, const uint8_t *src, uint32_t side, int x0, int y0,
+                         int cell) {
+    if (cell <= 0) return;
+    for (int y = 0; y < cell; y++) {
+        int dy = y0 + y;
+        if (dy < 0 || (uint32_t)dy >= h) continue;
+        uint32_t sy0 = (uint32_t)y * side / (uint32_t)cell, sy1 = (uint32_t)(y + 1) * side / (uint32_t)cell;
+        if (sy1 <= sy0) sy1 = sy0 + 1;
+        for (int x = 0; x < cell; x++) {
+            int dx = x0 + x;
+            if (dx < 0 || (uint32_t)dx >= w) continue;
+            uint32_t sx0 = (uint32_t)x * side / (uint32_t)cell, sx1 = (uint32_t)(x + 1) * side / (uint32_t)cell;
+            if (sx1 <= sx0) sx1 = sx0 + 1;
+            uint32_t sum = 0, cnt = 0;
+            for (uint32_t sy = sy0; sy < sy1 && sy < side; sy++)
+                for (uint32_t sx = sx0; sx < sx1 && sx < side; sx++) sum += src[sy * side + sx], cnt++;
+            uint8_t v = (uint8_t)(cnt ? sum / cnt : 0);
+            if (v > dst[(size_t)dy * w + dx]) dst[(size_t)dy * w + dx] = v;
+        }
+    }
+}
+
+static uint32_t own_code(int id) {
+    switch (id) {
+    case PH_A: return 0xE040;
+    case PH_B: return 0xE041;
+    case PH_X: return 0xE042;
+    case PH_Y: return 0xE043;
+    case PH_L: return 0xE044;
+    case PH_ZL: return 0xE046;
+    default: return 0;
+    }
+}
+
+// From hud_glyphs.bin: 1 with dst drawn, 0 to keep the game's image.
+static int hg_draw(int glyph_id, uint32_t w, uint32_t h, uint8_t *dst, int style, int layout, const InputMap *m) {
+    int stick = glyph_id == PH_LST_UP || glyph_id == PH_LST_FULL;
+    int act = action_for_hud(glyph_id);
+    if (style == PROMPTS_PC) {
+        if (stick) {
+            int acts[4] = {B_SL_UP, B_SL_LEFT, B_SL_DOWN, B_SL_RIGHT};
+            int defs[4] = {KEY_W, KEY_A, KEY_S, KEY_D};
+            const uint8_t *img[4];
+            for (int a = 0; a < 4; a++)
+                if (!(img[a] = hg_key(first_key(m, acts[a], defs[a])))) return 0;
+            if (glyph_id == PH_LST_UP) {
+                memcpy(dst, img[0], (size_t)w * h);
+                return 1;
+            }
+            memset(dst, 0, (size_t)w * h);   // W above A S D, as draw_lstick_pc lays them out
+            int cell = (int)(w * 0.32f), step = cell, cx = (int)w / 2, cy = (int)(h * 0.5f);
+            hg_blit_cell(dst, w, h, img[0], hg.side, cx - cell / 2, cy - step, cell);
+            hg_blit_cell(dst, w, h, img[1], hg.side, cx - cell / 2 - step, cy, cell);
+            hg_blit_cell(dst, w, h, img[2], hg.side, cx - cell / 2, cy, cell);
+            hg_blit_cell(dst, w, h, img[3], hg.side, cx - cell / 2 + step, cy, cell);
+            return 1;
+        }
+        int def = act == B_A ? KEY_E : act == B_B ? KEY_LSHIFT : act == B_X ? KEY_SPACE
+                : act == B_Y ? KEY_MOUSE_L : act == B_L ? KEY_Q : KEY_MOUSE_R;
+        const uint8_t *img = hg_key(first_key(m, act, def));
+        if (!img) return 0;
+        memcpy(dst, img, (size_t)w * h);
+        return 1;
+    }
+    if (stick || act < 0) return 0;   // a pad's stick images: the game's own
+    int def_p = act == B_L ? PAD_L : act == B_ZL ? PAD_ZL
+              : layout == PAD_LAYOUT_NINTENDO
+                  ? (act == B_A ? PAD_EAST : act == B_B ? PAD_SOUTH : act == B_X ? PAD_NORTH : PAD_WEST)
+                  : (act == B_A ? PAD_SOUTH : act == B_B ? PAD_EAST : act == B_X ? PAD_WEST : PAD_NORTH);
+    uint32_t cp = prompts_live_cp_for_pad(first_pad(m, act, layout, def_p), layout);
+    if (!cp) return 0;   // bound to no button the font has a glyph for (a paddle): the game's own
+    int v = prompts_live_variant_usable(prompts_live_variant_for(style, layout, input_prompts_pad_family()));
+    uint32_t e = hg_code_entry(v, cp);
+    const uint8_t *img = hg_image(e);
+    if (!img || ((e & HG_OWN) && cp == own_code(glyph_id))) return 0;
+    memcpy(dst, img, (size_t)w * h);
+    return 1;
+}
+
+int prompts_hud_draw(int glyph_id, uint32_t w, uint32_t h, uint8_t *dst) {
     int style = input_prompts_active_style();
     int layout = input_prompts_pad_layout();
+    if (layout < 0 || layout >= PAD_LAYOUT_COUNT) layout = PAD_LAYOUT_XBOX;
     InputMap m;
     input_map_snapshot(&m);
-
+    if (__atomic_load_n(&hg.data, __ATOMIC_ACQUIRE)) return hg.side == w && hg.side == h ? hg_draw(glyph_id, w, h, dst, style, layout, &m) : 0;
+    float *buf = calloc((size_t)w * h, sizeof(float));
+    if (!buf) { memset(dst, 0, (size_t)w * h); return 1; }
     if (glyph_id == PH_LST_UP || glyph_id == PH_LST_FULL) {
         if (style == PROMPTS_PC) draw_lstick_pc(buf, w, h, &m, glyph_id == PH_LST_UP);
         else draw_pad_stick(buf, w, h, glyph_id == PH_LST_UP);
@@ -407,4 +580,5 @@ void prompts_hud_draw(int glyph_id, uint32_t w, uint32_t h, uint8_t *dst) {
     for (size_t i = 0; i < (size_t)w * h; i++)
         dst[i] = (uint8_t)clampf(buf[i] * 255.0f + 0.5f, 0.0f, 255.0f);
     free(buf);
+    return 1;
 }

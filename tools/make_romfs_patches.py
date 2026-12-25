@@ -535,6 +535,99 @@ touched = [members[m] for m in (*MEMBERS, *layout) if m in members]
 assert (diff or args.archive) and all(any(lo <= i < hi for lo, hi in touched) for i in diff), diff
 outputs = {ARCHIVE: bytes(blarc)}   # RomFS path -> new contents (before compression)
 prompts = None
+
+def live_controls_bin(glyphs):
+    """controls.bin (runtime/prompts_controls.c documents the layout): the Controls page's and the Special Controls
+    tips' art for every device and the keyboard, for the runtime to lay over the game's textures as they are uploaded.
+    Nothing here is written to the RomFS archive but the page's free vertical lines (tools/controls_page.py
+    free_verticals), which the game's own set needs as much as the devices'. Returns None for a mod's archive
+    (--archive) that lacks the page, its tips or its textures."""
+    mods = []
+    for name in ('controller_art', 'astc_encode', 'controls_page', 'action_guide'):
+        spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(name + '.py'))
+        mods.append(importlib.util.module_from_spec(spec))
+        spec.loader.exec_module(mods[-1])
+    art, astc, page, guide = mods
+    lmem = sarc_members(blarc)
+    bntx = lmem.get('timg/__Combined.bntx')
+    needed = [page.PAGE, page.PATTERN, guide.PAGE, *guide.PATTERNS.values()]
+    textures = icons.bntx_textures(blarc, bntx[0]) if bntx else {}
+    pictures = [n for n in ('Controller_Pro', 'Controller_Grip', 'Controller_Console') if n in textures]
+    shadows = [n for n in page.SHADOWS if n in textures]
+    if bntx is None or any(n not in lmem for n in needed) or not pictures or not shadows:
+        if not args.archive:
+            raise SystemExit(f'no Controls page ({", ".join(needed)}, its textures) in {ARCHIVE}')
+        return None
+    pic_size, sh_size = textures[pictures[0]][6], textures[shadows[0]][6]
+    assert all(textures[n][6] == pic_size for n in pictures) and all(textures[n][6] == sh_size for n in shadows)
+
+    def swizzled(name, blocks, bpb):   # the texture's storage as the archive holds it, with blocks (row-major) laid in
+        fmt, w, h, mips, block, start, size = textures[name]
+        bw, bh = (w + 3) // 4, (h + 3) // 4
+        assert len(blocks) == bw * bh * bpb and mips == 1, name
+        out = bytearray(blarc[start:start + size])
+        for by in range(bh):
+            for bx in range(bw):
+                at = icons.gob_offset(bx * bpb, by, (bw * bpb + 63) // 64, block)
+                assert at + bpb <= size
+                out[at:at + bpb] = blocks[(by * bw + bx) * bpb:(by * bw + bx + 1) * bpb]
+        return bytes(out)
+    # (the Minus and Plus lines' verticals animated: in the game's own set too, which keeps its places)
+    blarc[slice(*lmem[page.PAGE])], blarc[slice(*lmem[page.PATTERN])] = page.free_verticals(
+        bytes(blarc[slice(*lmem[page.PAGE])]), bytes(blarc[slice(*lmem[page.PATTERN])]))
+    outputs[ARCHIVE] = bytes(blarc)
+    flyt, flan = bytes(blarc[slice(*lmem[page.PAGE])]), bytes(blarc[slice(*lmem[page.PATTERN])])
+    pat_lo, pat_hi = lmem[page.PATTERN]
+    paths = list(guide.PATTERNS.values())
+    guide_flyt = bytes(blarc[slice(*lmem[guide.PAGE])])
+    guide_flans = {kind: bytes(blarc[slice(*lmem[path])]) for kind, path in guide.PATTERNS.items()}
+    pointed = guide.controls_pointed(guide_flyt, guide_flans)
+
+    def tips_for(device, layout='nintendo'):
+        controls = art.controls(device) if device else None
+        return [guide.retarget(guide_flyt, guide_flans[kind], kind, controls, pointed, layout)[0]
+                for kind, path in guide.PATTERNS.items()]
+    p0, s0 = textures[pictures[0]][5], textures[shadows[0]][5]
+    sets, tip_sets = [(bytes(blarc[p0:p0 + pic_size]), bytes(blarc[s0:s0 + sh_size]), bytes(blarc[pat_lo:pat_hi]))], \
+        [[bytes(blarc[slice(*lmem[path])]) for path in paths]]
+    xbox_tips = [[bytes(blarc[slice(*lmem[path])]) for path in paths]]   # (the game's own set: unchanged)
+    for device in art.DEVICES:   # DEVICES order
+        rgba, places, diamonds = art.draw(device)
+        new_flyt, new_flan = page.page_for(flyt, flan, places, diamonds)   # the lines to the device's controls
+        assert len(new_flyt) == len(flyt) and len(new_flan) == len(flan)
+        shadow = page.bc4(page.shadow(rgba, art.W, art.H), page.SHADOW_W, page.SHADOW_H)   # (of the drawing alone)
+        assert textures[pictures[0]][0] >> 8 == 0x2d and textures[pictures[0]][1:3] == (art.W, art.H)
+        assert textures[shadows[0]][0] >> 8 == 0x1d and textures[shadows[0]][1:3] == (page.SHADOW_W, page.SHADOW_H)
+        sets.append((swizzled(pictures[0], astc.encode_image(bytes(rgba), art.W, art.H), 16),
+                     swizzled(shadows[0], shadow, 8), new_flan))
+        tip_sets.append(tips_for(device))
+        xbox_tips.append(tips_for(device, 'xbox'))   # the same tips for the Xbox layout (A south)
+    tip_sets.append(tips_for(None))   # the keyboard's tips: no callouts
+    # The keyboard's page, which the runtime paints from the bindings: the picture as luminance and alpha, its shadow
+    # (the page mirrors the shadow's left half for its right: of the drawing's texels, only those that have drawing at
+    # their mirror too, so the keyboard's left end does not shade the empty space by the mouse), each key's box (by
+    # runtime/input_map.c id) and the mouse's
+    kbd_rgba, kbd_keys, mouse = art.keyboard(glyphs)
+    both = bytearray(kbd_rgba)
+    for y in range(art.H):
+        for x in range(art.W):
+            i, j = (y * art.W + x) * 4 + 3, (y * art.W + art.W - 1 - x) * 4 + 3
+            both[i] = min(kbd_rgba[i], kbd_rgba[j])
+    kshadow = swizzled(shadows[0], page.bc4(page.shadow(bytes(both), art.W, art.H), page.SHADOW_W, page.SHADOW_H), 8)
+    _, pw, ph, _, pblock, _, _ = textures[pictures[0]]
+    keyboard = ((pw + 3) // 4, (ph + 3) // 4, pblock,
+                bytes(v for i in range(art.W * art.H) for v in (kbd_rgba[4 * i], kbd_rgba[4 * i + 3])), kshadow,
+                [kbd_keys.get(name, (0, 0, 0, 0)) for name in icons.KEY_NAMES], mouse)
+    # The slots (archive offsets of the textures that tell the archive's place; the loader does not use them) and, for
+    # the upload to know every picture and shadow of the page, the hash of each as the archive holds it
+    slots = [(textures[n][5], 0) for n in icons.PC_HUD_TEXTURES if n in textures] + \
+            [(textures[n][5], 1) for n in pictures] + [(textures[n][5], 2) for n in shadows]
+    hashes = [(page.TEX_PICTURE, icons.fnv1a64(blarc[textures[n][5]:textures[n][5] + pic_size])) for n in pictures] + \
+             [(page.TEX_SHADOW, icons.fnv1a64(blarc[textures[n][5]:textures[n][5] + sh_size])) for n in shadows]
+    tips = [(lmem[path][0], lmem[path][1] - lmem[path][0]) for path in paths]
+    return page.controls_bin(len(blarc), slots, pat_lo, pat_hi - pat_lo, sets, keyboard, page.lines_section(flyt, flan),
+                             tips, tip_sets, hashes, xbox_tips)
+
 if args.prompts:
     sizes = {ARCHIVE: len(original)}   # RomFS path -> size of the original's contents
 
@@ -558,8 +651,22 @@ if args.prompts:
             (icons.playstation_icons(glyphs, advances, 'nintendo'), ()),
             (icons.playstation_icons(glyphs, advances, 'xbox'), ()),
             (icons.pc_icons(glyphs, advances, icons.pc_binds(None, text=True)), ()),
+            (icons.deck_icons(glyphs, advances), KEY_GLYPHS),
+            (icons.deck_icons(glyphs, advances), ()),
+            (icons.steam_controller_icons(glyphs, advances), KEY_GLYPHS),
+            (icons.steam_controller_icons(glyphs, advances), ()),
         ]
+        assert len(variants) == len(icons.LIVE_STYLES), 'one variant block per LIVE_STYLES entry'
         key_icons = icons.live_key_icons(glyphs, advances)
+        # The button guide's images, rasterized from the same drawings (runtime/prompts_hud.c), from the default font's
+        # External.bfotf as it is before the variant blocks; written next to the manifest, which does not list it
+        default = archives[icons.TEXT_ARCHIVE]
+        lo, hi = sarc_members(default)[icons.FONT]
+        hud_glyphs = icons.live_hud_glyphs(icons.bfotf_decode(default[lo:hi])[0], variants, key_icons,
+                                           108 if args.version == 'v143' else 72)
+        controls = None
+        if args.version == 'v143':
+            controls = live_controls_bin(glyphs)
         fonts = {}
         for path, bfarc in archives.items():
             lo, hi = sarc_members(bfarc)[icons.FONT]
@@ -570,7 +677,8 @@ if args.prompts:
         grown = {path: len(data) - sizes[path] for path, data in outputs.items() if len(data) > sizes[path]}
         if grown:
             outputs[RESTBL] = icons.grow_restbl(unpack(RESTBL), grown)
-        prompts = dict(style='live', variants=list(icons.LIVE_STYLES), keys=len(key_icons), fonts=FONTS, grown=grown)
+        prompts = dict(style='live', variants=list(icons.LIVE_STYLES), keys=len(key_icons), fonts=FONTS, grown=grown,
+                       controls=len(controls) if controls else None)
     else:
         if pc:
             ini = args.binds.read_text(encoding='utf-8', errors='replace') if args.binds else None
@@ -722,6 +830,10 @@ try:
         fields = [path, str(len(data)), hashlib.sha256(data).hexdigest(), hashlib.sha256(raw).hexdigest()]
         if path in ai_fixed: fields.append('ai_turn_fix')
         lines.append('\t'.join(fields))
+    if live:   # not a RomFS file: the runtime reads it from the folder itself (prompts_hud.c prompts_hud_load)
+        (part / icons.HUD_GLYPHS_FILE).write_bytes(hud_glyphs)
+        if controls:   # likewise (prompts_controls.c prompts_controls_load); an older folder has none and keeps the game's page
+            (part / 'controls.bin').write_bytes(controls)
     (part / 'manifest.tsv').write_text('# path\tsize\tsha256\toriginal_sha256[\tsetting] (tools/make_romfs_patches.py)\n'
                                        + ''.join(line + '\n' for line in lines))
     published = publish(part, args.out, sizes, args.background)
