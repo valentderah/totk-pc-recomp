@@ -17,11 +17,29 @@ SOURCE = r'''
 #include <string.h>
 #include "input_map.h"
 void rt_log(const char *fmt, ...) { (void)fmt; }
+const int rt_game_version = 143;
 const char *cfg_get(const char *name) { (void)name; return NULL; }
 double cfg_double(const char *name) { (void)name; return 15; }
 int main(int argc, char **argv) {
     input_map_reset();
     if (argc > 1) {
+        if (!strcmp(argv[1], "toggle_zl")) {
+            InputZlToggle state = {0};
+            uint64_t zl = 1ull << B_ZL, a = 1ull << B_A;
+            uint8_t down[KEY_COUNT] = {[KEY_Z] = 1};
+            if (input_toggle_zl(&state, input_map_buttons(down), 1, 0) != zl) return 11;
+            if (input_toggle_zl(&state, zl | a, 1, 0) != (zl | a)) return 12;
+            if (input_toggle_zl(&state, a, 1, 0) != (zl | a)) return 13;
+            down[KEY_Z] = 0;
+            down[KEY_MOUSE_R] = 1;
+            if (input_toggle_zl(&state, input_map_buttons(down), 1, 0)) return 14;
+            if (input_toggle_zl(&state, 0, 1, 0)) return 15;
+            if (input_toggle_zl(&state, zl, 0, 0) != zl || input_toggle_zl(&state, zl, 1, 0)) return 16;
+            if (input_toggle_zl(&state, 0, 1, 0) || input_toggle_zl(&state, zl, 1, 0) != zl) return 17;
+            if (input_toggle_zl(&state, 0, 1, 1)) return 18;
+            if (input_toggle_zl(&state, zl, 1, 1) != zl || input_toggle_zl(&state, 0, 0, 1)) return 19;
+            return 0;
+        }
         if (!strcmp(argv[1], "same_key")) {
             InputMap m = input_map;
             input_map_set_key(&m, B_Y, 0, KEY_MOUSE_L);
@@ -101,7 +119,7 @@ class MoveKeyTest(unittest.TestCase):
                                     *([] if os.name == 'nt' else ['-lm'])],
                                    capture_output=True, text=True)
             self.assertEqual(built.returncode, 0, built.stderr)
-            for args in ([], ['same_key'], ['own_key']):
+            for args in ([], ['same_key'], ['own_key'], ['toggle_zl']):
                 with self.subTest(case=args or 'shared'):
                     run = subprocess.run([str(exe), *args], capture_output=True, text=True)
                     self.assertEqual(run.returncode, 0, run.stdout + run.stderr)

@@ -49,8 +49,35 @@ enum { CUR_REL=1 };
 #define ACTIVE focused
 #define CAPTURED captured
 '''
+KEYS = r'''
+static void check_keys(void) {
+    key_event(KEY_Z, 1, 0);
+    key_event(KEY_Z, 0, 0);
+    assert(!ikb_down(KEY_Z));  // binding UI reads physical state without consuming the tap
+    assert(ikb_sample(KEY_Z, 1) && !ikb_sample(KEY_Z, 1));
+    key_event(KEY_Z, 1, 0);
+    assert(ikb_down(KEY_Z) && ikb_sample(KEY_Z, 1) && ikb_sample(KEY_Z, 1));
+    key_event(KEY_Z, 1, 1);
+    assert(ikb_down(KEY_Z));  // a repeat keeps a held key, it does not add another press
+    key_event(KEY_Z, 0, 0);
+    key_event(KEY_Z, 1, 1);
+    assert(!ikb_down(KEY_Z) && !ikb_sample(KEY_Z, 1));  // a repeat after release does not resurrect the key
+    key_event(KEY_Z, 1, 0);
+    key_event(KEY_Z, 0, 0);
+    assert(!ikb_sample(KEY_Z, 0) && !ikb_sample(KEY_Z, 1));  // menu consumes the tap
+    key_event(KEY_Z, 1, 0);
+    key_event(KEY_A, 1, 0);
+    key_event(KEY_A, 0, 0);
+    clear_keys();
+    assert(!ikb_sample(KEY_Z, 1) && !ikb_sample(KEY_A, 1));
+    puts("SDL keyboard: tap, hold, repeat, menu suppression and focus loss passed");
+}
+'''
 MAIN = r'''
 int main(void) {
+#ifdef CHECK_KEYS
+    check_keys();
+#endif
     ACTIVE=1; APPLY(); assert(CAPTURED && capture_generation==1);
     APPLY(); assert(CAPTURED && capture_generation==1);
     ACTIVE=0; APPLY(); assert(!CAPTURED && capture_generation==1);
@@ -79,6 +106,9 @@ def main():
                 raise RuntimeError(f'{path.name}: capture function changed')
             begin = source.index(start)
             body = source[begin:source.index(end, begin)]
+            if backend == 'sdl':
+                keys = source[source.index('enum { KEY_HELD_BIT'):source.index('static volatile int32_t esc_held')]
+                body += '#include "input_map.h"\n#define CHECK_KEYS\n' + keys + KEYS
             harness = folder / (backend + '.c')
             # Compile the actual transition function; only the surrounding state and OS results are controlled.
             harness.write_text(COMMON + (WIN if backend == 'win' else SDL) + body + MAIN, encoding='utf-8')

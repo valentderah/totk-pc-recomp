@@ -11,7 +11,8 @@ import sys
 
 PERF = re.compile(r'perf: frame (\d+): interval avg ([\d.]+) ms max ([\d.]+) ms \(([\d.]+) fps\); render thread blocked: '
                   r'pacing (\d+)%.*?pipeline build (\d+)%.*?texture (\d+)%')
-FRAME_COUNT = re.compile(r'; ab \d+/(\d+);')
+FRAME_COUNT = re.compile(r'; ab \d+/(\d+)(?:;|$)')
+REPLAY = re.compile(r'; replay avg ([0-9]+(?:\.[0-9]+)?) ms(?:;|$)')
 GPU = re.compile(r'perf: frame (\d+): gpu avg (?:([\d.]+) ms|n/a).*?fence wait per frame: render thread ([\d.]+) ms, '
                  r'other threads ([\d.]+) ms; vram (?:([\d.]+) of ([\d.]+) MiB|n/a).*?ram working set ([\d.]+) MiB, '
                  r'private ([\d.]+) MiB; bound: (\w+)')
@@ -70,7 +71,9 @@ def main():
     lo = int(sys.argv[2]) if len(sys.argv) > 2 else 1560
     hi = int(sys.argv[3]) if len(sys.argv) > 3 else 10**9
     fr, fps, mx, gpu, vram, ram, bound = None, [], [], [], [], [], {}
-    frame_counts = []
+    frame_counts, gpu_counts = [], []
+    replay, replay_counts = [], []
+    interval_frame, interval_frames = None, 60
     dirty, dframes, dlast = [], [], None
     for line in open(sys.argv[1], encoding='utf-8', errors='replace'):
         if line.startswith('run_game:'):
@@ -87,16 +90,26 @@ def main():
         elif m := PERF.search(line):
             f = int(m[1])
             if lo < f <= hi:
-                fps.append(float(m[4]))
                 count = FRAME_COUNT.search(line)
-                frame_counts.append(int(count[1]) if count else 60)   # assume full windows when older logs omit the count
+                frames = int(count[1]) if count else 60  # older logs omit the count
+                interval_frame, interval_frames = f, frames
+                if not frames:
+                    continue  # remember the pairing, but do not average an empty window
+                fps.append(float(m[4]))
+                frame_counts.append(frames)
+                if sample := REPLAY.search(line):
+                    replay.append(float(sample[1]))
+                    replay_counts.append(frames)
                 mx.append(float(m[3]))
                 print(f'perf {f}: {m[4]} fps max {m[3]} pacing {m[5]}% pipe {m[6]}% tex {m[7]}%')
         elif m := GPU.search(line):
             f = int(m[1])
             if lo < f <= hi:
-                if m[2]:
+                # perf_gpu_line divides busy time by the matching interval's frame count.
+                frames = interval_frames if f == interval_frame else 60
+                if m[2] and frames:
                     gpu.append(float(m[2]))
+                    gpu_counts.append(frames)
                 if m[5]:
                     vram.append((float(m[5]), float(m[6])))
                 ram.append((float(m[7]), float(m[8])))
@@ -117,9 +130,19 @@ def main():
         mean_fps = statistics.harmonic_mean(fps, weights=frame_counts)
         print(f'SUMMARY frames {lo}-{hi}: mean fps {mean_fps:.1f}, min window fps {min(fps):.1f}, '
               f'max frame {max(mx):.1f} ms')
+        if replay:
+            replay_mean = statistics.fmean(replay, weights=replay_counts)
+            unit = 'window' if len(replay) == 1 else 'windows'
+            print(f'SUMMARY replay: mean {replay_mean:.2f} ms '
+                  f'({len(replay)} {unit}, {sum(replay_counts)}/{sum(frame_counts)} frames timed)')
+        else:
+            print('SUMMARY replay: n/a')
     if ram:
-        g = f'gpu mean {statistics.mean(gpu):.2f} ms' if gpu else 'gpu n/a'
-        v = f'vram max {max(u for u, _ in vram):.0f} of {vram[-1][1]:.0f} MiB' if vram else 'vram n/a'
+        g = f'gpu mean {statistics.fmean(gpu, weights=gpu_counts):.2f} ms' if gpu else 'gpu n/a'
+        v = 'vram n/a'
+        if vram:
+            used, budget = max(vram, key=lambda sample: sample[0])
+            v = f'vram max {used:.0f} of {budget:.0f} MiB'
         b = ', '.join(f'{k} {n}' for k, n in sorted(bound.items()))
         print(f'SUMMARY gpu: {g}, {v}, ram ws max {max(w for w, _ in ram):.0f} MiB, '
               f'private max {max(p for _, p in ram):.0f} MiB; bound windows: {b}')

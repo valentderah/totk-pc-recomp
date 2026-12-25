@@ -1534,14 +1534,18 @@ FfxErrorCode CreateBackendContextVK(FfxInterface* backendInterface, FfxEffect ef
         vkEnumerateDeviceExtensionProperties(backendContext->physicalDevice, nullptr, &backendContext->numDeviceExtensions, backendContext->extensionProperties);
 
         // create a global descriptor pool to hold all descriptors we'll need
+        // Savage Wind: each type sized for the pool's sets at 16 descriptors of a type a set (was FFX_MAX_RESOURCE_COUNT
+        // = 512 a set, ~312.6 MB of VRAM on RADV; ~9.8 MB now, #1611). The most any shader here binds in one set is 12
+        // of a type (frame interpolation's inpainting pyramid storage images) and 2 samplers.
+        const uint32_t descriptorsPerType = backendContext->maxEffectContexts * FFX_MAX_PASS_COUNT * FFX_MAX_QUEUED_FRAMES * MAX_PIPELINE_USAGE_PER_FRAME * 16;
         VkDescriptorPoolCreateInfo descriptorPoolCreateInfo = {};
         VkDescriptorPoolSize poolSizes[] = {
-            { VK_DESCRIPTOR_TYPE_SAMPLER, backendContext->maxEffectContexts * FFX_MAX_RESOURCE_COUNT * FFX_MAX_PASS_COUNT * FFX_MAX_QUEUED_FRAMES * MAX_PIPELINE_USAGE_PER_FRAME },
-            { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, backendContext->maxEffectContexts * FFX_MAX_RESOURCE_COUNT * FFX_MAX_PASS_COUNT * FFX_MAX_QUEUED_FRAMES * MAX_PIPELINE_USAGE_PER_FRAME },
-            { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, backendContext->maxEffectContexts * FFX_MAX_RESOURCE_COUNT * FFX_MAX_PASS_COUNT * FFX_MAX_QUEUED_FRAMES * MAX_PIPELINE_USAGE_PER_FRAME },
-            { VK_DESCRIPTOR_TYPE_SAMPLER, backendContext->maxEffectContexts * FFX_MAX_RESOURCE_COUNT * FFX_MAX_PASS_COUNT * FFX_MAX_QUEUED_FRAMES * MAX_PIPELINE_USAGE_PER_FRAME },
-            { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, backendContext->maxEffectContexts * FFX_MAX_RESOURCE_COUNT * FFX_MAX_PASS_COUNT * FFX_MAX_QUEUED_FRAMES * MAX_PIPELINE_USAGE_PER_FRAME },
-            { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, backendContext->maxEffectContexts * FFX_MAX_RESOURCE_COUNT * FFX_MAX_PASS_COUNT * FFX_MAX_QUEUED_FRAMES * MAX_PIPELINE_USAGE_PER_FRAME },
+            { VK_DESCRIPTOR_TYPE_SAMPLER, descriptorsPerType },
+            { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, descriptorsPerType },
+            { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, descriptorsPerType },
+            { VK_DESCRIPTOR_TYPE_SAMPLER, descriptorsPerType },
+            { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, descriptorsPerType },
+            { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, descriptorsPerType },
         };
 
         descriptorPoolCreateInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
@@ -2494,7 +2498,10 @@ FfxErrorCode CreateResourceVK(
         uploadDesc.initialState = FFX_RESOURCE_STATE_GENERIC_READ;
         uploadDesc.initData = createResourceDescription->initData;
 
-        backendInterface->fpCreateResource(backendInterface, &uploadDesc, effectContextId, &copySrc);
+        // TotK Recomp: check upload buffer creation (SavageWindRecomp cbe2bba #1749, MIT) so OOM does not queue a copy
+        // from an uninitialized handle and lose the device.
+        const FfxErrorCode uploadError = backendInterface->fpCreateResource(backendInterface, &uploadDesc, effectContextId, &copySrc);
+        if (uploadError != FFX_OK) return uploadError;
 
         // setup the upload job
         FfxGpuJobDescription copyJob  = { FFX_GPU_JOB_COPY, L"Resource Initialization Copy" };
