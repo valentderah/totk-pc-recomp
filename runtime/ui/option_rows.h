@@ -25,6 +25,8 @@ float opt_bottom(void);
 void opt_custom_item(const char *id, const char *description);
 // The next page's first row takes the controller's cursor (opening the menu, switching tabs).
 void opt_focus_first(void);
+// Reopening the menu: the row that had the cursor takes it again, scrolled into view; the first row if none did.
+void opt_focus_restore(void);
 // The row of key (or button id) takes the cursor, scrolled into view, when it is next drawn.
 void opt_focus_key(const char *key);
 // The next row is greyed out like one the environment fixes, with note under its label and in its description.
@@ -34,6 +36,18 @@ void opt_disable_next_text(const char *note);   // note must outlive the frame
 // Page text that is not a row: a group heading in the accent colour, a wrapped paragraph (warn: the warning colour).
 void opt_group(UiTextId title);
 void opt_text(UiTextId text, bool warn = false);
+// Indent subsequent rows on this page (0 resets; reset automatically in opt_begin).
+void opt_indent(int level);
+// Search filter for rows on this page / global search. Deferred section & group headers appear only when a row matches.
+void opt_set_filter(const char *query);
+int opt_filter_active(void);
+int opt_text_matches_filter(const char *a, const char *b = nullptr, const char *c = nullptr);
+void opt_search_section(const char *title);
+// Dry-run counting mode for sidebar match badges (no ImGui widgets emitted).
+void opt_set_count_only(int on);
+int opt_count_only(void);
+int opt_take_match_count(void);
+int opt_drawn_count(void);
 
 // The return value of every row: true when it changed the setting this frame.
 // inverted: the row shows "on" while the key is 0 (a setting whose key names the opposite).
@@ -52,9 +66,9 @@ bool opt_choice_list(const char *key, UiTextId label, const char *const *values,
 bool opt_button(const char *id, UiTextId label, UiTextId desc, const char *value = "");
 // A row whose label, value, note (under the value) and description are text, not catalog ids: a mod's folder name.
 // Returns 2 (A / click), -1 / +1 (left / right), 3 / 4 (move up / down: the top / left face buttons, Ctrl+Up /
-// Ctrl+Down, the drawn arrows; movable rows only) or 0.
+// Ctrl+Down, the drawn arrows; movable rows only) or 0. arrows: a stepper, < value >.
 int opt_text_row(const char *id, const char *label, const char *value, const char *note, const char *desc,
-                 bool movable);
+                 bool movable, bool arrows = false);
 // Rows and text that are not settings of the cfg table: a label and description of the caller's own (the cheats of
 // the cheat files). opt_toggle_text shows on / off (value: shown instead, NULL for On / Off) and returns true on A, a
 // click, left or right; the caller changes its state. id: unique on the page, the environment check uses it.
