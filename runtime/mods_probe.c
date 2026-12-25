@@ -377,6 +377,47 @@ static void probe_without_code(const char *root) {
     remove_tree(root);
 }
 
+// Where a .pchtxt file names its build (mods.c exefs_file_cb): at the start of a line, also behind a UTF-8 byte order
+// mark and blanks. tests/exefs_patches_test.py checks the setup's reader on the same forms.
+static void probe_pchtxt(const char *root) {
+    static const struct { const char *head, *what; int found; } T[] = {
+        {"@nsobid-", "a .pchtxt file's build id at the start of the file", 1},
+        {"\xEF\xBB\xBF@nsobid-", "a .pchtxt file's build id behind a byte order mark", 1},
+        {" \t@nsobid-", "a .pchtxt file's build id behind blanks", 1},
+        {"\xEF\xBB\xBF# title\r\n@nsobid-", "a .pchtxt file's build id on the line after a title", 1},
+        {"title @nsobid-", "@nsobid- inside a line of text is no build id", 0}};
+    enum { N = sizeof T / sizeof *T };
+    remove_tree(root);
+    plat_file_mkdir_p(root);
+    char status[512] = "";
+    for (int i = 0; i < N; i++) {
+        char rel[32], path[2048], text[256];
+        snprintf(rel, sizeof rel, "%c/exefs/x.pchtxt", 'A' + i);
+        put(root, rel);
+        snprintf(path, sizeof path, "%s/%s", root, rel);
+        int len = snprintf(text, sizeof text, "%s%s\r\n@enabled\r\n00001100 1F2003D5\r\n", T[i].head,
+                           *mods_main_build_id() ? mods_main_build_id() : "0");
+        plat_file_write(path, text, (uint64_t)len);
+        size_t at = strlen(status);
+        snprintf(status + at, sizeof status - at, "%08X\t%08X\tcode\t-\t\n", fnv(rel, strlen(rel)),
+                 fnv(text, (size_t)len));
+    }
+    mods_probe_cache(status, "");
+    cfg_set("TOTK_MODS_DIR", root);
+    cfg_set("TOTK_MODS_ORDER", "");
+    cfg_set("TOTK_MODS_DISABLED", "");
+    mods_rescan();
+    mods_scan();
+    for (int i = 0; i < N; i++) {
+        const char name[2] = {(char)('A' + i), 0};
+        const ModInfo *m = by_name(name);
+        CHECK(m && m->nsets == T[i].found && m->other_version == !T[i].found &&
+                  m->problem == (T[i].found ? MOD_OK : MOD_EXEFS_OTHER), T[i].what);
+    }
+    mods_probe_cache(NULL, NULL);
+    remove_tree(root);
+}
+
 // s ends in tail, either path separator matching either.
 static int ends_with(const char *s, const char *tail) {
     size_t n = strlen(s), t = strlen(tail);
@@ -468,6 +509,7 @@ int probe_mods(void) {
     probe_data(root);
     probe_without_code(root);
     probe_code(root);
+    probe_pchtxt(root);
     probe_plugins(root);
     mods_probe_plugins(NULL, NULL);
     printf("mods: %s\n", fails ? "FAIL" : "ok");
