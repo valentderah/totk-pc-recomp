@@ -426,7 +426,7 @@ static void add_word(Cheat *c, uint32_t v, int *cap) {
 static void parse(char *s, const char *mod) {
     int first = g_n, wcap = 0;
     for (char *line = s; line && *line;) {
-        char *end = strchr(line, '\n'), *next = end ? end + 1 : NULL;
+        char *end = strpbrk(line, "\r\n"), *next = end ? end + 1 : NULL;
         if (end) *end = 0;
         while (*line == ' ' || *line == '\t') line++;
         size_t len = strlen(line);
@@ -445,6 +445,7 @@ static void parse(char *s, const char *mod) {
             size_t k = strlen(name);
             while (k && (name[k - 1] == ' ' || name[k - 1] == '\t')) name[--k] = 0;
             c->info.name = strdup(name);
+            if (!c->info.name) rt_fatal("cheats: cannot copy cheat name");
             c->info.mod = mod;
             c->info.kind = line[0] == '{' ? CHEAT_MASTER : CHEAT_HEADING;
             c->set = -1;
@@ -594,6 +595,12 @@ static void rebuild_if_needed(const char *dir) {
     plat_exit(0);
 }
 
+static void log_switch(const Cheat *c, int on) {
+    char suffix[16] = "";
+    if (c->dup > 1) snprintf(suffix, sizeof suffix, "#%d", c->dup);
+    rt_log("cheats: %s/%s%s %s", c->info.mod, c->info.name, suffix, on ? "on" : "off");
+}
+
 void cheats_init(void) {
     const RtLoaded *m = ldr_count() ? ldr_module(0) : NULL;
     char dir[PLAT_PATH_MAX], bid[17], path[2400];   // path: a mod's cheats folder (ModInfo.cheats) + the file
@@ -613,7 +620,9 @@ void cheats_init(void) {
             rt_log("cheats: %s: cannot read %s", mod->name, path);
             continue;
         }
-        parse(text, strdup(mod->name));
+        char *source_name = strdup(mod->name);
+        if (!source_name) rt_fatal("cheats: cannot copy mod name");
+        parse(text, source_name);
         free(text);
         g_files++;
     }
@@ -665,7 +674,7 @@ void cheats_init(void) {
         c->info.note = c->note;
         const char *v = cfg_get(c->info.key);
         c->on = kind == CHEAT_MASTER || (v && *v && strcmp(v, "0") != 0);
-        if (kind == CHEAT_KEY && c->set >= 0) rt_patch_switch(c->set, 0);   // on while the buttons are held
+        if (kind != CHEAT_KEY) rt_patch_switch(c->set, c->on);   // CHEAT_KEY: on while the buttons are held
         if (kind == CHEAT_KEY || kind == CHEAT_DATA || (kind == CHEAT_MASTER && c->set < 0)) g_vm = 1;
         counts[kind]++;
     }
@@ -673,7 +682,15 @@ void cheats_init(void) {
     rebuild_if_needed(dir);
     for (int i = 0; i < g_n; i++) plain_name((char *)g_cheats[i].info.name);   // the hashes above read the file's bytes
     int on = 0;
-    for (int i = 0; i < g_n; i++) on += g_cheats[i].on && g_cheats[i].info.kind != CHEAT_HEADING;
+    // Saved switches survive a mod update that makes a cheat unavailable. Report only enabled
+    // entries the game can use, including masters and armed button cheats.
+    for (int i = 0; i < g_n; i++) {
+        const Cheat *c = &g_cheats[i];
+        CheatKind k = c->info.kind;
+        if (!c->on || (k != CHEAT_CODE && k != CHEAT_KEY && k != CHEAT_DATA && k != CHEAT_MASTER)) continue;
+        on++;
+        log_switch(c, 1);
+    }
     rt_log("cheats: %s in %d mods: %d cheats, %d on; %d code, %d while buttons are held, %d data, %d master, "
            "%d restore, %d headings, %d wait for a rebuild, %d not supported%s",
            g_file, g_files, g_n, on, counts[CHEAT_CODE], counts[CHEAT_KEY], counts[CHEAT_DATA], counts[CHEAT_MASTER],
@@ -700,7 +717,7 @@ int cheats_count(void) { return g_n; }
 
 const CheatInfo *cheats_info(int i) { return i >= 0 && i < g_n ? &g_cheats[i].info : NULL; }
 
-int cheats_on(int i) { return i >= 0 && i < g_n && g_cheats[i].on; }
+int cheats_on(int i) { return i >= 0 && i < g_n && __atomic_load_n(&g_cheats[i].on, __ATOMIC_RELAXED); }
 
 const char *cheats_file(void) { return g_file; }
 
@@ -711,7 +728,7 @@ void cheats_set(int i, int on) {
     plat_xchg32(&c->on, on != 0);
     if (c->info.kind == CHEAT_CODE) rt_patch_switch(c->set, on);   // CHEAT_KEY: cheats_frame follows the buttons
     cfg_set(c->info.key, on ? "1" : "0");
-    rt_log("cheats: %s/%s %s", c->info.mod, c->info.name, on ? "on" : "off");
+    log_switch(c, on);
 }
 
 void cheats_frame(uint64_t frame) {
@@ -724,12 +741,12 @@ void cheats_frame(uint64_t frame) {
         switch (c->info.kind) {
         case CHEAT_KEY:
             if (c->set >= 0) {
-                int want = c->on && (keys & c->info.buttons) == c->info.buttons;
+                int want = __atomic_load_n(&c->on, __ATOMIC_RELAXED) && (keys & c->info.buttons) == c->info.buttons;
                 if (rt_patch_enabled(c->set) != want) rt_patch_switch(c->set, want);
             }
             break;
         case CHEAT_DATA:
-            if (c->on) run(c, keys);
+            if (__atomic_load_n(&c->on, __ATOMIC_RELAXED)) run(c, keys);
             break;
         case CHEAT_MASTER:
             if (c->set < 0) run(c, keys);
@@ -746,8 +763,13 @@ const char *cheats_buttons(uint32_t mask, char *buf, int n) {
                                         "Left stick left", "Left stick up", "Left stick right", "Left stick down",
                                         "Right stick left", "Right stick up", "Right stick right", "Right stick down"};
     int k = 0;
+    if (n <= 0) return "";
     buf[0] = 0;
-    for (int b = 0; b < 24; b++)
-        if (mask & (1u << b)) k += snprintf(buf + k, (size_t)(n > k ? n - k : 0), "%s%s", k ? " + " : "", names[b]);
+    for (int b = 0; b < 24; b++) {
+        if (!(mask & (1u << b))) continue;
+        int len = snprintf(buf + k, (size_t)(n - k), "%s%s", k ? " + " : "", names[b]);
+        if (len < 0 || len >= n - k) break;
+        k += len;
+    }
     return buf;
 }

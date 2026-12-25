@@ -71,6 +71,15 @@ static void ov_memcpy(Cpu *c) {
 }
 HOST_OVERRIDE("memcpy", ov_memcpy);
 
+// The C library's memset on the host: faster than the lifted 8-byte store loop for large fills
+// (adapted from mkw-recomp runtime/sdk/ov/ov_mem.c ov_memset, MIT).
+static void ov_memset(Cpu *c) {
+    uint64_t dst = arg_x(c, 0), n = arg_x(c, 2);
+    if (n) memset((void *)(uintptr_t)dst, (int)(uint8_t)arg_x(c, 1), n);
+    ret_x(c, dst);
+}
+HOST_OVERRIDE("memset", ov_memset);
+
 __attribute__((weak)) void nvn_submit_prepare(const uint64_t *handles, int n) { (void)handles, (void)n; }
 __attribute__((weak)) void nvn_submit_prepare_async(const uint64_t *handles, uint64_t *out, int n) {
     memcpy(out, handles, sizeof *out * (size_t)n);
