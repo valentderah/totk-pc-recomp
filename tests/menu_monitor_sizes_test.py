@@ -19,14 +19,16 @@ Choices window, game;
 int width, height;
 const char *current;
 const char *cfg_value(const char *) { return current; }
+int cfg_display_size(const char *, unsigned out[2]) { return sscanf(current, "%ux%u", &out[0], &out[1]) == 2; }
 int gfx_window_monitor_size(int *w, int *h) { *w=width; *h=height; return width>0; }
 enum { UI_MENU_WINDOW_SIZE, UI_MENU_WINDOW_SIZE_DESC, UI_MENU_OUTPUT_RES, UI_MENU_OUTPUT_RES_DESC,
-       UI_MENU_OUTPUT_RES_PREPARING, UI_MENU_SHAPE_PREPARE_FAILED, UI_MENU_OUTPUT_RES_NO_LAYOUT,
+       UI_MENU_OUTPUT_RES_PREPARING, UI_MENU_SHAPE_PREPARE_FAILED, UI_MENU_OUTPUT_RES_NO_LAYOUT, UI_MENU_MONITOR_HINT,
        ROMFS_NEED_LAYOUT=1, ROMFS_NEED_SHAPED_PROMPTS=2 };
 struct { int missing; } g_folders;
-int folders_state(int) { return 0; }
+int menu_folders_state(int) { return 0; }
+int menu_folders_missing() { return 0; }
 const char *menu_text(int) { return ""; }
-void folders_retry(const char *, int) {}
+void menu_folders_retry(const char *, int) {}
 void opt_choice_list(const char *key, int, const char *const *vals, const char *const *labels, int n, int,
                      int=-1, const char * = nullptr) {
     auto &list = !strcmp(key,"TOTK_WINDOW_SIZE") ? window : game;
@@ -79,7 +81,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cc', required=True, help='C++ compiler, e.g. clang++')
     args = parser.parse_args()
-    menu = (ROOT / 'runtime/ui/menu.cpp').read_text(encoding='utf-8')
+    menu = (ROOT / 'runtime/ui/tab_screen.cpp').read_text(encoding='utf-8')
     start = menu.index('static const int kSizes')
     window = menu[start:menu.index('\n}', menu.index('static void row_window_size(', start))+2]
     start = menu.index('static void row_output_res(')

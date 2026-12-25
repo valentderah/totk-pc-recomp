@@ -52,6 +52,18 @@ static inline __attribute__((always_inline)) Cpu *rt_cpu_rebase(Cpu *p) {
     return (Cpu *)(b - 128);
 }
 
+// A preempt request is pending for the thread (Cpu.thread): its RtThread starts with the flag (kernel.c).
+static inline int kern_preempt_pending(const void *thread) { return __atomic_load_n((const int *)thread, __ATOMIC_RELAXED); }
+
+// The scheduler leaves guest registers unchanged. Unlike a guest call, this check needs no spill or reload
+// of the scalar and vector locals that the lifter keeps across a loop iteration.
+extern int kern_loop_poll_enabled;
+void kern_loop_checkpoint(void *thread);
+static inline void rt_loop_poll(void *thread) {
+    if (kern_loop_poll_enabled && __builtin_expect(thread && kern_preempt_pending(thread), 0))
+        kern_loop_checkpoint(thread);
+}
+
 // ---- runtime services (runtime/*.c)
 void rt_dispatch(Cpu *c);                 // call function at c->pc
 void rt_spin_gate(Cpu *c, uint64_t head);  // a pass of a spin wait loop (kernel.c, recomp/patches.py `spin`)

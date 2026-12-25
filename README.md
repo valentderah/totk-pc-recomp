@@ -1,5 +1,13 @@
 # TotK Recomp
 
+<p>
+  <a href="../../releases/latest">Download</a> ·
+  <a href="#installing">Installation Guide</a> ·
+  <a href="https://discord.gg/nrUt2wD8Qv">Discord</a> ·
+  <a href="https://recomplauncher.com/game/totk-pc-recomp">Get in RecompLauncher</a> ·
+  <a href="https://www.donationalerts.com/r/valentderah">Support Project</a>
+</p>
+
 **TotK Recomp** is a static recompilation of *The Legend of Zelda: Tears of the Kingdom* (Nintendo Switch, 2023) into a native x86-64 application for Windows and Linux ([docs/architecture.md](docs/architecture.md)).
 
 > [!IMPORTANT]
@@ -33,7 +41,7 @@ Report problems as issues, following [CONTRIBUTING.md](CONTRIBUTING.md).
   handhelds), 3:2 (Surface, Framework), 4:3 (iPads, CRT monitors) and phones (19.5:9, 20:9) for streaming; on shapes
   narrower than 16:9 the view can keep the 16:9 width (`vert_plus`, off by default)
 - Anisotropic texture filtering up to 16x, for sharp ground into the distance
-- In-game settings menu (F1) and performance overlay (F10)
+- Settings menu in-game (`F1`) and before launch (`totk-config.exe` / `totk --config`), with search (`Ctrl+F` or `ZL` with on-screen keyboard) and per-section reset; performance overlay (`F10`)
 - Play time across runs on the Game tab of the settings menu, kept in `playtime.txt` next to the saves
 - Discord Rich Presence ("Playing TotK Recomp" with the play time), off by default, own application id supported
 - Setup in 12 languages, in-game menu in 12 ([Languages](#languages))
@@ -50,7 +58,7 @@ Report problems as issues, following [CONTRIBUTING.md](CONTRIBUTING.md).
 ## Languages
 
 The game keeps the text and voices of every language it shipped with. The port's own setup and in-game menu (F1) come
-in these; both follow the Windows display language, and the menu has its own choice on its Menu tab. A Traditional
+in these; both follow the Windows display language, and you can change the menu language on the Game tab. A Traditional
 Chinese Windows gets the Simplified Chinese setup and menu.
 
 | Language | Setup | In-game menu |
@@ -71,10 +79,6 @@ Chinese Windows gets the Simplified Chinese setup and menu.
 Spotted a clumsy phrase, or want your language added? The setup texts are in `installer/text/<language>.json`, the
 menu texts in `runtime/ui_text.c`; open an issue or a pull request ([CONTRIBUTING.md](CONTRIBUTING.md)). Fixes from
 native speakers are welcome.
-
-## Planned
-
-- VRR
 
 ## Installing
 
@@ -99,9 +103,9 @@ Requirements: as on Windows, plus Linux 6.7 or later and glibc 2.34 or later (Ub
 3. Pick your game files, the language and an install folder, and press *Start*.
 4. Play `totk` from the install folder.
 
-The installed game checks GitHub Releases at startup. Click the notification or open **Menu → Updates** to see release notes and choose Stable or Preview. Save your game before selecting **Update**. The game closes after the download and Setup starts it again after a successful update. You can also run a newer setup on the same folder. Saves and settings are kept.
+The installed game checks GitHub Releases at startup. Click the notification or open **Game → Updates** to see release notes and choose Stable or Preview. Save your game before selecting **Update**. The game closes after the download and Setup starts it again after a successful update. You can also run a newer setup on the same folder. Saves and settings are kept.
 
-Settings are in the in-game menu and in `totk.ini` ([totk.ini.example](totk.ini.example) lists every key). Controls: [docs/controls.md](docs/controls.md).
+Settings are in `totk-config.exe` (`totk --config`), in the in-game menu (`F1`), and in `totk.ini` ([totk.ini.example](totk.ini.example) lists every key). Controls: [docs/controls.md](docs/controls.md).
 
 ## Credits
 

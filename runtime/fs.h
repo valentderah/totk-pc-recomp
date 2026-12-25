@@ -66,6 +66,8 @@ int romfs_patches_loaded(void);                            // a romfs-patches ma
 enum { ROMFS_PROMPTS_OK, ROMFS_PROMPTS_MISSING, ROMFS_PROMPTS_FAILED, ROMFS_PROMPTS_SHAPE, ROMFS_PROMPTS_MODS,
        ROMFS_PROMPTS_PATCHES };
 const char *romfs_prompts(void);
+int romfs_prompts_live_loaded(void);   // 1 when romfs-patches-live is in use (game 1.4.3, prompts = live)
+int romfs_prompts_pick(void);          // prompts setting resolved for PROMPTS_AUTO
 int romfs_prompts_ready(const char *folder);
 // The folders a start at game resolution w x h with prompts_folder (input_prompts_folder; NULL for the game's own
 // prompts) and the selected HUD width needs and that have no manifest: ROMFS_NEED_PROMPTS, prompts_folder itself (16:9);
@@ -96,7 +98,11 @@ void fs_save_flush(void);                                  // wait for a save Co
                                                            // every exit path calls it before the process ends
 uint32_t fs_save_commits(char *slot, size_t cap);          // commits that changed save files; slot: the save folder
                                                            // (slot_00 ...) the last one wrote first
-int fs_save_copy_slot(const char *slot, const char *dst);  // a folder of the newest save copied to dst (replaced)
+// Nonblocking snapshot for a pad read. Returns 0 while busy and leaves both outputs untouched.
+int fs_save_try_commits(uint32_t *count, char *slot, size_t cap);
+// Quick save owns dst and the dst.new/dst.old siblings. 0 on success; recover before checking dst for quick load.
+int fs_save_recover_slot(const char *dst);                 // restores the previous complete copy after interruption
+int fs_save_copy_slot(const char *slot, const char *dst);  // copies and publishes a folder of the newest save
 void fs_save_read_from(const char *dir);                   // quick load: reads of save:/slot_NN/<file> open dir/<file>
                                                            // while dir is set; NULL ends it
 int fs_save_read_from_hits(void);                          // opens redirected since the last fs_save_read_from(dir)
