@@ -444,8 +444,6 @@ static void ov_nfp_get_model_info(Cpu *c) {
     ret_x(c, 0);
 }
 
-static void ov_nfp_no_device(Cpu *c) { ret_x(c, NFP_R_DEVICE_NOT_FOUND); }
-
 // void err::ShowError(Result): the game's error dialog, logged
 static void ov_show_error(Cpu *c) {
     uint32_t r = (uint32_t)arg_x(c, 0);
