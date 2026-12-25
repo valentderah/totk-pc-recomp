@@ -335,6 +335,24 @@ static void crash_host_name(uintptr_t pc) {
     if (h) rt_logf(" = host %s", h);
 }
 
+// The report's closing line, which names the fault again. Players paste the end of a log into issues, and the end of a
+// report is memory rows, file lists and stack words. crash_handler fills the line as the values become known and logs
+// it wherever the report ends, also where a report stops half way, so logging it reads this buffer only. It starts with
+// "crash:", so a report still has one "FATAL:" line, the one tools/exefs_plugins.py looks for.
+static char crash_line[1024];
+
+__attribute__((format(printf, 1, 2))) static void crash_line_add(const char *fmt, ...) {
+    size_t n = strlen(crash_line);
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(crash_line + n, sizeof crash_line - n, fmt, ap);
+    va_end(ap);
+}
+
+static void crash_line_log(void) {
+    if (crash_line[0]) rt_logf("%s\n", crash_line);
+}
+
 // One report per process, written by the first thread that faults. Another thread that faults meanwhile (the same bad
 // object read by several threads, or a thread that ran on into state the first left half done) waits for that report,
 // whose end ends the process; ending the process from here cut the first report off after its first lines. A fault
@@ -342,9 +360,11 @@ static void crash_host_name(uintptr_t pc) {
 static void crash_wait_or_exit(const PlatCrash *x, uint32_t owner, uint32_t self, volatile int32_t *done) {
     static volatile int32_t nested;
     if (owner == self) {
-        if (!plat_xchg32(&nested, 1))
+        if (!plat_xchg32(&nested, 1)) {
             rt_logf("  (the crash report faulted itself: %s at host %p; the report ends here)\n", x->what,
                     (void *)x->rip);
+            crash_line_log();
+        }
         plat_exit(71);
     }
     __atomic_fetch_add(&crash_others, 1, __ATOMIC_RELAXED);
@@ -357,6 +377,7 @@ static void crash_wait_or_exit(const PlatCrash *x, uint32_t owner, uint32_t self
     for (int ms = 0; ms < 30000 && !__atomic_load_n(done, __ATOMIC_ACQUIRE); ms += 50) plat_sleep_ms(50);
     while (__atomic_load_n(done, __ATOMIC_ACQUIRE)) plat_sleep_ms(1000);   // the loading window may hold the end
     rt_logf("  (the crash report of thread %u did not finish in 30 s)\n", owner);
+    crash_line_log();
     plat_exit(71);
 }
 
@@ -369,6 +390,14 @@ static void crash_handler(const PlatCrash *x) {
         crash_wait_or_exit(x, prev, self, &done);
     char d[160];
     uintptr_t rip = x->rip;
+    // What x holds goes into the closing line before anything is read that could fault
+    crash_line_add("crash: %s at ", x->what);
+    if (x->module && !*x->module) crash_line_add("host %p (outside every module)", (void *)rip);
+    else crash_line_add("%s+%#llx", x->module ? x->module : "totk", (unsigned long long)x->offset);
+    if (x->access >= 0)
+        crash_line_add(", %s address %#llx", x->access == 1 ? "writing" : x->access == 8 ? "executing" : "reading",
+                       (unsigned long long)x->addr);
+    if (x->cxx_type) crash_line_add(", C++ type %s", x->cxx_type);
     rt_logf("FATAL: %s (%#x) at host %p (", x->what, x->code, (void *)rip);
     if (x->module && !*x->module) rt_logf("outside every module)");
     else rt_logf("%s+%#llx)", x->module ? x->module : "totk", (unsigned long long)x->offset);
@@ -388,6 +417,7 @@ static void crash_handler(const PlatCrash *x) {
     if (f) {
         rt_logf("  in lifted function f_%llx = %s, host +%#llx into it\n", (unsigned long long)f,
                 ldr_describe(f, d, sizeof d), (unsigned long long)(rip - fstart));
+        crash_line_add(", in %s", d);
     } else if (!x->module && plat_code_start(rip)) {
         // host code: the offset differs per build, so the function start and the host function it is, when it is one
         rt_logf("  in host code, function at totk+%#llx", (unsigned long long)(plat_code_start(rip) - plat_exe_base()));
@@ -425,6 +455,7 @@ static void crash_handler(const PlatCrash *x) {
         rt_logf("  sp  %016llx\n  pc  %016llx", (unsigned long long)c->sp, (unsigned long long)c->pc);
         if (hostfn_name(c->pc)) rt_logf(" (%s)", ldr_describe(c->pc, d, sizeof d));
         rt_logf("  lr %s\n", ldr_describe(c->x[30], d, sizeof d));
+        crash_line_add(", lr %s", d);
         uint64_t fp = c->x[29];
         for (int n = 0; n < 32 && fp && !(fp & 7) && readable(fp, 16); n++) {
             uint64_t next = LD64(fp), lr = LD64(fp + 8);
@@ -451,6 +482,7 @@ static void crash_handler(const PlatCrash *x) {
                     (unsigned long long)crash_other.addr);
         rt_log_raw("\n", 1);
     }
+    crash_line_log();
     fflush(stderr);
     __atomic_store_n(&done, 1, __ATOMIC_RELEASE);
     lw_fatal(NULL);   // a crash before the game window: the loading window shows it until the player closes it
