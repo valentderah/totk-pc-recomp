@@ -144,6 +144,7 @@ static const char *const known[] = {
     "DUMP_LOG",
     "DYNAMIC_RES",
     "DYN_DELTA",
+    "ESC_OPENS_SETTINGS",
     "EXEFS",
     "EXIT_BUTTONS",
     "FEEDBACK",
@@ -586,6 +587,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"LSTICK_DEADZONE", "input"},
     {"RSTICK_DEADZONE", "input"},
     {"STICK_SENS", "input"},
+    {"ESC_OPENS_SETTINGS", "input"},
     {"MENU_CURSOR", "input"},
     {"MAP_CLICK", "input"},
     {"DIALOGUE_CLICK", "input"},
@@ -836,6 +838,7 @@ static const CfgMeta metas[] = {
     {"MOUSE_MODE", "direct", "stick|direct", LIVE},
     {"MOUSE_SENS", "1", "0..10", LIVE},
     {"MOUSE_AIM_SCALE", "1", "0.1..3", LIVE},
+    {"ESC_OPENS_SETTINGS", "1", "0|1", LIVE},
     {"MENU_CURSOR", "1", "0|1", LIVE},
     {"MAP_CLICK", "0", "0|1", LIVE},   // input.c: the left mouse button is A on the Purah Pad's map
     {"DIALOGUE_CLICK", "0", "0|1", LIVE},   // menu_cursor.c: in a dialogue box left click is B, right click A
