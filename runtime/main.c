@@ -485,7 +485,6 @@ static void crash_handler(const PlatCrash *x) {
                     (unsigned long long)crash_other.addr);
         rt_log_raw("\n", 1);
     }
-    crash_line_log();
     int emods = 0;
     for (int i = 0; i < mods_count(); i++) {
         const ModInfo *m = mods_at(i);
@@ -503,6 +502,7 @@ static void crash_handler(const PlatCrash *x) {
     char head[192], advice[640];
     crash_explain_text(&ci, head, sizeof head, advice, sizeof advice);
     rt_log("[crash] %s", head);
+    crash_line_log();
     fflush(stderr);
     __atomic_store_n(&done, 1, __ATOMIC_RELEASE);
     lw_fatal_explained(head, advice, crash_line);

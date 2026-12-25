@@ -406,7 +406,7 @@ void lw_fatal_explained(const char *head, const char *advice, const char *why) {
     if (__atomic_exchange_n(&in_fatal, 1, __ATOMIC_ACQ_REL)) return;
     const char *gpu = rt_config()->gpu;
     const char *bg = cfg_get("TOTK_BACKGROUND_WINDOW");
-    if (rt_config()->seconds > 0 || (bg && atoi(bg)) || cfg_bool("TOTK_CONSOLE") ||
+    if (!L.player || rt_config()->seconds > 0 || (bg && atoi(bg)) || cfg_bool("TOTK_CONSOLE") ||
         (gpu && !strcmp(gpu, "null")) || lw_wsys_on_panel_thread())
         return;
 
