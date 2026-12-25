@@ -888,6 +888,8 @@ double input_stick_percent(int32_t x, int32_t y) { (void)x;(void)y;abort(); }
 float input_pad_deadzone(int stick) { (void)stick;return 0; }
 void input_pad_stick(int32_t x,int32_t y,float dead,int32_t out[2]) { (void)dead;out[0]=x;out[1]=y; }
 int input_pad_background_pick(const char *setting,int steam) { (void)setting;(void)steam;abort(); }
+void input_pad_pause_gate(int paused,uint8_t *d,uint8_t *h,int n) { (void)paused;(void)d;(void)h;(void)n;abort(); }
+int ikb_other_program(void) { abort(); }
 int input_pad_layout_pick(const char *setting,int east) { (void)setting;(void)east;return PAD_LAYOUT_XBOX; }
 uint64_t input_map_pad_buttons(const uint8_t d[PAD_COUNT],int layout) { (void)layout;return d[PAD_SOUTH] ? 1ull<<B_A : 0; }
 int input_key_id(const char *name) { (void)name;abort(); }
@@ -949,6 +951,7 @@ int menu_cursor_pointer(void) { return 0; }
 int menu_cursor_map(void) { return 0; }
 int menu_cursor_dialogue(void) { return 0; }
 int menu_cursor_shortcut(void) { return 0; }
+int menu_cursor_shortcut_kind(void) { return 0; }
 int input_direct_mouse_shake(void) { return 0; }
 uint64_t input_map_buttons(const uint8_t d[KEY_COUNT]) { return (d[KEY_MOUSE_L] ? 1ull<<B_Y : 0) | (d[KEY_A] ? 1ull<<B_X : 0); }
 int input_map_held(const uint8_t d[KEY_COUNT],int a) { (void)d;(void)a;return 0; }

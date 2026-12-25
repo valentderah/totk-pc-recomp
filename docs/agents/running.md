@@ -25,6 +25,13 @@ results without flooding its context. Setting names and file formats live in [se
 .venv\Scripts\python tools\run_game.py build\<dir> --save <name> --seconds 30 [--script <input.txt>] [--shot out.png] [--env KEY=VALUE] [--quiet] [--tag <name>]
 ```
 
+On Linux, run from a desktop session with a save in `build/profile` and a build containing `totk`.
+The SDL window opens normally; only Windows keeps it behind other windows by default.
+
+```sh
+.venv/bin/python tools/run_game.py build/v143 --seconds 30 --quiet --tag town --env TOTK_TRACE=perf,sched
+```
+
 - `--seconds` is game time since the world loaded (the log line `frame step: world clock starts` marks the start), at
   any frame rate. Measure and script by game time; a frame count at another fps is another scene.
 - `--script` replays input ([controls.md](../controls.md), "Scripted input"). A new script starts with every line of
@@ -33,7 +40,8 @@ results without flooding its context. Setting names and file formats live in [se
   world clock starts; a script without a timed line would carry them into the world. `TOTK_INPUT_RECORD` turns a person's play into
   a script; ask the user to record the repro rather than guessing the button sequence.
 - `--shot` saves the last frame and builds pipelines synchronously: use it for pictures, never for timing.
-- `--quiet` waits until no other `totk.exe` or `ninja.exe` runs. Every timing you report comes from a `--quiet` run.
+- `--quiet` waits until no other `totk.exe` or `ninja.exe` runs (`totk` or `ninja` in `/proc` on Linux).
+  Check for other heavy work such as Steam shader processing before timing. Every timing you report comes from a `--quiet` run.
 - The log goes to `<dir>\logs\<tag>.log`; the tool prints `<log>: rc=<code>`.
 
 Run one game at a time: two instances share the GPU's memory and the CPU, and both runs' numbers are void.
@@ -75,6 +83,13 @@ its draw count or its targets, not by its number. RenderDoc cannot capture this 
 
 A single run proves little: runs of one script on one build spread by a third in their 1% lows. Compare medians of at
 least two whole runs per side, on a quiet machine.
+
+On Linux, check a counterbalanced pair with a 2 ms spin in the B blocks of replay. `taskset` applies the
+`--affinity` mask (hexadecimal, `FF` for CPUs 0-7 by default) to each run. Use a backup named `town`:
+
+```sh
+.venv/bin/python tools/ab_series.py build/v143 --save town --script tools/input/load_save.txt --seconds 60 --pairs 1 --switch INJ_REPLAY --env TOTK_INJECT_US=2000
+```
 
 ## Probes
 

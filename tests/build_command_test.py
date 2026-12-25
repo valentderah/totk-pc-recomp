@@ -88,6 +88,32 @@ class CommandTest(unittest.TestCase):
     def test_windows_linker_keeps_the_map_path_as_one_argument(self):
         self.link_map(posix=False)
 
+    @unittest.skipUnless(build.CLANG.is_file(), 'needs clang')
+    def test_release_launcher_builds_without_game_pgo(self):
+        import make_release
+
+        source = self.folder / 'source' / 'runtime'
+        launcher = source / build.CONFIG_SOURCE
+        launcher.parent.mkdir(parents=True)
+        shutil.copy2(ROOT / 'runtime' / build.CONFIG_SOURCE, launcher)
+        for name in build.INSTALL_SIDE:
+            (source / name).touch()
+        runtime = self.folder / 'kit' / 'runtime'
+        with patch.object(make_release, 'ROOT', source.parent):
+            make_release.copy_runtime_sources(runtime)
+        self.assertEqual((runtime / build.CONFIG_SOURCE).read_bytes(), launcher.read_bytes())
+
+        output = self.folder / 'build'
+        with patch.object(build, 'RUNTIME', runtime), patch.object(build, 'vma_include', return_value=runtime), \
+                patch.object(build, 'GEN_FLAGS', build.GEN_FLAGS.copy()), patch.object(build, 'RT_FLAGS', build.RT_FLAGS.copy()), \
+                patch.object(build, 'LINK_FLAGS', build.LINK_FLAGS.copy()):
+            build.set_pgo('gen', output)
+            ninja, _, _, target = build.ninja_file(self.folder, output, {}, 1, runtime_lib=runtime / build.LIB_NAME)
+        (self.folder / 'build.ninja').write_text(ninja, encoding='utf-8')
+        run = subprocess.run([NINJA, build.flag_path(target)], cwd=self.folder, capture_output=True, text=True, timeout=30)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertTrue(target.is_file())
+
     def link_map(self, posix):
         output = self.folder / "O'Reilly $BUILD_QUOTE_TEST (output), comma"
         output.mkdir()
@@ -98,7 +124,7 @@ class CommandTest(unittest.TestCase):
         with patch.object(build, 'WIN', not posix), patch.object(build, 'vma_include', return_value=self.folder), \
                 patch.object(build, 'runtime_sources', return_value=[]):
             # Use production Ninja bindings, but link only our own tiny program, without runtime or game inputs.
-            ninja, _, _ = build.ninja_file(self.folder, output, {}, 1)
+            ninja, _, _, _ = build.ninja_file(self.folder, output, {}, 1)
             bindings = '\n'.join(line for line in ninja.splitlines()
                                  if line.startswith(('builddir = ', 'ldflags = '))) + '\n'
             command = (f'{build.cmd_arg(Path(compiler).as_posix())} {build.cmd_path(source)} '

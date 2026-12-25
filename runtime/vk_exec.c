@@ -43,6 +43,7 @@ typedef struct {
 
 static VkExec X;
 static int x_ready;
+static int pipe_icon_wait;   // read once before replay workers start
 static _Thread_local VkExec *x_cur;   // the context this thread records with (vk_exec_inline_begin), NULL outside
 
 // ---- TOTK_TRACE=gfx frame counters
@@ -89,14 +90,14 @@ void vk_exec_frame_log(const tex_t *p, uint64_t frame) {
             o += (size_t)snprintf(list + o, sizeof list - o, " %p:%ux%u/%#x*%u", (const void *)fw[i].mem, fw[i].w,
                                   fw[i].h, fw[i].fmt, fw[i].n);
     }
-    rt_log("frame %llu: submits %llu passes %llu draws %llu/%llu clears %llu copies %llu dispatches %llu; present %p "
-           "%ux%u/%#x written %d; pass ends: targets %llu barrier %llu (%llu merged, %llu undone, unwritten reads %llu colour %llu depth) bits %llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu; feedback draws %llu barriers %llu restarts %llu layouts %llu; targets%s",
+    rt_log("frame %llu: submits %llu passes %llu draws %llu/%llu clears %llu (%llu load_op) copies %llu dispatches %llu; present %p "
+           "%ux%u/%#x written %d; pass ends: targets %llu barrier %llu (%llu merged, %llu undone, unwritten reads %llu colour %llu depth) bits %llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu; feedback draws %llu barriers %llu restarts %llu layouts %llu, %llu depth first; targets%s",
            (unsigned long long)frame, (unsigned long long)f->submits,
            (unsigned long long)f->passes, (unsigned long long)f->draws, (unsigned long long)f->draws_seen,
-           (unsigned long long)f->clears, (unsigned long long)f->copies, (unsigned long long)f->dispatches,
+           (unsigned long long)f->clears, (unsigned long long)f->clears_load_op, (unsigned long long)f->copies, (unsigned long long)f->dispatches,
            p ? (const void *)p->mem : NULL, p ? p->d.width : 0, p ? p->d.height : 0, p ? (uint32_t)p->d.format : 0,
            hit, (unsigned long long)f->pass_end_rt, (unsigned long long)f->pass_end_barrier, (unsigned long long)f->barrier_merged, (unsigned long long)f->barrier_undone, (unsigned long long)f->undone_color, (unsigned long long)f->undone_depth, (unsigned long long)f->barrier_bit[0], (unsigned long long)f->barrier_bit[1], (unsigned long long)f->barrier_bit[2], (unsigned long long)f->barrier_bit[3], (unsigned long long)f->barrier_bit[4], (unsigned long long)f->barrier_bit[5], (unsigned long long)f->barrier_bit[6], (unsigned long long)f->barrier_bit[7], (unsigned long long)f->fb_draws, (unsigned long long)f->fb_barriers, (unsigned long long)f->fb_restarts,
-           (unsigned long long)f->fb_layouts, list);
+           (unsigned long long)f->fb_layouts, (unsigned long long)f->fb_first, list);
     memset(f, 0, sizeof *f);
     nfw = 0;
 }
@@ -106,9 +107,9 @@ WEAK int vk_exec_ub_pending(const VkExec *ex) { return (void)ex, 0; }
 WEAK void vk_exec_ub_foreign(VkExec *ex, uint64_t addr, uint64_t n) { (void)ex, (void)addr, (void)n; }
 WEAK void vk_exec_ub_perf(void) {}
 
-WEAK void vk_exec_op_draw(VkExec *ex, uint32_t op, const void *payload) {
-    (void)ex, (void)payload;
-    rt_fatal("vk: op %s is not replayed yet", nvn_op_name(op));
+WEAK const op_hdr *vk_exec_op_draw(VkExec *ex, const op_hdr *h, int run) {
+    (void)ex, (void)run;
+    rt_fatal("vk: op %s is not replayed yet", nvn_op_name(h->op));
 }
 
 WEAK void vk_exec_op_xfer(VkExec *ex, uint32_t op, const void *payload) {
@@ -136,6 +137,7 @@ static void state_reset(VkExec *ex) {
     ex->depth_range[1] = 1.0f;
     vk_pipe_state_defaults(&ex->pipe);
     ex->barrier_at = -1;
+    ex->clear_pending = 0;
     ex->oq_open = -1;
     ex->bmerge = (uint8_t)vk_exec_barrier_merge_on();
     vk_exec_dirty_all(ex);
@@ -510,7 +512,8 @@ static void free_views(void *arg) {   // completion thread, once the submission 
 // into a lost target waited as one-shot instead of skipping a frame.
 #define TFR_SETS 512
 #define TFR_WAYS 8
-typedef struct { VkImage image; uint32_t level, layer; uint64_t last, prev; } TargetFrames;
+// icon: the frame a square D32 pass with two or more colour targets last used it as its depth target.
+typedef struct { VkImage image; uint32_t level, layer; uint64_t last, prev, icon; } TargetFrames;
 static TargetFrames tfr[TFR_SETS][TFR_WAYS];
 static PlatMutex tfr_lock = PLAT_MUTEX_INIT;   // the recording threads of a chunked replay
 
@@ -541,7 +544,7 @@ static void tfr_note(const VkExecTarget *t, uint64_t stamp) {
         e = s;
         for (int i = 1; i < TFR_WAYS; i++)
             if (s[i].last < e->last) e = &s[i];
-        *e = (TargetFrames){t->image, t->level, t->base_layer, 0, 0};
+        *e = (TargetFrames){t->image, t->level, t->base_layer, 0, 0, 0};
     }
     if (e->last != stamp) e->prev = e->last, e->last = stamp;
     plat_mutex_unlock(&tfr_lock);
@@ -558,7 +561,7 @@ int vk_exec_tfr_check(void) {
     }
     static const uint64_t last[TFR_WAYS] = {8, 7, 100, 6, 100, 100, 5, 100};
     TargetFrames next[TFR_WAYS];
-    for (int i = 0; i < TFR_WAYS; i++) tfr[0][i] = (TargetFrames){t[i].image, 0, 0, last[i], 0};
+    for (int i = 0; i < TFR_WAYS; i++) tfr[0][i] = (TargetFrames){t[i].image, 0, 0, last[i], 0, 0};
     memcpy(next, tfr[1], sizeof next);
     tfr_note(&t[TFR_WAYS], 200);
     plat_mutex_lock(&tfr_lock);
@@ -585,9 +588,36 @@ static int tfr_first(const VkExecTarget *t, uint64_t stamp) {
     return r;
 }
 
-// With any, a recent depth target alone does not make the pass per-frame when a colour target is rendered for the
-// first time: the game's item icon capture (an inventory or Fuse icon) draws into a new colour target with the
-// per-frame depth buffer, once. Its draws skipped there stay missing from the icon until the item is captured again.
+// A square D32 pass: item captures and cubemap faces.
+static int icon_shape(const VkExec *ex) {
+    return ex->depth.image && ex->pass_w == ex->pass_h && ex->pass_depth == VK_FORMAT_D32_SFLOAT;
+}
+
+// The targets of a pass that ends.
+static void tfr_note_pass(const VkExec *ex, uint64_t stamp) {
+    int colors = 0;
+    for (int i = 0; i < 8; i++)
+        if (ex->color[i].image) tfr_note(&ex->color[i], stamp), colors++;
+    if (!ex->depth.image) return;
+    tfr_note(&ex->depth, stamp);
+    if (colors < 2 || !icon_shape(ex)) return;
+    plat_mutex_lock(&tfr_lock);
+    TargetFrames *e = tfr_find(&ex->depth);
+    if (e) e->icon = stamp;
+    plat_mutex_unlock(&tfr_lock);
+}
+
+// A square D32 pass with two or more colour targets used this depth target earlier in the frame.
+static int tfr_icon(const VkExecTarget *t, uint64_t stamp) {
+    plat_mutex_lock(&tfr_lock);
+    const TargetFrames *e = tfr_find(t);
+    int r = e && e->icon == stamp;
+    plat_mutex_unlock(&tfr_lock);
+    return r;
+}
+
+// With any, a recent colour target suffices. A shared depth buffer can stand in for one only when all the colour
+// targets have been rendered before.
 int vk_exec_targets_recent(VkExec *ex, int any) {
     resolve_rt(ex);
     uint64_t stamp = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) + 1;
@@ -600,7 +630,15 @@ int vk_exec_targets_recent(VkExec *ex, int any) {
         else if (!any) return 0;
         else if (i < 8 && tfr_first(t, stamp)) color_first = 1;
     }
-    return any ? color || (depth && !color_first) : n > 0;
+    if (!any) return n > 0;
+    if (color) return 1;
+    if (!depth || color_first) return 0;
+    // Item captures reuse an earlier item's colours with the preview's depth. A skipped draw stays missing
+    // from the saved PNG. Require at least two colours (n includes depth) so rotating cubemap faces, which
+    // share a recent depth buffer with a single colour attachment, can still skip. A capture goes on with
+    // full-screen passes into one of its colours alone; they keep its depth buffer, which no cubemap face uses.
+    if (icon_shape(ex) && (n >= 3 || tfr_icon(&ex->depth, stamp))) return !pipe_icon_wait;
+    return 1;
 }
 
 // One line naming each target of the current pass: format, extent, layer and the two frames it was last rendered in
@@ -633,6 +671,11 @@ static int has_image(const VkImage *list, int n, VkImage img) {
     return 0;
 }
 
+// The sequential replay without a dump or HDR capture: where submission changes for speed may apply.
+static int pass_changes(const VkExec *ex) {
+    return !ex->chunked && !vk_dump_armed && !vk_hdr_wanted();
+}
+
 static VkImageMemoryBarrier2 layout_barrier(VkImage img, VkImageAspectFlags aspect, VkImageLayout from, VkImageLayout to) {
     return (VkImageMemoryBarrier2){.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
                                    .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, .srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT,
@@ -643,9 +686,17 @@ static VkImageMemoryBarrier2 layout_barrier(VkImage img, VkImageAspectFlags aspe
                                    .subresourceRange = {aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS}};
 }
 
-// Full barrier. The images in the feedback layout become want[] (pass begin) or none (every other barrier): the others
-// go back to GENERAL and the new ones leave it, in the same command.
-static void barrier_to(VkExec *ex, const VkImage *want, const VkImageAspectFlags *wasp, int nwant) {
+static int restart_access;   // TOTK_RESTART_ACCESS on Intel's restart path, read at the first sequential replay
+static uint64_t restart_count;
+static int load_op_clear_mode = -1;   // TOTK_LOAD_OP_CLEAR, read at the first sequential replay
+
+static void clear_flush(VkExec *ex);
+
+// Full barrier unless the caller narrows its source (vk_exec_feedback_end). The images in the feedback layout become
+// want[] (pass begin) or none (every other barrier): the others go back to GENERAL and the new ones leave it, in the
+// same command.
+static void barrier_to(VkExec *ex, const VkImage *want, const VkImageAspectFlags *wasp, int nwant,
+                       VkAccessFlags2 writes) {
     vk_exec_pass_end(ex);
     ex->pass_storage = ex->pass_merged = 0;   // barrier_merge: every pass begins behind this barrier
     vk_exec_ub_flush(ex);   // uniform updates overlaid in the pass reach their buffers before the barrier below
@@ -665,7 +716,7 @@ static void barrier_to(VkExec *ex, const VkImage *want, const VkImageAspectFlags
     ex->fr.fb_layouts += n;
     VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
                            .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
-                           .srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT,
+                           .srcAccessMask = writes,
                            .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
                            .dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT};
     VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &mb,
@@ -674,19 +725,52 @@ static void barrier_to(VkExec *ex, const VkImage *want, const VkImageAspectFlags
     ex->barrier_at = ++ex->recorded;
 }
 
-void vk_exec_barrier(VkExec *ex) { barrier_to(ex, NULL, NULL, 0); }
+void vk_exec_barrier(VkExec *ex) {
+    clear_flush(ex);
+    barrier_to(ex, NULL, NULL, 0, VK_ACCESS_2_MEMORY_WRITE_BIT);
+}
 
-// TOTK_NULL_ATTACH=1 (null_attach, default 0; vk_caps.null_attach): colour slots of a pass that hold no target get a
-// view of a dummy image instead of VK_NULL_HANDLE. Leaving a slot's imageView null is valid Vulkan, but Intel's legacy
-// Windows driver for 6th-10th generation graphics (HD 520, UHD 620; driver 101.21xx, Vulkan 1.3.215) faulted inside
-// vkCmdBeginRendering reading an attachment entry of the pass, at the first scene passes after the logo (issue #1343);
-// whether the empty slots are the cause is untested on that driver. The pipelines then name NULL_ATTACH_FMT for those
-// slots, with their writes masked off (vk_pipeline.c gkey_fill, target_wmask), so the views match the pipelines'
-// formats. Only slots below the last one with a target get a dummy: the pipelines' colorAttachmentCount ends there
-// (vk_pipeline.c target_count), and a pass without colour targets keeps none. All empty slots of a pass share one
-// view; an image serves every pass it covers (size, layers) with its sample count, so TotK makes one or two per scene
-// resolution. Each is moved to GENERAL in the upload batch and kept until the device goes (vk_exec_null_attach_release);
-// loads and stores are DONT_CARE, so the slots cost no bandwidth.
+// A feedback restart ends an active pass and reopens the same targets. That pass
+// began with a full barrier. If its only writes were to the attachments, those
+// are the only writes still needing availability. Keep both execution scopes
+// and all destination accesses, including reads through another resource.
+static int feedback_attachment_writes(const VkExec *ex) {
+    if (!ex->in_pass || !ex->bmerge || ex->pass_storage || ex->pass_merged || ex->nfbl ||
+        !pass_changes(ex) || ex->mark || ex->oq_counting || ex->oq_open >= 0 || vk_exec_ub_pending(ex))
+        return 0;
+    // Ending a pass with a stand-in can copy its contents back to the real image.
+    for (int i = 0; i < ex->pass_ncolor && i < 8; i++) {
+        const VkExecTarget *t = &ex->color[i];
+        if (t->image && (!t->img || t->image != t->img->image || t->blocks || t->is3d)) return 0;
+    }
+    return 1;
+}
+
+void vk_exec_feedback_end(VkExec *ex) {
+    if (!RT_KNOB_ON(restart_access) || !feedback_attachment_writes(ex)) {
+        vk_exec_pass_end(ex);
+        return;
+    }
+    // Issue the dependency immediately. The matching pass begin sees barrier_at
+    // and skips its redundant barrier only if no other work was recorded.
+    barrier_to(ex, NULL, NULL, 0, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+    restart_count++;
+}
+
+// TOTK_NULL_ATTACH=auto/0/1 (null_attach, default auto; vk_caps.null_attach): colour slots of a pass that hold no
+// target get a view of a dummy image instead of VK_NULL_HANDLE. Leaving a slot's imageView null is valid Vulkan, but
+// two drivers misbehave with it: Intel's legacy Windows driver for 6th-10th generation graphics (HD 520, UHD 620;
+// driver 101.21xx, Vulkan 1.3.215) faulted inside vkCmdBeginRendering reading an attachment entry at the first scene
+// passes after the logo (issue #1343; whether empty slots are the cause is untested on that driver), and AMD's LLPC
+// drivers drop fragment shader location-1 exports to s_endpgm in monolithic/LTO pipelines when slot 0 has
+// VK_FORMAT_UNDEFINED and EDS3 dynamic colour blend enable or equation is active, breaking the Ultrahand/Fuse/Ascend
+// object-ID pass (issue #1971; enabled automatically by auto). The pipelines then name NULL_ATTACH_FMT for those slots,
+// with their writes masked off (vk_pipeline.c gkey_fill, target_wmask), so the views match the pipelines' formats. Only
+// slots below the last one with a target get a dummy: the pipelines' colorAttachmentCount ends there (vk_pipeline.c
+// target_count), and a pass without colour targets keeps none. All empty slots of a pass share one view; an image
+// serves every pass it covers (size, layers) with its sample count, so TotK makes one or two per scene resolution. Each
+// is moved to GENERAL in the upload batch and kept until the device goes (vk_exec_null_attach_release); loads and
+// stores are DONT_CARE, so the slots cost no bandwidth.
 #define NULL_ATTACH_MAX 24
 typedef struct { uint32_t w, h, layers, samples; VkImage img; VmaAllocation alloc; VkImageView view; } NullAttach;
 static NullAttach null_att[NULL_ATTACH_MAX];
@@ -714,9 +798,11 @@ static VkImageView null_attach_view(uint32_t w, uint32_t h, uint32_t layers, uin
             return v;
         }
     }
-    static int warned;
+    static int warned_max, warned_img, warned_view;
     if (nnull_att == NULL_ATTACH_MAX) {
-        if (!warned++) rt_log("vk_exec: more than %d dummy attachment shapes: further empty slots stay empty", NULL_ATTACH_MAX);
+        if (!warned_max++)
+            rt_log("vk_exec: more than %d dummy attachment shapes: further empty slots stay empty (may break location-1 outputs on AMD LLPC)",
+                   NULL_ATTACH_MAX);
         plat_mutex_unlock(&null_att_lock);
         return VK_NULL_HANDLE;
     }
@@ -729,7 +815,9 @@ static VkImageView null_attach_view(uint32_t w, uint32_t h, uint32_t layers, uin
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
     VmaAllocationInfo info = {0};
     if (vmaCreateImage(c->vma, &ci, &ai, &a.img, &a.alloc, &info) != VK_SUCCESS) {
-        if (!warned++) rt_log("vk_exec: a %ux%u x %u dummy attachment could not be created: the slot stays empty", w, h, layers);
+        if (!warned_img++)
+            rt_log("vk_exec: a %ux%u x %u dummy attachment could not be created: the slot stays empty (may break location-1 outputs on AMD LLPC)",
+                   w, h, layers);
         plat_mutex_unlock(&null_att_lock);
         return VK_NULL_HANDLE;
     }
@@ -739,7 +827,8 @@ static VkImageView null_attach_view(uint32_t w, uint32_t h, uint32_t layers, uin
                                 .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, layers}};
     if (vkCreateImageView(c->device, &vi, NULL, &a.view) != VK_SUCCESS) {
         vmaDestroyImage(c->vma, a.img, a.alloc);
-        if (!warned++) rt_log("vk_exec: a dummy attachment view could not be created: the slot stays empty");
+        if (!warned_view++)
+            rt_log("vk_exec: a dummy attachment view could not be created: the slot stays empty (may break location-1 outputs on AMD LLPC)");
         plat_mutex_unlock(&null_att_lock);
         return VK_NULL_HANDLE;
     }
@@ -772,7 +861,9 @@ void vk_exec_pass_begin(VkExec *ex) {
         if (has_image(want, nwant, t->image)) continue;
         want[nwant] = t->image, wasp[nwant++] = i < 8 ? VK_IMAGE_ASPECT_COLOR_BIT : t->img->aspect;
     }
-    barrier_to(ex, want, wasp, nwant);   // passes, clears, copies and dispatches see each other's results
+    barrier_to(ex, want, wasp, nwant, VK_ACCESS_2_MEMORY_WRITE_BIT);   // passes, clears, copies and dispatches see each other's results
+    uint32_t pending = ex->clear_pending;
+    ex->clear_pending = 0;
     ex->fbl_mask = fbl;
     ex->fb_dirty = 0;
     ex->pass_serial++;
@@ -797,16 +888,40 @@ void vk_exec_pass_begin(VkExec *ex) {
         }
         ca[i].imageView = view_of(ex, t);
         ca[i].imageLayout = fbl >> i & 1 ? VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT : VK_IMAGE_LAYOUT_GENERAL;
-        ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-        ca[i].storeOp = VK_ATTACHMENT_STORE_OP_STORE;    }
+        if ((pending >> i) & 1) {
+            ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            ca[i].clearValue.color = ex->clear_cval[i];
+            ex->fb_dirty |= 1u << i;
+            ex->fr.clears_load_op++;
+        } else {
+            ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        }
+        ca[i].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    }
     const VkExecTarget *d = &ex->depth;
     if (d->image) {
         VkRenderingAttachmentInfo a = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = view_of(ex, d),
                                        .imageLayout = fbl >> 8 & 1 ? VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT
                                                                    : VK_IMAGE_LAYOUT_GENERAL,
                                        .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
-        if (d->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) da = a;
-        if (d->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) sa = a;
+        if (d->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) {
+            da = a;
+            if (pending & 0x100u) {
+                da.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+                da.clearValue.depthStencil = ex->clear_dval;
+                ex->fb_dirty |= 0x100u;
+                ex->fr.clears_load_op++;
+            }
+        }
+        if (d->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) {
+            sa = a;
+            if (pending & 0x200u) {
+                sa.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+                sa.clearValue.depthStencil = ex->clear_dval;
+                ex->fb_dirty |= 0x100u;
+                ex->fr.clears_load_op++;
+            }
+        }
     }
     // The start mark goes between the barrier and vkCmdBeginRendering, its end right after vkCmdEndRendering
     // (vk_exec_pass_end): outside the pass, and without breaking it.
@@ -853,8 +968,9 @@ void vk_exec_pass_end(VkExec *ex) {
     if (vk_dump_armed) vk_dump_pass_end(ex);
     uint64_t stamp = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) + 1;
     for (int i = 0; i < 8; i++)
-        if (ex->color[i].image) vk_texture_gpu_written(ex->color[i].tex), tfr_note(&ex->color[i], stamp);
-    if (ex->depth.image) vk_texture_gpu_written(ex->depth.tex), tfr_note(&ex->depth, stamp);
+        if (ex->color[i].image) vk_texture_gpu_written(ex->color[i].tex);
+    if (ex->depth.image) vk_texture_gpu_written(ex->depth.tex);
+    tfr_note_pass(ex, stamp);
 }
 
 VkCommandBuffer vk_exec_inline_begin(int *reopen) {
@@ -905,15 +1021,44 @@ VkRect2D vk_exec_scissor(const VkExec *ex) {
 
 // ---- clears
 
-// Outside a pass, a clear of a whole target (no narrower scissor, the target as large as the render area) clears the
-// image directly instead of opening a pass for it.
+// Outside a pass, a clear of a whole target (no narrower scissor, the target as large as the render area) defers
+// into VK_ATTACHMENT_LOAD_OP_CLEAR at the next pass begin, or falls back to vkCmdClear*Image in clear_flush.
 static int whole_target(const VkExec *ex, const VkExecTarget *t) {
     // vkCmdClear*Image addresses a 3D level whole, not one depth plane: slices of a 3D target clear in a pass; it
     // cannot clear a compressed image: views of BC blocks clear in a pass too
-    if (ex->in_pass || t->is3d || t->blocks || t->width != ex->pass_w || t->height != ex->pass_h) return 0;
+    if (ex->in_pass || t->is3d || t->blocks || t->width != ex->pass_w || t->height != ex->pass_h ||
+        t->layers != ex->pass_layers)
+        return 0;
     if (!ex->has_scissor) return 1;
     const p_scissor *s = &ex->scissor;
     return s->x <= 0 && s->y <= 0 && (int64_t)s->x + s->w >= t->width && (int64_t)s->y + s->h >= t->height;
+}
+
+static void clear_flush(VkExec *ex) {
+    if (!ex->clear_pending) return;
+    uint32_t pending = ex->clear_pending;
+    ex->clear_pending = 0;
+    barrier_to(ex, NULL, NULL, 0, VK_ACCESS_2_MEMORY_WRITE_BIT);
+    for (int i = 0; i < 8; i++) {
+        if (!((pending >> i) & 1) || !ex->color[i].image) continue;
+        const VkExecTarget *t = &ex->color[i];
+        VkImageSubresourceRange r = {VK_IMAGE_ASPECT_COLOR_BIT, t->level, 1, t->base_layer, t->layers};
+        vkCmdClearColorImage(ex->cb, t->image, VK_IMAGE_LAYOUT_GENERAL, &ex->clear_cval[i], 1, &r);
+        ex->recorded++;
+        vk_texture_gpu_written(t->tex);
+    }
+    if ((pending & 0x300u) && ex->depth.image) {
+        const VkExecTarget *t = &ex->depth;
+        VkImageAspectFlags asp = 0;
+        if ((pending & 0x100u) && (t->aspect & VK_IMAGE_ASPECT_DEPTH_BIT)) asp |= VK_IMAGE_ASPECT_DEPTH_BIT;
+        if ((pending & 0x200u) && (t->aspect & VK_IMAGE_ASPECT_STENCIL_BIT)) asp |= VK_IMAGE_ASPECT_STENCIL_BIT;
+        if (asp) {
+            VkImageSubresourceRange r = {asp, t->level, 1, t->base_layer, t->layers};
+            vkCmdClearDepthStencilImage(ex->cb, t->image, VK_IMAGE_LAYOUT_GENERAL, &ex->clear_dval, 1, &r);
+            ex->recorded++;
+            vk_texture_gpu_written(t->tex);
+        }
+    }
 }
 
 static void clear_attachment(VkExec *ex, const VkClearAttachment *a) {
@@ -944,6 +1089,11 @@ static void clear_color(VkExec *ex, const p_clear_color *c) {
     VkClearColorValue cv;
     memcpy(cv.float32, c->rgba, sizeof cv.float32);   // integer targets: the payload's bits as the front end stored them
     if (whole_target(ex, t)) {
+        if (RT_KNOB_ON(load_op_clear_mode)) {
+            ex->clear_cval[i] = cv;
+            ex->clear_pending |= 1u << i;
+            return;
+        }
         vk_exec_barrier(ex);
         VkImageSubresourceRange r = {VK_IMAGE_ASPECT_COLOR_BIT, t->level, 1, t->base_layer, t->layers};
         vkCmdClearColorImage(ex->cb, t->image, VK_IMAGE_LAYOUT_GENERAL, &cv, 1, &r);
@@ -972,6 +1122,11 @@ static void clear_ds(VkExec *ex, const p_clear_ds *c) {
     float d = c->depth < 0.0f ? 0.0f : c->depth > 1.0f ? 1.0f : c->depth;
     VkClearDepthStencilValue v = {d, (uint32_t)c->stencil & 0xff};
     if (whole_target(ex, t)) {
+        if (RT_KNOB_ON(load_op_clear_mode)) {
+            if (asp & VK_IMAGE_ASPECT_DEPTH_BIT) { ex->clear_dval.depth = v.depth; ex->clear_pending |= 0x100u; }
+            if (asp & VK_IMAGE_ASPECT_STENCIL_BIT) { ex->clear_dval.stencil = v.stencil; ex->clear_pending |= 0x200u; }
+            return;
+        }
         vk_exec_barrier(ex);
         VkImageSubresourceRange r = {asp, t->level, 1, t->base_layer, t->layers};
         vkCmdClearDepthStencilImage(ex->cb, t->image, VK_IMAGE_LAYOUT_GENERAL, &v, 1, &r);
@@ -1019,6 +1174,7 @@ static int barrier_merges(const VkExec *ex, int bits) {
 
 static void set_rt(VkExec *ex, const p_set_rt *r) {
     if (!memcmp(&ex->rt, r, sizeof *r)) return;   // the same targets again: the pass goes on
+    clear_flush(ex);
     if (ex->in_pass) ex->fr.pass_end_rt++;
     vk_exec_pass_end(ex);
     ex->rt = *r;
@@ -1036,7 +1192,7 @@ static void set_rt(VkExec *ex, const p_set_rt *r) {
 // A part also spans at least TOTK_SPLIT_US (1000) of replay time: a split costs about 40 us of the render thread
 // (vkQueueSubmit2, a command buffer, the mirror prologue), and a fight frame of 2,000 draws made 15 parts on the 7900X;
 // a millisecond of recording is a fraction of a millisecond of GPU work, so the GPU still starts early.
-static int split_n = -1;
+static int split_n = -1, split_visibility;   // split_visibility: TOTK_SPLIT_VISIBILITY on discrete NVIDIA GPUs
 static uint64_t split_ns;
 static uint64_t n_parts, n_subs;
 // TOTK_SPLIT_ALT: the draws and microseconds of TOTK_SPLIT_ALT_DRAWS / TOTK_SPLIT_ALT_US replace the normal ones in the
@@ -1044,7 +1200,8 @@ static uint64_t n_parts, n_subs;
 static int split_alt_mode, split_alt_n, split_gate = -1;
 static uint64_t split_alt_ns;
 
-static void maybe_split(VkExec *ex) {
+// readback: vk_exec_visibility_split, which submits regardless of the part's draws and time.
+static void maybe_split(VkExec *ex, int readback) {
     if (split_n < 0) {
         split_n = cfg_int("TOTK_SPLIT_DRAWS");
         if (split_n < 0) split_n = 0;
@@ -1069,9 +1226,13 @@ static void maybe_split(VkExec *ex) {
     int use_alt = split_alt_mode && RT_KNOB_ON(split_alt_mode);
     int need = use_alt ? split_alt_n : split_n;
     uint64_t need_ns = use_alt ? split_alt_ns : split_ns;
-    if (!need || ex->in_pass || ex->split_draws < need) return;
-    if (need_ns && kern_now_ns() - ex->part_t0 < need_ns) return;   // split_draws stays: the next draw asks again
+    if (!need || ex->in_pass) return;
+    if (!readback) {
+        if (ex->split_draws < need) return;
+        if (need_ns && kern_now_ns() - ex->part_t0 < need_ns) return;   // split_draws stays: the next draw asks again
+    }
     ex->split_draws = 0;
+    clear_flush(ex);
     if (ex->recorded == ex->part_start) return;
     // A part's GPU writes count as landing at its end (vk_mem_mirror_part_end): overlaid uniform updates still waiting
     // for their copies get them now, behind the barrier, or the copies would land in the next part, after the merge
@@ -1084,6 +1245,23 @@ static void maybe_split(VkExec *ex) {
     ex->dirty = VK_EXEC_DIRTY_ALL;
     vk_exec_draw_new_cb(ex);
     n_parts++;
+}
+
+// The game alternates two visibility result buffers and tests the completion word of the newest one. Written by the
+// single workgroup this compute shader is (identified by its full input id), the result reaches guest memory only with
+// the write-back at the end of its part: an ordinary split, which waits for 64 draws and TOTK_SPLIT_US of recording,
+// can come after the game's test, and the game then culls with the older result. On the platform of the Great Sky
+// Island that kept an occluder out and added about 800 draws a frame. The dispatch ends its part at once instead: the
+// commands and their order stay the same, no CPU wait is added and nothing is assumed about the result. Dumps, HDR
+// capture and pending inline uniform updates keep the ordinary splits.
+void vk_exec_visibility_split(VkExec *ex, const GfxShader *cs) {
+    static const uint8_t id[32] = {
+        0xad, 0x34, 0x77, 0x92, 0x19, 0xa4, 0x10, 0xfa, 0xfc, 0x4e, 0x99, 0xf8, 0xfe, 0x6d, 0xf4, 0xf7,
+        0xc6, 0x37, 0xfa, 0xba, 0xe7, 0x2d, 0xbb, 0x60, 0x89, 0xe7, 0xd1, 0x6e, 0x94, 0x54, 0x5b, 0x36,
+    };
+    if (RT_KNOB_ON(split_visibility) && pass_changes(ex) &&
+        !memcmp(gfx_shader_input_id(cs), id, sizeof id) && vk_mem_parts_on() && !vk_exec_ub_pending(ex))
+        maybe_split(ex, 1);
 }
 
 // --probe-vkexec: a split every `draws` draws between passes, parts of at least `us` (0: no minimum); the parts made
@@ -1147,7 +1325,7 @@ static int state_op(VkExec *ex, uint32_t op, const void *a) {
     }
     case OP_PRIM_RESTART: ex->prim_restart = *(const p_prim_restart *)a; break;
     case OP_COPY_STRIDE: ex->copy_stride = ((const p_copy_stride *)a)->stride; break;
-    case OP_SET_TEX_POOL: ex->tex_pool = ((const p_set_pool *)a)->pool, ex->tex_serial++; break;
+    case OP_SET_TEX_POOL: ex->tex_pool = ((const p_set_pool *)a)->pool, ex->tex_serial++, ex->fs_tex_serial++; break;
     case OP_SET_SAMP_POOL: ex->samp_pool = ((const p_set_pool *)a)->pool; break;
     default: return 0;
     }
@@ -1172,6 +1350,7 @@ static void run_job(VkExec *ex) {
     VkExecJob j = ex->jobs[ex->job_i++];
     if (j.kind == VK_JOB_DLSS) chunks_wait(j.chunk);
     while (__atomic_load_n(&job_turn, __ATOMIC_ACQUIRE) != turn) plat_yield();
+    clear_flush(ex);
     vk_exec_pass_end(ex);
     if (j.kind != VK_JOB_CONTACT) {
         vk_dlaa_exec(ex, &j);
@@ -1194,6 +1373,16 @@ static void run_job(VkExec *ex) {
 // Replays from h to OP_END; 1 when it stopped at stop instead, an op at depth 0 (a chunk's end, record_chunks).
 // The ops that may make the GPU write a uniform range the submission's snapshot copied (vk_usnap_drop_at).
 static int drop_op(uint32_t op) { return op == OP_UPDATE_UB || op == OP_COPY_B2B || op == OP_COPY_T2B || op == OP_CLEAR_BUF; }
+
+// TOTK_DRAW_RUNS: 1 (the default) lets vk_exec_draw.c vk_exec_op_draw go on through a run of draws and binds inside an
+// open pass, 0 hands every record back to walk, ab switches with the A/B blocks. Read once. vk_exec_record takes the
+// side once per submission into VkExec.draw_runs, so both sides of ab pay the same: rt_ab per record would cost the
+// off side a division per draw, bind and uniform update.
+static int draw_runs_mode(void) {
+    static int mode = -1;
+    if (mode < 0) mode = rt_knob("DRAW_RUNS", "1");
+    return mode;
+}
 
 static int walk(VkExec *ex, const op_hdr *h, int depth, const op_hdr *stop) {
     for (;;) {
@@ -1243,11 +1432,11 @@ static int walk(VkExec *ex, const op_hdr *h, int depth, const op_hdr *stop) {
             vk_exec_barrier(ex);
             break;
         case OP_DRAW: case OP_DRAW_IDX: case OP_DISPATCH: case OP_UPDATE_UB: case OP_DRAW_IDX_IND: case OP_DISPATCH_IND:
-            if (h->op == OP_DRAW || h->op == OP_DRAW_IDX || h->op == OP_DRAW_IDX_IND) ex->fr.draws_seen++, ex->split_draws++;
-            if (h->op == OP_DISPATCH || h->op == OP_DISPATCH_IND) ex->fr.dispatches++, ex->split_draws++;
         case OP_BIND_PROGRAM: case OP_BIND_STATE: case OP_BIND_VATTR: case OP_BIND_VSTREAM: case OP_BIND_VBUF:
         case OP_BIND_UBO: case OP_BIND_SSBO: case OP_BIND_TEX: case OP_BIND_SAMP: case OP_BIND_IMG:
-            vk_exec_op_draw(ex, h->op, a);
+            // A run of these inside an open pass is replayed in one call (TOTK_DRAW_RUNS). Chunked replay, planned
+            // jobs and a walk with an end (stop) need every record's position here, so they take one record per call.
+            h = vk_exec_op_draw(ex, h, !ex->chunked && !stop && !ex->njobs && ex->draw_runs);
             break;
         case OP_COPY_B2B: case OP_COPY_B2T: case OP_COPY_T2B: case OP_COPY_T2T: case OP_CLEAR_TEX:
             if (h->op != OP_CLEAR_TEX) ex->fr.copies++;
@@ -1260,7 +1449,7 @@ static int walk(VkExec *ex, const op_hdr *h, int depth, const op_hdr *stop) {
         default:
             if (!state_op(ex, h->op, a)) rt_fatal("vk: op %s has no replay handler", nvn_op_name(h->op));
         }
-        if (ex->split_draws >= split_gate && !ex->chunked) maybe_split(ex);
+        if (ex->split_draws >= split_gate && !ex->chunked) maybe_split(ex, 0);
         h = nvn_op_next(h);
     }
 }
@@ -1305,6 +1494,7 @@ typedef struct {
     uint32_t wpos_i, wpos_end;           // its writing draws and dispatches in SC.wpos
     VkExec st;                           // queue state at its start
     VkCommandBuffer cb;                  // recorded, ended, submitted in its turn
+    int timestamp_pair;                  // published with done, stamped in submission order
     VkDeferred defer;                    // its completion callbacks
     VkExec *by;                          // the context that recorded it
     uint64_t ns, start;                  // its recording time, and when it began after SC.t0
@@ -1544,7 +1734,8 @@ static void chunk_record(Rec *r, int k) {
     c->start = t0 - SC.t0;
     const Chunk *next = k + 1 < __atomic_load_n(&SC.nch, __ATOMIC_ACQUIRE) ? &SC.ch[k + 1] : NULL;
     ex->cb = rec_cb(r, RP.fence);
-    ex->fence = RP.fence, ex->recorded = 0, ex->in_pass = 0, ex->nviews = 0, ex->barrier_at = -1, ex->nfbl = 0;
+    ex->fence = RP.fence, ex->recorded = 0, ex->in_pass = 0, ex->nviews = 0, ex->barrier_at = -1,
+    ex->clear_pending = 0, ex->nfbl = 0;
     ex->fbl_serial++;
     ex->part_start = 0;
     x_cur = ex;
@@ -1553,7 +1744,7 @@ static void chunk_record(Rec *r, int k) {
     vk_mem_count_local(r->traffic);
     int ts = vk_sync_ts_open(ex->cb);
     copy_state(ex, &c->st);
-    ex->rt_resolved = 0, ex->dirty = VK_EXEC_DIRTY_ALL, ex->tex_serial++, ex->fb_fs = NULL;
+    ex->rt_resolved = 0, ex->dirty = VK_EXEC_DIRTY_ALL, ex->tex_serial++, ex->fs_tex_serial++, ex->fb_fs = NULL;
     vk_exec_draw_new_cb(ex);
     ex->chunked = 1, ex->upd = SC.upd, ex->cond = SC.cond, ex->jobs = SC.jobs, ex->njobs = c->job_end;
     ex->upd_n = c->upd_n, ex->cond_i = c->cond_i, ex->job_i = c->job_i, ex->drop_n = c->drop_n, ex->pos = c->pos;
@@ -1574,7 +1765,8 @@ static void chunk_record(Rec *r, int k) {
     vk_exec_oq_flush(ex);
     ex->chunked = 0, ex->njobs = ex->job_i = 0;
     views_release(ex);
-    vk_sync_ts_close(ex->cb, ts, RP.fence);
+    c->timestamp_pair = ts;
+    vk_sync_ts_close(ex->cb, ts);
     vk_completion_defer(NULL);
     vk_mem_count_local(NULL);
     vk_mem_count_flush(r->traffic);
@@ -1642,7 +1834,7 @@ static void chunks_submit(int wait) {
             plat_mutex_unlock(&RP.m);
         }
         vk_completion_flush(&c->defer);
-        vk_sync_part(c->cb);
+        vk_sync_part(c->cb, c->timestamp_pair);
         uint64_t t = kern_now_ns() - SC.t0;
         if (!SC.sub) SC.first_ns += t, SC.start0_ns += c->start;
         SC.last_ns += SC.sub == SC.nch - 1 ? t : 0;
@@ -1925,7 +2117,27 @@ int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t 
     nvn_inject_replay();
     SC.rec_t0 = kern_now_ns();
     vk_exec_drawcut_begin();
-    if (!x_ready) state_reset(ex), vk_dump_init(), x_ready = 1;
+    if (!x_ready) {
+        pipe_icon_wait = cfg_bool("TOTK_PIPE_ICON_WAIT");
+        // Discrete NVIDIA GPUs only, where it was measured; other GPUs keep the ordinary splits.
+        const VkCtx *gpu = vk_ctx();
+        if (gpu && gpu->props.vendorID == 0x10de && gpu->props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) {
+            split_visibility = rt_knob("SPLIT_VISIBILITY", "1");
+            if (split_visibility) rt_log("vk_exec: split after the visibility dispatch (TOTK_SPLIT_VISIBILITY) %s",
+                                         split_visibility == 2 ? "in B blocks" : "on");
+        }
+        state_reset(ex);
+        vk_dump_init();
+        x_ready = 1;
+        const VkCtx *c = vk_ctx();
+        restart_access = c && c->props.vendorID == 0x8086 && c->feedback == VK_FEEDBACK_RESTART
+                             ? rt_knob("RESTART_ACCESS", "1") : 0;
+        if (restart_access) rt_log("vk_exec: attachment write access at feedback restarts (TOTK_RESTART_ACCESS) %s",
+                                   restart_access == 2 ? "in B blocks" : "on");
+        load_op_clear_mode = rt_knob("LOAD_OP_CLEAR", "1");
+        rt_log("vk_exec: whole-target clear coalescing (TOTK_LOAD_OP_CLEAR) %s",
+               load_op_clear_mode == 2 ? "in B blocks" : load_op_clear_mode ? "on" : "off");
+    }
     const tex_t *keep[9];   // the render targets carry over to this submission (set_rt compares them by pointer)
     memcpy(keep, ex->rt.color, sizeof ex->rt.color);
     keep[8] = ex->rt.depth;
@@ -1940,11 +2152,13 @@ int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t 
     ex->rt_resolved = 0;   // images may have changed since the last command buffer
     ex->nviews = 0;
     ex->barrier_at = -1;
+    ex->clear_pending = 0;
     ex->nfbl = 0;   // the previous command buffer ended with a full barrier: every image is in GENERAL
     ex->fbl_serial++;
     ex->fr.submits++;
     ex->split_draws = ex->part_start = 0;
     ex->part_t0 = kern_now_ns();
+    ex->draw_runs = RT_KNOB_ON(draw_runs_mode());   // for the sequential walk below; nested walks (calls, jumps) keep it
     x_cur = ex;
     for (int i = 0; i < n; i++)
         if (!handles[i]) rt_fatal("vk: command handle %d of a submission is null", i);
@@ -1959,19 +2173,22 @@ int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t 
         if (SC.per < SC.min_draws) SC.per = SC.min_draws;
         record_chunks(ex, handles, n, &cnt);
     } else {
-        if (n) vk_mem_mirror_begin(), vk_usnap_begin(handles, n, fence);
+        if (n) vk_usnap_prepare(handles, n, fence);
         for (int i = 0; i < n; i++) walk(ex, nvn_op_first(handles[i]), 0, NULL);
     }
+    clear_flush(ex);
     vk_exec_pass_end(ex);
     // frame generation after the frame's window texture (vk_dlaa.c); after a chunked replay every chunk is recorded
     // and submitted, and this goes into the submission's last part
     if (vk_dlaa_fg_on) vk_dlaa_sub_end(ex);
     x_cur = NULL;
     if (ex->recorded) vk_exec_barrier(ex);   // later submissions see this one's writes
+    vk_exec_oq_flush(ex);   // submit this submission's batched occlusion query ops as one callback
     vk_exec_draw_flush(ex);
     if (n) ex->recorded += vk_mem_mirror_end(ex->cb, fence), vk_usnap_end(fence);   // VRAM mirror bytes the GPU wrote go back to guest memory
     views_release(ex);
     ex->cb = VK_NULL_HANDLE;
+    vk_sync_feedback_draws(ex->fr.fb_draws);
     frame_add(ex);
     if (n) n_subs++;
     if (n && (rt_trace & RT_TRACE_PERF)) vk_exec_ub_perf();
@@ -1996,10 +2213,13 @@ int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t 
             int o = 0;
             for (int i = 0; i < SC.nch && o < 700; i++)
                 o += snprintf(b + o, sizeof b - o, " %d:%.2f@%.2f%s", SC.ch[i].draws, SC.ch[i].ns / 1e6, SC.ch[i].start / 1e6,
-                              SC.holds >> i & 1 ? "h" : "");
+                              i < 64 && (SC.holds >> i & 1) ? "h" : "");
             rt_log("perf: chunked replay: the last submission's chunks (draws:ms@begun, h held)%s", b);
         }
-        n_subs = n_parts = 0;
+        if (restart_access)
+            rt_log("perf: %llu attachment-only feedback restarts in %llu submissions",
+                   (unsigned long long)restart_count, (unsigned long long)n_subs);
+        n_subs = n_parts = restart_count = 0;
         SC.subs = SC.chunked = SC.nchunks = SC.scan_ns = SC.first_ns = SC.last_ns = SC.rec_ns = SC.rec_max_ns = 0;
         SC.prep_ns = SC.start0_ns = SC.mirror_ns = SC.usnap_ns = SC.ready_ns = 0;
     }

@@ -34,8 +34,14 @@ static ImGuiKey key_of(WPARAM vk) {
     case VK_NEXT: return ImGuiKey_PageDown;
     case VK_SHIFT: return ImGuiKey_LeftShift;
     case VK_CONTROL: return ImGuiKey_LeftCtrl;
+    case 'A': return ImGuiKey_A;
+    case 'C': return ImGuiKey_C;
+    case 'F': return ImGuiKey_F;
     case 'Q': return ImGuiKey_Q;   // previous tab
     case 'E': return ImGuiKey_E;   // next tab
+    case 'V': return ImGuiKey_V;
+    case 'X': return ImGuiKey_X;
+    case 'Z': return ImGuiKey_Z;
     default: return ImGuiKey_None;
     }
 }
@@ -63,6 +69,40 @@ extern "C" int menu_window_msg(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *res)
         if (!menu_is_open()) return 0;
         if (ImGuiKey k = key_of(w)) menu_event_key(k, m == WM_KEYDOWN || m == WM_SYSKEYDOWN);
         return 0;   // F11 and the system keys keep working
+    case WM_CHAR: {
+        if (!menu_is_open()) return 0;
+        static uint16_t hi_surrogate;
+        uint32_t cp = (uint32_t)w;
+        if (cp >= 0xD800 && cp <= 0xDBFF) {
+            hi_surrogate = (uint16_t)cp;
+            return 0;
+        }
+        if (cp >= 0xDC00 && cp <= 0xDFFF && hi_surrogate) {
+            cp = 0x10000 + (((uint32_t)(hi_surrogate - 0xD800) << 10) | (cp - 0xDC00));
+            hi_surrogate = 0;
+        } else {
+            hi_surrogate = 0;
+        }
+        if (cp < 0x20 || cp == 0x7F) return 0;
+        char utf8[5] = {};
+        if (cp < 0x80) {
+            utf8[0] = (char)cp;
+        } else if (cp < 0x800) {
+            utf8[0] = (char)(0xC0 | (cp >> 6));
+            utf8[1] = (char)(0x80 | (cp & 0x3F));
+        } else if (cp < 0x10000) {
+            utf8[0] = (char)(0xE0 | (cp >> 12));
+            utf8[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
+            utf8[2] = (char)(0x80 | (cp & 0x3F));
+        } else if (cp <= 0x10FFFF) {
+            utf8[0] = (char)(0xF0 | (cp >> 18));
+            utf8[1] = (char)(0x80 | ((cp >> 12) & 0x3F));
+            utf8[2] = (char)(0x80 | ((cp >> 6) & 0x3F));
+            utf8[3] = (char)(0x80 | (cp & 0x3F));
+        }
+        if (utf8[0]) menu_event_text(utf8);
+        return 0;
+    }
     case WM_MOUSEMOVE:
         if (menu_is_open()) menu_event_mouse_pos((float)GET_X_LPARAM(l), (float)GET_Y_LPARAM(l));
         return 0;
