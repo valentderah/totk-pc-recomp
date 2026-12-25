@@ -408,7 +408,7 @@ static void latency_note(VkCtx *c, uint64_t pid) {
     char drv[200] = "";
     int rmode = __atomic_load_n(&g_reflex_mode, __ATOMIC_ACQUIRE);
     VkSwapchainKHR sc = __atomic_load_n(&g_sc, __ATOMIC_ACQUIRE);
-    if (rmode > 0 && sc) {
+    if (rmode >= 0 && sc) {
         if (!g_reflex_timings) g_reflex_timings = (PFN_vkGetLatencyTimingsNV)vkGetDeviceProcAddr(c->device, "vkGetLatencyTimingsNV");
         static VkLatencyTimingsFrameReportNV rep[64];
         VkGetLatencyMarkerInfoNV gi = {.sType = VK_STRUCTURE_TYPE_GET_LATENCY_MARKER_INFO_NV};
@@ -457,7 +457,10 @@ void vk_reflex_present_frame(uint64_t id) {
 void vk_reflex_marker(int marker, uint64_t pid) {
     VkCtx *c = vk_ctx();
     if (!c || !c->has_nv_reflex || !pid) return;
-    if (__atomic_load_n(&g_reflex_mode, __ATOMIC_ACQUIRE) <= 0) return;
+    // NVIDIA's Streamline Reflex guide requires vkSetLatencyMarkerNV and vkLatencySleepNV even when lowLatencyMode
+    // is VK_FALSE (Off); skipping them stalls vkQueuePresentKHR ~7 ms every 4th frame on RTX GPUs. Mode -1 skips
+    // unconfigured or torn-down swapchains.
+    if (__atomic_load_n(&g_reflex_mode, __ATOMIC_ACQUIRE) < 0) return;
     if (!__atomic_load_n(&g_reflex_marker, __ATOMIC_ACQUIRE) || !__atomic_load_n(&g_sc, __ATOMIC_ACQUIRE)) return;
     int split = lock_split_on();
     if (split) plat_mutex_lock_shared(&g_sc_life);
@@ -465,7 +468,7 @@ void vk_reflex_marker(int marker, uint64_t pid) {
     VkSwapchainKHR sc = __atomic_load_n(&g_sc, __ATOMIC_ACQUIRE);
     int mode = __atomic_load_n(&g_reflex_mode, __ATOMIC_ACQUIRE);
     PFN_vkSetLatencyMarkerNV fn = __atomic_load_n(&g_reflex_marker, __ATOMIC_ACQUIRE);
-    if (sc && fn && mode > 0) {
+    if (sc && fn && mode >= 0) {
         VkSetLatencyMarkerInfoNV mi = {
             .sType = VK_STRUCTURE_TYPE_SET_LATENCY_MARKER_INFO_NV,
             .presentID = pid,
@@ -480,7 +483,7 @@ void vk_reflex_marker(int marker, uint64_t pid) {
 void vk_reflex_sleep(void) {
     VkCtx *c = vk_ctx();
     if (!c || !c->has_nv_reflex) return;
-    if (__atomic_load_n(&g_reflex_mode, __ATOMIC_ACQUIRE) <= 0) return;
+    if (__atomic_load_n(&g_reflex_mode, __ATOMIC_ACQUIRE) < 0) return;
     if (!__atomic_load_n(&g_reflex_sleep, __ATOMIC_ACQUIRE) || !__atomic_load_n(&g_reflex_sem, __ATOMIC_ACQUIRE) ||
         !__atomic_load_n(&g_sc, __ATOMIC_ACQUIRE))
         return;
@@ -493,7 +496,7 @@ void vk_reflex_sleep(void) {
     sem = __atomic_load_n(&g_reflex_sem, __ATOMIC_ACQUIRE);
     VkSwapchainKHR sc = __atomic_load_n(&g_sc, __ATOMIC_ACQUIRE);
     PFN_vkLatencySleepNV sleep_fn = __atomic_load_n(&g_reflex_sleep, __ATOMIC_ACQUIRE);
-    if (sc && sem && sleep_fn && g_started && !g_releasing && __atomic_load_n(&g_reflex_mode, __ATOMIC_ACQUIRE) > 0) {
+    if (sc && sem && sleep_fn && g_started && !g_releasing && __atomic_load_n(&g_reflex_mode, __ATOMIC_ACQUIRE) >= 0) {
         VkLatencySleepInfoNV si = {
             .sType = VK_STRUCTURE_TYPE_LATENCY_SLEEP_INFO_NV,
             .signalSemaphore = sem,
@@ -595,6 +598,11 @@ static void flip_one(void) {
         // as present IDs must grow on a swapchain
         pid = frame_pid > g_last_pid ? frame_pid : g_last_pid + 1;
         g_last_pid = pid;
+        if (pid > frame_pid) {
+            uint64_t next = __atomic_load_n(&g_reflex_frame_next, __ATOMIC_RELAXED);
+            while (next < pid && !__atomic_compare_exchange_n(&g_reflex_frame_next, &next, pid, 0,
+                                                              __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
+        }
         pid_info.sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR;
         pid_info.swapchainCount = 1;
         pid_info.pPresentIds = &pid;
