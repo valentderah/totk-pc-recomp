@@ -68,7 +68,7 @@
 # interrupt that lands inside a port function is refused. 0 or 1. Default: on. On a Ryzen 9 7900X with 4 cores the
 # frame on the sky islands was about 5% shorter.
 # host_checkpoint = 1
-# With async_preempt on, a background worker of 1.4.3 also gives its virtual core to a waiting, more important thread
+# With async_preempt on, a background worker of 1.2.1 and 1.4.3 also gives its virtual core to a waiting, more important thread
 # inside five long loops, where it used to hold the core for milliseconds. 0 or 1. Default: on. On a test PC every
 # 301st frame took up to 4 ms longer without it.
 # loop_checkpoint = 1
