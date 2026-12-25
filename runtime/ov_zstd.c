@@ -175,6 +175,11 @@ static void decode(Cpu *c, uint64_t dict, uint64_t dict_size, uint64_t ddict, ui
     // In place (the input inside the output buffer): the result depends on how the decoder's writes overtake its
     // reads, which libzstd does not promise to do as the game's version does, and a host decode that failed half way
     // would leave the guest decoder a damaged input. Such calls stay in the guest.
+    if (src >= RT_ADDRESS_LIMIT || size > RT_ADDRESS_LIMIT - src ||
+        dst >= RT_ADDRESS_LIMIT || cap > RT_ADDRESS_LIMIT - dst) {
+        rt_call(c, guest, n, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]);
+        return;
+    }
     if (cap && src < dst + cap && dst < src + size) {
         __atomic_add_fetch(&S.inplace, 1, __ATOMIC_RELAXED);
         rt_call(c, guest, n, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]);

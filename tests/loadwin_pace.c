@@ -52,6 +52,13 @@ void rt_log(const char *fmt, ...) { (void)fmt; }
 void plat_event_init(PlatEvent *e, int manual, int initially_set) { (void)e, (void)manual, (void)initially_set; }
 void plat_event_set(PlatEvent *e) { (void)e; }
 void plat_event_wait(PlatEvent *e) { (void)e; }
+const char *rt_log_path(void) { return NULL; }
+int plat_open_folder(const char *path) { (void)path; return 0; }
+int bug_report_create(const char *head, const char *why, char *out, size_t cap) {
+    (void)head, (void)why;
+    if (out && cap) out[0] = 0;
+    return 0;
+}
 int plat_thread_spawn(PlatThreadFn fn, void *arg, const char *name, size_t stack) {
     (void)fn, (void)arg, (void)name, (void)stack;
     return 0;

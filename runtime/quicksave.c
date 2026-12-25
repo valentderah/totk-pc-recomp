@@ -63,11 +63,23 @@ enum { REQ_NONE, REQ_SAVE, REQ_LOAD };
 static volatile int32_t g_request;   // REQ_*, set by the keys or a script, taken by quicksave_guest
 static int saving;                   // 1 waiting for the commit of the requested autosave, 2 copying it
 static uint32_t commits_before;
+static int poll_mode;
 static uint64_t save_started;
 static uint64_t req_flags;           // the request flags' byte AUTOSAVE_REQ set, 0 when the game had set it already
 
-static int save_key = KEY_F6, load_key = KEY_F7;   // KEY_NONE: that key is off
+static uint32_t hotkeys = KEY_F6 | (KEY_F7 << 16);   // KEY_NONE: that key is off
 static PlatMutex qs_lock = PLAT_MUTEX_INIT;          // the pad-reading thread that steps quick save / quick load
+
+// The copy worker clears saving outside qs_lock once the slot and its note are published.
+static int save_state(void) { return __atomic_load_n(&saving, __ATOMIC_ACQUIRE); }
+
+// A profile restart must also wait for the quick save copy, which can outlive the game's commit.
+int quicksave_saving(void) {
+    if (!plat_mutex_trylock(&qs_lock)) return 1;
+    int pending = save_state() || __atomic_load_n(&g_request, __ATOMIC_RELAXED) == REQ_SAVE;
+    plat_mutex_unlock(&qs_lock);
+    return pending;
+}
 
 static int key_id(const char *name) {
     for (int k = KEY_A; k < KEY_COUNT; k++)
@@ -86,26 +98,41 @@ static int key_setting(const char *var, const char *ini) {
 }
 
 // The keys are read with the switch, so with it off nothing is logged
-int quicksave_on(void) {
-    static unsigned seen = ~0u;
-    static int on;
-    unsigned v = cfg_version();
-    if (v == seen) return on;
-    int was = on, want = cfg_bool("TOTK_QUICKSAVE");
+static PlatMutex config_lock = PLAT_MUTEX_INIT;
+
+static unsigned seen = ~0u;
+static int on;
+
+static int refresh_config(void) {
+    int was = __atomic_load_n(&on, __ATOMIC_RELAXED), want = cfg_bool("TOTK_QUICKSAVE");
     static int told;
-    seen = v, on = RT_V143 && want;
+    int enabled = RT_V143 && want;
     // The game's addresses below are 1.4.3's: on 1.1.0 and 1.2.1 the setting is refused once, and no call is made
     if (want && !RT_V143 && !told) told = 1, rt_log("quicksave: game 1.4.3 only; quick save and quick load stay off");
-    if (!on) return 0;
+    if (!enabled) return 0;
     int s = key_setting("TOTK_QUICKSAVE_KEY", "quicksave_key"), l = key_setting("TOTK_QUICKLOAD_KEY", "quickload_key");
     if (l == s && l != KEY_NONE) {
         rt_log("quicksave: quickload_key is the quick save key %s: it saves, no key loads", input_key_name(l));
         l = KEY_NONE;
     }
-    if (!was || s != save_key || l != load_key)
+    uint32_t pair = (uint32_t)s | ((uint32_t)l << 16);
+    if (!was || pair != __atomic_load_n(&hotkeys, __ATOMIC_RELAXED))
         rt_log("quicksave: %s saves, %s loads", s ? input_key_name(s) : "no key", l ? input_key_name(l) : "no key");
-    save_key = s, load_key = l;
-    return on;
+    __atomic_store_n(&hotkeys, pair, __ATOMIC_RELEASE);
+    return 1;
+}
+
+int quicksave_on(void) {
+    if (cfg_version() != __atomic_load_n(&seen, __ATOMIC_ACQUIRE)) {
+        plat_mutex_lock(&config_lock);
+        unsigned v = cfg_version();
+        if (v != __atomic_load_n(&seen, __ATOMIC_RELAXED)) {
+            __atomic_store_n(&on, refresh_config(), __ATOMIC_RELEASE);
+            __atomic_store_n(&seen, v, __ATOMIC_RELEASE);
+        }
+        plat_mutex_unlock(&config_lock);
+    }
+    return __atomic_load_n(&on, __ATOMIC_ACQUIRE);
 }
 
 void quicksave_request(int load) {
@@ -114,12 +141,15 @@ void quicksave_request(int load) {
 }
 
 void quicksave_keys(uint8_t *down, int act) {
-    static int held_s, held_l;
-    int s = save_key && down[save_key], l = load_key && down[load_key];
-    if (act && s && !held_s) quicksave_request(0);
-    if (act && l && !held_l) quicksave_request(1);
-    held_s = s, held_l = l;
-    down[save_key] = down[load_key] = 0;   // KEY_NONE is slot 0, never a key
+    static int held;
+    uint32_t pair = __atomic_load_n(&hotkeys, __ATOMIC_ACQUIRE);
+    int sk = pair & 0xffff, lk = pair >> 16;
+    int s = sk && down[sk], l = lk && down[lk];
+    int prev = __atomic_exchange_n(&held, s | (l << 1), __ATOMIC_RELAXED);
+    int save = act && s && !(prev & 1), load = act && l && !(prev & 2);
+    if (save) quicksave_request(0);
+    if (load) quicksave_request(1);
+    down[sk] = down[lk] = 0;   // KEY_NONE is slot 0, never a key
 }
 
 // Why play is not at a point where quick save or load may start, NULL when it is
@@ -178,6 +208,7 @@ static void save_start(Cpu *c) {
     }
     if (timer > 0) rt_log("quicksave: the game's autosave wait (%.0f s left) skipped", timer);
     char slot[64];
+    poll_mode = rt_knob("QUICKSAVE_POLL", "1");
     commits_before = fs_save_commits(slot, sizeof slot);
     uint64_t flags = LD64(mgr + REQ_FLAGS) + 5;
     if (!readable(flags, 1)) { say(UI_QS_FAILED, "quicksave", "the AutoSaveMgr has no request flags"); return; }
@@ -185,7 +216,8 @@ static void save_start(Cpu *c) {
     rt_call(c, MOD_MAIN_BASE + AUTOSAVE_REQ, 2, mgr, (uint64_t)AUTOSAVE_KIND);
     if (!(LD8(flags) & 1)) { say(UI_QS_NOT_NOW, "quicksave: not now", "the game dropped the request"); return; }
     req_flags = pending ? 0 : flags;
-    saving = 1, save_started = plat_now_ms();
+    save_started = plat_now_ms();
+    __atomic_store_n(&saving, 1, __ATOMIC_RELEASE);
     rt_log("quicksave: autosave requested");
 }
 
@@ -208,22 +240,29 @@ static void copy_main(void *arg) {
 
 // After the request: the first commit that wrote a slot folder is the autosave
 static void save_wait(void) {
-    if (__atomic_load_n(&saving, __ATOMIC_ACQUIRE) != 1) return;   // 2: the copy runs
+    if (save_state() != 1) return;   // 2: the copy runs
     char slot[64];
-    uint32_t n = fs_save_commits(slot, sizeof slot);
+    uint32_t n;
+    // A commit holds tx_lock across file flushes and rename retries. Let the next pad read check the
+    // result before applying the timeout: the requested save may already be on disk.
+    if (RT_KNOB_ON(poll_mode)) {
+        if (!fs_save_try_commits(&n, slot, sizeof slot)) return;
+    } else {
+        n = fs_save_commits(slot, sizeof slot);
+    }
     if (n == commits_before || !slot[0]) {
         // The game can take the request and still hold the autosave back (a fight in the Depths did): quick save then
         // takes its request back, so the game does not save some time later on its own, and says so
         if (plat_now_ms() - save_started > SAVE_MS) {
             // Atomic: the game's job threads set and read other bits of this byte at the same time
             if (req_flags) __atomic_fetch_and((uint8_t *)(uintptr_t)req_flags, (uint8_t)~1u, __ATOMIC_SEQ_CST);
-            saving = 0;
+            __atomic_store_n(&saving, 0, __ATOMIC_RELEASE);
             say(UI_QS_NOT_NOW, "quicksave: not now",
                 req_flags ? "the game held the autosave back; the request is withdrawn" : "the game held its autosave back");
         }
         return;
     }
-    saving = 2;   // the copy runs on its own thread: no file I/O on the game thread
+    __atomic_store_n(&saving, 2, __ATOMIC_RELEASE);   // the copy runs on its own thread: no file I/O on the game thread
     snprintf(copy_slot, sizeof copy_slot, "%s", slot);
     if (!plat_thread_spawn(copy_main, NULL, "quicksave", 0)) copy_main(NULL);
 }
@@ -249,7 +288,13 @@ static struct {
     char focus[48];
 } m;
 
-int quicksave_busy(void) { return m.state != ST_IDLE; }
+// Readers that miss qs_lock must never inspect the state machine mid-transition.
+// Keep the last completed poll available without waiting for the guest work under qs_lock.
+static PlatMutex snapshot_lock = PLAT_MUTEX_INIT;
+static int poll_active, poll_busy;
+static uint64_t poll_until, poll_bit;
+
+int quicksave_busy(void) { return __atomic_load_n(&poll_busy, __ATOMIC_ACQUIRE); }
 
 static void enter(int state, uint64_t now) { m.state = state, m.state_at = now, m.tries = 0; }
 
@@ -303,8 +348,17 @@ static int poll_locked(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx,
     uint64_t now = plat_now_ms();
     if (m.state == ST_IDLE) {
         if (plat_cas32(&g_request, REQ_NONE, REQ_LOAD) != REQ_LOAD || !quicksave_on()) return 0;
+        // Drop overlapping requests before recovery can wait on the copy worker or select a changing slot.
+        if (save_state() || m.reading) {
+            rt_log("quickload: ignored while a quick save or load is in progress");
+            return 0;
+        }
         char data[1200];
         path_of(data, sizeof data, "slot");
+        if (fs_save_recover_slot(data)) {
+            say(UI_QS_LOAD_FAILED, "quickload", "the previous quick save could not be recovered");
+            return 0;
+        }
         if (plat_fs_kind(data) != PLAT_FS_DIR) { say(UI_QS_NONE, "quickload", "there is no quick save"); return 0; }
         const char *why = not_in_play();
         if (why) { say(UI_QS_NOT_NOW, "quickload: not now", why); return 0; }
@@ -416,13 +470,24 @@ static int poll_locked(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx,
 }
 
 int quicksave_poll(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
-    if (!m.reading && m.state == ST_IDLE && __atomic_load_n(&g_request, __ATOMIC_RELAXED) != REQ_LOAD) return 0;
+    if (!__atomic_load_n(&poll_active, __ATOMIC_ACQUIRE) && __atomic_load_n(&g_request, __ATOMIC_RELAXED) != REQ_LOAD) return 0;
     if (!plat_mutex_trylock(&qs_lock)) {   // another pad read steps it: this one gets the same presses
-        if (m.state == ST_IDLE) return 0;
-        *buttons = plat_now_ms() < m.press_until ? m.press_bit : 0, *lx = *ly = *rx = *ry = 0;
+        plat_mutex_lock_shared(&snapshot_lock);
+        int busy = quicksave_busy();
+        uint64_t until = poll_until, bit = poll_bit;
+        plat_mutex_unlock_shared(&snapshot_lock);
+        if (!busy) return 0;
+        *buttons = plat_now_ms() < until ? bit : 0;
+        *lx = *ly = *rx = *ry = 0;
         return 1;
     }
     int r = poll_locked(buttons, lx, ly, rx, ry);
+    plat_mutex_lock(&snapshot_lock);
+    poll_until = m.press_until;
+    poll_bit = m.press_bit;
+    __atomic_store_n(&poll_busy, m.state != ST_IDLE, __ATOMIC_RELEASE);
+    __atomic_store_n(&poll_active, m.reading || m.state != ST_IDLE, __ATOMIC_RELEASE);
+    plat_mutex_unlock(&snapshot_lock);
     plat_mutex_unlock(&qs_lock);
     return r;
 }
@@ -431,20 +496,21 @@ static void guest_locked(Cpu *c);
 
 // Once per game pad read (ov_input.c), with the reading thread's Cpu: quick save
 void quicksave_guest(Cpu *c) {
-    if (!saving && __atomic_load_n(&g_request, __ATOMIC_RELAXED) != REQ_SAVE) return;   // a plain read when idle
+    if (!save_state() && __atomic_load_n(&g_request, __ATOMIC_RELAXED) != REQ_SAVE) return;
     if (!plat_mutex_trylock(&qs_lock)) return;
     guest_locked(c);
     plat_mutex_unlock(&qs_lock);
 }
 
 static void guest_locked(Cpu *c) {
-    if (!saving && __atomic_load_n(&g_request, __ATOMIC_RELAXED) != REQ_SAVE) return;   // a plain read when idle
-    if (saving) {
+    if (!save_state() && __atomic_load_n(&g_request, __ATOMIC_RELAXED) != REQ_SAVE) return;
+    if (save_state()) {
         save_wait();
         plat_cas32(&g_request, REQ_NONE, REQ_SAVE);   // a key pressed while it saves is dropped, not queued
         return;
     }
     if (plat_cas32(&g_request, REQ_NONE, REQ_SAVE) != REQ_SAVE || !quicksave_on()) return;
-    if (m.state != ST_IDLE) return;
+    // The load menu can close before the game finishes reading the snapshot.
+    if (m.state != ST_IDLE || m.reading) return;
     save_start(c);
 }
