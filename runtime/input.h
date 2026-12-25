@@ -46,6 +46,8 @@ int input_camera_context(void);
 int input_gameplay_active(void);
 // menu_cursor.c: the L ability wheel or a D-pad strip has the focus: 1 / 0, -1 with the menu cursor off (not read)
 int menu_cursor_shortcut(void);
+enum { SHORTCUT_WHEEL = 1, SHORTCUT_STRIP = 2 };
+int menu_cursor_shortcut_kind(void);
 // menu_cursor.c: the pointer in the game's menus (1.4.3). poll: once per pad read, adds a click's A or B; pointer: a
 // menu has the pointer, so the mouse camera's capture is released
 void menu_cursor_poll(uint64_t *buttons);
@@ -81,6 +83,7 @@ void quicksave_request(int load);
 void quicksave_guest(struct Cpu *c);
 int quicksave_poll(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry);
 int quicksave_busy(void);
+int quicksave_saving(void);   // a requested autosave or its background copy is pending
 // The same for host UI (the text entry): never blocked. input_block(1) while a text entry is open: input_poll then
 // reports nothing; input_block(0) when it closes: nothing until all buttons and stick directions are released.
 void input_poll_ui(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry);
@@ -93,6 +96,8 @@ void input_menu(int open);
 // of the combo, sticks are lx, ly, rx, ry. Returns 1 in the poll where the combo goes down (toggle the menu once).
 int input_menu_gate(int *held, int menu_open, uint64_t *buttons, int32_t sticks[4]);
 int input_overlay_gate(int *held, uint64_t *buttons);   // L3+R3: 1 in the poll both go down
+// Optional overlay shortcut: off passes clicks through; after re-enabling, first release any held click.
+int input_overlay_pad_gate(int enabled, int *held, uint64_t *buttons);
 // A gamepad combo setting: buttons by position joined with '+' (guide+south: Home and the bottom face button, the
 // pad: names of the bind_ lines plus guide or home). Bit p is PAD_* p, bit PAD_COUNT the Home button; 0 for an empty
 // value or one with a name that is no button, which logs a line naming env.
@@ -100,6 +105,14 @@ uint32_t input_pad_combo(const char *env, const char *s);
 int input_pad_read(uint64_t *buttons, int32_t *lx, int32_t *ly);
 // The gamepad layout in effect (PAD_LAYOUT_*, input_map.h; TOTK_PAD_LAYOUT, live); -1 without a gamepad. Any thread.
 int input_pad_layout(void);
+// Live button prompts (prompts_switch.h, input_map.h): connected pad kind at boot (for prompts = auto),
+// active prompt style (PROMPTS_NINTENDO/XBOX/PLAYSTATION/PC), generation hash (non-zero, changes on switch
+// or rebind), and optional test override (-1 clears). Callable from any thread.
+int input_pad_kind_now(char *name, size_t cap);
+int input_prompts_active_style(void);
+int input_prompts_pad_layout(void);
+uint32_t input_prompts_generation(void);
+void input_prompts_force_style(int style);
 
 // Free camera (freecam.c). input.c steps it with TOTK_FREECAM_PAD and, while it moves, hands it the gamepad and gives
 // the game none: sticks -1..1 with up +y after the dead zone, triggers 0..1; each L or R press is one speed click.
