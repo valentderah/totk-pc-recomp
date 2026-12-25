@@ -3779,6 +3779,23 @@ int vk_pipeline_warm_shaders(void) {
 
 // ---- dynamic state
 
+// The states of a draw recorded depth first (vk_exec_draw.c depth_first), s set before: 0 no colour writes, 1 colour
+// where the depth is equal and no depth writes, 2 s again. 0 when the GPU has no dynamic colour write mask.
+int vk_pipeline_depth_first(VkCommandBuffer cb, const VkPipeState *s, int step) {
+    if (!P.dyn_wmask) return 0;
+    if (step < 2) {
+        VkColorComponentFlags wm[8] = {0};
+        int n = target_count(s);
+        for (int i = 0; i < n && step; i++) wm[i] = target_wmask(s, i);
+        rec_write_mask(P.set_wmask, cb, 0, (uint32_t)n, wm);
+    }
+    if (step) {
+        vkCmdSetDepthWriteEnable(cb, step == 2);
+        vkCmdSetDepthCompareOp(cb, step == 2 ? compare_op(s->ds.df) : VK_COMPARE_OP_EQUAL);
+    }
+    return 1;
+}
+
 uint32_t vk_pipeline_set_dynamic(VkCommandBuffer cb, const VkPipeState *s) {
     if (!ensure_init()) return VK_PIPE_ALL_BINDINGS;
     const poly_st *pl = &s->poly;
