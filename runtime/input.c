@@ -798,7 +798,7 @@ static void other_pads_check(void) {
         if (pad && SDL_GamepadConnected(pad)) {
             pad_release();
             other_pads[i] = pad;
-            other_pad_held[i] = 1;
+            other_pad_held[i] = 0;   // active_pressed was 0: allow immediate switch back on next press
         } else {
             if (pad) { pad_release(); SDL_CloseGamepad(pad); }
             other_pads[i] = other_pads[--n_other_pads];

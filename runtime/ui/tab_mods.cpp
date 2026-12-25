@@ -30,38 +30,59 @@ static struct {
     char pick_path[2048];
     bool need_overwrite_ask;   // open overwrite modal on main thread
     ModInstallPlan plan;
-    char status_text[512];
+    UiTextId status_id;        // resolved via menu_text() on the main thread only
+    int status_arg;
     bool status_is_err;
     uint64_t status_until;
     bool need_rescan;
 } g_inst = {PLAT_MUTEX_INIT};
 
+static int g_picker_open;      // shared across mod and cheat dialogs (folder_pick.h allows one at a time)
 static char g_delete_name[256];
 static bool g_open_delete_modal;
 static bool g_open_overwrite_modal;
 
-static void set_status(const char *msg, bool err, uint64_t ms = 6000) {
+static void set_status_id(UiTextId id, bool err, int arg = 0, uint64_t ms = 6000) {
     plat_mutex_lock(&g_inst.lock);
-    snprintf(g_inst.status_text, sizeof g_inst.status_text, "%s", msg);
+    g_inst.status_id = id;
+    g_inst.status_arg = arg;
     g_inst.status_is_err = err;
     g_inst.status_until = plat_now_ns() + ms * 1000000ull;
     plat_mutex_unlock(&g_inst.lock);
 }
 
-static const char *status_error_text(ModInstallStatus st) {
+static UiTextId status_error_id(ModInstallStatus st) {
     switch (st) {
-    case MOD_INST_UNSUPPORTED_ARCHIVE: return menu_text(UI_MENU_MODS_ERR_ARCHIVE);
-    case MOD_INST_NEEDS_TKMM: return menu_text(UI_MENU_MODS_ERR_TKMM);
-    case MOD_INST_EMPTY: return menu_text(UI_MENU_MODS_ERR_EMPTY);
-    case MOD_INST_UNSAFE: return menu_text(UI_MENU_MODS_ERR_UNSAFE);
-    default: return menu_text(UI_MENU_MODS_ERR_FAILED);
+    case MOD_INST_UNSUPPORTED_ARCHIVE: return UI_MENU_MODS_ERR_ARCHIVE;
+    case MOD_INST_NEEDS_TKMM: return UI_MENU_MODS_ERR_TKMM;
+    case MOD_INST_EMPTY: return UI_MENU_MODS_ERR_EMPTY;
+    case MOD_INST_UNSAFE: return UI_MENU_MODS_ERR_UNSAFE;
+    default: return UI_MENU_MODS_ERR_FAILED;
     }
+}
+
+static bool copy_path(char *dst, size_t cap, const char *src) {
+    if (!src || !src[0]) return false;
+    int n = snprintf(dst, cap, "%s", src);
+    return n > 0 && (size_t)n < cap;
 }
 
 struct ApplyReq {
     char src[2048];
     char root[2048];
     int overwrite;
+    bool is_cfg;
+};
+
+struct PickReq {
+    char root[2048];
+    bool is_cfg;
+};
+
+struct ProbeReq {
+    char src[2048];
+    char root[2048];
+    bool is_cfg;
 };
 
 static void apply_worker(void *arg) {
@@ -70,16 +91,17 @@ static void apply_worker(void *arg) {
     ModInstallStatus st = mod_install_apply(r->src, r->root, r->overwrite, &res);
     plat_mutex_lock(&g_inst.lock);
     if (st == MOD_INST_OK && res.installed > 0) {
-        snprintf(g_inst.status_text, sizeof g_inst.status_text,
-                 menu_text(menu_mode() == MENU_CONFIG ? UI_MENU_MODS_INSTALL_OK : UI_MENU_MODS_INSTALL_RESTART),
-                 res.installed);
+        g_inst.status_id = r->is_cfg ? UI_MENU_MODS_INSTALL_OK : UI_MENU_MODS_INSTALL_RESTART;
+        g_inst.status_arg = res.installed;
         g_inst.status_is_err = false;
-        if (menu_mode() == MENU_CONFIG) g_inst.need_rescan = true;
+        if (r->is_cfg) g_inst.need_rescan = true;
     } else if (st == MOD_INST_OK) {
-        snprintf(g_inst.status_text, sizeof g_inst.status_text, "%s", menu_text(UI_MENU_MODS_ERR_FAILED));
+        g_inst.status_id = UI_MENU_MODS_ERR_FAILED;
+        g_inst.status_arg = 0;
         g_inst.status_is_err = true;
     } else {
-        snprintf(g_inst.status_text, sizeof g_inst.status_text, "%s", status_error_text(st));
+        g_inst.status_id = status_error_id(st);
+        g_inst.status_arg = 0;
         g_inst.status_is_err = true;
     }
     g_inst.status_until = plat_now_ns() + 6000000000ull;
@@ -90,73 +112,90 @@ static void apply_worker(void *arg) {
 
 static void start_apply(const char *src, int overwrite) {
     const char *root = mods_dir();
-    if (!root || !root[0]) {
-        set_status(menu_text(UI_MENU_MODS_ERR_FAILED), true);
+    ApplyReq *r = new ApplyReq{};
+    r->overwrite = overwrite;
+    r->is_cfg = menu_mode() == MENU_CONFIG;
+    if (!copy_path(r->src, sizeof r->src, src) || !copy_path(r->root, sizeof r->root, root)) {
+        delete r;
+        set_status_id(UI_MENU_MODS_ERR_FAILED, true);
         return;
     }
-    ApplyReq *r = new ApplyReq{};
-    snprintf(r->src, sizeof r->src, "%s", src);
-    snprintf(r->root, sizeof r->root, "%s", root);
-    r->overwrite = overwrite;
     plat_mutex_lock(&g_inst.lock);
     g_inst.busy = true;
-    snprintf(g_inst.status_text, sizeof g_inst.status_text, "%s", menu_text(UI_MENU_MODS_INSTALLING));
+    g_inst.status_id = UI_MENU_MODS_INSTALLING;
+    g_inst.status_arg = 0;
     g_inst.status_is_err = false;
     g_inst.status_until = plat_now_ns() + 60000000000ull;
     plat_mutex_unlock(&g_inst.lock);
     if (!plat_thread_spawn(apply_worker, r, "mod-install", 0)) {
         delete r;
         plat_mutex_lock(&g_inst.lock);
+        g_inst.status_id = UI_MENU_MODS_ERR_FAILED;
+        g_inst.status_arg = 0;
+        g_inst.status_is_err = true;
+        g_inst.status_until = plat_now_ns() + 6000000000ull;
         g_inst.busy = false;
         plat_mutex_unlock(&g_inst.lock);
-        set_status(menu_text(UI_MENU_MODS_ERR_FAILED), true);
     }
 }
 
 static void probe_worker(void *arg) {
-    char *src = (char *)arg;
+    ProbeReq *p = (ProbeReq *)arg;
     ModInstallPlan plan;
-    ModInstallStatus st = mod_install_probe(src, mods_dir(), &plan);
+    ModInstallStatus st = mod_install_probe(p->src, p->root, &plan);
     if (st != MOD_INST_OK) {
         plat_mutex_lock(&g_inst.lock);
+        g_inst.status_id = status_error_id(st);
+        g_inst.status_arg = 0;
+        g_inst.status_is_err = true;
+        g_inst.status_until = plat_now_ns() + 6000000000ull;
         g_inst.busy = false;
         plat_mutex_unlock(&g_inst.lock);
-        set_status(status_error_text(st), true);
-        free(src);
+        delete p;
         return;
     }
     if (plan.overwrites > 0) {
         plat_mutex_lock(&g_inst.lock);
         g_inst.plan = plan;
-        snprintf(g_inst.pick_path, sizeof g_inst.pick_path, "%s", src);
+        snprintf(g_inst.pick_path, sizeof g_inst.pick_path, "%s", p->src);
         g_inst.need_overwrite_ask = true;
         g_inst.busy = false;
         plat_mutex_unlock(&g_inst.lock);
-        free(src);
+        delete p;
         return;
     }
     ApplyReq *r = new ApplyReq{};
-    snprintf(r->src, sizeof r->src, "%s", src);
-    snprintf(r->root, sizeof r->root, "%s", mods_dir());
+    memcpy(r->src, p->src, sizeof r->src);
+    memcpy(r->root, p->root, sizeof r->root);
     r->overwrite = 0;
-    free(src);
+    r->is_cfg = p->is_cfg;
+    delete p;
     apply_worker(r);
 }
 
-static void on_source_picked(const char *path, void *) {
+static void on_source_picked(const char *path, void *ctx) {
+    PickReq *pick = (PickReq *)ctx;
+    __atomic_store_n(&g_picker_open, 0, __ATOMIC_RELEASE);
     if (!path || !path[0]) {
+        delete pick;
         plat_mutex_lock(&g_inst.lock);
         g_inst.busy = false;
         plat_mutex_unlock(&g_inst.lock);
         return;
     }
-    char *copy = strdup(path);
-    if (!copy || !plat_thread_spawn(probe_worker, copy, "mod-probe", 0)) {
-        free(copy);
+    ProbeReq *p = new ProbeReq{};
+    p->is_cfg = pick->is_cfg;
+    bool ok = copy_path(p->src, sizeof p->src, path) && copy_path(p->root, sizeof p->root, pick->root);
+    delete pick;
+    if (!ok || !plat_thread_spawn(probe_worker, p, "mod-probe", 0)) {
+        delete p;
         plat_mutex_lock(&g_inst.lock);
+        g_inst.status_id = UI_MENU_MODS_ERR_FAILED;
+        g_inst.status_arg = 0;
+        g_inst.status_is_err = true;
+        g_inst.status_until = plat_now_ns() + 6000000000ull;
         g_inst.busy = false;
         plat_mutex_unlock(&g_inst.lock);
-        set_status(menu_text(UI_MENU_MODS_ERR_FAILED), true);
     }
 }
 
@@ -255,23 +294,28 @@ void tab_mods_rows(float scale) {
     bool filtering = opt_filter_active() != 0;
     bool is_cfg = menu_mode() == MENU_CONFIG;
 
-    bool busy = false, need_rescan = false, need_ask = false;
+    bool busy = false;
     char status[512] = "";
     bool status_err = false;
     uint64_t status_until = 0;
     if (!counting) {
+        UiTextId status_id = (UiTextId)0;
+        int status_arg = 0;
         plat_mutex_lock(&g_inst.lock);
         busy = g_inst.busy;
-        need_rescan = g_inst.need_rescan;
-        g_inst.need_rescan = false;
-        need_ask = g_inst.need_overwrite_ask;
-        g_inst.need_overwrite_ask = false;
         status_until = g_inst.status_until;
         status_err = g_inst.status_is_err;
-        if (plat_now_ns() < status_until) snprintf(status, sizeof status, "%s", g_inst.status_text);
+        if (plat_now_ns() < status_until) {
+            status_id = g_inst.status_id;
+            status_arg = g_inst.status_arg;
+        }
         plat_mutex_unlock(&g_inst.lock);
-        if (need_rescan) refresh_mods_list();
-        if (need_ask) g_open_overwrite_modal = true;
+        if (status_id) {
+            if (status_id == UI_MENU_MODS_INSTALL_OK || status_id == UI_MENU_MODS_INSTALL_RESTART)
+                snprintf(status, sizeof status, menu_text(status_id), status_arg);
+            else
+                snprintf(status, sizeof status, "%s", menu_text(status_id));
+        }
     }
 
     int file_conflicts = count_file_conflicts();
@@ -286,20 +330,37 @@ void tab_mods_rows(float scale) {
         }
 
         static uint64_t open_failed;
-        ImGui::BeginDisabled(busy);
+        bool picker_busy = busy || __atomic_load_n(&g_picker_open, __ATOMIC_ACQUIRE) != 0;
+        ImGui::BeginDisabled(picker_busy);
         if (ImGui::Button(menu_text(UI_MENU_MODS_ADD))) ImGui::OpenPopup("##add_mod_menu");
         if (ImGui::BeginPopup("##add_mod_menu")) {
             if (ImGui::MenuItem(menu_text(UI_MENU_MODS_ADD_ZIP))) {
-                plat_mutex_lock(&g_inst.lock);
-                g_inst.busy = true;
-                plat_mutex_unlock(&g_inst.lock);
-                file_pick(mods_dir(), "ZIP archives", "*.zip", on_source_picked, nullptr);
+                PickReq *pick = new PickReq{};
+                pick->is_cfg = is_cfg;
+                if (!copy_path(pick->root, sizeof pick->root, mods_dir()) ||
+                    __atomic_exchange_n(&g_picker_open, 1, __ATOMIC_ACQ_REL)) {
+                    delete pick;
+                    set_status_id(UI_MENU_MODS_ERR_FAILED, true);
+                } else {
+                    plat_mutex_lock(&g_inst.lock);
+                    g_inst.busy = true;
+                    plat_mutex_unlock(&g_inst.lock);
+                    file_pick(pick->root, "ZIP archives", "*.zip", on_source_picked, pick);
+                }
             }
             if (ImGui::MenuItem(menu_text(UI_MENU_MODS_ADD_FOLDER))) {
-                plat_mutex_lock(&g_inst.lock);
-                g_inst.busy = true;
-                plat_mutex_unlock(&g_inst.lock);
-                folder_pick(mods_dir(), on_source_picked, nullptr);
+                PickReq *pick = new PickReq{};
+                pick->is_cfg = is_cfg;
+                if (!copy_path(pick->root, sizeof pick->root, mods_dir()) ||
+                    __atomic_exchange_n(&g_picker_open, 1, __ATOMIC_ACQ_REL)) {
+                    delete pick;
+                    set_status_id(UI_MENU_MODS_ERR_FAILED, true);
+                } else {
+                    plat_mutex_lock(&g_inst.lock);
+                    g_inst.busy = true;
+                    plat_mutex_unlock(&g_inst.lock);
+                    folder_pick(pick->root, on_source_picked, pick);
+                }
             }
             if (is_cfg) {
                 ImGui::Separator();
@@ -434,10 +495,12 @@ void tab_mods_rows(float scale) {
             snprintf(dlabel, sizeof dlabel, "%s: %s", menu_text(UI_MENU_MODS_DELETE), m->name);
             snprintf(ddesc, sizeof ddesc, menu_text(UI_MENU_MODS_DELETE_CONFIRM), m->name);
             opt_indent(1);
-            if (opt_text_row(did, dlabel, "", nullptr, ddesc, false) == 2) {
+            ImGui::BeginDisabled(busy);
+            if (opt_text_row(did, dlabel, "", nullptr, ddesc, false) == 2 && !busy) {
                 snprintf(g_delete_name, sizeof g_delete_name, "%s", m->name);
                 g_open_delete_modal = true;
             }
+            ImGui::EndDisabled();
             opt_indent(0);
         }
     }
@@ -456,6 +519,16 @@ void tab_mods_rows(float scale) {
 }
 
 void tab_mods_after_page(void) {
+    bool need_rescan = false, need_ask = false, busy = false;
+    plat_mutex_lock(&g_inst.lock);
+    busy = g_inst.busy;
+    need_rescan = g_inst.need_rescan;
+    g_inst.need_rescan = false;
+    need_ask = g_inst.need_overwrite_ask;
+    g_inst.need_overwrite_ask = false;
+    plat_mutex_unlock(&g_inst.lock);
+    if (need_rescan) refresh_mods_list();
+    if (need_ask) g_open_overwrite_modal = true;
     if (g_open_overwrite_modal) {
         g_open_overwrite_modal = false;
         ImGui::OpenPopup("##mod_overwrite");
@@ -469,12 +542,19 @@ void tab_mods_after_page(void) {
                                ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize)) {
         g_modal = true;
         char names[512] = "";
+        size_t nk = 0;
+        bool trunc = false;
         plat_mutex_lock(&g_inst.lock);
         for (int i = 0; i < g_inst.plan.count; i++) {
             if (!g_inst.plan.items[i].exists) continue;
-            size_t k = strlen(names);
-            snprintf(names + k, sizeof names - k, "%s%s", k ? ", " : "", g_inst.plan.items[i].name);
+            int w = snprintf(names + nk, sizeof names - nk, "%s%s", nk ? ", " : "", g_inst.plan.items[i].name);
+            if (w < 0 || (size_t)w >= sizeof names - nk) {
+                trunc = true;
+                break;
+            }
+            nk += (size_t)w;
         }
+        if (trunc && sizeof names >= 4) snprintf(names + sizeof names - 4, 4, "...");
         char src[2048];
         snprintf(src, sizeof src, "%s", g_inst.pick_path);
         plat_mutex_unlock(&g_inst.lock);
@@ -507,11 +587,13 @@ void tab_mods_after_page(void) {
         if (ImGui::Button(menu_text(UI_MENU_RESET_NO))) close = true;
         if (ImGui::IsWindowAppearing()) ImGui::SetItemDefaultFocus();
         ImGui::SameLine();
-        if (ImGui::Button(menu_text(UI_MENU_RESET_YES))) {
+        ImGui::BeginDisabled(busy);
+        if (ImGui::Button(menu_text(UI_MENU_RESET_YES)) && !busy) {
             if (mod_remove(mods_dir(), g_delete_name)) refresh_mods_list();
-            else set_status(menu_text(UI_MENU_ACTION_FAILED), true);
+            else set_status_id(UI_MENU_ACTION_FAILED, true);
             close = true;
         }
+        ImGui::EndDisabled();
         if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false))
             close = true;
         if (close) ImGui::CloseCurrentPopup();
@@ -522,35 +604,37 @@ void tab_mods_after_page(void) {
 static struct {
     PlatMutex lock;
     bool busy;
-    char status_text[512];
+    UiTextId status_id;        // resolved via menu_text() on the main thread only
+    char status_folder[256];
     bool status_is_err;
     uint64_t status_until;
 } g_cheat_inst = {PLAT_MUTEX_INIT};
 
-static void cheat_set_status(const char *msg, bool err) {
-    plat_mutex_lock(&g_cheat_inst.lock);
-    snprintf(g_cheat_inst.status_text, sizeof g_cheat_inst.status_text, "%s", msg);
+struct CheatPickReq {
+    char root[2048];
+    char cf[256];
+};
+
+static void cheat_set_status_locked(UiTextId id, bool err, const char *folder = nullptr) {
+    g_cheat_inst.status_id = id;
     g_cheat_inst.status_is_err = err;
+    if (folder) snprintf(g_cheat_inst.status_folder, sizeof g_cheat_inst.status_folder, "%s", folder);
+    else g_cheat_inst.status_folder[0] = 0;
     g_cheat_inst.status_until = plat_now_ns() + 6000000000ull;
-    plat_mutex_unlock(&g_cheat_inst.lock);
 }
 
-static void on_cheat_picked(const char *path, void *) {
+static void on_cheat_picked(const char *path, void *ctx) {
+    CheatPickReq *req = (CheatPickReq *)ctx;
+    __atomic_store_n(&g_picker_open, 0, __ATOMIC_RELEASE);
     if (!path || !path[0]) {
+        delete req;
         plat_mutex_lock(&g_cheat_inst.lock);
         g_cheat_inst.busy = false;
         plat_mutex_unlock(&g_cheat_inst.lock);
         return;
     }
-    const char *root = mods_dir();
-    if (!root || !root[0]) {
-        cheat_set_status(menu_text(UI_MENU_ACTION_FAILED), true);
-        plat_mutex_lock(&g_cheat_inst.lock);
-        g_cheat_inst.busy = false;
-        plat_mutex_unlock(&g_cheat_inst.lock);
-        return;
-    }
-
+    const char *root = req->root;
+    const char *cf = req->cf;
     const char *slash1 = strrchr(path, '/');
     const char *slash2 = strrchr(path, '\\');
     const char *base = slash1 && slash2 ? (slash1 > slash2 ? slash1 + 1 : slash2 + 1)
@@ -558,7 +642,14 @@ static void on_cheat_picked(const char *path, void *) {
                      : slash2           ? slash2 + 1
                                         : path;
     char stem[256];
-    snprintf(stem, sizeof stem, "%s", base);
+    if (!copy_path(stem, sizeof stem, base)) {
+        delete req;
+        plat_mutex_lock(&g_cheat_inst.lock);
+        cheat_set_status_locked(UI_MENU_ACTION_FAILED, true);
+        g_cheat_inst.busy = false;
+        plat_mutex_unlock(&g_cheat_inst.lock);
+        return;
+    }
     size_t slen = strlen(stem);
     if (slen >= 4 && !strcasecmp(stem + slen - 4, ".txt")) stem[slen - 4] = 0;
 
@@ -575,9 +666,8 @@ static void on_cheat_picked(const char *path, void *) {
     folder[fo] = 0;
     while (fo > 0 && (folder[fo - 1] == ' ' || folder[fo - 1] == '.')) folder[--fo] = 0;
 
-    const char *cf = cheats_file();
     char cf_stem[256] = "";
-    if (cf && cf[0]) {
+    if (cf[0]) {
         snprintf(cf_stem, sizeof cf_stem, "%s", cf);
         size_t cl = strlen(cf_stem);
         if (cl >= 4 && !strcasecmp(cf_stem + cl - 4, ".txt")) cf_stem[cl - 4] = 0;
@@ -587,17 +677,19 @@ static void on_cheat_picked(const char *path, void *) {
         snprintf(folder, sizeof folder, "Cheats");
     }
 
-    const char *dst_name = (cf && cf[0]) ? cf : base;
+    const char *dst_name = cf[0] ? cf : base;
     char dst_dir[2048], dst_file[2304];
     int dn = snprintf(dst_dir, sizeof dst_dir, "%s/%s/cheats", root, folder);
     int fn = snprintf(dst_file, sizeof dst_file, "%s/%s", dst_dir, dst_name);
     if (dn < 0 || dn >= (int)sizeof dst_dir || fn < 0 || fn >= (int)sizeof dst_file) {
-        cheat_set_status(menu_text(UI_MENU_ACTION_FAILED), true);
+        delete req;
         plat_mutex_lock(&g_cheat_inst.lock);
+        cheat_set_status_locked(UI_MENU_ACTION_FAILED, true);
         g_cheat_inst.busy = false;
         plat_mutex_unlock(&g_cheat_inst.lock);
         return;
     }
+    delete req;
 
     uint64_t sz = 0;
     uint8_t *data = plat_file_read(path, &sz);
@@ -607,14 +699,9 @@ static void on_cheat_picked(const char *path, void *) {
         ok = plat_file_write_atomic(dst_file, data, sz) != 0;
         free(data);
     }
-    if (ok) {
-        char msg[512];
-        snprintf(msg, sizeof msg, menu_text(UI_MENU_CHEATS_INSTALL_OK), folder);
-        cheat_set_status(msg, false);
-    } else {
-        cheat_set_status(menu_text(UI_MENU_ACTION_FAILED), true);
-    }
     plat_mutex_lock(&g_cheat_inst.lock);
+    if (ok) cheat_set_status_locked(UI_MENU_CHEATS_INSTALL_OK, false, folder);
+    else cheat_set_status_locked(UI_MENU_ACTION_FAILED, true);
     g_cheat_inst.busy = false;
     plat_mutex_unlock(&g_cheat_inst.lock);
 }
@@ -624,21 +711,42 @@ void tab_cheats_toolbar(float scale) {
     bool busy = false;
     char status[512] = "";
     bool status_err = false;
+    UiTextId status_id = (UiTextId)0;
+    char status_folder[256] = "";
     plat_mutex_lock(&g_cheat_inst.lock);
     busy = g_cheat_inst.busy;
     if (plat_now_ns() < g_cheat_inst.status_until) {
-        snprintf(status, sizeof status, "%s", g_cheat_inst.status_text);
+        status_id = g_cheat_inst.status_id;
         status_err = g_cheat_inst.status_is_err;
+        snprintf(status_folder, sizeof status_folder, "%s", g_cheat_inst.status_folder);
     }
     plat_mutex_unlock(&g_cheat_inst.lock);
+    if (status_id) {
+        if (status_id == UI_MENU_CHEATS_INSTALL_OK)
+            snprintf(status, sizeof status, menu_text(status_id), status_folder);
+        else
+            snprintf(status, sizeof status, "%s", menu_text(status_id));
+    }
 
     static uint64_t open_failed;
-    ImGui::BeginDisabled(busy);
+    bool picker_busy = busy || __atomic_load_n(&g_picker_open, __ATOMIC_ACQUIRE) != 0;
+    ImGui::BeginDisabled(picker_busy);
     if (ImGui::Button(menu_text(UI_MENU_CHEATS_ADD_TXT))) {
-        plat_mutex_lock(&g_cheat_inst.lock);
-        g_cheat_inst.busy = true;
-        plat_mutex_unlock(&g_cheat_inst.lock);
-        file_pick(mods_dir(), "Cheat files", "*.txt", on_cheat_picked, nullptr);
+        CheatPickReq *req = new CheatPickReq{};
+        const char *cf = cheats_file();
+        bool ok = copy_path(req->root, sizeof req->root, mods_dir());
+        if (cf && cf[0]) snprintf(req->cf, sizeof req->cf, "%s", cf);
+        if (!ok || __atomic_exchange_n(&g_picker_open, 1, __ATOMIC_ACQ_REL)) {
+            delete req;
+            plat_mutex_lock(&g_cheat_inst.lock);
+            cheat_set_status_locked(UI_MENU_ACTION_FAILED, true);
+            plat_mutex_unlock(&g_cheat_inst.lock);
+        } else {
+            plat_mutex_lock(&g_cheat_inst.lock);
+            g_cheat_inst.busy = true;
+            plat_mutex_unlock(&g_cheat_inst.lock);
+            file_pick(req->root, "Cheat files", "*.txt", on_cheat_picked, req);
+        }
     }
     ImGui::SameLine();
     if (ImGui::Button(menu_text(UI_MENU_MODS_OPEN))) {
