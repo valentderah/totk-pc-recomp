@@ -86,6 +86,7 @@ TESTS = {
     'cheats_vm_check':          ('.venv', 'cc', ['--cc', '<cc>'], 'compiles runtime/cheats.c into a harness with clang'),
     'cheats_tab_check':         ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the Cheats tab into a harness with clang'),
     'mod_install_test':         ('.venv', 'cc', ['--cc', '<cc>'], 'compiles mod_zip.c and mod_install.c into a harness'),
+    'crash_report_test':        ('.venv', 'cc', ['--cc', '<cc>'], 'compiles crash_explain.c and bug_report.c into a harness'),
     'cursor_art_check':         ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the cursor with zero and pattern stack initialization'),
     'pad_remap_test': ('.venv', 'cc', ['--cc', '<cc>'], 'checks shared gamepad bindings and persistence'),
     'romfs_shapes_check':       ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the production overlay selection helpers'),

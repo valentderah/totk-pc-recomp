@@ -30,10 +30,12 @@
 
 #include "cfg.h"
 #include "config_app.h"
+#include "crash_explain.h"
 #include "fs.h"
 #include "host.h"
 #include "layout.h"
 #include "loadwin.h"
+#include "mods.h"
 #include "platform/platform.h"
 #include "prompts_diamond.h"
 #include "save_profiles.h"
@@ -484,9 +486,26 @@ static void crash_handler(const PlatCrash *x) {
         rt_log_raw("\n", 1);
     }
     crash_line_log();
+    int emods = 0;
+    for (int i = 0; i < mods_count(); i++) {
+        const ModInfo *m = mods_at(i);
+        if (m && m->enabled) emods++;
+    }
+    CrashInfo ci = {
+        .fatal_msg = crash_line,
+        .fault_what = x->what,
+        .fault_module = x->module,
+        .cxx_type = x->cxx_type,
+        .commit_used_mb = used,
+        .commit_limit_mb = limit,
+        .enabled_mods = emods,
+    };
+    char head[192], advice[640];
+    crash_explain_text(&ci, head, sizeof head, advice, sizeof advice);
+    rt_log("[crash] %s", head);
     fflush(stderr);
     __atomic_store_n(&done, 1, __ATOMIC_RELEASE);
-    lw_fatal(NULL);   // a crash before the game window: the loading window shows it until the player closes it
+    lw_fatal_explained(head, advice, crash_line);
     plat_exit(71);
 }
 

@@ -9,6 +9,7 @@
 #include "ui/option_rows.h"
 
 extern "C" {
+#include "bug_report.h"
 #include "cfg.h"
 #include "platform/platform.h"
 #include "sysinfo.h"
@@ -179,6 +180,15 @@ void tab_advanced_rows(float scale) {
                    menu_action_value(copy_until, copy_res, UI_MENU_COPY_INFO_DONE))) {
         static char text[16384];
         menu_action_done(copy_until, copy_res, sysinfo_text(text, sizeof text) > 0 && plat_clipboard_set(text));
+    }
+    static uint64_t report_until;
+    static int report_res;
+    if (opt_button("##bug_report", UI_MENU_BUG_REPORT, UI_MENU_BUG_REPORT_DESC,
+                   menu_action_value(report_until, report_res, UI_MENU_BUG_REPORT_DONE))) {
+        char zpath[1280], dir[512];
+        bool ok = bug_report_create(nullptr, nullptr, zpath, sizeof zpath) != 0;
+        if (ok && sysinfo_log_folder(dir, sizeof dir)) plat_open_folder(dir);
+        menu_action_done(report_until, report_res, ok);
     }
     if (opt_button("##reset", UI_MENU_RESET, UI_MENU_RESET_DESC))
         menu_request_reset_all();

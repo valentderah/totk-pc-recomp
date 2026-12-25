@@ -850,6 +850,34 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_CONSOLE_DESC] = "Show a console log window at startup on Windows instead of the loading window.",
     [UI_MENU_ADDR_REPORT] = "GPU address map on crash",
     [UI_MENU_ADDR_REPORT_DESC] = "Track GPU buffer addresses to diagnose device-lost (-4) crashes. May slightly slow recording on some drivers.",
+    [UI_LW_REPORT] = "Save report (.zip)",
+    [UI_LW_REPORT_SAVED] = "Report saved",
+    [UI_MENU_BUG_REPORT] = "Save bug report (.zip)",
+    [UI_MENU_BUG_REPORT_DESC] = "Packages the log, totk.ini, version, hardware, and mod names into logs/ without saves, keys, or game files. Paths with your username are redacted.",
+    [UI_MENU_BUG_REPORT_DONE] = "Saved",
+    [UI_CRASH_MODS_NOTE] = "(%d mod(s) enabled — try disabling them in totk-config -> Mods.)",
+    [UI_CRASH_DEVICE_LOST_HEAD] = "Graphics device lost (-4)",
+    [UI_CRASH_DEVICE_LOST_ADVICE] = "The GPU driver reset the device. Update your GPU driver, close OBS or switch it from Game Capture to Window/Display Capture, and turn off overlays (RivaTuner, ReShade) and GPU overclocks. If it repeats, save a report below.",
+    [UI_CRASH_VRAM_OOM_HEAD] = "Out of video memory (-2)",
+    [UI_CRASH_VRAM_OOM_ADVICE] = "The GPU ran out of VRAM. In totk-config -> Advanced, enable \"Compress ASTC to BC3\" (astc_bc = 1). Lower resolution or shadows, turn off heavy texture packs, and close GPU-heavy programs.",
+    [UI_CRASH_RAM_OOM_HEAD] = "Out of memory",
+    [UI_CRASH_RAM_OOM_ADVICE] = "The system ran out of RAM or page file. Close browsers and heavy programs, and set the Windows page file to Automatic or at least 16 GB.",
+    [UI_CRASH_GPU_DRIVER_HEAD] = "Graphics driver crashed",
+    [UI_CRASH_GPU_DRIVER_ADVICE] = "The crash happened inside the GPU driver. Update your graphics driver, delete shader-cache and pipeline-cache next to totk.exe, and disable third-party Vulkan overlays.",
+    [UI_CRASH_NO_VULKAN_HEAD] = "Graphics startup error",
+    [UI_CRASH_NO_VULKAN_ADVICE] = "No usable Vulkan 1.3 device or window could be created. Install the latest GPU driver and check the selected GPU in totk-config -> Screen.",
+    [UI_CRASH_GAME_FILES_HEAD] = "Game files missing or damaged",
+    [UI_CRASH_GAME_FILES_ADVICE] = "Required game files are missing, corrupted, or do not match this build. Extract and rebuild the game again with TotK-Setup from a clean dump.",
+    [UI_CRASH_MODS_HEAD] = "Mod or plugin error",
+    [UI_CRASH_MODS_ADVICE] = "A mod or plugin failed to load or conflicted with another mod. Check your mods in totk-config -> Mods, disable them to test, and merge conflicting RomFS mods with TKMM.",
+    [UI_CRASH_PROFILE_BUSY_HEAD] = "Profile is already in use",
+    [UI_CRASH_PROFILE_BUSY_ADVICE] = "Another TotK Recomp window is already using this save profile. Close the other totk.exe (check Task Manager) or choose a different profile.",
+    [UI_CRASH_SAVE_ACCESS_HEAD] = "Cannot write save files",
+    [UI_CRASH_SAVE_ACCESS_ADVICE] = "The game could not update its save folder. Check free disk space, move the game out of OneDrive or Program Files, and add it to antivirus exclusions.",
+    [UI_CRASH_CPU_HEAD] = "Unsupported CPU instructions",
+    [UI_CRASH_CPU_ADVICE] = "This CPU lacks an instruction set required by the build (usually AVX2). Rebuild the game with TotK-Setup on this PC so it selects a compatible target.",
+    [UI_CRASH_INTERNAL_HEAD] = "TotK Recomp stopped unexpectedly",
+    [UI_CRASH_INTERNAL_ADVICE] = "An internal error occurred. Your progress up to the last save or autosave is safe. Click \"Save report (.zip)\" and attach it to a GitHub issue.",
 };
 
 static const char *const text_ru[UI_TEXT_COUNT] = {
@@ -1668,6 +1696,34 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_CONSOLE_DESC] = "Показывать окно консоли при запуске в Windows вместо окна загрузки.",
     [UI_MENU_ADDR_REPORT] = "Карта GPU-адресов при сбое",
     [UI_MENU_ADDR_REPORT_DESC] = "Отслеживать адреса GPU-буферов для диагностики падений device lost (-4). На некоторых драйверах может слегка замедлять запись.",
+    [UI_LW_REPORT] = "Собрать отчёт (.zip)",
+    [UI_LW_REPORT_SAVED] = "Отчёт сохранён",
+    [UI_MENU_BUG_REPORT] = "Собрать отчёт (.zip)",
+    [UI_MENU_BUG_REPORT_DESC] = "Пакует лог, totk.ini, версию, железо и названия модов в logs/ без сейвов, ключей и файлов игры. Путь с именем пользователя затирается.",
+    [UI_MENU_BUG_REPORT_DONE] = "Сохранено",
+    [UI_CRASH_MODS_NOTE] = "(Включено модов: %d — попробуйте выключить их в totk-config → Моды.)",
+    [UI_CRASH_DEVICE_LOST_HEAD] = "Устройство GPU потеряно (-4)",
+    [UI_CRASH_DEVICE_LOST_ADVICE] = "Драйвер видеокарты сбросил устройство. Обновите драйвер GPU, закройте OBS (или переключите с Game Capture на захват окна/экрана), отключите оверлеи (RivaTuner, ReShade) и разгон GPU.",
+    [UI_CRASH_VRAM_OOM_HEAD] = "Не хватило видеопамяти (-2)",
+    [UI_CRASH_VRAM_OOM_ADVICE] = "Включите «Сжатие ASTC в BC3» (astc_bc = 1) в totk-config → Дополнительно. Снизьте разрешение или тени, выключите тяжёлые текстурпаки и закройте программы, занимающие GPU.",
+    [UI_CRASH_RAM_OOM_HEAD] = "Не хватило памяти",
+    [UI_CRASH_RAM_OOM_ADVICE] = "Закончилась ОЗУ или файл подкачки. Закройте браузер и тяжёлые программы, проверьте файл подкачки Windows (авто или от 16 ГБ).",
+    [UI_CRASH_GPU_DRIVER_HEAD] = "Сбой в драйвере видеокарты",
+    [UI_CRASH_GPU_DRIVER_ADVICE] = "Падение произошло внутри драйвера GPU. Обновите драйвер видеокарты, удалите shader-cache и pipeline-cache рядом с totk.exe и отключите сторонние Vulkan-оверлеи.",
+    [UI_CRASH_NO_VULKAN_HEAD] = "Ошибка запуска графики",
+    [UI_CRASH_NO_VULKAN_ADVICE] = "Не удалось создать устройство Vulkan 1.3 или окно. Поставьте свежий драйвер GPU и проверьте выбор видеокарты в totk-config → Экран.",
+    [UI_CRASH_GAME_FILES_HEAD] = "Файлы игры отсутствуют или повреждены",
+    [UI_CRASH_GAME_FILES_ADVICE] = "Нужные файлы игры не найдены, битые или не совпадают со сборкой. Пересоберите игру через TotK-Setup из чистого дампа.",
+    [UI_CRASH_MODS_HEAD] = "Ошибка мода или плагина",
+    [UI_CRASH_MODS_ADVICE] = "Не удалось загрузить мод или обнаружен конфликт. Проверьте список в totk-config → Моды, временно выключите моды; конфликтующие RomFS-моды совмещайте через TKMM.",
+    [UI_CRASH_PROFILE_BUSY_HEAD] = "Профиль уже используется",
+    [UI_CRASH_PROFILE_BUSY_ADVICE] = "Уже запущена другая копия игры с этим профилем. Закройте второе окно totk.exe (проверьте Диспетчер задач) или выберите другой профиль.",
+    [UI_CRASH_SAVE_ACCESS_HEAD] = "Нет доступа к папке сохранений",
+    [UI_CRASH_SAVE_ACCESS_ADVICE] = "Игра не смогла записать сохранение. Проверьте свободное место, перенесите игру из OneDrive или Program Files и добавьте её в исключения антивируса.",
+    [UI_CRASH_CPU_HEAD] = "Неподдерживаемые инструкции CPU",
+    [UI_CRASH_CPU_ADVICE] = "Процессор не поддерживает нужный набор инструкций (обычно AVX2). Пересоберите игру через TotK-Setup на этом ПК.",
+    [UI_CRASH_INTERNAL_HEAD] = "Неожиданная остановка TotK Recomp",
+    [UI_CRASH_INTERNAL_ADVICE] = "Внутренняя ошибка порта. Прогресс до последнего сохранения в безопасности. Нажмите «Собрать отчёт (.zip)» и приложите файл к issue на GitHub.",
 };
 
 static const char *const text_pt_br[UI_TEXT_COUNT] = {
@@ -2523,6 +2579,34 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_CONSOLE_DESC] = "Mostrar janela de console com log no Windows em vez da tela de carregamento.",
     [UI_MENU_ADDR_REPORT] = "Mapa de endereços GPU",
     [UI_MENU_ADDR_REPORT_DESC] = "Registrar endereços de buffers GPU para diagnosticar falhas device lost (-4).",
+    [UI_LW_REPORT] = "Salvar relatório (.zip)",
+    [UI_LW_REPORT_SAVED] = "Relatório salvo",
+    [UI_MENU_BUG_REPORT] = "Salvar relatório (.zip)",
+    [UI_MENU_BUG_REPORT_DESC] = "Empacota o log, totk.ini, versão, hardware e nomes dos mods em logs/ sem saves, chaves ou arquivos do jogo.",
+    [UI_MENU_BUG_REPORT_DONE] = "Salvo",
+    [UI_CRASH_MODS_NOTE] = "(%d mod(s) ativo(s) — tente desativá-los em totk-config → Mods.)",
+    [UI_CRASH_DEVICE_LOST_HEAD] = "Dispositivo de vídeo perdido (-4)",
+    [UI_CRASH_DEVICE_LOST_ADVICE] = "O driver da GPU reiniciou. Atualize o driver, feche o OBS (ou use captura de janela/tela) e desative overlays e overclock.",
+    [UI_CRASH_VRAM_OOM_HEAD] = "Sem memória de vídeo (-2)",
+    [UI_CRASH_VRAM_OOM_ADVICE] = "Ative \"Comprimir ASTC em BC3\" (astc_bc = 1) em totk-config → Avançado. Reduza resolução/sombras e desative pacotes de texturas pesados.",
+    [UI_CRASH_RAM_OOM_HEAD] = "Memória insuficiente",
+    [UI_CRASH_RAM_OOM_ADVICE] = "Faltou RAM ou arquivo de paginação. Feche outros programas e ajuste o arquivo de paginação do Windows para Automático ou 16 GB+.",
+    [UI_CRASH_GPU_DRIVER_HEAD] = "Falha no driver de vídeo",
+    [UI_CRASH_GPU_DRIVER_ADVICE] = "Atualize o driver da GPU, apague shader-cache e pipeline-cache perto de totk.exe e desative overlays Vulkan.",
+    [UI_CRASH_NO_VULKAN_HEAD] = "Erro ao iniciar gráficos",
+    [UI_CRASH_NO_VULKAN_ADVICE] = "Não foi possível criar um dispositivo Vulkan 1.3. Atualize o driver e verifique a GPU em totk-config → Tela.",
+    [UI_CRASH_GAME_FILES_HEAD] = "Arquivos do jogo ausentes ou danificados",
+    [UI_CRASH_GAME_FILES_ADVICE] = "Extraia e recompile o jogo novamente com o TotK-Setup usando um dump limpo.",
+    [UI_CRASH_MODS_HEAD] = "Erro de mod ou plugin",
+    [UI_CRASH_MODS_ADVICE] = "Desative os mods em totk-config → Mods para testar; mescle mods RomFS conflitantes com o TKMM.",
+    [UI_CRASH_PROFILE_BUSY_HEAD] = "Perfil já está em uso",
+    [UI_CRASH_PROFILE_BUSY_ADVICE] = "Feche outra janela de totk.exe ou escolha outro perfil de save.",
+    [UI_CRASH_SAVE_ACCESS_HEAD] = "Não foi possível gravar saves",
+    [UI_CRASH_SAVE_ACCESS_ADVICE] = "Verifique espaço em disco, tire o jogo do OneDrive ou Program Files e adicione exceção no antivírus.",
+    [UI_CRASH_CPU_HEAD] = "Instruções de CPU não suportadas",
+    [UI_CRASH_CPU_ADVICE] = "Recompile o jogo com o TotK-Setup neste PC para selecionar instruções compatíveis.",
+    [UI_CRASH_INTERNAL_HEAD] = "TotK Recomp parou inesperadamente",
+    [UI_CRASH_INTERNAL_ADVICE] = "Seus saves estão seguros. Clique em \"Salvar relatório (.zip)\" e anexe ao issue no GitHub.",
 };
 
 // Simplified Chinese: this row covers the software keyboard and the whole menu, so the menu and the overlay read Chinese
@@ -3414,6 +3498,34 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_CONSOLE_DESC] = "在 Windows 启动时显示日志控制台代替加载窗口。",
     [UI_MENU_ADDR_REPORT] = "崩溃时记录 GPU 地址",
     [UI_MENU_ADDR_REPORT_DESC] = "跟踪 GPU 缓冲区地址以排查 device lost (-4) 崩溃。",
+    [UI_LW_REPORT] = "保存报告 (.zip)",
+    [UI_LW_REPORT_SAVED] = "已保存报告",
+    [UI_MENU_BUG_REPORT] = "保存错误报告 (.zip)",
+    [UI_MENU_BUG_REPORT_DESC] = "将日志、totk.ini、版本、硬件和模组名称打包到 logs/（不含存档、密钥或游戏文件）。",
+    [UI_MENU_BUG_REPORT_DONE] = "已保存",
+    [UI_CRASH_MODS_NOTE] = "（已启用 %d 个模组，可尝试在 totk-config → 模组 中禁用。）",
+    [UI_CRASH_DEVICE_LOST_HEAD] = "显卡设备丢失 (-4)",
+    [UI_CRASH_DEVICE_LOST_ADVICE] = "显卡驱动已重置。请更新驱动，关闭 OBS 或改用窗口/屏幕捕获，并关闭覆盖层和显卡超频。",
+    [UI_CRASH_VRAM_OOM_HEAD] = "显存不足 (-2)",
+    [UI_CRASH_VRAM_OOM_ADVICE] = "请在 totk-config → 高级 中开启“ASTC 压缩为 BC3”(astc_bc = 1)，降低分辨率或阴影并禁用大型材质包。",
+    [UI_CRASH_RAM_OOM_HEAD] = "内存不足",
+    [UI_CRASH_RAM_OOM_ADVICE] = "请关闭其他程序，并将 Windows 虚拟内存设为自动或至少 16 GB。",
+    [UI_CRASH_GPU_DRIVER_HEAD] = "显卡驱动崩溃",
+    [UI_CRASH_GPU_DRIVER_ADVICE] = "请更新显卡驱动，删除 totk.exe 旁的 shader-cache 和 pipeline-cache，并关闭第三方 Vulkan 覆盖层。",
+    [UI_CRASH_NO_VULKAN_HEAD] = "图形启动失败",
+    [UI_CRASH_NO_VULKAN_ADVICE] = "无法创建 Vulkan 1.3 设备或窗口。请更新显卡驱动并在 totk-config → 屏幕 检查显卡选择。",
+    [UI_CRASH_GAME_FILES_HEAD] = "游戏文件缺失或损坏",
+    [UI_CRASH_GAME_FILES_ADVICE] = "请使用干净的游戏转储通过 TotK-Setup 重新提取和构建。",
+    [UI_CRASH_MODS_HEAD] = "模组或插件错误",
+    [UI_CRASH_MODS_ADVICE] = "请在 totk-config → 模组 中暂时禁用模组排查；冲突的 RomFS 模组请用 TKMM 合并。",
+    [UI_CRASH_PROFILE_BUSY_HEAD] = "存档配置正在使用中",
+    [UI_CRASH_PROFILE_BUSY_ADVICE] = "请关闭另一个 totk.exe 窗口（检查任务管理器），或切换其他存档配置。",
+    [UI_CRASH_SAVE_ACCESS_HEAD] = "无法写入存档",
+    [UI_CRASH_SAVE_ACCESS_ADVICE] = "请检查磁盘空间，将游戏移出 OneDrive 或 Program Files，并加入杀毒软件白名单。",
+    [UI_CRASH_CPU_HEAD] = "不支持的 CPU 指令集",
+    [UI_CRASH_CPU_ADVICE] = "请在此电脑上用 TotK-Setup 重新构建以匹配兼容的指令集。",
+    [UI_CRASH_INTERNAL_HEAD] = "TotK Recomp 意外停止",
+    [UI_CRASH_INTERNAL_ADVICE] = "上次存档之前的数据安全。请点击“保存报告 (.zip)”并附到 GitHub issue。",
 };
 
 // German
@@ -4479,6 +4591,34 @@ static const char *const text_de[UI_TEXT_COUNT] = {
     [UI_MENU_CONSOLE_DESC] = "Log-Konsole unter Windows statt des Ladefensters anzeigen.",
     [UI_MENU_ADDR_REPORT] = "GPU-Adresskarte bei Absturz",
     [UI_MENU_ADDR_REPORT_DESC] = "GPU-Buffer-Adressen zur Diagnose von Device-Lost-Abstürzen (-4) erfassen.",
+    [UI_LW_REPORT] = "Bericht speichern (.zip)",
+    [UI_LW_REPORT_SAVED] = "Gespeichert",
+    [UI_MENU_BUG_REPORT] = "Fehlerbericht (.zip)",
+    [UI_MENU_BUG_REPORT_DESC] = "Packt Log, totk.ini, Version, Hardware und Mod-Namen nach logs/ (ohne Spielstände oder Keys).",
+    [UI_MENU_BUG_REPORT_DONE] = "Gespeichert",
+    [UI_CRASH_MODS_NOTE] = "(%d Mod(s) aktiv — in totk-config → Mods testweise deaktivieren.)",
+    [UI_CRASH_DEVICE_LOST_HEAD] = "Grafikgerät verloren (-4)",
+    [UI_CRASH_DEVICE_LOST_ADVICE] = "GPU-Treiber aktualisieren, OBS beenden oder Fensteraufnahme nutzen, Overlays und Übertaktung abschalten.",
+    [UI_CRASH_VRAM_OOM_HEAD] = "Zu wenig Grafikspeicher (-2)",
+    [UI_CRASH_VRAM_OOM_ADVICE] = "In totk-config → Erweitert „ASTC zu BC3 komprimieren“ (astc_bc = 1) aktivieren, Auflösung/Schatten senken und Texturpakete testen.",
+    [UI_CRASH_RAM_OOM_HEAD] = "Zu wenig Arbeitsspeicher",
+    [UI_CRASH_RAM_OOM_ADVICE] = "Andere Programme schließen und die Windows-Auslagerungsdatei auf Automatisch oder mindestens 16 GB stellen.",
+    [UI_CRASH_GPU_DRIVER_HEAD] = "Grafiktreiber abgestürzt",
+    [UI_CRASH_GPU_DRIVER_ADVICE] = "GPU-Treiber aktualisieren, shader-cache und pipeline-cache löschen und Vulkan-Overlays deaktivieren.",
+    [UI_CRASH_NO_VULKAN_HEAD] = "Grafik-Startfehler",
+    [UI_CRASH_NO_VULKAN_ADVICE] = "Kein nutzbares Vulkan-1.3-Gerät gefunden. Treiber aktualisieren und GPU in totk-config → Bildschirm prüfen.",
+    [UI_CRASH_GAME_FILES_HEAD] = "Spieldateien fehlen oder beschädigt",
+    [UI_CRASH_GAME_FILES_ADVICE] = "Spiel über TotK-Setup aus einem sauberen Dump erneut erstellen.",
+    [UI_CRASH_MODS_HEAD] = "Mod- oder Plugin-Fehler",
+    [UI_CRASH_MODS_ADVICE] = "Mods in totk-config → Mods deaktivieren; konfliktbehaftete RomFS-Mods mit TKMM zusammenführen.",
+    [UI_CRASH_PROFILE_BUSY_HEAD] = "Profil wird bereits verwendet",
+    [UI_CRASH_PROFILE_BUSY_ADVICE] = "Anderes totk.exe-Fenster schließen oder ein anderes Profil wählen.",
+    [UI_CRASH_SAVE_ACCESS_HEAD] = "Spielstände nicht beschreibbar",
+    [UI_CRASH_SAVE_ACCESS_ADVICE] = "Speicherplatz prüfen, Spiel aus OneDrive/Program Files verschieben und Antivirus-Ausnahme hinzufügen.",
+    [UI_CRASH_CPU_HEAD] = "CPU-Befehle nicht unterstützt",
+    [UI_CRASH_CPU_ADVICE] = "Spiel auf diesem PC mit TotK-Setup neu bauen.",
+    [UI_CRASH_INTERNAL_HEAD] = "TotK Recomp unerwartet beendet",
+    [UI_CRASH_INTERNAL_ADVICE] = "Spielstände sind sicher. Klicke „Bericht speichern (.zip)“ und hänge ihn an ein GitHub-Issue an.",
 };
 
 // French
@@ -5566,6 +5706,34 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
     [UI_MENU_CONSOLE_DESC] = "Afficher la console de log sous Windows au lieu de la fenêtre de chargement.",
     [UI_MENU_ADDR_REPORT] = "Carte GPU en cas de crash",
     [UI_MENU_ADDR_REPORT_DESC] = "Suivre les adresses GPU pour diagnostiquer les erreurs device lost (-4).",
+    [UI_LW_REPORT] = "Enregistrer rapport (.zip)",
+    [UI_LW_REPORT_SAVED] = "Rapport enregistré",
+    [UI_MENU_BUG_REPORT] = "Enregistrer rapport (.zip)",
+    [UI_MENU_BUG_REPORT_DESC] = "Regroupe le journal, totk.ini, la version, le matériel et les mods dans logs/ sans sauvegardes ni clés.",
+    [UI_MENU_BUG_REPORT_DONE] = "Enregistré",
+    [UI_CRASH_MODS_NOTE] = "(%d mod(s) activé(s) — essayez de les désactiver dans totk-config → Mods.)",
+    [UI_CRASH_DEVICE_LOST_HEAD] = "Périphérique GPU perdu (-4)",
+    [UI_CRASH_DEVICE_LOST_ADVICE] = "Mettez à jour le pilote GPU, fermez OBS (ou capture de fenêtre) et désactivez overlays et overclocking.",
+    [UI_CRASH_VRAM_OOM_HEAD] = "Mémoire vidéo insuffisante (-2)",
+    [UI_CRASH_VRAM_OOM_ADVICE] = "Activez « Compresser ASTC en BC3 » (astc_bc = 1) dans totk-config → Avancé, réduisez la résolution/ombres et les packs de textures.",
+    [UI_CRASH_RAM_OOM_HEAD] = "Mémoire insuffisante",
+    [UI_CRASH_RAM_OOM_ADVICE] = "Fermez d'autres programmes et réglez le fichier d'échange Windows sur Automatique ou 16 Go+.",
+    [UI_CRASH_GPU_DRIVER_HEAD] = "Plantage du pilote GPU",
+    [UI_CRASH_GPU_DRIVER_ADVICE] = "Mettez à jour le pilote GPU, supprimez shader-cache et pipeline-cache et désactivez les overlays Vulkan.",
+    [UI_CRASH_NO_VULKAN_HEAD] = "Erreur d'initialisation graphique",
+    [UI_CRASH_NO_VULKAN_ADVICE] = "Aucun périphérique Vulkan 1.3 utilisable. Mettez à jour le pilote et vérifiez le GPU dans totk-config → Écran.",
+    [UI_CRASH_GAME_FILES_HEAD] = "Fichiers du jeu manquants ou corrompus",
+    [UI_CRASH_GAME_FILES_ADVICE] = "Reconstruisez le jeu avec TotK-Setup à partir d'un dump propre.",
+    [UI_CRASH_MODS_HEAD] = "Erreur de mod ou plugin",
+    [UI_CRASH_MODS_ADVICE] = "Vérifiez totk-config → Mods et fusionnez les mods RomFS en conflit avec TKMM.",
+    [UI_CRASH_PROFILE_BUSY_HEAD] = "Profil déjà utilisé",
+    [UI_CRASH_PROFILE_BUSY_ADVICE] = "Fermez l'autre fenêtre totk.exe ou choisissez un autre profil.",
+    [UI_CRASH_SAVE_ACCESS_HEAD] = "Impossible d'écrire les sauvegardes",
+    [UI_CRASH_SAVE_ACCESS_ADVICE] = "Vérifiez l'espace disque, sortez le jeu de OneDrive/Program Files et excluez-le de l'antivirus.",
+    [UI_CRASH_CPU_HEAD] = "Instructions CPU non prises en charge",
+    [UI_CRASH_CPU_ADVICE] = "Reconstruisez le jeu avec TotK-Setup sur ce PC.",
+    [UI_CRASH_INTERNAL_HEAD] = "TotK Recomp s'est arrêté",
+    [UI_CRASH_INTERNAL_ADVICE] = "Vos sauvegardes sont intactes. Cliquez sur « Enregistrer rapport (.zip) » pour créer un issue GitHub.",
 };
 
 // Spanish
@@ -5923,212 +6091,6 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_MENU_CHANNELS_STEREO] = "Estéreo",
     [UI_MENU_CHANNELS_51] = "Envolvente 5.1",
     [UI_MENU_AUDIO_DEVICE] = "Dispositivo de salida",
-    [UI_MENU_AUDIO_DEVICE_DESC] = "Dónde suena el sonido. Predeterminado del sistema sigue al dispositivo "
-                                  "predeterminado de Windows. Si el dispositivo elegido se desconecta, se usa el "
-                                  "predeterminado del sistema hasta que vuelva. Se aplica al momento.",
-    [UI_MENU_AUDIO_DEVICE_DEFAULT] = "Predeterminado del sistema",
-    [UI_MENU_MOTION] = "Control por movimiento",
-    [UI_MENU_MOTION_DESC] = "Apuntar con el giroscopio del mando.",
-    [UI_MENU_GYRO_CALIBRATION] = "Calibración del giroscopio",
-    [UI_MENU_GYRO_CALIBRATION_DESC] = "Resta la deriva del mando en reposo, medida con la fila de calibración de "
-                                      "abajo. Los valores medidos siguen guardados cuando esto está desactivado.",
-    [UI_MENU_GYRO_CALIBRATE] = "Calibrar giroscopio",
-    [UI_MENU_GYRO_CALIBRATE_DESC] = "Mide la deriva del giroscopio en reposo y la elimina. Deja el mando apoyado o "
-                                    "mantenlo quieto durante dos segundos.",
-    [UI_MENU_GYRO_CALIBRATE_WAIT] = "Calibrando...",
-    [UI_MENU_GYRO_CALIBRATED] = "%s, calibrado",
-    [UI_MENU_GYRO_CALIBRATE_FAILED] = "Calibración fallida",
-    [UI_MENU_GYRO_CALIBRATE_MOVED] = "El mando se movió: mantenlo quieto y vuelve a intentarlo",
-    [UI_MENU_GYRO_AUTO_BIAS] = "Aprender la deriva en reposo",
-    [UI_MENU_GYRO_AUTO_BIAS_DESC] = "Aprende la deriva que queda en el giroscopio cada vez que el mando está quieto "
-                                    "sobre una mesa, y la resta. Para una mira del arco que se desliza lentamente "
-                                    "incluso tras calibrar. No aprende de un mando sostenido en la mano. Experimental.",
-    [UI_MENU_RUMBLE_STRENGTH] = "Intensidad de la vibración",
-    [UI_MENU_RUMBLE_STRENGTH_DESC] = "Con qué fuerza vibra el mando.",
-    [UI_MENU_RUMBLE_CURVE] = "Curva de vibración",
-    [UI_MENU_RUMBLE_CURVE_DESC] = "Los valores bajos refuerzan la vibración débil.",
-    [UI_MENU_RUMBLE_TRIGGERS] = "Vibración de gatillos (Xbox)",
-    [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Hace vibrar también los gatillos de un mando Xbox.",
-    [UI_MENU_PERF_OVERLAY_PAD] = "Atajo de la superposición de rendimiento",
-    [UI_MENU_PERF_OVERLAY_PAD_DEFAULT] = "Predeterminado (L3 + R3)",
-    [UI_MENU_PERF_OVERLAY_PAD_DESC] = "Predeterminado: pulsar ambos sticks alterna la superposición. No: ambos clics "
-                                     "llegan al juego normalmente. F10 sigue alternando la superposición.",
-    [UI_MENU_PAD_LAYOUT] = "Distribución de botones",
-    [UI_MENU_PAD_LAYOUT_DESC] = "Qué botón es A. Nintendo: el derecho, como en Switch. Xbox: el inferior, como está "
-                                "rotulado en un mando Xbox (cruz en un mando PlayStation). Automático elige Nintendo "
-                                "para mandos con rótulos de Nintendo y Xbox para los demás. El mando que muestran los "
-                                "avisos del juego se elige en Iconos de botones.",
-    [UI_MENU_PAD_LAYOUT_AUTO] = "Automático",
-    [UI_MENU_PAD_LAYOUT_NINTENDO] = "Nintendo (A a la derecha)",
-    [UI_MENU_PAD_LAYOUT_XBOX] = "Xbox (A abajo)",
-    [UI_MENU_PAD_LAYOUT_IN_USE] = "en uso: %s",
-    [UI_MENU_PROMPTS] = "Iconos de botones",
-    [UI_MENU_PROMPTS_DESC] = "De qué mando son los botones que muestran los avisos del juego. Nintendo: los del "
-                             "propio juego. Xbox: LB, RB, LT, RT, Menu, View y una cruceta, y A, B, X e Y según el "
-                             "rótulo del botón que pulsa la distribución de arriba (con Nintendo (A a la derecha) el "
-                             "botón derecho está rotulado B, así que los avisos de A muestran B). PlayStation: las "
-                             "formas de un mando PlayStation (○ × △ □, L1, R1, L2, R2, Options y Share), en el botón "
-                             "que pulsa la distribución de arriba. PC: las teclas y botones del ratón de la "
-                             "distribución predeterminada del teclado (E, Mayús, Espacio, clic izquierdo...) y el "
-                             "ratón para la cámara. El juego lee sus avisos al iniciar, así que cambian tras "
-                             "reiniciar. Forman parte de los archivos del juego, así que un botón que reasignes en "
-                             "Controles mantiene su aviso anterior en pantalla.",
-    [UI_MENU_PROMPTS_NINTENDO] = "Nintendo",
-    [UI_MENU_PROMPTS_XBOX] = "Xbox",
-    [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation",
-    [UI_MENU_PROMPTS_PC] = "PC",
-    [UI_MENU_PROMPTS_AUTO] = "Automático",
-    [UI_MENU_PROMPTS_LIVE] = "En directo (el dispositivo en uso)",
-    [UI_MENU_PROMPTS_MISSING] = "faltan archivos de iconos: vuelve a ejecutar el instalador",
-    [UI_MENU_PROMPTS_FAILED] = "archivos de iconos dañados: vuelve a ejecutar el instalador",
-    [UI_MENU_PROMPTS_RESTART] = "los iconos cambian tras reiniciar",
-    [UI_MENU_PROMPTS_OFF_SHAPE] = "desactivado con una resolución del juego que no es 16:9",
-    [UI_MENU_OUTPUT_RES_NO_LAYOUT] = "no hay distribución para esta forma: vuelve a ejecutar el instalador",
-    [UI_MENU_OUTPUT_RES_PREPARING] = "distribución creándose en segundo plano; se usará en el próximo inicio",
-    [UI_MENU_PROMPTS_PREPARING] = "archivos de iconos creándose en segundo plano; se usarán en el próximo inicio",
-    [UI_MENU_PREPARE_RETRY] = "Reintentar",
-    [UI_MENU_PREPARE_RETRY_DESC] = "Vuelve a iniciar las herramientas del instalador para crear en segundo plano la "
-                                   "distribución de la interfaz o los archivos de iconos de botones que faltan. El "
-                                   "juego sigue funcionando; los usará desde su próximo inicio.",
-    [UI_MENU_SHAPE_PREPARE_FAILED] = "las herramientas del instalador no se iniciaron: vuelve a ejecutar el instalador",
-    [UI_MENU_PROMPTS_OFF_MODS] = "desactivado: un mod RomFS sustituye sus archivos",
-    [UI_MENU_PROMPTS_OFF_PATCHES] = "desactivado mientras TOTK_ROMFS_PATCHES esté definido",
-    [UI_MENU_RESTART] = "Reiniciar ahora",
-    [UI_MENU_RESTART_DESC] = "Cierra el juego y lo vuelve a iniciar con los nuevos iconos. Se pierde el progreso "
-                             "desde tu último guardado.",
-    [UI_MENU_RESTART_CONFIRM] = "¿Reiniciar el juego ahora? Se pierde el progreso desde tu último guardado.",
-    [UI_MENU_RESTART_YES] = "Reiniciar",
-    [UI_MENU_RESTART_SAVING] = "El juego está guardando: podrás reiniciar en un momento.",
-    [UI_MENU_GROUP_STICKS] = "Sticks analógicos",
-    [UI_MENU_LSTICK_DEADZONE] = "Zona muerta del stick izquierdo",
-    [UI_MENU_RSTICK_DEADZONE] = "Zona muerta del stick derecho",
-    [UI_MENU_STICK_DEADZONE_DESC] = "Cuánto debe moverse un stick antes de que el juego lo note. Súbela si el "
-                                    "personaje o la cámara se mueven solos: suelta el stick, lee «stick ahora» y pon "
-                                    "la zona muerta unos puntos por encima.",
-    [UI_MENU_STICK_DEADZONE_NOW] = "stick ahora: %.0f %%",
-    [UI_MENU_MOUSE_MODE] = "Cámara con ratón",
-    [UI_MENU_MOUSE_MODE_DESC] = "Directo: la cámara gira según cuánto se mueve el ratón, como en un juego de PC, sin "
-                                "zona muerta ni curva de stick. Emulación de stick: el ratón actúa como el stick derecho.",
-    [UI_MENU_MOUSE_STICK] = "Emulación de stick",
-    [UI_MENU_MOUSE_DIRECT] = "Directo",
-    [UI_MENU_MENU_CURSOR] = "Ratón en los menús del juego",
-    [UI_MENU_MENU_CURSOR_DESC] = "En los menús propios del juego (pantalla de título, inventario, tiendas, opciones "
-                                 "de diálogo) aparece el puntero: se selecciona el elemento bajo él, el clic "
-                                 "izquierdo confirma y el derecho vuelve atrás. Solo si lo último que se usó fue el "
-                                 "ratón o una tecla, así que con un mando los menús no cambian (versión 1.4.3 del "
-                                 "juego).",
-    [UI_MENU_MAP_CLICK] = "Clic izquierdo en el mapa",
-    [UI_MENU_MAP_CLICK_DESC] = "En el mapa de la tableta Sheikah, el botón izquierdo del ratón pulsa A en el cursor "
-                               "del mapa en lugar del botón al que está asignado (predeterminado: Y). Requiere «Ratón "
-                               "en los menús del juego» (versión 1.4.3 del juego).",
-    [UI_MENU_DIALOGUE_CLICK] = "Clics en diálogos",
-    [UI_MENU_DIALOGUE_CLICK_DESC] = "Mientras hay un cuadro de diálogo abierto, el clic izquierdo pulsa B (continúa "
-                                    "el texto y salta su animación) y el clic derecho pulsa A, en lugar de los "
-                                    "botones a los que están asignados (predeterminados: Y, que abre el registro de "
-                                    "diálogos, y ZL). Las opciones de diálogo mantienen el puntero: el clic izquierdo "
-                                    "elige (versión 1.4.3 del juego).",
-    [UI_MENU_POINTER_IMAGE] = "Puntero del juego",
-    [UI_MENU_POINTER_IMAGE_DESC] = "Mientras el cursor no está capturado (menús del juego, este menú, tras Esc), la "
-                                   "ventana muestra su propia punta de flecha dorada en lugar de la flecha del "
-                                   "sistema, con un tamaño según la escala de la pantalla.",
-    [UI_GAME_EXIT] = "Salir al escritorio",
-    [UI_GAME_EXIT_CONFIRM] = "¿Salir al escritorio?\nSe perderá el progreso desde la última partida guardada.",
-    [UI_GAME_EXIT_CONFIRM_TITLE] = "¿Salir al escritorio?",
-    [UI_GAME_EXIT_YES] = "Salir",
-    [UI_MENU_EXIT_BUTTONS] = "Salir al escritorio en los menús del juego",
-    [UI_MENU_EXIT_BUTTONS_DESC] = "Muestra «Salir al escritorio» en la pestaña Sistema del menú de pausa (encima de la vuelta "
-        "a la pantalla de título) y al final del menú de título, donde una Switch 2 sin el paquete "
-        "de mejora muestra Nintendo Switch 2 Edition. Pregunta primero y luego cierra el juego como "
-        "«Salir del juego»: se pierde el progreso desde la última partida guardada. Solo en la versión "
-        "1.4.3 del juego.",
-    [UI_GAME_EXIT_CLOSING] = "Cerrando el juego...",
-    [UI_MENU_QUICKSAVE] = "Guardado y carga rápidos",
-    [UI_MENU_QUICKSAVE_DESC] = "Una tecla guarda la partida al momento y otra carga ese guardado (las dos filas de "
-                               "abajo: F6 y F7 de forma predeterminada, como en Half-Life), sin ningún menú en "
-                               "pantalla. Solo teclas del teclado y del ratón, solo la versión 1.4.3 del juego. El "
-                               "guardado rápido pide al juego uno de sus propios autoguardados, así que sustituye al "
-                               "autoguardado más antiguo (el guardado manual se conserva), guarda una copia como "
-                               "guardado rápido (la carpeta quicksave del perfil) y muestra \"Partida guardada\" en "
-                               "la parte superior de la imagen. La carga rápida mantiene la imagen en \"Cargando el "
-                               "guardado rápido\" mientras recorre fuera de la vista la lista de carga del juego, y "
-                               "el juego carga el guardado rápido (unos 5 s). Donde el juego no haría un autoguardado "
-                               "por sí mismo (una cinemática, un diálogo), no se guarda nada y la línea lo indica.",
-    [UI_MENU_QUICKSAVE_KEY] = "Tecla de guardado rápido",
-    [UI_MENU_QUICKLOAD_KEY] = "Tecla de carga rápida",
-    [UI_MENU_QUICKSAVE_KEY_DESC] = "La tecla que inicia el guardado rápido o la carga rápida; F6 y F7 de forma "
-                                   "predeterminada, como en Half-Life. Selecciona la celda y pulsa cualquier tecla o "
-                                   "botón del ratón; Supr deja esa acción sin tecla. Mientras el guardado rápido está "
-                                   "activado, las dos teclas no hacen nada más (aparece una nota cuando una "
-                                   "asignación también usa la tecla). totk.ini acepta cualquier nombre de tecla de "
-                                   "las asignaciones (quicksave_key, quickload_key).",
-    [UI_QS_SAVED] = "Partida guardada",
-    [UI_QS_LOADING] = "Cargando el guardado rápido",
-    [UI_QS_NOT_NOW] = "El guardado rápido no es posible ahora",
-    [UI_QS_NONE] = "Aún no hay guardado rápido (la tecla de guardado rápido crea uno)",
-    [UI_QS_FAILED] = "El guardado rápido falló: consulta totk.log",
-    [UI_QS_LOAD_FAILED] = "La carga rápida falló: consulta totk.log",
-    [UI_MENU_MOUSE_SENS] = "Sensibilidad de cámara con ratón",
-    [UI_MENU_MOUSE_SENS_DESC] = "Lo rápido que el ratón gira la cámara.",
-    [UI_MENU_WALK_KEY] = "Tecla de caminar",
-    [UI_MENU_WALK_KEY_DESC] = "Mantenla pulsada para inclinar los sticks del teclado solo en parte, de modo que el "
-                              "teclado camine en lugar de correr. La escala de caminar fija cuánto. El mando y el "
-                              "ratón no se ven afectados.",
-    [UI_MENU_WALK_KEY_TAKEN] = "también %s",
-    [UI_MENU_TOGGLE_ZL] = "Alternar ZL",
-    [UI_MENU_TOGGLE_ZL_DESC] = "Pulsa una vez la tecla o el botón del ratón asignado a ZL para mantenerlo pulsado y otra vez para soltarlo. El mando sigue igual.",
-    [UI_MENU_WALK_SCALE] = "Escala de caminar",
-    [UI_MENU_WALK_SCALE_DESC] = "La inclinación de los sticks del teclado mientras se mantiene la tecla de caminar. "
-                                "La mitad es caminar, la inclinación completa correr.",
-    [UI_MENU_FREECAM] = "Cámara libre",
-    [UI_MENU_FREECAM_DESC] = "Permite que una combinación o una tecla de abajo separe la vista de Link y la haga "
-                             "volar. Desactivada de forma predeterminada: así el código de cámara del juego funciona "
-                             "tal como se publicó. Se aplica tras reiniciar. Versión 1.4.3 del juego.",
-    [UI_MENU_FREECAM_OFF_NOTE] = "Activa «Cámara libre» arriba y reinicia",
-    [UI_MENU_FREECAM_PAD] = "Botones de cámara libre",
-    [UI_MENU_FREECAM_PAD_DESC] = "Botones del mando pulsados a la vez que pasan la vista por tres fases: se separa de "
-                                 "Link y vuela, se queda donde se dejó mientras sigues jugando con Link, y vuelve. "
-                                 "Mientras vuela, el juego no recibe entradas: el stick izquierdo vuela en la "
-                                 "dirección de la vista y de lado, los gatillos arriba y abajo, el stick derecho "
-                                 "gira, y cada pulsación de L o R divide a la mitad o duplica la velocidad. Con la "
-                                 "vista fija, Link camina hacia donde apunta el stick izquierdo en la pantalla. "
-                                 "Versión 1.4.3 del juego.",
-    [UI_MENU_FREECAM_PAD_V143] = "Solo la versión 1.4.3 del juego",
-    [UI_MENU_FREECAM_KEY] = "Tecla de cámara libre",
-    [UI_MENU_FREECAM_KEY_DESC] = "Una tecla que pasa la vista por las mismas fases: se separa de Link y vuela, se "
-                                 "queda quieta mientras sigues jugando con Link, y vuelve. Mientras vuela: W A S D "
-                                 "vuelan en la dirección de la vista y de lado, las teclas asignadas a ZR y ZL (X y Z "
-                                 "de forma predeterminada) arriba y abajo, el ratón y las flechas giran, y las teclas "
-                                 "asignadas a L y R (Q y R) dividen a la mitad o duplican la velocidad. Versión 1.4.3 "
-                                 "del juego.",
-    [UI_MENU_GROUP_GAMEPLAY_TWEAKS] = "Jugabilidad",
-    [UI_MENU_GAMEPLAY_TWEAKS_ENABLED] = "Ajustes de jugabilidad",
-    [UI_MENU_GAMEPLAY_TWEAKS_ENABLED_DESC] = "Controles con la rueda del ratón para el giro y la distancia de la "
-                                             "Ultramano, el cambio de objetos y armas, y un zoom suave del mapa.",
-    [UI_MENU_GAMEPLAY_ULTRAHAND_ROTATE] = "Giro de Ultramano con rueda",
-    [UI_MENU_GAMEPLAY_ULTRAHAND_ROTATE_DESC] = "Gira directamente con la rueda del ratón los objetos sujetos con la "
-                                               "Ultramano.",
-    [UI_MENU_GAMEPLAY_ULTRAHAND_C_AXIS] = "Ultramano: eje de giro con C",
-    [UI_MENU_GAMEPLAY_ULTRAHAND_C_AXIS_DESC] = "Mantén C mientras usas la rueda para girar los objetos sujetos "
-                                               "alrededor del eje alternativo.",
-    [UI_MENU_GAMEPLAY_ROTATION_SENSITIVITY] = "Sensibilidad de giro de Ultramano",
-    [UI_MENU_GAMEPLAY_ROTATION_SENSITIVITY_DESC] = "Lo rápido que la rueda del ratón gira los objetos sujetos.",
-    [UI_MENU_GAMEPLAY_ULTRAHAND_DISTANCE] = "Distancia de Ultramano con rueda",
-    [UI_MENU_GAMEPLAY_ULTRAHAND_DISTANCE_DESC] = "Clic derecho + rueda del ratón acerca o aleja los objetos sujetos.",
-    [UI_MENU_GAMEPLAY_DISTANCE_SENSITIVITY] = "Sensibilidad de distancia de Ultramano",
-    [UI_MENU_GAMEPLAY_DISTANCE_SENSITIVITY_DESC] = "Lo rápido que la rueda del ratón cambia la distancia del objeto.",
-    [UI_MENU_GAMEPLAY_WEAPON_WHEEL] = "Elegir arma con la rueda",
-    [UI_MENU_GAMEPLAY_WEAPON_WHEEL_DESC] = "Usa la rueda del ratón mientras exploras libremente para cambiar de arma. "
-                                           "Confirma con E.",
-    [UI_MENU_GAMEPLAY_WEAPON_SENSITIVITY] = "Sensibilidad de rueda de armas",
-    [UI_MENU_GAMEPLAY_WEAPON_SENSITIVITY_DESC] = "Pasos de la rueda necesarios para pasar a la siguiente arma.",
-    [UI_MENU_GAMEPLAY_ITEM_WHEEL] = "Rueda en el menú rápido",
-    [UI_MENU_GAMEPLAY_ITEM_WHEEL_DESC] = "Usa la rueda del ratón para recorrer los objetos mientras un menú de "
-                                         "selección rápida está abierto.",
-    [UI_MENU_GAMEPLAY_ITEM_SENSITIVITY] = "Sensibilidad de rueda del menú rápido",
-    [UI_MENU_PREWARM_XLATE_DESC] = "Hilos que traducen los shaders conocidos al iniciar; Automático usa la mitad de "
-                                   "los hilos de la CPU, 16 como máximo.",
-    [UI_MENU_GPL] = "Biblioteca de pipelines gráficos",
-    [UI_MENU_GPL_DESC] = "Usa la extensión de bibliotecas de pipelines de Vulkan; desactívala si tu controlador falla "
                          "con ella.",
     [UI_MENU_ASTC] = "Descodificación de texturas ASTC",
     [UI_MENU_ASTC_DESC] = "Dónde se descodifican las texturas comprimidas ASTC.",
@@ -6428,6 +6390,34 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_MENU_CONSOLE_DESC] = "Mostrar la ventana de consola en Windows en lugar de la de carga.",
     [UI_MENU_ADDR_REPORT] = "Mapa de direcciones GPU",
     [UI_MENU_ADDR_REPORT_DESC] = "Rastrear direcciones GPU para diagnosticar fallos device lost (-4).",
+    [UI_LW_REPORT] = "Guardar informe (.zip)",
+    [UI_LW_REPORT_SAVED] = "Informe guardado",
+    [UI_MENU_BUG_REPORT] = "Guardar informe (.zip)",
+    [UI_MENU_BUG_REPORT_DESC] = "Empaqueta el registro, totk.ini, versión, hardware y nombres de mods en logs/ sin partidas ni claves.",
+    [UI_MENU_BUG_REPORT_DONE] = "Guardado",
+    [UI_CRASH_MODS_NOTE] = "(%d mod(s) activo(s) — prueba desactivarlos en totk-config → Mods.)",
+    [UI_CRASH_DEVICE_LOST_HEAD] = "Dispositivo GPU perdido (-4)",
+    [UI_CRASH_DEVICE_LOST_ADVICE] = "Actualiza el driver GPU, cierra OBS (o usa captura de ventana) y desactiva overlays y overclock.",
+    [UI_CRASH_VRAM_OOM_HEAD] = "Sin memoria de vídeo (-2)",
+    [UI_CRASH_VRAM_OOM_ADVICE] = "Activa \"Comprimir ASTC a BC3\" (astc_bc = 1) en totk-config → Avanzado, baja resolución/sombras y desactiva packs de texturas pesados.",
+    [UI_CRASH_RAM_OOM_HEAD] = "Memoria insuficiente",
+    [UI_CRASH_RAM_OOM_ADVICE] = "Cierra otros programas y configura el archivo de paginación de Windows en Automático o 16 GB+.",
+    [UI_CRASH_GPU_DRIVER_HEAD] = "Fallo en el controlador GPU",
+    [UI_CRASH_GPU_DRIVER_ADVICE] = "Actualiza el controlador GPU, borra shader-cache y pipeline-cache y desactiva overlays Vulkan.",
+    [UI_CRASH_NO_VULKAN_HEAD] = "Error al iniciar gráficos",
+    [UI_CRASH_NO_VULKAN_ADVICE] = "No hay dispositivo Vulkan 1.3 disponible. Actualiza el driver y revisa la GPU en totk-config → Pantalla.",
+    [UI_CRASH_GAME_FILES_HEAD] = "Archivos del juego faltantes o dañados",
+    [UI_CRASH_GAME_FILES_ADVICE] = "Reconstruye el juego con TotK-Setup desde un dump limpio.",
+    [UI_CRASH_MODS_HEAD] = "Error de mod o plugin",
+    [UI_CRASH_MODS_ADVICE] = "Revisa totk-config → Mods y combina mods RomFS en conflicto con TKMM.",
+    [UI_CRASH_PROFILE_BUSY_HEAD] = "El perfil ya está en uso",
+    [UI_CRASH_PROFILE_BUSY_ADVICE] = "Cierra la otra ventana de totk.exe o elige otro perfil.",
+    [UI_CRASH_SAVE_ACCESS_HEAD] = "No se pueden escribir partidas",
+    [UI_CRASH_SAVE_ACCESS_ADVICE] = "Comprueba el espacio libre, saca el juego de OneDrive/Program Files y exclúyelo del antivirus.",
+    [UI_CRASH_CPU_HEAD] = "Instrucciones de CPU no soportadas",
+    [UI_CRASH_CPU_ADVICE] = "Reconstruye el juego con TotK-Setup en este PC.",
+    [UI_CRASH_INTERNAL_HEAD] = "TotK Recomp se detuvo",
+    [UI_CRASH_INTERNAL_ADVICE] = "Tus partidas están a salvo. Pulsa \"Guardar informe (.zip)\" y adjúntalo a un issue de GitHub.",
 };
 
 // Italian
@@ -7501,6 +7491,34 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_CONSOLE_DESC] = "Mostra la console dei log su Windows al posto della finestra di caricamento.",
     [UI_MENU_ADDR_REPORT] = "Mappa indirizzi GPU",
     [UI_MENU_ADDR_REPORT_DESC] = "Traccia gli indirizzi GPU per diagnosticare crash device lost (-4).",
+    [UI_LW_REPORT] = "Salva report (.zip)",
+    [UI_LW_REPORT_SAVED] = "Report salvato",
+    [UI_MENU_BUG_REPORT] = "Salva report (.zip)",
+    [UI_MENU_BUG_REPORT_DESC] = "Raccoglie log, totk.ini, versione, hardware e nomi delle mod in logs/ senza salvataggi o chiavi.",
+    [UI_MENU_BUG_REPORT_DONE] = "Salvato",
+    [UI_CRASH_MODS_NOTE] = "(%d mod attiva/e — prova a disattivarle in totk-config → Mod.)",
+    [UI_CRASH_DEVICE_LOST_HEAD] = "Dispositivo GPU perso (-4)",
+    [UI_CRASH_DEVICE_LOST_ADVICE] = "Aggiorna i driver GPU, chiudi OBS (o usa cattura finestra) e disattiva overlay e overclock.",
+    [UI_CRASH_VRAM_OOM_HEAD] = "Memoria video esaurita (-2)",
+    [UI_CRASH_VRAM_OOM_ADVICE] = "Attiva \"Comprimi ASTC in BC3\" (astc_bc = 1) in totk-config → Avanzate, riduci risoluzione/ombre e disattiva texture pack pesanti.",
+    [UI_CRASH_RAM_OOM_HEAD] = "Memoria esaurita",
+    [UI_CRASH_RAM_OOM_ADVICE] = "Chiudi altri programmi e imposta il file di paging di Windows su Automatico o 16 GB+.",
+    [UI_CRASH_GPU_DRIVER_HEAD] = "Crash nel driver GPU",
+    [UI_CRASH_GPU_DRIVER_ADVICE] = "Aggiorna il driver GPU, elimina shader-cache e pipeline-cache e disattiva overlay Vulkan.",
+    [UI_CRASH_NO_VULKAN_HEAD] = "Errore di avvio grafica",
+    [UI_CRASH_NO_VULKAN_ADVICE] = "Nessun dispositivo Vulkan 1.3 utilizzabile. Aggiorna i driver e controlla la GPU in totk-config → Schermo.",
+    [UI_CRASH_GAME_FILES_HEAD] = "File di gioco mancanti o danneggiati",
+    [UI_CRASH_GAME_FILES_ADVICE] = "Ricostruisci il gioco con TotK-Setup da un dump pulito.",
+    [UI_CRASH_MODS_HEAD] = "Errore mod o plugin",
+    [UI_CRASH_MODS_ADVICE] = "Controlla totk-config → Mod e unisci le mod RomFS in conflitto con TKMM.",
+    [UI_CRASH_PROFILE_BUSY_HEAD] = "Profilo già in uso",
+    [UI_CRASH_PROFILE_BUSY_ADVICE] = "Chiudi l'altra finestra di totk.exe o scegli un altro profilo.",
+    [UI_CRASH_SAVE_ACCESS_HEAD] = "Impossibile salvare",
+    [UI_CRASH_SAVE_ACCESS_ADVICE] = "Controlla lo spazio su disco, sposta il gioco fuori da OneDrive/Program Files ed escludilo dall'antivirus.",
+    [UI_CRASH_CPU_HEAD] = "Istruzioni CPU non supportate",
+    [UI_CRASH_CPU_ADVICE] = "Ricostruisci il gioco con TotK-Setup su questo PC.",
+    [UI_CRASH_INTERNAL_HEAD] = "TotK Recomp si è fermato",
+    [UI_CRASH_INTERNAL_ADVICE] = "I salvataggi sono al sicuro. Premi \"Salva report (.zip)\" e allegalo a una issue su GitHub.",
 };
 
 // Dutch
@@ -8556,6 +8574,34 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
     [UI_MENU_CONSOLE_DESC] = "Toon een logconsole op Windows in plaats van het laadvenster.",
     [UI_MENU_ADDR_REPORT] = "GPU-adreskaart bij crash",
     [UI_MENU_ADDR_REPORT_DESC] = "Volg GPU-bufferadressen om device-lost (-4) crashes te diagnosticeren.",
+    [UI_LW_REPORT] = "Rapport opslaan (.zip)",
+    [UI_LW_REPORT_SAVED] = "Opgeslagen",
+    [UI_MENU_BUG_REPORT] = "Foutrapport (.zip)",
+    [UI_MENU_BUG_REPORT_DESC] = "Verpakt log, totk.ini, versie, hardware en modnamen in logs/ zonder saves of sleutels.",
+    [UI_MENU_BUG_REPORT_DONE] = "Opgeslagen",
+    [UI_CRASH_MODS_NOTE] = "(%d mod(s) actief — schakel ze uit in totk-config → Mods om te testen.)",
+    [UI_CRASH_DEVICE_LOST_HEAD] = "GPU-apparaat verloren (-4)",
+    [UI_CRASH_DEVICE_LOST_ADVICE] = "Werk het GPU-stuurprogramma bij, sluit OBS en schakel overlays en overklok uit.",
+    [UI_CRASH_VRAM_OOM_HEAD] = "Te weinig videogeheugen (-2)",
+    [UI_CRASH_VRAM_OOM_ADVICE] = "Schakel \"ASTC naar BC3 comprimeren\" (astc_bc = 1) in bij totk-config → Geavanceerd en verlaag resolutie/schaduwen.",
+    [UI_CRASH_RAM_OOM_HEAD] = "Te weinig geheugen",
+    [UI_CRASH_RAM_OOM_ADVICE] = "Sluit andere programma's en stel het Windows-wisselbestand in op Automatisch of 16 GB+.",
+    [UI_CRASH_GPU_DRIVER_HEAD] = "Crash in GPU-stuurprogramma",
+    [UI_CRASH_GPU_DRIVER_ADVICE] = "Werk het stuurprogramma bij, verwijder shader-cache en pipeline-cache en schakel Vulkan-overlays uit.",
+    [UI_CRASH_NO_VULKAN_HEAD] = "Grafische opstartfout",
+    [UI_CRASH_NO_VULKAN_ADVICE] = "Geen bruikbaar Vulkan 1.3-apparaat. Werk het stuurprogramma bij en controleer de GPU in totk-config → Scherm.",
+    [UI_CRASH_GAME_FILES_HEAD] = "Spelbestanden ontbreken of beschadigd",
+    [UI_CRASH_GAME_FILES_ADVICE] = "Bouw het spel opnieuw op met TotK-Setup vanaf een schone dump.",
+    [UI_CRASH_MODS_HEAD] = "Mod- of pluginfout",
+    [UI_CRASH_MODS_ADVICE] = "Controleer totk-config → Mods en voeg conflicterende RomFS-mods samen met TKMM.",
+    [UI_CRASH_PROFILE_BUSY_HEAD] = "Profiel al in gebruik",
+    [UI_CRASH_PROFILE_BUSY_ADVICE] = "Sluit het andere totk.exe-venster of kies een ander profiel.",
+    [UI_CRASH_SAVE_ACCESS_HEAD] = "Kan saves niet schrijven",
+    [UI_CRASH_SAVE_ACCESS_ADVICE] = "Controleer schijfruimte, verplaats uit OneDrive/Program Files en voeg antivirus-uitzondering toe.",
+    [UI_CRASH_CPU_HEAD] = "Niet-ondersteunde CPU-instructies",
+    [UI_CRASH_CPU_ADVICE] = "Bouw het spel opnieuw met TotK-Setup op deze pc.",
+    [UI_CRASH_INTERNAL_HEAD] = "TotK Recomp is gestopt",
+    [UI_CRASH_INTERNAL_ADVICE] = "Je saves zijn veilig. Klik \"Rapport opslaan (.zip)\" en voeg toe aan een GitHub-issue.",
 };
 
 // Japanese
@@ -9458,6 +9504,34 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_CONSOLE_DESC] = "Windows 起動時に読み込みウィンドウの代わりにコンソールを表示します。",
     [UI_MENU_ADDR_REPORT] = "クラッシュ時 GPU アドレス記録",
     [UI_MENU_ADDR_REPORT_DESC] = "device lost (-4) 調査用に GPU バッファアドレスを追跡します。",
+    [UI_LW_REPORT] = "レポート保存 (.zip)",
+    [UI_LW_REPORT_SAVED] = "保存しました",
+    [UI_MENU_BUG_REPORT] = "バグレポート保存 (.zip)",
+    [UI_MENU_BUG_REPORT_DESC] = "ログ、totk.ini、バージョン、環境、Mod 名を logs/ に保存します（セーブ・キー除外）。",
+    [UI_MENU_BUG_REPORT_DONE] = "保存完了",
+    [UI_CRASH_MODS_NOTE] = "（%d 個の Mod が有効です。totk-config → Mod で無効化して確認してください。）",
+    [UI_CRASH_DEVICE_LOST_HEAD] = "GPU デバイスが失われました (-4)",
+    [UI_CRASH_DEVICE_LOST_ADVICE] = "GPU ドライバを更新し、OBS やオーバーレイ、オーバークロックをオフにしてお試しください。",
+    [UI_CRASH_VRAM_OOM_HEAD] = "ビデオメモリ不足 (-2)",
+    [UI_CRASH_VRAM_OOM_ADVICE] = "totk-config → 詳細 で「ASTC を BC3 に圧縮」(astc_bc = 1) をオンにし、解像度や影を下げてください。",
+    [UI_CRASH_RAM_OOM_HEAD] = "メモリ不足",
+    [UI_CRASH_RAM_OOM_ADVICE] = "他のアプリを閉じ、Windows の仮想メモリを自動または 16 GB 以上に設定してください。",
+    [UI_CRASH_GPU_DRIVER_HEAD] = "GPU ドライバでクラッシュ",
+    [UI_CRASH_GPU_DRIVER_ADVICE] = "ドライバを更新し、shader-cache / pipeline-cache を削除し、Vulkan オーバーレイを無効にしてください。",
+    [UI_CRASH_NO_VULKAN_HEAD] = "グラフィックス起動エラー",
+    [UI_CRASH_NO_VULKAN_ADVICE] = "Vulkan 1.3 デバイスを作成できませんでした。ドライバを更新し、totk-config → 画面 を確認してください。",
+    [UI_CRASH_GAME_FILES_HEAD] = "ゲームファイルが不足または破損",
+    [UI_CRASH_GAME_FILES_ADVICE] = "正常なダンプから TotK-Setup で再構築してください。",
+    [UI_CRASH_MODS_HEAD] = "Mod またはプラグインのエラー",
+    [UI_CRASH_MODS_ADVICE] = "totk-config → Mod で確認し、競合する RomFS Mod は TKMM で統合してください。",
+    [UI_CRASH_PROFILE_BUSY_HEAD] = "プロファイルが使用中です",
+    [UI_CRASH_PROFILE_BUSY_ADVICE] = "別の totk.exe を閉じるか、別のプロファイルを選択してください。",
+    [UI_CRASH_SAVE_ACCESS_HEAD] = "セーブを書き込めません",
+    [UI_CRASH_SAVE_ACCESS_ADVICE] = "空き容量を確認し、OneDrive / Program Files 外に移動してウイルス対策の例外に追加してください。",
+    [UI_CRASH_CPU_HEAD] = "未対応の CPU 命令",
+    [UI_CRASH_CPU_ADVICE] = "この PC で TotK-Setup を使って再構築してください。",
+    [UI_CRASH_INTERNAL_HEAD] = "TotK Recomp が停止しました",
+    [UI_CRASH_INTERNAL_ADVICE] = "セーブデータは無事です。「レポート保存 (.zip)」を押して GitHub issue に添付してください。",
 };
 
 // Korean
@@ -10363,6 +10437,34 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_CONSOLE_DESC] = "Windows에서 로딩 창 대신 로그 콘솔을 표시합니다.",
     [UI_MENU_ADDR_REPORT] = "충돌 시 GPU 주소 맵",
     [UI_MENU_ADDR_REPORT_DESC] = "device lost (-4) 진단을 위해 GPU 버퍼 주소를 추적합니다.",
+    [UI_LW_REPORT] = "리포트 저장 (.zip)",
+    [UI_LW_REPORT_SAVED] = "저장됨",
+    [UI_MENU_BUG_REPORT] = "버그 리포트 저장 (.zip)",
+    [UI_MENU_BUG_REPORT_DESC] = "로그, totk.ini, 버전, 하드웨어, 모드 이름을 logs/에 저장합니다(세이브·키 제외).",
+    [UI_MENU_BUG_REPORT_DONE] = "저장됨",
+    [UI_CRASH_MODS_NOTE] = "(모드 %d개 활성 — totk-config → 모드에서 꺼서 확인하세요.)",
+    [UI_CRASH_DEVICE_LOST_HEAD] = "GPU 장치가 손실됨 (-4)",
+    [UI_CRASH_DEVICE_LOST_ADVICE] = "GPU 드라이버를 업데이트하고 OBS·오버레이·오버클럭을 꺼 보세요.",
+    [UI_CRASH_VRAM_OOM_HEAD] = "비디오 메모리 부족 (-2)",
+    [UI_CRASH_VRAM_OOM_ADVICE] = "totk-config → 고급에서 \"ASTC를 BC3로 압축\"(astc_bc = 1)을 켜고 해상도나 그림자를 낮추세요.",
+    [UI_CRASH_RAM_OOM_HEAD] = "메모리 부족",
+    [UI_CRASH_RAM_OOM_ADVICE] = "다른 프로그램을 닫고 Windows 가상 메모리를 자동 또는 16GB 이상으로 설정하세요.",
+    [UI_CRASH_GPU_DRIVER_HEAD] = "GPU 드라이버 충돌",
+    [UI_CRASH_GPU_DRIVER_ADVICE] = "드라이버를 업데이트하고 shader-cache / pipeline-cache를 삭제한 뒤 Vulkan 오버레이를 끄세요.",
+    [UI_CRASH_NO_VULKAN_HEAD] = "그래픽 시작 오류",
+    [UI_CRASH_NO_VULKAN_ADVICE] = "Vulkan 1.3 장치를 만들 수 없습니다. 드라이버 업데이트 후 totk-config → 화면을 확인하세요.",
+    [UI_CRASH_GAME_FILES_HEAD] = "게임 파일 누락 또는 손상",
+    [UI_CRASH_GAME_FILES_ADVICE] = "정상 덤프로 TotK-Setup에서 다시 빌드하세요.",
+    [UI_CRASH_MODS_HEAD] = "모드 또는 플러그인 오류",
+    [UI_CRASH_MODS_ADVICE] = "totk-config → 모드에서 확인하고, 충돌하는 RomFS 모드는 TKMM으로 병합하세요.",
+    [UI_CRASH_PROFILE_BUSY_HEAD] = "프로필이 이미 사용 중",
+    [UI_CRASH_PROFILE_BUSY_ADVICE] = "다른 totk.exe 창을 닫거나 다른 프로필을 선택하세요.",
+    [UI_CRASH_SAVE_ACCESS_HEAD] = "세이브를 쓸 수 없음",
+    [UI_CRASH_SAVE_ACCESS_ADVICE] = "디스크 공간을 확인하고 OneDrive/Program Files 밖으로 옮긴 뒤 백신 예외에 추가하세요.",
+    [UI_CRASH_CPU_HEAD] = "지원하지 않는 CPU 명령어",
+    [UI_CRASH_CPU_ADVICE] = "이 PC에서 TotK-Setup으로 다시 빌드하세요.",
+    [UI_CRASH_INTERNAL_HEAD] = "TotK Recomp가 중단됨",
+    [UI_CRASH_INTERNAL_ADVICE] = "세이브는 안전합니다. \"리포트 저장 (.zip)\"을 눌러 GitHub issue에 첨부하세요.",
 };
 
 // Vietnamese: the software keyboard and the whole menu, so the menu and the overlay read Vietnamese when the menu
@@ -11146,6 +11248,34 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
     [UI_MENU_CONSOLE_DESC] = "Hiện console log trên Windows thay cho cửa sổ tải.",
     [UI_MENU_ADDR_REPORT] = "Bản đồ địa chỉ GPU",
     [UI_MENU_ADDR_REPORT_DESC] = "Theo dõi địa chỉ bộ đệm GPU để chẩn đoán lỗi device lost (-4).",
+    [UI_LW_REPORT] = "Lưu báo cáo (.zip)",
+    [UI_LW_REPORT_SAVED] = "Đã lưu",
+    [UI_MENU_BUG_REPORT] = "Lưu báo cáo lỗi (.zip)",
+    [UI_MENU_BUG_REPORT_DESC] = "Đóng gói log, totk.ini, phiên bản, phần cứng và tên mod vào logs/ (không gồm save hoặc key).",
+    [UI_MENU_BUG_REPORT_DONE] = "Đã lưu",
+    [UI_CRASH_MODS_NOTE] = "(Đang bật %d mod — thử tắt trong totk-config → Mod.)",
+    [UI_CRASH_DEVICE_LOST_HEAD] = "Mất thiết bị GPU (-4)",
+    [UI_CRASH_DEVICE_LOST_ADVICE] = "Cập nhật driver GPU, tắt OBS hoặc dùng quay cửa sổ, và tắt overlay cùng ép xung.",
+    [UI_CRASH_VRAM_OOM_HEAD] = "Hết bộ nhớ video (-2)",
+    [UI_CRASH_VRAM_OOM_ADVICE] = "Bật \"Nén ASTC sang BC3\" (astc_bc = 1) trong totk-config → Nâng cao, giảm độ phân giải/bóng và tắt gói texture nặng.",
+    [UI_CRASH_RAM_OOM_HEAD] = "Hết bộ nhớ RAM",
+    [UI_CRASH_RAM_OOM_ADVICE] = "Đóng bớt ứng dụng và đặt bộ nhớ ảo Windows sang Tự động hoặc ít nhất 16 GB.",
+    [UI_CRASH_GPU_DRIVER_HEAD] = "Lỗi trong driver GPU",
+    [UI_CRASH_GPU_DRIVER_ADVICE] = "Cập nhật driver GPU, xóa shader-cache/pipeline-cache và tắt overlay Vulkan.",
+    [UI_CRASH_NO_VULKAN_HEAD] = "Lỗi khởi động đồ họa",
+    [UI_CRASH_NO_VULKAN_ADVICE] = "Không tạo được thiết bị Vulkan 1.3. Cập nhật driver và kiểm tra GPU trong totk-config → Màn hình.",
+    [UI_CRASH_GAME_FILES_HEAD] = "Thiếu hoặc hỏng tệp game",
+    [UI_CRASH_GAME_FILES_ADVICE] = "Dựng lại game bằng TotK-Setup từ bản dump sạch.",
+    [UI_CRASH_MODS_HEAD] = "Lỗi mod hoặc plugin",
+    [UI_CRASH_MODS_ADVICE] = "Kiểm tra totk-config → Mod và gộp mod RomFS xung đột bằng TKMM.",
+    [UI_CRASH_PROFILE_BUSY_HEAD] = "Hồ sơ đang được dùng",
+    [UI_CRASH_PROFILE_BUSY_ADVICE] = "Đóng cửa sổ totk.exe còn lại hoặc chọn hồ sơ khác.",
+    [UI_CRASH_SAVE_ACCESS_HEAD] = "Không ghi được tệp save",
+    [UI_CRASH_SAVE_ACCESS_ADVICE] = "Kiểm tra dung lượng đĩa, chuyển khỏi OneDrive/Program Files và thêm ngoại lệ diệt virus.",
+    [UI_CRASH_CPU_HEAD] = "CPU không hỗ trợ tập lệnh",
+    [UI_CRASH_CPU_ADVICE] = "Dựng lại game bằng TotK-Setup trên máy này.",
+    [UI_CRASH_INTERNAL_HEAD] = "TotK Recomp dừng đột ngột",
+    [UI_CRASH_INTERNAL_ADVICE] = "Save của bạn vẫn an toàn. Nhấn \"Lưu báo cáo (.zip)\" và đính kèm vào issue GitHub.",
 };
 
 // The rows with the software keyboard's texts and the game's own menus' (exit_buttons.c) only
