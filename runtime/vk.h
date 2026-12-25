@@ -308,9 +308,9 @@ extern int vk_mem_census_on;
 void vk_mem_bound_note(void *pool);
 #define VK_MEM_BOUND(sp) do { if (vk_mem_census_on && (sp).pool) vk_mem_bound_note((sp).pool); } while (0)
 void vk_mem_dirty_submit(void);                   // vk_sync_submit, under its lock, before the replay
-// VRAM mirror of buffer-bound pools (vk_memory.c). vk_mirror_on: TOTK_MEMORY=mirror|verify, or the
-// device class is discrete and TOTK_MEMORY is unset or auto; set at device selection. The replay (submitting thread
-// under vk_sync_submit's lock) calls:
+// VRAM mirror of buffer-bound pools (vk_memory.c). vk_mirror_on: TOTK_MEMORY=mirror|verify, or the device class is
+// discrete (or an AMD integrated GPU on native Windows with 12 GiB of memory or more) and TOTK_MEMORY is unset or auto;
+// set at device selection. The replay (submitting thread under vk_sync_submit's lock) calls:
 // - VK_MEM_USE(sp, n) at a vertex, index, uniform, storage or indirect binding of a span vk_mem_resolve returned: the
 //   pool's mirror is created on first use and sp.buffer becomes it (same offsets); a pool that stays imported keeps its
 //   buffer. n: the bytes from sp.offset the GPU may read (sp.avail when the command does not bound them), the bytes a
