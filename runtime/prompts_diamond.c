@@ -410,11 +410,14 @@ void prompts_diamond_fn_hit(uint64_t addr, uint64_t x0) {
     if (addr != layout_calculate_addr() || !__atomic_load_n(&on, __ATOMIC_ACQUIRE)) return;
     int v = __atomic_load_n(&want, __ATOMIC_ACQUIRE);
     if (v < 0 || v >= PL_VAR_COUNT) return;
+    if (!ok_at(x0, LYT_NAME + 8) || !ok_at(x0, LYT_ROOT + 8)) return;
+    if (__atomic_exchange_n(&busy, 1, __ATOMIC_ACQUIRE)) return;
     uint64_t name = rd64(x0 + LYT_NAME);
     unsigned slot = (unsigned)(x0 >> 4) & 255;
-    if (other[slot].addr == x0 && other[slot].name == name && (!other[slot].until || plat_now_ms() < other[slot].until))
+    if (other[slot].addr == x0 && other[slot].name == name && (!other[slot].until || plat_now_ms() < other[slot].until)) {
+        __atomic_store_n(&busy, 0, __ATOMIC_RELEASE);
         return;
-    if (__atomic_exchange_n(&busy, 1, __ATOMIC_ACQUIRE)) return;
+    }
     Instance *in = NULL;
     for (int i = 0; i < MAX_INSTANCES; i++)
         if (inst[i].layout == x0) in = &inst[i];
@@ -442,7 +445,8 @@ void prompts_diamond_fn_hit(uint64_t addr, uint64_t x0) {
         memcpy(in, &scratch, sizeof *in);
         rt_log("prompts: diamond: layout DoCommand_00 at %#llx, %d panes followed", (unsigned long long)x0, in->n);
     }
-    in->last_calc_ms = plat_now_ms();
+    uint64_t calc_ms = plat_now_ms();
+    in->last_calc_ms = calc_ms;
     if (v || in->touched) {
         int w = apply(in, v);
         if (w < 0) {
@@ -452,6 +456,7 @@ void prompts_diamond_fn_hit(uint64_t addr, uint64_t x0) {
                 return;
             }
             memcpy(in, &scratch, sizeof *in);
+            in->last_calc_ms = calc_ms;
             w = apply(in, v);
         }
         if (w > 0) in->touched = (v != 0) || in->touched;
