@@ -57,6 +57,7 @@ int cfg_reset(const char *const *names, int n) {
     }
     return changed;
 }
+int rt_game_version = 143;
 void rt_log(const char *fmt, ...) { (void)fmt; }
 static void opt_save_soon(void) { saves++; }
 '''

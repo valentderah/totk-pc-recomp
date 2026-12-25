@@ -24,7 +24,7 @@ The install folder (`main.c` `portable_paths()` reads this layout; it stays port
 
 ```
 <install folder>/
-  totk.exe, SDL3.dll, libopus-0.dll, totk_xlate.exe
+  totk.exe, totk-config.exe (totk-config on Linux: runs totk --config), SDL3.dll, libopus-0.dll, totk_xlate.exe
   nvngx_dlss.dll                 NVIDIA DLSS, downloaded by the setup's DLSS step when the player keeps it ticked
   amd_fidelityfx_*_vk.dll        AMD FSR 4 (loader and upscaler), downloaded by the setup's FSR step likewise
   totk.ini                       language; the other keys as commented defaults (totk.ini.example)
@@ -43,7 +43,18 @@ The install folder (`main.c` `portable_paths()` reads this layout; it stays port
 
 ## Updating the port
 
-The player runs a newer installer on the same folder. It reads `totk-install.json`, keeps `romfs/`, `exefs/`,
+The menu checks GitHub Releases once at startup through the kit's Python or the Linux AppImage
+(`runtime/ui/updates.cpp`, `installer/updates.py`). A failed automatic check stays quiet. The default channel is
+Stable. Selecting Preview in Game → Updates includes release candidates and records the choice in
+`build-cache/update-channel`. No package is downloaded until the player selects Update.
+
+The worker checks the selected tag again, verifies the asset size and SHA-256 against the GitHub release metadata,
+then starts the downloaded Setup with `--self-update DIR --wait-pid PID`. Setup waits for the game to exit before
+updating that folder. It asks for missing inputs if needed and relaunches the game on success. Windows stages Setup
+in `build-cache/update-setup`. Linux alternates two AppImage paths in `build-cache` to keep the current rebuild
+command usable while the new image downloads.
+
+The player can also run a newer installer on the same folder manually. It reads `totk-install.json`, keeps `romfs/`, `exefs/`,
 `shared-fonts/`, `profile/` and `totk.ini` after checking their hashes, replaces `build-kit/` with its own files,
 rebuilds `totk.exe` and re-prepares the shaders. The setup is an installer and updater: nothing after the install needs
 its folder. An install made by a setup before the build kit kept its temp folder in that setup's folder
@@ -280,6 +291,9 @@ bin/                  totk_xlate, hactool, ninja, libSDL3.so.0
   same reason: RADV fills its default folder in `~/.cache` up to 1 GB.
 - The window follows `LANG` for English or Russian, cancels through SIGTERM to the CLI's process group (the CLI handles
   it as Ctrl+Break on Windows) and opens the finished folder with `xdg-open`.
+- After a successful graphical install, the setup writes `totk.desktop` to the user's XDG applications directory
+  and, if selected, to the desktop reported by `xdg-user-dir DESKTOP`. Some desktops require the user to allow
+  launching the desktop file. Rebuilding for mods leaves both entries alone.
 - Requirements beyond Windows': Linux 6.7 or later (the write watch, `docs/building.md`) and glibc 2.34.
 - Building the release needs one game version extracted and lifted (`tools/extract.py`, `recomp/gen.py`, either
   version): the runtime library includes the generated `layout.h`, whose shared part (`MOD_COUNT`, `MOD_MAIN_BASE`)

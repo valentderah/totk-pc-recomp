@@ -47,15 +47,18 @@ def interp(venv):
 
 # name: (venv, needs, args, why the need is there)
 #   venv: .venv | .venv-py314 | system (the standalone base interpreter)
-#   needs: None | needs joined by '+' (exefs | exe | romfs | embed | gui | cc | ninja)
+#   needs: None | needs joined by '+' (exefs | exe | romfs | embed | gui | cc | clang | linux-user | ninja)
 #   name: the script below tests/, without .py (diff/simd is tests/diff/simd.py)
 TESTS = {
     # ---- no game files, no build ----
     'flags_check':              ('.venv', 'cc', [], 'compiles the CPU flag helpers with clang'),
     'fpform_check':             ('.venv', 'cc', [], 'compiles the FP helpers in both forms with clang'),
+    'vk_fault_report_test':     ('system', 'cc+vkheaders', ['--cc', '<cc>'], 'checks device loss with a mock driver'),
     'excl_mt':                  ('.venv', 'cc', [], 'compiles the threaded exclusive-monitor harness with clang'),
+    'profile_lock_check': ('.venv', 'cc', ['--cc', '<cc>'], 'checks profile exclusion across real OS processes'),
     'check_isa_test':           ('.venv', None, [], ''),
     'build_command_test':       ('.venv', 'ninja', [], 'checks command arguments through Ninja'),
+    'hostcheck_test':           ('.venv-py314', None, [], ''),
     'compile_budget_test':      ('.venv', None, [], ''),
     'extract_skip_base_romfs_test': ('.venv-py314', None, [], ''),
     'perf_summary_test':        ('.venv', None, [], ''),
@@ -63,25 +66,37 @@ TESTS = {
     'spin_waits_test':          ('.venv', None, [], ''),
     'prof_report_test':         ('.venv', None, [], ''),
     'worktree_test':            ('.venv', None, [], ''),
+    'quicksave_preservation_test': ('.venv', 'cc', ['--cc', '<cc>', '--out', '<out>'], 'compiles quicksave publication and recovery with injected faults'),
     'run_game_test':            ('.venv', None, [], ''),
+    'save_recovery_test':       ('system', 'clang+linux-user', [], 'checks save recovery after a partial deletion'),
     'input_binding_roundtrip_test': ('.venv', 'cc', ['--cc', '<cc>', '--out', '<out>'], 'checks the production binding reader and Controls writer'),
     'installer_test':           ('.venv-py314', None, [], ''),
     'ncz_test':                 ('.venv-py314', None, [], ''),
     'romfs_prompts_test':       ('.venv-py314', None, [], ''),
+    'prompt_completion_test': ('.venv', 'cc', ['--out', '<out>'], 'compiles production prompt scheduling and completion checks'),
     'hud_layout_test':          ('.venv-py314', None, [], ''),
     'release_linux_apprun_test': ('system', None, [], ''),
     'exefs_patches_test':       ('.venv', None, [], ''),
     'exefs_plugins_test':       ('.venv', None, [], ''),
     'lift_cache_test':          ('.venv', None, [], ''),
+    'ab_series_test':           ('.venv', None, [], ''),
     'ab_summary_test':          ('.venv', None, [], ''),
+    'steam_hidden_test':        ('.venv', 'cc', ['--cc', '<cc>'], 'checks Steam Input controller lists'),
     'settings_doc_check':       ('.venv', None, [], ''),
     'mouse_direct_check':       ('.venv', 'cc', ['--cc', '<cc>'], 'compiles its checks with clang'),
     'cheats_vm_check':          ('.venv', 'cc', ['--cc', '<cc>'], 'compiles runtime/cheats.c into a harness with clang'),
+    'cheats_tab_check':         ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the Cheats tab into a harness with clang'),
+    'mod_install_test':         ('.venv', 'cc', ['--cc', '<cc>'], 'compiles mod_zip.c and mod_install.c into a harness'),
+    'crash_report_test':        ('.venv', 'cc', ['--cc', '<cc>'], 'compiles crash_explain.c and bug_report.c into a harness'),
     'cursor_art_check':         ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the cursor with zero and pattern stack initialization'),
+    'pad_remap_test': ('.venv', 'cc', ['--cc', '<cc>'], 'checks shared gamepad bindings and persistence'),
     'romfs_shapes_check':       ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the production overlay selection helpers'),
+    'mouse_shortcut_test':      ('system', 'cc', ['--cc', '<cc>'], 'checks mouse routing for wheel and D-pad screens'),
+    'swapchain_setup_check':    ('system', 'cc', ['--cc', '<cc>'], 'checks partial swapchain setup and recovery'),
     'frame_world_check':        ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the production world-clock player walk'),
     'ipc_probe_check':          ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the IPC probe helpers with forced kernel failures'),
     'sync_ahead_check':         ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the production sync-ahead wait selection'),
+    'grass_writeback_check':    ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the grass map fence write-back with a simulated GPU'),
     'loadwin_pace':             ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the loading window into a harness'),
     'pgo_test':                 ('.venv', None, [], ''),
     'patches_v110_check':       ('.venv', 'cc', [], 'compiles synthetic patch contracts for comparison with Unicorn'),
@@ -200,6 +215,16 @@ def resolve(needs):
             p = find_cc()
             if p is None: missing.append('no clang (MSYS2 UCRT64 on Windows)')
             else: vals['<cc>'] = str(p)
+        elif need == 'clang':
+            if not shutil.which('clang'): missing.append('no clang on PATH')
+        elif need == 'linux-user':
+            if sys.platform != 'linux' or os.geteuid() == 0:
+                missing.append('needs an unprivileged Linux user for directory permissions')
+        elif need == 'vkheaders':
+            if '<cc>' not in vals: continue
+            probe = subprocess.run([vals['<cc>'], '-E', '-x', 'c', '-'], capture_output=True,
+                                   input=b'#include <vulkan/vulkan_core.h>\n#ifndef VK_EXT_device_fault\n#error old headers\n#endif\n')
+            if probe.returncode: missing.append('no Vulkan headers with VK_EXT_device_fault')
         elif need == 'ninja':
             p = MSYS_BIN / 'ninja.exe'
             if not (WIN and p.is_file()):

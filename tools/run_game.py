@@ -1,7 +1,7 @@
-"""Run a build of the game headless on a copy of the user's profile with a backed-up save and scripted input.
+"""Run a build of the game unattended on a copy of the user's profile with a backed-up save and scripted input.
 
 The user's profile (build/profile) is never written: each run copies it to <exe dir>/prof-<tag>, swaps in the save
-backup, and deletes the copy afterwards. The log records how many other totk.exe and ninja.exe processes ran, because
+backup, and deletes the copy afterwards. The log records how many other game and Ninja processes ran, because
 timings taken next to them are not comparable.
 
     python tools/run_game.py build/v143 --save <backup> --seconds 15 --tag idle --env TOTK_TRACE=perf
@@ -34,18 +34,35 @@ SLOTS = ROOT / 'build' / 'run-slots'
 GPU_LOCK = ROOT / 'build' / '.gpu-run.lock'
 LOCK_OFFSET = 1 << 16   # Windows byte-range lock sits past the holder text, so other processes can still read it
 MAX_RUNS = int(os.environ.get('TOTK_MAX_RUNS', '3'))   # more parallel runs exhaust device memory (16 GB RX 9070)
+EXE, NINJA = ('totk', 'ninja') if sys.platform == 'linux' else ('totk.exe', 'ninja.exe')
 
 
 def count(image):
+    if sys.platform == 'linux':
+        # One entry per process. Match the whole name so totk_xlate does not count as another game.
+        name = image.encode() + b'\n'
+        total = 0
+        for pid in Path('/proc').iterdir():
+            if pid.name.isdecimal():
+                try:
+                    # A zombie keeps its name until its parent reaps it, so it must not count as a running game.
+                    total += (pid / 'comm').read_bytes() == name and b'\nState:\tZ' not in (pid / 'status').read_bytes()
+                except (FileNotFoundError, ProcessLookupError, PermissionError):
+                    pass   # exited or hidden from this user
+        return total
     out = subprocess.run(['tasklist', '/FI', f'IMAGENAME eq {image}', '/NH'], capture_output=True, text=True).stdout
     return sum(line.lower().startswith(image) for line in out.splitlines())
 
 
 def busy():
-    return count('totk.exe') + count('ninja.exe')
+    return count(EXE) + count(NINJA)
 
 
-def keep_in_background(proc):
+def other_processes():
+    return f'{EXE} {count(EXE)}, {NINJA} {count(NINJA)}'
+
+
+def keep_in_background(proc, stop):
     """Push the game window behind the user's windows as soon as it appears, for builds older than
     TOTK_BACKGROUND_WINDOW."""
     user32 = ctypes.windll.user32
@@ -63,9 +80,9 @@ def keep_in_background(proc):
         return True
 
     callback = enum_proc(match)
-    while proc.poll() is None and not found:
+    while proc.poll() is None and not found and not stop.is_set():
         user32.EnumWindows(callback, 0)
-        time.sleep(0.05)
+        stop.wait(0.05)
     for hwnd in found:
         user32.SetWindowPos(hwnd, 1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)   # HWND_BOTTOM; NOSIZE | NOMOVE | NOACTIVATE
 
@@ -76,19 +93,17 @@ def take_slot():
     while True:
         for i in range(MAX_RUNS):
             f = open(SLOTS / f'slot{i}.lock', 'a+b')
-            try:
-                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            if try_lock(f, 0):
                 return f
-            except OSError:
-                f.close()
+            f.close()
         time.sleep(5)
 
 
-def try_lock(f):
+def try_lock(f, offset=LOCK_OFFSET):
     """Take an exclusive OS lock on the open file without blocking; False if another process holds it."""
     try:
         if os.name == 'nt':
-            f.seek(LOCK_OFFSET)
+            f.seek(offset)
             msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
         else:
             fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -166,11 +181,11 @@ WORLD_CLOCK = b'world clock starts'   # runtime/frame_rate.c logs it at the firs
 STUCK_RC = 124
 
 
-def watch_load(proc, log, timeout, stuck):
+def watch_load(proc, log, timeout, stuck, stop):
     """Stop the game when the log shows no world clock `timeout` seconds after launch: the run sits on the title or the
     "Load this save file?" dialog and would hold the machine and the run lock for nothing."""
     deadline, pos, tail = time.time() + timeout, 0, b''
-    while proc.poll() is None:
+    while proc.poll() is None and not stop.is_set():
         try:
             with open(log, 'rb') as r:
                 r.seek(pos)
@@ -185,7 +200,7 @@ def watch_load(proc, log, timeout, stuck):
             stuck.append(True)
             stop_process(proc)
             return
-        time.sleep(2)
+        stop.wait(2)
 
 
 def stop_process(proc):
@@ -202,7 +217,7 @@ def stop_process(proc):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument('exe_dir', type=Path, help='build directory holding totk.exe')
+    ap.add_argument('exe_dir', type=Path, help=f'build directory holding {EXE}')
     ap.add_argument('--save', help='directory name under build/save-backup; default: the profile as it is')
     ap.add_argument('--script', type=Path, default=ROOT / 'tools' / 'input' / 'load_save.txt', help='TOTK_INPUT_SCRIPT')
     ap.add_argument('--seconds', type=float, required=True,
@@ -212,8 +227,8 @@ def main():
     ap.add_argument('--shot', type=Path, help='PNG of the last frame; turns async pipeline builds off (boot.c)')
     ap.add_argument('--log', type=Path, help='default: <exe dir>/logs/<tag>.log')
     ap.add_argument('--env', action='append', default=[], metavar='KEY=VALUE', help='extra environment, repeatable')
-    ap.add_argument('--quiet', action='store_true', help='wait until no other totk.exe or ninja.exe runs (benchmarks)')
-    ap.add_argument('--show', action='store_true', help='open the window on top; by default it opens behind other windows')
+    ap.add_argument('--quiet', action='store_true', help=f'wait until no other {EXE} or {NINJA} runs (benchmarks)')
+    ap.add_argument('--show', action='store_true', help='on Windows, open the window on top instead of behind other windows')
     ap.add_argument('--load-timeout', type=float, default=150,
                     help='stop the run with rc 124 when the world clock has not started this many seconds after launch '
                          '(stuck on the title or the save dialog; a normal load takes ~30 s); 0 turns the guard off')
@@ -236,37 +251,47 @@ def main():
         profile_copy(prof, a.save)
 
         env = dict(os.environ, TOTK_ASSUME_FOCUS='1', TOTK_INPUT='none', TOTK_INPUT_SCRIPT=str(a.script.resolve()))
-        if not a.show:
+        background = os.name == 'nt' and not a.show
+        if background:
             env['TOTK_BACKGROUND_WINDOW'] = '1'
         for kv in a.env:
             k, _, v = kv.partition('=')
             env[k] = v
-        args = [str(exe_dir / 'totk.exe'), '--profile', str(prof), '--seconds', str(a.seconds)]
+        args = [str(exe_dir / EXE), '--profile', str(prof), '--seconds', str(a.seconds)]
         if a.shot:
             args += ['--shot', str(a.shot.resolve())]
         try:
             with open(log, 'w', encoding='utf-8', errors='replace') as f:
-                f.write(f'run_game: others running before: totk.exe {count("totk.exe")}, ninja.exe {count("ninja.exe")}\n')
+                f.write(f'run_game: others running before: {other_processes()}\n')
                 f.flush()
                 start = time.time()
                 proc = subprocess.Popen(args, cwd=exe_dir, env=env, stdout=f, stderr=subprocess.STDOUT)
                 stuck = []
+                stop_threads = threading.Event()
+                bg_thread = None
+                watch_thread = None
                 try:
-                    if not a.show:
-                        threading.Thread(target=keep_in_background, args=(proc,), daemon=True).start()
+                    if background:
+                        bg_thread = threading.Thread(target=keep_in_background, args=(proc, stop_threads), daemon=True)
+                        bg_thread.start()
                     if a.load_timeout > 0:
-                        threading.Thread(target=watch_load, args=(proc, log, a.load_timeout, stuck), daemon=True).start()
+                        watch_thread = threading.Thread(target=watch_load, args=(proc, log, a.load_timeout, stuck, stop_threads), daemon=True)
+                        watch_thread.start()
                     rc = proc.wait()
                 finally:
                     stop_process(proc)
+                    stop_threads.set()
+                    if watch_thread is not None:
+                        watch_thread.join(timeout=5)
+                    if bg_thread is not None:
+                        bg_thread.join(timeout=5)
                 if stuck:
                     rc = STUCK_RC
                     f.write(f'run_game: no world clock {a.load_timeout:.0f} s after launch, stopped (stuck on the title '
                             f'or the save dialog)\n')
                     print(f'run_game: {log.name}: stuck before the world clock, stopped after {a.load_timeout:.0f} s',
                           flush=True)
-                f.write(f'run_game: rc={rc} wall={time.time() - start:.0f}s; others running after: '
-                        f'totk.exe {count("totk.exe")}, ninja.exe {count("ninja.exe")}\n')
+                f.write(f'run_game: rc={rc} wall={time.time() - start:.0f}s; others running after: {other_processes()}\n')
         finally:
             shutil.rmtree(prof, ignore_errors=True)
     finally:

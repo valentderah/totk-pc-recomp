@@ -55,6 +55,10 @@
 #include "layout.h"
 #include "platform/platform.h"
 
+#if __has_include("patches.h")
+#include "patches.h"
+#endif
+
 #define STEP_SAMPLES 5
 #define STEP_MAX_S (1.0 / 15.0)    // longest step; a longer frame slows the game down
 #define STEP_RESET_S 0.25          // a gap this long (loading, a debugger) restarts the average
@@ -108,7 +112,7 @@ void frame_step_init(void) {
 
 int frame_step_realtime(void) { return step_word != NULL; }
 
-// The frame limit (menu, TOTK_FPS_LIMIT, live): 30, 60, 90, 120, 144, any whole rate from 30 to 240, or display (the
+// The frame limit (menu, TOTK_FPS_LIMIT, live): any whole rate from 30 to 240, or display (the
 // refresh rate of the window's monitor, at most 240). A higher number gives 240, the rate of the shortest step the
 // game survives (STEP_MIN_S). Unset, the older TOTK_FPS60=0 still means 30. A limit of 30 switches the set
 // fps60 off (the shipping minimum interval 2), every other limit switches it on; the controller reads its minimum
@@ -120,7 +124,7 @@ int frame_step_realtime(void) { return step_word != NULL; }
 static int fps60_set = -2;
 static unsigned limit_seen;
 static int limit_read;
-static int limit_hz = -1;   // 0: display; -1 before the first read
+static int limit_hz = -1;   // 0: display; -1 before the first read (atomic)
 
 static int limit_parse(void) {
     const char *e = cfg_get("TOTK_FPS_LIMIT"), *old = cfg_get("TOTK_FPS60");
@@ -144,8 +148,8 @@ static void frame_limit_live(void) {
     limit_read = 1;
     limit_seen = v;
     int hz = limit_parse();
-    if (hz == limit_hz) return;
-    limit_hz = hz;
+    if (hz == __atomic_load_n(&limit_hz, __ATOMIC_ACQUIRE)) return;
+    __atomic_store_n(&limit_hz, hz, __ATOMIC_RELEASE);
     if (fps60_set == -2) fps60_set = rt_patch_set("fps60");
     if (fps60_set >= 0) rt_patch_switch(fps60_set, hz != 30);
     if ((hz > 60 || hz == 0) && !step_word)
@@ -155,27 +159,65 @@ static void frame_limit_live(void) {
     else rt_log("frame rate: limit at the monitor's refresh rate (60 until the window measures it)");
 }
 
-uint64_t frame_step_cap_ns(void) {
-    frame_limit_live();
-    double hz = limit_hz ? limit_hz : gfx_window_refresh_hz();
-    if (hz < LIMIT_MIN_HZ) hz = 60;   // display rate unknown (no window yet)
+// A limit on a monitor whose rate divided by a whole number is within 1% of it (59.94 Hz, 119.88 Hz, 59.5 Hz, etc.)
+// paces at that exact rate unless the swapchain presents immediately (tearing presents do not wait for refreshes; on
+// Gamescope/Steam Deck IMMEDIATE is unavailable so vk_present_is_immediate() is 0 and locking stays active). At exactly
+// 60 against 59.94 the pacer makes one frame more than the monitor shows every 16.7 s, which mailbox drops and FIFO holds
+// as a frame of latency until its queue is full. The rate is the one Windows reports for the monitor
+// (gfx_window_win.c monitor_rate_hz, QueryDisplayConfig's rational rate). The real-time step follows the display times
+// the pacer gives (frame_step_present), so game speed stays right at 59.94 frames a second. Variable refresh and exact
+// integer multiples keep the limit. 30 on a monitor 1% below 60 Hz paces near 29.7 Hz, just under LIMIT_MIN_HZ: the
+// floors below allow the 1%.
+// Behaviour from dkb-pc-recomp 1f213ae (its vsync thread and pacer), tolerance widened to 1% for any cap matching
+// SavageWindRecomp 2c5b7c1 on_refresh (MIT), written here for the limit only.
+static double monitor_locked_hz(int limit) {
+    if (vk_present_is_immediate()) return limit;
+    double r = gfx_window_refresh_hz();
+    if (limit <= 0 || r < LIMIT_MIN_HZ || limit > r * 1.01) return limit;
+    double k = round(r / limit), m = k >= 1 ? r / k : 0;
+    if (!(k >= 1 && fabs(m - limit) < limit * 0.01)) return limit;
+    static _Atomic uint32_t said_mhz;
+    uint32_t mhz = (uint32_t)(m * 1000 + 0.5);
+    if (atomic_exchange_explicit(&said_mhz, mhz, memory_order_relaxed) != mhz && m != limit)
+        rt_log("frame rate: limit %d fps paced at %.3f Hz, the %.3f Hz monitor's rate / %.0f", limit, m, r, k);
+    return m;
+}
+
+static double pace_hz_for(int limit) {
+    double hz = limit ? monitor_locked_hz(limit) : gfx_window_refresh_hz();
+    if (hz < LIMIT_MIN_HZ * 0.99) hz = 60;   // display rate unknown (no window yet)
     if (hz > LIMIT_MAX_HZ) hz = LIMIT_MAX_HZ;
+    if (!step_word && hz > 60) hz = 60;
     // Frame generation (vk_backend.c present_pair) shows two pictures for each frame the game draws: the limit counts
     // the pictures shown and the game draws half, 30 at least (Savage Wind's framepace_period_ns, PR #1089). Only
     // while the last frame went out with a generated picture: a menu or a fade, which has none, keeps the whole limit.
     // The real-time step follows the game's presents (frame_step_present), so it is the drawn frames' interval.
-    if (gfx_frame_gen_live()) hz = hz / 2 < LIMIT_MIN_HZ ? LIMIT_MIN_HZ : hz / 2;
+    if (gfx_frame_gen_live()) hz = hz / 2 < LIMIT_MIN_HZ * 0.99 ? LIMIT_MIN_HZ : hz / 2;
+    return hz;
+}
+
+uint64_t frame_step_cap_ns(void) {
+    frame_limit_live();
+    double hz = pace_hz_for(__atomic_load_n(&limit_hz, __ATOMIC_ACQUIRE));
     return (uint64_t)(1e9 / hz + 0.5);
 }
 
 // The frame rate the limit gives, for the performance overlay: the setting, the monitor's rate for "display", 60 at
 // most without the real-time step; 0 before the first frame read the setting.
 double frame_step_limit_hz(void) {
-    int hz = limit_hz;
+    int hz = __atomic_load_n(&limit_hz, __ATOMIC_ACQUIRE);
     if (hz < 0) return 0;
     double r = hz ? hz : gfx_window_refresh_hz();
     if (r < LIMIT_MIN_HZ) r = 60;
     return !step_word && r > 60 ? 60 : r > LIMIT_MAX_HZ ? LIMIT_MAX_HZ : r;
+}
+
+// The effective frame rate the pacer holds (halved during frame generation, monitor-locked on non-immediate presents),
+// for Reflex and Anti-Lag; 0 before the first read. Computed live from atomics so it stays accurate even when
+// TOTK_REALTIME=0 or display/present/frame-gen state changes.
+double frame_step_pace_hz(void) {
+    int hz = __atomic_load_n(&limit_hz, __ATOMIC_ACQUIRE);
+    return hz < 0 ? 0.0 : pace_hz_for(hz);
 }
 
 // ---- TOTK_TRACE=perf speed lines
@@ -215,6 +257,12 @@ static int player_pos(float xyz[3]) {
     return 0;
 }
 
+#ifdef RT_PATCH_PAGE
+#define HOST_CUBEMAP_DIV (RT_PATCH_PAGE + 0xf40)
+static int cubemap_mode = -1;
+static _Atomic uint64_t cm_allowed, cm_skipped;
+#endif
+
 static void speed_report(uint64_t now, double step, int interval) {
     if (!win_t0) {
         win_t0 = now;
@@ -251,17 +299,76 @@ static void speed_report(uint64_t now, double step, int interval) {
     win_frames = 0;
     win_game = 0;
     memset(win_hist, 0, sizeof win_hist);
+#ifdef RT_PATCH_PAGE
+    if (cubemap_mode > 0) {
+        uint64_t al = atomic_exchange_explicit(&cm_allowed, 0, memory_order_relaxed);
+        uint64_t sk = atomic_exchange_explicit(&cm_skipped, 0, memory_order_relaxed);
+        if (al || sk) rt_log("cubemap_div: %llu allowed, %llu skipped", (unsigned long long)al, (unsigned long long)sk);
+    }
+#endif
 }
 
 static _Atomic int64_t world_us = -1;
 static _Atomic uint64_t game_us;   // game time stepped since the first present (frame_step_ticks)
 static uint64_t presents;
+static _Atomic uint64_t presents_cnt;
+
+#ifdef RT_PATCH_PAGE
+static void cubemap_hook(Cpu *c) {
+    if (cubemap_mode < 0) cubemap_mode = rt_knob("CUBEMAP_DIV", "0");
+    uint8_t en = 0;
+    memcpy(&en, (const void *)(uintptr_t)(c->x[8] + 0x530), 1);
+    c->x[8] = en;
+    static uint64_t last_mgr, last_pf;
+    static int64_t next_due_us = -1;
+    static int warmup_left = 180;
+    if (!en) return;
+    int64_t w = atomic_load_explicit(&world_us, memory_order_relaxed);
+    uint64_t pf = atomic_load_explicit(&presents_cnt, memory_order_relaxed);
+    uint64_t mgr = c->x[0];
+    if (w < 0 || mgr != last_mgr || (last_pf && pf > last_pf + 10)) {
+        warmup_left = w < 0 ? 180 : 48;
+        last_mgr = mgr;
+        next_due_us = -1;
+    }
+    last_pf = pf;
+    if (warmup_left > 0) warmup_left--;
+    if (!RT_KNOB_ON(cubemap_mode)) {
+        next_due_us = -1;
+        atomic_fetch_add_explicit(&cm_allowed, 1, memory_order_relaxed);
+        return;
+    }
+    if (warmup_left > 0) {
+        if (w >= 0) next_due_us = w + 33333;
+        atomic_fetch_add_explicit(&cm_allowed, 1, memory_order_relaxed);
+        return;
+    }
+    if (next_due_us < 0 || w >= next_due_us) {
+        next_due_us = next_due_us < 0 ? w + 33333 : next_due_us + 33333;
+        if (next_due_us <= w) next_due_us = w + 33333;
+        atomic_fetch_add_explicit(&cm_allowed, 1, memory_order_relaxed);
+        return;
+    }
+    uint16_t flags = 0;
+    memcpy(&flags, (const void *)(uintptr_t)(mgr + 8), 2);
+    flags &= (uint16_t)~4u;
+    memcpy((void *)(uintptr_t)(mgr + 8), &flags, 2);
+    c->x[8] = 0;
+    atomic_fetch_add_explicit(&cm_skipped, 1, memory_order_relaxed);
+}
+
+__attribute__((constructor)) static void cubemap_div_register(void) {
+    if (rt_game_version == 143) rt_register_host(HOST_CUBEMAP_DIV, cubemap_hook);
+}
+#endif
 
 int64_t frame_step_world_us(void) { return atomic_load_explicit(&world_us, memory_order_relaxed); }
+double frame_step_now_s(void) { return step_word ? step_now : 1.0 / 60; }
 uint64_t frame_step_ticks(void) { return atomic_load_explicit(&game_us, memory_order_relaxed) * 60 / 1000000; }
 
 static void world_clock(double dt, double step) {
     presents++;
+    atomic_store_explicit(&presents_cnt, presents, memory_order_relaxed);
     int64_t w = atomic_load_explicit(&world_us, memory_order_relaxed);
     if (w < 0) {
         float p[3];
@@ -276,9 +383,161 @@ static void world_clock(double dt, double step) {
     atomic_store_explicit(&world_us, w + (int64_t)(step * 1e6 + 0.5), memory_order_relaxed);
 }
 
+// TOTK_GRASS_FADE (0 or 1, live; the menu's Grass fade-in): plants of the near grass fade in from up to twice as far as the
+// game draws them, and are solid where it first would. A cell at distance v shows the share S = 1 - c + B * K / v of its
+// plants, 0 to 1, from the first one on or, in every other pair of cells of a checkerboard, from the last. With K times k
+// (patch set grassfade, page +200) it draws E = 1 - c + k * B * K / v, and the plant at the rank q (0 to 1) gets the
+// opacity (E - q) / (E - S): none where it is first drawn, all of it once q <= S. That is linear in v, over the last
+// (1 - 1 / k) of the way. Towards the edge of the grass grid k falls to 1, so no plant starts outside of it, and the draw
+// is cut to the smaller E.
+// The word: bits 0..10 the last plant drawn, 11 the cut is at the start, 12..14 the triangles of a plant (GRASS_FADE_TRIS_LO),
+// 15..20 the opacity of the plant at the cut (/ 64), 21..28 half the plants from none to solid, 29..31 the dither's phase.
+static _Atomic int grass_fading;
+static _Atomic uint32_t grass_fade_frame;   // presents, the dither's phase while a temporal upscaler blends the frames
+
+static void grass_fade_live(void) {
+    static unsigned seen;
+    static int read, set = -2;
+    atomic_fetch_add_explicit(&grass_fade_frame, 1, memory_order_relaxed);
+    unsigned v = cfg_version();
+    if (read && v == seen) return;
+    read = 1, seen = v;
+    if (set == -2) set = rt_patch_set("grassfade");
+    if (set < 0) return;
+    int on = cfg_int("TOTK_GRASS_FADE") > 0;
+    float k = on ? 2.0f : 1.0f;
+    memcpy((uint8_t *)rt_patch_page() + 200, &k, sizeof k);   // before the switch: a site that sees it on reads it
+    rt_patch_switch(set, on);
+    if (atomic_exchange_explicit(&grass_fading, on, memory_order_relaxed) != on) rt_log("grass: fade-in %s", on ? "on" : "off");
+}
+
+enum { GRASS_BLADE, GRASS_STONE, GRASS_FLOWER_LONG, GRASS_FLOWER_PETAL, GRASS_FLOWER_NORMAL, GRASS_TURF };
+#define G16(a) (*(const uint16_t *)(uintptr_t)(a))
+#define G32(a) (*(const uint32_t *)(uintptr_t)(a))
+#define G64(a) (*(const uint64_t *)(uintptr_t)(a))
+#define GF(a) (*(const float *)(uintptr_t)(a))
+// What a family's draw function knows of the draw it records. The families thin their cells by one rule, but each keeps the
+// terms of it elsewhere: the readers below collect them.
+typedef struct {
+    uint64_t grid;      // the cell grid, and the cell in it: column and row (<< 8)
+    uint32_t cell;
+    float share, c, bk; // the share drawn as the game computed it (< 0: not at hand), and S = 1 - c + bk / v
+    uint32_t tris;      // triangles of a plant
+} GrassDraw;
+
+static uint32_t grass_queue_cell(uint64_t q, uint64_t i) { return G16(q + (uint64_t)((int64_t)(int32_t)i * 4) + 12); }
+static float grass_reg(const Cpu *c, int r) {
+    float f;
+    memcpy(&f, &c->v[r], 4);
+    return f;
+}
+static float grass_scale(uint64_t model) { return GF(G64(model + 0x10) + 0x1a0); }
+
+// The family a draw call belongs to and its terms, by the call's return address: -1 for draws without a fade.
+static int grass_draw_family(uint64_t lr) {
+    switch (lr) {
+    case 0xe74bcc: return GRASS_BLADE;
+    case 0x5f77c4: return GRASS_TURF;
+    case 0xe6da3c: return GRASS_FLOWER_LONG;
+    case 0xe7225c: return GRASS_FLOWER_PETAL;
+    case 0xe6fc6c: return GRASS_FLOWER_NORMAL;
+    case 0xe6b420: case 0xe6ba98: return GRASS_STONE;
+    }
+    return -1;
+}
+static GrassDraw grass_read(const Cpu *c, int family, const uint16_t *ix, uint32_t count) {
+    uint64_t sp = c->sp;
+    switch (family) {
+    case GRASS_BLADE:   // GrassBlade0 is a triangle, GrassBlade1 two on 4 vertices
+        return (GrassDraw){G64(G64(sp + 0xc8)), grass_queue_cell(G64(sp + 0xc8), G64(sp + 0xd0)), grass_reg(c, 9), grass_reg(c, 14),
+                           grass_reg(c, 15) * grass_scale(G64(sp + 0x98)), count >= 6 && ix[3] <= ix[2] ? 2 : 1};
+    case GRASS_TURF:
+        if (G32(G64(sp + 0xa8) + 0x98) & 1) break;   // a set density, whatever the distance (likewise below)
+        return (GrassDraw){G64(G64(sp + 0xe0)), (uint32_t)c->x[20] & 0xffff, grass_reg(c, 13), 1.58823526f,
+                           grass_reg(c, 9) * grass_scale(G64(sp + 0xa8)), 1};
+    case GRASS_FLOWER_LONG:
+        if (G32(G64(sp + 0xe0) + 0x98) & 1) break;
+        return (GrassDraw){G64(G64(sp + 0x120)), (uint32_t)c->x[21] & 0xffff, grass_reg(c, 12), 1.58823526f,
+                           grass_reg(c, 9) * grass_scale(G64(sp + 0xe0)), G32(sp + 0x94) / 3};
+    case GRASS_FLOWER_PETAL:
+        if (G32(G64(sp + 0x118) + 0x98) & 1) break;
+        return (GrassDraw){G64(G64(sp + 0x110)), G32(sp + 0xac) & 0xffff, grass_reg(c, 12), 1.58823526f,
+                           grass_reg(c, 9) * grass_scale(G64(sp + 0x118)), G32(sp + 0xc4) / 3};
+    case GRASS_FLOWER_NORMAL:
+        if (G32(G64(sp + 0x118) + 0x98) & 1) break;
+        return (GrassDraw){G64(G64(sp + 0x110)), G32(sp + 0xd8) & 0xffff, grass_reg(c, 12), 1.58823526f,
+                           grass_reg(c, 9) * grass_scale(G64(sp + 0x118)), G32(sp + 0xc0) / 3};
+    case GRASS_STONE:
+        if (G32(G64(sp + 0x110) + 0x98) & 1) break;
+        return (GrassDraw){G64(G64(sp + 0x108)), grass_queue_cell(G64(sp + 0x108), G64(sp + 0x100)), -1.0f, 1.16666675f,
+                           grass_reg(c, 9) * grass_scale(G64(sp + 0x110)), 20};
+    }
+    return (GrassDraw){0};
+}
+
+// The side a cell is thinned from, as main+0xe744e8..0xe747f0 and main+0x5f6da8..0x5f7124 pick it: bit 1 of the cell's column
+// and row in the field (grid +0x24 cells wide, wrapped at +0x28 and +0x2a, from +0x30 and +0x32). A full cell does not
+// show its side in the draw.
+static uint32_t grass_side(const GrassDraw *g) {
+    uint32_t wrap = G32(g->grid + 0x24), col = g->cell & 0xff, row = g->cell >> 8;
+    col += ((int32_t)col < (int16_t)G16(g->grid + 0x28) ? wrap : 0) - G16(g->grid + 0x30);
+    row += ((int32_t)row < (int16_t)G16(g->grid + 0x2a) ? wrap : 0) - G16(g->grid + 0x32);
+    return ((col ^ row) >> 1) & 1;
+}
+
+uint32_t grass_fade_word(const Cpu *c, int *pcount, uint64_t *pix) {
+    if (!atomic_load_explicit(&grass_fading, memory_order_relaxed)) return 0;
+    int family = grass_draw_family(c->x[30] - MOD_MAIN_BASE);
+    if (family < 0 || *pcount < 3 || (int)c->x[2] != NVN_INDEX_TYPE_UNSIGNED_SHORT) return 0;
+    uint32_t count = (uint32_t)*pcount;
+    GrassDraw g = grass_read(c, family, (const uint16_t *)(uintptr_t)*pix, count);
+    if (!g.grid) return 0;
+    float k = GF(rt_patch_page() + 200);
+    float v = GF(G64(g.grid + 0x10) + 0x14ull * ((g.cell >> 8) * G32(g.grid + 8) + (g.cell & 0xff)) + 8);
+    if (!(k > 1.0f) || !(v >= 0.01f)) return 0;   // the cell the camera is in is full
+    float x = g.bk / v, drawn = fminf(1.0f - g.c + k * x, 1.0f);
+    uint32_t code = 0, per = 3 * g.tris;
+    static const uint32_t tab[2] = {GRASS_FADE_TRIS_LO, GRASS_FADE_TRIS_HI};
+    while (code < 8 && (tab[code >> 2] >> 8 * (code & 3) & 0xff) != g.tris) code++;
+    if (code == 8 || !(drawn > 0.0f) || (g.share >= 0.0f && !(fabsf(drawn - g.share) < 0.002f)) || count / per > 2048) {
+        static _Atomic int said;   // also the draws of the frame the setting changes in
+        if (!atomic_load_explicit(&said, memory_order_relaxed) && !atomic_exchange(&said, 1))
+            rt_log("grass: fade: unexpected draw of family %d left solid: count %u, %u triangles a plant, share %.4f, own %.4f, distance %.2f",
+                   family, count, g.tris, (double)g.share, (double)drawn, (double)v);
+        return 0;
+    }
+    float s = 1.0f - g.c + x;
+    if (s >= 1.0f) return 0;   // all plants are solid
+    // All plants of the cell (`all`) from those of the draw: the game rounds to whole ones, which moves no plant's rank by
+    // more than one. The rounding may also leave part of a plant at the cut, which goes
+    uint32_t plants = count / per, start = grass_side(&g);
+    if (!plants) return *pcount = 0;
+    float all = (float)plants / drawn, reach = 0.93f * 32;   // 32 cells of 1.97 m across, the camera in the middle
+    float edge = fminf(fmaxf((reach - v) / (0.25f * reach), 0.0f), 1.0f);
+    float wide = (k - 1.0f) * edge * x * all;
+    wide = wide < 2.0f ? 2.0f : wide > 510.0f ? 510.0f : 2.0f * floorf(0.5f * wide + 0.5f);
+    float end = s * all + wide, keep = floorf(fminf(end, all) + 0.5f);
+    if (keep < 1.0f) return *pcount = 0;
+    uint32_t left = (uint32_t)keep < plants ? (uint32_t)keep : plants;
+    float h = (end - (float)left + 0.5f) / wide * 64.0f;
+    uint32_t hi = h <= 0.0f ? 0 : h >= 63.0f ? 63 : (uint32_t)(h + 0.5f);
+    *pcount = (int)(left * per);
+    if (start) *pix += 2 * (uint64_t)(count - left * per);
+    uint32_t phase = vk_upscaler_running() != UPSCALER_OFF ? atomic_load_explicit(&grass_fade_frame, memory_order_relaxed) & 7 : 0;
+    return (left - 1) | start << 11 | code << 12 | hi << 15 | (uint32_t)wide / 2 << 21 | phase << 29;
+}
+#undef G16
+#undef G32
+#undef G64
+#undef GF
+
 void frame_step_present(uint64_t display_ns, int interval) {
+    grass_fade_live();
     frame_limit_live();
-    double step = 0, dt = last_ns ? (double)(display_ns - last_ns) * 1e-9 : 0;
+    // Account for the step the presented frame ran with, before publishing the next one. A reset keeps
+    // the previous step on the patch page, so timed and untimed input must both count it.
+    double game = step_word ? step_now : (interval > 0 ? interval : 1) / 60.0;
+    double dt = last_ns ? (double)(display_ns - last_ns) * 1e-9 : 0;
     if (step_word && last_ns) {
         if (dt > STEP_RESET_S || dt < 0.001) {
             sample_count = sample_next = 0;
@@ -288,17 +547,14 @@ void frame_step_present(uint64_t display_ns, int interval) {
             if (sample_count < STEP_SAMPLES) sample_count++;
             double sum = 0;
             for (unsigned i = 0; i < sample_count; i++) sum += samples[i];
-            step = sum / sample_count;
+            double step = sum / sample_count;
             if (step < STEP_MIN_S) step = STEP_MIN_S;
             step_store((float)step);
         }
     }
     last_ns = display_ns;
-    // The game clock of untimed script lines: what the game stepped this frame, the patch page's step with the
-    // real-time step (kept through a reset), whole vsyncs without it.
-    double game = step_word ? step_now : (interval > 0 ? interval : 1) / 60.0;
     atomic_store_explicit(&game_us, atomic_load_explicit(&game_us, memory_order_relaxed) + (uint64_t)(game * 1e6 + 0.5),
                           memory_order_relaxed);
-    world_clock(dt, step);
-    if (rt_trace & RT_TRACE_PERF) speed_report(display_ns, step, interval);
+    world_clock(dt, game);
+    if (rt_trace & RT_TRACE_PERF) speed_report(display_ns, game, interval);
 }
