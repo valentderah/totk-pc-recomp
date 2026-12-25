@@ -346,7 +346,7 @@ uint32_t plat_cpu_usable(void) {
 // mask, except that processors the system reserves for itself are left out instead of failing. Nothing is selected
 // on a CPU with one efficiency class, or when the affinity already leaves only P-cores or only E-cores. LAS Recomp
 // does the same for its game, render and vsync threads (runtime/platform/windows.c plat_thread_perf_core).
-// Nothing is selected either below PC_MIN_CORES physical P-cores (an i5-1235U or Core 3 100U has 2): the five bound
+// Nothing is selected either below PC_MIN_CORES physical P-cores (an i5-1235U or Core 3 100U has 2): the six bound
 // threads (perf_core_thread) and a spinning recorder would crowd two cores and their hyperthreads while the E-cores
 // stay idle, which can be slower than letting the scheduler place them.
 #define PC_MIN_CORES 4
@@ -471,6 +471,38 @@ int plat_power_full(void) {
     return SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &s, sizeof s) ? 1 : 0;
 }
 
+// Raises process priority above normal and asks Windows for a soft working-set floor so background apps cannot trim
+// active game pages out to disk (35-150 ms hitches on 8-16 GiB PCs). Hard limits stay off so the OS can still
+// reclaim under genuine memory pressure. Skipped on Wine.
+int plat_process_tune(char *why, size_t n) {
+    if (plat_is_wine()) {
+        snprintf(why, n, "Wine: process tuning skipped");
+        return 0;
+    }
+    HANDLE proc = GetCurrentProcess();
+    int prio_ok = SetPriorityClass(proc, ABOVE_NORMAL_PRIORITY_CLASS) != 0;
+    MEMORYSTATUSEX ms = {.dwLength = sizeof ms};
+    int ws_ok = 0;
+    unsigned long long min_mib = 0;
+    if (GlobalMemoryStatusEx(&ms) && ms.ullTotalPhys >= (4ull << 30)) {
+        SIZE_T min_ws = (SIZE_T)(ms.ullTotalPhys / 4);
+        if (min_ws > (4ull << 30)) min_ws = (4ull << 30);
+        SIZE_T max_ws = (SIZE_T)(ms.ullTotalPhys / 2);
+        if (max_ws > (8ull << 30)) max_ws = (8ull << 30);
+        if (max_ws <= min_ws) max_ws = min_ws + (256ull << 20);
+        ws_ok = SetProcessWorkingSetSizeEx(proc, min_ws, max_ws,
+                                           QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_DISABLE) != 0;
+        if (ws_ok) min_mib = (unsigned long long)(min_ws >> 20);
+    }
+    if (ws_ok)
+        snprintf(why, n, "priority %s, working-set soft floor %llu MiB",
+                 prio_ok ? "above normal" : "unchanged (refused)", min_mib);
+    else
+        snprintf(why, n, "priority %s, working-set soft floor refused",
+                 prio_ok ? "above normal" : "unchanged (refused)");
+    return prio_ok || ws_ok ? 1 : 0;
+}
+
 static PlatScale qpc_ns;   // set before main, so no thread reads it half written
 
 __attribute__((constructor)) static void qpc_ns_init(void) { qpc_ns = plat_scale(1000000000u, qpc_freq()); }
@@ -575,6 +607,29 @@ void plat_file_mkdir_p(const char *path) {
         }
     }
     CreateDirectoryW(tmp, NULL);
+}
+
+PlatProfileLock *plat_profile_lock(const char *dir, int *busy) {
+    *busy = 0;
+    if (!dir || !*dir) return NULL;
+    char path[WPATH];
+    wchar_t w[WPATH];
+    int n = snprintf(path, sizeof path, "%s/.totk.lock", dir);
+    if (n < 0 || n >= (int)sizeof path || !widen(path, w, WPATH)) return NULL;
+    plat_file_mkdir_p(dir);
+    HANDLE h = CreateFileW(w, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return NULL;
+    // Near INT64_MAX, beyond both EOF and the ranges of ordinary buffered reads of this empty file, so copying or
+    // hashing a live profile still works. No delete sharing:
+    // every contender must open this same file, including through a directory junction or an alternate path spelling.
+    OVERLAPPED at = {.Offset = 0xfffffffeu, .OffsetHigh = 0x7fffffffu};
+    if (!LockFileEx(h, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &at)) {
+        *busy = GetLastError() == ERROR_LOCK_VIOLATION;
+        CloseHandle(h);
+        return NULL;
+    }
+    return (PlatProfileLock *)h;
 }
 
 uint8_t *plat_file_read(const char *path, uint64_t *size) {
@@ -1074,6 +1129,10 @@ void plat_exit(int code) {
 #endif
     fflush(stdout);
     fflush(stderr);
+    // Gameplay exits with worker threads still running. ExitProcess stops them before sending DLL_PROCESS_DETACH;
+    // the validation layer can then wait forever for a lock a stopped thread held. The immediate-exit path has
+    // already flushed the game's state. Skip DLL detach when that layer is loaded, preserving the caller's status.
+    if (GetModuleHandleW(L"VkLayer_khronos_validation.dll")) TerminateProcess(GetCurrentProcess(), (UINT)code);
     ExitProcess((UINT)code);
 }
 
@@ -1661,6 +1720,16 @@ int plat_open_folder(const char *path) {
     DWORD a = GetFileAttributesW(w);
     if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY)) return free(w), 0;
     // the shell can take a while to answer: not on the caller's thread (the present path)
+    HANDLE t = CreateThread(NULL, 0, open_folder_main, w, 0, NULL);
+    if (!t) return free(w), 0;
+    CloseHandle(t);
+    return 1;
+}
+
+int plat_open_url(const char *url) {
+    if (!url || strncmp(url, "https://", 8) != 0) return 0;
+    wchar_t *w = malloc(WPATH * sizeof *w);
+    if (!w || !widen(url, w, WPATH)) return free(w), 0;
     HANDLE t = CreateThread(NULL, 0, open_folder_main, w, 0, NULL);
     if (!t) return free(w), 0;
     CloseHandle(t);

@@ -437,11 +437,17 @@ def runtime_lib(out, llvm, pgo):
              '--gen', gen, '--out', build, *(['--pgo', newest[0][1]] if newest else [])],
             env=clean_env(llvm / 'bin', out / 'bin'))
         shutil.copy2(build / 'libtotkrt.a', rt / name)
+    copy_runtime_sources(rt)
+
+
+def copy_runtime_sources(rt):
+    """Files compiled at install time on Windows and Linux, including the standalone launcher."""
     for p in sorted((ROOT / 'runtime').rglob('*')):
         if p.suffix in RUNTIME_SUFFIXES and p.is_file():
             (rt / p.relative_to(ROOT / 'runtime')).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(p, rt / p.relative_to(ROOT / 'runtime'))
-    for name in sorted(build_game.INSTALL_SIDE):   # compiled at install, so left out of libtotkrt.a
+    for name in sorted(build_game.INSTALL_SIDE | {build_game.CONFIG_SOURCE}):
+        (rt / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / 'runtime' / name, rt / name)
 
 

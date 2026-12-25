@@ -36,12 +36,12 @@ void prof_start(void);
 void prof_write(void);                          // idempotent; boot.c calls it before _exit
 uint64_t perf_begin(void);                      // start time of a wait; pair with perf_end
 void perf_end(int kind, uint64_t t0);           // counts render-thread time only
-void perf_replay(uint64_t t0);                  // replay (NVN -> Vulkan recording) time on any thread, waits inside it included
+uint64_t perf_replay(uint64_t t0);              // record and return replay time in ns, including waits during recording
 void perf_replay_thread(void);                  // the calling thread replays for the render thread: perf_end counts its waits
 void perf_main_thread(void);                    // the calling thread is the guest main thread (TOTK_PROFILE_MAIN)
 // The calling thread is one every frame goes through: on a hybrid CPU it prefers the P-cores (main.c, TOTK_PCORE);
 // the first thread of each role logs it.
-enum { PCORE_MAIN, PCORE_RENDER, PCORE_REPLAY, PCORE_RECORDER, PCORE_PRESENT, PCORE_N };
+enum { PCORE_MAIN, PCORE_RENDER, PCORE_REPLAY, PCORE_RECORDER, PCORE_PRESENT, PCORE_SNAPSHOT, PCORE_N };
 void perf_core_thread(int role);
 // Events per 60-frame window: graphics pipelines finished by the background workers, draws skipped while pending,
 // first texture uploads and re-uploads after CPU writes, draws skipped while a shader translates in the background,
@@ -264,8 +264,6 @@ void kern_run_on_guest_main(void (*fn)(Cpu *c));           // start the guest ma
 int kern_core_away(void);                                  // give the virtual core up around a blocking host wait
 void kern_core_back(int *away);
 void kern_checkpoint(void);                                // preemption point, at every SVC and indirect call
-// A preempt request is pending for the thread (Cpu.thread): its RtThread starts with the flag (kernel.c).
-static inline int kern_preempt_pending(const void *thread) { return __atomic_load_n((const int *)thread, __ATOMIC_RELAXED); }
 // Set once before guest threads start (TOTK_CORE_DIAG, TOTK_ASYNC_PREEMPT): host calls (hostfn.c) and SVCs (svc.c) count their depth in
 // the thread's second int, so the kernel knows whether a core owner runs game code at the top level.
 extern int kern_host_track;
@@ -344,6 +342,7 @@ float res_dlss_lod_bias(void);                             // TOTK_DLSS upscalin
 int res_dlss_mode(const char *mode);                       // TOTK_DLSS changed while running: new scene size
 int res_dlss_dll(void);                                    // the DLSS library is next to the executable
 int res_ffx_dlls(void);                                    // AMD's two FSR 4 libraries are (Windows; 0 elsewhere)
+int res_xess_lib(void);                                    // Intel's libxess is next to the executable (Windows; 0 elsewhere, intel/xess#71)
 enum { FNPROF_RES = 1, FNPROF_DIAMOND = 2 };
 void res_fn_hit(uint64_t addr, uint64_t x0);               // main.c fnprof_hit: catches the renderer at start
 void res_present(Cpu *c);                                  // nvnQueuePresentTexture: applies a pending scene size
@@ -360,6 +359,13 @@ void res_asked(unsigned out[2]);                           // the same before a 
 void res_fov_live(void);                                   // TOTK_FOV to the camera (set fov); on a settings change
 void res_dynres_live(void);                                // TOTK_DYNAMIC_RES to the game (set fixres); on a settings change
 // ---- code patches (patches.c) and the frame step (frame_rate.c)
+// frame_rate.c, TOTK_GRASS_FADE: how the plants of the grass draw being recorded (the caller in c) fade in, 0 for any
+// other draw. It travels in the draw's base instance to vk_pipeline.c spirv_grass_fade; *count and *indices are cut to
+// the plants that show at all, *count 0 for none.
+uint32_t grass_fade_word(const Cpu *c, int *count, uint64_t *indices);
+// The triangles of a plant a fade word may name, its 3 bit code picking a byte: 1, 2, 4, 8, 20, 3, 6, 16
+#define GRASS_FADE_TRIS_LO 0x08040201u
+#define GRASS_FADE_TRIS_HI 0x10060314u
 void rt_patches_init(void);                                // after ldr_load: switches from the environment, the patch
                                                            // page committed; logs the sets
 int rt_patch_set(const char *name);                        // index of a set of generated patches.h, -1 if absent
@@ -391,6 +397,7 @@ void frame_step_init(void);                                // after rt_patches_i
 int frame_step_realtime(void);                             // the real-time step is on: presents ignore the interval
 uint64_t frame_step_cap_ns(void);                          // with the real-time step: the shortest frame in ns
 double frame_step_limit_hz(void);                         // the frame rate the limit gives (overlay); 0 unknown
+double frame_step_pace_hz(void);                          // the pacer's effective rate (Reflex/Anti-Lag); 0 unknown
 int64_t frame_step_world_us(void);                         // game time since the loaded save's first frame, -1 before
                                                            // (TOTK_FPS_LIMIT, live)
 double frame_step_now_s(void);                             // the step the game reads now (s): the one the frame being presented ran with

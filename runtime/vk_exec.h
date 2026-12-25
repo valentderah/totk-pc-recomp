@@ -54,6 +54,7 @@ typedef struct {
 // TOTK_TRACE=gfx: replay counters of the current frame, logged and reset at each present (vk_exec_frame_log).
 typedef struct {
     uint64_t passes, draws_seen, draws, clears, copies, dispatches, submits;
+    uint64_t clears_load_op;
     uint64_t barrier_bit[8];                  // the game's Barrier calls that carry NVN barrier bit 0..7 (TOTK_TRACE=gfx)
     uint64_t barrier_merged;                  // the game's Barrier calls the open pass went on through (barrier_merge)
     uint64_t barrier_undone;                  // passes a draw then ended for a read the merge cannot order (merge_guard)
@@ -63,6 +64,7 @@ typedef struct {
     uint64_t fb_draws, fb_barriers, fb_restarts, fb_layouts;   // feedback loops: draws sampling a written target of
                                                                // their pass, in-pass barriers, pass restarts, layout
                                                                // transitions
+    uint64_t fb_first;                        // draws recorded depth first (vk_exec_draw.c depth_first)
 } VkExecFrame;
 
 // A record the scan of a chunked replay planned before an op: a contact shadow march (vk_contact.c: vk_contact_plan
@@ -165,6 +167,9 @@ typedef struct VkExec {
     void *views;                         // image views created for this command buffer (freed at its fence)
     int nviews, cap_views;
     int barrier_at;                      // recorded right after the last full barrier (-1: none yet)
+    uint32_t clear_pending;              // deferred whole-target clears: bits 0..7 colour, 8 depth, 9 stencil
+    VkClearColorValue clear_cval[8];
+    VkClearDepthStencilValue clear_dval;
 
     // Feedback loops (vk.h VkCtx.feedback, vk_exec_draw.c feedback_prepare). Learned targets are attached in
     // ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT; they stay in it across consecutive passes and go back to GENERAL at the next
@@ -177,6 +182,7 @@ typedef struct VkExec {
                                          // or the last in-pass barrier
     const void *fb_fs;                   // feedback_scan's memo: fragment shader, texture bind serial, pass serial
     uint32_t fb_serial, fb_pass, fb_sampled;
+    uint32_t fb_reads;                   // attachments the draw being recorded samples; ~0u: not scanned (depth_first)
     // barrier_merge (vk_exec.c barrier_merges): bmerge is TOTK_BARRIER_MERGE, read once when the context is reset;
     // pass_storage: a draw of the open pass may write a storage buffer or image; pass_merged: the open pass went on
     // through a game Barrier. Both are cleared by the full barrier of every pass begin (barrier_to).
@@ -208,6 +214,7 @@ typedef struct VkExec {
 
     // ---- a chunk of a scanned submission (vk_exec.c): the scan's answers, taken in op order
     int chunked;                         // records a chunk: what depends on earlier chunks comes from the scan
+    int draw_runs;                       // TOTK_DRAW_RUNS as of this submission's sequential walk (vk_exec_record)
     const VkExecUpd *upd;                // the submission's inline uniform updates
     const uint8_t *cond;                 // its RENDER_COND results (1 renders)
     const VkExecJob *jobs;               // its planned records (contact shadows, DLSS, frame generation)
@@ -227,9 +234,13 @@ typedef struct VkExec {
 void vk_exec_pass_begin(VkExec *ex);
 // Ends the open pass (no-op without one) and marks its targets GPU-written. Call before copies and dispatches.
 void vk_exec_pass_end(VkExec *ex);
+// Finish a pass that a fragment sampler must restart. The next call reopens the same targets.
+void vk_exec_feedback_end(VkExec *ex);
 // Full memory barrier (all commands, all memory); ends the open pass first. Copies and dispatches order themselves with
 // it. Skipped when nothing was recorded since the last one.
 void vk_exec_barrier(VkExec *ex);
+// After a dispatch of one workgroup outside a pass: TOTK_SPLIT_VISIBILITY ends the part when it is the visibility pass.
+void vk_exec_visibility_split(VkExec *ex, const GfxShader *cs);
 int vk_exec_barrier_merge_on(void);   // TOTK_BARRIER_MERGE, read once (vk_exec.c barrier_merges)
 // UpdateUniformBuffer overlays (vk_exec_draw.c): the copies into the real buffers that updates inside a pass left for
 // the next barrier (barrier_to records them first), and a GPU write of another kind into [addr, addr+n) of this
@@ -279,9 +290,9 @@ void vk_hdr_draw(VkExec *ex, const VkPipeInfo *info);
 // Scissor 0 clipped to the render area of the open pass; extent 0: nothing to draw.
 VkRect2D vk_exec_scissor(const VkExec *ex);
 void vk_exec_noatt_dims(const VkExec *ex, uint32_t *w, uint32_t *h);   // pass size when no attachment is set
-// 1: every target of the current pass (any 1: at least one, and not only the depth target while a colour target is
-// rendered for the first time) was rendered in the previous presented frame (per-frame targets); 0 otherwise, or when
-// the pass has none.
+// Normally every target must have been rendered last frame to skip a pending draw. With any, one suffices.
+// A recent depth alone cannot qualify new colour targets or, with pipe_icon_wait, square D32 passes
+// with two or more colour targets, nor the passes after one in the same frame that keep its depth target.
 int vk_exec_targets_recent(VkExec *ex, int any);
 // The current pass's targets with their formats, extents and the frames they were last rendered in (diagnostics).
 void vk_exec_targets_describe(VkExec *ex, char *buf, size_t cap);
@@ -317,8 +328,10 @@ void vk_c0_fill(uint8_t bank[VK_C0_BYTES], int stage, const p_bind_buf ssbo[16],
 
 // Handler hooks. vk_exec.c defines both WEAK: they stop with rt_fatal naming the op.
 // vk_exec_draw.c: OP_DRAW, OP_DRAW_IDX, OP_DISPATCH, OP_BIND_* (program, state, vattr, vstream, vbuf, ubo, ssbo, tex,
-// samp, img), OP_UPDATE_UB, OP_DRAW_IDX_IND, OP_DISPATCH_IND. payload: nvn_op_payload of the record.
-void vk_exec_op_draw(VkExec *ex, uint32_t op, const void *payload);
+// samp, img), OP_UPDATE_UB, OP_DRAW_IDX_IND, OP_DISPATCH_IND, for the record h. With run, it goes on through the
+// following records of these kinds while a rendering pass stays open (vk_exec_draw.c vk_exec_op_draw). Returns the last
+// record it handled.
+const op_hdr *vk_exec_op_draw(VkExec *ex, const op_hdr *h, int run);
 int vk_exec_bind(VkExec *ex, uint32_t op, const void *payload);   // a bind op's writes into ex; 1: VkExecDraw.bind_gen
 // The aspect a sampled view of img reads (vk_exec_draw.c get_view): stencil for a view in STENCIL depth-stencil mode.
 VkImageAspectFlags vk_exec_view_aspect(const VkTexImage *img, const view_t *v, int hv);

@@ -185,6 +185,7 @@ static const SDL_GamepadButton pad_sdl[PAD_COUNT] = {
 typedef struct { uint8_t pd[PAD_COUNT + 1]; int16_t axis[SDL_GAMEPAD_AXIS_COUNT]; } PadState;
 static PadState pad_now;
 static int pad_now_on;               // a gamepad is open and connected; under lock
+static int pad_pause;                // Windows with pad_background = 0 (sdl_start); gamepad thread only
 
 // TOTK_INPUT_SCRIPT=<file>: lines "<frame> <button> [hold]", "<frame> LSTICK|RSTICK <x> <y> [hold]", "<frame> MOUSE
 // <dx> <dy>" or "<frame> WHEEL <notches>" (+ away from the player), ORed into the real input.
@@ -456,7 +457,9 @@ static float mouse_sens_get(void) {
 // Only the keyboard is scaled: the gamepad's axes and the mouse camera sample their own values.
 static int walk_key = KEY_NONE;        // TOTK_WALK_KEY as a KEY_*, KEY_NONE = off; live (cfg_version)
 static float walk_scale = 0.51f;       // TOTK_WALK_SCALE, 0.2 to 0.9; live (cfg_version)
-static unsigned walk_seen = ~0u;
+static InputZlToggle zl_toggle;
+static int toggle_zl;
+static unsigned keyboard_options_seen = ~0u;
 
 // The ini takes the key names the Controls tab writes; a hand-written line may spell them in any case.
 static int name_matches(const char *name, const char *key) {
@@ -469,10 +472,12 @@ static int name_matches(const char *name, const char *key) {
     return *name == *key;
 }
 
-static void walk_get(void) {
+static void keyboard_options_get(void) {
     unsigned ver = cfg_version();
-    if (ver == walk_seen) return;
-    walk_seen = ver;
+    if (ver == keyboard_options_seen) return;
+    keyboard_options_seen = ver;
+    toggle_zl = cfg_bool("TOTK_TOGGLE_ZL");
+    zl_toggle.latched = 0;   // a live remap must not leave a button held
     const char *name = cfg_value("TOTK_WALK_KEY");   // "none" (the default) turns the key off
     int key = KEY_NONE;
     if (*name && !name_matches(name, "none")) {
@@ -508,6 +513,15 @@ static int input_script_mouse_recent(void) {
 
 // Selector 1 is a radial wheel, 2..4 are distinct horizontal quick lists; only a wheel retains a virtual cursor.
 // Under `lock`.
+static int mouse_shortcut(uint64_t b, int *kind) {
+    int wheel = (b & (1ull << B_L)) != 0;
+    int strip = b & (1ull << B_UP) ? 2 : b & (1ull << B_LEFT) ? 3 : b & (1ull << B_RIGHT) ? 4 : 0;
+    if (!wheel && !strip) return 0;
+    if (*kind == -2) *kind = menu_cursor_shortcut_kind();
+    if (*kind < 0) return wheel ? 1 : strip;   // menu cursor disabled: rely on the buttons alone
+    return *kind == SHORTCUT_WHEEL ? wheel : *kind == SHORTCUT_STRIP ? strip : 0;
+}
+
 static void mouse_camera(int32_t out[2], int selector) {
     static uint64_t frame = ~0ull, t0;
     static int32_t held[2];
@@ -1012,7 +1026,8 @@ static int sdl_start(void) {
     // Steam's overlay and menus take the focus while they are open, and the presses meant for them reached the game
     // too (#1462). Steam sets SteamGameId for its own games and for non-Steam shortcuts, SteamOverlayGameId with the
     // overlay. TOTK_PAD_BACKGROUND = 1 or 0 decides it either way. On Windows the game window is not SDL's, so SDL never
-    // drops events for focus there and the Steam check is left out: the hint stays as it was.
+    // drops events for focus there and the Steam check is left out: auto and 1 keep the gamepad playing, and for 0 the
+    // gamepad thread clears what it read while another program is in front (pad_main).
 #ifdef _WIN32
     int under_steam = 0;
 #else
@@ -1021,9 +1036,13 @@ static int sdl_start(void) {
 #endif
     const char *bg = cfg_value("TOTK_PAD_BACKGROUND");
     if (input_pad_background_pick(bg, under_steam)) SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
-    else
+    else {
         rt_log("input: the gamepad pauses while the window has no focus (%s)",
                strcmp(bg, "0") ? "Steam started the game; pad_background = 1 keeps it" : "pad_background = 0");
+#ifdef _WIN32
+        pad_pause = 1;   // here only for an explicit 0
+#endif
+    }
 #ifdef _WIN32
     if (!SDL_GetHint(SDL_HINT_JOYSTICK_DIRECTINPUT) && !plat_directinput_works()) {
         rt_log("input: DirectInput failed to start: controllers will use XInput without it");
@@ -1120,9 +1139,15 @@ static int32_t wheel_stick(int32_t notches, int where) {
     return dir * STICK_MAX;
 }
 
+// With shortcut keys held, scroll only the visible strip. It can also stay open after key release.
+static int scroll_strip(uint64_t b, int *kind) {
+    if (b & (1ull << B_L | 1ull << B_UP | 1ull << B_LEFT | 1ull << B_RIGHT)) return mouse_shortcut(b, kind) >= 2;
+    return menu_cursor_strip();
+}
+
 // After the keys, the gamepad and the script: where the wheel goes this poll (b holds the script's D-pad too, so a
 // scripted strip takes scripted notches). Under lock.
-static void wheel_route(uint64_t *bp, int32_t sl[2], int32_t sr[2]) {
+static void wheel_route(uint64_t *bp, int32_t sl[2], int32_t sr[2], int *kind) {
     uint64_t b = *bp;
     int32_t real = state > 0 ? ikb_wheel_take() : 0, notches = real + script_wheel;   // the script's under TOTK_INPUT=none too
     script_wheel = 0;
@@ -1131,10 +1156,7 @@ static void wheel_route(uint64_t *bp, int32_t sl[2], int32_t sr[2]) {
         __atomic_store_n(&g_kbm_last, 1, __ATOMIC_RELAXED);   // the pointer comes to a menu the wheel turns in
         rec_wheel(real);
     }
-    // A strip is its D-pad direction held with its screen open; with the menu cursor off (the screens not read,
-    // menu_cursor_shortcut -1) the buttons alone decide, as for the mouse's selectors
-    int sc = b & (1ull << B_UP | 1ull << B_LEFT | 1ull << B_RIGHT) && !(b & 1ull << B_L) ? menu_cursor_shortcut() : 0;
-    int strip = sc == -1 || sc == 1 || (sc == 0 && menu_cursor_strip());
+    int strip = scroll_strip(b, kind);
     int where = menu_cursor_map()      ? WHEEL_MAP
                 : strip                ? WHEEL_STRIP
                 : menu_cursor_camera() ? WHEEL_CAMERA
@@ -1253,6 +1275,19 @@ static int freecam_key(void) {
     return key;
 }
 
+// Live host shortcut. Invalid/absent settings keep the legacy L3+R3 behavior. Under lock.
+static int overlay_pad_enabled(void) {
+    static int read, enabled;
+    static unsigned seen;
+    unsigned v = cfg_version();
+    if (!read || seen != v) {
+        enabled = cfg_perf_overlay_pad_enabled();
+        seen = v;
+        read = 1;
+    }
+    return enabled;
+}
+
 static float trigger_unit(int16_t v) {   // 0..1 past a 5 % dead zone
     float t = v / 32767.0f;
     return t < 0.05f ? 0 : (t - 0.05f) / 0.95f;
@@ -1266,7 +1301,7 @@ static float trigger_unit(int16_t v) {   // 0..1 past a 5 % dead zone
 // input_direct_mouse_sample then keeps from the game's camera. ZL, ZR, L and R are the merged Switch buttons, so the
 // keys bound to them count. Locked, the game gets the input as it is (freecam.c: the game steers Link by the camera it
 // draws). Off for other updates and with the freecam patch set off. Under lock.
-static void freecam_gate(uint64_t *b, int32_t sl[2], int32_t sr[2], const uint8_t *sampled) {
+static void freecam_gate(uint64_t *b, int32_t sl[2], int32_t sr[2], const uint8_t *sampled, int blocked) {
     static int held, key_held, available = -1, shoulder[2];
     if (available < 0) available = freecam_available();
     uint32_t mask = available ? freecam_pad_mask() : 0, raw = 0;
@@ -1284,7 +1319,7 @@ static void freecam_gate(uint64_t *b, int32_t sl[2], int32_t sr[2], const uint8_
     else if (held) held = raw != 0;
     else if (raw == mask) {
         held = 1;
-        freecam_cycle();
+        if (!blocked) freecam_cycle();
     }
     int key = available ? freecam_key() : KEY_NONE;
     // Keyboard taps are consumed into sampled[] by this poll, so the physical bit is already up.
@@ -1292,8 +1327,15 @@ static void freecam_gate(uint64_t *b, int32_t sl[2], int32_t sr[2], const uint8_
     int key_down = 0;
     if (key > KEY_NONE && key < KEY_COUNT && ikb_foreground())
         key_down = (key >= KEY_MOUSE_L && key <= KEY_MOUSE_X2) ? ikb_down(key) : sampled[key];
-    if (key_down && !key_held) freecam_cycle();
+    if (!blocked && key_down && !key_held) freecam_cycle();
     key_held = key_down;
+    // Track shortcut edges through the menu and text entry, including their release wait. Leave their inputs
+    // intact and stop the last flight command until play resumes.
+    if (blocked) {
+        if (available && freecam_state() == FREECAM_MOVE) freecam_pad(&(FreecamPad){0});
+        shoulder[0] = shoulder[1] = 1;
+        return;
+    }
     if (available && freecam_state() == FREECAM_MOVE) {
         float lt = trigger_unit(trigger_seen[0]), rt = trigger_unit(trigger_seen[1]);
         if (*b >> B_ZL & 1) lt = 1;
@@ -1344,6 +1386,8 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
     int32_t sl[2] = {0, 0}, sr[2] = {0, 0};
     uint8_t down[KEY_COUNT] = {0};   // sampled keys for this poll; freecam_gate reads them after the tap is consumed
     plat_mutex_lock(&lock);
+    // Motion and scrolling must agree even if the guest changes screens between them.
+    int shortcut = -2;   // no shortcut screen read yet this poll
     if (!state) start();
     if (state > 0) {
         if (!psw_inited) { psw_inited = 1; prompts_switch_init(&psw, PROMPTS_PC); }
@@ -1423,9 +1467,12 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
             keyboard_items = !cap && !g_menu && !g_block && mouse_sens_get() == 0 && !gameplay_tweaks_capture_needed();
             if (keyboard_items || (cap && !g_menu && !g_block)) gameplay_tweaks_prepare_keys(down, b);
             else gameplay_tweaks_reset();
-            b |= input_map_buttons(down);
+            keyboard_options_get();
+            // Toggle only mapped keyboard/mouse input, after dialogue remapping and before merging the pad.
+            int active = toggle_zl && !pad_used && !g_menu && !g_block && (cap || keyboard_items) &&
+                         !menu_cursor_menu() && !menu_cursor_map() && !menu_cursor_dialogue() && !quicksave_busy();
+            b |= input_toggle_zl(&zl_toggle, input_map_buttons(down), active, capture);
             int32_t k[2];
-            walk_get();
             int walk = walk_key != KEY_NONE && down[walk_key];
             input_map_stick(down, 0, k);
             if (walk) k[0] = (int32_t)(k[0] * walk_scale), k[1] = (int32_t)(k[1] * walk_scale);
@@ -1433,12 +1480,8 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
             input_map_stick(down, 1, k);
             if (walk) k[0] = (int32_t)(k[0] * walk_scale), k[1] = (int32_t)(k[1] * walk_scale);
             pick(&sr[0], &sr[1], k[0], k[1]);
-            int selector = b & (1ull << B_L) ? 1 : b & (1ull << B_UP) ? 2 :
-                           b & (1ull << B_LEFT) ? 3 : b & (1ull << B_RIGHT) ? 4 : 0;
-            // Only while the wheel or a strip is on screen (menu_cursor.c reads the focused screen): L also soothes the
-            // horse and turns menu tabs, the D-pad does other things too, and then the mouse stays on the camera.
-            // Before the screens were read (the menu cursor off) the buttons alone decide, as before.
-            if (selector && menu_cursor_shortcut() == 0) selector = 0;
+            // A second key can be pressed while a shortcut is open. Keep the mouse on the visible selector.
+            int selector = mouse_shortcut(b, &shortcut);
             mouse_camera(k, selector);
             // On the map the left stick moves the cursor and the right one zooms: the mouse moves the cursor there
             // (the scroll wheel zooms, wheel_route)
@@ -1457,6 +1500,8 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
             prompts_switch_mouse(&psw, delta, now_ns);
         } else {
             prompts_switch_keys_lost(&psw);
+            zl_toggle.latched = 0;
+            zl_toggle.held = 1;   // require a release after focus returns
         }
         prompts_publish(pad_layout);
         // A press or a full-way stick on the pad wins over keys held in the same poll: the player picked it up
@@ -1473,20 +1518,20 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
     script_seen = 0;
     script_apply(&script_seen, sl, sr);
     b |= script_seen;
-    wheel_route(&b, sl, sr);
+    wheel_route(&b, sl, sr, &shortcut);
     gameplay_tweaks_apply(__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), keyboard_items || input_gameplay_active(),
                           &b, &sl[0], &sl[1], &sr[0], &sr[1]);
     rec_apply(b, sl, sr);
     // Track L3+R3 before the menu clears the buttons. A hold through menu close is not a new press.
     static int overlay_held;
-    int overlay = input_overlay_gate(&overlay_held, &b);
+    int overlay = input_overlay_pad_gate(overlay_pad_enabled(), &overlay_held, &b);
     // Minus and Plus held together (gamepad or keys) open or close the menu and never reach the game
     static int combo_held;
     int32_t st[4] = {sl[0], sl[1], sr[0], sr[1]};
     int toggle = input_menu_gate(&combo_held, menu_is_open(), &b, st);
     if (toggle || g_menu || g_block) overlay = 0;
     sl[0] = st[0], sl[1] = st[1], sr[0] = st[2], sr[1] = st[3];
-    freecam_gate(&b, sl, sr, down);   // free camera takes the pad while moving; the key reads this poll's sample (freecam.c)
+    freecam_gate(&b, sl, sr, down, toggle || g_menu || g_block);   // free camera takes the pad while moving; the key reads this poll's sample (freecam.c)
     plat_mutex_unlock(&lock);
     if (toggle) menu_toggle();
     if (overlay) menu_perf_cycle();
@@ -1868,6 +1913,10 @@ int input_motion_enabled(void) {
 // and accelerometer sample into the fusion. Without a gamepad with sensors, or with motion off (TOTK_MOTION=0, live),
 // nothing is fed and the six-axis sensor reads at rest. The game reads pad_now when it polls, so its input is at most
 // one pass old.
+// With pad_pause, and another program in front, the gamepad stays connected but is published with nothing pressed and
+// the sticks centred, and the sensors are not fed: SDL on Linux drops sensor samples then too. Rumble goes on, as SDL
+// does not stop it for focus. A button or trigger held when the game is back in front does nothing until it is
+// released, like a mouse button held as the capture begins (poll_merged).
 #define PAD_POLL_NS 2000000ull
 static void pad_main(void *arg) {
     (void)arg;
@@ -1879,6 +1928,7 @@ static void pad_main(void *arg) {
     plat_mutex_unlock(&sdl_lock);
     if (!ok) return;
     int motion = 0;
+    uint8_t held[PAD_COUNT + 1] = {0};   // input_pad_pause_gate
     for (unsigned n = 0;; n++) {
         PadState s = {0};
         float a[3], g[3];
@@ -1891,12 +1941,17 @@ static void pad_main(void *arg) {
                    SDL_GetGamepadSensorData(src, SDL_SENSOR_GYRO, g, 3);
         }
         plat_mutex_unlock(&sdl_lock);
+        int paused = pad_pause && ikb_other_program();
+        input_pad_pause_gate(paused, s.pd, held, PAD_COUNT + 1);
+        if (paused) memset(s.axis, 0, sizeof s.axis);
+        if (held[PAD_ZL]) s.axis[SDL_GAMEPAD_AXIS_LEFT_TRIGGER] = 0;   // the combos and the free camera read the axis
+        if (held[PAD_ZR]) s.axis[SDL_GAMEPAD_AXIS_RIGHT_TRIGGER] = 0;
         plat_mutex_lock(&lock);
         pad_now = s;
         pad_now_on = on;
         motion = motion_want;
         plat_mutex_unlock(&lock);
-        if (have && input_motion_enabled()) {
+        if (have && !paused && input_motion_enabled()) {
             double acc[3], gyro[3];
             input_motion_axes(a, g, acc, gyro);
             motion_feed(motion_global(), acc, gyro, kern_now_ns());

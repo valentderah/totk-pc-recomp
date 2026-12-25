@@ -267,12 +267,15 @@ A change to the mods' ExeFS patches
 `.venv\Scripts\python tests\exefs_patches_test.py`, which makes its own modules and runs `gen.py` on one with a jump
 table (no game files), and `totk.exe --probe-mods`. A change to the cheat VM or the cheat opcode tables
 (`runtime/cheats.c`, `tools/cheats.py`) passes `.venv\Scripts\python tests\cheats_vm_check.py`, which runs both on
-cheats of its own with clang from PATH (`--cc` names another). A change to what a generated chunk depends on, or to
+cheats of its own with clang from PATH (`--cc` names another); one to the Cheats tab
+(`runtime/ui/cheats_tab.cpp`) passes `tests\cheats_tab_check.py` the same way. A change to what a generated chunk depends on, or to
 the lift cache of `recomp/gen.py` (`<mod>/lift_cache.json`), passes `.venv\Scripts\python tests\lift_cache_test.py`,
 which lifts a module it makes itself with and without the cache and compares the output (no game files); a new input
 of the chunk text goes into `chunk_key` with a case there. On game files, a lift with the cache into a used output
 folder and a `--no-cache` lift into an empty one give the same files apart from `manifest.json` and
-`lift_cache.json`.
+`lift_cache.json`. A change to the `poll` lines of a patch table, to their lift in `recomp/gen.py` or to `rt_loop_poll`
+(`runtime/cpu.h`) passes `.venv\Scripts\python tests\loop_poll_test.py`, which lifts a small loop of its own and runs it
+with and without a pending preempt request (no game files; clang from PATH, `CC` names another).
 
 The lifter (`recomp/`) and the CPU headers (`runtime/cpu.h`, `runtime/simd.h`) are checked against Unicorn. Every lifter
 change passes these, all run with `.venv`:

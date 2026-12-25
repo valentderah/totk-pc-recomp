@@ -12,8 +12,9 @@
 
 // Required (device choice fails without them): Vulkan 1.3; VK_KHR_swapchain, VK_KHR_push_descriptor,
 // VK_EXT_depth_clip_control; features timelineSemaphore, dynamicRendering,
-// synchronization2, shaderStorageImageWriteWithoutFormat, depthClipControl, shaderInt64, samplerAnisotropy,
-// independentBlend, geometryShader, textureCompressionBC.
+// synchronization2, shaderStorageImageWriteWithoutFormat, depthClipControl, samplerAnisotropy,
+// independentBlend, geometryShader, textureCompressionBC. shaderInt64 is not among them: neither the shader translator
+// nor runtime/shaders emits 64-bit integers, and some Intel GPUs lack it (Ice Lake's Iris Plus on Windows).
 // Optional (flag set in VkCtx when enabled): the has_* members.
 typedef struct VkCtx {
     VkInstance instance;
@@ -46,6 +47,7 @@ typedef struct VkCtx {
     // (attachable images get feedback usage, a by-region barrier inside the pass); else (or TOTK_FEEDBACK=restart)
     // VK_FEEDBACK_RESTART (the pass ends and restarts behind the full barrier).
     int feedback;                           // VK_FEEDBACK_*
+    int feedback_bounds;                    // TOTK_FEEDBACK_BOUNDS after the device checks (vk_device.c), 0 off
     int has_external_memory_host;           // VK_EXT_external_memory_host; without it CPU-visible pools get shadow
                                             // storage (vk_memory.c mirror_mode), as under Wine
     uint32_t min_imported_host_alignment;   // VK_EXT_external_memory_host
@@ -53,6 +55,8 @@ typedef struct VkCtx {
     int device_index;                       // index in vkEnumeratePhysicalDevices
 } VkCtx;
 enum { VK_FEEDBACK_OFF, VK_FEEDBACK_RESTART, VK_FEEDBACK_LAYOUT };
+// VkCtx.feedback_bounds beside rt_knob's 0, 1 and 2 (ab).
+enum { VK_BOUNDS_CHECK = 3, VK_BOUNDS_FORCE = 4 };
 
 // vk_caps.c: fallbacks for GPUs other than the RX 9070, decided at device creation.
 typedef struct {
@@ -87,6 +91,10 @@ int vk_caps_gpl(const VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT *f,
 void vk_caps_init(VkCtx *c);                          // after it: pretend limits, fallbacks, the boot report
 
 VkCtx *vk_ctx(void);                        // NULL until vk_init() succeeded
+// The instance and physical device before vk_ctx() exists: the upscalers' required-extension and required-feature
+// queries run while the device is being made (vk_xess.c), after create_instance and pick_device.
+VkInstance vk_instance(void);
+VkPhysicalDevice vk_phys(void);
 int vk_init(void);                          // idempotent; 1 on success, 0 on failure (reason logged with rt_log)
 void vk_shutdown(void);
 int vk_selftest(void);                      // 0 on success
@@ -161,6 +169,14 @@ void vk_present_blit(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int
 // src), then of src, both left waiting, oldest first; each vk_present_flip presents one. 0: gen was not blitted (src
 // went alone, one flip).
 int vk_present_blit_pair(VkImage gen, VkFormat gen_fmt, VkImage src, VkFormat fmt, int w, int h, const int crop[4]);
+// Tagged variants for asynchronous flip pacing (TOTK_FG_ASYNC_FLIP): blits append to the flip ring without flushing
+// earlier frames' waiting flips, and vk_present_flip_tag pops only the matching tag so a swapchain rebuild never
+// leaves a stale flip popping a newer frame's image.
+void vk_present_blit_tag(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4], uint64_t tag);
+int vk_present_blit_pair_tag(VkImage gen, VkFormat gen_fmt, VkImage src, VkFormat fmt, int w, int h, const int crop[4],
+                             uint64_t tag0, uint64_t tag1);
+void vk_present_flip_tag(uint64_t tag);
+int vk_present_can_async_flip(void);
 // FSR 1 on the present (vk_fsr.c): records EASU (+ RCAS) of src's crop rectangle {x, y, w, h} into the rectangle out
 // {x, y, w, h} of dst, a swapchain image in TRANSFER_DST; src is in GENERAL and fmt its format. 0 = nothing recorded
 // (the setting says bilinear, no upscale is needed, or FSR is not available): the caller blits.
@@ -292,9 +308,9 @@ extern int vk_mem_census_on;
 void vk_mem_bound_note(void *pool);
 #define VK_MEM_BOUND(sp) do { if (vk_mem_census_on && (sp).pool) vk_mem_bound_note((sp).pool); } while (0)
 void vk_mem_dirty_submit(void);                   // vk_sync_submit, under its lock, before the replay
-// VRAM mirror of buffer-bound pools (vk_memory.c). vk_mirror_on: TOTK_MEMORY=mirror|verify, or the
-// device class is discrete and TOTK_MEMORY is unset or auto; set at device selection. The replay (submitting thread
-// under vk_sync_submit's lock) calls:
+// VRAM mirror of buffer-bound pools (vk_memory.c). vk_mirror_on: TOTK_MEMORY=mirror|verify, or the device class is
+// discrete (or an AMD integrated GPU on native Windows with 12 GiB of memory or more) and TOTK_MEMORY is unset or auto;
+// set at device selection. The replay (submitting thread under vk_sync_submit's lock) calls:
 // - VK_MEM_USE(sp, n) at a vertex, index, uniform, storage or indirect binding of a span vk_mem_resolve returned: the
 //   pool's mirror is created on first use and sp.buffer becomes it (same offsets); a pool that stays imported keeps its
 //   buffer. n: the bytes from sp.offset the GPU may read (sp.avail when the command does not bound them), the bytes a
@@ -337,6 +353,9 @@ void vk_mem_gpu_wrote(const VkMemSpan *sp, uint64_t size);
 void vk_mem_gpu_wrote_shader(const VkMemSpan *sp, uint64_t size);
 // Uniform blocks as of the submit call (vk_usnap.c): vk_exec_record copies the uniform ranges a submission binds before
 // it records, ubo bindings take the copy (0: not copied, bind memory), GPU writes of the replay drop the copies they touch.
+// The sequential replay prepares the VRAM mirrors and the snapshot together (TOTK_USNAP_WORKER: on two threads); chunked
+// replay prepares the mirrors itself and calls vk_usnap_begin for the snapshot alone.
+void vk_usnap_prepare(const uint64_t *handles, int n, uint64_t fence);
 void vk_usnap_begin(const uint64_t *handles, int n, uint64_t fence);
 void vk_usnap_end(uint64_t fence);
 // at: the copies dropped at or before it are not found (vk_usnap_drop_at); UINT32_MAX outside a chunked replay.
@@ -365,6 +384,8 @@ void vk_drawplan_check_log(void);   // vk_exec_draw.c: the TOTK_DRAWPLAN_CHECK c
 // vk_mem_resolve's cache by pool range and region instead of by page, the replay's paired shader lookups and memo
 // prefetches, the pipeline's copies of its bindings' reflection entries and set ranges.
 extern int vk_drawrest;
+// The snapshot's host copy of [addr, addr+n) when bound is exactly its descriptor (TOTK_FEEDBACK_BOUNDS), else NULL.
+const float *vk_usnap_bound_floats(uint64_t addr, uint64_t n, const VkDescriptorBufferInfo *bound);
 const uint8_t *vk_usnap_bytes(uint64_t addr, uint64_t n);   // the copy of [addr, addr+n) as of the submit, NULL: none
 void vk_usnap_drop(uint64_t addr, uint64_t n);   // the replay makes the GPU write [addr, addr+n) of guest memory
 void vk_usnap_drop_ub(uint64_t addr, uint64_t n);   // the same by an UpdateUniformBuffer outside a chunked replay
@@ -573,6 +594,9 @@ void vk_deswz_release(void);            // vk_device.c, before the device goes
 // 1 when sp (from vk_mem_resolve) is an imported pool's buffer over guest memory itself, so a GPU read in a submission
 // sees every CPU write made before the submit; 0 for device memory and shadow storage (synced after the upload batch).
 int vk_mem_span_live(const VkMemSpan *sp);
+// The mirror submission serial of a synced mirror over a CPU-written vertex or index range; 0 when its bytes cannot be
+// trusted (vk_memory.c vk_mem_geometry_source).
+uint32_t vk_mem_geometry_source(void *pool, VkBuffer buf, uint64_t off, uint64_t addr, uint64_t size);
 // vk_sync.c, when it starts recording the submission that will signal ctx->timeline with this value: objects destroyed
 // from then on are freed once the timeline reaches it.
 void vk_mem_note_fence(uint64_t timeline_value);
@@ -729,6 +753,8 @@ void rt_write_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h)
 // ---- submission, synchronisation, completion (vk_sync.c, vk_backend.c)
 // Fence values are ctx->timeline values: each submission signals the next one, in submit order. A value counts as done
 // once the GPU reached it and the completion thread ran its side effects. Guest or host threads.
+int vk_sync_feedback_bounds(void);          // TOTK_FEEDBACK_BOUNDS for the submission being recorded: 0 off, 3 check
+void vk_sync_feedback_draws(uint64_t n);    // feedback draws of the submission just recorded, for the timing decision
 void vk_sync_start(void);                  // vk_init (fatal without a device) and the completion thread; idempotent
 uint64_t vk_sync_submit(const uint64_t *handles, int n);   // records with vk_exec_record, submits; returns the value
 uint64_t vk_sync_reserve(void);            // asynchronous replay: the value the next queued submission signals
@@ -790,7 +816,7 @@ void vk_sync_part(VkCommandBuffer cb, int pair);
 // GPU time of a part recorded on another thread (vk_sync.c "GPU time"): the start timestamp after vkBeginCommandBuffer,
 // the pair or -1; the end before vkEndCommandBuffer.
 int vk_sync_ts_open(VkCommandBuffer cb);
-void vk_sync_ts_close(VkCommandBuffer cb, int pair, uint64_t fence);
+void vk_sync_ts_close(VkCommandBuffer cb, int pair);
 // Runs fn(arg) on the completion thread once fence is done on the GPU (event writes, counter reports, sync state).
 // Callbacks run in the order they were added, after those of earlier values; a value already done runs at once there.
 void vk_completion_add(uint64_t fence, void (*fn)(void *), void *arg);
@@ -836,6 +862,7 @@ typedef struct VkPipeState {
                                            // (OP_PRIM_RESTART, set by op_draw_idx); dynamic state only
     uint8_t feedback;                      // the fragment shader samples an attachment of the pass in the feedback
                                            // layout: 1 colour, 2 depth/stencil (VK_PIPELINE_CREATE_*_FEEDBACK_LOOP_BIT_EXT)
+    uint8_t grass_fade;                    // the draw's base instance is a fade word (vk_pipeline.c spirv_grass_fade)
     blend_st blend[8];                    // OP_BIND_STATE kind 0, indexed by blend_st.target
     color_st color;                        // kinds 1-5
     chmask_st chmask;
@@ -864,7 +891,7 @@ typedef struct {
     // instead of from the shader's reflection elsewhere in memory, a dependent load per binding of every draw.
     GfxShaderRes rc;
 } VkPipeBinding;
-typedef struct {
+typedef struct VkPipeInfo {
     VkPipeline pipeline;                   // VK_NULL_HANDLE when creation failed
     VkPipelineLayout layout;
     VkDescriptorSetLayout set_layout;      // set 0
@@ -874,7 +901,7 @@ typedef struct {
     const VkPipeBinding *bindings;
     uint32_t vs_inputs;                    // Locations the vertex shader reads
     // Independent layouts (vk_caps.gpl): set 0 holds the vertex stage's bindings, set 1 the fragment stage's; bindings
-    // are ordered by set. One of the two sets at most is a push set. n_sets 1: everything in set 0 (TOTK_GPL=0, compute).
+    // are ordered by set. One of the two sets at most is a push set. n_sets 1: everything in set 0 (TOTK_GPL=0, TOTK_GPL_PUSH or compute).
     VkDescriptorSetLayout set_layout1;
     int push1;
     uint32_t n_sets;
@@ -887,7 +914,17 @@ typedef struct {
     // Bit i: binding i (of the first 32) is a sampled texture whose descriptor tex_info looks up in its memo
     // (vk_exec_draw.c bind_resources fetches those memo entries ahead), filled with the pipeline.
     uint32_t tex_mask;
+    // TOTK_GPL_PUSH: the finished pipeline when its build took the single-push-set layout, with that layout's own
+    // binding plan; NULL until then. Published once (vk_pipeline.c build_optimized); both records live until shutdown.
+    const struct VkPipeInfo *packed;
 } VkPipeInfo;
+// The pipeline to bind for *info, switching *info to the finished single-push-set build once it is published, so the
+// handle, layout and descriptor plan a draw uses always belong together.
+static inline VkPipeline vk_pipe_current(const VkPipeInfo **info) {
+    const VkPipeInfo *packed = __atomic_load_n(&(*info)->packed, __ATOMIC_ACQUIRE);
+    if (packed) *info = packed;
+    return __atomic_load_n(&(*info)->pipeline, __ATOMIC_ACQUIRE);
+}
 // One descriptor of the packed array a descriptor update template reads (VkPipeInfo.tpl), 24 bytes for every type; the
 // bytes a type leaves unused are zero, so equal descriptors compare equal byte for byte.
 typedef union { VkDescriptorImageInfo image; VkDescriptorBufferInfo buffer; VkBufferView view; uint64_t w[3]; } VkDescSlot;
@@ -937,6 +974,7 @@ int vk_pipeline_vertex_input_dynamic(void);    // 1: vertex input is VK_EXT_vert
 void vk_pipeline_answers(const VkPipeState *s, GfxShaderAnswers *vs, GfxShaderAnswers *fs);
 int vk_pipeline_tex_type(int nvn_target);      // NVN_TEXTURE_TARGET_* -> GFX_TEX_* (GfxShaderAnswers.tex_type)
 uint32_t vk_pipeline_target_wmask(const VkPipeState *s, int i);   // colour write mask of target i the pipeline uses
+int vk_pipeline_depth_first(VkCommandBuffer cb, const VkPipeState *s, int step);   // a draw's states, depth first
 // The sign of the depth bias a volume mask draw gets (vk_pipeline.c, see there), -1 toward smaller depth, 1 toward
 // larger, 0 for any other draw. vk_pipeline_set_dynamic enables the bias for it; vk_exec_draw.c prepare_draw decides it
 // where the draw's state changes and record_fixed sets the values, VOLUME_BIAS_UNITS and VOLUME_BIAS_SLOPE times the

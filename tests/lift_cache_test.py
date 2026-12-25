@@ -184,6 +184,17 @@ class LiftCache(unittest.TestCase):
         self.assertIn(f'X(0, "main", {H:#x}, 1, 2)', header())
         self.assert_like_fresh(patch_file(MOV_W8_300, MOV_W8_200, ordered=True, cheat=MOV_W8_200))
 
+    def test_loop_poll_is_in_the_key(self):
+        plain = patch_file(MOV_W8_200)
+        poll = plain + '\npoll main 48 c\n'
+        self.gen(plain)
+        self.assertEqual(self.gen(poll)['chunks_reused'], 2)
+        self.assertIn('rt_loop_poll(c->thread)', self.chunk(0).read_text())
+        self.assert_like_fresh(poll)
+        self.assertEqual(self.gen(patch_file(MOV_W8_200, spin=True))['chunks_reused'], 2)
+        self.assertIn('rt_spin_gate', self.chunk(0).read_text())
+        self.assertNotIn('rt_loop_poll', self.chunk(0).read_text())
+
     def test_spin_wait_is_in_the_key(self):
         self.gen(patch_file(MOV_W8_200))
         self.assertEqual(self.gen(patch_file(MOV_W8_200, spin=True))['chunks_reused'], 2)
