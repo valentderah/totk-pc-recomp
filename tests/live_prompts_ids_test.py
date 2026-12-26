@@ -84,6 +84,22 @@ class LivePromptsIdsTest(unittest.TestCase):
         want = ', '.join('0x%04X' % g[s] for s in '×○□△')
         self.assertIn('ps[4] = {%s}' % want, src)
 
+    def test_release_and_setup_carry_the_tools_the_live_folder_loads(self):
+        # make_romfs_patches.py --prompts live loads these by name from its own folder: a packaged setup without them
+        # stops, the old live folder is removed first, and the key must change when the art does
+        src = (ROOT / 'tools' / 'make_romfs_patches.py').read_text(encoding='utf-8')
+        loaded = re.search(r"for name in \(([^)]*)\):\s*spec = importlib\.util\.spec_from_file_location\(name, "
+                           r"Path\(__file__\)\.with_name\(name \+ '\.py'\)\)", src)
+        self.assertIsNotNone(loaded, 'the live tools are no longer loaded by name')
+        names = re.findall(r"'(\w+)'", loaded.group(1))
+        self.assertEqual(len(names), 4)
+        release = (ROOT / 'tools' / 'make_release.py').read_text(encoding='utf-8')
+        steps = (ROOT / 'installer' / 'steps.py').read_text(encoding='utf-8')
+        for name in names:
+            with self.subTest(tool=name):
+                self.assertIn("'%s.py'" % name, release.split('TOOLS_FILES = ')[1].split(']')[0])
+                self.assertIn("'%s.py'" % name, steps.split('LIVE_PROMPT_TOOLS = ')[1].split(')')[0])
+
     def test_variants_follow_live_styles(self):
         variants = runtime_variants()
         count = variants.pop('COUNT')

@@ -1814,10 +1814,12 @@ class PcPrompts(Step):
     again and leaves the shaders alone. The shaped romfs-patches-pc-<w>x<h> and -live-<w>x<h> are the Shapes step's,
     which follows this key. Optional like the Xbox prompts: a failure warns, and the game keeps the Switch prompts."""
     id = 'pc_prompts'
+    LIVE_PROMPT_TOOLS = ('controller_art.py', 'astc_encode.py', 'controls_page.py', 'action_guide.py')
 
     def key(self, ctx):
         layout = ctx.layout
-        tools = [layout.tools / n for n in ('make_romfs_patches.py', 'ultrawide_layout.py', 'button_icons.py')]
+        tools = [layout.tools / n for n in ('make_romfs_patches.py', 'ultrawide_layout.py', 'button_icons.py',
+                                            *self.LIVE_PROMPT_TOOLS)]
         live = ('live',) if 'live' in pc_prompt_styles(ctx) else ()
         return fingerprint('pc-prompts-1', ctx.keys['extract'], *tools, bind_lines(ctx.dest), *live)
 
