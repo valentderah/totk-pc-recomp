@@ -1511,10 +1511,10 @@ static int preset_value(void) {
 // skips), one that moves on its own drags a faint copy of itself through DLSS's history; the bias mask makes DLSS take
 // less of the history there, at the cost of some of its anti-aliasing on those pixels.
 static float char_bias(void) {
-    if (D.fsr == UPSCALER_FSR4) return 0.0f;
+    if (D.fsr && D.fsr != UPSCALER_FSR3) return 0.0f;
     // FSR 3.1 takes the same image as a reactive mask. Its strength is independent of DLSS.
-    const char *v = cfg_get(D.fsr ? "TOTK_FSR3_CHAR_MASK" : "TOTK_DLSS_CHAR_MASK");
-    long n = v && *v ? strtol(v, NULL, 10) : (D.fsr ? 0 : 65);
+    const char *v = cfg_get(D.fsr == UPSCALER_FSR3 ? "TOTK_FSR3_CHAR_MASK" : "TOTK_DLSS_CHAR_MASK");
+    long n = v && *v ? strtol(v, NULL, 10) : (D.fsr == UPSCALER_FSR3 ? 0 : 65);
     return n <= 0 ? 0.0f : n >= 100 ? 1.0f : (float)n / 100.0f;
 }
 
