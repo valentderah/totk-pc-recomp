@@ -128,6 +128,19 @@ static const GfxShader *translate(const Entry *e, int *err) {
     return s;
 }
 
+// Claim a fresh cache before translating. A previous process with the same PID may have left files behind.
+static int make_probe_dir(char *dir, size_t cap) {
+    char tmp[PLAT_PATH_MAX];
+    if (!plat_temp_dir(tmp, sizeof tmp)) strcpy(tmp, ".");
+    for (int i = 0; i < 32; i++) {
+        int n = snprintf(dir, cap, "%s/totk-shader-probe-%u-%d", tmp, plat_process_id(), i);
+        if (n < 0 || (size_t)n >= cap) return 0;
+        int err = plat_fs_mkdir(dir);
+        if (err != PLAT_FS_EXISTS) return err == PLAT_FS_OK;
+    }
+    return 0;
+}
+
 static int remove_entry(const char *name, int kind, uint64_t size, void *dir) {
     (void)size;
     char f[PLAT_PATH_MAX * 2];
@@ -136,9 +149,16 @@ static int remove_entry(const char *name, int kind, uint64_t size, void *dir) {
     return 1;
 }
 
-static void remove_dir(const char *dir) {
+static int remove_dir(const char *dir) {
+    // The translator stores its inputs one level below the SPIR-V files. Never descend into links.
+    char inputs[PLAT_PATH_MAX + 4];
+    snprintf(inputs, sizeof inputs, "%s/in", dir);
+    if (plat_fs_kind(inputs) == PLAT_FS_DIR) {
+        plat_fs_list(inputs, remove_entry, inputs);
+        plat_fs_rmdir(inputs);
+    }
     plat_fs_list(dir, remove_entry, (void *)dir);
-    plat_fs_rmdir(dir);
+    return plat_fs_rmdir(dir) == PLAT_FS_OK;
 }
 
 #define FAIL_IF(cond, ...) do { if (cond) { printf("probe-shader: FAILED: " __VA_ARGS__); printf("\n"); remove_dir(dir); return 1; } } while (0)
@@ -157,10 +177,8 @@ int probe_shader(void) {
     CHECK(count == WANT, "only %d census shaders usable", count);
 
     char dir[PLAT_PATH_MAX];
-    char tmp[PLAT_PATH_MAX];
-    if (!plat_temp_dir(tmp, sizeof tmp)) strcpy(tmp, ".");
-    snprintf(dir, sizeof dir, "%s/totk-shader-probe-%u", tmp, plat_process_id());
-    CHECK(plat_setenv("TOTK_SHADER_CACHE", dir), "cannot set TOTK_SHADER_CACHE");
+    CHECK(make_probe_dir(dir, sizeof dir), "cannot create temporary shader cache");
+    FAIL_IF(!plat_setenv("TOTK_SHADER_CACHE", dir), "cannot set TOTK_SHADER_CACHE");
 
     // pass 1: translate through the service
     const GfxShader *first[WANT];
@@ -222,7 +240,7 @@ int probe_shader(void) {
     FAIL_IF(!gfx_shader_raw_request(line, reply, sizeof reply), "service did not answer a valid request after the malformed one");
     FAIL_IF(strncmp(reply, "ok ", 3), "valid request after the malformed one answered \"%s\"", reply);
 
-    remove_dir(dir);
+    CHECK(remove_dir(dir), "cannot remove temporary shader cache %s", dir);
     printf("probe-shader: passed (%d shaders, %d cache hits, service survived malformed request)\n", count, hits);
     return 0;
 }
