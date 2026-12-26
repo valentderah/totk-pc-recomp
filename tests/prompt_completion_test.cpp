@@ -115,8 +115,12 @@ static std::condition_variable &cond_of(PlatCond *c) {
     });
     return 1;
 }
+enum { MENU_IN_GAME, MENU_CONFIG };
+static int g_mode = MENU_IN_GAME;
+static int menu_mode() { return g_mode; }
 [[maybe_unused]] static void rt_log(const char *, ...) {}
 #include "prompt_completion_body.h"
+static int folders_state(int need) { return menu_folders_state(need); }
 
 static int checks, failures;
 static void check(bool ok, const char *name) {

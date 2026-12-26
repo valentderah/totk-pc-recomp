@@ -38,6 +38,7 @@ static uint64_t kern_now_ns(void) { return now; }
 static int vk_exec_ub_pending(const VkExec *ex) { return ex->pending; }
 static const uint8_t *gfx_shader_input_id(const GfxShader *cs) { return cs->id; }
 static void vk_exec_barrier(VkExec *ex) { ex->pending = 0; barriers++; }
+static void clear_flush(VkExec *ex) { (void)ex; }
 static void vk_exec_draw_new_cb(VkExec *ex) { assert(ex->cb == 9 && splits == 1); changed++; }
 static int vk_sync_split(void) { assert(merges == 1); splits++; return 9; }
 static int vk_mem_mirror_part_end(int cb, uint64_t fence) {
