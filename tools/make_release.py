@@ -333,6 +333,9 @@ def build_bin(out):
     shutil.copy2(dll, b / 'SDL3.dll')
     shutil.copy2(unpack('opus') / 'ucrt64' / 'bin' / 'libopus-0.dll', b / 'libopus-0.dll')
     shutil.copy2(unpack('ninja') / 'ninja.exe', b / 'ninja.exe')
+    rh = build_game._renhdrum_dll()
+    if rh and rh.is_file():
+        shutil.copy2(rh, b / 'renhdrum.dll')
 
 
 def build_deps(out):
@@ -379,6 +382,23 @@ def collect_licenses(out):
             (lic / name).write_bytes(t.extractfile(member).read())
     for name in ('LICENSE.TXT',):
         shutil.copy2(out / 'llvm' / name, lic / 'llvm-mingw-LICENSE.txt')
+    rh_dll = build_game._renhdrum_dll()
+    rh_dirs = [p for p in (
+        Path(os.environ['RENHDRUM_LICENSES_DIR']) if os.environ.get('RENHDRUM_LICENSES_DIR') else None,
+        rh_dll.parent if rh_dll else None,
+        rh_dll.parent / 'RenHDrum-main' if rh_dll else None,
+        ROOT / 'licenses',
+        ROOT.parent.parent / 'RenHDrum',
+    ) if p and p.is_dir()]
+    for dst_name, src_names in (
+        ('RenHDrum-LICENSE-MIT.txt', ('RenHDrum-LICENSE-MIT.txt', 'LICENSE-MIT', 'LICENSE-MIT.txt')),
+        ('RenHDrum-LICENSE-APACHE.txt', ('RenHDrum-LICENSE-APACHE.txt', 'LICENSE-APACHE', 'LICENSE-APACHE.txt')),
+    ):
+        for d in rh_dirs:
+            found = next((d / n for n in src_names if (d / n).is_file()), None)
+            if found:
+                shutil.copy2(found, lic / dst_name)
+                break
 
 
 # ---- runtime/, recomp/, tools/, data/ ---------------------------------------------------------------------------------
@@ -604,8 +624,10 @@ def prove(out, cpu='v3'):
          '--romfs', ext / 'romfs', '--profile', chk / 'profile', *(['--pgo', pgo] if pgo.is_file() else [])],
         env=env)
     print(f'prove: build {time.time() - t0:.0f} s')
-    for dll in ('SDL3.dll', 'libopus-0.dll'):
-        shutil.copy2(out / 'bin' / dll, chk / dll)
+    for dll in ('SDL3.dll', 'libopus-0.dll', 'renhdrum.dll'):
+        src = out / 'bin' / dll
+        if dll != 'renhdrum.dll' or src.is_file():
+            shutil.copy2(src, chk / dll)
     failed = []
     for probe in PROBES:
         r = subprocess.run([str(chk / 'totk.exe'), probe], cwd=chk, env=clean_env(chk), capture_output=True, text=True,

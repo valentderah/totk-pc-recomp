@@ -13,6 +13,7 @@
 // reads the state the gamepad thread last published (pad_now) under `lock`, which nothing holds across an SDL call. The
 // rumble writes run on their own thread (rumble_main).
 #include <math.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -29,6 +30,9 @@
 #include "vk.h"
 #include "platform/platform.h"
 #include "gameplay_tweaks.h"
+#if defined(_WIN32) || defined(__linux__)
+#include "renhdrum_recomp_bridge.h"
+#endif
 #include "prompts_live.h"
 #include "prompts_switch.h"
 #include "sdl_init.h"
@@ -662,10 +666,38 @@ static int unhidden_pad_present(void) {
     return found;
 }
 
+#if defined(_WIN32) || defined(__linux__)
+void hos_log(const char *fmt, ...) {
+    char buf[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    rt_log("%s", buf);
+}
+
+int64_t hos_now_ns(void) {
+    return (int64_t)plat_now_ns();
+}
+
+int hos_sdl_init(uint32_t subsystems) {
+    return SDL_InitSubSystem(subsystems) ? 1 : 0;
+}
+#endif
+
+static int is_steam_virtual_pad(SDL_Gamepad *p) {
+    if (!p) return 0;
+    if (SDL_GetGamepadSteamHandle(p) != 0) return 1;
+    return SDL_GetGamepadVendor(p) == 0x28DE && SDL_GetGamepadProduct(p) == 0x11FF;
+}
+
 // Under sdl_lock: release current open pad metadata and labels.
 static void pad_release(void) {
     plat_xchg32(&rumble_ready, 0);
     rumble_cancel();
+#if defined(_WIN32) || defined(__linux__)
+    if (pad) rh_detach(pad);
+#endif
     sensor_pad = 0; sensor_ok = 0;
     motion_bias_reset(motion_global());
     plat_mutex_lock(&lock);
@@ -698,6 +730,9 @@ static void pad_adopt(void) {
                                             : lb == SDL_GAMEPAD_BUTTON_LABEL_TRIANGLE ? PAD_LABEL_TRIANGLE
                                                                                       : PAD_LABEL_NONE);
     }
+#if defined(_WIN32) || defined(__linux__)
+    if (!is_steam_virtual_pad(pad) && !rh_is_active(pad)) rh_attach(pad);
+#endif
     family_v = SDL_GetGamepadVendor(pad);
     family_p = SDL_GetGamepadProduct(pad);
     family_t = SDL_GetGamepadType(pad);
@@ -854,6 +889,9 @@ static void scan_pads(void) {
     if (pad && SDL_GamepadConnected(pad)) {
         if (!pad_hidden || !unhidden_pad_present()) return;
         rt_log("input: Steam Input's virtual gamepad is up: buttons move to it from \"%s\"", SDL_GetGamepadName(pad));
+#if defined(_WIN32) || defined(__linux__)
+        rh_detach(pad);
+#endif
         if (!motion_extra && has_motion(pad)) motion_extra = pad;
         else SDL_CloseGamepad(pad);
         pad = NULL;
@@ -1038,6 +1076,11 @@ static int sdl_start(void) {
         rt_log("input: SDL gamepad init failed (%s), keyboard only", SDL_GetError());
         return 0;
     }
+#if defined(_WIN32) || defined(__linux__)
+    rh_set_switch_gen(1);
+    rh_load();
+    rh_set_enabled(cfg_bool("TOTK_HD_RUMBLE"));
+#endif
     test_pad_attach();
     scan_pads();
     if (!pad) rt_log("input: no gamepad (keyboard only until one is connected)");
@@ -1554,6 +1597,10 @@ void input_menu(int open) {
     ikb_cursor_update();
 }
 
+int input_host_menu_open(void) {
+    return __atomic_load_n(&g_menu, __ATOMIC_RELAXED) == 1;
+}
+
 // 1 while flag (g_block, g_menu) blocks the game's input; state 2 ends at the first poll with nothing held, or with
 // something still held RELEASE_WAIT_NS after closed. A stick axis counts as held as well: with the walk key the
 // keyboard's sticks move part way without setting a direction bit, so a gate that watched the buttons alone would let
@@ -1981,4 +2028,138 @@ int input_motion_calib_state(char *pad, size_t cap) {
     if (pad && cap) snprintf(pad, cap, "%s", calib_pad_name);
     plat_mutex_unlock(&lock);
     return st;
+}
+
+void input_shutdown(void) {
+    plat_mutex_lock(&sdl_lock);
+#if defined(_WIN32) || defined(__linux__)
+    rh_shutdown();
+#endif
+    if (pad) {
+        SDL_CloseGamepad(pad);
+        pad = NULL;
+        sensor_pad = 0;
+        sensor_ok = 0;
+        plat_xchg32(&pad_layout_shown, -1);
+        for (int i = 0; i < 4; i++) plat_xchg32(&pad_labels[i], PAD_LABEL_NONE);
+    }
+    plat_mutex_unlock(&sdl_lock);
+}
+
+int input_hd_vibration(int side, float al, float fl, float ah, float fh) {
+#if defined(_WIN32) || defined(__linux__)
+    return rh_vibration(side, al, fl, ah, fh);
+#else
+    (void)side; (void)al; (void)fl; (void)ah; (void)fh;
+    return 0;
+#endif
+}
+
+void input_hd_permit(int on) {
+#if defined(_WIN32) || defined(__linux__)
+    rh_permit(on);
+#else
+    (void)on;
+#endif
+}
+
+void input_hd_set_enabled(int on) {
+#if defined(_WIN32) || defined(__linux__)
+    rh_set_enabled(on);
+    if (on) {
+        plat_mutex_lock(&sdl_lock);
+        if (state == 1 && pad && !is_steam_virtual_pad(pad) && !rh_is_active(pad)) rh_attach(pad);
+        plat_mutex_unlock(&sdl_lock);
+    }
+#else
+    (void)on;
+#endif
+}
+
+int input_hd_active(void) {
+#if defined(_WIN32) || defined(__linux__)
+    int active = 0;
+    plat_mutex_lock(&sdl_lock);
+    if (state == 1 && pad) active = rh_is_active(pad);
+    plat_mutex_unlock(&sdl_lock);
+    return active;
+#else
+    return 0;
+#endif
+}
+
+int input_hd_available(void) {
+#if defined(_WIN32) || defined(__linux__)
+    return rh_load() != 0;
+#else
+    return 0;
+#endif
+}
+
+const char *input_hd_status(void) {
+#if defined(_WIN32) || defined(__linux__)
+    return rh_status_line();
+#else
+    return "HD Rumble is not supported on this platform";
+#endif
+}
+
+static uint32_t hd_dev_mask_for_ids(uint16_t vid, uint16_t pid, SDL_GamepadType gtype) {
+    if (vid == 0x057E && (pid == 0x2009 || pid == 0x2069)) return INPUT_HD_DEV_SWITCH;
+    if (vid == 0x054C && (pid == 0x0CE6 || pid == 0x0DF2)) return INPUT_HD_DEV_DUALSENSE;
+    if (vid == 0x28DE && (pid == 0x1302 || pid == 0x1303 || pid == 0x1304)) return INPUT_HD_DEV_STEAM;
+    if (gtype == SDL_GAMEPAD_TYPE_XBOXONE || vid == 0x045E) return INPUT_HD_DEV_XBOX;
+    return 0;
+}
+
+void input_hd_pad_info(uint32_t *dev_mask, int *link, char *name, size_t name_cap) {
+    uint32_t mask = 0;
+    int lk = INPUT_HD_LINK_NONE;
+    if (name && name_cap) name[0] = 0;
+    plat_mutex_lock(&sdl_lock);
+    if (state == 1 && pad && SDL_GamepadConnected(pad)) {
+        uint16_t vid = SDL_GetGamepadVendor(pad);
+        uint16_t pid = SDL_GetGamepadProduct(pad);
+        SDL_GamepadType gtype = SDL_GetGamepadType(pad);
+        int bt = SDL_GetGamepadConnectionState(pad) == SDL_JOYSTICK_CONNECTION_WIRELESS;
+        if (!is_steam_virtual_pad(pad)) {
+            mask = hd_dev_mask_for_ids(vid, pid, gtype);
+        }
+        if (mask) {
+            lk = bt ? INPUT_HD_LINK_BT : INPUT_HD_LINK_USB;
+            if (name && name_cap) copy_name(name, name_cap, SDL_GetGamepadName(pad));
+        }
+    }
+    plat_mutex_unlock(&sdl_lock);
+    if (dev_mask) *dev_mask = mask;
+    if (link) *link = lk;
+}
+
+uint32_t input_hd_connected_devs(void) {
+    uint32_t mask = 0;
+    plat_mutex_lock(&sdl_lock);
+    if (state == 1) {
+        if (pad && SDL_GamepadConnected(pad) && !is_steam_virtual_pad(pad)) {
+            mask |= hd_dev_mask_for_ids(SDL_GetGamepadVendor(pad), SDL_GetGamepadProduct(pad), SDL_GetGamepadType(pad));
+        }
+        int n = 0;
+        SDL_JoystickID *ids = SDL_GetGamepads(&n);
+        for (int i = 0; ids && i < n; i++) {
+            uint16_t rv = 0, rp = 0;
+            raw_ids(ids[i], &rv, &rp);
+            if (rv == 0x28DE && rp == 0x11FF) continue;
+            mask |= hd_dev_mask_for_ids(SDL_GetGamepadVendorForID(ids[i]), SDL_GetGamepadProductForID(ids[i]),
+                                        SDL_GetGamepadTypeForID(ids[i]));
+        }
+        SDL_free(ids);
+    }
+    plat_mutex_unlock(&sdl_lock);
+    return mask;
+}
+
+void input_hd_test_rumble(void) {
+#if defined(_WIN32) || defined(__linux__)
+    if (cfg_bool("TOTK_HD_RUMBLE") && rh_test_rumble(220u)) return;
+#endif
+    input_rumble(32768, 32768, 220);
 }

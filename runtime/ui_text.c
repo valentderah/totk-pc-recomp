@@ -39,6 +39,8 @@ typedef struct { const char *lang; const char *const *text; } Row;
 // AMD's FSR 4 libraries (Windows only), as the setup downloads them next to the executable.
 #define FFX_FILES "amd_fidelityfx_loader_vk.dll, amd_fidelityfx_upscaler_vk.dll"
 
+#include "ui_text_hd_rumble.inc"
+
 static const char *const text_en[UI_TEXT_COUNT] = {
     SWKBD("Text entry", "Enter a name", "Horse", "OK", "Cancel", "Controller: A = OK, B = Cancel"),
     // The SDL text entry draws with SDL's ASCII debug font, so these three exist in English only (the other rows fall
@@ -771,6 +773,7 @@ static const char *const text_en[UI_TEXT_COUNT] = {
                                     "list.",
     [UI_MENU_MODS_CODE_OVERRIDDEN] = "%u of its code patch sites are overridden by %s, which is higher in the list.",
     [UI_MENU_MODS_OVERRIDES_CODE] = "It overrides %u code patch sites of %s, which is lower in the list.",
+    HD_RUMBLE_EN_TEXTS,
 };
 
 static const char *const text_ru[UI_TEXT_COUNT] = {
@@ -1509,6 +1512,7 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_OVERRIDES_DATA] = "%u байт его изменений данных игры заменяют изменения мода %s, он ниже в списке.",
     [UI_MENU_MODS_CODE_OVERRIDDEN] = "%u мест его патчей кода перекрыты модом %s, он выше в списке.",
     [UI_MENU_MODS_OVERRIDES_CODE] = "Он перекрывает %u мест патчей кода мода %s, он ниже в списке.",
+    HD_RUMBLE_RU_TEXTS,
 };
 
 static const char *const text_pt_br[UI_TEXT_COUNT] = {
@@ -2284,6 +2288,7 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_CODE_OVERRIDDEN] = "%u pontos dos seus patches de código são sobrepostos por %s, que está acima na "
                                      "lista.",
     [UI_MENU_MODS_OVERRIDES_CODE] = "Ele sobrepõe %u pontos dos patches de código de %s, que está abaixo na lista.",
+    HD_RUMBLE_PT_BR_TEXTS,
 };
 
 // Simplified Chinese: this row covers the software keyboard and the whole menu, so the menu and the overlay read Chinese
@@ -3096,6 +3101,7 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_OVERRIDES_DATA] = "它对游戏数据的修改中有 %u 字节取代了列表中更靠下的 %s 的修改。",
     [UI_MENU_MODS_CODE_OVERRIDDEN] = "它有 %u 处代码补丁位置被列表中更靠上的 %s 覆盖。",
     [UI_MENU_MODS_OVERRIDES_CODE] = "它覆盖了 %u 处代码补丁位置，这些位置原属于列表中更靠下的 %s。",
+    HD_RUMBLE_ZH_HANS_TEXTS,
 };
 
 // German
@@ -4081,6 +4087,7 @@ static const char *const text_de[UI_TEXT_COUNT] = {
     [UI_LW_COPIED] = "Kopiert",
     [UI_LW_CLOSE] = "Schließen und Spiel beenden",
     [UI_LW_THOUSANDS] = ".",
+    HD_RUMBLE_DE_TEXTS,
 };
 
 // French
@@ -5089,6 +5096,7 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
     [UI_LW_COPIED] = "Copié",
     [UI_LW_CLOSE] = "Fermer et quitter le jeu",
     [UI_LW_THOUSANDS] = " ",
+    HD_RUMBLE_FR_TEXTS,
 };
 
 // Spanish
@@ -6081,6 +6089,7 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_LW_COPIED] = "Copiado",
     [UI_LW_CLOSE] = "Cerrar y salir del juego",
     [UI_LW_THOUSANDS] = ".",
+    HD_RUMBLE_ES_TEXTS,
 };
 
 // Italian
@@ -7074,6 +7083,7 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_LW_COPIED] = "Copiato",
     [UI_LW_CLOSE] = "Chiudi ed esci dal gioco",
     [UI_LW_THOUSANDS] = ".",
+    HD_RUMBLE_IT_TEXTS,
 };
 
 // Dutch
@@ -8049,6 +8059,7 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
     [UI_LW_COPIED] = "Gekopieerd",
     [UI_LW_CLOSE] = "Sluiten en spel afsluiten",
     [UI_LW_THOUSANDS] = ".",
+    HD_RUMBLE_NL_TEXTS,
 };
 
 // Japanese
@@ -8872,6 +8883,7 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_LW_COPIED] = "コピーしました",
     [UI_LW_CLOSE] = "閉じてゲームを終了",
     [UI_LW_THOUSANDS] = ",",
+    HD_RUMBLE_JA_TEXTS,
 };
 
 // Korean
@@ -9698,6 +9710,7 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_LW_COPIED] = "복사됨",
     [UI_LW_CLOSE] = "닫고 게임 종료",
     [UI_LW_THOUSANDS] = ",",
+    HD_RUMBLE_KO_TEXTS,
 };
 
 // Vietnamese: the software keyboard and the whole menu, so the menu and the overlay read Vietnamese when the menu
@@ -10376,6 +10389,7 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_OVERRIDES_DATA] = "%u byte thay đổi dữ liệu game của nó thay của %s, mod thấp hơn trong danh sách.",
     [UI_MENU_MODS_CODE_OVERRIDDEN] = "%u vị trí vá mã của nó bị %s ghi đè, mod cao hơn trong danh sách.",
     [UI_MENU_MODS_OVERRIDES_CODE] = "Nó ghi đè %u vị trí vá mã của %s, mod thấp hơn trong danh sách.",
+    HD_RUMBLE_VI_TEXTS,
     // The loading window (loadwin_win.c)
     [UI_LW_STAGE_START] = "Đang chuẩn bị",
     [UI_LW_STAGE_GPU] = "Đang khởi động đồ họa",

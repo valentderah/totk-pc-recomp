@@ -1780,7 +1780,7 @@ class FontsTest(unittest.TestCase):
     def test_all_steps_order(self):
         self.assertEqual([s.id for s in steps.all_steps()],
                          ['check', 'kit', 'fonts', 'extract', 'lift', 'compile', 'prepare', 'pc_prompts', 'shapes', 'dlss',
-                          'fsr', 'cleanup'])
+                          'fsr', 'renhdrum', 'cleanup'])
 
     def test_extracts_into_the_install_folder(self):
         self.fake_tool()
@@ -2282,6 +2282,73 @@ class HostProbeTest(unittest.TestCase):
             for key, parts in need.items():
                 for part in parts:
                     self.assertIn(part, text[key], f'{path.name} {key}')
+
+
+class RenHDrumTest(unittest.TestCase):
+    """The RenHDrum step: off without --renhdrum, pinned SHA-256 download, keeps player's library, fails cleanly."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.dest, temp, src = base / 'dest', base / 'temp', base / 'src'
+        for d in (self.dest, temp, src):
+            d.mkdir()
+        self.remote_name = 'renhdrum.dll' if steps.os.name == 'nt' else 'librenhdrum-linux-x64.so'
+        self.local_name = 'renhdrum.dll' if steps.os.name == 'nt' else 'librenhdrum-linux-x64.so'
+        (src / self.remote_name).write_bytes(b'R' * 1024)
+        self.sha = steps.file_sha256(src / self.remote_name)
+        self.src = src
+        self.saved = steps.RENHDRUM_BASE, steps.RENHDRUM_WIN, steps.RENHDRUM_LINUX_X64, steps.RENHDRUM_LINUX_ARM64
+        steps.RENHDRUM_BASE = src.as_uri() + '/'
+        asset = (self.remote_name, self.local_name, 1024, self.sha)
+        steps.RENHDRUM_WIN = asset
+        steps.RENHDRUM_LINUX_X64 = asset
+        steps.RENHDRUM_LINUX_ARM64 = asset
+        self.ctx = SimpleNamespace(dest=self.dest, temp=temp, host={}, reporter=Reporter(out=io.StringIO()),
+                                   options=SimpleNamespace(renhdrum=True))
+
+    def tearDown(self):
+        steps.RENHDRUM_BASE, steps.RENHDRUM_WIN, steps.RENHDRUM_LINUX_X64, steps.RENHDRUM_LINUX_ARM64 = self.saved
+        self.ctx.reporter.close()
+        self.tmp.cleanup()
+
+    def warnings(self):
+        return [json.loads(line)['id'] for line in self.ctx.reporter.out.getvalue().splitlines()
+                if json.loads(line)['type'] == 'warning']
+
+    def test_off_without_the_option(self):
+        self.ctx.options.renhdrum = False
+        self.assertEqual(steps.RenHDrum().run(self.ctx), {})
+        self.assertFalse((self.dest / self.local_name).exists())
+        self.assertNotEqual(steps.RenHDrum().key(self.ctx),
+                            steps.RenHDrum().key(SimpleNamespace(options=SimpleNamespace(renhdrum=True))))
+
+    def test_downloads_and_verifies_pinned_library(self):
+        rec = steps.RenHDrum().run(self.ctx)
+        self.assertEqual(rec, {'installed': steps.RENHDRUM_VERSION})
+        self.assertEqual((self.dest / self.local_name).read_bytes(), (self.src / self.remote_name).read_bytes())
+        self.assertFalse(list(self.ctx.temp.iterdir()))
+        self.assertTrue(steps.RenHDrum().current(self.ctx, rec))
+        (self.dest / self.local_name).unlink()
+        self.assertFalse(steps.RenHDrum().current(self.ctx, rec))
+
+    def test_wrong_hash_fails_cleanly_without_installing(self):
+        bad = (self.remote_name, self.local_name, 1024, '0' * 64)
+        steps.RENHDRUM_WIN = steps.RENHDRUM_LINUX_X64 = steps.RENHDRUM_LINUX_ARM64 = bad
+        rec = steps.RenHDrum().run(self.ctx)
+        self.assertEqual(rec, {'failed': True})
+        self.assertFalse((self.dest / self.local_name).exists())
+        self.assertFalse(list(self.ctx.temp.iterdir()))
+        self.assertEqual(self.warnings(), ['warn.renhdrum_download_failed'])
+        self.assertFalse(steps.RenHDrum().current(self.ctx, rec))
+
+    def test_keeps_existing_player_library(self):
+        (self.dest / self.local_name).write_bytes(b'custom-renhdrum')
+        rec = steps.RenHDrum().run(self.ctx)
+        self.assertEqual(rec, {'kept': True})
+        self.assertEqual((self.dest / self.local_name).read_bytes(), b'custom-renhdrum')
+        self.assertEqual(self.warnings(), ['warn.renhdrum_kept'])
+        self.assertTrue(steps.RenHDrum().current(self.ctx, rec))
 
 
 @unittest.skipUnless(steps.os.name == 'nt', 'FSR is Windows-only')
