@@ -272,16 +272,66 @@ int gfx_window_vk_presentable(VkInstance inst, VkPhysicalDevice pd, uint32_t fam
 // ---- gfx_wsys.h
 static int open_ok;
 
+static SDL_DisplayID startup_monitor(void) {
+    int wanted = cfg_int("TOTK_STARTUP_MONITOR"), count = 0, secondary = 0;
+    if (wanted <= 0) return 0;
+    SDL_DisplayID primary = SDL_GetPrimaryDisplay(), chosen = 0;
+    SDL_DisplayID *ids = SDL_GetDisplays(&count);
+    for (int i = 0; ids && i < count; i++) {
+        int number = wsys_monitor_number(ids[i] == primary, &secondary);
+        const char *name = SDL_GetDisplayName(ids[i]);
+        rt_log("gfx: monitor %d: %s", number, name ? name : "unknown");
+        if (number == wanted) chosen = ids[i];
+    }
+    SDL_free(ids);
+    if (!chosen) rt_log("gfx: startup_monitor %d unavailable, using desktop placement", wanted);
+    return chosen;
+}
+
 static void open_window(void *arg) {
     (void)arg;
     int w, h;
     gfx_cfg_window_size(&w, &h);
-    g_win = SDL_CreateWindow("TotK Recomp", w, h, SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    SDL_DisplayID display = startup_monitor();
+    SDL_WindowFlags flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+    if (display) {
+        SDL_Rect work;
+        int width = w, height = h;
+        if (SDL_GetDisplayUsableBounds(display, &work)) wsys_fit_client(work.w, work.h, &width, &height);
+        SDL_PropertiesID props = SDL_CreateProperties();
+        int pos = SDL_WINDOWPOS_CENTERED_DISPLAY(display);
+        if (props && SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, "TotK Recomp") &&
+            SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER, flags) &&
+            SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, width) &&
+            SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, height) &&
+            SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER, pos) &&
+            SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, pos))
+            g_win = SDL_CreateWindowWithProperties(props);
+        if (props) SDL_DestroyProperties(props);
+        if (!g_win) {
+            rt_log("gfx: monitor placement failed (%s), using desktop placement", SDL_GetError());
+            display = 0;
+        }
+    }
+    if (!g_win) g_win = SDL_CreateWindow("TotK Recomp", w, h, flags);
     if (!g_win) {
         rt_log("gfx: SDL_CreateWindow failed (%s)", SDL_GetError());
         return;
     }
-    set_pixel_size(w, h);   // w x h were window units; the setting is in pixels
+    SDL_Rect work;
+    if (display && SDL_GetDisplayUsableBounds(display, &work)) {
+        SDL_SyncWindow(g_win);
+        int top = 0, left = 0, bottom = 0, right = 0;
+        SDL_GetWindowBordersSize(g_win, &top, &left, &bottom, &right);
+        float scale = SDL_GetWindowDisplayScale(g_win);
+        if (!(scale > 0)) scale = 1;
+        int width = (int)(w / scale + 0.5f), height = (int)(h / scale + 0.5f);
+        wsys_fit_client(work.w - left - right, work.h - top - bottom, &width, &height);
+        SDL_SetWindowSize(g_win, width, height);
+        SDL_SetWindowPosition(g_win, work.x + left + (work.w - left - right - width) / 2,
+                             work.y + top + (work.h - top - bottom - height) / 2);
+        SDL_SyncWindow(g_win);
+    } else set_pixel_size(w, h);
     density_update();
     note_applied();
     refresh_rate_update();

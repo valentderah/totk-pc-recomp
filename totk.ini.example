@@ -285,6 +285,14 @@
 # here. Changes while the game runs take effect at once.
 # window_size = 1920x1080
 # fullscreen = 0
+
+# Where to open the game window, including when starting fullscreen (restart to apply).
+# 0 leaves placement to the desktop, 1 selects the primary monitor, 2 and up select the remaining
+# displays in enumeration order. The log lists the numbers when enabled. The order may change when
+# displays reconnect. A missing monitor falls back to normal placement. Some window managers,
+# particularly on Wayland, control placement themselves.
+# On a selected monitor an oversized window shrinks to fit at startup without changing window_size.
+# startup_monitor = 0
 # 1, the default: the game keeps running while you are in another window; the keyboard stays quiet until the window is
 # in front again. 0: it pauses when its window loses focus, as it does on the Switch when Home is pressed; a load
 # interrupted that way can stop for good. Read at each focus change.
