@@ -17,7 +17,7 @@ extern "C" {
 }
 
 static const char *const kControlKeys[] = {
-    "PAD_LAYOUT", "PROMPTS", "PERF_OVERLAY_PAD",
+    "PAD_LAYOUT", "PROMPTS", "GAMEPAD_ONLY", "PERF_OVERLAY_PAD",
     "MOTION", "GYRO_CALIBRATION", "GYRO_AUTO_BIAS",
     "GYRO_BIAS_X", "GYRO_BIAS_Y", "GYRO_BIAS_Z", "GYRO_BIAS_PAD",
     "RUMBLE_STRENGTH", "RUMBLE_CURVE", "RUMBLE_TRIGGERS",
@@ -99,6 +99,7 @@ void tab_controls_rows(float scale) {
     menu_folders_retry("##prompts_prepare", ROMFS_NEED_PROMPTS | ROMFS_NEED_SHAPED_PROMPTS);
     if (restart && opt_button("##restart", UI_MENU_RESTART, UI_MENU_RESTART_DESC))
         menu_open_restart_popup(false);
+    opt_toggle("TOTK_GAMEPAD_ONLY", UI_MENU_GAMEPAD_ONLY, UI_MENU_GAMEPAD_ONLY_DESC);
     row_overlay_pad();
     opt_toggle("TOTK_MOTION", UI_MENU_MOTION, UI_MENU_MOTION_DESC);
     if (cfg_bool("TOTK_MOTION") || opt_filter_active() || opt_count_only()) {

@@ -353,6 +353,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Lower values make weak vibration stronger.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Trigger vibration (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Vibrates the triggers of an Xbox controller too.",
+    [UI_MENU_GAMEPAD_ONLY] = "Gamepad only",
+    [UI_MENU_GAMEPAD_ONLY_DESC] = "Ignore keyboard and mouse input in the game while a controller is connected. F1 and F10 still work.",
     [UI_MENU_PERF_OVERLAY_PAD] = "Performance overlay shortcut",
     [UI_MENU_PERF_OVERLAY_PAD_DEFAULT] = "Default (L3 + R3)",
     [UI_MENU_PERF_OVERLAY_PAD_DESC] = "Default: press both stick clicks to cycle the overlay. Off: pass both clicks "
@@ -1192,6 +1194,8 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Чем ниже значение, тем сильнее слабая вибрация.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Вибрация триггеров (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Вибрация и в триггерах контроллера Xbox.",
+    [UI_MENU_GAMEPAD_ONLY] = "Только геймпад",
+    [UI_MENU_GAMEPAD_ONLY_DESC] = "Пока подключён геймпад, игра игнорирует клавиатуру и мышь. F1 и F10 по-прежнему работают.",
     [UI_MENU_PERF_OVERLAY_PAD] = "Сочетание оверлея производительности",
     [UI_MENU_PERF_OVERLAY_PAD_DEFAULT] = "По умолчанию (L3 + R3)",
     [UI_MENU_PERF_OVERLAY_PAD_DESC] = "По умолчанию: нажатие обоих стиков переключает оверлей. Выкл.: оба нажатия "
@@ -1911,6 +1915,8 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Valores menores deixam a vibração fraca mais forte.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Vibração dos gatilhos (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Também vibra os gatilhos de um controle de Xbox.",
+    [UI_MENU_GAMEPAD_ONLY] = "Apenas controle",
+    [UI_MENU_GAMEPAD_ONLY_DESC] = "Ignora o teclado e o mouse no jogo enquanto um controle estiver conectado. F1 e F10 continuam funcionando.",
     [UI_MENU_PERF_OVERLAY_PAD] = "Atalho da sobreposição de desempenho",
     [UI_MENU_PERF_OVERLAY_PAD_DEFAULT] = "Padrão (L3 + R3)",
     [UI_MENU_PERF_OVERLAY_PAD_DESC] = "Padrão: apertar os dois analógicos alterna a sobreposição. Desligado: ambos os "
@@ -2829,6 +2835,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "数值越低，弱振动越强。",
     [UI_MENU_RUMBLE_TRIGGERS] = "扳机振动（Xbox）",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Xbox 手柄的扳机也会振动。",
+    [UI_MENU_GAMEPAD_ONLY] = "仅使用手柄",
+    [UI_MENU_GAMEPAD_ONLY_DESC] = "连接手柄时，游戏会忽略键盘和鼠标输入。F1 和 F10 仍然可用。",
     [UI_MENU_PERF_OVERLAY_PAD] = "性能叠层快捷键",
     [UI_MENU_PERF_OVERLAY_PAD_DEFAULT] = "默认 (L3 + R3)",
     [UI_MENU_PERF_OVERLAY_PAD_DESC] = "默认：同时按下两个摇杆切换性能叠层。关：两个摇杆按键正常传递给游戏。F10 仍可切换叠层。",
@@ -3910,6 +3918,8 @@ static const char *const text_de[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Niedrigere Werte verstärken schwache Vibration.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Trigger-Vibration (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Lässt auch die Trigger eines Xbox-Controllers vibrieren.",
+    [UI_MENU_GAMEPAD_ONLY] = "Nur Controller",
+    [UI_MENU_GAMEPAD_ONLY_DESC] = "Solange ein Controller verbunden ist, ignoriert das Spiel Tastatur und Maus. F1 und F10 bleiben aktiv.",
     [UI_MENU_PERF_OVERLAY_PAD] = "Leistungs-Overlay-Tastenkürzel",
     [UI_MENU_PERF_OVERLAY_PAD_DEFAULT] = "Standard (L3 + R3)",
     [UI_MENU_PERF_OVERLAY_PAD_DESC] = "Standard: Beide Stick-Klicks schalten das Overlay um. Aus: Beide Klicks werden "
@@ -5007,6 +5017,8 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Des valeurs plus basses renforcent les vibrations faibles.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Vibration des gâchettes (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Fait aussi vibrer les gâchettes d'une manette Xbox.",
+    [UI_MENU_GAMEPAD_ONLY] = "Manette uniquement",
+    [UI_MENU_GAMEPAD_ONLY_DESC] = "Le jeu ignore le clavier et la souris tant qu’une manette est connectée. F1 et F10 restent disponibles.",
     [UI_MENU_PERF_OVERLAY_PAD] = "Raccourci de l'overlay de performances",
     [UI_MENU_PERF_OVERLAY_PAD_DEFAULT] = "Par défaut (L3 + R3)",
     [UI_MENU_PERF_OVERLAY_PAD_DESC] = "Par défaut : appuyer sur les deux sticks fait défiler l'overlay. Désactivé : "
@@ -6091,6 +6103,416 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_MENU_CHANNELS_STEREO] = "Estéreo",
     [UI_MENU_CHANNELS_51] = "Envolvente 5.1",
     [UI_MENU_AUDIO_DEVICE] = "Dispositivo de salida",
+    [UI_MENU_AUDIO_DEVICE_DESC] = "Dónde suena el sonido. Predeterminado del sistema sigue al dispositivo "
+                                  "predeterminado de Windows. Si el dispositivo elegido se desconecta, se usa el "
+                                  "predeterminado del sistema hasta que vuelva. Se aplica al momento.",
+    [UI_MENU_AUDIO_DEVICE_DEFAULT] = "Predeterminado del sistema",
+    [UI_MENU_MOTION] = "Control por movimiento",
+    [UI_MENU_MOTION_DESC] = "Apuntar con el giroscopio del mando.",
+    [UI_MENU_GYRO_CALIBRATION] = "Calibración del giroscopio",
+    [UI_MENU_GYRO_CALIBRATION_DESC] = "Resta la deriva del mando en reposo, medida con la fila de calibración de "
+                                      "abajo. Los valores medidos siguen guardados cuando esto está desactivado.",
+    [UI_MENU_GYRO_CALIBRATE] = "Calibrar giroscopio",
+    [UI_MENU_GYRO_CALIBRATE_DESC] = "Mide la deriva del giroscopio en reposo y la elimina. Deja el mando apoyado o "
+                                    "mantenlo quieto durante dos segundos.",
+    [UI_MENU_GYRO_CALIBRATE_WAIT] = "Calibrando...",
+    [UI_MENU_GYRO_CALIBRATED] = "%s, calibrado",
+    [UI_MENU_GYRO_CALIBRATE_FAILED] = "Calibración fallida",
+    [UI_MENU_GYRO_CALIBRATE_MOVED] = "El mando se movió: mantenlo quieto y vuelve a intentarlo",
+    [UI_MENU_GYRO_AUTO_BIAS] = "Aprender la deriva en reposo",
+    [UI_MENU_GYRO_AUTO_BIAS_DESC] = "Aprende la deriva que queda en el giroscopio cada vez que el mando está quieto "
+                                    "sobre una mesa, y la resta. Para una mira del arco que se desliza lentamente "
+                                    "incluso tras calibrar. No aprende de un mando sostenido en la mano. Experimental.",
+    [UI_MENU_RUMBLE_STRENGTH] = "Intensidad de la vibración",
+    [UI_MENU_RUMBLE_STRENGTH_DESC] = "Con qué fuerza vibra el mando.",
+    [UI_MENU_RUMBLE_CURVE] = "Curva de vibración",
+    [UI_MENU_RUMBLE_CURVE_DESC] = "Los valores bajos refuerzan la vibración débil.",
+    [UI_MENU_RUMBLE_TRIGGERS] = "Vibración de gatillos (Xbox)",
+    [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Hace vibrar también los gatillos de un mando Xbox.",
+    [UI_MENU_GAMEPAD_ONLY] = "Solo mando",
+    [UI_MENU_GAMEPAD_ONLY_DESC] = "El juego ignora el teclado y el ratón mientras haya un mando conectado. F1 y F10 siguen funcionando.",
+    [UI_MENU_PAD_LAYOUT] = "Distribución de botones",
+    [UI_MENU_PAD_LAYOUT_DESC] = "Qué botón es A. Nintendo: el derecho, como en Switch. Xbox: el inferior, como está "
+                                "rotulado en un mando Xbox (cruz en un mando PlayStation). Automático elige Nintendo "
+                                "para mandos con rótulos de Nintendo y Xbox para los demás. El mando que muestran los "
+                                "avisos del juego se elige en Iconos de botones.",
+    [UI_MENU_PAD_LAYOUT_AUTO] = "Automático",
+    [UI_MENU_PAD_LAYOUT_NINTENDO] = "Nintendo (A a la derecha)",
+    [UI_MENU_PAD_LAYOUT_XBOX] = "Xbox (A abajo)",
+    [UI_MENU_PAD_LAYOUT_IN_USE] = "en uso: %s",
+    [UI_MENU_PROMPTS] = "Iconos de botones",
+    [UI_MENU_PROMPTS_DESC] = "De qué mando son los botones que muestran los avisos del juego. Nintendo: los del "
+                             "propio juego. Xbox: LB, RB, LT, RT, Menu, View y una cruceta, y A, B, X e Y según el "
+                             "rótulo del botón que pulsa la distribución de arriba (con Nintendo (A a la derecha) el "
+                             "botón derecho está rotulado B, así que los avisos de A muestran B). PlayStation: las "
+                             "formas de un mando PlayStation (○ × △ □, L1, R1, L2, R2, Options y Share), en el botón "
+                             "que pulsa la distribución de arriba. PC: las teclas y botones del ratón de la "
+                             "distribución predeterminada del teclado (E, Mayús, Espacio, clic izquierdo...) y el "
+                             "ratón para la cámara. El juego lee sus avisos al iniciar, así que cambian tras "
+                             "reiniciar. Forman parte de los archivos del juego, así que un botón que reasignes en "
+                             "Controles mantiene su aviso anterior en pantalla.",
+    [UI_MENU_PROMPTS_NINTENDO] = "Nintendo",
+    [UI_MENU_PROMPTS_XBOX] = "Xbox",
+    [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation",
+    [UI_MENU_PROMPTS_PC] = "PC",
+    [UI_MENU_PROMPTS_MISSING] = "faltan archivos de iconos: vuelve a ejecutar el instalador",
+    [UI_MENU_PROMPTS_FAILED] = "archivos de iconos dañados: vuelve a ejecutar el instalador",
+    [UI_MENU_PROMPTS_RESTART] = "los iconos cambian tras reiniciar",
+    [UI_MENU_PROMPTS_OFF_SHAPE] = "desactivado con una resolución del juego que no es 16:9",
+    [UI_MENU_OUTPUT_RES_NO_LAYOUT] = "no hay distribución para esta forma: vuelve a ejecutar el instalador",
+    [UI_MENU_OUTPUT_RES_PREPARING] = "distribución creándose en segundo plano; se usará en el próximo inicio",
+    [UI_MENU_PROMPTS_PREPARING] = "archivos de iconos creándose en segundo plano; se usarán en el próximo inicio",
+    [UI_MENU_PREPARE_RETRY] = "Reintentar",
+    [UI_MENU_PREPARE_RETRY_DESC] = "Vuelve a iniciar las herramientas del instalador para crear en segundo plano la "
+                                   "distribución de la interfaz o los archivos de iconos de botones que faltan. El "
+                                   "juego sigue funcionando; los usará desde su próximo inicio.",
+    [UI_MENU_SHAPE_PREPARE_FAILED] = "las herramientas del instalador no se iniciaron: vuelve a ejecutar el instalador",
+    [UI_MENU_PROMPTS_OFF_MODS] = "desactivado: un mod RomFS sustituye sus archivos",
+    [UI_MENU_PROMPTS_OFF_PATCHES] = "desactivado mientras TOTK_ROMFS_PATCHES esté definido",
+    [UI_MENU_RESTART] = "Reiniciar ahora",
+    [UI_MENU_RESTART_DESC] = "Cierra el juego y lo vuelve a iniciar con los nuevos iconos. Se pierde el progreso "
+                             "desde tu último guardado.",
+    [UI_MENU_RESTART_CONFIRM] = "¿Reiniciar el juego ahora? Se pierde el progreso desde tu último guardado.",
+    [UI_MENU_RESTART_YES] = "Reiniciar",
+    [UI_MENU_RESTART_SAVING] = "El juego está guardando: podrás reiniciar en un momento.",
+    [UI_MENU_GROUP_STICKS] = "Sticks analógicos",
+    [UI_MENU_LSTICK_DEADZONE] = "Zona muerta del stick izquierdo",
+    [UI_MENU_RSTICK_DEADZONE] = "Zona muerta del stick derecho",
+    [UI_MENU_STICK_DEADZONE_DESC] = "Cuánto debe moverse un stick antes de que el juego lo note. Súbela si el "
+                                    "personaje o la cámara se mueven solos: suelta el stick, lee «stick ahora» y pon "
+                                    "la zona muerta unos puntos por encima.",
+    [UI_MENU_STICK_DEADZONE_NOW] = "stick ahora: %.0f %%",
+    [UI_MENU_MOUSE_MODE] = "Cámara con ratón",
+    [UI_MENU_MOUSE_MODE_DESC] = "Directo: la cámara gira según cuánto se mueve el ratón, como en un juego de PC, sin "
+                                "zona muerta ni curva de stick. Emulación de stick: el ratón actúa como el stick derecho.",
+    [UI_MENU_MOUSE_STICK] = "Emulación de stick",
+    [UI_MENU_MOUSE_DIRECT] = "Directo",
+    [UI_MENU_MENU_CURSOR] = "Ratón en los menús del juego",
+    [UI_MENU_MENU_CURSOR_DESC] = "En los menús propios del juego (pantalla de título, inventario, tiendas, opciones "
+                                 "de diálogo) aparece el puntero: se selecciona el elemento bajo él, el clic "
+                                 "izquierdo confirma y el derecho vuelve atrás. Solo si lo último que se usó fue el "
+                                 "ratón o una tecla, así que con un mando los menús no cambian (versión 1.4.3 del "
+                                 "juego).",
+    [UI_MENU_MAP_CLICK] = "Clic izquierdo en el mapa",
+    [UI_MENU_MAP_CLICK_DESC] = "En el mapa de la tableta Sheikah, el botón izquierdo del ratón pulsa A en el cursor "
+                               "del mapa en lugar del botón al que está asignado (predeterminado: Y). Requiere «Ratón "
+                               "en los menús del juego» (versión 1.4.3 del juego).",
+    [UI_MENU_DIALOGUE_CLICK] = "Clics en diálogos",
+    [UI_MENU_DIALOGUE_CLICK_DESC] = "Mientras hay un cuadro de diálogo abierto, el clic izquierdo pulsa B (continúa "
+                                    "el texto y salta su animación) y el clic derecho pulsa A, en lugar de los "
+                                    "botones a los que están asignados (predeterminados: Y, que abre el registro de "
+                                    "diálogos, y ZL). Las opciones de diálogo mantienen el puntero: el clic izquierdo "
+                                    "elige (versión 1.4.3 del juego).",
+    [UI_MENU_POINTER_IMAGE] = "Puntero del juego",
+    [UI_MENU_POINTER_IMAGE_DESC] = "Mientras el cursor no está capturado (menús del juego, este menú, tras Esc), la "
+                                   "ventana muestra su propia punta de flecha dorada en lugar de la flecha del "
+                                   "sistema, con un tamaño según la escala de la pantalla.",
+    [UI_GAME_EXIT] = "Salir al escritorio",
+    [UI_GAME_EXIT_CONFIRM] = "¿Salir al escritorio?\nSe perderá el progreso desde la última partida guardada.",
+    [UI_GAME_EXIT_CONFIRM_TITLE] = "¿Salir al escritorio?",
+    [UI_GAME_EXIT_YES] = "Salir",
+    [UI_MENU_EXIT_BUTTONS] = "Salir al escritorio en los menús del juego",
+    [UI_MENU_EXIT_BUTTONS_DESC] = "Muestra «Salir al escritorio» en la pestaña Sistema del menú de pausa (encima de la vuelta "
+        "a la pantalla de título) y al final del menú de título, donde una Switch 2 sin el paquete "
+        "de mejora muestra Nintendo Switch 2 Edition. Pregunta primero y luego cierra el juego como "
+        "«Salir del juego»: se pierde el progreso desde la última partida guardada. Solo en la versión "
+        "1.4.3 del juego.",
+    [UI_GAME_EXIT_CLOSING] = "Cerrando el juego...",
+    [UI_MENU_QUICKSAVE] = "Guardado y carga rápidos",
+    [UI_MENU_QUICKSAVE_DESC] = "Una tecla guarda la partida al momento y otra carga ese guardado (las dos filas de "
+                               "abajo: F6 y F7 de forma predeterminada, como en Half-Life), sin ningún menú en "
+                               "pantalla. Solo teclas del teclado y del ratón, solo la versión 1.4.3 del juego. El "
+                               "guardado rápido pide al juego uno de sus propios autoguardados, así que sustituye al "
+                               "autoguardado más antiguo (el guardado manual se conserva), guarda una copia como "
+                               "guardado rápido (la carpeta quicksave del perfil) y muestra \"Partida guardada\" en "
+                               "la parte superior de la imagen. La carga rápida mantiene la imagen en \"Cargando el "
+                               "guardado rápido\" mientras recorre fuera de la vista la lista de carga del juego, y "
+                               "el juego carga el guardado rápido (unos 5 s). Donde el juego no haría un autoguardado "
+                               "por sí mismo (una cinemática, un diálogo), no se guarda nada y la línea lo indica.",
+    [UI_MENU_QUICKSAVE_KEY] = "Tecla de guardado rápido",
+    [UI_MENU_QUICKLOAD_KEY] = "Tecla de carga rápida",
+    [UI_MENU_QUICKSAVE_KEY_DESC] = "La tecla que inicia el guardado rápido o la carga rápida; F6 y F7 de forma "
+                                   "predeterminada, como en Half-Life. Selecciona la celda y pulsa cualquier tecla o "
+                                   "botón del ratón; Supr deja esa acción sin tecla. Mientras el guardado rápido está "
+                                   "activado, las dos teclas no hacen nada más (aparece una nota cuando una "
+                                   "asignación también usa la tecla). totk.ini acepta cualquier nombre de tecla de "
+                                   "las asignaciones (quicksave_key, quickload_key).",
+    [UI_QS_SAVED] = "Partida guardada",
+    [UI_QS_LOADING] = "Cargando el guardado rápido",
+    [UI_QS_NOT_NOW] = "El guardado rápido no es posible ahora",
+    [UI_QS_NONE] = "Aún no hay guardado rápido (la tecla de guardado rápido crea uno)",
+    [UI_QS_FAILED] = "El guardado rápido falló: consulta totk.log",
+    [UI_QS_LOAD_FAILED] = "La carga rápida falló: consulta totk.log",
+    [UI_MENU_MOUSE_SENS] = "Sensibilidad de cámara con ratón",
+    [UI_MENU_MOUSE_SENS_DESC] = "Lo rápido que el ratón gira la cámara.",
+    [UI_MENU_WALK_KEY] = "Tecla de caminar",
+    [UI_MENU_WALK_KEY_DESC] = "Mantenla pulsada para inclinar los sticks del teclado solo en parte, de modo que el "
+                              "teclado camine en lugar de correr. La escala de caminar fija cuánto. El mando y el "
+                              "ratón no se ven afectados.",
+    [UI_MENU_WALK_KEY_TAKEN] = "también %s",
+    [UI_MENU_WALK_SCALE] = "Escala de caminar",
+    [UI_MENU_WALK_SCALE_DESC] = "La inclinación de los sticks del teclado mientras se mantiene la tecla de caminar. "
+                                "La mitad es caminar, la inclinación completa correr.",
+    [UI_MENU_FREECAM] = "Cámara libre",
+    [UI_MENU_FREECAM_DESC] = "Permite que una combinación o una tecla de abajo separe la vista de Link y la haga "
+                             "volar. Desactivada de forma predeterminada: así el código de cámara del juego funciona "
+                             "tal como se publicó. Se aplica tras reiniciar. Versión 1.4.3 del juego.",
+    [UI_MENU_FREECAM_OFF_NOTE] = "Activa «Cámara libre» arriba y reinicia",
+    [UI_MENU_FREECAM_PAD] = "Botones de cámara libre",
+    [UI_MENU_FREECAM_PAD_DESC] = "Botones del mando pulsados a la vez que pasan la vista por tres fases: se separa de "
+                                 "Link y vuela, se queda donde se dejó mientras sigues jugando con Link, y vuelve. "
+                                 "Mientras vuela, el juego no recibe entradas: el stick izquierdo vuela en la "
+                                 "dirección de la vista y de lado, los gatillos arriba y abajo, el stick derecho "
+                                 "gira, y cada pulsación de L o R divide a la mitad o duplica la velocidad. Con la "
+                                 "vista fija, Link camina hacia donde apunta el stick izquierdo en la pantalla. "
+                                 "Versión 1.4.3 del juego.",
+    [UI_MENU_FREECAM_PAD_V143] = "Solo la versión 1.4.3 del juego",
+    [UI_MENU_FREECAM_KEY] = "Tecla de cámara libre",
+    [UI_MENU_FREECAM_KEY_DESC] = "Una tecla que pasa la vista por las mismas fases: se separa de Link y vuela, se "
+                                 "queda quieta mientras sigues jugando con Link, y vuelve. Mientras vuela: W A S D "
+                                 "vuelan en la dirección de la vista y de lado, las teclas asignadas a ZR y ZL (X y Z "
+                                 "de forma predeterminada) arriba y abajo, el ratón y las flechas giran, y las teclas "
+                                 "asignadas a L y R (Q y R) dividen a la mitad o duplican la velocidad. Versión 1.4.3 "
+                                 "del juego.",
+    [UI_MENU_GROUP_GAMEPLAY_TWEAKS] = "Jugabilidad",
+    [UI_MENU_GAMEPLAY_TWEAKS_ENABLED] = "Ajustes de jugabilidad",
+    [UI_MENU_GAMEPLAY_TWEAKS_ENABLED_DESC] = "Controles con la rueda del ratón para el giro y la distancia de la "
+                                             "Ultramano, el cambio de objetos y armas, y un zoom suave del mapa.",
+    [UI_MENU_GAMEPLAY_ULTRAHAND_ROTATE] = "Giro de Ultramano con rueda",
+    [UI_MENU_GAMEPLAY_ULTRAHAND_ROTATE_DESC] = "Gira directamente con la rueda del ratón los objetos sujetos con la "
+                                               "Ultramano.",
+    [UI_MENU_GAMEPLAY_ULTRAHAND_C_AXIS] = "Ultramano: eje de giro con C",
+    [UI_MENU_GAMEPLAY_ULTRAHAND_C_AXIS_DESC] = "Mantén C mientras usas la rueda para girar los objetos sujetos "
+                                               "alrededor del eje alternativo.",
+    [UI_MENU_GAMEPLAY_ROTATION_SENSITIVITY] = "Sensibilidad de giro de Ultramano",
+    [UI_MENU_GAMEPLAY_ROTATION_SENSITIVITY_DESC] = "Lo rápido que la rueda del ratón gira los objetos sujetos.",
+    [UI_MENU_GAMEPLAY_ULTRAHAND_DISTANCE] = "Distancia de Ultramano con rueda",
+    [UI_MENU_GAMEPLAY_ULTRAHAND_DISTANCE_DESC] = "Clic derecho + rueda del ratón acerca o aleja los objetos sujetos.",
+    [UI_MENU_GAMEPLAY_DISTANCE_SENSITIVITY] = "Sensibilidad de distancia de Ultramano",
+    [UI_MENU_GAMEPLAY_DISTANCE_SENSITIVITY_DESC] = "Lo rápido que la rueda del ratón cambia la distancia del objeto.",
+    [UI_MENU_GAMEPLAY_WEAPON_WHEEL] = "Elegir arma con la rueda",
+    [UI_MENU_GAMEPLAY_WEAPON_WHEEL_DESC] = "Usa la rueda del ratón mientras exploras libremente para cambiar de arma. "
+                                           "Confirma con E.",
+    [UI_MENU_GAMEPLAY_WEAPON_SENSITIVITY] = "Sensibilidad de rueda de armas",
+    [UI_MENU_GAMEPLAY_WEAPON_SENSITIVITY_DESC] = "Pasos de la rueda necesarios para pasar a la siguiente arma.",
+    [UI_MENU_GAMEPLAY_ITEM_WHEEL] = "Rueda en el menú rápido",
+    [UI_MENU_GAMEPLAY_ITEM_WHEEL_DESC] = "Usa la rueda del ratón para recorrer los objetos mientras un menú de "
+                                         "selección rápida está abierto.",
+    [UI_MENU_GAMEPLAY_ITEM_SENSITIVITY] = "Sensibilidad de rueda del menú rápido",
+    [UI_MENU_GAMEPLAY_ITEM_SENSITIVITY_DESC] = "Pasos de la rueda necesarios para avanzar entre los objetos de los "
+                                               "menús de selección rápida.",
+    [UI_MENU_GAMEPLAY_ITEM_AD] = "Navegación A / D en menú rápido",
+    [UI_MENU_GAMEPLAY_ITEM_AD_DESC] = "Pulsa A / D para moverte a la izquierda y a la derecha en los menús de "
+                                      "selección rápida.",
+    [UI_MENU_GAMEPLAY_MAP_ZOOM] = "Zoom suave del mapa",
+    [UI_MENU_GAMEPLAY_MAP_ZOOM_DESC] = "Zoom suave con inercia en el mapa de la tableta Sheikah usando la rueda del "
+                                       "ratón.",
+    [UI_MENU_GAMEPLAY_MAP_ZOOM_SENSITIVITY] = "Sensibilidad de zoom del mapa",
+    [UI_MENU_GAMEPLAY_MAP_ZOOM_SENSITIVITY_DESC] = "Lo rápido que la rueda del ratón amplía o reduce el mapa.",
+    [UI_MENU_STICK_SENS] = "Velocidad de cámara con stick",
+    [UI_MENU_STICK_SENS_DESC] = "Multiplica la velocidad de cámara del stick derecho del juego, velocidad máxima "
+                                "incluida, en cada una de las cinco sensibilidades de cámara del juego. El ratón "
+                                "conserva su propio ajuste.",
+    [UI_BINDS_HELP] = "Selecciona una celda y pulsa A o Intro, y luego la tecla, el botón del ratón o el botón del "
+                      "mando. Supr o X vacía una celda. Una tecla ya en uso se mueve aquí; un botón del mando se "
+                      "intercambia con el que sustituye.",
+    [UI_BINDS_COL_KEY1] = "Tecla 1",
+    [UI_BINDS_COL_KEY2] = "Tecla 2",
+    [UI_BINDS_COL_PAD] = "Mando",
+    [UI_BINDS_GROUP_BUTTONS] = "Botones",
+    [UI_BINDS_GROUP_MOVE] = "Movimiento",
+    [UI_BINDS_GROUP_CAMERA] = "Cámara",
+    [UI_BINDS_PRESS_KEY] = "Pulsa una tecla o un botón del ratón para %s",
+    [UI_BINDS_PRESS_PAD] = "Pulsa un botón del mando para %s",
+    [UI_BINDS_CANCEL_HINT] = "Esc cancela, o espera %d s",
+    [UI_BINDS_TAKEN] = "%s se quitó de %s",
+    [UI_BINDS_SWAPPED] = "%s intercambiado con %s",
+    [UI_BINDS_RESET] = "Restablecer todos los botones",
+    [UI_BINDS_RESET_DESC] = "Vuelve a las teclas y botones del mando predeterminados. La distribución de botones de "
+                            "arriba vuelve a aplicarse: los botones del mando reasignados se quedan donde los pusiste "
+                            "hasta este restablecimiento.",
+    [UI_BIND_A] = "A",
+    [UI_BIND_B] = "B",
+    [UI_BIND_X] = "X",
+    [UI_BIND_Y] = "Y",
+    [UI_BIND_LCLICK] = "Pulsar stick izquierdo",
+    [UI_BIND_RCLICK] = "Pulsar stick derecho",
+    [UI_BIND_L] = "L",
+    [UI_BIND_R] = "R",
+    [UI_BIND_ZL] = "ZL",
+    [UI_BIND_ZR] = "ZR",
+    [UI_BIND_PLUS] = "Más",
+    [UI_BIND_MINUS] = "Menos",
+    [UI_BIND_LEFT] = "Cruceta izquierda",
+    [UI_BIND_UP] = "Cruceta arriba",
+    [UI_BIND_RIGHT] = "Cruceta derecha",
+    [UI_BIND_DOWN] = "Cruceta abajo",
+    [UI_BIND_LSTICK_LEFT] = "Moverse a la izquierda",
+    [UI_BIND_LSTICK_UP] = "Avanzar",
+    [UI_BIND_LSTICK_RIGHT] = "Moverse a la derecha",
+    [UI_BIND_LSTICK_DOWN] = "Retroceder",
+    [UI_BIND_RSTICK_LEFT] = "Cámara a la izquierda",
+    [UI_BIND_RSTICK_UP] = "Cámara arriba",
+    [UI_BIND_RSTICK_RIGHT] = "Cámara a la derecha",
+    [UI_BIND_RSTICK_DOWN] = "Cámara abajo",
+    [UI_BIND_DESC_A] = "Interactuar, recoger, hablar.",
+    [UI_BIND_DESC_B] = "Correr, cancelar, volver.",
+    [UI_BIND_DESC_X] = "Saltar.",
+    [UI_BIND_DESC_Y] = "Atacar.",
+    [UI_BIND_DESC_LCLICK] = "Agacharse.",
+    [UI_BIND_DESC_RCLICK] = "Vista en primera persona.",
+    [UI_BIND_DESC_L] = "Habilidades.",
+    [UI_BIND_DESC_R] = "Lanzar un arma.",
+    [UI_BIND_DESC_ZL] = "Escudo, fijar objetivo.",
+    [UI_BIND_DESC_ZR] = "Arco.",
+    [UI_BIND_DESC_PLUS] = "Menú, inventario.",
+    [UI_BIND_DESC_MINUS] = "Mapa.",
+    [UI_BIND_DESC_DPAD] = "Selección rápida.",
+    [UI_BIND_DESC_MOVE] = "Mueve a Link como el stick izquierdo. El stick izquierdo del mando también funciona "
+                          "siempre.",
+    [UI_BIND_DESC_CAMERA] = "Gira la cámara como el stick derecho. El ratón y el stick derecho del mando también "
+                            "funcionan siempre.",
+    [UI_BIND_SHAKE] = "Agitar el stick de cámara",
+    [UI_BIND_DESC_SHAKE] = "Mueve el stick derecho a izquierda y derecha para el juego: separa una pieza unida de lo "
+                           "que sujeta la Ultramano. Mantener pulsada la tecla sigue agitando.",
+    [UI_KEY_SPACE] = "Espacio",
+    [UI_KEY_TAB] = "Tab",
+    [UI_KEY_LSHIFT] = "Mayús izq.",
+    [UI_KEY_LCTRL] = "Ctrl izq.",
+    [UI_KEY_UP] = "Flecha arriba",
+    [UI_KEY_DOWN] = "Flecha abajo",
+    [UI_KEY_LEFT] = "Flecha izquierda",
+    [UI_KEY_RIGHT] = "Flecha derecha",
+    [UI_KEY_MOUSE_L] = "Botón izquierdo",
+    [UI_KEY_MOUSE_R] = "Botón derecho",
+    [UI_KEY_MOUSE_M] = "Botón central",
+    [UI_KEY_MOUSE_X1] = "Ratón 4",
+    [UI_KEY_MOUSE_X2] = "Ratón 5",
+    [UI_KEY_ENTER] = "Intro",
+    [UI_KEY_BACKSPACE] = "Retroceso",
+    [UI_KEY_RSHIFT] = "Mayús der.",
+    [UI_KEY_RCTRL] = "Ctrl der.",
+    [UI_KEY_LALT] = "Alt",
+    [UI_KEY_CAPSLOCK] = "Bloq Mayús",
+    [UI_KEY_INSERT] = "Insert",
+    [UI_KEY_DELETE] = "Supr",
+    [UI_KEY_HOME] = "Inicio",
+    [UI_KEY_END] = "Fin",
+    [UI_KEY_PAGEUP] = "Re Pág",
+    [UI_KEY_PAGEDOWN] = "Av Pág",
+    [UI_KEY_NUM_FMT] = "Num %s",
+    [UI_PAD_SOUTH] = "Botón inferior",
+    [UI_PAD_EAST] = "Botón derecho",
+    [UI_PAD_WEST] = "Botón izquierdo",
+    [UI_PAD_NORTH] = "Botón superior",
+    [UI_PAD_LSTICK] = "Stick izquierdo",
+    [UI_PAD_RSTICK] = "Stick derecho",
+    [UI_PAD_L] = "Botón superior izquierdo",
+    [UI_PAD_R] = "Botón superior derecho",
+    [UI_PAD_START] = "Start",
+    [UI_PAD_BACK] = "Atrás",
+    [UI_PAD_DPAD_LEFT] = "Cruceta izquierda",
+    [UI_PAD_DPAD_UP] = "Cruceta arriba",
+    [UI_PAD_DPAD_RIGHT] = "Cruceta derecha",
+    [UI_PAD_DPAD_DOWN] = "Cruceta abajo",
+    [UI_PAD_ZL] = "Gatillo izquierdo",
+    [UI_PAD_ZR] = "Gatillo derecho",
+    [UI_PAD_LPADDLE1] = "Botón trasero izquierdo",
+    [UI_PAD_RPADDLE1] = "Botón trasero derecho",
+    [UI_PAD_LPADDLE2] = "Botón trasero izquierdo 2",
+    [UI_PAD_RPADDLE2] = "Botón trasero derecho 2",
+    [UI_PAD_TOUCHPAD] = "Pulsar panel táctil",
+    [UI_PAD_CROSS] = "Cruz",
+    [UI_PAD_CIRCLE] = "Círculo",
+    [UI_PAD_SQUARE] = "Cuadrado",
+    [UI_PAD_TRIANGLE] = "Triángulo",
+    [UI_MENU_AMIIBO_DIR] = "Carpeta de amiibo",
+    [UI_MENU_AMIIBO_OPEN] = "Abrir",
+    [UI_MENU_AMIIBO_DEFAULT_DIR] = "Carpeta predeterminada",
+    [UI_MENU_AMIIBO_REFRESH] = "Actualizar",
+    [UI_MENU_AMIIBO_PICK] = "Volcados de amiibo (archivos .bin o .nfc de 540 bytes):",
+    [UI_MENU_AMIIBO_NO_DIR] = "No se puede abrir la carpeta %s",
+    [UI_MENU_AMIIBO_READER] = "Lector NFC",
+    [UI_MENU_AMIIBO_STATE] = "Lector:",
+    [UI_MENU_AMIIBO_STATE_IDLE] = "listo",
+    [UI_MENU_AMIIBO_STATE_SEARCHING] = "el juego espera un amiibo",
+    [UI_MENU_AMIIBO_STATE_FOUND] = "amiibo en el lector",
+    [UI_MENU_AMIIBO_STATE_MOUNTED] = "el juego está leyendo el amiibo",
+    [UI_MENU_AMIIBO_STATE_OFF] = "desactivado",
+    [UI_MENU_AMIIBO_FILE] = "Archivo elegido:",
+    [UI_MENU_AMIIBO_NO_FILE] = "(ningún archivo elegido)",
+    [UI_MENU_AMIIBO_TAP] = "Acercar el amiibo",
+    [UI_MENU_AMIIBO_REMOVE] = "Retirar el amiibo",
+    [UI_MENU_AMIIBO_AUTO_REMOVE] = "Retirar el amiibo solo tras acercarlo",
+    [UI_MENU_AMIIBO_HOLD] = "Tiempo en el lector",
+    [UI_MENU_AMIIBO_SECONDS] = "%.1f s",
+    [UI_MENU_AMIIBO_TAG] = "Amiibo en el lector:",
+    [UI_MENU_AMIIBO_NO_TAG] = "No hay ningún amiibo en el lector.",
+    [UI_MENU_AMIIBO_TAG_FILE] = "Archivo: %s",
+    [UI_MENU_AMIIBO_TAG_ID] = "Personaje %s, serie %02x, número %04x, tipo %02x",
+    [UI_MENU_AMIIBO_TAG_UID] = "UID: %s",
+    [UI_MENU_AMIIBO_READY] = "Listo",
+    [UI_MENU_AMIIBO_TAPPED] = "Acercado: %s",
+    [UI_MENU_AMIIBO_LOAD_FAILED] = "No es un volcado de amiibo (NTAG215 de 540 bytes): %s",
+    [UI_MENU_AMIIBO_REMOVED] = "Amiibo retirado",
+    [UI_MENU_AMIIBO_STATUS] = "Estado: %s",
+    [UI_MENU_MENU_LANG] = "Idioma del menú",
+    [UI_MENU_MENU_LANG_DESC] = "Idioma de este menú y del indicador de rendimiento.",
+    [UI_MENU_MENU_LANG_AUTO] = "Automático (según Windows)",
+    [UI_MENU_DISCORD_RPC] = "Discord Rich Presence",
+    [UI_MENU_DISCORD_RPC_DESC] = "Muestra \"Jugando a TotK Recomp\" con el tiempo de juego en tu estado de Discord "
+                                 "mientras el juego está abierto. discord_app_id y discord_image en totk.ini eligen "
+                                 "la aplicación.",
+    [UI_MENU_ADV_WARNING] = "Estos ajustes son para pruebas y resolución de problemas. Cámbialos solo si sabes por "
+                            "qué.",
+    [UI_MENU_GROUP_SCHED] = "Planificación",
+    [UI_MENU_GROUP_SHADERS] = "Shaders y pipelines",
+    [UI_MENU_GROUP_TEXMEM] = "Texturas y memoria",
+    [UI_MENU_GROUP_FIXES] = "Correcciones de renderizado",
+    [UI_MENU_GROUP_VULKAN] = "Vulkan",
+    [UI_MENU_GROUP_DIAG] = "Diagnóstico",
+    [UI_MENU_ASYNC_PREEMPT] = "Apropiación de núcleos virtuales",
+    [UI_MENU_ASYNC_PREEMPT_DESC] = "Permite que un hilo del juego interrumpa a otro en el mismo núcleo virtual.",
+    [UI_MENU_PREEMPT_OFF] = "No",
+    [UI_MENU_PREEMPT_ON] = "Sí",
+    [UI_MENU_PREEMPT_INHERIT] = "Solo herencia",
+    [UI_MENU_REPLAY_ASYNC] = "Preparación de fotogramas GPU en su propio hilo",
+    [UI_MENU_REPLAY_ASYNC_DESC] = "Prepara los fotogramas para la GPU en un hilo aparte en lugar del hilo del juego. "
+                                  "Añade hasta un fotograma de latencia.",
+    [UI_MENU_REPLAY_WORKERS] = "Hilos de preparación GPU",
+    [UI_MENU_REPLAY_WORKERS_DESC] = "Registra los fotogramas grandes para la GPU en varios hilos a la vez. Ayuda "
+                                    "cuando la CPU limita los fotogramas por segundo; requiere 8 procesadores lógicos "
+                                    "o más. No: registra en un solo hilo.",
+    [UI_MENU_REPLAY_WORKERS_NOW] = "ahora: %s",
+    [UI_MENU_TIMER_1MS] = "Temporizador de Windows de 1 ms",
+    [UI_MENU_TIMER_1MS_DESC] = "Sube la resolución del temporizador del sistema a 1 ms para un ritmo de fotogramas "
+                               "más estable.",
+    [UI_MENU_SYNC_AHEAD] = "Un fotograma por delante de la GPU",
+    [UI_MENU_SYNC_AHEAD_DESC] = "El juego prepara el siguiente fotograma mientras la tarjeta gráfica aún dibuja el anterior. Más fotogramas por segundo, un fotograma más de retraso de entrada.",
+    [UI_MENU_HOST_CHECKPOINT] = "Cesión rápida del núcleo",
+    [UI_MENU_HOST_CHECKPOINT_DESC] = "Un hilo del juego cede su núcleo virtual a uno más importante en cuanto sale del código del port, no en su siguiente llamada al sistema.",
+    [UI_MENU_PIPE_WAIT] = "Gestión de draws en espera",
+    [UI_MENU_PIPE_WAIT_DESC] = "Predeterminado mantiene la planificación actual con un worker reservado para draws en "
+                               "espera; Antiguo (draw) usa la planificación anterior.",
+    [UI_MENU_PIPE_WAIT_DEFAULT] = "Predeterminado",
+    [UI_MENU_PIPE_WAIT_DRAW] = "Antiguo (draw)",
+    [UI_MENU_PIPE_SKIP] = "Draws omitidos mientras se crea un pipeline",
+    [UI_MENU_PIPE_SKIP_DESC] = "Qué draws se descartan en lugar de esperar a su pipeline.",
+    [UI_MENU_PIPE_SKIP_STRICT] = "Estricto",
+    [UI_MENU_PIPE_SKIP_ANY] = "Cualquiera",
+    [UI_MENU_PIPE_SKIP_FULLSCREEN] = "Pasadas a pantalla completa",
+    [UI_MENU_LIB_PREBUILD] = "Precompilación de bibliotecas de etapas",
+    [UI_MENU_LIB_PREBUILD_DESC] = "Compila de antemano en segundo plano las bibliotecas de etapas de shaders.",
+    [UI_MENU_LIB_PREBUILD_THREADS] = "Hilos de precompilación de bibliotecas",
+    [UI_MENU_LIB_PREBUILD_THREADS_DESC] = "Hilos usados para la precompilación; Automático elige un número según tu "
+                                          "CPU.",
+    [UI_MENU_PIPE_PREBUILD] = "Precompilación de pipelines",
+    [UI_MENU_PIPE_PREBUILD_DESC] = "Compila de antemano los pipelines conocidos.",
+    [UI_MENU_PREWARM_XLATE] = "Precalentamiento del traductor",
+    [UI_MENU_PREWARM_XLATE_DESC] = "Hilos que traducen los shaders conocidos al iniciar; Automático usa la mitad de "
+                                   "los hilos de la CPU, 16 como máximo.",
+    [UI_MENU_GPL] = "Biblioteca de pipelines gráficos",
+    [UI_MENU_GPL_DESC] = "Usa la extensión de bibliotecas de pipelines de Vulkan; desactívala si tu controlador falla "
                          "con ella.",
     [UI_MENU_ASTC] = "Descodificación de texturas ASTC",
     [UI_MENU_ASTC_DESC] = "Dónde se descodifican las texturas comprimidas ASTC.",
@@ -6800,6 +7222,8 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Valori più bassi rendono più forte la vibrazione debole.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Vibrazione dei grilletti (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Fa vibrare anche i grilletti di un controller Xbox.",
+    [UI_MENU_GAMEPAD_ONLY] = "Solo controller",
+    [UI_MENU_GAMEPAD_ONLY_DESC] = "Il gioco ignora mouse e tastiera quando è collegato un controller. F1 e F10 restano attivi.",
     [UI_MENU_PERF_OVERLAY_PAD] = "Scorciatoia overlay prestazioni",
     [UI_MENU_PERF_OVERLAY_PAD_DEFAULT] = "Predefinito (L3 + R3)",
     [UI_MENU_PERF_OVERLAY_PAD_DESC] = "Predefinito: premi entrambe le levette per cambiare l'overlay. No: entrambi i "
@@ -7897,6 +8321,8 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Lagere waarden maken zwak trillen sterker.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Triggertrilling (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Laat ook de triggers van een Xbox-controller trillen.",
+    [UI_MENU_GAMEPAD_ONLY] = "Alleen controller",
+    [UI_MENU_GAMEPAD_ONLY_DESC] = "Het spel negeert het toetsenbord en de muis zolang er een controller is aangesloten. F1 en F10 blijven werken.",
     [UI_MENU_PERF_OVERLAY_PAD] = "Sneltoets prestatie-overlay",
     [UI_MENU_PERF_OVERLAY_PAD_DEFAULT] = "Standaard (L3 + R3)",
     [UI_MENU_PERF_OVERLAY_PAD_DESC] = "Standaard: beide stick-klikken schakelen de overlay. Uit: beide klikken gaan "
@@ -8913,6 +9339,8 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "値を下げると弱い振動が強くなります。",
     [UI_MENU_RUMBLE_TRIGGERS] = "トリガーの振動 (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Xbox コントローラーのトリガーも振動させます。",
+    [UI_MENU_GAMEPAD_ONLY] = "コントローラーのみ",
+    [UI_MENU_GAMEPAD_ONLY_DESC] = "コントローラー接続中はゲーム内のキーボードとマウスの入力を無視します。F1 と F10 は引き続き使えます。",
     [UI_MENU_PERF_OVERLAY_PAD] = "パフォーマンスオーバーレイのショートカット",
     [UI_MENU_PERF_OVERLAY_PAD_DEFAULT] = "既定 (L3 + R3)",
     [UI_MENU_PERF_OVERLAY_PAD_DESC] = "既定：両スティック押し込みでオーバーレイを切り替えます。オフ：両方ともゲームへそのまま渡します。F10 は引き続き使えます。",
@@ -9845,6 +10273,8 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "값을 낮추면 약한 진동이 강해집니다.",
     [UI_MENU_RUMBLE_TRIGGERS] = "트리거 진동 (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Xbox 컨트롤러의 트리거도 진동시킵니다.",
+    [UI_MENU_GAMEPAD_ONLY] = "게임패드만 사용",
+    [UI_MENU_GAMEPAD_ONLY_DESC] = "게임패드가 연결된 동안 게임에서 키보드와 마우스 입력을 무시합니다. F1과 F10은 계속 사용할 수 있습니다.",
     [UI_MENU_PERF_OVERLAY_PAD] = "성능 오버레이 단축키",
     [UI_MENU_PERF_OVERLAY_PAD_DEFAULT] = "기본값 (L3 + R3)",
     [UI_MENU_PERF_OVERLAY_PAD_DESC] = "기본값: 양쪽 스틱을 눌러 오버레이를 전환합니다. 끄기: 두 클릭 모두 게임에 그대로 전달합니다. F10은 계속 사용할 수 있습니다.",
@@ -10766,6 +11196,8 @@ static const char *const text_vi[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Giá trị thấp hơn làm rung yếu mạnh lên.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Rung cò (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Rung cả các cò của tay cầm Xbox.",
+    [UI_MENU_GAMEPAD_ONLY] = "Chỉ dùng tay cầm",
+    [UI_MENU_GAMEPAD_ONLY_DESC] = "Bỏ qua bàn phím và chuột trong trò chơi khi có kết nối tay cầm. F1 và F10 vẫn hoạt động.",
     [UI_MENU_PERF_OVERLAY_PAD] = "Phím tắt lớp phủ hiệu năng",
     [UI_MENU_PERF_OVERLAY_PAD_DEFAULT] = "Mặc định (L3 + R3)",
     [UI_MENU_PERF_OVERLAY_PAD_DESC] = "Mặc định: nhấn cả hai cần analog để chuyển lớp phủ. Tắt: truyền cả hai thao tác "

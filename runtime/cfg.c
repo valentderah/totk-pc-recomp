@@ -184,6 +184,7 @@ static const char *const known[] = {
     "FSR_SHARPNESS",
     "FULLSCREEN",
     "FXAA",
+    "GAMEPAD_ONLY",
     "GAMEPLAY_DISTANCE_SENSITIVITY",
     "GAMEPLAY_ITEM_AD",
     "GAMEPLAY_ITEM_SENSITIVITY",
@@ -579,6 +580,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"GYRO_BIAS_Z", "input"},
     {"GYRO_BIAS_PAD", "input"},
     {"PAD_BACKGROUND", "input"},
+    {"GAMEPAD_ONLY", "input"},
     {"PAD_LAYOUT", "input"},
     {"PERF_OVERLAY_PAD", "input"},
     {"PROMPTS", "input"},
@@ -825,6 +827,7 @@ static const CfgMeta metas[] = {
     {"GYRO_BIAS_Z", "", NULL, RESTART},
     {"GYRO_BIAS_PAD", "", NULL, RESTART},
     {"RUMBLE_TRIGGERS", "0", "0|1", LIVE},
+    {"GAMEPAD_ONLY", "0", "0|1", LIVE},
     {"PAD_LAYOUT", "auto", "auto|nintendo|xbox", LIVE},
     {"PERF_OVERLAY_PAD", "default", "default|none", LIVE},
     {"PAD_BACKGROUND", "auto", "auto|0|1", RESTART},   // input.c start: SDL's background joystick events (#971, #1462)

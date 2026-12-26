@@ -49,8 +49,10 @@ static volatile int32_t g_block, g_menu;   // text entry / host menu: 0 off, 1 o
 // within one poll (a slow deliberate move does; a desk bump does not), the keyboard with any key or mouse button.
 enum { PAD_USED = 16384, MOUSE_USED = 6 };
 static volatile int32_t g_kbm_last = 1;
+static int pad_only;
+static int gamepad_only(void) { return __atomic_load_n(&pad_only, __ATOMIC_RELAXED); }
 int input_kbm_last(void) { return __atomic_load_n(&g_kbm_last, __ATOMIC_RELAXED); }
-int input_gameplay_active(void) { return !g_menu && !g_block && ikb_foreground() && ikb_captured(); }
+int input_gameplay_active(void) { return !gamepad_only() && !g_menu && !g_block && ikb_foreground() && ikb_captured(); }
 static SDL_Gamepad *pad;
 static uint64_t next_scan;
 static volatile int32_t rumble_ready;   // the open gamepad has rumble motors (what input_rumble returns)
@@ -565,7 +567,7 @@ static void mouse_camera(int32_t out[2], int selector) {
         if (fr != frame) {
             double dt = age < 0.004 ? 0.004 : age > 0.1 ? 0.1 : age;
             ikb_mouse_take(&dx, &dy);
-            if (!ikb_captured()) dx = dy = 0;
+            if (gamepad_only() || !ikb_captured()) dx = dy = 0;
             dx += script_mouse[0], dy += script_mouse[1];
             script_mouse[0] = script_mouse[1] = 0;
             input_mouse_stick(dx, dy, dt, mouse_sens_get(), held);
@@ -1114,6 +1116,13 @@ static int32_t wheel_stick(int32_t notches, int where) {
     static int place;
     static uint64_t until, none_since;   // until: the end of the pulse (dir != 0) or of the neutral after it
     uint64_t now = plat_now_ns();
+    static int previous_only;
+    int only = gamepad_only();
+    if (only != previous_only) {
+        queued = dir = place = 0;
+        until = none_since = 0;
+        previous_only = only;
+    }
     if (where == WHEEL_NONE) {
         if (!none_since) none_since = now;
         if (now - none_since > WHEEL_GAP_NS) queued = 0, place = WHEEL_NONE;
@@ -1149,7 +1158,9 @@ static int scroll_strip(uint64_t b, int *kind) {
 // scripted strip takes scripted notches). Under lock.
 static void wheel_route(uint64_t *bp, int32_t sl[2], int32_t sr[2], int *kind) {
     uint64_t b = *bp;
-    int32_t real = state > 0 ? ikb_wheel_take() : 0, notches = real + script_wheel;   // the script's under TOTK_INPUT=none too
+    int32_t real = state > 0 ? ikb_wheel_take() : 0;
+    if (gamepad_only()) real = 0;
+    int32_t notches = real + script_wheel;
     script_wheel = 0;
     if (menu_is_open()) notches = 0;
     if (real && notches) {
@@ -1325,7 +1336,7 @@ static void freecam_gate(uint64_t *b, int32_t sl[2], int32_t sr[2], const uint8_
     // Keyboard taps are consumed into sampled[] by this poll, so the physical bit is already up.
     // Mouse buttons are not buffered, and capture may have cleared them there while held.
     int key_down = 0;
-    if (key > KEY_NONE && key < KEY_COUNT && ikb_foreground())
+    if (key > KEY_NONE && key < KEY_COUNT && !gamepad_only() && ikb_foreground())
         key_down = (key >= KEY_MOUSE_L && key <= KEY_MOUSE_X2) ? ikb_down(key) : sampled[key];
     if (!blocked && key_down && !key_held) freecam_cycle();
     key_held = key_down;
@@ -1389,6 +1400,22 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
     // Motion and scrolling must agree even if the guest changes screens between them.
     int shortcut = -2;   // no shortcut screen read yet this poll
     if (!state) start();
+    // Use the same connected snapshot as pad_read. A disconnected pad must never lock out keyboard play.
+    static unsigned seen;
+    static int requested = -1;
+    unsigned version = cfg_version();
+    if (requested < 0 || version != seen) {
+        requested = cfg_bool("TOTK_GAMEPAD_ONLY");
+        seen = version;
+    }
+    int only = requested && state == 1 && pad_now_on;
+    int changed = only != gamepad_only();
+    if (changed) {
+        __atomic_store_n(&pad_only, only, __ATOMIC_RELAXED);
+        __atomic_store_n(&mouse_selector, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_kbm_last, !only, __ATOMIC_RELAXED);
+        gameplay_tweaks_reset();
+    }
     if (state > 0) {
         if (!psw_inited) { psw_inited = 1; prompts_switch_init(&psw, PROMPTS_PC); }
         prompts_switch_block(&psw, __atomic_load_n(&g_psw_blocked, __ATOMIC_RELAXED));
@@ -1411,7 +1438,7 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
         }
         int pad_used = b || abs(sl[0]) > PAD_USED || abs(sl[1]) > PAD_USED || abs(sr[0]) > PAD_USED ||
                        abs(sr[1]) > PAD_USED, kbm_used = 0;
-        if (ikb_foreground()) {
+        if (!only && ikb_foreground()) {
             // Mouse buttons count only while the cursor is captured, and a button already held when the capture began
             // (the click that refocused the window) is ignored until it is released. While a game menu has the pointer
             // (menu_cursor.c) and it is over the window, the left and right buttons are that menu's A and B, and the
@@ -1510,7 +1537,7 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
     }
     // Without the keyboard and mouse poll above (TOTK_INPUT=none in scripted runs, or the window in the background), a
     // script's MOUSE lines still move the right stick wherever the mouse would (mouse_camera)
-    if (!(state > 0 && ikb_foreground()) && input_script_mouse_recent() && !input_direct_mouse_active()) {
+    if ((only || !(state > 0 && ikb_foreground())) && input_script_mouse_recent() && !input_direct_mouse_active()) {
         int32_t k[2];
         mouse_camera(k, 0);
         pick(&sr[0], &sr[1], k[0], k[1]);
@@ -1533,6 +1560,7 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
     sl[0] = st[0], sl[1] = st[1], sr[0] = st[2], sr[1] = st[3];
     freecam_gate(&b, sl, sr, down, toggle || g_menu || g_block);   // free camera takes the pad while moving; the key reads this poll's sample (freecam.c)
     plat_mutex_unlock(&lock);
+    if (changed) ikb_cursor_update();
     if (toggle) menu_toggle();
     if (overlay) menu_perf_cycle();
     stick_bits(&b, sl[0], sl[1], B_SL_LEFT);
@@ -1555,7 +1583,7 @@ static volatile uint64_t g_block_closed, g_menu_closed;
 
 int input_cursor_allowed(void) {
     const char *in = cfg_get("TOTK_INPUT");
-    return g_block != 1 && g_menu != 1 && (gameplay_tweaks_capture_needed() || mouse_sens_get() > 0) &&
+    return !gamepad_only() && g_block != 1 && g_menu != 1 && (gameplay_tweaks_capture_needed() || mouse_sens_get() > 0) &&
            !(in && !strcmp(in, "none")) && !menu_cursor_pointer();
 }
 
@@ -1599,7 +1627,7 @@ void input_poll(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_
     poll_merged(buttons, lx, ly, rx, ry);
     if (prompts_live_active()) prompts_live_poll();
     // While quick load drives the game's load menu the pointer leaves it alone and the game gets only its presses
-    if (!g_block && !g_menu && !quicksave_busy()) menu_cursor_poll(buttons);
+    if (!gamepad_only() && !g_block && !g_menu && !quicksave_busy()) menu_cursor_poll(buttons);
     // A quick load under way goes on while the settings menu or a text entry opens: the held picture ends with it
     if ((quicksave_busy() || (!g_block && !g_menu)) && quicksave_poll(buttons, lx, ly, rx, ry)) return;
     const int32_t axes[4] = {*lx, *ly, *rx, *ry};
