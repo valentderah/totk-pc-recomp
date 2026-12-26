@@ -275,22 +275,30 @@ def _inset_triangle(points, d):
     return [(ix + (x - ix) * k, iy + (y - iy) * k) for x, y in points]
 
 
-def ps_shape(shape, advance):
+def ps_shape(shape, advance, plain=None):
     """A PlayStation face button (○ × △ □) in the font's 1000-unit em, centred on the glyph's advance, drawn as the
     other styles draw their face buttons: a disc the size of the game's A B X Y (y 20..585) with the symbol cut out of
     it, about as large as their letters. The ring, square and triangle are outlines PS_STROKE wide, the cross two bars
-    as wide, so the four weigh the same and as much as a cut letter."""
+    as wide, so the four weigh the same and as much as a cut letter. plain: (the ring's radius, the stroke, the centre's
+    height) draws the symbol alone, filled, with no disc behind it."""
     cx, cy, k, t = advance / 2, CY, 0.6, PS_STROKE   # k: the symbol's size against the disc's
+    if plain:
+        k, t, cy = plain[0] / R, plain[1], plain[2]
 
     def disc(pen):
+        if plain:
+            return pen
         circle(pen, cx, cy, R)
         return ReverseContourPen(pen)   # the symbol's outer contours cut holes; its inner ones fill back
+
+    def ink(pen):   # the symbol's inner contours: filled back on a disc, the hollow of the symbol alone
+        return ReverseContourPen(pen) if plain else pen
 
     if shape == '○':
         def draw(pen):
             hole = disc(pen)
             circle(hole, cx, cy, R * k)
-            circle(pen, cx, cy, R * k - t)
+            circle(ink(pen), cx, cy, R * k - t)
     elif shape == '×':
         def draw(pen):
             hole = disc(pen)
@@ -303,17 +311,34 @@ def ps_shape(shape, advance):
             hole = disc(pen)
             outer = [(cx - 300 * k, cy - 250 * k), (cx + 300 * k, cy - 250 * k), (cx, cy + 290 * k)]
             polygon(hole, outer)
-            polygon(pen, _inset_triangle(outer, t))
+            polygon(ink(pen), _inset_triangle(outer, t))
     elif shape == '□':
         def draw(pen):
             hole = disc(pen)
             a = 250.0 * k
             polygon(hole, [(cx - a, cy - a), (cx + a, cy - a), (cx + a, cy + a), (cx - a, cy + a)])
             i = a - t
-            polygon(pen, [(cx - i, cy - i), (cx + i, cy - i), (cx + i, cy + i), (cx - i, cy + i)])
+            polygon(ink(pen), [(cx - i, cy - i), (cx + i, cy - i), (cx + i, cy + i), (cx - i, cy + i)])
     else:
         raise ValueError(f'no PlayStation shape {shape!r}')
     return draw
+
+
+# The diamond's four symbols in the live prompts. Like the letters of the other styles they are faint, plain marks: no
+# disc behind them, and as large as the symbol in the selected button's disc (runtime/prompts_hud.c draw_ps_shape: a
+# ring about 0.65 of the disc across, a stroke about 0.09), as the A B X Y of the other styles are the same size in the
+# disc and in the diamond. The game's text fonts have ○ △ □ as thin, small outlines and a × (U+00D7) of 568 and 660 of
+# advance. The live prompts draw the four alike (ps_shape without its disc, in the diamond's text size about 15 px to
+# the em, so a ring of DIAMOND_RADIUS) over four characters the game's text never shows, in both text fonts (the diamond's labels draw their characters from those fonts, and a glyph only in the button
+# font External.bfotf did not reach every label: a "?" in one layout).
+DIAMOND_GLYPHS = {'×': 0x2573, '○': 0x25EF, '△': 0x25B7, '□': 0x25C1}
+DIAMOND_RADIUS, DIAMOND_STROKE, DIAMOND_CY = 600.0, 160.0, 350.0   # font units (the em is 1000); the centre's height
+
+
+def live_diamond_icons(advance=1000):
+    """{code point: (advance, draw(pen))} of DIAMOND_GLYPHS."""
+    return {cp: (advance, ps_shape(shape, advance, (DIAMOND_RADIUS, DIAMOND_STROKE, DIAMOND_CY)))
+            for shape, cp in DIAMOND_GLYPHS.items()}
 
 
 def share_key(advance=640):   # a box with an arrow, as on the Share button
@@ -554,6 +579,29 @@ def redraw_font(otf, icons, swaps=()):
     for cp, (advance, draw) in icons.items():
         pen = T2CharStringPen(advance - nominal, None); draw(pen)   # the width operand is relative to nominalWidthX
         charstrings[cmap[cp]] = pen.getCharString(private=private, globalSubrs=cff.GlobalSubrs)
+    glyphs = font.getGlyphSet()
+    for cp, (advance, _) in icons.items():
+        box = BoundsPen(glyphs); glyphs[cmap[cp]].draw(box)
+        hmtx[cmap[cp]] = (advance, int(round(box.bounds[0])))
+    out = io.BytesIO(); font.save(out)
+    return out.getvalue()
+
+
+def redraw_text_glyphs(otf, icons):
+    """The OpenType font otf (one of the game's text fonts, CID-keyed or not) with every code point of icons (code
+    point -> (advance, draw)) drawn anew over its glyph, each charstring built against its own font dict's private
+    data (redraw_font refuses the CID-keyed ones)."""
+    font = TTFont(io.BytesIO(otf), recalcTimestamp=False)
+    assert font['head'].unitsPerEm == 1000, f'em of {font["head"].unitsPerEm} units, the drawings assume 1000'
+    cff = font['CFF '].cff
+    top = cff.topDictIndex[0]
+    charstrings, hmtx, cmap = top.CharStrings, font['hmtx'], font.getBestCmap()
+    for cp, (advance, draw) in icons.items():
+        name = cmap[cp]
+        private = (top.FDArray[top.FDSelect[charstrings.charStrings[name]]].Private if hasattr(top, 'ROS')
+                   else top.Private)
+        pen = T2CharStringPen(advance - getattr(private, 'nominalWidthX', 0), None); draw(pen)
+        charstrings[name] = pen.getCharString(private=private, globalSubrs=cff.GlobalSubrs)
     glyphs = font.getGlyphSet()
     for cp, (advance, _) in icons.items():
         box = BoundsPen(glyphs); glyphs[cmap[cp]].draw(box)

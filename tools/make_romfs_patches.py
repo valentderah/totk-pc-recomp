@@ -673,7 +673,14 @@ if args.prompts:
             otf, key = icons.bfotf_decode(bfarc[lo:hi])
             if otf not in fonts:
                 fonts[otf] = icons.add_live_glyphs(otf, variants, extra=key_icons)
-            outputs[path] = sarc_replace(bfarc, {icons.FONT: icons.bfotf_encode(fonts[otf], key, bfarc[lo:hi])})
+            replaced = {icons.FONT: icons.bfotf_encode(fonts[otf], key, bfarc[lo:hi])}
+            if path == icons.TEXT_ARCHIVE:   # the diamond's symbols, in the text fonts (button_icons.DIAMOND_GLYPHS)
+                for name in icons.TEXT_FONTS:
+                    tlo, thi = sarc_members(bfarc)[name]
+                    text_otf, text_key = icons.bfotf_decode(bfarc[tlo:thi])
+                    replaced[name] = icons.bfotf_encode(icons.redraw_text_glyphs(text_otf, icons.live_diamond_icons()), text_key,
+                                                        bfarc[tlo:thi])
+            outputs[path] = sarc_replace(bfarc, replaced)
         grown = {path: len(data) - sizes[path] for path, data in outputs.items() if len(data) > sizes[path]}
         if grown:
             outputs[RESTBL] = icons.grow_restbl(unpack(RESTBL), grown)

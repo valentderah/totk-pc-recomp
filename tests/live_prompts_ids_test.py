@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-CONSTANTS = ('LIVE_STYLES', 'BUTTON_FIRST', 'BUTTON_LAST', 'LIVE_BASE', 'LIVE_BLOCK', 'LIVE_KEY_BASE', 'KEY_NAMES')
+CONSTANTS = ('LIVE_STYLES', 'BUTTON_FIRST', 'BUTTON_LAST', 'LIVE_BASE', 'LIVE_BLOCK', 'LIVE_KEY_BASE', 'DIAMOND_GLYPHS', 'KEY_NAMES')
 # PL_VAR_* suffix (runtime/prompts_live.h) -> its LIVE_STYLES name
 VARIANTS = {'NINTENDO': 'nintendo', 'XBOX': 'xbox', 'XBOX_LABEL': 'xbox-label', 'PS': 'playstation',
             'PS_XBOX': 'playstation-xbox', 'PC': 'pc', 'DECK': 'deck', 'DECK_LABEL': 'deck-label', 'STEAM': 'steam',
@@ -75,6 +75,14 @@ class LivePromptsIdsTest(unittest.TestCase):
         for name in ('BUTTON_FIRST', 'BUTTON_LAST', 'LIVE_BASE', 'LIVE_BLOCK', 'LIVE_KEY_BASE'):
             with self.subTest(name=name):
                 self.assertEqual(self.tool[name], self.runtime[name])
+
+    def test_diamond_symbols_are_the_text_fonts_own_glyphs(self):
+        # runtime/prompts_diamond.c shows the PlayStation face buttons as button_icons.DIAMOND_GLYPHS (× ○ □ △ order)
+        g = self.tool['DIAMOND_GLYPHS']
+        self.assertEqual(len(set(g.values())), 4)
+        src = (ROOT / 'runtime' / 'prompts_diamond.c').read_text(encoding='utf-8')
+        want = ', '.join('0x%04X' % g[s] for s in '×○□△')
+        self.assertIn('ps[4] = {%s}' % want, src)
 
     def test_variants_follow_live_styles(self):
         variants = runtime_variants()

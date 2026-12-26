@@ -130,7 +130,9 @@ static int is_ps_variant(int v) { return v == PL_VAR_PS || v == PL_VAR_PS_XBOX; 
 // The label of face button pad (PAD_SOUTH..PAD_NORTH) in the variant's family, 0 for any other input.
 static uint16_t pad_letter(int v, int pad) {
     static const uint16_t xbox[4] = {'A', 'B', 'X', 'Y'};               // south, east, west, north
-    static const uint16_t ps[4] = {0x00D7, 0x25CB, 0x25A1, 0x25B3};     // × ○ □ △
+    // The live prompts' own symbols over characters the game's text never shows (button_icons.DIAMOND_GLYPHS), in the text
+    // fonts: the game's ○ × △ □ are small outlines (and its × a small multiplication sign), not the discs drawn elsewhere
+    static const uint16_t ps[4] = {0x2573, 0x25EF, 0x25C1, 0x25B7};     // × ○ □ △
     if (pad < PAD_SOUTH || pad > PAD_NORTH) return 0;
     return (is_ps_variant(v) ? ps : xbox)[pad - PAD_SOUTH];
 }
