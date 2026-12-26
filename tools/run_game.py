@@ -2,7 +2,8 @@
 
 The user's profile (build/profile) is never written: each run copies it to <exe dir>/prof-<tag>, swaps in the save
 backup, and deletes the copy afterwards. The log records how many other game and Ninja processes ran, because
-timings taken next to them are not comparable.
+timings taken next to them are not comparable. Use distinct tags for parallel runs in one build. A second run
+with the same tag is rejected while the first owns the profile.
 
     python tools/run_game.py build/v143 --save <backup> --seconds 15 --tag idle --env TOTK_TRACE=perf
     python tools/run_game.py build/v143 --save <backup> --script <input.txt> --seconds 18 --tag fight --quiet \
@@ -243,11 +244,19 @@ def main():
     log = (a.log or exe_dir / 'logs' / f'{a.tag}.log').resolve()
     log.parent.mkdir(parents=True, exist_ok=True)
     gpu = take_gpu_lock(exe_dir) if a.quiet else None
+    profile_lock = None
     try:
         slot = take_slot()
         if a.quiet:
             while busy():
                 time.sleep(10)
+        # Run slots limit GPU use, but two slots can still name the same profile and log.
+        # Keep the lock outside the copy so it survives cleanup, including after an interrupted wait.
+        locks = exe_dir / '.run-locks'
+        locks.mkdir(exist_ok=True)
+        profile_lock = open(locks / prof.name, 'a+b')
+        if not try_lock(profile_lock):
+            ap.error(f'profile already in use: {prof}. Choose a different --tag for a parallel run')
         profile_copy(prof, a.save)
 
         env = dict(os.environ, TOTK_ASSUME_FOCUS='1', TOTK_INPUT='none', TOTK_INPUT_SCRIPT=str(a.script.resolve()))
@@ -295,6 +304,8 @@ def main():
         finally:
             shutil.rmtree(prof, ignore_errors=True)
     finally:
+        if profile_lock is not None:
+            profile_lock.close()
         release_gpu_lock(gpu)
     print(f'{log}: rc={rc}')
     sys.exit(rc)
