@@ -36,7 +36,27 @@ This repository is public. Game data lives outside it and every derived file sta
 
 ## Pull requests
 
-Preparing a pull request: target `dev`; the checks by changed area, the proof and the performance runs it carries are in [CONTRIBUTING.md](CONTRIBUTING.md), "Pull requests". Reviewing one: [docs/pr-review-kit/](docs/pr-review-kit/).
+Preparing a pull request: target `dev`; the checks by changed area, the proof and the performance runs it carries are in [CONTRIBUTING.md](CONTRIBUTING.md), "Pull requests". Reviewing one: [docs/pr-review-kit/](docs/pr-review-kit/). A change to behaviour that [openspec/specs/](openspec/specs/) describes updates that spec in the same pull request.
+
+## Software factory (totk-factory)
+
+`/totk-factory <n>` in Claude Code takes issue `#n` of valentderah/totk-pc-recomp through intake, build, gate and review and ends with a pull request against `dev` that a person merges; nothing in it merges. One issue at a time. The skill and its parts are in [tools/factory/](tools/factory/) (MIT, [tools/factory/LICENSE](tools/factory/LICENSE)):
+
+- [SKILL.md](tools/factory/SKILL.md): the commands (`/totk-factory <n>`, `/totk-factory` for status, `/totk-factory <feedback>`, `/totk-factory drop`), the loop and resuming.
+- [README.md](tools/factory/README.md): the design, the file layout, the lock classes and the install.
+- [agents/](tools/factory/agents/): the intake, builder and reviewer instructions.
+- [gate.py](tools/factory/gate.py): the gate before review (clean tree, protected paths, `check_content.py`, `openspec validate --all --strict` when the branch changes `openspec/`, the `run_all` quick set green, each red test checked against the branch's merge base to tell the branch's from `dev`'s).
+- [lock.py](tools/factory/lock.py): machine-wide locks so checks, builds, game runs and timed runs do not overlap. Any agent on the machine, in the factory or not, can start builds, game runs and timed runs through it.
+- [dashboard.py](tools/factory/dashboard.py): one page (or JSON) with every job, what waits for a person, the locks and the worktrees.
+
+The specs in [openspec/](openspec/) (one capability per `openspec/specs/<capability>/spec.md`, rules in `openspec/config.yaml`) say what the code does today. In the factory, intake names the specs an issue touches, the builder updates them in the same branch as the code, the reviewer checks the diff against them, and the gate validates them ([README.md](tools/factory/README.md), "Specs").
+
+Job state goes to `build/factory/<n>/` and worktrees to `.worktrees/<n>-<slug>` (both ignored). `.claude/` is local, so install the skill once per machine from the main checkout:
+
+```powershell
+New-Item -ItemType Directory -Force .claude\skills | Out-Null
+New-Item -ItemType Junction -Path .claude\skills\totk-factory -Target (Resolve-Path tools\factory)
+```
 
 ## Writing
 

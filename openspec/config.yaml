@@ -1,0 +1,33 @@
+schema: spec-driven
+
+context: |
+  TotK Recomp: The Legend of Zelda: Tears of the Kingdom (Switch, ARM64) statically recompiled to a native x86-64
+  program for Windows and Linux, with a Vulkan renderer; game updates 1.1.0, 1.2.1 and 1.4.3, 1.4.3 first.
+  Specs describe what the code on dev does today; docs/ and AGENTS.md explain why.
+  Pull requests target dev; main moves only at a release.
+  No game files, keys, extracted data or generated C in the repository, in specs or in pull request text
+  (AGENTS.md, "Game content boundary"). English and ASCII only; no host names, user paths or LAN addresses.
+
+rules:
+  specs:
+    - Describe what the code does today; what the code and docs do not settle goes under "## Open Questions"
+    - Every requirement text contains SHALL or MUST (validate --strict fails on SHOULD or MAY alone)
+    - One observable behaviour per requirement, with exactly one SHALL or MUST; its scenarios exercise all it claims
+    - Every requirement has at least one "#### Scenario" with WHEN (or GIVEN) and THEN
+    - No trivia (a single key binding, a window title, a log wording) unless a doc or a test makes it a contract
+    - One owner per fact; another spec that needs it names the owning capability instead of repeating it
+    - Quote log lines, messages and exit codes only as the code writes them, and claim "only", "every", "ends with"
+      or "otherwise" only after reading every path that can produce them
+    - A requirement never contradicts an Open Question of its own spec; when the code is doubtful, the requirement
+      states what the code does and the Open Question asks whether that is intended
+    - Requirement text stays under about 350 characters; a list of independent cases, or a ";" joining behaviours,
+      becomes several requirements
+    - A behaviour that holds on one platform, display shape, device profile, GPU feature or game version says so
+    - A scenario is something a test could check (an observable result, a timing with its tolerance), never a
+      prerequisite-only or reviewer-judgement scenario
+    - Host log lines are quoted as the text after the "[host] " prefix that rt_log writes (diagnostics owns the
+      prefix); a quoted start of a longer line ends with "..."
+  proposal:
+    - Name the capabilities under openspec/specs/ the change touches
+  tasks:
+    - Include updating the touched specs and running openspec validate --all --strict
