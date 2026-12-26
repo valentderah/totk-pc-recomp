@@ -122,6 +122,7 @@ static uint8_t patch_page[192];
 #define rt_patch_switch(set, on) ((void)0)
 #define rt_log(...) ((void)0)
 #define RT_V110 0
+#define RT_V111 0
 #define RT_V143 1
 RESOLUTION
 

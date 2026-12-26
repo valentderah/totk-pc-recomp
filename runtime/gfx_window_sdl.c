@@ -150,30 +150,53 @@ int gfx_window_monitor_size(int *w, int *h) {
     return 1;
 }
 
-int gfx_window_monitor_count(void) {
-    int count = 0;
+enum { MAX_CACHED_MONITORS = 16 };
+static PlatMutex g_monitors_lock = PLAT_MUTEX_INIT;
+static int g_monitor_count;
+static char g_monitor_labels[MAX_CACHED_MONITORS][128];
+
+static void monitors_cache_update(void) {
+    int count = 0, secondary = 0, max_num = 0;
+    char labels[MAX_CACHED_MONITORS][128];
+    memset(labels, 0, sizeof labels);
+    SDL_DisplayID primary = SDL_GetPrimaryDisplay();
     SDL_DisplayID *ids = SDL_GetDisplays(&count);
+    for (int i = 0; ids && i < count; i++) {
+        int number = wsys_monitor_number(ids[i] == primary, &secondary);
+        if (number <= 0) continue;
+        if (number > max_num) max_num = number;
+        if (number > MAX_CACHED_MONITORS) continue;
+        const char *name = SDL_GetDisplayName(ids[i]);
+        SDL_Rect b = {0};
+        if (name && *name) snprintf(labels[number - 1], sizeof labels[number - 1], "%d: %s", number, name);
+        else if (SDL_GetDisplayBounds(ids[i], &b))
+            snprintf(labels[number - 1], sizeof labels[number - 1], "%d (%dx%d)", number, b.w, b.h);
+        else snprintf(labels[number - 1], sizeof labels[number - 1], "%d", number);
+    }
     SDL_free(ids);
-    return ids ? count : 0;
+    plat_mutex_lock(&g_monitors_lock);
+    g_monitor_count = max_num;
+    memcpy(g_monitor_labels, labels, sizeof g_monitor_labels);
+    plat_mutex_unlock(&g_monitors_lock);
+}
+
+int gfx_window_monitor_count(void) {
+    plat_mutex_lock(&g_monitors_lock);
+    int n = g_monitor_count;
+    plat_mutex_unlock(&g_monitors_lock);
+    return n;
 }
 
 int gfx_window_monitor_label(int number, char *buf, size_t cap) {
     if (number <= 0 || !buf || !cap) return 0;
     buf[0] = '\0';
-    int count = 0, secondary = 0, found = 0;
-    SDL_DisplayID primary = SDL_GetPrimaryDisplay();
-    SDL_DisplayID *ids = SDL_GetDisplays(&count);
-    for (int i = 0; ids && i < count; i++) {
-        if (wsys_monitor_number(ids[i] == primary, &secondary) != number) continue;
-        const char *name = SDL_GetDisplayName(ids[i]);
-        SDL_Rect b = {0};
-        if (name && *name) snprintf(buf, cap, "%d: %s", number, name);
-        else if (SDL_GetDisplayBounds(ids[i], &b)) snprintf(buf, cap, "%d (%dx%d)", number, b.w, b.h);
-        else snprintf(buf, cap, "%d", number);
+    int found = 0;
+    plat_mutex_lock(&g_monitors_lock);
+    if (number <= g_monitor_count && number <= MAX_CACHED_MONITORS && g_monitor_labels[number - 1][0]) {
+        snprintf(buf, cap, "%s", g_monitor_labels[number - 1]);
         found = 1;
-        break;
     }
-    SDL_free(ids);
+    plat_mutex_unlock(&g_monitors_lock);
     return found;
 }
 
@@ -195,6 +218,11 @@ static void handle(const SDL_Event *e) {
         return;
     }
     if (e->type == g_ev_base + EV_CLOSE) gfx_window_closed();
+    if (e->type == SDL_EVENT_DISPLAY_ADDED || e->type == SDL_EVENT_DISPLAY_REMOVED ||
+        e->type == SDL_EVENT_DISPLAY_MOVED) {
+        monitors_cache_update();
+        return;
+    }
     if (!g_win) return;
     if (swkbd_sdl_event(e)) return;
     input_sdl_event(e);
@@ -217,6 +245,7 @@ static void handle(const SDL_Event *e) {
     case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
     case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
     case SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED:
+        monitors_cache_update();
         density_update();
         refresh_rate_update();
         gfx_window_mark_dirty();
@@ -248,6 +277,7 @@ static void window_main(void *arg) {
         g_ev_base = SDL_RegisterEvents(EV_COUNT);
         rt_log("gfx: SDL %d.%d.%d, video driver %s", SDL_VERSIONNUM_MAJOR(SDL_GetVersion()),
                SDL_VERSIONNUM_MINOR(SDL_GetVersion()), SDL_VERSIONNUM_MICRO(SDL_GetVersion()), SDL_GetCurrentVideoDriver());
+        monitors_cache_update();
     }
     plat_event_set(&g_video_ready);
     if (!g_video_ok) return;
@@ -362,6 +392,7 @@ static void open_window(void *arg) {
     density_update();
     note_applied();
     refresh_rate_update();
+    monitors_cache_update();
     if (cfg_get("TOTK_BACKGROUND_WINDOW")) rt_log("gfx: TOTK_BACKGROUND_WINDOW has no effect with SDL windows");
     if (gfx_cfg_fullscreen()) SDL_SetWindowFullscreen(g_win, true);
     SDL_SyncWindow(g_win);

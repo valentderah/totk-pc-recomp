@@ -17,12 +17,13 @@ void res_sizes(unsigned out[2], unsigned scene[2]);
 static const char *const kScreenKeys[] = {
     "FULLSCREEN", "STARTUP_MONITOR", "WINDOW_SIZE", "VK_PRESENT", "GPU_INDEX", "PERF_OVERLAY", "ASPECT", "MOVIE_ASPECT",
     "FPS_LIMIT", "FPS60", "FRAME_GEN", "FRAME_QUEUE", "REFLEX",
-    "OUTPUT_RES", "HUD_WIDTH", "RENDER_SCALE", "DYNAMIC_RES", "SCENE_UPSCALER", "DLAA", "DLSS",
-    "FSR_SHARPNESS", "DLSS_PRESET", "DLSS_CHAR_MASK", "DLSS_FIXED_EXPOSURE", "DLAA_EFFECTS_AFTER",
+    "OUTPUT_RES", "HUD_WIDTH", "RENDER_SCALE", "DYNAMIC_RES", "SCENE_UPSCALER", "DLAA", "DLSS", "UPSCALER_FXAA",
+    "FSR_SHARPNESS", "FSR3_CHAR_MASK", "DLSS_PRESET", "DLSS_CHAR_MASK", "DLSS_FIXED_EXPOSURE", "DLSS_LOD_BIAS",
+    "DLAA_EFFECTS_AFTER",
     "UPSCALER", "SHARPNESS", "FXAA",
     "FOV", "VERT_PLUS",
     "ANISO", "DRAW_DISTANCE", "LOD_STEADY",
-    "SHADOW_RES", "SHADOW_SCALE", "SHADOW_RANGE", "PCSS", "CONTACT_SHADOWS",
+    "SHADOW_RES", "SHADOW_SCALE", "SHADOW_RANGE", "SHADOW_CASCADE_BLEND", "PCSS", "CONTACT_SHADOWS",
     "GRASS_RANGE", "GRASS_GRID", "GRASS_FLOOR", "GRASS_MAX_DENSITY", "GRASS_FADE",
     "COLOR_PRESET", "COLOR_BRIGHTNESS", "COLOR_CONTRAST", "COLOR_SATURATION", "COLOR_GAMMA",
     "HDR", "HDR_PEAK_NITS", "HDR_GAME_NITS", "HDR_UI_NITS", "HDR_HUE",
@@ -340,9 +341,12 @@ void tab_screen_rows(float scale) {
         static const UiTextId dlss[] = {UI_MENU_DLSS_DLAA, UI_MENU_DLSS_QUALITY, UI_MENU_DLSS_BALANCED,
                                         UI_MENU_DLSS_PERFORMANCE, UI_MENU_DLSS_ULTRA};
         opt_choice("TOTK_DLSS", UI_MENU_DLSS, dlss, 5, UI_MENU_DLSS_DESC);
+        opt_toggle("TOTK_UPSCALER_FXAA", UI_MENU_UPSCALER_FXAA, UI_MENU_UPSCALER_FXAA_DESC);
     }
     if (!strcmp(engine, "fsr3") || !strcmp(engine, "fsr4"))
         opt_slider("TOTK_FSR_SHARPNESS", UI_MENU_FSR_SHARPNESS, 0, 100, UI_MENU_FSR_SHARPNESS_DESC, 5, "%.0f %%");
+    if (!strcmp(engine, "fsr3"))
+        opt_slider("TOTK_FSR3_CHAR_MASK", UI_MENU_FSR3_CHAR_MASK, 0, 100, UI_MENU_FSR3_CHAR_MASK_DESC, 5, "%.0f %%");
     if (!strcmp(engine, "dlss")) {
         static const UiTextId preset[] = {UI_MENU_DLSS_PRESET_DEFAULT, UI_MENU_DLSS_PRESET_K, UI_MENU_DLSS_PRESET_J,
                                           UI_MENU_DLSS_PRESET_M, UI_MENU_DLSS_PRESET_L};
@@ -351,6 +355,7 @@ void tab_screen_rows(float scale) {
                                          UI_MENU_DLSS_CHARS_FULL};
         opt_choice("TOTK_DLSS_CHAR_MASK", UI_MENU_DLSS_CHARS, chars, 4, UI_MENU_DLSS_CHARS_DESC);
         opt_toggle("TOTK_DLSS_FIXED_EXPOSURE", UI_MENU_DLSS_FIXED_EXPOSURE, UI_MENU_DLSS_FIXED_EXPOSURE_DESC);
+        opt_slider("TOTK_DLSS_LOD_BIAS", UI_MENU_DLSS_LOD_BIAS, -1.0f, 0.0f, UI_MENU_DLSS_LOD_BIAS_DESC, 0.1f, "%.1f");
         opt_toggle("TOTK_DLAA_EFFECTS_AFTER", UI_MENU_DLAA_EFFECTS_AFTER, UI_MENU_DLAA_EFFECTS_AFTER_DESC);
     }
     opt_indent(0);
@@ -374,6 +379,7 @@ void tab_screen_rows(float scale) {
     row_shadow_res();
     row_shadow_scale();
     row_shadow_range();
+    opt_toggle("TOTK_SHADOW_CASCADE_BLEND", UI_MENU_SHADOW_CASCADE_BLEND, UI_MENU_SHADOW_CASCADE_BLEND_DESC);
     opt_slider("TOTK_PCSS", UI_MENU_PCSS, 0, 200, UI_MENU_PCSS_DESC, 10, "%.0f %%");
     opt_slider("TOTK_CONTACT_SHADOWS", UI_MENU_CONTACT_SHADOWS, 0, 100, UI_MENU_CONTACT_SHADOWS_DESC, 10, "%.0f %%");
 
