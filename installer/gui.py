@@ -112,7 +112,7 @@ def use_sun_valley(root, ui_font, dark=True):
                         selectbackground=c['selbg'], selectforeground=c['selfg'])
         style.map('TCombobox', fieldbackground=[('readonly', field), ('disabled', field)])
         style.configure('TCheckbutton', background=c['bg'], foreground=c['fg'])
-        style.configure('TProgressbar', background='#3b82f6' if dark else '#0078d4', troughcolor=field)
+        style.configure('TProgressbar', background=c['bg'])
         root.configure(background=c['bg'])
         for cls in ('TEntry', 'TCombobox'):
             root.option_add(f'*{cls}.font', 'SunValleyBodyFont')

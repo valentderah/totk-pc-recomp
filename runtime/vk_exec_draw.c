@@ -50,7 +50,8 @@
 #define NVN_STAGE_CS 5
 #define ONESHOT_WAIT_MS 30000u   // prepare_draw: how long a one-shot draw waits for its pipeline before it is skipped
 
-enum { W_PROGRAM, W_SHADER, W_PIPELINE, W_NO_VS, W_INDEX, W_UB, W_BIND, W_SSBO_ALIGN, W_SSBO_SLOT, W_RESTART, W_INDIRECT, W_PROGRAM_SET, W_COUNT };
+enum { W_PROGRAM, W_SHADER, W_PIPELINE, W_NO_VS, W_INDEX, W_UB, W_BIND, W_SSBO_ALIGN, W_SSBO_SLOT, W_RESTART, W_INDIRECT, W_PROGRAM_SET, W_DEPTH_FIRST,
+       W_COUNT };
 
 static void warn_once(int key, const char *fmt, ...) {
     static volatile int32_t seen[W_COUNT];
@@ -2706,11 +2707,12 @@ static int stencil_writes_face(const VkExec *ex, const VkPipeState *s, int f) {
 // sampled attachments in the feedback layout (the pipeline's feedback flag and feedback_barrier).
 static uint32_t feedback_prepare(VkExec *ex, const GfxShader *fs) {
     int mode = vk_ctx()->feedback;
+    ex->fb_reads = 0;
     if (mode == VK_FEEDBACK_OFF || !fs || !ex->in_pass) return 0;
     // No attachment written since the last barrier and none in the feedback layout: feedback_prepare does nothing and
     // returns 0, so skip feedback_scan.
-    if (!ex->fb_dirty && !ex->fbl_mask) return 0;
-    uint32_t m = feedback_scan(ex, fs);
+    if (!ex->fb_dirty && !ex->fbl_mask) return ex->fb_reads = ~0u, 0;
+    uint32_t m = ex->fb_reads = feedback_scan(ex, fs);
     uint32_t d = m & ex->fb_dirty;
     if (d) ex->fr.fb_draws++;
     if (d & ~(mode == VK_FEEDBACK_LAYOUT ? ex->fbl_mask : 0)) {
@@ -7860,6 +7862,56 @@ static int restart_for(const VkExec *ex, int prim, int itype) {
     return 0;
 }
 
+// TotK's soft materials (shrine floors, ground and rock detail) fade into the colours that are already there by the
+// distance between their own depth and the one in the R32F linear depth target at the same pixel, and they write that
+// target and those colours too. On the console such a draw most likely reads what was there before it, as nothing makes
+// the texture cache see the draw's own writes (docs/maxwell.md 1.9). Vulkan gives no order inside one draw: where two of
+// its triangles overlap, the front one could read the depth the back one had just written, found a distance near 0 and
+// left a dark block of 4x4 to 8x8 pixels, somewhere else each frame. So the draw is recorded twice with the same
+// pipeline, its depth alone and then all of it where the depth is equal. Only the visible fragment then writes a pixel,
+// after it read what the draws before left there; triangles at exactly the same depth all write, as before. (A copy of
+// the target before each such draw means hundreds of copies a frame, and one copy for all of them cuts the fade between
+// two floor pieces.)
+// Terrain also samples and writes the linear depth, but samples no colour it writes: it only drops pixels that lie
+// behind the depth it finds, so the pixel ends up the same whichever of its triangles wrote that. It goes out once. (Not
+// checked: holes in the terrain, where its shader writes the depth of a plane.)
+// Step 0 returns 0 for a draw that goes out once; steps 1 and 2 follow the two draws. TOTK_FEEDBACK_DEPTH_FIRST=0: off.
+static int depth_first(VkExec *ex, int step) {
+    const VkPipeState *s = &ex->draw->B.st;
+    if (step) return vk_pipeline_depth_first(ex->cb, s, step);
+    uint32_t reads = ex->fb_reads, own = 0, mixed = 0;   // the linear depth and the colour targets this draw writes
+    if (!(reads & 0xff)) return 0;
+    for (uint32_t i = 0; i < ex->pass_ncolor; i++) {
+        if (!ex->color[i].img || !vk_pipeline_target_wmask(s, (int)i)) continue;
+        if (ex->color[i].img->format == VK_FORMAT_R32_SFLOAT) own |= 1u << i;
+        else mixed |= 1u << i;
+    }
+    if (!(reads & own) || !(reads & mixed)) return 0;
+    static int mode = -1;
+    if (mode < 0) {
+        mode = rt_knob("FEEDBACK_DEPTH_FIRST", "1");
+        rt_log("vk_exec: draws that read the linear depth and a colour they write: %s (TOTK_FEEDBACK_DEPTH_FIRST)",
+               mode == 2 ? "depth first in the B blocks (TOTK_AB)" : mode ? "depth first" : "drawn once");
+    }
+    if (!RT_KNOB_ON(mode)) return 0;
+    // feedback_prepare does not look at the first draw of a pass outside the feedback layout. With feedback = restart
+    // nearly all of these draws are one, as the game's barriers end the pass before them.
+    if (reads == ~0u) {
+        reads = feedback_scan(ex, s->fs);
+        if (!(reads & own) || !(reads & mixed)) return 0;
+    }
+    // Drawn twice, these could come out different: blended layers and logic operations, stencil writes, a draw that
+    // also samples the depth buffer, counted samples, storage writes. So could other depth tests: LESS rejects a
+    // fragment at the depth already there, EQUAL takes it. None of the game's draws seen here does any of it.
+    if (s->color.blend_en || s->color.logic_op != NVN_LOGIC_OP_COPY || s->ds.st || (reads & 0x100) || ex->oq_counting ||
+        ex->oq_open >= 0 || draw_may_write_storage(ex->draw, s->vs, s->fs)) return 0;
+    if (!s->ds.dt || !s->ds.dw || (s->ds.df != NVN_DEPTH_FUNC_LEQUAL && s->ds.df != NVN_DEPTH_FUNC_GEQUAL)) return 0;
+    if (!vk_pipeline_depth_first(ex->cb, s, 0))
+        return warn_once(W_DEPTH_FIRST, "no dynamic colour write mask: dark blocks can flicker on shrine floors"), 0;
+    ex->fr.fb_first++;
+    return 1;
+}
+
 static void op_draw_idx(VkExec *ex, const p_draw_idx *d) {
     VkExecDraw *D = ex->draw;
     D->c0_binst = d->grass_fade ? 0 : (uint32_t)d->base_instance;
@@ -7896,9 +7948,15 @@ static void op_draw_idx(VkExec *ex, const p_draw_idx *d) {
         VK_MEM_BOUND(sp);
     }
     if (idx.probe) fb_probe(ex, d, idx.rect);
-    vkCmdDrawIndexed(ex->cb, (uint32_t)d->count, d->instances > 0 ? (uint32_t)d->instances : 1, 0, d->base_vertex,
-                     (uint32_t)d->base_instance);
-    ex->recorded++;
+    uint32_t inst = d->instances > 0 ? (uint32_t)d->instances : 1;
+    int twice = depth_first(ex, 0);
+    if (twice) {
+        vkCmdDrawIndexed(ex->cb, (uint32_t)d->count, inst, 0, d->base_vertex, (uint32_t)d->base_instance);
+        depth_first(ex, 1);
+    }
+    vkCmdDrawIndexed(ex->cb, (uint32_t)d->count, inst, 0, d->base_vertex, (uint32_t)d->base_instance);
+    if (twice) depth_first(ex, 2);
+    ex->recorded += twice ? 8 : 1;
     if (d->itype != NVN_INDEX_TYPE_UNSIGNED_BYTE) mvobj_draw(ex, d, sp.buffer, sp.offset);
 }
 

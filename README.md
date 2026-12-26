@@ -41,7 +41,7 @@ Report problems as issues, following [CONTRIBUTING.md](CONTRIBUTING.md).
   handhelds), 3:2 (Surface, Framework), 4:3 (iPads, CRT monitors) and phones (19.5:9, 20:9) for streaming; on shapes
   narrower than 16:9 the view can keep the 16:9 width (`vert_plus`, off by default)
 - Anisotropic texture filtering up to 16x, for sharp ground into the distance
-- In-game settings menu (F1) and performance overlay (F10)
+- Settings menu in-game (`F1`) and before launch (`totk-config.exe` / `totk --config`), with search (`Ctrl+F` or `ZL` with on-screen keyboard) and per-section reset; performance overlay (`F10`)
 - Play time across runs on the Game tab of the settings menu, kept in `playtime.txt` next to the saves
 - Discord Rich Presence ("Playing TotK Recomp" with the play time), off by default, own application id supported
 - Setup in 12 languages, in-game menu in 12 ([Languages](#languages))
@@ -105,7 +105,7 @@ Requirements: as on Windows, plus Linux 6.7 or later and glibc 2.34 or later (Ub
 
 The installed game checks GitHub Releases at startup. Click the notification or open **Game → Updates** to see release notes and choose Stable or Preview. Save your game before selecting **Update**. The game closes after the download and Setup starts it again after a successful update. You can also run a newer setup on the same folder. Saves and settings are kept.
 
-Settings are in the in-game menu and in `totk.ini` ([totk.ini.example](totk.ini.example) lists every key). Controls: [docs/controls.md](docs/controls.md).
+Settings are in `totk-config.exe` (`totk --config`), in the in-game menu (`F1`), and in `totk.ini` ([totk.ini.example](totk.ini.example) lists every key). Controls: [docs/controls.md](docs/controls.md).
 
 ## Credits
 

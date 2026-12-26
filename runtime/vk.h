@@ -308,9 +308,9 @@ extern int vk_mem_census_on;
 void vk_mem_bound_note(void *pool);
 #define VK_MEM_BOUND(sp) do { if (vk_mem_census_on && (sp).pool) vk_mem_bound_note((sp).pool); } while (0)
 void vk_mem_dirty_submit(void);                   // vk_sync_submit, under its lock, before the replay
-// VRAM mirror of buffer-bound pools (vk_memory.c). vk_mirror_on: TOTK_MEMORY=mirror|verify, or the
-// device class is discrete and TOTK_MEMORY is unset or auto; set at device selection. The replay (submitting thread
-// under vk_sync_submit's lock) calls:
+// VRAM mirror of buffer-bound pools (vk_memory.c). vk_mirror_on: TOTK_MEMORY=mirror|verify, or the device class is
+// discrete (or an AMD integrated GPU on native Windows with 12 GiB of memory or more) and TOTK_MEMORY is unset or auto;
+// set at device selection. The replay (submitting thread under vk_sync_submit's lock) calls:
 // - VK_MEM_USE(sp, n) at a vertex, index, uniform, storage or indirect binding of a span vk_mem_resolve returned: the
 //   pool's mirror is created on first use and sp.buffer becomes it (same offsets); a pool that stays imported keeps its
 //   buffer. n: the bytes from sp.offset the GPU may read (sp.avail when the command does not bound them), the bytes a
@@ -974,6 +974,7 @@ int vk_pipeline_vertex_input_dynamic(void);    // 1: vertex input is VK_EXT_vert
 void vk_pipeline_answers(const VkPipeState *s, GfxShaderAnswers *vs, GfxShaderAnswers *fs);
 int vk_pipeline_tex_type(int nvn_target);      // NVN_TEXTURE_TARGET_* -> GFX_TEX_* (GfxShaderAnswers.tex_type)
 uint32_t vk_pipeline_target_wmask(const VkPipeState *s, int i);   // colour write mask of target i the pipeline uses
+int vk_pipeline_depth_first(VkCommandBuffer cb, const VkPipeState *s, int step);   // a draw's states, depth first
 // The sign of the depth bias a volume mask draw gets (vk_pipeline.c, see there), -1 toward smaller depth, 1 toward
 // larger, 0 for any other draw. vk_pipeline_set_dynamic enables the bias for it; vk_exec_draw.c prepare_draw decides it
 // where the draw's state changes and record_fixed sets the values, VOLUME_BIAS_UNITS and VOLUME_BIAS_SLOPE times the

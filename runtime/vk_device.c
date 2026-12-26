@@ -11,6 +11,7 @@
 #include "memx.h"
 #include "nvn_api.h"
 #include "vk.h"
+#include "vk_present_features.h"
 #include "platform/platform.h"
 #include "vk_dlaa.h"
 #include "vk_fg.h"
@@ -465,10 +466,8 @@ static int create_device(void) {
         if (!vk_caps_gpl(&c->gpl, &gp)) { *gpl_link = NULL; n_ext -= 2; }
     }
     const VkPhysicalDeviceFeatures *h = &c->f2.features;
-    const char *miss = NULL;
+    const char *miss = vk_missing_present_feature(&c->f13);
     if (!c->f12.timelineSemaphore) miss = "timelineSemaphore";
-    else if (!c->f13.dynamicRendering) miss = "dynamicRendering";
-    else if (!c->f13.synchronization2) miss = "synchronization2";
     else if (!h->shaderStorageImageWriteWithoutFormat) miss = "shaderStorageImageWriteWithoutFormat";
     else if (!c->clip.depthClipControl) miss = "depthClipControl";
     else if (!h->samplerAnisotropy) miss = "samplerAnisotropy";

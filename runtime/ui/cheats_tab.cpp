@@ -59,14 +59,13 @@ static int choice_row(int i) {
 }
 
 // Returns true when "Rebuild the game now" was chosen: the menu then asks to restart (ui/menu.cpp restart_confirm).
-extern "C" bool tab_cheats(float scale) {
-    opt_begin("##cheats", scale);
+bool tab_cheats_rows(float scale) {
+    (void)scale;
     static char line[512], desc[768], buttons[192];
     int n = cheats_count();
     if (!n) {
         snprintf(line, sizeof line, menu_text(UI_MENU_CHEATS_NONE), cheats_file()[0] ? cheats_file() : "<build id>.txt");
         opt_text_str(line);
-        opt_end();
         return false;
     }
     bool rebuild =
@@ -112,6 +111,12 @@ extern "C" bool tab_cheats(float scale) {
             opt_save_soon();
         }
     }
+    return rebuild;
+}
+
+extern "C" bool tab_cheats(float scale) {
+    opt_begin("##cheats", scale);
+    bool rebuild = tab_cheats_rows(scale);
     opt_end();
     return rebuild;
 }

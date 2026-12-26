@@ -16,6 +16,7 @@ typedef struct {
     VkImage depth;              // its D32F depth (level 0, layer 0), w x h, standard direction (0 near)
     VkImage mv;                 // RG16F motion vectors, w x h: last frame's window position minus this frame's, render
                                 // pixels, without the jitter (vk_dlaa.c mv_pass, with the per-object pass)
+    VkImage reactive;           // optional R8_UNORM character mask at render size, null when absent this frame
     VkImage out;                // RGBA16F with storage, ow x oh: the upscaled scene
     uint32_t w, h, ow, oh;
     float jx, jy;               // the jitter the scene was drawn with, render pixels (x right, y down)

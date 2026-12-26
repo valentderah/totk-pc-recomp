@@ -6,8 +6,14 @@ packs, gameplay and text changes from GameBanana and similar sites, TKMM's merge
 
 ## Install a mod
 
-1. Open the settings menu (F1, Esc, or Minus and Plus together on a controller), go to the Mods tab and choose
-   **Open mods folder**. That is the `mods` folder next to `totk.exe`; the menu creates it when it is missing.
+1. Open the settings menu (`totk-config.exe` / `totk --config` before launch, or F1, Esc, or Minus and Plus together on a
+   controller in-game) and go to the Mods tab.
+   - Choose **+ From .zip** or **+ Folder** to install a mod directly into `mods`, or choose **Open mods folder** to
+     unpack it yourself.
+   - In `totk-config.exe`, the Mods tab can also refresh the list and delete mods, and it scans RomFS conflicts before
+     launch. For merging conflicting RomFS mods cleanly, TKMM is recommended; the top banner warns when RomFS overlaps
+     are detected.
+   - That folder is `mods` next to `totk.exe`; the menu creates it when it is missing.
 2. Make one folder per mod in it and unpack the mod's archive into that folder. The mod's own folders (`romfs`,
    `exefs`, `cheats`) must sit directly inside the mod's folder:
 

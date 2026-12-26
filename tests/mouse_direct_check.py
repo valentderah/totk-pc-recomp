@@ -287,20 +287,50 @@ int main(void) {
     assert((int64_t)selector[0]*selector[0]+(int64_t)selector[1]*selector[1]<=32768ll*32768);
     // Quick lists must not latch a wheel direction or automatically drain a large flick after the mouse stops.
     InputMouseRow row={0}; uint64_t row_time=0;
-    input_direct_mouse_row(10000,1,row_time,&row,selector); assert(selector[0]==32767 && !selector[1]);
-    input_direct_mouse_row(0,1,row_time+10000000,&row,selector); assert(selector[0]==32767);
+    input_direct_mouse_row(10000,0,1,row_time,&row,selector); assert(selector[0]==32767 && !selector[1]);
+    input_direct_mouse_row(0,0,1,row_time+10000000,&row,selector); assert(selector[0]==32767 && !selector[1]);
     for(int i=1;i<=100;i++) {
-        input_direct_mouse_row(0,1,row_time+i*100000000ull,&row,selector); assert(!selector[0] && !selector[1]);
+        input_direct_mouse_row(0,0,1,row_time+i*100000000ull,&row,selector); assert(!selector[0] && !selector[1]);
     }
     // Repeated HID polls do not rearm a pulse; a frame that skips its deadline must still observe neutral first.
     row=(InputMouseRow){0};
-    for(int i=0;i<31;i++) { input_direct_mouse_row(1,1,0,&row,selector); assert(!selector[0]); }
-    input_direct_mouse_row(1,1,0,&row,selector); assert(selector[0]==32767);
-    input_direct_mouse_row(1000,1,100000000,&row,selector); assert(!selector[0]);
-    input_direct_mouse_row(1000,1,110000000,&row,selector); assert(!selector[0]);
-    input_direct_mouse_row(1000,1,140000000,&row,selector); assert(selector[0]==32767);
-    input_direct_mouse_row(-1000,1,141000000,&row,selector); assert(!selector[0]);
-    input_direct_mouse_row(-1,1,180000000,&row,selector); assert(selector[0]==-32767);
+    for(int i=0;i<31;i++) { input_direct_mouse_row(1,0,1,0,&row,selector); assert(!selector[0] && !selector[1]); }
+    input_direct_mouse_row(1,0,1,0,&row,selector); assert(selector[0]==32767 && !selector[1]);
+    input_direct_mouse_row(1000,0,1,100000000,&row,selector); assert(!selector[0] && !selector[1]);
+    input_direct_mouse_row(1000,0,1,110000000,&row,selector); assert(!selector[0] && !selector[1]);
+    input_direct_mouse_row(1000,0,1,140000000,&row,selector); assert(selector[0]==32767 && !selector[1]);
+    input_direct_mouse_row(-1000,0,1,141000000,&row,selector); assert(!selector[0] && !selector[1]);
+    input_direct_mouse_row(-1,0,1,180000000,&row,selector); assert(selector[0]==-32767 && !selector[1]);
+    // Vertical quick-list steps map -dy to Right Stick Y with the same pulse/neutral timing and dominant-axis locking.
+    row=(InputMouseRow){0};
+    for(int i=0;i<31;i++) { input_direct_mouse_row(0,-1,1,0,&row,selector); assert(!selector[0] && !selector[1]); }
+    input_direct_mouse_row(0,-1,1,0,&row,selector); assert(!selector[0] && selector[1]==32767);
+    input_direct_mouse_row(2,0,1,10000000,&row,selector); assert(!selector[0] && selector[1]==32767);   // minor X jitter keeps Y pulse
+    input_direct_mouse_row(0,1000,1,11000000,&row,selector); assert(!selector[0] && !selector[1]);       // Y reversal cuts pulse short
+    input_direct_mouse_row(0,1,1,45000000,&row,selector); assert(!selector[0] && selector[1]==-32767);
+    for(int i=1;i<=10;i++) {
+        input_direct_mouse_row(0,0,1,45000000+i*100000000ull,&row,selector); assert(!selector[0] && !selector[1]);
+    }
+    // Slight diagonal wobble while scrolling vertically must not accumulate into accidental horizontal column jumps.
+    row=(InputMouseRow){0}; uint64_t t2d=0; int y_steps=0;
+    for(int i=0;i<40;i++) {
+        t2d+=35000000ull;
+        input_direct_mouse_row(4,-12,1,t2d,&row,selector);
+        assert(!selector[0]);
+        if(selector[1]==32767) y_steps++;
+    }
+    assert(y_steps>=4);
+    // Fast diagonal flicks pick the dominant axis even when both axes exceed the clamp.
+    row=(InputMouseRow){0};
+    input_direct_mouse_row(100,-200,1,0,&row,selector); assert(!selector[0] && selector[1]==32767);
+    row=(InputMouseRow){0};
+    input_direct_mouse_row(200,-100,1,0,&row,selector); assert(selector[0]==32767 && !selector[1]);
+    // Switching cleanly from a clamped X drag during neutral to pure Y motion must step Y without deadlocking.
+    row=(InputMouseRow){0};
+    input_direct_mouse_row(100,0,1,0,&row,selector); assert(selector[0]==32767 && !selector[1]);
+    input_direct_mouse_row(100,0,1,40000000,&row,selector); assert(!selector[0] && !selector[1]);
+    input_direct_mouse_row(0,-32,1,80000000,&row,selector); assert(!selector[0] && selector[1]==32767);
+    input_direct_mouse_row(10,-10,0,90000000,&row,selector); assert(!selector[0] && !selector[1] && !row.direction);
     selecting=1; c.x[20]=(uintptr_t)target; raw_x=42; raw_y=0; before=takes; HOOK(&c);
     assert(takes==before && raw_x==42); selecting=0; raw_x=0;
     puts("direct mouse: register contract, routing, linearity, frame ratio and capture checks passed");
@@ -808,9 +838,10 @@ void plat_cond_signal(PlatCond *c) { (void)c; abort(); }
 void rt_fatal(const char *fmt, ...) { (void)fmt; abort(); }
 void ikb_cursor_update(void) { abort(); }
 void ikb_menu_closed(void) { abort(); }
-static int item_key, item_mode, item_wheel;
+static int item_key, item_mode, item_wheel, strip_vertical;
 int input_camera_context(void) { return item_mode ? INPUT_CAM_MENU_WHEEL : INPUT_CAM_UNCLASSIFIED; }
 int cfg_bool(const char *key) {
+    if (!strcmp(key,"TOTK_MOUSE_STRIP_VERTICAL")) return strip_vertical;
     if (!strcmp(key,"TOTK_GAMEPLAY_ITEM_WHEEL")) return item_wheel;
     return item_mode && (!strcmp(key,"TOTK_GAMEPLAY_TWEAKS_ENABLED") || !strcmp(key,"TOTK_GAMEPLAY_ITEM_AD"));
 }
@@ -828,9 +859,11 @@ const char *input_action_name(int action) { (void)action;abort(); }
 void input_map_configure(void) { abort(); }
 int input_direct_mouse_active(void) { return 1; }
 int input_direct_mouse_enabled(void) { return 1; }
-static int row_calls, radial_calls, live_mouse;
-void input_direct_mouse_row(int32_t dx,float sensitivity,uint64_t now,InputMouseRow *row,int32_t out[2]) {
-    (void)dx;(void)sensitivity;(void)now; row_calls++; out[0]=123;out[1]=0;row->direction=1;
+static int row_calls, radial_calls, live_mouse, row_was_clear;
+static int32_t row_last_dx, row_last_dy, mock_dx, mock_dy;
+void input_direct_mouse_row(int32_t dx,int32_t dy,float sensitivity,uint64_t now,InputMouseRow *row,int32_t out[2]) {
+    (void)sensitivity;(void)now; row_calls++; row_was_clear=!row->direction; row_last_dx=dx; row_last_dy=dy;
+    out[0]=123; out[1]=dy ? -456 : 0; row->direction=1;
 }
 void input_direct_mouse_radial(int32_t dx,int32_t dy,float sensitivity,float cursor[2],int32_t out[2]) {
     (void)dx;(void)dy;(void)sensitivity;radial_calls++;cursor[0]=1;out[0]=456;out[1]=789;
@@ -925,7 +958,7 @@ const char *cfg_get(const char *key) {
     if (!strcmp(key,"TOTK_INPUT")) return capture_test ? "auto" : "none";
     return NULL;
 }
-unsigned cfg_version(void) { return item_mode + item_wheel; }
+unsigned cfg_version(void) { return item_mode + item_wheel + 4 * strip_vertical; }
 double cfg_double(const char *key) { return item_mode && !strcmp(key,"TOTK_MOUSE_SENS") ? 0 : 1; }
 uint64_t frame_step_ticks(void) { return test_tick; }
 int64_t frame_step_world_us(void) { return test_world; }
@@ -954,7 +987,7 @@ int input_direct_mouse_shake(void) { return 0; }
 uint64_t input_map_buttons(const uint8_t d[KEY_COUNT]) { return d[KEY_MOUSE_L] ? 1ull<<B_Y : 0; }
 int input_map_held(const uint8_t d[KEY_COUNT],int a) { (void)d;(void)a;return 0; }
 void input_map_stick(const uint8_t d[KEY_COUNT],int stick,int32_t out[2]) { (void)d;(void)stick;out[0]=out[1]=0; }
-void ikb_mouse_take(int32_t *x,int32_t *y) { *x=*y=0; }
+void ikb_mouse_take(int32_t *x,int32_t *y) { *x=mock_dx; *y=mock_dy; mock_dx=mock_dy=0; }
 uint64_t plat_now_ns(void) { return 1000000000ull; }
 int main(int argc,char **argv) {
     assert(argc==2); script_path=argv[1];
@@ -977,9 +1010,16 @@ int main(int argc,char **argv) {
     live_mouse=1;
     mouse_camera(right,1); assert(radial_calls==1 && !row_calls && right[0]==456 && right[1]==789);
     assert(input_direct_mouse_selector_active());
-    mouse_camera(right,2); assert(row_calls==1 && radial_calls==1 && right[0]==123 && !right[1]);
+    mock_dx=10; mock_dy=-40;
+    mouse_camera(right,2); assert(row_calls==1 && radial_calls==1 && row_was_clear && row_last_dx==10 && !row_last_dy && right[0]==123 && !right[1]);
+    strip_vertical=1; mock_dx=10; mock_dy=-40;
+    mouse_camera(right,2); assert(row_calls==2 && row_was_clear && row_last_dx==10 && row_last_dy==-40 && right[0]==123 && right[1]==-456);
+    strip_vertical=0; mock_dx=5; mock_dy=-20;
+    mouse_camera(right,2); assert(row_calls==3 && row_was_clear && row_last_dx==5 && !row_last_dy && right[0]==123 && !right[1]);
     mouse_camera(right,0); assert(!input_direct_mouse_selector_active() && !right[0] && !right[1]);
-    mouse_camera(right,3); assert(row_calls==2 && right[0]==123 && !right[1]);
+    strip_vertical=1; mock_dx=0; mock_dy=30;
+    mouse_camera(right,3); assert(row_calls==4 && row_last_dy==30 && right[0]==123 && right[1]==-456);
+    strip_vertical=0;
     live_mouse=0; mouse_camera(right,3);
     assert(!input_direct_mouse_selector_active() && !right[0] && !right[1]);
     char record_name[2048]; snprintf(record_name,sizeof record_name,"%s.record",script_path);

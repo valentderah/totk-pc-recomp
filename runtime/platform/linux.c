@@ -1040,9 +1040,12 @@ static void fault_handler(int sig, siginfo_t *si, void *uc) {
     Dl_info at, self;
     if (crash_fn) {
         int found = dladdr((void *)rip, &at) && at.dli_fname;
-        PlatCrash c = {sig == SIGSEGV ? "access violation" : sig == SIGBUS ? "bus error"
-                       : sig == SIGILL ? "illegal instruction" : "arithmetic exception",
-                       (uint32_t)sig, rip, found ? rip - (uintptr_t)at.dli_fbase : rip, -1, 0};
+        PlatCrash c = {.what = sig == SIGSEGV ? "access violation" : sig == SIGBUS ? "bus error"
+                               : sig == SIGILL ? "illegal instruction" : "arithmetic exception",
+                       .code = (uint32_t)sig,
+                       .rip = rip,
+                       .offset = found ? rip - (uintptr_t)at.dli_fbase : rip,
+                       .access = -1};
         if (!found) {
             c.module = "";
         } else if (!dladdr((void *)plat_crash_hook, &self) || at.dli_fbase != self.dli_fbase) {
@@ -1770,6 +1773,20 @@ int plat_open_folder(const char *path) {
     posix_spawnattr_init(&a);
     posix_spawnattr_setflags(&a, POSIX_SPAWN_SETSID);
     char *argv[] = {"xdg-open", (char *)path, NULL};
+    pid_t pid;
+    int e = posix_spawnp(&pid, "xdg-open", NULL, &a, argv, environ);
+    posix_spawnattr_destroy(&a);
+    if (e) return 0;
+    plat_thread_spawn(reap_main, (void *)(intptr_t)pid, "reap", 64 << 10);
+    return 1;
+}
+
+int plat_open_url(const char *url) {
+    if (!url || strncmp(url, "https://", 8) != 0) return 0;
+    posix_spawnattr_t a;
+    posix_spawnattr_init(&a);
+    posix_spawnattr_setflags(&a, POSIX_SPAWN_SETSID);
+    char *argv[] = {"xdg-open", (char *)url, NULL};
     pid_t pid;
     int e = posix_spawnp(&pid, "xdg-open", NULL, &a, argv, environ);
     posix_spawnattr_destroy(&a);

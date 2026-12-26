@@ -153,14 +153,15 @@ static inline int mvid_pick(Mvid *m, uint32_t frame, uint64_t draw, const uint64
     if (!n) return mvid_last(m, mvid_key(~draw, none), frame) ? MVID_NONE : MVID_NEW_DRAW;
     if (n > 1) return MVID_AMBIG;
     memcpy(prev, pick, sizeof pick);
-    int moved = 0;
+    int moved = 0, have_turns = 0;
+    *turns = 0;
     for (int i = 0; i < MVID_BANKS; i++) {
         if (pick[i] == a[i]) continue;
         moved = 1;
         mvid_link(m, i, a[i], pick[i], frame), mvid_link(m, i, pick[i], a[i], frame);
         MvidPair *p = mvid_pair(m, i, a[i], frame, 0);
         uint32_t k = p ? p->turns : 0;
-        if (!*turns || k < *turns) *turns = k;
+        if (!have_turns || k < *turns) *turns = k, have_turns = 1;
     }
     return !moved ? MVID_SELF : paired ? MVID_PAIR : MVID_ONLY;
 }

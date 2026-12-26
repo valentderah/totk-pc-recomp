@@ -2590,8 +2590,27 @@ static volatile int64_t vt_pages, vt_skipped, vt_mismatch, vt_race, vt_late_wb; 
 
 static void mirror_mode(int discrete, int host_import) {
     const char *e = cfg_value("TOTK_MEMORY");
-    int mode = discrete ? 1 : 0;   // 0 import, 1 mirror, 2 verify
-    const char *why = discrete ? "auto, discrete gpu" : "auto, uma";
+    // AMD integrated GPUs on native Windows with at least 12 GiB of memory get the mirrors too: with them the game's
+    // frame wait can run a frame ahead (nvn_api_core.c sync_mode refuses that on imported memory). A Radeon 680M gained
+    // 5-27% at 1080p, render scale 50, for 560-700 MiB more of the process's memory. Below 12 GiB they stay on import:
+    // a pool refused a mirror for room (mirror_fits) stays imported while the frame wait still runs ahead, and nothing
+    // guards the GPU's vertex, index and storage reads of imported memory; with the old path such a machine never gets
+    // there. Intel integrated GPUs stay on import: the mirror uploads cost 4-6 ms of replay a frame there and brought
+    // hundreds of long frames (UHD 770, UHD 750). Linux is left out: there shadow storage already lets the frame wait
+    // run ahead, and the mirrors gained nothing on the same 680M under RADV (Mesa 26.2.4, -3 to +1%).
+    int amd_uma = 0;
+#ifdef _WIN32
+    if (!discrete && vk_caps.amd && !plat_is_wine()) {
+        float used_mb, total_mb, proc_mb;
+        plat_mem_info(&used_mb, &total_mb, &proc_mb);
+        amd_uma = total_mb >= 12 * 1024.f;
+        if (!amd_uma && strcmp(e, "auto") == 0)
+            rt_log("mem: AMD integrated GPU with %.0f MiB of memory, below 12 GiB: import (memory = mirror forces mirrors)",
+                   total_mb);
+    }
+#endif
+    int mode = discrete || amd_uma ? 1 : 0;   // 0 import, 1 mirror, 2 verify
+    const char *why = discrete ? "auto, discrete gpu" : amd_uma ? "auto, amd integrated gpu on windows" : "auto, uma";
     if (strcmp(e, "auto")) {
         if (!strcmp(e, "import")) mode = 0, why = "TOTK_MEMORY=import";
         else if (!strcmp(e, "mirror")) mode = 1, why = "TOTK_MEMORY=mirror";
@@ -4848,6 +4867,13 @@ static void collect_locked(VkCtx *c) {
     ndead = k;
 }
 
+static void upload_check(VkResult r, const char *operation) {
+    if (r != VK_SUCCESS) {
+        vk_device_fault_report(r);
+        rt_fatal("vk: upload %s failed (%d)", operation, (int)r);
+    }
+}
+
 VkCommandBuffer vk_upload_begin(void) {
     plat_once(&cmd_once, cmd_init, NULL);
     if (!plat_rmutex_trylock(&cmd_lock)) {
@@ -4869,8 +4895,8 @@ VkCommandBuffer vk_upload_begin(void) {
     if (nspare) {
         Batch s = spare[--nspare];
         open_b.cb = s.cb, open_b.fence = s.fence, open_b.stg = s.stg, open_b.cap = s.cap;
-        vkResetCommandBuffer(open_b.cb, 0);
-        vkResetFences(c->device, 1, &open_b.fence);
+        upload_check(vkResetCommandBuffer(open_b.cb, 0), "command buffer reset");
+        upload_check(vkResetFences(c->device, 1, &open_b.fence), "fence reset");
     } else {
         VkCommandBufferAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = cmd_pool,
                                           .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1};
@@ -4881,7 +4907,7 @@ VkCommandBuffer vk_upload_begin(void) {
     }
     VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
                                    .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
-    vkBeginCommandBuffer(open_b.cb, &bi);
+    upload_check(vkBeginCommandBuffer(open_b.cb, &bi), "command buffer begin");
     open_b.seq = ++next_seq;
     vk_crumb(open_b.cb, VK_CRUMB_UPLOAD, open_b.seq);
     open_active = 1;
@@ -5175,17 +5201,15 @@ uint64_t vk_upload_flush(int wait) {
     uint64_t seq = next_seq;
     if (open_active) vk_texture_jobs_wait();
     if (c && open_active) {
-        for (int i = 0; i < open_b.nstg; i++) vmaFlushAllocation(c->vma, open_b.stg[i].alloc, 0, VK_WHOLE_SIZE);
+        for (int i = 0; i < open_b.nstg; i++)
+            upload_check(vmaFlushAllocation(c->vma, open_b.stg[i].alloc, 0, VK_WHOLE_SIZE), "staging flush");
         vk_crumb(open_b.cb, VK_CRUMB_UPLOAD_END, open_b.seq);
-        vkEndCommandBuffer(open_b.cb);
+        upload_check(vkEndCommandBuffer(open_b.cb), "command buffer end");
         VkSubmitInfo si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &open_b.cb};
         vk_queue_lock();
         VkResult r = vkQueueSubmit(c->gfx_queue, 1, &si, open_b.fence);
         vk_queue_unlock();
-        if (r != VK_SUCCESS) {
-            vk_device_fault_report(r);
-            rt_fatal("vk: upload submit failed (%d)", (int)r);
-        }
+        upload_check(r, "submit");
         if (ninflight == cap_inflight) grow((void **)&inflight, &cap_inflight, sizeof *inflight);
         inflight[ninflight++] = open_b;
         upload_ring[upload_ring_n % UPLOAD_RING].seq = open_b.seq;

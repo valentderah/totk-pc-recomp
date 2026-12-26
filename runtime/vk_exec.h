@@ -64,6 +64,7 @@ typedef struct {
     uint64_t fb_draws, fb_barriers, fb_restarts, fb_layouts;   // feedback loops: draws sampling a written target of
                                                                // their pass, in-pass barriers, pass restarts, layout
                                                                // transitions
+    uint64_t fb_first;                        // draws recorded depth first (vk_exec_draw.c depth_first)
 } VkExecFrame;
 
 // A record the scan of a chunked replay planned before an op: a contact shadow march (vk_contact.c: vk_contact_plan
@@ -181,6 +182,7 @@ typedef struct VkExec {
                                          // or the last in-pass barrier
     const void *fb_fs;                   // feedback_scan's memo: fragment shader, texture bind serial, pass serial
     uint32_t fb_serial, fb_pass, fb_sampled;
+    uint32_t fb_reads;                   // attachments the draw being recorded samples; ~0u: not scanned (depth_first)
     // barrier_merge (vk_exec.c barrier_merges): bmerge is TOTK_BARRIER_MERGE, read once when the context is reset;
     // pass_storage: a draw of the open pass may write a storage buffer or image; pass_merged: the open pass went on
     // through a game Barrier. Both are cleared by the full barrier of every pass begin (barrier_to).

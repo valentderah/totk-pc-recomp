@@ -80,9 +80,17 @@ static void note_applied(void) {
 static int is_fullscreen(void) { return (SDL_GetWindowFlags(g_win) & SDL_WINDOW_FULLSCREEN) != 0; }
 
 // The display scale as a DPI, 96 at 100% (the menu's text size floor); 96 before the window exists.
+static volatile int32_t g_dpi_note;
+
+void gfx_window_note_dpi(unsigned dpi) {
+    if (dpi) plat_xchg32(&g_dpi_note, (int32_t)dpi);
+}
+
 unsigned gfx_window_dpi(void) {
     float scale = g_win ? SDL_GetWindowDisplayScale(g_win) : 0;
-    return scale > 0 ? (unsigned)(scale * 96 + 0.5f) : 96;
+    if (scale > 0) return (unsigned)(scale * 96 + 0.5f);
+    int n = (int)plat_cas32(&g_dpi_note, 0, 0);
+    return n ? (unsigned)n : 96;
 }
 
 // The window's size in its units for w x h pixels.
@@ -120,6 +128,7 @@ void gfx_window_apply_settings(void) {
 }
 
 void gfx_window_request_close(void) {
+    gfx_window_mark_user_close();
     if (g_win) post(EV_CLOSE);
 }
 
@@ -133,7 +142,7 @@ static void refresh_rate_update(void) {
 }
 
 int gfx_window_monitor_size(int *w, int *h) {
-    if (!g_win) return 0;
+    if (!g_win) return gfx_window_monitor_cached(w, h);
     const SDL_DisplayMode *m = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(g_win));
     if (!m) return 0;
     *w = (int)(m->w * m->pixel_density + 0.5f);
@@ -217,6 +226,15 @@ static void window_main(void *arg) {
     if (!g_video_ok) return;
     for (;;) {
         SDL_Event e;
+        if (g_win) {
+            static int text_on;
+            int want_text = menu_is_open();
+            if (want_text != text_on) {
+                if (want_text) SDL_StartTextInput(g_win);
+                else SDL_StopTextInput(g_win);
+                text_on = want_text;
+            }
+        }
         if (SDL_WaitEventTimeout(&e, 100)) handle(&e);
         else input_sdl_idle();   // a cursor change requested from another thread meanwhile
     }

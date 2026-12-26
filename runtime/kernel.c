@@ -1520,8 +1520,11 @@ void kern_sched_report(uint64_t frame) {
         Row *r = &rows[i];
         char d[128], s[256];
         int o = 0;
-        for (int k = S_RUN; k < S_N; k++)
-            o += snprintf(s + o, sizeof s - o, " %s %.0f%%", s_name[k], 100.0 * r->ns[k] / span);
+        for (int k = S_RUN; k < S_N; k++) {
+            int w = snprintf(s + o, sizeof s - (size_t)o, " %s %.0f%%", s_name[k], 100.0 * r->ns[k] / span);
+            if (w < 0 || (size_t)w >= sizeof s - (size_t)o) { o = (int)sizeof s - 1; break; }
+            o += w;
+        }
         ldr_describe(r->entry, d, sizeof d);
         rt_log("sched: %s%#x p%d m%llx%s cpu %.0f%% blocks %llu preempted %llu (%s)", r->render ? "render " : "",
                r->h, r->prio, (unsigned long long)r->mask, s, 100.0 * r->cpu / span, (unsigned long long)r->nblk,
