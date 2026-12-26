@@ -94,18 +94,19 @@ static int name_is(const uint32_t *a, uint32_t len, const char *s) {   // OpName
 }
 
 // The game's FSR 1 pass after the tonemap (some frames take it in place of the plain pass, at 1:1 as well as when it
-// scales up; what picks it is not known yet) ends with clamp(colour, 0.0, 1.0) per channel, which cuts the HDR
-// highlights back to the HUD's white for as long as the game takes it. Its own 0..1 clamps of the filter weights each
-// feed a float bit trick (OpBitcast), so only the clamps whose result is stored to the shader's output change, to
+// scales up; what picks it is not known yet) ends with clamp(colour, 0.0, 1.0) per channel. Some variants scale it
+// by 3.5 or 4.0 before storing, still clipping highlights. The filter weights also have 0..1 clamps that
+// feed a float bit trick (OpBitcast), so only clamps feeding the output directly or via those scales change, to
 // max(x, 0.0): one word shorter, so the words after it move down and the module shrinks. Recognised by FSR's two
 // reciprocal constants (0x7ef07ebb, 0x7ef19fff) and its one texture fp_t_tcb_8. Returns the clamps changed, -1 for
 // that shader with no output clamp found (a translator that stores the colour another way), 0 for any other shader.
 enum { SPV_OP_EXT_INST_IMPORT = 11, SPV_OP_EXT_INST = 12, SPV_OP_VARIABLE = 59, SPV_OP_STORE = 62,
-       SPV_OP_ACCESS_CHAIN = 65, SPV_SC_OUTPUT = 3, GLSL_FMAX = 40, GLSL_FCLAMP = 43 };
+       SPV_OP_ACCESS_CHAIN = 65, SPV_OP_FMUL = 133, SPV_SC_OUTPUT = 3, GLSL_FMAX = 40, GLSL_FCLAMP = 43 };
 
 static int fsr_unclamp(uint32_t *w, uint64_t *words) {
     uint64_t n = *words;
     uint32_t bound = w[3], glsl = 0, float_type = 0, zero = 0, one = 0;
+    uint32_t scale35 = 0, scale4 = 0;
     int magic = 0, tex = 0;
     for (uint64_t i = 5; i < n;) {
         uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
@@ -117,6 +118,8 @@ static int fsr_unclamp(uint32_t *w, uint64_t *words) {
             magic |= (a[2] == 0x7ef07ebbu) | (a[2] == 0x7ef19fffu) << 1;
             if (a[0] == float_type && float_type && a[2] == 0) zero = a[1];
             if (a[0] == float_type && float_type && a[2] == 0x3f800000u) one = a[1];
+            if (a[0] == float_type && float_type && a[2] == 0x40600000u) scale35 = a[1];
+            if (a[0] == float_type && float_type && a[2] == 0x40800000u) scale4 = a[1];
         } else if (op == SPV_OP_NAME && len >= 3 && name_is(a, len, "fp_t_tcb_8")) tex = 1;
         i += len;
     }
@@ -131,12 +134,22 @@ static int fsr_unclamp(uint32_t *w, uint64_t *words) {
         else if (op == SPV_OP_ACCESS_CHAIN && len >= 4 && a[2] < bound && out[a[2]] == 1 && a[1] < bound) out[a[1]] = 1;
         else if (op == SPV_OP_STORE && len >= 3 && a[0] < bound && out[a[0]] == 1 && a[1] < bound) out[a[1]] = 2;
     }
+    // Follow just one multiply into the output. Mark its input separately so a chain cannot extend the match.
+    for (uint64_t i = 5; (scale35 || scale4) && i < n; i += w[i] >> 16) {
+        const uint32_t *a = w + i + 1;
+        if ((w[i] & 0xffff) != SPV_OP_FMUL || (w[i] >> 16) != 5 || a[0] != float_type ||
+            a[1] >= bound || out[a[1]] != 2) continue;
+        for (int j = 2; j <= 3; j++) {
+            uint32_t scale = a[j], value = a[5 - j];
+            if (scale && (scale == scale35 || scale == scale4) && value < bound && !out[value]) out[value] = 3;
+        }
+    }
     int changed = 0;
     uint64_t k = 5;   // the write position: never past the read position, as instructions only shrink
     for (uint64_t i = 5; i < n;) {
         uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
         const uint32_t *a = w + i + 1;   // result type, result, set, instruction, x, min, max
-        if (op == SPV_OP_EXT_INST && len == 8 && a[2] == glsl && a[3] == GLSL_FCLAMP && a[1] < bound && out[a[1]] == 2 &&
+        if (op == SPV_OP_EXT_INST && len == 8 && a[2] == glsl && a[3] == GLSL_FCLAMP && a[1] < bound && out[a[1]] >= 2 &&
             a[5] == zero && a[6] == one) {
             uint32_t ins[7] = {7u << 16 | SPV_OP_EXT_INST, a[0], a[1], a[2], GLSL_FMAX, a[4], zero};
             memmove(w + k, ins, sizeof ins);
