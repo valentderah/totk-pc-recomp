@@ -3,6 +3,8 @@
 // report no data rate or zeros, while Windows.Devices.Sensors exposes the IMU directly.
 // WinRT entry points are resolved from combase.dll at runtime so no extra link library is required and hosts
 // without WinRT (such as Wine/Proton) fall back cleanly.
+// Adapted from gyro-ally.cpp by alejolahr14 (attached to #1796), used under this project's MIT license with the
+// author's permission.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <unknwn.h>
