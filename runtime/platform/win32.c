@@ -1346,6 +1346,9 @@ int plat_fs_mkdir(const char *path) {
     return CreateDirectoryW(w, NULL) ? PLAT_FS_OK : fs_err(GetLastError());
 }
 
+// Read-only attributes are handled by plat_fs_unlink and plat_fs_rmdir at deletion.
+void plat_fs_prepare_dir_removal(const char *path) { (void)path; }
+
 int plat_fs_rmdir(const char *path) {
     wchar_t w[WPATH];
     if (!widen(path, w, WPATH)) return PLAT_FS_ERROR;

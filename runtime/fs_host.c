@@ -140,7 +140,7 @@ static void remove_note(const char *path) {
 
 // Remove a directory tree; a link (symbolic link, junction) is removed as a link, never followed. 0 also when
 // nothing is there.
-static int remove_tree(const char *path) {
+static int remove_tree_impl(const char *path, int repair_work) {
     int kind = plat_fs_kind(path);
     if (kind == PLAT_FS_MISSING) return 0;
     if (kind == PLAT_FS_FILE) {
@@ -155,11 +155,12 @@ static int remove_tree(const char *path) {
     }
     int bad = 0;
     if (kind == PLAT_FS_DIR) {
+        if (repair_work) plat_fs_prepare_dir_removal(path);
         Listing l;
         list_dir(path, &l);
         for (int i = 0; i < l.n; i++) {
             char *child = join(path, l.e[i].name);
-            bad |= remove_tree(child);
+            bad |= remove_tree_impl(child, repair_work);
             free(child);
         }
         listing_free(l.e, l.n);
@@ -171,13 +172,16 @@ static int remove_tree(const char *path) {
     return bad;
 }
 
+static int remove_tree(const char *path) { return remove_tree_impl(path, 0); }
+
 // remove_tree, tried again every 50 ms for up to 2 s while another process (the previous run still exiting, a virus
 // scanner, a sync client) holds a file in the tree. The failing path and its OS error stay in remove_failed.
 #define MOVE_TRIES 40   // 2 s, also move_dir's
 static int remove_tree_retry(const char *path) {
     for (int i = 0;; i++) {
         *remove_failed = 0;
-        if (!remove_tree(path)) return 0;
+        // Only recovery of the discarded working copy retries with directory write access.
+        if (!remove_tree_impl(path, i == 1)) return 0;
         if (i == MOVE_TRIES) return -1;
         plat_sleep_ms(50);
     }
