@@ -1277,6 +1277,12 @@ int cfg_screen_size(unsigned out[2]) {
     return 1;
 }
 
+static const char *deck_output;
+
+void cfg_deck_output(int widescreen) {
+    __atomic_store_n(&deck_output, widescreen ? "1280x720" : "1280x800", __ATOMIC_RELEASE);
+}
+
 const char *cfg_get(const char *name) {
     const char *v = raw_get(name);
     if (strncmp(name, PREFIX, PREFIX_LEN)) return v;
@@ -1284,6 +1290,10 @@ const char *cfg_get(const char *name) {
         const char *g = group_key(name);
         const CfgMeta *m = g ? cfg_meta(g) : NULL;
         if (m) return m->def;
+    }
+    if (v && !strcasecmp(v, "auto") && !strcasecmp(name + PREFIX_LEN, "OUTPUT_RES")) {
+        const char *size = __atomic_load_n(&deck_output, __ATOMIC_ACQUIRE);
+        if (size) return size;
     }
     if (v) return v;
     int p = profile_of();

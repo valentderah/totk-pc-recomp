@@ -309,6 +309,9 @@
 # 1080 high that fits the display (1920x1280 on a 3:2 laptop, 2560x1080 on a 21:9 monitor), so the picture fills the
 # screen without black bars, with prompts = xbox or pc too (on an install by an older setup, which built the Xbox
 # prompts for 16:9 only, prompts = xbox keeps 1920x1080).
+# On Linux with the deck profile, set output_res = auto to use 1280x720 when the primary display
+# reported to the game at launch is 16:9. Otherwise it keeps 1280x800. Restart after docking or
+# undocking. If Gamescope still reports 1280x800, select a 16:9 game resolution in Steam.
 # output_res = 1920x1080
 # HUD width on a game resolution wider than 16:9: full, the default, puts the HUD at the screen's left and right edges;
 # 21:9 keeps it within the middle 21:9 of the screen and 16:9 within the middle 16:9 (the game's own HUD), so the
