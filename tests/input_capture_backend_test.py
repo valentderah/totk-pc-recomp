@@ -50,7 +50,27 @@ enum { CUR_REL=1 };
 #define CAPTURED captured
 '''
 KEYS = r'''
+static void pointer_store(float x, float y) { (void)x; (void)y; }
+static void button(SDL_Event *e) {
+    switch (e->type) {
+        BUTTON_CASES
+    }
+}
 static void check_keys(void) {
+    SDL_Event click = {0};
+    click.button.button = SDL_BUTTON_LEFT;
+    click.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+    button(&click);
+    click.type = SDL_EVENT_MOUSE_BUTTON_UP;
+    button(&click);
+    focused = 1;
+    assert(!ikb_sample(KEY_MOUSE_L, 1));  // unfocused presses cannot survive focus gain
+    click.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+    button(&click);
+    click.type = SDL_EVENT_MOUSE_BUTTON_UP;
+    button(&click);
+    assert(!ikb_down(KEY_MOUSE_L));
+    assert(ikb_sample(KEY_MOUSE_L, 1) && !ikb_sample(KEY_MOUSE_L, 1));
     key_event(KEY_Z, 1, 0);
     key_event(KEY_Z, 0, 0);
     assert(!ikb_down(KEY_Z));  // binding UI reads physical state without consuming the tap
@@ -108,7 +128,10 @@ def main():
             body = source[begin:source.index(end, begin)]
             if backend == 'sdl':
                 keys = source[source.index('enum { KEY_HELD_BIT'):source.index('static volatile int32_t esc_held')]
-                body += '#include "input_map.h"\n#define CHECK_KEYS\n' + keys + KEYS
+                mouse = source.index('static int mouse_key(')
+                mouse_key = source[mouse:source.index('\n}', mouse) + 2]
+                cases = source[source.index('case SDL_EVENT_MOUSE_BUTTON_DOWN:'):source.index('case SDL_EVENT_MOUSE_MOTION:')]
+                body += '#include "input_map.h"\n#define CHECK_KEYS\n' + keys + mouse_key + KEYS.replace('BUTTON_CASES', cases)
             harness = folder / (backend + '.c')
             # Compile the actual transition function; only the surrounding state and OS results are controlled.
             harness.write_text(COMMON + (WIN if backend == 'win' else SDL) + body + MAIN, encoding='utf-8')

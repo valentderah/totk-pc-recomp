@@ -890,9 +890,11 @@ void input_pad_pause_gate(int paused,uint8_t *d,uint8_t *h,int n) { (void)paused
 int ikb_other_program(void) { abort(); }
 int input_pad_layout_pick(const char *setting,int east) { (void)setting;(void)east;return PAD_LAYOUT_XBOX; }
 uint64_t input_map_pad_buttons(const uint8_t d[PAD_COUNT],int layout) { (void)d;(void)layout;abort(); }
-int input_key_id(const char *name) { (void)name;abort(); }
+int input_key_id(const char *name) { assert(!strcmp(name,"mouse_l")); return KEY_MOUSE_L; }
 const char *input_key_name(int key) { (void)key;abort(); }
-const char *cfg_value(const char *key) { return !strcmp(key,"TOTK_WALK_SCALE") ? "0.51" : "none"; }
+const char *cfg_value(const char *key) {
+    if (!strcmp(key,"TOTK_FREECAM_KEY")) return "mouse_l";
+    return !strcmp(key,"TOTK_WALK_SCALE") ? "0.51" : "none"; }
 const CfgMeta *cfg_meta(const char *key) { (void)key;abort(); }
 MotionFusion *motion_global(void) { abort(); }
 int motion_calib_poll(MotionFusion *m,uint64_t ns) { (void)m;(void)ns;abort(); }
@@ -906,13 +908,14 @@ void motion_calibrate_start(MotionFusion *m,const char *pad,uint64_t ns) { (void
 uint64_t kern_now_ns(void) { abort(); }
 void plat_wait_ns(uint64_t ns) { (void)ns;abort(); }
 void plat_thread_priority(int priority) { (void)priority;abort(); }
-void menu_cursor_poll(uint64_t *b) { (void)b;abort(); }
+void menu_cursor_poll(uint64_t *b,int l,int r) { (void)b;(void)l;(void)r;abort(); }
 int ikb_escape(void) { abort(); }
 int menu_cursor_strip(void) { return 0; }
 int menu_cursor_camera(void) { return 0; }
 int menu_cursor_menu(void) { return 0; }
-int freecam_available(void) { return 0; }
-void freecam_cycle(void) { abort(); }
+static int cycles;
+int freecam_available(void) { return 1; }
+void freecam_cycle(void) { cycles++; }
 void freecam_pad(const FreecamPad *p) { (void)p;abort(); }
 void freecam_speed_click(int faster) { (void)faster;abort(); }
 void freecam_mouse(double x,double y) { (void)x;(void)y;abort(); }
@@ -941,7 +944,11 @@ int ikb_down(int key) {
     if(key==KEY_MOUSE_L && capture_during_sample) { capture_generation++; capture_during_sample=0; }
     return (item_key && key==item_key) || (key==KEY_MOUSE_L && live_click);
 }
-int ikb_sample(int key, int taps) { (void)taps; return ikb_down(key); }
+static int tap;
+int ikb_sample(int key, int taps) {
+    if (key == tap) { tap = 0; return taps; }
+    return ikb_down(key);
+}
 int ikb_pointer(float *x,float *y) { (void)x;(void)y;return 0; }
 uint32_t ikb_mouse_travel(void) { return 0; }
 int32_t ikb_wheel_take(void) { return 0; }
@@ -1024,6 +1031,18 @@ int main(int argc,char **argv) {
     live_foreground=1; live_mouse=1; live_click=0;
     uint64_t merged=0; int32_t axes[4];
     poll_merged(&merged,&axes[0],&axes[1],&axes[2],&axes[3]);
+    capture_generation++; tap=KEY_MOUSE_L;
+    poll_merged(&merged,&axes[0],&axes[1],&axes[2],&axes[3]); assert(!merged && !cycles);
+    live_click=1;
+    poll_merged(&merged,&axes[0],&axes[1],&axes[2],&axes[3]); assert(merged==(1ull<<B_Y) && cycles==1);
+    live_click=0; live_mouse=0;
+    poll_merged(&merged,&axes[0],&axes[1],&axes[2],&axes[3]);
+    tap=KEY_MOUSE_L;
+    MenuClicks clicks=poll_merged(&merged,&axes[0],&axes[1],&axes[2],&axes[3]);
+    assert(!merged && clicks.left && !clicks.right && cycles==2);
+    tap=KEY_MOUSE_R;
+    clicks=poll_merged(&merged,&axes[0],&axes[1],&axes[2],&axes[3]);
+    assert(!merged && !clicks.left && clicks.right && cycles==2);
     live_foreground=0; live_mouse=0;
     poll_merged(&merged,&axes[0],&axes[1],&axes[2],&axes[3]);
     live_foreground=1; live_mouse=1; live_click=1; capture_generation++;

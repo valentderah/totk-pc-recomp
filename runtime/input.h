@@ -50,7 +50,7 @@ enum { SHORTCUT_WHEEL = 1, SHORTCUT_STRIP = 2 };
 int menu_cursor_shortcut_kind(void);
 // menu_cursor.c: the pointer in the game's menus (1.4.3). poll: once per pad read, adds a click's A or B; pointer: a
 // menu has the pointer, so the mouse camera's capture is released
-void menu_cursor_poll(uint64_t *buttons);
+void menu_cursor_poll(uint64_t *buttons, int l, int r);
 int menu_cursor_pointer(void);
 int menu_cursor_map(void);   // the Purah Pad's map is open: the mouse's stick is the left one (its cursor)
 // a dialogue box is on screen and TOTK_DIALOGUE_CLICK is on: left click is B, right click A (input.c poll_merged)
