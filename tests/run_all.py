@@ -69,6 +69,7 @@ TESTS = {
     'quicksave_preservation_test': ('.venv', 'cc', ['--cc', '<cc>', '--out', '<out>'], 'compiles quicksave publication and recovery with injected faults'),
     'run_game_test':            ('.venv', None, [], ''),
     'save_recovery_test':       ('system', 'clang+linux-user', [], 'checks save recovery after a partial deletion'),
+    'input_binding_roundtrip_test': ('.venv', 'cc', ['--cc', '<cc>', '--out', '<out>'], 'checks the production binding reader and Controls writer'),
     'installer_test':           ('.venv-py314', None, [], ''),
     'ncz_test':                 ('.venv-py314', None, [], ''),
     'romfs_prompts_test':       ('.venv-py314', None, [], ''),

@@ -57,6 +57,7 @@ int cfg_reset(const char *const *names, int n) {
     }
     return changed;
 }
+int rt_game_version = 143;
 void rt_log(const char *fmt, ...) { (void)fmt; }
 static void opt_save_soon(void) { saves++; }
 '''
@@ -192,7 +193,7 @@ def main():
     driver = out / 'input_binding_roundtrip.c'
     driver.write_text(STUBS.replace('TEXT_LIMIT', str(text_limit)) + writer + CASES, encoding='utf-8')
     executable = out / 'input_binding_roundtrip.exe'
-    result = subprocess.run([args.cc, '-std=c11', '-Wall', '-Wextra', '-I', str(root / 'runtime'),
+    result = subprocess.run([args.cc, '-std=gnu11', '-Wall', '-Wextra', '-I', str(root / 'runtime'),
                              str(root / 'runtime/input_map.c'), str(driver), '-lm', '-o', str(executable)])
     return result.returncode if result.returncode else subprocess.run([str(executable)]).returncode
 
