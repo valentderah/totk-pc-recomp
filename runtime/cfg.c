@@ -271,6 +271,7 @@ static const char *const known[] = {
     "MOUSE_DIRECT_PATCH",
     "MOUSE_MODE",
     "MOUSE_SENS",
+    "MOUSE_STRIP_VERTICAL",
     "MOVIE_ASPECT",
     "MOVIE_HOST",
     "MOVIE_PACE",
@@ -599,6 +600,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"MOUSE_MODE", "input"},
     {"MOUSE_SENS", "input"},
     {"MOUSE_AIM_SCALE", "input"},
+    {"MOUSE_STRIP_VERTICAL", "input"},
     {"WALK_KEY", "input"},
     {"TOGGLE_ZL", "input"},
     {"WALK_SCALE", "input"},
@@ -839,6 +841,7 @@ static const CfgMeta metas[] = {
     {"MOUSE_MODE", "direct", "stick|direct", LIVE},
     {"MOUSE_SENS", "1", "0..10", LIVE},
     {"MOUSE_AIM_SCALE", "1", "0.1..3", LIVE},
+    {"MOUSE_STRIP_VERTICAL", "0", "0|1", LIVE},   // input.c: vertical mouse steps in D-pad quick lists (2D strip mods)
     {"MENU_CURSOR", "1", "0|1", LIVE},
     {"MAP_CLICK", "0", "0|1", LIVE},   // input.c: the left mouse button is A on the Purah Pad's map
     {"DIALOGUE_CLICK", "0", "0|1", LIVE},   // menu_cursor.c: in a dialogue box left click is B, right click A
