@@ -463,7 +463,7 @@ static void stick(SDL_GamepadAxis ax, SDL_GamepadAxis ay, float dead, int32_t ou
 // "0xVVVV/0xPPPP,..." (SDL's own format). With motion off (TOTK_MOTION=0 at start) Steam's list stays in force.
 static void steam_reveal(void) {
     const char *e = getenv("SDL_GAMECONTROLLER_IGNORE_DEVICES");
-    if (!e || !*e || !cfg_bool("TOTK_MOTION")) return;
+    if (!e || !*e || strcmp(cfg_value("TOTK_MOTION"), "sdl") != 0) return;
     for (const char *s = e; *s && steam_hidden_n < STEAM_HIDDEN_MAX;) {
         unsigned v, p;
         int used = 0;
