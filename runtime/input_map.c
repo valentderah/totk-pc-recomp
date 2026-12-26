@@ -328,15 +328,30 @@ int input_pad_background_pick(const char *setting, int under_steam) {
     return !under_steam;
 }
 
+int input_prompts_live_ok(void) { return rt_game_version == 143 || rt_game_version == 121; }
+
+int input_prompts_for_pad(int kind) {
+    if (kind == PAD_KIND_NONE) return PROMPTS_PC;
+    if (kind == PAD_KIND_PLAYSTATION) return PROMPTS_PLAYSTATION;
+    if (kind == PAD_KIND_XBOX || kind == PAD_KIND_OTHER) return PROMPTS_XBOX;
+    return PROMPTS_NINTENDO;
+}
+
 int input_prompts_pick(const char *prompts, const char *pad_layout) {
-    if (prompts && *prompts)
-        return !strcasecmp(prompts, "xbox") ? PROMPTS_XBOX
-             : !strcasecmp(prompts, "playstation") || !strcasecmp(prompts, "ps") ? PROMPTS_PLAYSTATION
-             : !strcasecmp(prompts, "pc") ? PROMPTS_PC : PROMPTS_NINTENDO;
-    return pad_layout && !strcasecmp(pad_layout, "xbox_prompts") ? PROMPTS_XBOX : PROMPTS_NINTENDO;
+    if (prompts && *prompts) {
+        if (!strcasecmp(prompts, "xbox")) return PROMPTS_XBOX;
+        if (!strcasecmp(prompts, "playstation") || !strcasecmp(prompts, "ps")) return PROMPTS_PLAYSTATION;
+        if (!strcasecmp(prompts, "pc")) return PROMPTS_PC;
+        if (!strcasecmp(prompts, "auto")) return PROMPTS_AUTO;
+        if (!strcasecmp(prompts, "live")) return input_prompts_live_ok() ? PROMPTS_LIVE : PROMPTS_NINTENDO;
+        return PROMPTS_NINTENDO;
+    }
+    return pad_layout && !strcasecmp(pad_layout, "xbox_prompts") ? PROMPTS_XBOX
+                                                                : (input_prompts_live_ok() ? PROMPTS_LIVE : PROMPTS_NINTENDO);
 }
 
 const char *input_prompts_folder(int prompts, const char *pad_layout) {
+    if (prompts == PROMPTS_LIVE) return "romfs-patches-live";
     if (prompts == PROMPTS_PC) return "romfs-patches-pc";
     if (prompts == PROMPTS_PLAYSTATION)
         return input_pad_layout_pick(pad_layout, 0) == PAD_LAYOUT_NINTENDO ? "romfs-patches-playstation"
@@ -353,6 +368,16 @@ uint64_t input_map_pad_buttons(const uint8_t down[PAD_COUNT], int layout) {
     for (int i = 0; i < input_map.npads[layout]; i++)
         if (down[t[i].pad]) b |= 1ull << t[i].action;
     return b;
+}
+
+uint64_t input_toggle_zl(InputZlToggle *state, uint64_t keys, int active, unsigned capture) {
+    const uint64_t zl = 1ull << B_ZL;
+    int down = (keys & zl) != 0;
+    if (!active || capture != state->capture) state->latched = 0;
+    else if (down && !state->held) state->latched ^= 1;
+    state->held = down;
+    state->capture = capture;
+    return active ? (keys & ~zl) | (state->latched ? zl : 0) : keys;
 }
 
 uint64_t input_map_buttons(const uint8_t down[KEY_COUNT]) {
@@ -439,4 +464,13 @@ int input_menu_gate(int *held, int menu_open, uint64_t *buttons, int32_t sticks[
 // Game Mode). The same latch as the menu's above; the game sees neither click while it holds.
 int input_overlay_gate(int *held, uint64_t *buttons) {
     return chord(held, buttons, 1ull << B_STICK_L | 1ull << B_STICK_R);
+}
+
+int input_overlay_pad_gate(int enabled, int *held, uint64_t *buttons) {
+    if (!enabled || *held < 0) {
+        // Keep both buttons visible, even across a live re-enable, until both are released.
+        *held = (*buttons & (1ull << B_STICK_L | 1ull << B_STICK_R)) ? -1 : 0;
+        return 0;
+    }
+    return input_overlay_gate(held, buttons);
 }

@@ -34,6 +34,8 @@
 #include "layout.h"
 #include "loadwin.h"
 #include "platform/platform.h"
+#include "prompts_diamond.h"
+#include "save_profiles.h"
 #include "sha256.h"
 
 #define MAX_MODULES 16
@@ -161,8 +163,12 @@ static RtConfig cfg;
 const RtConfig *rt_config(void) { return &cfg; }
 
 // ---- runtime services the generated code calls (cpu.h)
-volatile int g_fnprof = 0;   // resolution.c switches it on until the game sets its render size (res_fn_hit)
-void fnprof_hit(uint64_t addr, uint64_t lr, uint64_t x0) { (void)lr, res_fn_hit(addr, x0); }
+volatile int g_fnprof = 0;   // bitmask: FNPROF_RES (resolution.c), FNPROF_DIAMOND (prompts_diamond.c)
+void fnprof_hit(uint64_t addr, uint64_t lr, uint64_t x0) {
+    (void)lr;
+    if (g_fnprof & FNPROF_RES) res_fn_hit(addr, x0);
+    if (g_fnprof & FNPROF_DIAMOND) prompts_diamond_fn_hit(addr, x0);
+}
 
 // cpu.h RT_FPCR_NOTE: diagnostic only, the write itself takes effect as before (runtime/simd.h slow paths).
 void rt_fpcr_rmode(uint64_t fpcr, uint64_t lr) {
@@ -702,10 +708,9 @@ static const char *portable_path(const char *dir, const char *var, const char *s
     return plat_file_exists(probe) ? out : fallback;
 }
 
-static void portable_paths(RtConfig *c) {
-    char exe[PLAT_PATH_MAX * 2];
-    int n = plat_exe_path(exe, sizeof exe);
-    char *cut = n && n < sizeof exe ? plat_last_sep(exe) : NULL;
+static void portable_paths(RtConfig *c, char *exe, size_t cap) {
+    int n = plat_exe_path(exe, cap);
+    char *cut = n && n < cap ? plat_last_sep(exe) : NULL;
     if (!cut) return;
     *cut = 0;
     c->exefs = portable_path(exe, "TOTK_EXEFS", "exefs", "main.npdm", pp_exefs, sizeof pp_exefs, c->exefs);
@@ -733,6 +738,13 @@ int main(int argc, char **argv) {
     if (power >= 0)
         rt_log("power: %s", power ? "OS power throttling off (EcoQoS, timer resolution in the background)"
                                   : "OS power throttling: the opt-out was refused");
+    if (rt_knob("PROC_TUNE", "1")) {
+        char why[160];
+        int pt = plat_process_tune(why, sizeof why);
+        if (pt >= 0) rt_log("power: %s (TOTK_PROC_TUNE=0 turns it off)", why);
+    } else {
+        rt_log("power: TOTK_PROC_TUNE=0: process tuning off");
+    }
     // Hybrid CPUs: the threads every frame goes through prefer the P-cores (perf_core_thread). TOTK_PCORE=0: off.
     if (rt_knob("PCORE", "1")) {
         char why[160];
@@ -745,7 +757,8 @@ int main(int argc, char **argv) {
     }
     cfg = (RtConfig){.exefs = rt_default_exefs, .romfs = rt_default_romfs, .profile = rt_default_profile,
                      .gpu = cfg_get("TOTK_GPU")};
-    portable_paths(&cfg);   // command-line paths below still win
+    char exe[PLAT_PATH_MAX * 2];
+    portable_paths(&cfg, exe, sizeof exe);   // command-line paths below still win
     if (cfg.gpu && strcmp(cfg.gpu, "null") && strcmp(cfg.gpu, "vulkan")) {
         rt_logf("TOTK_GPU must be null or vulkan, not '%s'\n", cfg.gpu);
         return 2;
@@ -778,6 +791,11 @@ int main(int argc, char **argv) {
     }
     if (cfg.shot && !cfg.seconds) return usage(argv[0]);
     if (cfg.seconds && mode) return usage(argv[0]);
+#ifdef _WIN32
+    // Only now do we know which ExeFS to use. A collision can still restart us before the loading window,
+    // log rotation, play time and shader prewarm start. Probes must not need the game's rtld.
+    if (!mode || cfg.plugin_init || !strcmp(mode, "--boot")) plugins_reserve_rtld();
+#endif
     if (!mode) {   // the loading window (loadwin.c), with the lines logged so far
         size_t early_n = g_log_early_n < sizeof g_log_early ? g_log_early_n : sizeof g_log_early;
         lw_start(g_log_early, early_n);
@@ -786,6 +804,8 @@ int main(int argc, char **argv) {
     if (!mode) {
         cfg.boot = cfg.seconds > 0;   // --seconds starts the game like --boot, with its checkpoints
         discord_init();   // the Rich Presence thread (discord_rpc.c); it reads totk.ini itself and idles while off
+        // A command-line path or the build-time fallback stays outside the portable profile picker.
+        if (cfg.profile == pp_profile && !cfg.seconds) save_profiles_init(exe);
         playtime_init();  // the play time thread (playtime.c): the Game tab's play time across runs
         rt_boot();
         return 0;

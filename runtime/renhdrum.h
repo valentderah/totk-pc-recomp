@@ -9,7 +9,7 @@
 extern "C" {
 #endif
 
-#define RENHDRUM_VERSION 0x000800
+#define RENHDRUM_VERSION 0x000801
 
 #define RENHDRUM_OK 0
 #define RENHDRUM_ERR_NULL_PTR -1
@@ -87,10 +87,11 @@ typedef struct RenHdClickSide {
 
 uint32_t renhdrum_version(void);
 
+/* Reads override flag files beside the host executable when present; use renhdrum_settings_resolve_pure(NULL, ...) for defaults that ignore them. */
 int32_t renhdrum_settings_default(RenHdcSettings *out_settings);
 int32_t renhdrum_settings_resolve(const RenHdcConfig *config, RenHdcSettings *out_settings);
 /* Use this when the host is not Brontide: reads no IPC and no flag files, only `config`. */
-/* NULL config gives the same result as renhdrum_settings_default. */
+/* NULL config gives the built-in defaults; unlike renhdrum_settings_default it never reads flag files beside the executable. */
 int32_t renhdrum_settings_resolve_pure(const RenHdcConfig *config, RenHdcSettings *out_settings);
 
 int32_t renhdrum_preset_apply(int32_t kind, RenHdcConfig *config);

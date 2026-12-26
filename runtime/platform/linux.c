@@ -514,6 +514,11 @@ void plat_timer_1ms(void) { prctl(PR_SET_TIMERSLACK, 1000ul, 0, 0, 0); }
 
 int plat_power_full(void) { return -1; }
 
+int plat_process_tune(char *why, size_t n) {
+    (void)why, (void)n;
+    return -1;
+}
+
 int plat_perf_core_setup(char *why, size_t n) {
     snprintf(why, n, "not done on Linux");
     return 0;
@@ -754,14 +759,19 @@ int plat_append_write(PlatAppend *f, const void *data, size_t n) {
     return k == (ssize_t)n;
 }
 
-// Flushes the directory holding path, so a rename into it survives a crash.
-static void sync_dir_of(const char *path) {
-    char dir[PATH_MAX];
-    if (snprintf(dir, sizeof dir, "%s", path) >= (int)sizeof dir) return;
+static int parent_path(const char *path, char dir[PATH_MAX]) {
+    if (snprintf(dir, PATH_MAX, "%s", path) >= PATH_MAX) return 0;
     char *slash = strrchr(dir, '/');
     if (slash == dir) slash[1] = 0;
     else if (slash) *slash = 0;
     else strcpy(dir, ".");
+    return 1;
+}
+
+// Flushes the directory holding path, so a rename into it survives a crash.
+static void sync_dir_of(const char *path) {
+    char dir[PATH_MAX];
+    if (!parent_path(path, dir)) return;
     int fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd >= 0) {
         fsync(fd);
@@ -780,11 +790,36 @@ int plat_file_write_atomic(const char *path, const void *data, size_t n) {
     // player made read-only stays as it is on both.
     if (access(path, W_OK) && errno != ENOENT) return 0;
     char tmp[PATH_MAX + 48];
-    int len = snprintf(tmp, sizeof tmp, "%s.%u.%u.tmp", path, plat_process_id(), plat_thread_id());
+    // A previous run in the same PID namespace may have left its old staging name behind.
+    uint32_t nonce = 0;
+    plat_random(&nonce, sizeof nonce);
+    int len = snprintf(tmp, sizeof tmp, "%s.%u.%u.%08x.tmp", path, plat_process_id(), plat_thread_id(), nonce);
     if (len < 0 || len >= (int)sizeof tmp) return 0;
-    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-    if (fd < 0) return 0;
-    int ok = write_all(fd, data, n) && fsync(fd) == 0;
+    // Steam can stop the game during a large pipeline cache write. Keep the file unnamed until
+    // the flush finishes so the kernel drops it if the writer exits (#1951).
+    char dir[PATH_MAX];
+    if (!parent_path(path, dir)) return 0;
+    int fd = open(dir, O_WRONLY | O_TMPFILE | O_CLOEXEC, 0644);
+    if (fd >= 0) {
+        if (!write_all(fd, data, n) || fsync(fd)) {
+            close(fd);
+            return 0;
+        }
+        char source[64];
+        snprintf(source, sizeof source, "/proc/self/fd/%d", fd);
+        if (linkat(AT_FDCWD, source, AT_FDCWD, tmp, AT_SYMLINK_FOLLOW)) {
+            int err = errno;
+            close(fd);
+            if (err == EEXIST) return 0;
+            fd = -1;
+        }
+    }
+    int ok = 1;
+    if (fd < 0) {   // filesystems without O_TMPFILE or sandboxes without /proc/self/fd
+        fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+        if (fd < 0) return 0;
+        ok = write_all(fd, data, n) && fsync(fd) == 0;
+    }
     ok = close(fd) == 0 && ok;
     if (ok && !rename(tmp, path)) {
         sync_dir_of(path);
@@ -935,9 +970,13 @@ int plat_mem_state(uint64_t addr, uint64_t limit, uint64_t *end) {
     return v == PS_FREE ? PLAT_MEM_FREE : v == PS_RESERVED ? PLAT_MEM_RESERVED : v - PS_NONE;
 }
 
-uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t max, int reset) {
+uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t max, int reset, int *complete) {
+    if (complete) *complete = 1;
     if (!max || !n) return 0;
-    if (ww_fd < 0) return UINT64_MAX;
+    if (ww_fd < 0) {
+        if (complete) *complete = 0;
+        return UINT64_MAX;
+    }
     struct page_region r[256];
     uint64_t got = 0;
     for (uint64_t at = addr, end = addr + n; at < end && got < max;) {
@@ -953,7 +992,10 @@ uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t m
                                   .category_anyof_mask = PAGE_IS_PRESENT | PAGE_IS_SWAPPED,
                                   .return_mask = PAGE_IS_WRITTEN};
         long k = ioctl(pm_fd, PAGEMAP_SCAN, &arg);
-        if (k < 0) return UINT64_MAX;
+        if (k < 0) {   // earlier chunks already reset their pages' bits: hand those pages back, do not lose them
+            if (complete) *complete = 0;
+            return got ? got : UINT64_MAX;
+        }
         for (long i = 0; i < k; i++)
             for (uint64_t p = r[i].start; p < r[i].end && got < max; p += PG) pages[got++] = p;
         if (arg.walk_end <= at) break;
@@ -1056,8 +1098,9 @@ int plat_screen_size(int *w, int *h) {
 }
 
 int plat_mem_readable(uint64_t addr, uint64_t n) {
-    uint8_t b;
     uint64_t end = addr + (n ? n : 1);
+    if (end < addr) return 0;   // a range past the top of the address space (a -1 pointer)
+    uint8_t b;
     for (uint64_t a = addr; a < end; a = (a | 4095) + 1)
         if (!plat_mem_read(a, &b, 1)) return 0;
     return 1;

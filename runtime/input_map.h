@@ -103,9 +103,15 @@ int input_pad_background_pick(const char *setting, int under_steam);
 // button the pad layout presses (runtime/romfs.c overlay_init, tools/make_romfs_patches.py --prompts). PlayStation: the
 // face buttons as ○ × △ □, L1 R1 L2 R2, Options and Share, likewise on the button the pad layout presses. PC: the key or
 // mouse button the keyboard defaults press each button with, the mouse for the right stick.
-enum { PROMPTS_NINTENDO, PROMPTS_XBOX, PROMPTS_PLAYSTATION, PROMPTS_PC };
-// The prompts for a TOTK_PROMPTS value ("nintendo", "xbox", "playstation" or "pc", any case). Unset or empty: Xbox
-// while the pad layout setting is "xbox_prompts", else Nintendo.
+enum { PAD_KIND_DISABLED = -2, PAD_KIND_NONE = -1, PAD_KIND_NINTENDO, PAD_KIND_XBOX, PAD_KIND_PLAYSTATION, PAD_KIND_OTHER };
+enum { PROMPTS_NINTENDO, PROMPTS_XBOX, PROMPTS_PLAYSTATION, PROMPTS_PC, PROMPTS_AUTO, PROMPTS_LIVE };
+// 1 on game 1.4.3, the update live button prompts (prompts = live) target.
+int input_prompts_live_ok(void);
+// The static prompt style for a connected pad kind (PROMPTS_AUTO resolution).
+int input_prompts_for_pad(int kind);
+// The prompts for a TOTK_PROMPTS value ("nintendo", "xbox", "playstation", "pc", "auto" or "live", any case).
+// "live" falls back to PROMPTS_NINTENDO when !input_prompts_live_ok(). Unset or empty: Xbox while the pad layout
+// setting is "xbox_prompts", else Nintendo.
 int input_prompts_pick(const char *prompts, const char *pad_layout);
 // The folder next to romfs-index.bin that holds those prompts for a TOTK_PAD_LAYOUT value, NULL for the game's own. The
 // Nintendo layout plays an Xbox pad by position, so its folder names the face buttons the other way round
@@ -118,6 +124,10 @@ int input_prompts_pick(const char *prompts, const char *pad_layout);
 const char *input_prompts_folder(int prompts, const char *pad_layout);
 // down[pad] != 0 for the gamepad inputs held. Returns the Switch button bits (0..15) the layout's pad table presses.
 uint64_t input_map_pad_buttons(const uint8_t down[PAD_COUNT], int layout);
+
+// Keyboard and mouse only. Keep the physical edge while inactive so a held key cannot rearm the toggle.
+typedef struct { int held, latched; unsigned capture; } InputZlToggle;
+uint64_t input_toggle_zl(InputZlToggle *state, uint64_t keys, int active, unsigned capture);
 
 // down[key] != 0 for the keys held. Returns the Switch button bits (0..15) the table presses.
 uint64_t input_map_buttons(const uint8_t down[KEY_COUNT]);

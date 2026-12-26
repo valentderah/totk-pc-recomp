@@ -5,7 +5,7 @@
   <a href="#installing">Installation Guide</a> ·
   <a href="https://discord.gg/nrUt2wD8Qv">Discord</a> ·
   <a href="https://recomplauncher.com/game/totk-pc-recomp">Get in RecompLauncher</a> ·
-  <a href="https://www.donationalerts.com/r/valentderah">Support</a>
+  <a href="https://www.donationalerts.com/r/valentderah">Support Project</a>
 </p>
 
 **TotK Recomp** is a static recompilation of *The Legend of Zelda: Tears of the Kingdom* (Nintendo Switch, 2023) into a native x86-64 application for Windows and Linux ([docs/architecture.md](docs/architecture.md)).

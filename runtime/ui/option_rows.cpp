@@ -262,8 +262,8 @@ static int row(const char *key, UiTextId label, UiTextId desc, const RowView &v)
 }
 
 int opt_text_row(const char *id, const char *label, const char *value, const char *note, const char *desc,
-                 bool movable) {
-    RowView v = {value ? value : "", false, false, note};
+                 bool movable, bool arrows) {
+    RowView v = {value ? value : "", false, arrows, note};
     return row_text(id, label, desc, v, movable);
 }
 

@@ -204,7 +204,7 @@ def build_bin(out, llvm, sysroot):
     shutil.copy2(sdl, b / 'libSDL3.so.0')
     rh_so = build_game._renhdrum_so()
     if rh_so and rh_so.is_file():
-        shutil.copy2(rh_so, b / 'librenhdrum.so')
+        shutil.copy2(rh_so, b / 'librenhdrum-linux-x64.so')
 
 
 # ---- runtime/ ----------------------------------------------------------------------------------------------------------
@@ -595,8 +595,8 @@ def prove(out, cpu='v3'):
         env=env)
     print(f'prove: build {time.time() - t0:.0f} s')
     shutil.copy2(out / 'bin' / 'libSDL3.so.0', chk / 'libSDL3.so.0')
-    if (out / 'bin' / 'librenhdrum.so').is_file():
-        shutil.copy2(out / 'bin' / 'librenhdrum.so', chk / 'librenhdrum.so')
+    if (out / 'bin' / 'librenhdrum-linux-x64.so').is_file():
+        shutil.copy2(out / 'bin' / 'librenhdrum-linux-x64.so', chk / 'librenhdrum-linux-x64.so')
     needed = subprocess.run(['readelf', '-d', str(chk / 'totk')], capture_output=True, text=True).stdout
     print('prove: needs', ', '.join(re.findall(r'\[(lib[^\]]+)\]', needed)))
     glibc = sorted(set(re.findall(r'GLIBC_(\d+\.\d+)', subprocess.run(['readelf', '-V', str(chk / 'totk')],

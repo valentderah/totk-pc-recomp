@@ -48,6 +48,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "adreno_terrain_spv.h"
 #include "cfg.h"
 #include "gfx.h"
 #include "host.h"
@@ -84,9 +85,11 @@ static struct {
     struct { uint64_t links, wlinks, dlinks, requeued, link_fail, defer, lib_n[4], lib_fail, swaps, slow, pre_used[4]; double link_ms, link_max, lib_ms[4], lib_max[4], dlink_ms, dlink_max; } g;
     int vs_outs_all;                   // TOTK_VS_OUTS: 0 union of paired fragment inputs, 1 (all) all 32 output locations
     int dyn_vi, dyn_clamp, dyn_poly, dyn_blend_en, dyn_blend_eq, dyn_wmask, dyn_a2c;
+    int nan_minmax;                    // TOTK_NAN_MINMAX (default 1)
     uint32_t spv_mark;                 // nonzero: the value of the constant make_module adds (spirv_mark)
     int f_logic_op, f_depth_clamp, f_fill_non_solid, f_dual_src;
     int pv_last;                       // provokingVertexLast enabled: NVN's default is the last vertex
+    int adreno_terrain;                // pass Depths terrain triangles through a geometry stage
     VkShaderStageFlags sg32_stages;    // stages that accept requiredSubgroupSize = 32 (0: not available)
     VkDynamicState dyn[32];
     uint32_t n_dyn;
@@ -275,6 +278,11 @@ static int ensure_init(void) {
     VkPhysicalDeviceFeatures2 f2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &v13};
     vkGetPhysicalDeviceFeatures2(c->phys, &f2);
     P.pv_last = c->has_provoking_vertex && pvf.provokingVertexLast;
+    const char *terrain = cfg_get("TOTK_ADRENO_TERRAIN");
+    // On for every GPU under Qualcomm's Windows driver. The holes were seen and the fix tested only on the
+    // Adreno X1-85; other Adreno GPUs on this driver are untested. The stage passes triangles on unchanged,
+    // so where the driver draws them correctly it only adds the stage's cost.
+    P.adreno_terrain = vk_caps.qualcomm_win && (!terrain || strcmp(terrain, "0"));
     if (!P.pv_last) rt_log("vk_pipeline: provokingVertexLast unavailable: flat outputs come from the first vertex (NVN: last)");
     // Maxwell warps have 32 lanes; the translator assumes it (maxwell.md 3.4). Pin 32 where the driver allows it.
     if (v13.subgroupSizeControl) {
@@ -331,6 +339,10 @@ static int ensure_init(void) {
     // change it stay valid.
     P.spv_mark = vk_caps.amd_prop && !P.dyn_vi && c->has_vertex_input_dynamic_state ? 0x544b0001u : 0;
     if (P.spv_mark) rt_log("vk_pipeline: AMD's driver with dynamic vertex input off: shader modules marked for this mode");
+    const char *nm = cfg_get("TOTK_NAN_MINMAX");
+    P.nan_minmax = !(nm && !strcmp(nm, "0"));
+    rt_log("vk_pipeline: NaN-safe FMin/FMax/FClamp %s (TOTK_NAN_MINMAX=%d)",
+           P.nan_minmax ? "on" : "off", P.nan_minmax);
     if (c->has_eds3) {
         P.dyn_clamp = e3.extendedDynamicState3DepthClampEnable && P.f_depth_clamp && PROC(set_clamp, "vkCmdSetDepthClampEnableEXT");
         P.dyn_poly = e3.extendedDynamicState3PolygonMode && PROC(set_poly, "vkCmdSetPolygonModeEXT");
@@ -652,7 +664,11 @@ typedef struct {
 // one-component format. TOTK's foliage shaders scale wind sway by 1 - colour.w; shapes without a vertex colour
 // (Brightbloom stem and leaves) must not sway, or they bend away from the parts that have one (the bulb).
 static VkFormat zero_format(int type) {
-    return type == GFX_TYPE_UINT ? VK_FORMAT_R32_UINT : type == GFX_TYPE_SINT ? VK_FORMAT_R32_SINT : VK_FORMAT_R32_SFLOAT;
+    // Maxwell expands unbound integer vertex attributes to (0, 0, 0, 0), not (0, 0, 0, 1) (MacNativeGames d30f89fc, MIT).
+    // Float keeps a 1-component format so unbound vertex colour.w reads 1.0f for foliage wind sway.
+    return type == GFX_TYPE_UINT ? VK_FORMAT_R32G32B32A32_UINT
+         : type == GFX_TYPE_SINT ? VK_FORMAT_R32G32B32A32_SINT
+                                 : VK_FORMAT_R32_SFLOAT;
 }
 
 // Attributes for the Locations the vertex shader reads; one without a usable NVN attribute reads VK_PIPE_ZERO_BINDING.
@@ -1094,6 +1110,52 @@ static uint32_t *spirv_mark(const uint32_t *w, uint64_t n, uint64_t *out_n) {
     return m;
 }
 
+// NaN-safe min / max / clamp (totk-android vk_position.h @ c3c2da0, MIT): Maxwell FMNMX returns the non-NaN operand
+// and .SAT clamps NaN to 0, while Ryujinx emits GLSL.std.450 FMin / FMax / FClamp whose NaN result is undefined.
+// NMin (79), NMax (80) and NClamp (81) match Maxwell's rule with identical operands and word counts.
+static uint64_t nan_minmax_mods, nan_minmax_ops;
+
+static uint32_t *spirv_nan_minmax(const uint32_t *w, uint64_t n, uint64_t *out_n) {
+    enum { OP_EXT_INST_IMPORT = 11, OP_EXT_INST = 12, GLSL_FMIN = 37, GLSL_FMAX = 40, GLSL_FCLAMP = 43,
+           GLSL_NMIN = 79, GLSL_NMAX = 80, GLSL_NCLAMP = 81 };
+    if (!P.nan_minmax || n < 5 || w[0] != 0x07230203u) return NULL;
+    uint32_t glsl = 0;
+    uint64_t hits = 0;
+    for (uint64_t i = 5; i < n;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (!len || i + len > n) return NULL;
+        if (op == OP_EXT_INST_IMPORT && len >= 6 && !strncmp((const char *)&w[i + 2], "GLSL.std.450", (len - 2) * 4))
+            glsl = w[i + 1];
+        else if (glsl && op == OP_EXT_INST && len >= 5 && w[i + 3] == glsl) {
+            uint32_t ext = w[i + 4];
+            if ((ext == GLSL_FMIN && len == 7) || (ext == GLSL_FMAX && len == 7) || (ext == GLSL_FCLAMP && len == 8))
+                hits++;
+        }
+        i += len;
+    }
+    if (!glsl || !hits) return NULL;
+    uint32_t *o = malloc((size_t)n * sizeof *o);
+    if (!o) return NULL;
+    memcpy(o, w, (size_t)n * sizeof *o);
+    for (uint64_t i = 5; i < n;) {
+        uint32_t op = o[i] & 0xffff, len = o[i] >> 16;
+        if (op == OP_EXT_INST && len >= 5 && o[i + 3] == glsl) {
+            uint32_t *e = &o[i + 4];
+            if (*e == GLSL_FMIN && len == 7) *e = GLSL_NMIN;
+            else if (*e == GLSL_FMAX && len == 7) *e = GLSL_NMAX;
+            else if (*e == GLSL_FCLAMP && len == 8) *e = GLSL_NCLAMP;
+        }
+        i += len;
+    }
+    uint64_t m = __atomic_add_fetch(&nan_minmax_mods, 1, __ATOMIC_RELAXED);
+    uint64_t ops = __atomic_add_fetch(&nan_minmax_ops, hits, __ATOMIC_RELAXED);
+    if (!(m & (m - 1)))
+        rt_log("vk_pipeline: spirv_nan_minmax patched %llu ops across %llu shader modules",
+               (unsigned long long)ops, (unsigned long long)m);
+    *out_n = n;
+    return o;
+}
+
 static VkShaderModule make_module(const uint32_t *w, uint64_t words) {
     uint64_t fixed_n = 0;
     uint32_t *fixed = spirv_fixup(w, words, &fixed_n);
@@ -1101,6 +1163,9 @@ static VkShaderModule make_module(const uint32_t *w, uint64_t words) {
     uint64_t demoted_n = 0;
     uint32_t *demoted = spirv_demote(w, words, &demoted_n);
     if (demoted) free(fixed), fixed = demoted, w = demoted, words = demoted_n;
+    uint64_t nan_n = 0;
+    uint32_t *nan_fixed = spirv_nan_minmax(w, words, &nan_n);
+    if (nan_fixed) free(fixed), fixed = nan_fixed, w = nan_fixed, words = nan_n;
     uint64_t marked_n = 0;
     uint32_t *marked = spirv_mark(w, words, &marked_n);
     if (marked) free(fixed), fixed = marked, w = marked, words = marked_n;
@@ -1574,8 +1639,24 @@ static uint32_t vs_union_missing(const VkPipeState *s, GfxShaderIo fin[32]) {
     return missing;
 }
 
+// Adreno X1-85 on Windows (148.0, 178.0 and 183.0) drops whole triangles from both depth and colour
+// with the Depths' close terrain material. The vertex positions are correct. Passing the same vertices
+// through a geometry stage restores coverage without changing the game's texture samples. Match the
+// terrain pointer (vk_exec_draw.c ubo_ptr), G-buffer outputs and the six vec4s the stage passes through.
+static int adreno_terrain(const GKey *k) {
+    if (!P.adreno_terrain || k->topo_class != 2 || !k->fs || gfx_shader_outputs(k->fs, NULL) != 0x8a) return 0;
+    const GfxShaderRes *r;
+    if (gfx_shader_resources(k->vs, GFX_RES_SSBO, &r) != 1 || r->cbuf_slot != 6 || r->handle != 0) return 0;
+    GfxShaderIo out[32], in[32];
+    if (gfx_shader_outputs(k->vs, out) != 0x3f || gfx_shader_inputs(k->fs, in) != 0x3f) return 0;
+    for (int i = 0; i < 6; i++)
+        if (out[i].packed || out[i].type != GFX_TYPE_FLOAT || out[i].comps != 4 ||
+            in[i].packed || in[i].type != GFX_TYPE_FLOAT || in[i].comps != 4) return 0;
+    return 1;
+}
+
 static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Layout *l, uint32_t fs_off) {
-    VkShaderModule vm = VK_NULL_HANDLE, fm = VK_NULL_HANDLE;
+    VkShaderModule vm = VK_NULL_HANDLE, fm = VK_NULL_HANDLE, gm = VK_NULL_HANDLE;
     uint64_t vw, fw;
     const uint32_t *vcode = gfx_shader_spirv(s->vs, &vw);
     uint32_t *vpatched = NULL, *fpatched = NULL;
@@ -1624,9 +1705,15 @@ static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Lay
     VkPipeline pipe = VK_NULL_HANDLE;
     if (!vm || (s->fs && !fm)) goto out;
 
-    VkPipelineShaderStageCreateInfo stages[2] = {
+    if (adreno_terrain(k)) {
+        gm = make_module(adreno_terrain_spv, sizeof adreno_terrain_spv / sizeof *adreno_terrain_spv);
+        if (!gm) goto out;
+        LOG_ONCE("vk_pipeline: Qualcomm terrain geometry pass-through on (TOTK_ADRENO_TERRAIN=0 turns it off)");
+    }
+    VkPipelineShaderStageCreateInfo stages[3] = {
         {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = vm, .pName = "main"},
-        {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = fm, .pName = "main"}};
+        {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = fm, .pName = "main"},
+        {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_GEOMETRY_BIT, .module = gm, .pName = "main"}};
     VkPipelineShaderStageRequiredSubgroupSizeCreateInfo rqv, rqf;
     uint64_t sw;
     const uint32_t *scode = gfx_shader_spirv(s->vs, &sw);   // vcode may be a patched copy that is freed by now
@@ -1684,7 +1771,7 @@ static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Lay
                                         .pColorAttachmentFormats = (const VkFormat *)k->color,
                                         .depthAttachmentFormat = (VkFormat)k->depth, .stencilAttachmentFormat = (VkFormat)k->stencil};
     VkGraphicsPipelineCreateInfo pi = {.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &ri,
-                                       .stageCount = s->fs ? 2 : 1, .pStages = stages, .pVertexInputState = &vi,
+                                       .stageCount = gm ? 3 : s->fs ? 2 : 1, .pStages = stages, .pVertexInputState = &vi,
                                        .pInputAssemblyState = &ia, .pViewportState = &vp, .pRasterizationState = &rs,
                                        .pMultisampleState = &ms, .pDepthStencilState = &ds, .pColorBlendState = &cb,
                                        .pDynamicState = &dy, .layout = l->layout};
@@ -1704,6 +1791,7 @@ static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Lay
 out:
     if (vm) vkDestroyShaderModule(P.device, vm, NULL);
     if (fm) vkDestroyShaderModule(P.device, fm, NULL);
+    if (gm) vkDestroyShaderModule(P.device, gm, NULL);
     return pipe;
 }
 
@@ -2013,7 +2101,8 @@ static void lib_keys(const VkPipeState *s, const GKey *k, ViKey *v, PrKey *pk, F
 static VkPipeline gpl_link(const VkPipeState *s, const GKey *k, const Layout *lc, int build, int *final) {
     Layout *l = (Layout *)lc;
     *final = 1;
-    if (!l->set1 || k->fbl) return VK_NULL_HANDLE;
+    // The pre-rasterization library holds only a vertex shader, not the terrain geometry stage.
+    if (!l->set1 || k->fbl || adreno_terrain(k)) return VK_NULL_HANDLE;
     uint64_t t0 = qpc();
     ViKey vk_;
     PrKey pk;
@@ -2521,10 +2610,14 @@ static void lib_wait(const VkPipeState *s, const GKey *k, Layout *l, double end)
     for (int i = 0; i < 2; i++) {
         uint64_t h = key_hash(key[i], size[i]);
         if ((b[i] = lib_find(h, key[i], size[i]))) continue;
-        if (!half_layout(l, i)) return;   // gpl_link reports it
+        if (!half_layout(l, i)) {
+            if (queued) plat_cond_broadcast(&work_cv);
+            return;   // gpl_link reports it
+        }
         LibJob *j = calloc(1, sizeof *j);
         if (!j || !(b[i] = lib_new(h, key[i], size[i]))) {
             free(j);
+            if (queued) plat_cond_broadcast(&work_cv);
             return;
         }
         *j = (LibJob){.b = b[i], .kind = i ? LIB_FS : LIB_PR, .l = l, .s = *s, .k = *k};
@@ -2775,8 +2868,8 @@ void vk_pipeline_prewarm(void) {
     lw_begin(LW_PIPELINES);
     lw_count(LW_PIPELINES, queued, prewarm_done, NULL);
     PlatThread *t[64];
-    int nt = 0;
-    for (int i = 0; i < cpus && i < 64 && queued; i++)
+    int nt = 0, max_t = vk_caps.intel_igpu_win ? 4 : 64;
+    for (int i = 0; i < cpus && i < max_t && queued; i++)
         if ((t[nt] = plat_thread_new(warm_builder, NULL, "pipe prewarm"))) nt++;
     if (!nt) warm_builder(NULL);
     for (int i = 0; i < nt; i++)
@@ -3265,6 +3358,7 @@ static void lb_start(const uint32_t pr_hist[16], const uint32_t fs_hist[4]) {
     int cpus = (int)plat_cpu_usable();
     int t = te && *te ? atoi(te) : cpus / 4;
     t = t < 1 ? 1 : t > LB_MAX_THREADS ? LB_MAX_THREADS : t;
+    if (!(te && *te) && vk_caps.intel_igpu_win && t > 4) t = 4;
     if ((size_t)t > n) t = (int)n;
     LB.t0 = now_ms();
     LB.running = t;
@@ -3346,9 +3440,9 @@ static void lb_warm_prepared(const char *dir) {
     LB.n = n, LB.idle = 0, LB.t0 = now_ms();
     static const uint32_t no_pr[16], no_fs[4];
     lb_state(no_pr, no_fs);
-    int cpus = (int)plat_cpu_usable(), k = 0;
+    int cpus = (int)plat_cpu_usable(), k = 0, max_t = vk_caps.intel_igpu_win ? 4 : JR_SLOTS;
     PlatThread *t[JR_SLOTS];
-    for (int i = 0; i < cpus && i < JR_SLOTS; i++)
+    for (int i = 0; i < cpus && i < max_t; i++)
         if ((t[k] = plat_thread_new(lb_warm_worker, (void *)(intptr_t)k, "lib warm"))) k++;
     if (!k) lb_warm_worker((void *)(intptr_t)0);
     for (int i = 0; i < k; i++) plat_thread_join(t[i]);
@@ -3823,6 +3917,7 @@ void vk_pipeline_autosave(void) {
 
 void vk_pipeline_shutdown(void) {
     if (!P.ready) return;
+    nan_minmax_mods = nan_minmax_ops = 0;
     lb_stop();
     workers_drain();   // jobs point at layouts and Pipe entries freed below
     vk_pipeline_save();

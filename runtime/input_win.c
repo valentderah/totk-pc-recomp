@@ -270,6 +270,8 @@ int ikb_down(int key) {
     return vk && key_down(vk);
 }
 
+int ikb_sample(int key, int taps) { (void)taps; return ikb_down(key); }
+
 int ikb_escape(void) { return key_down(VK_ESCAPE); }
 
 int ikb_captured(void) { return __atomic_load_n(&cur_captured, __ATOMIC_ACQUIRE) != 0; }

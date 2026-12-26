@@ -183,7 +183,7 @@ typedef struct VkExec {
     uint8_t bmerge, pass_storage, pass_merged;
     const void *bm_vs;                   // merge_guard's memo: vertex shader, texture bind serial, pass serial, answer
     uint32_t bm_serial, bm_pass, bm_hit;
-    uint32_t tex_serial, pass_serial;    // bumped by every texture or image bind and pass begin
+    uint32_t tex_serial, fs_tex_serial, pass_serial;    // bumped by texture/image binds, FS texture binds and pass begin
     // TOTK_BIND_INC (vk_exec_draw.c): the slots the bind ops changed since this context's last prepared draw, cleared
     // by that draw; vk_exec_draw_new_cb and copy_state set every bit. pipe_gen: bumped by every write that changes
     // pipe (the state object and vertex input binds, OP_DEPTH_CLAMP, OP_RASTER_DISCARD, the target formats of
@@ -196,9 +196,12 @@ typedef struct VkExec {
     uint64_t pipe_gen, pipe_dyn;
     uint32_t fbl_serial;
 
-    // ---- vk_exec_xfer.c: the occlusion query of the open pass and the queries closed since the last report or reset
+    // ---- vk_exec_xfer.c: the occlusion query of the open pass and the queries closed since the last flush
     int oq_open;                         // slot of the active query, -1 none
     uint32_t *oq_seg, oq_nseg, oq_capseg;
+    uint32_t oq_seg_base;                // start of current segment inside oq_seg
+    void *oq_ops;                        // batched OqOp entries flushed at submission/chunk end
+    uint32_t oq_nops, oq_capops;
     int oq_lost;                         // the segment missed a draw (ring full)
 
     struct VkExecDraw *draw;             // vk_exec_draw.c, made on the context's first draw op
@@ -276,9 +279,9 @@ void vk_hdr_draw(VkExec *ex, const VkPipeInfo *info);
 // Scissor 0 clipped to the render area of the open pass; extent 0: nothing to draw.
 VkRect2D vk_exec_scissor(const VkExec *ex);
 void vk_exec_noatt_dims(const VkExec *ex, uint32_t *w, uint32_t *h);   // pass size when no attachment is set
-// 1: every target of the current pass (any 1: at least one, and not only the depth target while a colour target is
-// rendered for the first time) was rendered in the previous presented frame (per-frame targets); 0 otherwise, or when
-// the pass has none.
+// Normally every target must have been rendered last frame to skip a pending draw. With any, one suffices.
+// A recent depth alone cannot qualify new colour targets or, with pipe_icon_wait, square D32 passes
+// with two or more colour targets.
 int vk_exec_targets_recent(VkExec *ex, int any);
 // The current pass's targets with their formats, extents and the frames they were last rendered in (diagnostics).
 void vk_exec_targets_describe(VkExec *ex, char *buf, size_t cap);

@@ -5,7 +5,7 @@
   worktree.py remove <tag> [--delete-branch] [--force]
 
 A worktree holds tracked files only. build/, generated/, refs/, toolchain/, .venv/, .venv-py314/, game/, and the local
-agent setup .claude/ and notes/ of the main checkout appear in it as directory junctions, config.local.toml and
+agent setup .claude/ and notes/ of the main checkout appear in it as junctions or symlinks, config.local.toml and
 CLAUDE.local.md as hard links. Nothing is copied.
 `remove` deletes the links first (os.rmdir / os.unlink never follow a junction), checks that none is left, and only
 then lets git delete the worktree. Stdlib only.
@@ -89,12 +89,16 @@ def unlink_data(wt):
 
 
 def wt_path(main, tag):
-    return main / '.worktrees' / tag
+    if not TAG_RE.fullmatch(tag):
+        sys.exit(f'bad tag {tag!r}')
+    root = main / '.worktrees'
+    wt = root / tag
+    if is_link(root) or is_link(wt) or wt.resolve().parent != root.resolve():
+        sys.exit(f'unsafe worktree path {wt}')
+    return wt
 
 
 def cmd_new(a):
-    if not TAG_RE.match(a.tag):
-        sys.exit(f'bad tag {a.tag!r}')
     main = main_checkout(Path(__file__).resolve().parent)
     wt = wt_path(main, a.tag)
     if wt.exists():
@@ -133,7 +137,7 @@ def cmd_remove(a):
     main = main_checkout(Path(__file__).resolve().parent)
     wt = wt_path(main, a.tag)
     branch = f'task/{a.tag}'
-    if not wt.is_dir():
+    if not wt.is_dir() or not (wt / '.git').is_file() or main_checkout(wt) != main:
         sys.exit(f'{wt} not found')
     if git(wt, 'status', '--porcelain').stdout.strip() and not a.force:
         sys.exit(f'{wt} has uncommitted changes; commit them or pass --force')

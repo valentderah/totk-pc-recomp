@@ -48,6 +48,20 @@ Standard Atmosphère: a `[name]` line starts a cheat, `{name}` a master cheat th
 
 The words above are placeholders: `XXXXXXXX` an offset, `YYYYYYYY` a value.
 
+### Cheats of which only one can be on
+
+Name the cheats after the heading above them, with the value in parentheses (`Run Speed: 2x` works too), and the Cheats tab shows one row, `Run Speed < Off / 2x / 3x >`, in place of a switch per cheat:
+
+```
+[Run Speed]
+[Run Speed (2x)]
+040A0000 XXXXXXXX YYYYYYYY
+[Run Speed (3x)]
+040A0000 XXXXXXXX YYYYYYYY
+```
+
+It takes two or more such cheats in a row; the first cheat with another name ends the group. The heading may also be a Breeze folder (`[Run Speed]` with `20000000`, closed by `[Run Speed]` with `20000001`). Other cheat tools show the same cheats as separate switches. While one of them cannot be switched (it waits for the rebuild or is not supported), the tab shows them all as separate switches.
+
 Each cheat's switch is `cheat_<hash> = 1`, where the hash is FNV-1a 32 of `<mod folder name>/<cheat name>`. A name repeated in one file gets `#2`, `#3` and so on. The build names each code cheat the same way, so renaming a mod's folder resets its cheats' switches to off and makes the next start rebuild its code cheats. Rename the folder before you switch its cheats on.
 
 ## How cheats run

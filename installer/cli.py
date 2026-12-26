@@ -55,7 +55,7 @@ def main(argv=None):
                                                       'to the game, for dlaa and the DLSS modes')
     ap.add_argument('--fsr', action='store_true', help="download AMD's FSR loader and upscaler DLLs (AMD FSR SDK "
                                                      'license) next to the game, for scene_upscaler = fsr4')
-    ap.add_argument('--renhdrum', action='store_true', help='download pinned RenHDrum 0.8.0 (MIT / Apache-2.0) next to '
+    ap.add_argument('--renhdrum', action='store_true', help='download pinned RenHDrum 0.8.1 (MIT / Apache-2.0) next to '
                                                           'the game, for HD Rumble and DualSense HD Haptics+')
     args = ap.parse_args(argv)
 

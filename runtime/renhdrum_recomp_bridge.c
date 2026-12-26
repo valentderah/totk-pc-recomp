@@ -3132,23 +3132,15 @@ int rh_load(void) {
                 }
             }
         }
-#if defined(__aarch64__)
-        const char *arch_so = "librenhdrum-linux-arm64.so";
-#else
-        const char *arch_so = "librenhdrum-linux-x64.so";
-#endif
         if (rh_has_exe_dir) {
-            const char *sibs[] = {"librenhdrum.so", arch_so, "renhdrum.so"};
-            for (size_t i = 0; !rh.dll && i < sizeof(sibs) / sizeof(sibs[0]); i++) {
-                char cand[PATH_MAX];
-                if (snprintf(cand, sizeof(cand), "%s%s", rh_exe_dir, sibs[i]) < (int)sizeof(cand)) {
-                    rh.dll = dlopen(cand, RTLD_NOW | RTLD_LOCAL);
-                }
+            char cand[PATH_MAX];
+            if (snprintf(cand, sizeof(cand), "%slibrenhdrum-linux-x64.so", rh_exe_dir) < (int)sizeof(cand)) {
+                rh.dll = dlopen(cand, RTLD_NOW | RTLD_LOCAL);
             }
         }
         if (!rh.dll) {
-            hos_log("renhdrum: off (librenhdrum.so not found beside exe)");
-            snprintf(rh_load_err, sizeof(rh_load_err), "librenhdrum.so not found beside exe: normal rumble");
+            hos_log("renhdrum: off (librenhdrum-linux-x64.so not found beside exe)");
+            snprintf(rh_load_err, sizeof(rh_load_err), "librenhdrum-linux-x64.so not found beside exe: normal rumble");
             InterlockedExchange(&rh_load_tried_fast, 1);
             ReleaseSRWLockExclusive(&rh_init_lock);
             return 0;

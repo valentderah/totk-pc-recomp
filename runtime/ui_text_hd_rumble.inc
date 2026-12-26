@@ -4,7 +4,7 @@
 #ifdef _WIN32
 #define RH_LIB_FILE "renhdrum.dll"
 #else
-#define RH_LIB_FILE "librenhdrum.so"
+#define RH_LIB_FILE "librenhdrum-linux-x64.so"
 #endif
 
 #define HD_RUMBLE_EN_TEXTS \
