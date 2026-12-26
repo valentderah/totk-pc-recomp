@@ -111,6 +111,7 @@ static const char *const known[] = {
     "CUBEMAP_DIV",
     "DEMOTE",
     "DESC_TEMPLATE",
+    "DESTRUCT_GUARD",
     "DESWIZZLE",
     "DEVICE_PROFILE",
     "DIALOGUE_CLICK",
@@ -717,6 +718,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"ABILITY_GUARD", "performance"},
     {"REPORT_GUARD", "performance"},
     {"AUTOBUILD_GUARD", "performance"},
+    {"DESTRUCT_GUARD", "performance"},
     {"TRACE", "diagnostics"},
     {"FLIGHT", "diagnostics"},
     {"PASS_CRUMBS", "diagnostics"},
@@ -959,6 +961,7 @@ static const CfgMeta metas[] = {
     {"ABILITY_GUARD", "1", "0|1", RESTART},
     {"REPORT_GUARD", "1", "0|1", RESTART},
     {"AUTOBUILD_GUARD", "1", "0|1", RESTART},
+    {"DESTRUCT_GUARD", "1", "0|1", RESTART},
     // render fixes
     {"LOD_GUARD", "1", "0|1", RESTART},
     {"FIX_C0", "1", "0|1", RESTART},
