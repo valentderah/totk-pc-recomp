@@ -158,6 +158,13 @@ PGO_INPUT = None   # the .profdata of --pgo FILE: every compile depends on it, s
 PORTABLE = False
 
 
+def set_sysroot(sysroot_dir):
+    """Linux --sysroot: compile and link every target against the bundled sysroot's glibc instead of the host's."""
+    flags = ['--target=x86_64-linux-gnu', f'--sysroot={cmd_path(Path(sysroot_dir).resolve())}']
+    for target in (GEN_FLAGS, RT_FLAGS, LINK_FLAGS, CONFIG_FLAGS):
+        target[:0] = flags
+
+
 def set_pgo(pgo, out):
     """--pgo gen: instrument the generated code and the runtime; totk.exe adds its counts to
     out/pgo/default_<id>.profraw every minute and at exit (runtime/platform win32.c), across runs. --pgo FILE: compile
@@ -1240,11 +1247,8 @@ def main():
         for lib in ('opus', 'vpx', 'zstd'):
             LINK_LIBS[LINK_LIBS.index(f'-l{lib}')] = f'-l:lib{lib}.a'
     if args.sysroot and not WIN:
-        # Every compile and the link: the game then needs no newer glibc than the sysroot's (the Steam Runtime's)
-        sysroot = ['--target=x86_64-linux-gnu', f'--sysroot={cmd_path(args.sysroot.resolve())}']
-        GEN_FLAGS[:0] = sysroot
-        RT_FLAGS[:0] = sysroot
-        LINK_FLAGS[:0] = sysroot
+        # Every compile and the link: the game and totk-config then need no newer glibc than the sysroot's
+        set_sysroot(args.sysroot)
     for tool in (CLANG, NINJA):
         if not tool.is_file():
             sys.exit(f'{tool} not found: install ' + ('MSYS2 UCRT64 clang, lld and ninja' if WIN else 'clang, lld and ninja')
