@@ -22,15 +22,20 @@
 // ---- CRC-32 (IEEE 802.3)
 static uint32_t g_crc_tab[256];
 static int g_crc_ready;
+static int g_crc_lock;
 
 static void crc_init(void) {
-    if (g_crc_ready) return;
-    for (uint32_t i = 0; i < 256; i++) {
-        uint32_t c = i;
-        for (int b = 0; b < 8; b++) c = (c & 1u) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
-        g_crc_tab[i] = c;
+    if (__atomic_load_n(&g_crc_ready, __ATOMIC_ACQUIRE)) return;
+    while (__atomic_exchange_n(&g_crc_lock, 1, __ATOMIC_ACQUIRE)) {}
+    if (!g_crc_ready) {
+        for (uint32_t i = 0; i < 256; i++) {
+            uint32_t c = i;
+            for (int b = 0; b < 8; b++) c = (c & 1u) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+            g_crc_tab[i] = c;
+        }
+        __atomic_store_n(&g_crc_ready, 1, __ATOMIC_RELEASE);
     }
-    g_crc_ready = 1;
+    __atomic_store_n(&g_crc_lock, 0, __ATOMIC_RELEASE);
 }
 
 static uint32_t crc32_buf(const uint8_t *buf, size_t n) {
@@ -219,14 +224,13 @@ typedef struct {
 } ZipItem;
 
 static void zip_dos_time(uint16_t *dos_time, uint16_t *dos_date) {
-    time_t now = time(NULL);
-    struct tm *t = localtime(&now);
-    if (!t) { *dos_time = 0; *dos_date = (uint16_t)((1u << 5) | 1u); return; }
-    int yr = t->tm_year + 1900;
+    struct tm t = {0};
+    plat_local_time(&t);
+    int yr = t.tm_year + 1900;
     if (yr < 1980) yr = 1980;
     if (yr > 2107) yr = 2107;
-    *dos_time = (uint16_t)(((unsigned)t->tm_hour << 11) | ((unsigned)t->tm_min << 5) | ((unsigned)t->tm_sec / 2));
-    *dos_date = (uint16_t)(((unsigned)(yr - 1980) << 9) | ((unsigned)(t->tm_mon + 1) << 5) | (unsigned)t->tm_mday);
+    *dos_time = (uint16_t)(((unsigned)t.tm_hour << 11) | ((unsigned)t.tm_min << 5) | ((unsigned)t.tm_sec / 2));
+    *dos_date = (uint16_t)(((unsigned)(yr - 1980) << 9) | ((unsigned)(t.tm_mon + 1) << 5) | (unsigned)t.tm_mday);
 }
 
 static int zip_build(ZipItem *items, int count, ByteBuf *out) {
@@ -336,21 +340,27 @@ static char *read_capped_redacted(const char *path, size_t head_cap, size_t tail
     return red;
 }
 
+static void buf_line(ByteBuf *dst, const char *line, size_t cap, int n) {
+    if (n <= 0 || !cap) return;
+    size_t len = (size_t)n < cap ? (size_t)n : cap - 1;
+    buf_bytes(dst, line, len);
+}
+
 static void build_summary(const char *crash_head, const char *crash_why, ByteBuf *dst) {
     char line[1024];
     int n = snprintf(line, sizeof line, "TotK Recomp %s (game %d.%d.%d)\n",
                      rt_port_version, rt_game_version / 100, rt_game_version / 10 % 10, rt_game_version % 10);
-    if (n > 0) buf_bytes(dst, line, (size_t)n);
+    buf_line(dst, line, sizeof line, n);
 
     if ((crash_head && crash_head[0]) || (crash_why && crash_why[0])) {
         buf_bytes(dst, "\nCrash:\n", 8);
         if (crash_head && crash_head[0]) {
             n = snprintf(line, sizeof line, "  Headline: %s\n", crash_head);
-            if (n > 0) buf_bytes(dst, line, (size_t)n);
+            buf_line(dst, line, sizeof line, n);
         }
         if (crash_why && crash_why[0]) {
             n = snprintf(line, sizeof line, "  Detail: %s\n", crash_why);
-            if (n > 0) buf_bytes(dst, line, (size_t)n);
+            buf_line(dst, line, sizeof line, n);
         }
     }
 
@@ -358,12 +368,12 @@ static void build_summary(const char *crash_head, const char *crash_why, ByteBuf
     int sn = sysinfo_text(sys, sizeof sys);
     if (sn > 0) {
         buf_bytes(dst, "\n", 1);
-        buf_bytes(dst, sys, (size_t)sn);
+        buf_line(dst, sys, sizeof sys, sn);
     }
 
     int mc = mods_count();
     n = snprintf(line, sizeof line, "\nMods (%d):\n", mc);
-    if (n > 0) buf_bytes(dst, line, (size_t)n);
+    buf_line(dst, line, sizeof line, n);
     if (!mc) {
         buf_bytes(dst, "  none\n", 7);
     } else {
@@ -371,7 +381,7 @@ static void build_summary(const char *crash_head, const char *crash_why, ByteBuf
             const ModInfo *m = mods_at(i);
             if (!m) continue;
             n = snprintf(line, sizeof line, "  [%s] %s\n", m->enabled ? "on" : "off", m->name);
-            if (n > 0) buf_bytes(dst, line, (size_t)n);
+            buf_line(dst, line, sizeof line, n);
         }
     }
 }
@@ -383,11 +393,10 @@ int bug_report_create(const char *crash_head, const char *crash_why, char *out_p
     if (!sysinfo_log_folder(log_dir, sizeof log_dir) || !log_dir[0]) return 0;
     plat_file_mkdir_p(log_dir);
 
-    time_t now = time(NULL);
-    struct tm *t = localtime(&now);
+    struct tm t = {0};
+    plat_local_time(&t);
     char stamp[32];
-    if (t) strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", t);
-    else snprintf(stamp, sizeof stamp, "unknown");
+    if (!strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &t)) snprintf(stamp, sizeof stamp, "unknown");
 
     char zip_path[1280];
     int pn = snprintf(zip_path, sizeof zip_path, "%s/totk-report-%s.zip", log_dir, stamp);

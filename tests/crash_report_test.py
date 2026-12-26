@@ -19,6 +19,7 @@ HARNESS = r'''
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "bug_report.h"
 #include "crash_explain.h"
@@ -72,6 +73,7 @@ ModInfo *mods_at(int i) { return (i >= 0 && i < 2) ? &g_mods[i] : NULL; }
 
 int plat_exe_path(char *out, size_t cap) { snprintf(out, cap, "%s", g_exe_file); return 1; }
 int plat_file_mkdir_p(const char *path) { (void)path; return 1; }
+void plat_local_time(struct tm *out) { time_t now = time(NULL); struct tm *t = gmtime(&now); if (t) *out = *t; else memset(out, 0, sizeof *out); }
 
 uint8_t *plat_file_read(const char *path, uint64_t *size) {
     FILE *f = fopen(path, "rb");
@@ -143,6 +145,15 @@ static void check_classify(void) {
     c = (CrashInfo){.fatal_msg = "vk: no usable Vulkan device"};
     assert(crash_classify(&c) == CRASH_NO_VULKAN);
 
+    c = (CrashInfo){.fatal_msg = "vk: vkCreateSampler failed (-13)"};
+    assert(crash_classify(&c) == CRASH_NO_VULKAN);
+
+    c = (CrashInfo){.fatal_msg = "staging buffer failed (-20)"};
+    assert(crash_classify(&c) == CRASH_INTERNAL);
+
+    c = (CrashInfo){.fatal_msg = "failed (-40)"};
+    assert(crash_classify(&c) == CRASH_INTERNAL);
+
     c = (CrashInfo){.fault_what = "illegal instruction"};
     assert(crash_classify(&c) == CRASH_CPU_UNSUPPORTED);
 
@@ -198,6 +209,10 @@ int main(int argc, char **argv) {
     check_redact();
 
     char zpath[1280];
+    char long_head[2048];
+    memset(long_head, 'H', sizeof long_head - 1);
+    long_head[sizeof long_head - 1] = 0;
+    assert(bug_report_create(long_head, long_head, zpath, sizeof zpath) == 1);
     int ok = bug_report_create("Device lost", "vk: (-4)", zpath, sizeof zpath);
     assert(ok == 1);
     printf("%s\n", zpath);
