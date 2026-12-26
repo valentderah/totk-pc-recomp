@@ -138,16 +138,21 @@ static int make_swapchain(Gpu *g, SDL_Window *win) {
     }
     if (!ext.width || !ext.height) return 2;
     uint32_t nf = 0;
-    vkGetPhysicalDeviceSurfaceFormatsKHR(g->phys, g->surface, &nf, NULL);
-    if (!nf || nf > 64) return 0;
-    VkSurfaceFormatKHR formats[64];
-    vkGetPhysicalDeviceSurfaceFormatsKHR(g->phys, g->surface, &nf, formats);
+    if (vkGetPhysicalDeviceSurfaceFormatsKHR(g->phys, g->surface, &nf, NULL) != VK_SUCCESS || !nf) return 0;
+    VkSurfaceFormatKHR *formats = (VkSurfaceFormatKHR *)malloc(nf * sizeof *formats);
+    if (!formats) return 0;
+    VkResult fr = vkGetPhysicalDeviceSurfaceFormatsKHR(g->phys, g->surface, &nf, formats);
+    if ((fr != VK_SUCCESS && fr != VK_INCOMPLETE) || !nf) {
+        free(formats);
+        return 0;
+    }
     VkSurfaceFormatKHR pick = formats[0];
     for (uint32_t i = 0; i < nf; i++)
         if (formats[i].format == VK_FORMAT_B8G8R8A8_UNORM || formats[i].format == VK_FORMAT_R8G8B8A8_UNORM) {
             pick = formats[i];
             if (formats[i].format == VK_FORMAT_B8G8R8A8_UNORM) break;
         }
+    free(formats);
     uint32_t count = caps.minImageCount < 2 ? 2 : caps.minImageCount;
     if (caps.maxImageCount && count > caps.maxImageCount) count = caps.maxImageCount;
     if (count > CFG_IMAGES) count = CFG_IMAGES;
@@ -214,13 +219,13 @@ static int pick_device(Gpu *g) {
             if (!(qf[q].queueFlags & VK_QUEUE_GRAPHICS_BIT)) continue;
             if (vkGetPhysicalDeviceSurfaceSupportKHR(devs[i], q, g->surface, &present) != VK_SUCCESS || !present)
                 continue;
+            VkPhysicalDeviceProperties props;
+            vkGetPhysicalDeviceProperties(devs[i], &props);
+            if (props.apiVersion < VK_API_VERSION_1_3) continue;
             VkPhysicalDeviceVulkan13Features f13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
             VkPhysicalDeviceFeatures2 f2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f13};
             vkGetPhysicalDeviceFeatures2(devs[i], &f2);
             if (vk_missing_present_feature(&f13)) continue;
-            VkPhysicalDeviceProperties props;
-            vkGetPhysicalDeviceProperties(devs[i], &props);
-            if (props.apiVersion < VK_API_VERSION_1_3) continue;
             int discrete = props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
             if (!best || (discrete && !best_discrete)) {
                 best = devs[i];
@@ -441,8 +446,7 @@ static bool save_settings(SDL_Window *win) {
 
 static bool launch_game(int argc, char **argv) {
     char exe[PLAT_PATH_MAX];
-    int n = plat_exe_path(exe, sizeof exe);
-    if (n <= 0 || n >= (int)sizeof exe) return false;
+    if (!plat_exe_path(exe, sizeof exe)) return false;
     const char *args[64];
     int k = 0;
     args[k++] = exe;
@@ -454,9 +458,17 @@ static bool launch_game(int argc, char **argv) {
     }
     args[k] = NULL;
     char dir[PLAT_PATH_MAX];
-    memcpy(dir, exe, (size_t)n + 1);
+    snprintf(dir, sizeof dir, "%s", exe);
     char *cut = plat_last_sep(dir);
-    if (cut) *cut = 0;
+    if (cut) {
+#ifdef _WIN32
+        if (cut == dir + 2 && dir[1] == ':') cut[1] = 0;
+        else *cut = 0;
+#else
+        if (cut == dir) cut[1] = 0;
+        else *cut = 0;
+#endif
+    }
     return plat_spawn(args, cut ? dir : NULL);
 }
 
