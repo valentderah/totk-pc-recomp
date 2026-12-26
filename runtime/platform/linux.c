@@ -1040,9 +1040,12 @@ static void fault_handler(int sig, siginfo_t *si, void *uc) {
     Dl_info at, self;
     if (crash_fn) {
         int found = dladdr((void *)rip, &at) && at.dli_fname;
-        PlatCrash c = {sig == SIGSEGV ? "access violation" : sig == SIGBUS ? "bus error"
-                       : sig == SIGILL ? "illegal instruction" : "arithmetic exception",
-                       (uint32_t)sig, rip, found ? rip - (uintptr_t)at.dli_fbase : rip, -1, 0};
+        PlatCrash c = {.what = sig == SIGSEGV ? "access violation" : sig == SIGBUS ? "bus error"
+                               : sig == SIGILL ? "illegal instruction" : "arithmetic exception",
+                       .code = (uint32_t)sig,
+                       .rip = rip,
+                       .offset = found ? rip - (uintptr_t)at.dli_fbase : rip,
+                       .access = -1};
         if (!found) {
             c.module = "";
         } else if (!dladdr((void *)plat_crash_hook, &self) || at.dli_fbase != self.dli_fbase) {
