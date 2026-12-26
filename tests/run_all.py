@@ -71,6 +71,7 @@ TESTS = {
     'save_recovery_test':       ('system', 'clang+linux-user', [], 'checks save recovery after a partial deletion'),
     'installer_test':           ('.venv-py314', None, [], ''),
     'ncz_test':                 ('.venv-py314', None, [], ''),
+    'zstd_ranges_check': ('.venv', 'cc', ['--cc', '<cc>'], 'checks host decoding against protected synthetic memory'),
     'romfs_prompts_test':       ('.venv-py314', None, [], ''),
     'prompt_completion_test': ('.venv', 'cc', ['--out', '<out>'], 'compiles production prompt scheduling and completion checks'),
     'hud_layout_test':          ('.venv-py314', None, [], ''),
