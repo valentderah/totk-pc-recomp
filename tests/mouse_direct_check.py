@@ -1019,6 +1019,20 @@ int main(int argc,char **argv) {
     test_tick=52; test_world=20000; left[0]=0;
     script_apply(&buttons,left,right); assert(!left[0]);
     puts("input recording: held button and both sticks saved once at shutdown; late polls stay disabled");
+    // A small reversal must survive recording even when both samples fit inside the coalescing step.
+    rec_state=0; rec_last_w=-1; memset(rec_stick,0,sizeof rec_stick);
+    int32_t west[2]={-900,0},east[2]={900,0},north[2]={0,1000},south[2]={0,-1000};
+    int32_t drift[2]={-950,10};
+    test_world=100000; rec_apply(0,west,north);
+    test_world=110000; rec_apply(0,drift,north);
+    test_world=120000; rec_apply(0,east,south);
+    test_world=140000; rec_apply(0,neutral,neutral);
+    input_record_save();
+    free(script_ev); script_ev=NULL; script_n=script_state=script_mixed=0;
+    test_world=115000; script_apply(&buttons,left,right);
+    assert(script_n==4 && left[0]==-900 && right[1]==1000);
+    test_world=125000; script_apply(&buttons,left,right);
+    assert(left[0]==900 && right[1]==-1000);
     // A backend reports a new capture even if the foreground/capture loss fell between polls.
     state=2; capture_test=1; script_state=1; script_n=0; binds_ready=1; binds_seen=cfg_version();
     live_foreground=1; live_mouse=1; live_click=0;

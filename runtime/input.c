@@ -301,7 +301,7 @@ static void script_apply(uint64_t *b, int32_t sl[2], int32_t sr[2]) {
 }
 
 // TOTK_INPUT_RECORD=<file>: writes the merged input as TOTK_INPUT_SCRIPT lines, one per button press and per stick
-// segment, so a played session replays as a script. A stick segment ends when an axis moves by more than REC_STICK_STEP.
+// segment, so a played session replays as a script. A stick segment ends on a reversal or an axis change above REC_STICK_STEP.
 // An event that begins on the world clock is written timed ("@<ms>", hold in ms), one before it in ticks
 // (frame_step_ticks). When the world clock starts, menu holds are closed and only what is still down continues
 // as a timed event. The marker line makes a replay stop those menu holds there even when nothing continues.
@@ -393,7 +393,10 @@ static void rec_apply(uint64_t b, const int32_t sl[2], const int32_t sr[2]) {
     for (int s = 0; s < 2; s++) {
         int moved = abs(st[s][0] - rec_stick[s][0]) > REC_STICK_STEP || abs(st[s][1] - rec_stick[s][1]) > REC_STICK_STEP ||
                     ((st[s][0] || st[s][1]) != (rec_stick[s][0] || rec_stick[s][1]));
-        if (!moved) continue;
+        // Near center an entire reversal can fit inside the step. Compare directions so a small
+        // wobble across one axis during a held turn still coalesces.
+        int64_t dot = (int64_t)st[s][0] * rec_stick[s][0] + (int64_t)st[s][1] * rec_stick[s][1];
+        if (!moved && dot >= 0) continue;
         if (rec_stick_from[s]) { rec_close_stick(s, fr, w); wrote = 1; }
         rec_stick[s][0] = st[s][0]; rec_stick[s][1] = st[s][1];
         if (st[s][0] || st[s][1]) rec_stick_from[s] = fr + 1, rec_stick_w[s] = w;
