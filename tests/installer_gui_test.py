@@ -666,6 +666,24 @@ class SmallScreenTest(unittest.TestCase):
         self.app = gui.App(self.root, 'en', layouts.dev_layout(ROOT))
         self.root.update()
 
+    def test_language_prefill_follows_destination_until_manually_selected(self):
+        app = self.app
+        installed = Path(self.tmp.name) / 'installed'
+        installed.mkdir()
+        statefile.save(installed, statefile.empty('old') | {'lang': 'de'})
+        fresh = Path(self.tmp.name) / 'fresh'
+        app.vars['dest'].set(str(installed))
+        self.assertEqual(app.selected_lang(), 'de')
+        app.vars['dest'].set(str(fresh))
+        self.assertEqual(app.selected_lang(), 'en-US')
+
+        app.lang_box.set(app.lang_label('pt-BR'))
+        app.lang_box.event_generate('<<ComboboxSelected>>')
+        app.vars['dest'].set(str(installed))
+        self.assertEqual(app.selected_lang(), 'pt-BR')
+        app.vars['dest'].set(str(fresh))
+        self.assertEqual(app.selected_lang(), 'pt-BR')
+
     def assert_start_visible(self):
         self.assertLessEqual(self.root.winfo_height(), 700)
         bottom = self.app.start_button.winfo_rooty() + self.app.start_button.winfo_height()
