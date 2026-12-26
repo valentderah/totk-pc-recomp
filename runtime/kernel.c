@@ -1217,6 +1217,7 @@ static int checkpoint(void) {
         t->dg_lr = t->cur->x[30];
     }
     int better = t->cur_core >= 0 && core_better_waiter(t, t->cur_core);
+    int gave = 0;
     if (better && ap_disabled(t)) {   // preemption disabled: the switch comes at SVC 0x36
         ap_tlr(t)[1] = 1;
         t->preempt = 0;
@@ -1224,6 +1225,7 @@ static int checkpoint(void) {
     } else if (better) {
         core_put(t);   // clears preempt (after the sched trace reads it)
         core_take(t);
+        gave = 1;
     } else {
         t->preempt = 0;
         t->pre_since = 0;
@@ -1232,7 +1234,7 @@ static int checkpoint(void) {
         g_pre_stale++;
     }
     unlock();
-    return better;
+    return gave;
 }
 
 void kern_checkpoint(void) { checkpoint(); }

@@ -15,7 +15,7 @@ void res_sizes(unsigned out[2], unsigned scene[2]);
 }
 
 static const char *const kScreenKeys[] = {
-    "FULLSCREEN", "WINDOW_SIZE", "VK_PRESENT", "GPU_INDEX", "PERF_OVERLAY", "ASPECT", "MOVIE_ASPECT",
+    "FULLSCREEN", "STARTUP_MONITOR", "WINDOW_SIZE", "VK_PRESENT", "GPU_INDEX", "PERF_OVERLAY", "ASPECT", "MOVIE_ASPECT",
     "FPS_LIMIT", "FPS60", "FRAME_GEN", "FRAME_QUEUE", "REFLEX",
     "OUTPUT_RES", "HUD_WIDTH", "RENDER_SCALE", "DYNAMIC_RES", "SCENE_UPSCALER", "DLAA", "DLSS",
     "FSR_SHARPNESS", "DLSS_PRESET", "DLSS_CHAR_MASK", "DLSS_FIXED_EXPOSURE", "DLAA_EFFECTS_AFTER",
@@ -88,6 +88,35 @@ static void row_gpu(void) {
         names[i + 1] = menu_gpu_name(i);
     }
     opt_choice_list("TOTK_GPU_INDEX", UI_MENU_GPU, vals, names, count + 1, UI_MENU_GPU_DESC);
+}
+
+static void row_startup_monitor(void) {
+    enum { MAX_MONS = 8 };
+    int count = gfx_window_monitor_count();
+    if (count < 0) count = 0;
+    if (count > MAX_MONS) count = MAX_MONS;
+    const char *vals[MAX_MONS + 2], *names[MAX_MONS + 2];
+    char idx[MAX_MONS + 1][12], labels[MAX_MONS][96];
+    int n = 0;
+    vals[n] = "0";
+    names[n] = menu_text(UI_MENU_STARTUP_MONITOR_AUTO);
+    n++;
+    for (int i = 1; i <= count; i++) {
+        snprintf(idx[i - 1], sizeof idx[i - 1], "%d", i);
+        if (!gfx_window_monitor_label(i, labels[i - 1], sizeof labels[i - 1]))
+            snprintf(labels[i - 1], sizeof labels[i - 1], "%d", i);
+        vals[n] = idx[i - 1];
+        names[n] = labels[i - 1];
+        n++;
+    }
+    int cur = cfg_int("TOTK_STARTUP_MONITOR");
+    if (cur > count) {
+        snprintf(idx[MAX_MONS], sizeof idx[MAX_MONS], "%d", cur);
+        vals[n] = idx[MAX_MONS];
+        names[n] = idx[MAX_MONS];
+        n++;
+    }
+    opt_choice_list("TOTK_STARTUP_MONITOR", UI_MENU_STARTUP_MONITOR, vals, names, n, UI_MENU_STARTUP_MONITOR_DESC);
 }
 
 static void row_fps_limit(void) {
@@ -278,6 +307,7 @@ void tab_screen_rows(float scale) {
     // 1. Window & Display
     opt_group(UI_MENU_GROUP_WINDOW);
     opt_toggle("TOTK_FULLSCREEN", UI_MENU_FULLSCREEN, UI_MENU_FULLSCREEN_DESC);
+    row_startup_monitor();
     row_window_size();
     static const UiTextId present[] = {UI_MENU_PRESENT_MAILBOX, UI_MENU_PRESENT_VSYNC, UI_MENU_PRESENT_IMMEDIATE};
     opt_choice("TOTK_VK_PRESENT", UI_MENU_PRESENT, present, 3, UI_MENU_PRESENT_DESC, menu_present_note());

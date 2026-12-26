@@ -1425,6 +1425,7 @@ void gfx_window_release_vk(void) {
         vk_color_release();
         vk_hdr_release();
         vk_contact_release();
+        vk_reshade_release();
         VkSemaphore rsem = __atomic_load_n(&g_reflex_sem, __ATOMIC_ACQUIRE);
         if (rsem) {
             __atomic_store_n(&g_reflex_sem, VK_NULL_HANDLE, __ATOMIC_RELEASE);

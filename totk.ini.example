@@ -104,7 +104,7 @@
 # game waits once for the GPU to finish the frame it presented last; with 1 that wait covers the frame before it
 # instead. On Great Sky Island (Linux, RX 9070 XT) with shadow_defer = 1 this took about 73 to 100 fps. Costs one more
 # frame of input delay, and frame times vary more from frame to frame than with 0. GPU results the game reads back every frame after that wait, for example its depth queries, can be a frame old; a result it reads only once is waited for.
-# Works on 1.1.0, 1.2.1 and 1.4.3. With shadow storage (shadow below; on by default on Linux and Wine) the GPU
+# Works on 1.1.0, 1.1.1, 1.2.1 and 1.4.3. With shadow storage (shadow below; on by default on Linux and Wine) the GPU
 # reads copies of the game's memory; without it, on a discrete GPU (memory = mirror or auto), the GPU reads the
 # game's memory in place and guards copy or wait for what the game rewrites while the GPU still reads it (no shadow
 # copies, about 1 ms a frame less on a weak CPU). With memory = import and no shadow storage the setting is ignored
@@ -158,6 +158,13 @@
 # On NVIDIA with gpl, a pipeline's optimised build pushes one descriptor set for both stages when they fit, instead of
 # the fast link's two independent sets. Read at start.
 # gpl_push = 1
+# A graphics pipeline is the fast link of its stage libraries and nothing more, at boot (the prebuild) and during play
+# alike; the optimised build never replaces it. On the AMD integrated GPU the numbers come from, building the known
+# 6122 pipelines drops from about 37 s to 2.9 s, with the same picture and frame rate, because the game is bound by its
+# submits and not by the optimised code. What it saves depends on how much of a start is spent compiling: on an NVIDIA
+# card with a warm pipeline cache the start was about 1.2 s slower with it. The pipeline cache is read and written as
+# before either way. Default: off.
+# pipe_fast_only = 0
 
 # Textures and memory.
 # ASTC texture decoding: native (the GPU's own ASTC support), gpu (a compute shader), cpu, or auto (native when the GPU
@@ -285,6 +292,14 @@
 # here. Changes while the game runs take effect at once.
 # window_size = 1920x1080
 # fullscreen = 0
+
+# Where to open the game window, including when starting fullscreen (restart to apply).
+# 0 leaves placement to the desktop, 1 selects the primary monitor, 2 and up select the remaining
+# displays in enumeration order. The log lists the numbers when enabled. The order may change when
+# displays reconnect. A missing monitor falls back to normal placement. Some window managers,
+# particularly on Wayland, control placement themselves.
+# On a selected monitor an oversized window shrinks to fit at startup without changing window_size.
+# startup_monitor = 0
 # 1, the default: the game keeps running while you are in another window; the keyboard stays quiet until the window is
 # in front again. 0: it pauses when its window loses focus, as it does on the Switch when Home is pressed; a load
 # interrupted that way can stop for good. Read at each focus change.
@@ -324,7 +339,7 @@
 # render_scale = game
 # Dynamic resolution: 1 lets the game lower the scene to 90 or 80 % of that size, 0 keeps it at 100 %. The game decides
 # by a cost estimate made for the Switch, which grows with the scene's width and ignores how fast your GPU is: a
-# scene wider than about 3000 pixels can drop to 80 % on any GPU. 1 is the default. 1.1.0, 1.2.1 and 1.4.3. Changes in
+# scene wider than about 3000 pixels can drop to 80 % on any GPU. 1 is the default. 1.1.0, 1.1.1, 1.2.1 and 1.4.3. Changes in
 # the menu take effect at once. While FSR upscales the scene (scene_upscaler = fsr3 or fsr4) it stays at 100 %.
 # dynamic_res = 1
 # Scaling to the window when it is larger than the game resolution: fsr (AMD FSR 1) or bilinear, and FSR's sharpening
@@ -341,7 +356,7 @@
 # does. Read when a movie starts, so a change takes effect at the next movie.
 # movie_aspect = keep
 # Field of view, in percent of the game's own: 70 to 140, 100 (the default) leaves the camera as it is. Higher shows
-# more of the world around Link. Game versions 1.1.0, 1.2.1 and 1.4.3. Changes while the game runs take effect at once.
+# more of the world around Link. Game versions 1.1.0, 1.1.1, 1.2.1 and 1.4.3. Changes while the game runs take effect at once.
 # fov = 100
 # Vert+ at a game resolution narrower than 16:9 (16:10, 3:2, 4:3): 1 widens the camera's vertical view so the picture
 # shows as much of the world at the sides as 16:9 does, and more above and below. 0, the default: the game's own
@@ -411,12 +426,19 @@
 # draw_distance = off
 # Steady detail under load: 1 skips the game's setup for lowering model and texture detail when the frame rate drops,
 # as the emulator mod "Disable LOD Quality Reduction" does (set steady); 0 (the default) leaves it. Leave it off on weak
-# PCs, where that drop keeps the frame rate up. Game versions 1.1.0, 1.2.1 and 1.4.3. Read at start.
+# PCs, where that drop keeps the frame rate up. Game versions 1.1.0, 1.1.1, 1.2.1 and 1.4.3. Read at start.
 # lod_steady = 0
 # Screen-space contact shadows, strength in percent (0 = off): after the game lights its scene, each pixel traces a
 # short way toward the sun through the depth buffer and darkens where something close blocks it, adding the small
 # shadows at feet, under stones and in grass that the shadow maps miss. Read at start.
 # contact_shadows = 0
+# A steady depth buffer for ReShade (Windows, ReShade 6.8.0 or newer with full add-on support): 1 makes the game hand
+# ReShade its own depth, made from the scene every frame, so depth effects such as MXAO or DisplayDepth stop flickering
+# when ReShade picks another of the game's depth buffers (menus, the ability wheel). Turn off ReShade's "Generic Depth"
+# add-on in its Add-ons tab, and keep ReShade's depth settings at their defaults (reversed, not upside down, far plane
+# 1000): the depth reads in metres up to 1 km. Without such a ReShade the setting does nothing. 0 (the default) leaves
+# ReShade to find a depth buffer itself. Read at start.
+# reshade_depth = 0
 # Soft sun shadows (PCSS), percent of the default penumbra width (0 to 200; 0 = the game's own four-tap filter): sharp
 # where an object meets the ground and softer the further its shadow falls. The blur keeps its width on the ground
 # from one shadow cascade to the next, so it does not step up where a farther cascade begins. Done in the translated
@@ -490,9 +512,15 @@
 # Anti-Lag 2 (VK_AMD_anti_lag: Mesa RADV, AMD's Windows driver) on a GPU without Reflex. On a GPU with neither the
 # setting does nothing. Frames are held to the frame limit the pacer uses. Read at start.
 # reflex = off
-# The game's own FXAA after the post effects; with DLAA on it is not needed. Changes while the game runs take effect at
-# once.
+# The game's own FXAA after the post effects; with DLAA on it is not needed. 0 also turns off the one the game runs at the
+# scene's size when that is smaller than the output (render_scale = game or lower). Changes while the game runs take
+# effect at once.
 # fxaa = 1
+# That smaller FXAA while a scene upscaler (DLSS, FSR or XeSS) scales the picture: 0, the default, leaves it out, so the
+# upscaler gets the scene with its fine detail; stone and grass come out clearly sharper. 1 keeps it, for a softer
+# picture. No effect with the scene as large as the output or without a scene upscaler. Changes while the game runs take
+# effect at once.
+# upscaler_fxaa = 0
 
 # HDR output: hdr = 1 sends the picture as HDR10 (needs HDR on in Windows, "Use HDR", or a Wayland compositor with
 # colour management; without it the picture stays SDR). The game's tonemap keeps highlights up to hdr_peak_nits (your
