@@ -34,28 +34,31 @@ int tab_screen_keys(const char *const **out) {
 
 static const int kSizes[][2] = {{1280, 720}, {1366, 768}, {1600, 900}, {1920, 1080},
                                 {2560, 1440}, {3200, 1800}, {3840, 2160}};
-enum { MAX_SIZES = sizeof kSizes / sizeof *kSizes + 1 };
+enum { MAX_SIZES = sizeof kSizes / sizeof *kSizes + 2 };
 
-static void row_window_size(void) {
-    int sz[MAX_SIZES][2], n = 0, mw = 0, mh = 0, cw = 0, ch = 0;
-    int have = gfx_window_monitor_size(&mw, &mh);
+static void row_window_size(int mw, int mh) {
+    int sz[MAX_SIZES][2], n = 0, cw = 0, ch = 0;
+    // Keep the current value even after moving to a smaller display. Either addition can already be a preset.
+    auto add = [&](int w, int h) {
+        int at = n;
+        for (int i = 0; i < n; i++) {
+            if (sz[i][0] == w && sz[i][1] == h) return;
+            if ((int64_t)sz[i][0] * sz[i][1] > (int64_t)w * h) { at = i; break; }
+        }
+        memmove(sz[at + 1], sz[at], sizeof sz[0] * (n - at));
+        sz[at][0] = w, sz[at][1] = h, n++;
+    };
+    int have = mw > 0 && mh > 0;
     unsigned current[2];
     int cur_ok = cfg_display_size("TOTK_WINDOW_SIZE", current);
     cw = (int)current[0], ch = (int)current[1];
-    bool listed = false;
     for (size_t i = 0; i < sizeof kSizes / sizeof *kSizes; i++) {
         int w = kSizes[i][0], h = kSizes[i][1];
-        bool cur = cur_ok && w == cw && h == ch;
-        if (have && (w > mw || h > mh) && !cur && !(w == 1920 && h == 1080)) continue;
-        listed |= cur;
-        sz[n][0] = w, sz[n][1] = h, n++;
+        if (have && (w > mw || h > mh) && !(cur_ok && w == cw && h == ch) && !(w == 1920 && h == 1080)) continue;
+        add(w, h);
     }
-    if (cur_ok && !listed) {
-        int at = n;
-        while (at > 0 && (long)sz[at - 1][0] * sz[at - 1][1] > (long)cw * ch) at--;
-        memmove(sz[at + 1], sz[at], sizeof sz[0] * (n - at));
-        sz[at][0] = cw, sz[at][1] = ch, n++;
-    }
+    if (cur_ok) add(cw, ch);
+    if (mw >= 640 && mh >= 360 && mw <= 7680 && mh <= 4320) add(mw, mh);
     char vals[MAX_SIZES][24], shown[MAX_SIZES][32];
     const char *pv[MAX_SIZES], *pn[MAX_SIZES];
     for (int i = 0; i < n; i++) {
@@ -111,21 +114,34 @@ static void row_fps_limit(void) {
     opt_choice_list("TOTK_FPS_LIMIT", UI_MENU_FPS_LIMIT, vals, names, N, UI_MENU_FPS_LIMIT_DESC, cur, hz_note);
 }
 
-static void row_output_res(void) {
-    static const char *const vals[] = {"1280x720", "1600x900", "1920x1080", "2560x1440", "3200x1800", "3840x2160",
-                                       "2560x1080", "3440x1440", "3840x1600", "5120x2160", "3840x1080", "5120x1440", "7680x2160",
-                                       "1280x800", "1680x1050", "1920x1200", "2560x1600",
-                                       "1920x1280", "2160x1440", "2256x1504", "2880x1920", "3000x2000",
-                                       "1440x1080", "1600x1200", "2048x1536", "2732x2048",
-                                       "2340x1080", "3120x1440", "2400x1080", "3200x1440"};
-    enum { N = sizeof vals / sizeof *vals };
-    char shown[N][32];
-    const char *names[N];
+static void row_output_res(int mw, int mh) {
+    static const char *const presets[] = {"1280x720", "1600x900", "1920x1080", "2560x1440", "3200x1800", "3840x2160",
+                                          "2560x1080", "3440x1440", "3840x1600", "5120x2160", "3840x1080", "5120x1440", "7680x2160",
+                                          "1280x800", "1680x1050", "1920x1200", "2560x1600",
+                                          "1920x1280", "2160x1440", "2256x1504", "2880x1920", "3000x2000",
+                                          "1440x1080", "1600x1200", "2048x1536", "2732x2048",
+                                          "2340x1080", "3120x1440", "2400x1080", "3200x1440"};
+    enum { N = sizeof presets / sizeof *presets };
+    char shown[N + 1][32], monitor[24];
+    const char *names[N + 1], *vals[N + 1];
+    int n = N;
+    // resolution.c rounds odd dimensions down. Only offer an exact match.
+    bool offer = mw >= 1280 && mh >= 720 && mw <= 7680 && mh <= 4320 && !(mw & 1) && !(mh & 1) &&
+                 3 * mw >= 4 * mh && 9 * mw <= 32 * mh;
     for (int i = 0; i < N; i++) {
         int w = 0, h = 0;
+        vals[i] = presets[i];
         sscanf(vals[i], "%dx%d", &w, &h);
         snprintf(shown[i], sizeof shown[i], "%d × %d", w, h);
         names[i] = shown[i];
+        if (w == mw && h == mh) offer = false;
+    }
+    if (offer) {
+        snprintf(monitor, sizeof monitor, "%dx%d", mw, mh);
+        snprintf(shown[n], sizeof shown[n], "%d × %d", mw, mh);
+        vals[n] = monitor;
+        names[n] = shown[n];
+        n++;
     }
     const int need = ROMFS_NEED_LAYOUT | ROMFS_NEED_SHAPED_PROMPTS;
     int state = menu_folders_state(need);
@@ -133,7 +149,7 @@ static void row_output_res(void) {
                        : state > 0                      ? menu_text(UI_MENU_OUTPUT_RES_PREPARING)
                        : state < 0                      ? menu_text(UI_MENU_SHAPE_PREPARE_FAILED)
                                                         : menu_text(UI_MENU_OUTPUT_RES_NO_LAYOUT);
-    opt_choice_list("TOTK_OUTPUT_RES", UI_MENU_OUTPUT_RES, vals, names, N, UI_MENU_OUTPUT_RES_DESC, -1, note);
+    opt_choice_list("TOTK_OUTPUT_RES", UI_MENU_OUTPUT_RES, vals, names, n, UI_MENU_OUTPUT_RES_DESC, -1, note);
     menu_folders_retry("##shape_prepare", need);
 }
 
@@ -277,7 +293,9 @@ void tab_screen_rows(float scale) {
     // 1. Window & Display
     opt_group(UI_MENU_GROUP_WINDOW);
     opt_toggle("TOTK_FULLSCREEN", UI_MENU_FULLSCREEN, UI_MENU_FULLSCREEN_DESC);
-    row_window_size();
+    int mw = 0, mh = 0;
+    if (!gfx_window_monitor_size(&mw, &mh) || mw <= 0 || mh <= 0) mw = mh = 0;
+    row_window_size(mw, mh);
     static const UiTextId present[] = {UI_MENU_PRESENT_MAILBOX, UI_MENU_PRESENT_VSYNC, UI_MENU_PRESENT_IMMEDIATE};
     opt_choice("TOTK_VK_PRESENT", UI_MENU_PRESENT, present, 3, UI_MENU_PRESENT_DESC, menu_present_note());
     row_gpu();
@@ -299,7 +317,7 @@ void tab_screen_rows(float scale) {
 
     // 3. Resolution & Upscaling
     opt_group(UI_MENU_GRAPHICS);
-    row_output_res();
+    row_output_res(mw, mh);
     row_hud_width();
     row_render_scale();
     opt_toggle("TOTK_DYNAMIC_RES", UI_MENU_DYNAMIC_RES, UI_MENU_DYNAMIC_RES_DESC);
