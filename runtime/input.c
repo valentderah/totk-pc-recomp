@@ -1545,9 +1545,8 @@ static void native_motion_poll() {
 // Once received data, set dsu_ok to 1, and set dsu_mac.
 // Once timeout, set dsu_ok to 0, clear dsu_mac, and reset motion bias.
 static void dsu_motion_poll(void) {
-    socket_t sock;
-    struct sockaddr_in server_addr;
-    if (dsu_open(&sock, &server_addr) != 0) {
+    PlatUdpSocket *sock = NULL;
+    if (dsu_open(&sock) != 0) {
         rt_log("input: failed to open dsu client.");
         plat_wait_ns(1000000000);
         return;
@@ -1564,7 +1563,7 @@ static void dsu_motion_poll(void) {
         // Request UDP server to keep sending data every two seconds.
         if (now - last_request_time >= 2000000000ULL) {
             last_request_time = now;
-            dsu_send_request(sock, &server_addr);
+            dsu_send_request(sock);
         }
 
         dsu_process_incoming_packets(sock, &state);

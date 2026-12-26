@@ -1,5 +1,7 @@
 // Windows implementation of platform.h: CreateThread, QueryPerformanceCounter, high-resolution waitable timers,
 // SRW locks and condition variables.
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <io.h>
 #include <stdio.h>
 #include <windows.h>
@@ -2030,4 +2032,78 @@ int plat_restart_wait(uint32_t timeout_ms) {
     int r = process_created(h) != created ? 0 : WaitForSingleObject(h, timeout_ms) == WAIT_OBJECT_0 ? 1 : -1;
     CloseHandle(h);
     return r;
+}
+
+// ---- non-blocking IPv4 UDP
+struct PlatUdpSocket {
+    SOCKET sock;
+    struct sockaddr_in addr;
+};
+
+int plat_udp_open(PlatUdpSocket **out, const char *address, uint16_t port, int *invalid_addr) {
+    if (invalid_addr) *invalid_addr = 0;
+    if (!out || !address) return 0;
+    WSADATA wsa;
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return 0;
+
+    SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s == INVALID_SOCKET) {
+        WSACleanup();
+        return 0;
+    }
+
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons(port);
+    int pton = inet_pton(AF_INET, address, &sa.sin_addr);
+    if (pton <= 0) {
+        if (pton == 0 && invalid_addr) *invalid_addr = 1;
+        closesocket(s);
+        WSACleanup();
+        return 0;
+    }
+
+    u_long nonblocking = 1;
+    if (ioctlsocket(s, FIONBIO, &nonblocking) == SOCKET_ERROR) {
+        closesocket(s);
+        WSACleanup();
+        return 0;
+    }
+
+    PlatUdpSocket *u = calloc(1, sizeof *u);
+    if (!u) {
+        closesocket(s);
+        WSACleanup();
+        return 0;
+    }
+    u->sock = s;
+    u->addr = sa;
+    *out = u;
+    return 1;
+}
+
+void plat_udp_close(PlatUdpSocket *s) {
+    if (!s) return;
+    closesocket(s->sock);
+    free(s);
+    WSACleanup();
+}
+
+int plat_udp_send(PlatUdpSocket *s, const void *data, size_t len) {
+    if (!s) return 0;
+    int sent = sendto(s->sock, (const char *)data, (int)len, 0,
+                      (const struct sockaddr *)&s->addr, sizeof s->addr);
+    return sent != SOCKET_ERROR;
+}
+
+int plat_udp_recv(PlatUdpSocket *s, void *buf, size_t cap, int *err_out) {
+    if (err_out) *err_out = 0;
+    if (!s) return -1;
+    int n = recvfrom(s->sock, (char *)buf, (int)cap, 0, NULL, NULL);
+    if (n != SOCKET_ERROR) return n;
+    int err = WSAGetLastError();
+    if (err == WSAEWOULDBLOCK || err == WSAECONNRESET) return 0;
+    if (err_out) *err_out = err;
+    return -1;
 }

@@ -490,3 +490,14 @@ int plat_spawn(const char *const *argv, const char *cwd);
 // In a process plat_restart started: waits, at most timeout_ms, until the process that started it has exited. 1 after
 // the wait, -1 on timeout, 0 when there is nothing to wait for (not started by plat_restart, or that process is gone).
 int plat_restart_wait(uint32_t timeout_ms);
+
+// ---- non-blocking IPv4 UDP
+typedef struct PlatUdpSocket PlatUdpSocket;
+
+// Creates a non-blocking IPv4 UDP socket connected/bound to address:port (1 on success, 0 on failure).
+// *invalid_addr is set to 1 when address is not a valid IPv4 literal.
+int plat_udp_open(PlatUdpSocket **out, const char *address, uint16_t port, int *invalid_addr);
+void plat_udp_close(PlatUdpSocket *s);
+int plat_udp_send(PlatUdpSocket *s, const void *data, size_t len);
+// Returns bytes read, 0 when no packet is currently available (EAGAIN/WSAEWOULDBLOCK/WSAECONNRESET), -1 on error.
+int plat_udp_recv(PlatUdpSocket *s, void *buf, size_t cap, int *err_out);

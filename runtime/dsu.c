@@ -28,69 +28,26 @@ typedef struct {
     double gyro[3];
 } DsuPacket;
 
-void dsu_close(socket_t* sock) {
-#ifdef _WIN32
-    closesocket(*sock);
-    WSACleanup();
-#else
-    close(*sock);
-#endif
+void dsu_close(PlatUdpSocket **sock) {
+    if (!sock || !*sock) return;
+    plat_udp_close(*sock);
+    *sock = NULL;
 }
 
-int dsu_open(socket_t* sock, struct sockaddr_in* server_addr) {
-#ifdef _WIN32
-    WSADATA wsaData;
-    if (WSAStartup(MAKEWORD(2, 2), &wsaData) != 0) {
-        rt_log("dsu: winsock initialization failed");
-        return 1;
-    }
-#endif
-
-    *sock = socket(AF_INET, SOCK_DGRAM, 0);
-    if (*sock == INVALID_SOCKET) {
-        rt_log("dsu: socket_t creation failed.");
-        #ifdef _WIN32
-            WSACleanup();
-        #endif
-        return 1;
-    }
-
+int dsu_open(PlatUdpSocket **sock) {
     const char *address = cfg_value("TOTK_DSU_ADDRESS");
-    uint16_t port = (uint16_t) cfg_int("TOTK_DSU_PORT");
+    uint16_t port = (uint16_t)cfg_int("TOTK_DSU_PORT");
 
-    *server_addr = (struct sockaddr_in){0};
-    server_addr->sin_family = AF_INET;
-    server_addr->sin_port = htons(port);
-
-    int result = inet_pton(AF_INET, address, &server_addr->sin_addr);
-    if (result <= 0) {
-        if (result == 0) {
+    int invalid_addr = 0;
+    if (!plat_udp_open(sock, address, port, &invalid_addr)) {
+        if (invalid_addr) {
             rt_fatal("Invalid DSU address: %s\n", address);
         }
-
-        dsu_close(sock);
+        rt_log("dsu: socket creation failed.");
         return 1;
     }
 
     rt_logf("dsu: client starting on %s:%u\n", address, port);
-
-    // make it nonblocking
-#ifdef _WIN32
-    u_long nonblocking = 1;
-    if (ioctlsocket(*sock, FIONBIO, &nonblocking) == SOCKET_ERROR) {
-        rt_log("dsu: failed to set non-blocking socket_t");
-        dsu_close(sock);
-        return 1;
-    }
-#else
-    int flags = fcntl(*sock, F_GETFL, 0);
-    if (flags < 0 || fcntl(*sock, F_SETFL, flags | O_NONBLOCK) < 0) {
-        rt_log("dsu: failed to set non-blocking socket_t");
-        dsu_close(sock);
-        return 1;
-    }
-#endif
-
     return 0;
 }
 
@@ -163,15 +120,14 @@ static void dsu_request(uint8_t out[28], uint32_t client, uint32_t type, int slo
     write_le32(out + 8, dsu_crc(out, 28));
 }
 
-static bool send_dsu_type(socket_t sock, const struct sockaddr_in* addr, uint32_t type, int slot) {
+static bool send_dsu_type(PlatUdpSocket *sock, uint32_t type, int slot) {
     uint8_t request[28];
     dsu_request(request, DSU_CLIENT_ID, type, slot);
-    int sent = sendto(sock, (const char*)request, 28, 0, (const struct sockaddr*)addr, sizeof(*addr));
-    return sent != SOCKET_ERROR;
+    return plat_udp_send(sock, request, sizeof request) != 0;
 }
 
-void dsu_send_request(socket_t sock, const struct sockaddr_in* addr) {
-    send_dsu_type(sock, addr, DSU_TYPE_DATA, 0);
+void dsu_send_request(PlatUdpSocket *sock) {
+    send_dsu_type(sock, DSU_TYPE_DATA, 0);
 }
 
 static bool dsu_decode(const uint8_t* p, size_t n, DsuPacket* out) {
@@ -269,7 +225,7 @@ static void handle_data_packet(DsuClientState* state, const DsuPacket* packet) {
     memcpy(sample->gyro, packet->gyro, sizeof(sample->gyro));
 }
 
-void dsu_process_incoming_packets(socket_t sock, DsuClientState* state) {
+void dsu_process_incoming_packets(PlatUdpSocket *sock, DsuClientState *state) {
     state->sample_count = 0;
     if (state->slot == 0 && kern_now_ns() - state->last_received_ns >= 2e9) {
         rt_log("dsu: motion receive timeout.");
@@ -279,20 +235,13 @@ void dsu_process_incoming_packets(socket_t sock, DsuClientState* state) {
     uint8_t buffer[DSU_MAX_PACKET];
 
     while (1) {
-        int bytes = recvfrom(sock, (char*)buffer, sizeof(buffer), 0, NULL, NULL);
-        if (bytes == SOCKET_ERROR) {
-#ifdef _WIN32
-            int err = WSAGetLastError();
-            // WSAECONNRESET means the UDP server does not exist. It's OK.
-            if (err != WSAEWOULDBLOCK && err != WSAECONNRESET) {
-                rt_logf("dsu: receive error: %d\n", err);
-            }
-#else
-            int err = errno;
-            if (err != EAGAIN && err != EWOULDBLOCK) {
-                rt_logf("dsu: receive error: %d\n", err);
-            }
-#endif
+        int err = 0;
+        int bytes = plat_udp_recv(sock, buffer, sizeof buffer, &err);
+        if (bytes < 0) {
+            rt_logf("dsu: receive error: %d\n", err);
+            break;
+        }
+        if (bytes == 0) {
             break;
         }
 

@@ -1,6 +1,7 @@
 // Linux implementation of platform.h: pthreads, CLOCK_MONOTONIC, futex locks and condition variables, POSIX files,
 // /proc and sysfs for the load counters, posix_spawn for child processes.
 #define _GNU_SOURCE
+#include <arpa/inet.h>
 #include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
@@ -9,6 +10,7 @@
 #include <linux/fs.h>
 #include <linux/futex.h>
 #include <linux/userfaultfd.h>
+#include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
 #include <sched.h>
@@ -2062,4 +2064,68 @@ int plat_restart_wait(uint32_t timeout_ms) {
     }
     close(fd);
     return r;
+}
+
+// ---- non-blocking IPv4 UDP
+struct PlatUdpSocket {
+    int fd;
+    struct sockaddr_in addr;
+};
+
+int plat_udp_open(PlatUdpSocket **out, const char *address, uint16_t port, int *invalid_addr) {
+    if (invalid_addr) *invalid_addr = 0;
+    if (!out || !address) return 0;
+
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return 0;
+
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons(port);
+    int pton = inet_pton(AF_INET, address, &sa.sin_addr);
+    if (pton <= 0) {
+        if (pton == 0 && invalid_addr) *invalid_addr = 1;
+        close(fd);
+        return 0;
+    }
+
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
+        close(fd);
+        return 0;
+    }
+
+    PlatUdpSocket *u = calloc(1, sizeof *u);
+    if (!u) {
+        close(fd);
+        return 0;
+    }
+    u->fd = fd;
+    u->addr = sa;
+    *out = u;
+    return 1;
+}
+
+void plat_udp_close(PlatUdpSocket *s) {
+    if (!s) return;
+    close(s->fd);
+    free(s);
+}
+
+int plat_udp_send(PlatUdpSocket *s, const void *data, size_t len) {
+    if (!s) return 0;
+    ssize_t sent = sendto(s->fd, data, len, 0, (const struct sockaddr *)&s->addr, sizeof s->addr);
+    return sent >= 0;
+}
+
+int plat_udp_recv(PlatUdpSocket *s, void *buf, size_t cap, int *err_out) {
+    if (err_out) *err_out = 0;
+    if (!s) return -1;
+    ssize_t n = recvfrom(s->fd, buf, cap, 0, NULL, NULL);
+    if (n >= 0) return (int)n;
+    int err = errno;
+    if (err == EAGAIN || err == EWOULDBLOCK) return 0;
+    if (err_out) *err_out = err;
+    return -1;
 }
