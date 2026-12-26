@@ -56,7 +56,7 @@ def main(argv=None):
     ap.add_argument('--fsr', action='store_true', help="download AMD's FSR loader and upscaler DLLs (AMD FSR SDK "
                                                      'license) next to the game, for scene_upscaler = fsr4')
     ap.add_argument('--renhdrum', action='store_true', help='download pinned RenHDrum 0.8.1 (MIT / Apache-2.0) next to '
-                                                          'the game, for HD Rumble and DualSense HD Haptics+')
+                                                          'the game, for HD Rumble')
     args = ap.parse_args(argv)
 
     # The window cancels with Ctrl+Break to the installer's process group (CREATE_NEW_PROCESS_GROUP), which also reaches

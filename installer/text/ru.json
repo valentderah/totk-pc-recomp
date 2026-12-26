@@ -161,7 +161,7 @@
  "ui.shortcut_warning": "Установка завершена, но не все ярлыки удалось создать.",
  "ui.fsr": "Загрузить AMD FSR 4 (библиотеки FSR SDK от AMD) для видеокарт AMD Radeon",
  "ui.fsr_help": "Из FSR SDK от AMD на GitHub, по лицензии AMD FSR SDK (github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK). С ними работает вариант AMD FSR 4 в апскейлере 3D-сцены на тех видеокартах Radeon, для которых библиотеки AMD предлагают FSR 4; без них этот выбор ничего не делает. Отмечено по умолчанию, если в компьютере есть видеокарта AMD.",
- "ui.renhdrum": "Загрузить RenHDrum 0.8.1 (HD Rumble и тактильная отдача DualSense)",
+ "ui.renhdrum": "Загрузить RenHDrum 0.8.1 (HD Rumble)",
  "ui.renhdrum_help": "Из репозитория RenHDrum на GitHub, версия v0.8.1 под лицензией MIT / Apache-2.0 (github.com/trzz1214/RenHDrum). Включает нативный HD Rumble для Switch Pro, DualSense, Xbox и DualShock 4; без неё используется обычная вибрация.",
  "ui.compressed_help": "Сжатые файлы NSZ и XCZ подходят как есть: установка сама их распакует (для этого, пока извлекаются данные игры, нужно столько свободного места, сколько занимают распакованные файлы).",
  "ui.section_files": "Файлы игры",

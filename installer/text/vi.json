@@ -154,7 +154,7 @@
  "ui.shortcut_warning": "Đã cài đặt xong nhưng không thể tạo một số lối tắt.",
  "ui.fsr": "Tải xuống AMD FSR 4 (thư viện FSR SDK của AMD) cho card đồ họa AMD Radeon",
  "ui.fsr_help": "Từ FSR SDK của AMD trên GitHub, theo giấy phép FSR SDK của AMD (github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK). Thư viện này giúp lựa chọn AMD FSR 4 cho bộ nâng độ phân giải cảnh 3D hoạt động trên các card Radeon mà thư viện của AMD hỗ trợ FSR 4; nếu không có, lựa chọn đó không có tác dụng. Được chọn sẵn khi máy có card đồ họa AMD.",
- "ui.renhdrum": "Tải xuống RenHDrum 0.8.1 (HD Rumble và phản hồi xúc giác DualSense)",
+ "ui.renhdrum": "Tải xuống RenHDrum 0.8.1 (HD Rumble)",
  "ui.renhdrum_help": "Từ RenHDrum trên GitHub, cố định phiên bản v0.8.1 theo giấy phép MIT / Apache-2.0 (github.com/trzz1214/RenHDrum). Bật HD Rumble gốc trên tay cầm Switch Pro, DualSense, Xbox và DualShock 4; không có nó trò chơi dùng rung tiêu chuẩn.",
  "ui.compressed_help": "Các tệp nén NSZ và XCZ dùng được ngay: trình cài đặt tự giải nén chúng (cho đến khi dữ liệu trò chơi được trích xuất xong, cần dung lượng trống bằng dung lượng của các tệp sau khi giải nén).",
  "ui.section_files": "Tệp trò chơi",

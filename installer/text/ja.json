@@ -154,7 +154,7 @@
  "ui.shortcut_warning": "インストールは完了しましたが、一部のショートカットを作成できませんでした。",
  "ui.fsr": "AMD Radeon グラフィックカード用に AMD FSR 4 (AMD の FSR SDK ライブラリ) をダウンロードする",
  "ui.fsr_help": "GitHub 上の AMD の FSR SDK から、AMD の FSR SDK ライセンスのもとで取得します (github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK)。これで、AMD のライブラリが FSR 4 を提供する Radeon カードで、3D シーンのアップスケーラーの AMD FSR 4 が機能します。ない場合、この選択は効果がありません。AMD のグラフィックカードがあるときは最初からチェックされています。",
- "ui.renhdrum": "RenHDrum 0.8.1 をダウンロード（HD振動・DualSense ハプティクス）",
+ "ui.renhdrum": "RenHDrum 0.8.1 をダウンロード（HD振動）",
  "ui.renhdrum_help": "GitHub の RenHDrum から v0.8.1 固定で取得します（MIT / Apache-2.0 ライセンス、github.com/trzz1214/RenHDrum）。Switch Pro、DualSense、Xbox、DualShock 4 でネイティブ HD 振動を有効にします。",
  "ui.compressed_help": "圧縮された NSZ / XCZ ファイルはそのまま使えます。セットアップが自分で展開します（ゲームデータの展開が終わるまで、展開後のファイルと同じだけの空き容量が必要です）。",
  "ui.section_files": "ゲームファイル",

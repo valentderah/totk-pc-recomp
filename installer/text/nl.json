@@ -154,7 +154,7 @@
  "ui.shortcut_warning": "De installatie is voltooid, maar sommige snelkoppelingen konden niet worden gemaakt.",
  "ui.fsr": "AMD FSR 4 (AMD's FSR SDK-bibliotheken) downloaden voor AMD Radeon-videokaarten",
  "ui.fsr_help": "Uit AMD's FSR SDK op GitHub, onder AMD's FSR SDK-licentie (github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK). Hiermee werkt de keuze AMD FSR 4 van de 3D-scène-upscaler op de Radeon-kaarten waarvoor AMD's bibliotheken FSR 4 bieden; zonder doet die keuze niets. Aangevinkt bij de start als de computer een AMD-videokaart heeft.",
- "ui.renhdrum": "RenHDrum 0.8.1 downloaden (HD Rumble en DualSense-haptiek)",
+ "ui.renhdrum": "RenHDrum 0.8.1 downloaden (HD Rumble)",
  "ui.renhdrum_help": "Van RenHDrum op GitHub, vastgezet op v0.8.1 onder de MIT / Apache-2.0-licentie (github.com/trzz1214/RenHDrum). Schakelt native HD Rumble in op Switch Pro, DualSense, Xbox en DualShock 4; zonder gebruikt het spel standaardtrilling.",
  "ui.compressed_help": "Gecomprimeerde NSZ- en XCZ-bestanden werken zoals ze zijn: de installatie pakt ze zelf uit (tot de spelgegevens zijn uitgepakt, is daarvoor evenveel vrije ruimte nodig als de uitgepakte bestanden innemen).",
  "ui.section_files": "Spelbestanden",
