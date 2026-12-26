@@ -81,7 +81,7 @@ static void rows_freecam(void) {
         names[i] = shown[i];
     }
     names[N - 1] = menu_text(UI_MENU_OFF);
-    if (!freecam_available() && menu_mode() == MENU_IN_GAME) opt_disable_next(why);
+    if (rt_game_version != 143 || (!freecam_available() && menu_mode() == MENU_IN_GAME)) opt_disable_next(why);
     opt_choice_list("TOTK_FREECAM_PAD", UI_MENU_FREECAM_PAD, combos, names, N, UI_MENU_FREECAM_PAD_DESC);
     static char note[64];
     const char *knote = (freecam_available() || menu_mode() == MENU_CONFIG)

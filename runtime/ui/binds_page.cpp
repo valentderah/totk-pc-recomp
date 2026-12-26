@@ -293,7 +293,7 @@ void binds_rows(float scale) {
     opt_group(UI_BINDS_GROUP_CAMERA);
     for (int a : kCamera) row_action(a, m, layout);
     row_action(B_SHAKE, m, layout);   // keys only; its controller cell shows the right stick, which the pad shakes itself
-    ImGui::Dummy(ImVec2(0, 6 * scale));
+    if (!opt_count_only()) ImGui::Dummy(ImVec2(0, 6 * scale));
     if (opt_button("##binds_reset", UI_BINDS_RESET, UI_BINDS_RESET_DESC)) g_reset_asked = true;
 }
 
