@@ -1256,6 +1256,21 @@ site grassgrid main a38d1c b21b03e8 @page:x8 f9408108    # x8 = dims
 site grassgrid main 35dd2c b900517f f81f0ff1 f81f0ff0 b9400171 @page:x16 8b111610 f900d60b f940ca11 f9402570 f9000230 b9000a3f f84107f0 f84107f1 b900517f   # reset queue 0
 site grassgrid main 35dd30 b910617f f81f0ff1 f81f0ff0 b9400171 @page:x16 8b111610 f900d60b f940ce11 f9402570 f9000230 b9000a3f f84107f0 f84107f1   # reset queue 1
 site grassgrid main 35dd34 b920717f f81f0ff1 f81f0ff0 b9400171 @page:x16 8b111610 f900d60b f940d211 f9402570 f9000230 b9000a3f f84107f0 f84107f1   # reset queue 2
+# The grid update walks every cell of the three layers each frame (cells of 1, 2 and 4 units of 1.97 m) and prepares the
+# ones in a circle as wide as the grid, seen or not: at 128 cells a layer that is 120, 250 and 500 m and about 2 ms of
+# a fast core. frame_rate.c grass_grid_live writes how far each layer can still show grass: page +304 the radius
+# squared (float, units), +320 and +336 the first and the end column and row of the walk. A pass takes its bounds to
+# +352 and +368 at its start, so a change never reaches a walk under way. +388 gets the view's LOD factor (ldr w10 in the
+# blades' draw), which falls while zoomed in, for the next frame's radii.
+site grassgrid main 35dd70 2a1f03e0 f9403fe9 @page:x10 8b09094a b9414140 b9415149 b9016140 b9017149   # first row (was 0); bounds taken
+site grassgrid main 35dd78 b9013bff b9013be0   # first column
+site grassgrid main 35dd7c f9009bff aa00400a f9009bea   # both, packed
+site grassgrid main 35dd94 1e380088 f9403fe9 @page:x10 8b09094a bd413147 1e275884 1e380088   # radius squared = min(the grid's, [page+304])
+site grassgrid main 35e168 b9403508 b9403508 f9403fed @page:x12 8b0d098c b941618d aa0d014a b941718c   # w13 first, w12 end
+site grassgrid main 35e16c 6b29a11f 6b29a19f   # column < end
+site grassgrid main 35e174 72003d3f 4a0d012a 72003d5f   # at the first column again: a new row
+site grassgrid main 35e18c b940ebea 2a0c03ea   # row == end
+site grassgrid main e73fe4 b94047ea @page:x10 bd018541 b94047ea   # s1 = LOD factor x page +168
 site grassgrid main 35e7d8 f8448d09 f81f0ff1 b9400108 @page:x17 8b081631 f940ca28 f84107f1 f9400109   # queue 0 block, grid
 site grassgrid main 360440 b9405108 f81f0ff1 b9400108 @page:x17 8b081631 f940ca28 f84107f1 b9400908   # queue 0 sort count
 site grassgrid main 360454 91015149 f81f0ff1 b9400149 @page:x17 8b091631 f940ca29 f84107f1 91003129   # queue 0 entries

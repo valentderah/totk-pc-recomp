@@ -560,6 +560,37 @@ static void grass_floor_live(void) {
     rt_log("grass: floor %g m, max density %g %%", (double)fl, (double)cap * 100);
 }
 
+// How far (metres) the grid update prepares the cells of a layer; its cells are 1, 2 or 4 units of GRASS_UNIT (patch set
+// grassgrid, page +304, +320 and +336). 4 cells of room: the camera is up to 2 off the middle of the walk.
+#define GRASS_UNIT 1.97f
+static void grass_layer_reach(int layer, int n, float metres) {
+    uint8_t *page = rt_patch_page();
+    float r = metres / GRASS_UNIT, r2 = r * r, cells = r / (float)(1 << layer) + 4;
+    int half = cells < (float)(n / 2) ? (int)cells : n / 2, first = n / 2 - half, end = n / 2 + half;
+    memcpy(page + 304 + 4 * layer, &r2, sizeof r2);
+    memcpy(page + 320 + 4 * layer, &first, sizeof first);
+    memcpy(page + 336 + 4 * layer, &end, sizeof end);
+}
+
+// With the big grid, each layer is prepared only as far as it can show grass at the current settings, instead of to the
+// edge of the grid. The distances are those at a 16:9 view, where the LOD factor is 0.466: they grow as it falls (a zoom, a
+// higher grass range; the game's draws hold it at 0.2454). Layer 0: the blades, flowers and turf end 35 m past the full
+// density radius, the stones at 43 m and the leaves before 60 m. Layer 1 keeps the 63 m of the game's own grid; layer 2 has
+// the ground cover, which ends before 170 m.
+static void grass_grid_live(void) {
+    static int big = -1;
+    if (big < 0) big = rt_patch_page() && RT_V143 && *(uint32_t *)((uint8_t *)rt_patch_page() + 256) == 128;
+    if (!big) return;
+    float f, fl, k;
+    memcpy(&f, (uint8_t *)rt_patch_page() + 388, sizeof f);
+    memcpy(&fl, (uint8_t *)rt_patch_page() + 204, sizeof fl);
+    memcpy(&k, (uint8_t *)rt_patch_page() + 200, sizeof k);
+    float far = 0.4663f / fmaxf(f, 0.2454f), fade = k > 1.0f ? k : 1.0f;   // the fade draws a plant from k times as far
+    grass_layer_reach(0, 128, fmaxf(fl + 35 * far * fade, fmaxf(45 * far * fade, 60 * far)));
+    grass_layer_reach(1, 128, fl + 63 * far);
+    grass_layer_reach(2, 128, fl + 170 * far);
+}
+
 // TOTK_GRASS_GRID (cells per side, 32 or 128, restart; the menu's Big grass grid): the size of the near grass grids,
 // which game::grass init builds once (patch set grassgrid; its comment in recomp/patches-v143.txt lists the page words
 // filled here).
@@ -581,6 +612,7 @@ void grass_grid_init(void) {
                 tab[layer * 4 + q] = (uint64_t)(uintptr_t)b;
             }
     }
+    for (int l = 0; l < 3; l++) grass_layer_reach(l, (int)n, 1e6f);   // the whole grid until the first present
     rt_patch_switch(set, n != 32);
     rt_log("grass: grid %llu x %llu cells", (unsigned long long)n, (unsigned long long)n);
 }
@@ -588,6 +620,7 @@ void grass_grid_init(void) {
 void frame_step_present(uint64_t display_ns, int interval) {
     grass_floor_live();
     grass_fade_live();
+    grass_grid_live();
     frame_limit_live();
     // Account for the step the presented frame ran with, before publishing the next one. A reset keeps
     // the previous step on the patch page, so timed and untimed input must both count it.

@@ -324,6 +324,7 @@ uint64_t res_heap_extra_bytes(void) { return ((res_heap_extra_kib() << 10) + 0x1
 #define GRASS_HEAP_KIB 9318
 // TOTK_GRASS_GRID (frame_rate.c grass_grid_init): the near grass grids' cells per side, 32 the game's own
 static uint64_t grass_grid_n(void) {
+    if (!RT_V143) return 32;   // the other versions have no patch set grassgrid
     const char *e = cfg_get("TOTK_GRASS_GRID");
     uint64_t n = e && *e ? (uint64_t)cfg_double("TOTK_GRASS_GRID") : 32;
     return n > 32 ? 128 : 32;   // the game's grid or the big one (frame_rate.c grass_grid_init)
