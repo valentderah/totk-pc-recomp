@@ -178,6 +178,7 @@ static const char *const known[] = {
     "FREECAM_PATCH",
     "FREEZE_IDLE",
     "FREE_CORES",
+    "FSR3_CHAR_MASK",
     "FSR3_DEBUG",
     "FSR3_VIEW",
     "FSR4_DEBUG",
@@ -528,6 +529,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"SCENE_UPSCALER", "display"},
     {"DLAA", "display"},
     {"DLSS", "display"},
+    {"FSR3_CHAR_MASK", "display"},
     {"FSR_SHARPNESS", "display"},
     {"DLSS_PRESET", "display"},
     {"DLSS_CHAR_MASK", "display"},
@@ -748,6 +750,7 @@ static const CfgMeta metas[] = {
     {"SCENE_UPSCALER", "off", "off|dlss|fsr3|fsr4|xess", RESTART},
     {"DLAA", "0", "0|1", RESTART},
     {"DLSS", "dlaa", "dlaa|quality|balanced|performance|ultra_performance", LIVE},
+    {"FSR3_CHAR_MASK", "0", "0..100", LIVE},
     {"FSR_SHARPNESS", "80", "0..100", LIVE},   // vk_dlaa.c fsr_evaluate
     {"DLSS_PRESET", "default", "default|k|j|m|l", LIVE},
     {"DLSS_FIXED_EXPOSURE", "0", "0|1", LIVE},
