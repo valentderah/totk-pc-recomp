@@ -89,7 +89,7 @@ static struct {
     PFN_xessVKGetRequiredDeviceExtensions req_devext;
     PFN_xessVKGetRequiredDeviceFeatures req_devfeat;
     xess_context_handle_t ctx;
-    int tried, available, initialized, unusable;
+    int load_tried, tried, available, initialized, unusable;
     uint32_t ow, oh;
     struct { VkImage image; VkImageView view; VkFormat format; } views[4];
     VkPipelineCache pipe_cache;
@@ -197,15 +197,17 @@ static int xess_listed(const char *const *list, uint32_t n, const char *s) {
 // libxess.dll, next to the executable (then the search path), loaded once: the queries before vkCreateDevice and
 // vk_xess_init all call it. 1 when the library and the four core entry points are there.
 static int xess_load(void) {
-    static int tried;
     if (X.lib) return X.create != NULL;
-    if (tried) return 0;
-    tried = 1;
+    if (X.load_tried) return 0;
+    X.load_tried = 1;
 
-    char exe[1024], path[1024 + 32];
-    if (plat_exe_path(exe, sizeof exe)) {
-        char *last = plat_last_sep(exe);
-        if (last) { snprintf(path, sizeof path, "%.*s/libxess.dll", (int)(last - exe), exe); X.lib = LoadLibraryA(path); }
+    wchar_t wpath[MAX_PATH + 64];
+    DWORD len = GetModuleFileNameW(NULL, wpath, MAX_PATH);
+    if (len && len < MAX_PATH) {
+        while (len && wpath[len - 1] != L'\\') len--;
+        wpath[len] = 0;
+        wcscat(wpath, L"libxess.dll");
+        X.lib = LoadLibraryExW(wpath, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
     }
     if (!X.lib) X.lib = LoadLibraryA("libxess.dll");
     if (!X.lib) { rt_log("xess: libxess.dll not found next to the executable; XeSS off"); return 0; }
@@ -219,6 +221,15 @@ static int xess_load(void) {
     X.req_devfeat = (PFN_xessVKGetRequiredDeviceFeatures)(void *)GetProcAddress(X.lib, "xessVKGetRequiredDeviceFeatures");
     if (!X.create || !X.init || !X.execute || !X.destroy) {
         rt_log("xess: libxess.dll missing xessVK entry points; XeSS off");
+        FreeLibrary(X.lib);
+        X.lib = NULL;
+        X.create = NULL;
+        X.init = NULL;
+        X.execute = NULL;
+        X.destroy = NULL;
+        X.req_inst = NULL;
+        X.req_devext = NULL;
+        X.req_devfeat = NULL;
         return 0;
     }
     return 1;
@@ -234,8 +245,15 @@ void vk_xess_instance_exts(const char **ext, uint32_t *n, uint32_t max) {
     if (!xess_ok(r) || (cnt && !req)) { rt_log("xess: xessVKGetRequiredInstanceExtensions failed (%d); XeSS off", (int)r); X.unusable = 1; return; }
     if (min_api > VK_API_VERSION_1_3)
         rt_log("xess: asks for Vulkan %u.%u; the app makes 1.3", VK_API_VERSION_MAJOR(min_api), VK_API_VERSION_MINOR(min_api));
-    for (uint32_t i = 0; i < cnt; i++)
-        if (!xess_listed(ext, *n, req[i]) && *n < max) ext[(*n)++] = req[i];
+    for (uint32_t i = 0; i < cnt; i++) {
+        if (xess_listed(ext, *n, req[i])) continue;
+        if (*n >= max) {
+            rt_log("xess: no room for required instance extension %s; XeSS off", req[i]);
+            X.unusable = 1;
+            return;
+        }
+        ext[(*n)++] = req[i];
+    }
 }
 
 // xessVKGetRequiredDeviceExtensions: the extensions the device must enable before xessVKCreateContext. A required
@@ -250,7 +268,10 @@ void vk_xess_device_exts(const VkExtensionProperties *have, uint32_t nhave, cons
         int ok = 0;
         for (uint32_t k = 0; k < nhave && !ok; k++) ok = !strcmp(have[k].extensionName, req[i]);
         if (!ok) { rt_log("xess: the device lacks %s, which XeSS asks for; XeSS off", req[i]); X.unusable = 1; }
-        else if (!xess_listed(ext, *n, req[i]) && *n < max) ext[(*n)++] = req[i];
+        else if (!xess_listed(ext, *n, req[i])) {
+            if (*n >= max) { rt_log("xess: no room for required device extension %s; XeSS off", req[i]); X.unusable = 1; }
+            else ext[(*n)++] = req[i];
+        }
     }
 }
 
@@ -389,7 +410,12 @@ int vk_xess_dispatch(VkCommandBuffer cb, const VkXessDispatch *d) {
 
 void vk_xess_release(void) {
     VkCtx *vc = vk_ctx();
-    retire_views();
+    // vk_backend_shutdown() drains dead[] via vk_mem_shutdown() before vk_shutdown() calls us,
+    // so destroy cached views immediately before vkDestroyDevice().
+    for (int i = 0; i < 4; i++) {
+        if (vc && X.views[i].view) vkDestroyImageView(vc->device, X.views[i].view, NULL);
+        memset(&X.views[i], 0, sizeof X.views[i]);
+    }
     if (X.ctx && X.destroy) X.destroy(X.ctx);
     X.ctx = NULL;
     if (vc && X.pipe_cache) {
@@ -398,8 +424,7 @@ void vk_xess_release(void) {
         X.pipe_cache = VK_NULL_HANDLE;
     }
     if (X.lib) FreeLibrary(X.lib);
-    X.lib = NULL;
-    X.available = 0;
+    memset(&X, 0, sizeof X);
 }
 
 const char *vk_xess_version(void) { return X.version; }
