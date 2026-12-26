@@ -53,6 +53,9 @@ enum { VK_SUCCESS, VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, VK_COMMAND_POOL_C
 #define vkQueueSubmit(...) (++submits,fail==6?-4:0)
 #define vk_device_fault_report(r) do { assert((r)==(fail==6?-4:-1)); faults++; } while(0)
 #define grow(...) abort()
+#define PERF_FENCE 0
+#define perf_begin() 0ull
+#define perf_end(...) ((void)0)
 #define vkWaitForFences(...) 0
 #define collect_locked(...) ((void)0)
 """
