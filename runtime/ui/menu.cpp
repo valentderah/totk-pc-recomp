@@ -1821,6 +1821,7 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
     if (!g_test.parsed) test_parse();
     if (g_test.next_set < g_test.n_sets && frame >= g_test.sets[g_test.next_set].frame) test_apply_sets(frame);
     if (g_perf_save.exchange(0)) cfg_save();
+    tab_screen_color_tick();
     if (!is_cfg) {
         perf_tick(plat_now_ns(), t);
         amiibo_tick();

@@ -31,6 +31,7 @@ int menu_config_flush(void);              // finish pending folder requests and 
 int menu_is_open(void);
 void menu_toggle(void);                   // F1 / Esc on the keyboard, Minus+Plus on the pad
 void menu_perf_cycle(void);               // F10: the performance overlay off, fps, full
+void menu_cycle_color(void);   // queue one colour profile change from the input thread
 void menu_toast(int text, int ms);         // a short line (a UiTextId) at the top of the picture for ms, any thread
 
 // ---- events from the window adapter, used only while the menu is open. key: an ImGuiKey; coordinates in pixels of the

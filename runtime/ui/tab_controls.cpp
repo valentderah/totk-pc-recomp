@@ -22,7 +22,7 @@ static const char *const kControlKeys[] = {
     "GYRO_BIAS_X", "GYRO_BIAS_Y", "GYRO_BIAS_Z", "GYRO_BIAS_PAD",
     "RUMBLE_STRENGTH", "RUMBLE_CURVE", "RUMBLE_TRIGGERS",
     "STICK_DEADZONE", "LSTICK_DEADZONE", "RSTICK_DEADZONE", "STICK_SENS",
-    "MOUSE_MODE", "MOUSE_SENS", "MENU_CURSOR", "MAP_CLICK", "DIALOGUE_CLICK", "POINTER_IMAGE",
+    "MOUSE_MODE", "MOUSE_SENS", "COLOR_PRESET_KEY", "MENU_CURSOR", "MAP_CLICK", "DIALOGUE_CLICK", "POINTER_IMAGE",
     "TOGGLE_ZL", "WALK_KEY", "WALK_SCALE",
 };
 
@@ -148,6 +148,9 @@ void tab_controls_rows(float scale) {
     opt_toggle("TOTK_DIALOGUE_CLICK", UI_MENU_DIALOGUE_CLICK, UI_MENU_DIALOGUE_CLICK_DESC);
     opt_toggle("TOTK_POINTER_IMAGE", UI_MENU_POINTER_IMAGE, UI_MENU_POINTER_IMAGE_DESC);
     opt_toggle("TOTK_TOGGLE_ZL", UI_MENU_TOGGLE_ZL, UI_MENU_TOGGLE_ZL_DESC);
+    static char color_note[192];
+    binds_key_row("TOTK_COLOR_PRESET_KEY", UI_MENU_COLOR_PRESET_KEY, UI_MENU_COLOR_PRESET_KEY_DESC,
+                  menu_key_taken_note("TOTK_COLOR_PRESET_KEY", color_note, sizeof color_note) ? color_note : nullptr);
     row_walk_key();
     opt_indent(1);
     opt_slider("TOTK_WALK_SCALE", UI_MENU_WALK_SCALE, 0.2f, 0.9f, UI_MENU_WALK_SCALE_DESC, 0.01f, "%.2f");

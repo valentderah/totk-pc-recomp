@@ -43,6 +43,7 @@ int menu_key_taken_note(const char *setting, char *note, size_t size);   // retu
 // opt_set_count_only). Each tab that supports "Reset section" also exposes its TOTK_* key names without the prefix.
 void tab_screen_rows(float scale);
 int tab_screen_keys(const char *const **out);
+void tab_screen_color_tick(void);
 
 void tab_sound_rows(float scale);
 int tab_sound_keys(const char *const **out);

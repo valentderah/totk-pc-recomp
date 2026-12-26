@@ -1,7 +1,10 @@
 // Screen tab (merged Screen + Graphics): Window & Display, Frame Rate, Resolution & Upscaling, Camera,
 // World Quality & Shadows, Color & HDR. Shared by F1 in-game menu and totk --config.
+#include <atomic>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include "ui/menu.h"
 #include "ui/menu_tabs.h"
@@ -244,19 +247,58 @@ static void row_draw_distance(void) {
     opt_choice_list("TOTK_DRAW_DISTANCE", UI_MENU_DRAW_DISTANCE, vals, names, 4, UI_MENU_DRAW_DISTANCE_DESC);
 }
 
-static void rows_color(void) {
-    static const struct { const char *name, *b, *c, *s, *g; } presets[] = {
-        {"default", "0", "100", "100", "1"}, {"vivid", "0", "115", "135", "0.95"}, {"clarity", "2", "110", "115", "1"}};
-    static const UiTextId names[] = {UI_MENU_COLOR_DEFAULT, UI_MENU_COLOR_VIVID, UI_MENU_COLOR_CLARITY,
-                                     UI_MENU_COLOR_CUSTOM};
-    if (opt_choice("TOTK_COLOR_PRESET", UI_MENU_COLOR_PRESET, names, 4, UI_MENU_COLOR_PRESET_DESC)) {
-        const char *p = cfg_value("TOTK_COLOR_PRESET");
-        for (const auto &e : presets)
-            if (!strcmp(p, e.name)) {
-                cfg_set("TOTK_COLOR_BRIGHTNESS", e.b), cfg_set("TOTK_COLOR_CONTRAST", e.c);
-                cfg_set("TOTK_COLOR_SATURATION", e.s), cfg_set("TOTK_COLOR_GAMMA", e.g);
-                opt_save_soon();
+static const UiTextId color_names[] = {UI_MENU_COLOR_DEFAULT, UI_MENU_COLOR_VIVID, UI_MENU_COLOR_CLARITY,
+                                       UI_MENU_COLOR_CUSTOM};
+static const char *const color_keys[] = {"TOTK_COLOR_BRIGHTNESS", "TOTK_COLOR_CONTRAST",
+                                         "TOTK_COLOR_SATURATION", "TOTK_COLOR_GAMMA"};
+static const char *const color_profiles[] = {"default", "vivid", "clarity", "custom"};
+static const char *custom_color[4];   // cfg_set retains old strings for readers, valid for this session
+
+static const char *const color_presets[][4] = {
+    {"0", "100", "100", "1"}, {"0", "115", "135", "0.95"}, {"2", "110", "115", "1"}};
+
+static void apply_color(int profile) {
+    if (profile == 3 && !custom_color[0]) return;
+    for (int i = 0; i < 4; i++)
+        cfg_set(color_keys[i], profile == 3 ? custom_color[i] : color_presets[profile][i]);
+    opt_save_soon();
+}
+
+static std::atomic<unsigned> color_steps{0};
+extern "C" void menu_cycle_color(void) { color_steps.fetch_add(1); }
+
+// Apply on the present thread with the other settings changes. Remember a custom mix before
+// leaving it so a full trip through the profiles restores the exact four slider values.
+void tab_screen_color_tick(void) {
+    if (!color_steps.load(std::memory_order_relaxed)) return;
+    unsigned steps = color_steps.exchange(0);
+    if (!steps || cfg_from_env("TOTK_COLOR_PRESET")) return;
+    for (auto key : color_keys) if (cfg_from_env(key)) return;
+    const char *cur = cfg_value("TOTK_COLOR_PRESET");
+    unsigned profile = 0;
+    while (profile < 3 && strcasecmp(cur, color_profiles[profile])) profile++;
+    // vk_color.c reads the sliders directly. A hand-edited ini can leave the name at Default.
+    // Compare numbers so spelling differences such as 1 and 1.00 do not add a fourth stop.
+    if (profile < 3)
+        for (int i = 0; i < 4; i++)
+            if (cfg_double(color_keys[i]) != strtod(color_presets[profile][i], nullptr)) {
+                profile = 3;
+                break;
             }
+    if (profile == 3)
+        for (int i = 0; i < 4; i++) custom_color[i] = cfg_value(color_keys[i]);
+    unsigned count = custom_color[0] ? 4 : 3;
+    profile = (profile + steps) % count;
+    cfg_set("TOTK_COLOR_PRESET", color_profiles[profile]);
+    apply_color(profile);
+    menu_toast(color_names[profile], 1500);
+}
+
+static void rows_color(void) {
+    if (opt_choice("TOTK_COLOR_PRESET", UI_MENU_COLOR_PRESET, color_names, 4, UI_MENU_COLOR_PRESET_DESC)) {
+        const char *p = cfg_value("TOTK_COLOR_PRESET");
+        for (int i = 0; i < 4; i++)
+            if (!strcmp(p, color_profiles[i])) apply_color(i);
     }
     opt_indent(1);
     bool moved = opt_slider("TOTK_COLOR_BRIGHTNESS", UI_MENU_COLOR_BRIGHTNESS, -30, 30, UI_MENU_COLOR_BRIGHTNESS_DESC, 1,
