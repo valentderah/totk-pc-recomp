@@ -56,7 +56,8 @@ void prof_write(void) {
 
 // ---- TOTK_TRACE=perf: frame interval and the time the render thread spends waiting, logged every 60 presents. The
 // flight recorder (TOTK_FLIGHT=1, flight.c) takes the same numbers per frame.
-static uint64_t wait_ns[PERF_N], frame_ns[PERF_N], worst_ns[PERF_N];   // window totals, this frame, the slowest frame
+static uint64_t total_ns[PERF_N];   // cumulative waits on the render and replay threads
+static uint64_t frame_ns[PERF_N], worst_ns[PERF_N];   // render thread snapshots
 
 uint64_t perf_begin(void) { return kern_now_ns(); }
 
@@ -78,12 +79,10 @@ void perf_end(int kind, uint64_t t0) {
     if (tid != prof_render_tid && tid != prof_replay_tid) return;
     uint64_t d = kern_now_ns() - t0;
     if (tid == prof_render_tid && !prof_replay_tid) {   // one thread adds: no atomics on the synchronous path
-        wait_ns[kind] += d;
-        frame_ns[kind] += d;
+        total_ns[kind] += d;
         return;
     }
-    __atomic_fetch_add(&wait_ns[kind], d, __ATOMIC_RELAXED);
-    __atomic_fetch_add(&frame_ns[kind], d, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&total_ns[kind], d, __ATOMIC_RELAXED);
 }
 
 static volatile int64_t other_wait_ns;     // perf_gpu_wait on threads other than the render thread, over the window
@@ -295,6 +294,14 @@ void perf_present(uint64_t frame) {
     if (rt_trace & RT_TRACE_SCHED) kern_sched_report(frame);
     uint64_t now = kern_now_ns(), d = last ? now - last : 0;
     prof_sampler_frame(frame, now, last ? d : 0);
+    // Sample each counter once for all consumers. A replay wait completed during reporting belongs to
+    // the next frame and cannot be lost to a reset at the end of this frame or window.
+    static uint64_t prev_ns[PERF_N], wait_ns[PERF_N];
+    for (int i = 0; i < PERF_N; i++) {
+        uint64_t total = __atomic_load_n(&total_ns[i], __ATOMIC_RELAXED);
+        frame_ns[i] = total - prev_ns[i];
+        prev_ns[i] = total;
+    }
     uint64_t rep = ft_frame(frame, now, d);   // d is 0 on the first present: it only starts the period
     ab_b += rt_ab();
     cpu_placement();
@@ -303,7 +310,6 @@ void perf_present(uint64_t frame) {
     kern_core_diag_frame(frame, d);
     if (flight_on) flight_frame(frame, now, d, frame_ns, counts);
     if (!(rt_trace & RT_TRACE_PERF)) {
-        memset(frame_ns, 0, sizeof frame_ns);
         last = now;
         return;
     }
@@ -322,7 +328,7 @@ void perf_present(uint64_t frame) {
                    frame_ns[PERF_TEX] / 1e6, frame_ns[PERF_ASTC] / 1e6, frame_ns[PERF_FENCE] / 1e6,
                    frame_ns[PERF_PACE] / 1e6);
     }
-    memset(frame_ns, 0, sizeof frame_ns);
+    for (int i = 0; i < PERF_N; i++) wait_ns[i] += frame_ns[i];
     last = now;
     if (!win_start) win_start = now;
     // The replay's counts (vk_exec.c frame_add): vk_exec_frame only grows, unless TOTK_TRACE=gfx resets it after each
