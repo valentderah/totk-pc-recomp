@@ -114,6 +114,30 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertTrue(target.is_file())
 
+    def test_linux_sysroot_applies_to_totk_config(self):
+        sysroot = self.folder / 'sysroot'
+        output = self.folder / 'build'
+        with patch.object(build, 'WIN', False), patch.object(build, 'vma_include', return_value=self.folder), \
+                patch.object(build, 'runtime_sources', return_value=[]), \
+                patch.object(build, 'GEN_FLAGS', build.GEN_FLAGS.copy()), \
+                patch.object(build, 'RT_FLAGS', build.RT_FLAGS.copy()), \
+                patch.object(build, 'LINK_FLAGS', build.LINK_FLAGS.copy()), \
+                patch.object(build, 'CONFIG_FLAGS', build.CONFIG_FLAGS.copy()):
+            build.set_sysroot(sysroot)
+            expected_sysroot = f'--sysroot={build.cmd_path(sysroot.resolve())}'
+            ninja, _, _, _ = build.ninja_file(self.folder, output, {}, 1)
+        lines = ninja.splitlines()
+        link_cfg_idx = lines.index('rule link_cfg')
+        link_cfg_cmd = lines[link_cfg_idx + 1]
+        for line in (
+            next(l for l in lines if l.startswith('genflags = ')),
+            next(l for l in lines if l.startswith('rtflags = ')),
+            next(l for l in lines if l.startswith('ldflags = ')),
+            link_cfg_cmd,
+        ):
+            self.assertIn('--target=x86_64-linux-gnu', line)
+            self.assertIn(expected_sysroot, line)
+
     def link_map(self, posix):
         output = self.folder / "O'Reilly $BUILD_QUOTE_TEST (output), comma"
         output.mkdir()
