@@ -1119,6 +1119,11 @@ static void probe_menu_text(void) {
     // a Brazilian game language gets the Brazilian keyboard row, Portugal's Portuguese keeps its own
     CHECK(!strcmp(ui_text_lang("pt-BR"), "pt-BR") && !strcmp(ui_text_lang("pt"), "pt") &&
           strcmp(ui_text_in("pt-BR", UI_SWKBD_PROMPT), ui_text_in("pt", UI_SWKBD_PROMPT)), "pt-BR keyboard row not used");
+    // An environment value, even an empty one on Linux, takes precedence over the live menu setting.
+    const char *override = getenv("TOTK_MENU_LANG");
+    char *saved_env = override ? strdup(override) : NULL;
+    set_env("TOTK_MENU_LANG", NULL);
+    const char *saved_menu = cfg_get("TOTK_MENU_LANG");
     // menu_text follows the setting live
     cfg_set("TOTK_MENU_LANG", "ru");
     CHECK(menu_text(UI_MENU_CONTINUE) == ui_text_in("ru", UI_MENU_CONTINUE), "menu_text ignores MENU_LANG=ru");
@@ -1149,11 +1154,10 @@ static void probe_menu_text(void) {
     for (size_t i = 0; i < sizeof portuguese_locales / sizeof *portuguese_locales; i++) {
         const char *locale = portuguese_locales[i].locale, *want = portuguese_locales[i].want;
         CHECK(!strcmp(ui_text_lang(locale), want), "catalog for %s is not %s", locale, want);
-        set_live("TOTK_MENU_LANG", locale);
+        cfg_set("TOTK_MENU_LANG", locale);
         CHECK(!strcmp(menu_text(UI_MENU_TITLE), ui_text_in(want, UI_MENU_TITLE)),
               "menu text for MENU_LANG=%s is not %s", locale, want);
     }
-    set_live("TOTK_MENU_LANG", "");
     // Traditional Chinese (zh-TW, zh-HK) reads the Simplified Chinese menu
     cfg_set("TOTK_MENU_LANG", "zh-TW");
     CHECK(menu_text(UI_MENU_TITLE) == ui_text_in("zh-Hans", UI_MENU_TITLE), "zh-TW does not get the zh-Hans menu");
@@ -1169,6 +1173,9 @@ static void probe_menu_text(void) {
                             : !strncmp(sys_lang, "zh", 2)                           ? "zh-Hans"
                                                                                     : "en";
     CHECK(menu_text(UI_MENU_CONTINUE) == ui_text_in(auto_lang, UI_MENU_CONTINUE), "menu_text auto ignores the system language");
+    set_env("TOTK_MENU_LANG", saved_env);
+    cfg_set("TOTK_MENU_LANG", saved_menu ? saved_menu : "");
+    free(saved_env);
 }
 
 static void probe_main(Cpu *c) {
