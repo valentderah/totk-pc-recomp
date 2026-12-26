@@ -52,6 +52,7 @@ int tab_controls_keys(const char **out, int max_out);   // copies into caller bu
 
 void tab_game_rows(float scale, const updates::State &u);
 int tab_game_keys(const char *const **out);
+bool tab_game_after_page(void);   // the save history popup; returns true when a checkpoint load should close the menu
 
 void tab_mods_rows(float scale);
 void tab_mods_after_page(void);

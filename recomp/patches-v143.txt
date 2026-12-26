@@ -1451,3 +1451,15 @@ site exitbtn main 2b79e80 977f1150 943d97e4  # bl 0xb3e3c0 (message lookup) -> p
 # x0 holds mgr, x30 is already saved in the prologue, and NZCV is dead around the site.
 set cubemap_div TOTK_CUBEMAP_DIV 0
 site cubemap_div main bf360 3954c108 94e882f8   # ldrb w8, [x8, #0x530] -> bl page+0xf40
+
+# Native load-screen integration for manual save history (runtime/native_save_history.c, 1.4.3).
+set native_history TOTK_NATIVE_SAVE_HISTORY 0
+site native_history main d4f7f4 b9400d08 94b6419b  # UISystemLoadListScreen::postSetup: ldr w8, [x8, #0xc] -> page+0xe60
+site native_history main d3e34c f940d015 94b686c9  # UISystemLoadListScreen::onOpen: ldr x21, [x0, #0x1a0] -> page+0xe70
+site native_history main cdaa5c f9400109 94b81509  # PaDataFileBtn::bindRow: ldr x9, [x8] -> page+0xe80
+site native_history main cdabe8 f9400109 94b814aa  # PaDataFileBtn::populate: ldr x9, [x8] -> page+0xe90
+site native_history main ba3ab4 97fe95e3 94bcf0fb  # UISystemSaveLoadScreen::setupDisplay: bl 0xb49240 -> page+0xea0
+site native_history main b491a8 94000026 94be5b42  # PaDataFileBtn::onDecide: bl 0xb49240 -> page+0xeb0
+site native_history main ee2a58 390bc01f 94aff51a  # UISystemSaveLoadScreen::onDecide: strb wzr, [x0, #0x2f0] -> page+0xec0
+site native_history main cdadc8 97fb1a5a 94b81442  # PaDataFileBtn::populate: bl 0xba1730 (T_Day_00) -> page+0xed0
+site native_history main ba3ccc 97fff699 94bcf085  # UISystemSaveLoadScreen::setupDisplay: bl 0xba1730 (T_Day_00) -> page+0xee0

@@ -22,6 +22,7 @@
 #include "cfg.h"
 #include "host.h"
 #include "input.h"
+#include "fs.h"
 #include "input_map.h"
 #include "input_wsys.h"
 #include "nvn_api.h"
@@ -234,7 +235,10 @@ static void script_load(void) {
         ScriptEv e = {.at = (uint64_t)(at * unit + 0.5), .hold = timed ? 66667 : 4, .bit = -1, .timed = timed};
         long a, b;
         double c;
-        if (!strcmp(name, "QUICKSAVE") || !strcmp(name, "QUICKLOAD")) {
+        if (!strcmp(name, "HISTORY")) {
+            e.stick = 7, e.hold = 1;
+            snprintf(e.text, sizeof e.text, "%s", name);
+        } else if (!strcmp(name, "QUICKSAVE") || !strcmp(name, "QUICKLOAD")) {
             e.stick = name[5] == 'S' ? 5 : 6, e.hold = 1;   // once, as quicksave's keys
             snprintf(e.text, sizeof e.text, "%s", name);
         } else if (!strcmp(name, "WHEEL")) {
@@ -289,7 +293,11 @@ static void script_apply(uint64_t *b, int32_t sl[2], int32_t sr[2]) {
             if (e->timed) rt_log("input: script frame %llu at %.1f ms: %s", (unsigned long long)fr, w / 1000.0, e->text);
             else rt_log("input: script frame %llu tick %llu: %s", (unsigned long long)fr, (unsigned long long)tick, e->text);
         }
-        if (e->stick >= 5) quicksave_request(e->stick == 6);
+        if (e->stick == 7) {
+            SavePoint *points;
+            if (!fs_history_list(&points) || !history_load(points[0].name)) rt_log("history: no checkpoint available");
+            free(points);
+        } else if (e->stick >= 5) quicksave_request(e->stick == 6);
         else if (e->stick == 4) script_wheel += e->x;
         else if (e->stick == 3) {
             int64_t x = (int64_t)script_mouse[0] + e->x, y = (int64_t)script_mouse[1] + e->y;

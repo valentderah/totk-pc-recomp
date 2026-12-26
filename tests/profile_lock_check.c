@@ -16,6 +16,8 @@ void rt_fatal(const char *fmt, ...) {
     va_list ap; va_start(ap, fmt); vfprintf(stderr, fmt, ap); va_end(ap); exit(76);
 }
 const RtConfig *rt_config(void) { abort(); }
+const int rt_game_version = 143;
+int cfg_bool(const char *name) { (void)name; return 0; }   // manual save history stays off
 void account_uid(uint64_t uid[2]) { uid[0] = 1; uid[1] = 2; }
 int main(int argc, char **argv) {
     assert(argc == 3);

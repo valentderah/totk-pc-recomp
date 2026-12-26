@@ -848,6 +848,8 @@ int cfg_bool(const char *key) {
 int quicksave_on(void) { return 0; }
 void quicksave_keys(uint8_t *d, int act) { (void)d; (void)act; abort(); }
 void quicksave_request(int load) { (void)load; abort(); }
+int history_load(const char *name) { (void)name; abort(); }
+int fs_history_list(SavePoint **out) { (void)out; abort(); }
 int quicksave_poll(uint64_t *b, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) { (void)b;(void)lx;(void)ly;(void)rx;(void)ry; abort(); }
 int quicksave_busy(void) { return 0; }
 int input_menu_gate(int *h,int open,uint64_t *b,int32_t s[4]) { (void)h;(void)open;(void)b;(void)s;return 0; }

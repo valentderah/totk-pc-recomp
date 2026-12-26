@@ -262,6 +262,10 @@ A change to the loading window (`runtime/loadwin.c`, `runtime/loadwin_win.c`) pa
 `python tests\loadwin_pace.py`, which runs its estimate and its hearts through every pair of emulated starts (warm, cold
 file cache, pipelines compiled anew, a slow guest start, a slow machine) and fails when the hearts go back, stand still
 or fill before the game window (Windows only).
+A change to the save history of the Load screen (`runtime/native_save_history.c`, the history part of
+`runtime/fs_host.c`, the `native_history` sites) passes `python tests/native_save_history_test.py --cc <clang>`, which drives
+the hooks on saves it makes itself (no game files); a change to a hook or its site also needs an archived load in the game,
+from Pause and from the title screen.
 A change to the mods' ExeFS patches
 (`tools/exefs_patches.py`, `runtime/mods.c`, the `folded.txt` of `recomp/gen.py`) passes
 `.venv\Scripts\python tests\exefs_patches_test.py`, which makes its own modules and runs `gen.py` on one with a jump

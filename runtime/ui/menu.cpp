@@ -1321,6 +1321,7 @@ static void layout_menu(uint32_t w, uint32_t h, float scale, const updates::Stat
     // Shared popups & after-page handlers
     binds_after_page();
     tab_mods_after_page();
+    if (tab_game_after_page()) set_open(0);
     if (g_open_restart) { g_open_restart = false; ImGui::OpenPopup("##restart_confirm"); }
     if (g_open_restart_footer) { g_open_restart_footer = false; ImGui::OpenPopup("##footer_restart"); }
     if (g_open_restart_profiles) { g_open_restart_profiles = false; ImGui::OpenPopup("##profiles"); }

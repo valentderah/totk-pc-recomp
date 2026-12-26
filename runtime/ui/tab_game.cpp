@@ -1,7 +1,8 @@
-// Game tab: Language & System, Port Features (Quick Save, Exit to Desktop, Free Camera, Gameplay Tweaks),
+// Game tab: Language & System, Port Features (Quick Save, Save History, Exit to Desktop, Free Camera, Gameplay Tweaks),
 // Profiles & Updates.
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "imgui.h"
@@ -24,7 +25,8 @@ int playtime_get(uint64_t *total_s, uint64_t *session_s);
 
 static const char *const kGameKeys[] = {
     "LANG", "MENU_LANG", "OPERATION_MODE", "ASSUME_FOCUS", "DISCORD_RPC",
-    "QUICKSAVE", "QUICKSAVE_KEY", "QUICKLOAD_KEY", "EXIT_BUTTONS",
+    "QUICKSAVE", "QUICKSAVE_KEY", "QUICKLOAD_KEY", "MANUAL_SAVE_HISTORY", "NATIVE_SAVE_HISTORY",
+    "EXIT_BUTTONS",
     "FREECAM_PATCH", "FREECAM_PAD", "FREECAM_KEY",
     "GAMEPLAY_TWEAKS_ENABLED", "GAMEPLAY_ULTRAHAND_ROTATE", "GAMEPLAY_ULTRAHAND_C_AXIS",
     "GAMEPLAY_ROTATION_SENSITIVITY", "GAMEPLAY_ULTRAHAND_DISTANCE", "GAMEPLAY_DISTANCE_SENSITIVITY",
@@ -61,6 +63,92 @@ static void row_quicksave_keys(void) {
                   menu_key_taken_note("TOTK_QUICKSAVE_KEY", note[0], sizeof note[0]) ? note[0] : nullptr);
     binds_key_row("TOTK_QUICKLOAD_KEY", UI_MENU_QUICKLOAD_KEY, UI_MENU_QUICKSAVE_KEY_DESC,
                   menu_key_taken_note("TOTK_QUICKLOAD_KEY", note[1], sizeof note[1]) ? note[1] : nullptr);
+}
+
+static SavePoint *g_points;   // the snapshot the popup shows
+static int g_point_count, g_point = -1;
+static bool g_open_history, g_history_busy;
+
+static void rows_save_history(void) {
+    if (!history_supported()) return;
+    opt_toggle("TOTK_MANUAL_SAVE_HISTORY", UI_KEEP_HISTORY, UI_KEEP_HISTORY_DESC);
+    opt_toggle("TOTK_NATIVE_SAVE_HISTORY", UI_NATIVE_HISTORY, UI_NATIVE_HISTORY_DESC);
+    if (menu_mode() == MENU_CONFIG) return;   // no game runs that could load a checkpoint
+    if (opt_button("##history", UI_HISTORY, UI_HISTORY_DESC, fs_history_error() ? menu_text(UI_HISTORY_ERROR) : "")) {
+        free(g_points);
+        g_point_count = fs_history_list(&g_points);
+        g_point = -1;
+        g_history_busy = false;
+        g_open_history = true;
+    }
+}
+
+bool tab_game_after_page(void) {
+    static bool focus_cancel;
+    bool loading = false;
+    if (g_open_history) {
+        g_open_history = false;
+        ImGui::OpenPopup("##checkpoints");
+    }
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(.5f, .5f));
+    if (!ImGui::BeginPopupModal("##checkpoints", nullptr,
+                                ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize)) return false;
+    g_modal = true;
+    ImGui::TextUnformatted(menu_text(UI_HISTORY));
+    ImGui::Separator();
+    if (fs_history_error()) ImGui::TextColored(ImVec4(1, .6f, .3f, 1), "%s", menu_text(UI_HISTORY_ERROR));
+    if (focus_cancel) ImGui::SetKeyboardFocusHere(), focus_cancel = false;
+    bool back = ImGui::Button(menu_text(UI_MENU_RESET_NO)) || ImGui::IsKeyPressed(ImGuiKey_Escape, false) ||
+                ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false);
+    if (g_point < 0) {
+        if (!g_point_count) ImGui::TextUnformatted(menu_text(UI_HISTORY_EMPTY));
+        else if (ImGui::BeginListBox("##times", ImVec2(24 * ImGui::GetFontSize(), 10 * ImGui::GetTextLineHeightWithSpacing()))) {
+            ImGuiListClipper clip;
+            clip.Begin(g_point_count);
+            while (clip.Step()) for (int i = clip.DisplayStart; i < clip.DisplayEnd; i++) {
+                ImGui::PushID(i);
+                char row[96];
+                if (g_points[i].play_seconds >= 0) {
+                    char play[48];
+                    snprintf(play, sizeof play, menu_text(UI_MENU_PLAY_TIME_HM),
+                             (unsigned long long)(g_points[i].play_seconds / 3600),
+                             (unsigned)(g_points[i].play_seconds % 3600 / 60));
+                    snprintf(row, sizeof row, "%s   %s", g_points[i].label, play);
+                } else {
+                    snprintf(row, sizeof row, "%s", g_points[i].label);
+                }
+                if (ImGui::Selectable(row)) {
+                    g_point = i;
+                    focus_cancel = true;
+                }
+                ImGui::PopID();
+            }
+            ImGui::EndListBox();
+        }
+        if (back) ImGui::CloseCurrentPopup();
+    } else {
+        ImGui::SameLine();
+        if (ImGui::Button(menu_text(UI_HISTORY_LOAD))) {
+            g_history_busy = !history_load(g_points[g_point].name);
+            if (!g_history_busy) {
+                ImGui::CloseCurrentPopup();
+                loading = true;
+            }
+        }
+        ImGui::TextUnformatted(g_points[g_point].label);
+        if (g_points[g_point].play_seconds >= 0) {
+            char play[48];
+            snprintf(play, sizeof play, menu_text(UI_MENU_PLAY_TIME_HM),
+                     (unsigned long long)(g_points[g_point].play_seconds / 3600),
+                     (unsigned)(g_points[g_point].play_seconds % 3600 / 60));
+            ImGui::Text("%s: %s", menu_text(UI_MENU_PLAY_TIME), play);
+        }
+        ImGui::TextUnformatted(menu_text(UI_HISTORY_WARN));
+        if (g_history_busy) ImGui::TextUnformatted(menu_text(UI_HISTORY_BUSY));
+        if (back) g_point = -1, g_history_busy = false;
+    }
+    ImGui::EndPopup();
+    return loading;
 }
 
 static void rows_freecam(void) {
@@ -220,6 +308,7 @@ void tab_game_rows(float scale, const updates::State &u) {
         row_quicksave_keys();
         opt_indent(0);
     }
+    rows_save_history();
     if (rt_game_version != 143) opt_disable_next(UI_MENU_FREECAM_PAD_V143);
     opt_toggle("TOTK_EXIT_BUTTONS", UI_MENU_EXIT_BUTTONS, UI_MENU_EXIT_BUTTONS_DESC);
     rows_freecam();
