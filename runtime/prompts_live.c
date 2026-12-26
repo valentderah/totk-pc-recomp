@@ -21,13 +21,22 @@ static uint64_t mgr_vtable(void) { return rt_game_version == 143 ? 0x391c790ull 
 #define LIVE_BLOCK 0x40u
 #define LIVE_KEY_BASE 0xE900u
 
+static PlatMutex pl_lock = PLAT_MUTEX_INIT;
 static volatile int32_t pl_active;
-static volatile int32_t pl_variant = PL_VAR_NINTENDO;
-static volatile int32_t pl_style = PROMPTS_NINTENDO;
-static volatile int32_t pl_layout = PAD_LAYOUT_XBOX;
+static volatile uint32_t pl_packed;
+
+static uint32_t pl_pack(int v, int style, int layout) {
+    return ((uint32_t)(v & 0xFF) << 16) | ((uint32_t)(style & 0xFF) << 8) | (uint32_t)(layout & 0xFF);
+}
+
+static void pl_unpack(uint32_t p, int *v, int *style, int *layout) {
+    *v = (int)((p >> 16) & 0xFF);
+    *style = (int)((p >> 8) & 0xFF);
+    *layout = (int)(p & 0xFF);
+}
 
 int prompts_live_active(void) { return __atomic_load_n(&pl_active, __ATOMIC_RELAXED); }
-int prompts_live_variant(void) { return __atomic_load_n(&pl_variant, __ATOMIC_RELAXED); }
+int prompts_live_variant(void) { return (int)((__atomic_load_n(&pl_packed, __ATOMIC_ACQUIRE) >> 16) & 0xFF); }
 
 int prompts_live_variant_for(int style, int layout) {
     if (style == PROMPTS_PC) return PL_VAR_PC;
@@ -112,9 +121,8 @@ static int first_pad_for_action(const InputMap *m, int action, int layout) {
 
 static uint32_t remap_cp(uint32_t cp) {
     if (cp < BUTTON_FIRST || cp > BUTTON_LAST) return cp;
-    int v = __atomic_load_n(&pl_variant, __ATOMIC_RELAXED);
-    int style = __atomic_load_n(&pl_style, __ATOMIC_RELAXED);
-    int layout = __atomic_load_n(&pl_layout, __ATOMIC_RELAXED);
+    int v, style, layout;
+    pl_unpack(__atomic_load_n(&pl_packed, __ATOMIC_ACQUIRE), &v, &style, &layout);
     int action = action_for_cp(cp);
     if (action >= 0) {
         InputMap snap;
@@ -237,9 +245,7 @@ void prompts_live_loaded(void) {
     int style = input_prompts_active_style();
     int layout = input_prompts_pad_layout();
     int v = prompts_live_variant_for(style, layout);
-    __atomic_store_n(&pl_style, style, __ATOMIC_RELAXED);
-    __atomic_store_n(&pl_layout, layout, __ATOMIC_RELAXED);
-    __atomic_store_n(&pl_variant, v, __ATOMIC_RELAXED);
+    __atomic_store_n(&pl_packed, pl_pack(v, style, layout), __ATOMIC_RELEASE);
     seen_gen = input_prompts_generation();
     __atomic_store_n(&pl_active, 1, __ATOMIC_RELEASE);
     prompts_diamond_start();
@@ -250,19 +256,19 @@ void prompts_live_loaded(void) {
 
 void prompts_live_poll(void) {
     if (!prompts_live_active()) return;
+    plat_mutex_lock(&pl_lock);
     uint32_t gen = input_prompts_generation();
     if (gen != seen_gen) {
         seen_gen = gen;
         int style = input_prompts_active_style();
         int layout = input_prompts_pad_layout();
         int v = prompts_live_variant_for(style, layout);
-        __atomic_store_n(&pl_style, style, __ATOMIC_RELAXED);
-        __atomic_store_n(&pl_layout, layout, __ATOMIC_RELAXED);
-        __atomic_store_n(&pl_variant, v, __ATOMIC_RELAXED);
+        __atomic_store_n(&pl_packed, pl_pack(v, style, layout), __ATOMIC_RELEASE);
         prompts_diamond_want(v);
         if (!reset_request()) reset_wanted = 1;
-        else reset_phase = 0;
+        else { reset_wanted = 0; reset_phase = 0; }
         rt_log("prompts: live switched (style %d, layout %d, variant %d, gen %#x)", style, layout, v, gen);
     }
     reset_tick();
+    plat_mutex_unlock(&pl_lock);
 }
