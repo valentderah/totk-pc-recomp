@@ -153,7 +153,10 @@ static void main_range(void) {
 }
 static uint64_t screen_mgr(void) {
     main_range();
-    uint64_t slot = MOD_MAIN_BASE + SCREEN_MGR_V143, sm = rd64(slot);
+    uint64_t slot = MOD_MAIN_BASE + SCREEN_MGR_V143;
+    // Guard against probes running with frame_gen enabled before main's image is mapped.
+    if (!ok_at(slot, 8)) return 0;
+    uint64_t sm = rd64(slot);
     return game_object(sm, SM_BOX_MGR + 8) ? sm : 0;
 }
 // The focused node of an open screen, from the draw targets' box cursors (all 0: none, as in gameplay)
@@ -614,20 +617,28 @@ static uint64_t pane_find(uint64_t pane, const char *name, int depth) {
 }
 
 int menu_ui_open(const char *layout) {
+    return menu_ui_open_mask(&layout, 1) != 0;
+}
+
+// Single-pass screen scan for multiple layout names (vk_dlaa_game_present checks 3 screens every frame).
+unsigned menu_ui_open_mask(const char *const *layouts, int count) {
+    if (count <= 0) return 0;
     main_range();
     uint64_t sm = screen_mgr();
     if (!sm) return 0;
     int32_t n = (int32_t)rd32(sm + SM_COUNT);
     uint64_t arr = rd64(sm + SM_SCREENS);
     if (n <= 0 || n > 1024 || !ok_at(arr, 8ull * (uint64_t)n)) return 0;
-    for (int32_t i = 0; i < n; i++) {
+    unsigned mask = 0, full = count >= 32 ? ~0u : (1u << count) - 1u;
+    for (int32_t i = 0; i < n && mask != full; i++) {
         uint64_t scr = rd64(arr + 8ull * (uint64_t)i);
         if (!game_object(scr, SCR_REQUEST + 1) || rd8(scr + SCR_STATE) != SCR_OPENED) continue;
         char nm[48];
         layout_name(scr, nm, sizeof nm);
-        if (!strcmp(nm, layout)) return 1;
+        for (int k = 0; k < count; k++)
+            if (!(mask & (1u << k)) && !strcmp(nm, layouts[k])) mask |= 1u << k;
     }
-    return 0;
+    return mask;
 }
 
 int menu_ui_focus(char *screen, size_t n, uint64_t *node) {
