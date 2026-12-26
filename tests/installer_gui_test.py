@@ -719,16 +719,30 @@ class SmallScreenTest(unittest.TestCase):
         self.app.toggle_details()
         self.root.update()
         canvas = self.app.scroll_areas['form'].canvas
-        for event, params in (('<MouseWheel>', {'delta': -120}), ('<Button-5>', {})):
-            with self.subTest(event=event):
-                canvas.yview_moveto(0)
-                if event == '<Button-5>' and not sys.platform.startswith('linux'):
-                    self.app.scroll_areas['form'].wheel(SimpleNamespace(widget=canvas, num=5, delta=0))
-                else:
-                    canvas.event_generate(event, **params)
-                self.root.update()
-                self.assertGreater(canvas.yview()[0], 0)
-                self.assert_start_visible()
+        for delta, button in ((-120, 5), (120, 4)):
+            for legacy in (False, True):
+                with self.subTest(button=button, legacy=legacy):
+                    canvas.yview_moveto(0 if delta < 0 else 1)
+                    self.root.update()
+                    before = canvas.yview()[0]
+                    if not legacy:
+                        canvas.event_generate('<MouseWheel>', delta=delta)
+                    elif sys.platform.startswith('linux') and gui.tk.TkVersion < 9:
+                        canvas.event_generate(f'<Button-{button}>')
+                    else:
+                        self.app.scroll_areas['form'].wheel(SimpleNamespace(widget=canvas, num=button, delta=0))
+                    self.root.update()
+                    after = canvas.yview()[0]
+                    if delta < 0:
+                        self.assertGreater(after, before)
+                    else:
+                        self.assertLess(after, before)
+                    self.assert_start_visible()
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux wheel bindings')
+    def test_only_tk8_binds_wheel_buttons(self):
+        for button in (4, 5):
+            self.assertEqual(bool(self.root.bind(f'<Button-{button}>')), gui.tk.TkVersion < 9)
 
     def test_content_that_fits_needs_no_scrollbar(self):
         with unittest.mock.patch.object(self.root, 'winfo_screenheight', return_value=2000):
