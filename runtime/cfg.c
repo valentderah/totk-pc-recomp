@@ -398,6 +398,7 @@ static const char *const known[] = {
     "SHOTS_FULL",
     "SHUTTER_FIX",
     "SKIP_CS",
+    "SKIP_DENSE_UB_CHUNKS",
     "SKIP_FS",
     "SKIP_VS",
     "SPEED_PROBE",
@@ -634,6 +635,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"LOOP_CHECKPOINT", "performance"},
     {"REPLAY_ASYNC", "performance"},
     {"REPLAY_WORKERS", "performance"},
+    {"SKIP_DENSE_UB_CHUNKS", "performance"},
     {"FREE_CORES", "performance"},
     {"TIMER_1MS", "performance"},
     {"PIPE_WAIT", "performance"},
@@ -887,6 +889,9 @@ static const CfgMeta metas[] = {
     {"REPLAY_CHUNK_DRAWS", "128", "1..100000", RESTART},
     {"REPLAY_STATE_CHECK", "0", "0|1", RESTART},
     {"REPLAY_SKEW_US", "0", "0..100000", RESTART},
+    // vk_exec.c: 1 keeps a submission with fewer than 10 draws per inline uniform update in one stream; ab is on in
+    // the B blocks of TOTK_AB.
+    {"SKIP_DENSE_UB_CHUNKS", "1", "0|1|ab", RESTART},
     // With REPLAY_ASYNC: 0 drains the replay queue at nvnMemoryPoolFinalize / nvnTextureWriteTexels as before
     // (vk_backend.c vk_be_pool_fini, vk_be_write_texels) instead of queueing the teardown or the image write.
     {"REPLAY_QUEUE_POOL_FINI", "1", "0|1", RESTART},
