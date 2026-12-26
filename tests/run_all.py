@@ -84,6 +84,7 @@ TESTS = {
     'settings_doc_check':       ('.venv', None, [], ''),
     'mouse_direct_check':       ('.venv', 'cc', ['--cc', '<cc>'], 'compiles its checks with clang'),
     'cheats_vm_check':          ('.venv', 'cc', ['--cc', '<cc>'], 'compiles runtime/cheats.c into a harness with clang'),
+    'input_script_time_test':   ('.venv', 'cc', ['--cc', '<cc>'], 'checks script timing with the runtime parser'),
     'cheats_tab_check':         ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the Cheats tab into a harness with clang'),
     'mod_install_test':         ('.venv', 'cc', ['--cc', '<cc>'], 'compiles mod_zip.c and mod_install.c into a harness'),
     'crash_report_test':        ('.venv', 'cc', ['--cc', '<cc>'], 'compiles crash_explain.c and bug_report.c into a harness'),
