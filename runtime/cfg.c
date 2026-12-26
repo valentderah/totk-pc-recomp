@@ -438,6 +438,7 @@ static const char *const known[] = {
     "UB_OVERLAY_OUT",
     "UB_REUSE",
     "UPSCALER",
+    "UPSCALER_FXAA",
     "USNAP_FAST",
     "USNAP_WORKER",
     "VB_USED",
@@ -536,6 +537,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"DLAA_EFFECTS_AFTER", "display"},
     {"REFLEX", "display"},
     {"FXAA", "display"},
+    {"UPSCALER_FXAA", "display"},
     {"DEVICE_PROFILE", "display"},
     {"ASSUME_FOCUS", "display"},
     {"DISCORD_RPC", "discord"},
@@ -756,6 +758,7 @@ static const CfgMeta metas[] = {
     {"DLSS_CHAR_MASK", "65", "0|35|65|100", LIVE},
     {"REFLEX", "off", "off|auto|on|boost", RESTART},
     {"FXAA", "1", "0|1", LIVE},
+    {"UPSCALER_FXAA", "0", "0|1", LIVE},   // vk_dlaa.c scene_fxaa_copy
     {"LOD_STEADY", "0", "0|1", RESTART},   // sets steady
     {"ASPECT", "fit", "fit|stretch", LIVE},
     {"MOVIE_ASPECT", "keep", "keep|stretch", LIVE},

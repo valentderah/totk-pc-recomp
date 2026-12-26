@@ -471,9 +471,15 @@
 # Anti-Lag 2 (VK_AMD_anti_lag: Mesa RADV, AMD's Windows driver) on a GPU without Reflex. On a GPU with neither the
 # setting does nothing. Frames are held to the frame limit the pacer uses. Read at start.
 # reflex = off
-# The game's own FXAA after the post effects; with DLAA on it is not needed. Changes while the game runs take effect at
-# once.
+# The game's own FXAA after the post effects; with DLAA on it is not needed. 0 also turns off the one the game runs at the
+# scene's size when that is smaller than the output (render_scale = game or lower). Changes while the game runs take
+# effect at once.
 # fxaa = 1
+# That smaller FXAA while a scene upscaler (DLSS, FSR or XeSS) scales the picture: 0, the default, leaves it out, so the
+# upscaler gets the scene with its fine detail; stone and grass come out clearly sharper. 1 keeps it, for a softer
+# picture. No effect with the scene as large as the output or without a scene upscaler. Changes while the game runs take
+# effect at once.
+# upscaler_fxaa = 0
 
 # HDR output: hdr = 1 sends the picture as HDR10 (needs HDR on in Windows, "Use HDR", or a Wayland compositor with
 # colour management; without it the picture stays SDR). The game's tonemap keeps highlights up to hdr_peak_nits (your
