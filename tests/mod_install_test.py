@@ -13,6 +13,7 @@ Run with .venv: python tests/mod_install_test.py [--cc <clang.exe>]
 import argparse
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -208,7 +209,6 @@ def main():
         dmod.mkdir(parents=True)
         (dmod / 'hi.txt').write_text('hello', encoding='utf-8')
 
-        import struct
         z64 = struct.pack('<IQHHIIQQQQ', 0x06064B50, 44, 45, 45, 0, 0, 200000, 200000, 0, 0)
         loc = struct.pack('<IIQI', 0x07064B50, 0, 0, 1)
         eocd = struct.pack('<IHHHHIIH', 0x06054B50, 0, 0, 0xFFFF, 0xFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0)
