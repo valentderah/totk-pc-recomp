@@ -13,7 +13,6 @@
 
 extern "C" {
 #include "cfg.h"
-#include "fs.h"
 #include "input.h"
 #include "input_map.h"
 #include "save_profiles.h"
@@ -131,7 +130,7 @@ static void update_card(const updates::State &u, float scale) {
     if (opt_filter_active() || opt_count_only() || u.phase == updates::Idle) return;
     bool available = u.phase == updates::Available;
     bool busy = u.phase == updates::Downloading || u.phase == updates::Ready;
-    bool saving = available && fs_save_busy();
+    bool saving = available && menu_save_busy();
     char details[5120];
     if (available)
         snprintf(details, sizeof details, "%s\n\n%s%s%s", menu_text(UI_MENU_UPDATE_WARNING),

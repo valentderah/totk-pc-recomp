@@ -23,6 +23,7 @@ enum {
 
 // Shared state and helpers owned by menu.cpp
 extern bool g_modal;
+bool menu_save_busy(void);
 bool menu_installing(void);
 void menu_set_installing(bool on);
 void menu_go_to(int tab, const char *key);
