@@ -46,6 +46,7 @@ extern "C" {
 #include "input.h"
 #include "input_map.h"
 #include "input_wsys.h"
+#include "mod_settings.h"
 #include "mods.h"
 #include "perfmon.h"
 #include "platform/platform.h"
@@ -512,6 +513,12 @@ static int fonts_up(float scale) {
             if (const CheatInfo *ci = cheats_info(k); ci && ci->name) b.AddText(ci->name);
         for (int k = 0; k < mods_count(); k++)
             if (const ModInfo *mi = mods_at(k); mi) b.AddText(mi->name);
+        for (int k = 0; k < mod_settings_count(); k++) {   // the atlas follows the menu language
+            const ModSetting *s = mod_settings_at(k);
+            b.AddText(mod_setting_label(s, lang));
+            b.AddText(mod_setting_desc(s, lang));
+            for (int v = 0; !s->toggle && v < s->n; v++) b.AddText(mod_setting_name(s, v, lang));
+        }
         // Add amiibo filenames so they display correctly in the menu
         amiibo_collect_filenames(add_row_glyphs, &b);
         
@@ -849,6 +856,7 @@ void menu_open_restart_popup(bool rebuild, bool footer, bool profiles) {
     else g_open_restart = true;
 }
 
+void menu_mod_texts_changed(void) { g_font_lang[0] = 0; }   // font_stale
 void menu_request_reset_all(void) { g_open_reset_all = true; }
 
 static void reset_all(void) {

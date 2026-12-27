@@ -18,6 +18,7 @@ extern "C" {
 #include "cheats.h"
 #include "folder_pick.h"
 #include "mod_install.h"
+#include "mod_settings.h"
 #include "mods.h"
 #include "platform/platform.h"
 #include "ui_text.h"
@@ -202,7 +203,44 @@ static void on_source_picked(const char *path, void *ctx) {
 static void refresh_mods_list(void) {
     mods_rescan();
     mods_scan();
-    if (menu_mode() == MENU_CONFIG) mods_scan_romfs_conflicts();
+    if (menu_mode() != MENU_CONFIG) return;
+    mods_scan_romfs_conflicts();
+    mod_settings_list();
+    menu_mod_texts_changed();
+}
+
+// The settings mod m's plugin declares (mod_settings.c). In the game they act at once, so they show while the mod is
+// switched off for the next start too, and not when its plugin did not start.
+static void setting_rows(const ModInfo *m) {
+    if (m->plugin_off[0]) return;
+    for (int i = 0; i < mod_settings_count(); i++) {
+        const ModSetting *s = mod_settings_at(i);
+        if (s->mod != m->id) continue;
+        const char *lang = menu_text_lang(), *label = mod_setting_label(s, lang), *desc = mod_setting_desc(s, lang);
+        int to = s->now;
+        if (s->toggle) {
+            if (opt_toggle_text(s->key, label, desc, s->now != 0)) to = !s->now;
+        } else {
+            const char *mark = s->now == s->def ? nullptr : "";
+            int step = opt_text_row(s->key, label, mod_setting_name(s, s->now, lang), mark, desc, false, true);
+            to = step == 2 ? (s->now + 1) % s->n : s->now + step;   // A / click goes round, left / right stop at the ends
+        }
+        if (to == s->now || to < 0 || to >= s->n) continue;
+        mod_settings_set(i, to);
+        opt_save_soon();
+    }
+}
+
+// Whether the page lists only m's settings: they switch it off (has_disabled_state in its settings.ini), so a switch
+// for the mod would be a second one for the same thing. The mod gets its row after all while that has something to say:
+// the mod is off, does not work, or shares something with another mod, where the order counts; in --config, which
+// deletes mods under their rows; and in a search, which may be for the mod's name.
+static bool row_hidden(const ModInfo *m) {
+    if (menu_mode() == MENU_CONFIG || opt_filter_active()) return false;
+    if (!m->enabled || m->problem != MOD_OK || m->plugin_off[0] || !mod_settings_can_disable(m)) return false;
+    for (int c = 0; c < mods_conflict_count(); c++)
+        if (mods_conflict_at(c)->winner == m->id || mods_conflict_at(c)->loser == m->id) return false;
+    return true;
 }
 
 static int count_file_conflicts(void) {
@@ -293,6 +331,12 @@ void tab_mods_rows(float scale) {
     bool counting = opt_count_only() != 0;
     bool filtering = opt_filter_active() != 0;
     bool is_cfg = menu_mode() == MENU_CONFIG;
+    static bool relist;   // --config: a mod was switched last frame
+    if (relist) {
+        relist = false;
+        mod_settings_list();
+        menu_mod_texts_changed();
+    }
 
     bool busy = false;
     char status[512] = "";
@@ -388,8 +432,11 @@ void tab_mods_rows(float scale) {
     int n = mods_count();
     if (!n) opt_text(UI_MENU_MODS_NONE);
     const char *after = !is_cfg && mods_changed() ? menu_text(UI_MENU_AFTER_RESTART) : nullptr;
+    for (int i = 0; i < n; i++)   // first: below a mod with a row they would look like its settings
+        if (row_hidden(mods_at(i))) setting_rows(mods_at(i));
     for (int i = 0; i < n; i++) {
         const ModInfo *m = mods_at(i);
+        if (row_hidden(m)) continue;
         char id[32], label[384], tags[96], desc[4096];
         snprintf(id, sizeof id, "##mod%d", i);
         build_tags(m, tags, sizeof tags);
@@ -463,19 +510,27 @@ void tab_mods_rows(float scale) {
             if (*part && k >= 0 && k < (int)sizeof desc) k += snprintf(desc + k, sizeof desc - k, "\n\n%s", part);
         const char *note = m->enabled && m->problem != MOD_OK ? menu_text(UI_MENU_MODS_UNUSED) : after;
         int s = opt_text_row(id, label, menu_text(m->enabled ? UI_MENU_ON : UI_MENU_OFF), note, desc, !filtering);
+        const int step = s == 3 ? -1 : 1;   // a move goes to the next mod with a row
+        int to = i + step;
+        while (to >= 0 && to < n && row_hidden(mods_at(to))) to += step;
         if (s == 2 || s == -1 || s == 1) {
             mods_set_enabled(i, !m->enabled);
-            if (is_cfg) mods_scan_romfs_conflicts();
+            if (is_cfg) {
+                mods_scan_romfs_conflicts();
+                relist = true;
+            }
             opt_save_soon();
-        } else if (!filtering && ((s == 3 && i > 0) || (s == 4 && i + 1 < n))) {
-            int to = s == 3 ? i - 1 : i + 1;
-            mods_move(i, to - i);
+        } else if (!filtering && (s == 3 || s == 4) && to >= 0 && to < n) {
+            for (int j = i; j != to; j += step) mods_move(j, step);
             if (is_cfg) mods_scan_romfs_conflicts();
             snprintf(id, sizeof id, "##mod%d", to);
             opt_focus_key(id);
             opt_save_soon();
             continue;
         }
+        opt_indent(1);
+        setting_rows(m);
+        opt_indent(0);
         if (m->code[0] || m->unsupported) {
             char nid[32], nlabel[320];
             snprintf(nid, sizeof nid, "##modnc%d", i);

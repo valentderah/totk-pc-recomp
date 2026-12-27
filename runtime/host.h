@@ -227,6 +227,7 @@ int ldr_count(void);
 int ldr_plugins_gone(uint32_t *key);                       // layout plugins whose file is gone; mixes their paths into key
 const RtLoaded *ldr_module(int i);                         // order: main, subsdk0, sdk
 uint64_t ldr_symbol(const char *name);                     // exported definition, 0 if none
+uint64_t ldr_module_symbol(const RtLoaded *module, const char *name);   // the same, defined by this module only
 uint64_t ldr_plt_stub(const char *module, const char *name); // PLT stub whose GOT slot holds name, 0 if none
 const char *ldr_describe(uint64_t a, char *buf, int n);    // "main+0x1234 (symbol+0x10)", "host <name>", or the address;
                                                            // a mod plugin with its mod: "plugin0 (Zonai Fieldworks)+0x10"
@@ -437,6 +438,8 @@ void plugin_init_setup(void);                              // plugin_init.c: bef
 void plugin_init_run(Cpu *c, const RtLoaded *sdk);         // plugin_init.c: from the module-init callback; exits
 void plugins_setup(void);                                  // plugin_init.c: rt_boot, before ldr_load; nothing
                                                            // without a plugin in the build
+const char *plugins_module(uint32_t key);                  // plugin_init.c: the module ("plugin0") of the plugin whose
+                                                           // patch set is mod_<key> (ModInfo.plugin_keys), else NULL
 uint64_t plugins_import_caller(void);                      // plugin_init.c: the plugin's return address of the
                                                            // import call running on this thread, 0 outside one
 int plugins_start(Cpu *c, const RtLoaded *sdk);            // plugin_init.c: from the module-init callback, before

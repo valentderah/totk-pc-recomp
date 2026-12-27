@@ -801,6 +801,12 @@
 # Default: every cheat off.
 # cheat_0123abcd = 1
 
+[mod_settings]
+# One line per setting of the mods' code plugins that the player changed; the rows under a mod on the Mods tab of the
+# menu write them. modset_<name>, the name and its values being those of mods\<mod>\settings.ini (docs/mods.md).
+# Default: the mod's own.
+# modset_example = 1
+
 [diagnostics]
 # The console window with the log, as before the loading window. 0: a game run shows the loading window (a panel with
 # the start-up stage, its progress and the time left; Details shows the log) and closes the console Windows opened for

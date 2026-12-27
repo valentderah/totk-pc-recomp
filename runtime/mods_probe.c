@@ -6,6 +6,7 @@
 
 #include "cfg.h"
 #include "host.h"
+#include "mod_settings.h"
 #include "mods.h"
 #include "platform/platform.h"
 #include "restbl.h"
@@ -377,6 +378,121 @@ static void probe_without_code(const char *root) {
     remove_tree(root);
 }
 
+// The settings a mod's plugin declares (mod_settings.c): <mod>/settings.ini, their keys, and the plugin's words.
+//   P  a built plugin   four usable settings, one of them translated, and one bad section per rule
+//   Q  a built plugin   a setting whose name P has already
+//   R  no plugin        its file is not read
+static int32_t words[4];
+static uint64_t find_word(const ModInfo *m, const char *symbol) {
+    (void)m;
+    static const char *const names[] = {"totk_setting_p_on", "totk_setting_p_off", "totk_setting_p_speed",
+                                        "totk_setting_p_gone"};
+    for (int i = 0; i < 4; i++)
+        if (!strcmp(symbol, names[i])) return (uint64_t)(uintptr_t)&words[i];
+    return 0;
+}
+
+static void put_text(const char *root, const char *rel, const char *text) {
+    char p[2048];
+    put(root, rel);
+    snprintf(p, sizeof p, "%s/%s", root, rel);
+    plat_file_write(p, text, strlen(text));
+}
+
+static void probe_settings(const char *root) {
+    remove_tree(root);
+    plat_file_mkdir_p(root);
+    put(root, "P/exefs/subsdk9");
+    put(root, "Q/exefs/subsdk9");
+    put(root, "R/romfs/r.bin");
+    put_text(root, "P/settings.ini",
+             "\xEF\xBB\xBF# comment\r\nlabel = before any section\r\nhas_disabled_state = 1\r\n"
+             "[p_on]\r\ntype = toggle\r\ndefault = 1\r\nlabel = On = by default\r\nnew_key = ignored\r\n"
+             "[p_off]\ntype=toggle\ndefault=0\nlabel=Off\ndescription=Text\n"
+             "[p_speed]\ntype = choice\nvalues = -5 | 10|0x20\nnames = Slow | Normal |Fast\ndefault = 10\nlabel = Speed\n"
+             "label.de = Tempo\nnames.de = Langsam|Normal|Schnell\ndescription.ru = \xD0\x94\nother.de = ignored\n"
+             "[p_gone]\ntype = choice\nvalues = 1|2\nnames = One|Two\ndefault = 2\nlabel = Kept value is gone\n"
+             "[p_on]\ntype = toggle\ndefault = 0\nlabel = Twice\n"
+             "[P_UPPER]\ntype = toggle\ndefault = 0\nlabel = Bad name\n"
+             "[p_word]\ntype = toggle\ndefault = 0\nlabel = No word\n"
+             "[p_label]\ntype = toggle\ndefault = 0\n"
+             "[p_type]\ntype = slider\ndefault = 0\nlabel = Unknown type\n"
+             "[p_default]\ntype = choice\nvalues = 1|2\nnames = One|Two\ndefault = 3\nlabel = Bad default\n"
+             "[p_names]\ntype = choice\nvalues = 1|2|3\nnames = One|Two\ndefault = 1\nlabel = Too few names\n"
+             "[p_names_de]\ntype = choice\nvalues = 1|2\nnames = One|Two\nnames.de = Eins\ndefault = 1\nlabel = Too few\n"
+             "[p_many]\ntype = choice\nvalues = 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16\nnames = a\ndefault = 0\nlabel = Many\n"
+             "[p_last]\ntype = toggle\nlabel = No default");
+    put_text(root, "Q/settings.ini", "[p_off]\ntype = toggle\ndefault = 1\nlabel = Taken\nhas_disabled_state = 1\n");
+    put_text(root, "R/settings.ini", "[p_off]\ntype = toggle\ndefault = 1\nlabel = No plugin\n");
+    char status[256];
+    snprintf(status, sizeof status, "%08X\t%08X\tplugin\t-\tplugin0, 7 hooks\n%08X\t%08X\tplugin\t-\tplugin1, 1 hooks\n",
+             fnv("P/exefs/subsdk9", 15), fnv("probe", 5), fnv("Q/exefs/subsdk9", 15), fnv("probe", 5));
+    mods_probe_plugins(status, "");
+    cfg_set("TOTK_MODS_DIR", root);
+    cfg_set("TOTK_MODS_ORDER", "P|Q|R");
+    cfg_set("TOTK_MODS_DISABLED", "");
+    cfg_set("TOTK_MODSET_P_SPEED", "32");
+    cfg_set("TOTK_MODSET_P_GONE", "7");
+    mods_rescan();
+    mods_scan();
+    memset(words, 0x55, sizeof words);
+    mod_settings_load(find_word);
+    CHECK(mod_settings_count() == 4, "settings: the four usable ones, no bad section and no taken name");
+    CHECK(by_name("P") && mod_settings_can_disable(by_name("P")), "settings: a mod that its settings switch off");
+    CHECK(by_name("Q") && !mod_settings_can_disable(by_name("Q")), "settings: one that does not say so");
+    if (mod_settings_count() == 4) {
+        const ModSetting *on = mod_settings_at(0), *off = mod_settings_at(1), *speed = mod_settings_at(2),
+                         *gone = mod_settings_at(3);
+        CHECK(EQ(on->key, "TOTK_MODSET_P_ON") && EQ(mod_setting_label(on, "en"), "On = by default") && on->toggle && on->now == 1 &&
+              EQ(mod_setting_desc(on, "en"), "") && by_name("P") && on->mod == by_name("P")->id, "settings: a toggle, on by default");
+        CHECK(off->toggle && !off->now && EQ(mod_setting_desc(off, "en"), "Text"), "settings: a toggle, off by default");
+        CHECK(!speed->toggle && speed->n == 3 && speed->def == 1 && speed->now == 2 && EQ(mod_setting_name(speed, 0, "en"), "Slow") &&
+              EQ(mod_setting_name(speed, 2, "en"), "Fast"), "settings: a choice with the value of totk.ini");
+        CHECK(EQ(mod_setting_label(speed, "de"), "Tempo") && EQ(mod_setting_name(speed, 2, "de"), "Schnell") &&
+              EQ(mod_setting_desc(speed, "de"), "") && EQ(mod_setting_desc(speed, "ru"), "\xD0\x94") &&
+              EQ(mod_setting_label(speed, "ru"), "Speed") && EQ(mod_setting_name(speed, 0, "ru"), "Slow"),
+              "settings: texts of a language, and the setting's own where one is missing");
+        CHECK(gone->now == gone->def && gone->def == 1, "settings: a value the choice no longer has gives the default");
+        CHECK(words[0] == 1 && words[1] == 0 && words[2] == 32 && words[3] == 2, "settings: the words hold the values");
+        mod_settings_set(2, 0);
+        CHECK(words[2] == -5 && speed->now == 0 && EQ(cfg_get("TOTK_MODSET_P_SPEED"), "-5"),
+              "settings: a change reaches the word and totk.ini");
+        mod_settings_set(2, 3);
+        mod_settings_set(2, -1);
+        mod_settings_set(4, 0);
+        CHECK(words[2] == -5 && speed->now == 0, "settings: an index out of range changes nothing");
+    }
+    cfg_set("TOTK_MODS_DISABLED", "P");
+    mods_rescan();
+    mods_scan();
+    mod_settings_load(find_word);
+    CHECK(mod_settings_count() == 1 && by_name("Q") && mod_settings_at(0)->mod == by_name("Q")->id && words[1] == 1 &&
+          !(by_name("P") && mod_settings_can_disable(by_name("P"))),
+          "settings: a mod that is off has none, and its names are free");
+    cfg_set("TOTK_MODS_DISABLED", "");
+    cfg_set("TOTK_MODSET_P_SPEED", "32");
+    mods_rescan();
+    mods_scan();
+    memset(words, 0x55, sizeof words);
+    mod_settings_list();
+    const ModSetting *speed = NULL;
+    int at = 0;
+    for (int i = 0; i < mod_settings_count(); i++)
+        if (EQ(mod_settings_at(i)->key, "TOTK_MODSET_P_SPEED")) speed = mod_settings_at(at = i);
+    CHECK(speed && speed->now == 2, "settings: listed without the plugins, with the value of totk.ini");
+    mod_settings_set(at, 0);
+    CHECK(speed && speed->now == 0 && EQ(cfg_get("TOTK_MODSET_P_SPEED"), "-5") && words[2] == 0x55555555,
+          "settings: a change there reaches totk.ini and no word");
+    cfg_set("TOTK_MODSET_P_SPEED", "");
+    cfg_set("TOTK_MODSET_P_GONE", "");
+    cfg_set("TOTK_MODS_ORDER", "");
+    cfg_set("TOTK_MODS_DISABLED", "");
+    mods_probe_plugins(refused_plugins(), "");
+    mods_rescan();
+    mod_settings_load(find_word);
+    remove_tree(root);
+}
+
 // s ends in tail, either path separator matching either.
 static int ends_with(const char *s, const char *tail) {
     size_t n = strlen(s), t = strlen(tail);
@@ -469,6 +585,7 @@ int probe_mods(void) {
     probe_without_code(root);
     probe_code(root);
     probe_plugins(root);
+    probe_settings(root);
     mods_probe_plugins(NULL, NULL);
     printf("mods: %s\n", fails ? "FAIL" : "ok");
     int table = restbl_probe();

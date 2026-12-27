@@ -27,6 +27,7 @@ extern "C" {
 #include "input_sdl.h"
 void folder_pick_set_sdl_window(SDL_Window *win);
 #endif
+#include "mod_settings.h"
 #include "mods.h"
 #include "platform/platform.h"
 #include "ui/menu.h"
@@ -483,6 +484,7 @@ extern "C" int config_main(int argc, char **argv) {
     }
     mods_scan();
     mods_scan_romfs_conflicts();
+    mod_settings_list();
     SDL_SetHint(SDL_HINT_APP_ID, "totk-recomp");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_AUDIO)) {
         tell(NULL, "The settings window could not start.");

@@ -20,6 +20,7 @@
 #include "input.h"
 #include "gfx.h"
 #include "loadwin.h"
+#include "mod_settings.h"
 #include "mods.h"
 #include "nvn_api.h"
 #include "platform/platform.h"
@@ -389,6 +390,7 @@ void rt_boot(void) {
     ldr_load(rt_config()->exefs);
     rt_patches_init();
     mods_exefs_switch();   // after the patch sets' settings: an enabled mod's ExeFS patches on
+    mod_settings_init();   // the plugins' settings, before their inits run
     frame_step_init();
     gameplay_tweaks_init();
     res_init();

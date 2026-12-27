@@ -28,6 +28,7 @@ void menu_set_installing(bool on);
 void menu_go_to(int tab, const char *key);
 void menu_open_restart_popup(bool rebuild, bool footer = false, bool profiles = false);
 void menu_request_reset_all(void);
+void menu_mod_texts_changed(void);   // the mods' names or settings: their glyphs join the font atlas at the next frame
 const char *menu_present_name(const char *mode);
 const char *menu_present_note(void);
 int menu_gpu_count(void);

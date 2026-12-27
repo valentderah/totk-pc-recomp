@@ -175,6 +175,49 @@ the folder `sdcard` in the game's profile folder in its place.
 
 `plugin_trace = 1` in `totk.ini` logs the first call into each of a plugin's hooks (`plugins: hook entry ... reached`).
 
+### Settings of a plugin
+
+A mod with a code plugin can put settings under its row on the **Mods** tab. In the game a change acts at once, without
+a restart or a rebuild, and `totk.ini` keeps it under `[mod_settings]`. `totk-config` shows the same settings before the
+game starts, once the game has been built with the mod. For the mod's author it takes two things:
+
+1. The plugin exports a 32-bit variable `totk_setting_<name>` and reads it where the setting matters:
+
+   ```c
+   extern "C" __attribute__((visibility("default"), used)) volatile int totk_setting_keep_crouch = 1;
+   ```
+
+2. A file `settings.ini` (UTF-8) in the mod's folder, next to `exefs`, describes it:
+
+   ```ini
+   [keep_crouch]
+   type = toggle
+   default = 1
+   label = Keep crouch after camera
+   description = Link stays crouched when you close the camera.
+
+   [walk_speed]
+   type = choice
+   values = 80 | 100 | 120
+   names = Slow | Normal | Fast
+   default = 100
+   label = Walking speed
+   ```
+
+`label`, `description` and `names` can also be given in a menu language, as `label.de`, with the codes of `menu_lang`:
+`ru`, `pt-BR`, `zh-Hans`, `de`, `fr`, `es`, `it`, `nl`, `ja`, `ko` and `vi`. A text without a translation shows as
+written.
+
+When the settings of a mod can switch off all it does, put `has_disabled_state = 1` above the first section. The menu
+then lists only the settings, without a switch for the mod. The switch comes back while the mod is off, does not work
+or changes the same thing as another mod, and in a search. `totk-config` always shows it, with **Delete** under it.
+
+A name is up to 40 of `a`-`z`, `0`-`9` and `_`, and no two mods in use can share one, so start it with a word of your
+mod. The variable's initial value should be the `default`: where nothing reads the file, such as on a console, the
+plugin runs with it. The port writes the player's value into the variable before the plugin's start-up runs and at
+every change in the menu, while the game runs. Read it with one load each time you need it. A setting the port cannot
+use is left out, and the log says why (`mods: <mod>: setting [<name>] in settings.ini left out: ...`).
+
 ## Cheats
 
 A cheat file is part of a mod: `mods\<mod>\cheats\<build id>.txt`, switched cheat by cheat on the Cheats tab. Cheats

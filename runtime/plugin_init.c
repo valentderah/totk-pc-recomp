@@ -653,6 +653,19 @@ static void check_writes(int plugin, int first_alias, char *why, size_t cap) {
 }
 #endif
 
+const char *plugins_module(uint32_t key) {
+#if RT_PLUGIN_COUNT
+    char set[32];
+    snprintf(set, sizeof set, "mod_%08x", key);
+    for (int i = 0; i < RT_PLUGIN_COUNT; i++) {
+        const char *name = rt_patch_name(plugin_tab[i].set);
+        if (name && !strcmp(name, set)) return plugin_tab[i].module;
+    }
+#endif
+    (void)key;
+    return NULL;
+}
+
 int plugins_start(Cpu *c, const RtLoaded *sdk) {
 #if RT_PLUGIN_COUNT
     if (!play) return 0;

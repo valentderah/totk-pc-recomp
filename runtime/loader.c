@@ -266,6 +266,12 @@ static uint64_t find_symbol(const char *name, int *which) {
 
 uint64_t ldr_symbol(const char *name) { return find_symbol(name, NULL); }
 
+uint64_t ldr_module_symbol(const RtLoaded *module, const char *name) {
+    for (int i = 0; i < nmods; i++)
+        if (&mods[i].pub == module) return module_symbol(&mods[i], name);
+    return 0;
+}
+
 static const Mod *sort_mod;
 static int by_value(const void *a, const void *b) {
     uint64_t x = sort_mod->syms[*(const uint32_t *)a].value, y = sort_mod->syms[*(const uint32_t *)b].value;
