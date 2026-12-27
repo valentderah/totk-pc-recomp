@@ -1286,6 +1286,115 @@ static uint32_t *spirv_nan_minmax(const uint32_t *w, uint64_t n, uint64_t *out_n
     return o;
 }
 
+static uint64_t elide_isnan_mods, elide_isnan_ops;
+
+static int elide_tex_isnan_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        on = rt_knob("ELIDE_TEX_ISNAN", "0");
+        if (on) rt_log("vk_pipeline: texture-coord OpIsNan elision on (TOTK_ELIDE_TEX_ISNAN=1)");
+    }
+    return on;
+}
+
+// Rewrites OpSelect(is_nan_cond, fallback, orig) feeding only ImageSample/Fetch/Gather/Read/QueryLod coordinates into
+// OpCopyObject(orig) + 2x OpNop. Any non-coordinate consumer marks non_tex[id] so the guard stays intact.
+static uint32_t *spirv_elide_tex_isnan(const uint32_t *w, uint64_t n, uint64_t *out_n) {
+    if (!elide_tex_isnan_on() || n < 5 || w[0] != 0x07230203u) return NULL;
+    uint32_t bound = w[3];
+    if (!bound || bound > (1u << 20)) return NULL;
+    uint8_t *is_nan = calloc(bound, 1);
+    uint8_t *is_tex = calloc(bound, 1);
+    uint8_t *non_tex = calloc(bound, 1);
+    if (!is_nan || !is_tex || !non_tex) { free(is_nan), free(is_tex), free(non_tex); return NULL; }
+    uint64_t hits = 0;
+    for (uint64_t i = 5; i < n;) {
+        uint32_t op = w[i] & 0xffffu, len = w[i] >> 16;
+        if (!len || i + len > n) { free(is_nan), free(is_tex), free(non_tex); return NULL; }
+        if (op == 156 && len == 4 && w[i + 2] < bound) {
+            is_nan[w[i + 2]] = 1;   // OpIsNan
+            if (w[i + 3] < bound) non_tex[w[i + 3]] = 1;
+        } else if (op == 166 && len == 5 && w[i + 2] < bound && w[i + 3] < bound && w[i + 4] < bound) {
+            if (is_nan[w[i + 3]] && is_nan[w[i + 4]]) is_nan[w[i + 2]] = 1;   // OpLogicalOr of is_nan
+            non_tex[w[i + 3]] = 1;
+            non_tex[w[i + 4]] = 1;
+        } else if ((op >= 87 && op <= 98) || op == 106) {
+            if (len >= 4 && w[i + 3] < bound) non_tex[w[i + 3]] = 1;   // SampledImage/Image
+            if (len >= 5 && w[i + 4] < bound) is_tex[w[i + 4]] = 1;    // Coordinate only
+            uint32_t mask_idx = (op == 89 || op == 90 || op == 93 || op == 94 || op == 97) ? 6u : 5u;
+            if (mask_idx == 6u && len >= 6 && w[i + 5] < bound) non_tex[w[i + 5]] = 1;   // Dref
+            for (uint32_t j = mask_idx + 1u; j < len; j++)   // skip ImageOperands literal mask at mask_idx
+                if (w[i + j] < bound) non_tex[w[i + j]] = 1;
+        } else if (op == 99) {   // OpImageWrite: Image, Coordinate, Texel, [ImageOperands literal, ...]
+            for (uint32_t j = 1; j < 4u && j < len; j++)
+                if (w[i + j] < bound) non_tex[w[i + j]] = 1;
+            for (uint32_t j = 5u; j < len; j++)
+                if (w[i + j] < bound) non_tex[w[i + j]] = 1;
+        } else if (op == 12) {   // OpExtInst: skip literal instruction number at w[i+4]
+            for (uint32_t j = 5u; j < len; j++)
+                if (w[i + j] < bound) non_tex[w[i + j]] = 1;
+        } else if (op == 79) {   // OpVectorShuffle: skip literal component indices
+            for (uint32_t j = 3u; j < 5u && j < len; j++)
+                if (w[i + j] < bound) non_tex[w[i + j]] = 1;
+        } else if (op == 81) {   // OpCompositeExtract: skip literal indices
+            if (len >= 4 && w[i + 3] < bound) non_tex[w[i + 3]] = 1;
+        } else if (op == 82) {   // OpCompositeInsert: skip literal indices
+            for (uint32_t j = 3u; j < 5u && j < len; j++)
+                if (w[i + j] < bound) non_tex[w[i + j]] = 1;
+        } else if (op == 61) {   // OpLoad: skip MemoryAccess literal
+            if (len >= 4 && w[i + 3] < bound) non_tex[w[i + 3]] = 1;
+        } else if (op == 62) {   // OpStore: skip MemoryAccess literal
+            for (uint32_t j = 1u; j < 3u && j < len; j++)
+                if (w[i + j] < bound) non_tex[w[i + j]] = 1;
+        } else if (op == 65 || op == 66) {   // OpAccessChain / OpInBoundsAccessChain
+            for (uint32_t j = 3u; j < len; j++)
+                if (w[i + j] < bound) non_tex[w[i + j]] = 1;
+        } else if (op == 245) {   // OpPhi: value IDs at odd offsets starting at 3
+            for (uint32_t j = 3u; j < len; j += 2u)
+                if (w[i + j] < bound) non_tex[w[i + j]] = 1;
+        } else if (op == 250 || op == 251 || op == 254) {   // BranchConditional / Switch / ReturnValue
+            if (len >= 2 && w[i + 1] < bound) non_tex[w[i + 1]] = 1;
+        } else if (op >= 77 && op <= 207 && !(op >= 100 && op <= 108)) {
+            for (uint32_t j = 3u; j < len; j++)
+                if (w[i + j] < bound) non_tex[w[i + j]] = 1;
+        }
+        i += len;
+    }
+    for (uint64_t i = 5; i < n;) {
+        uint32_t op = w[i] & 0xffffu, len = w[i] >> 16;
+        if (op == 169 && len == 6 && w[i + 2] < bound && w[i + 3] < bound && w[i + 5] < bound &&
+            is_nan[w[i + 3]] && is_tex[w[i + 2]] && !non_tex[w[i + 2]])
+            hits++;
+        i += len;
+    }
+    if (!hits) { free(is_nan), free(is_tex), free(non_tex); return NULL; }
+    uint32_t *o = malloc((size_t)n * sizeof *o);
+    if (!o) { free(is_nan), free(is_tex), free(non_tex); return NULL; }
+    memcpy(o, w, (size_t)n * sizeof *o);
+    for (uint64_t i = 5; i < n;) {
+        uint32_t op = o[i] & 0xffffu, len = o[i] >> 16;
+        if (op == 169 && len == 6 && o[i + 2] < bound && o[i + 3] < bound && o[i + 5] < bound &&
+            is_nan[o[i + 3]] && is_tex[o[i + 2]] && !non_tex[o[i + 2]]) {
+            uint32_t rty = o[i + 1], rid = o[i + 2], orig = o[i + 5];
+            o[i + 0] = (4u << 16) | 83u;   // OpCopyObject
+            o[i + 1] = rty;
+            o[i + 2] = rid;
+            o[i + 3] = orig;
+            o[i + 4] = (1u << 16) | 0u;    // OpNop
+            o[i + 5] = (1u << 16) | 0u;    // OpNop
+        }
+        i += len;
+    }
+    free(is_nan), free(is_tex), free(non_tex);
+    uint64_t m = __atomic_add_fetch(&elide_isnan_mods, 1, __ATOMIC_RELAXED);
+    uint64_t ops = __atomic_add_fetch(&elide_isnan_ops, hits, __ATOMIC_RELAXED);
+    if (!(m & (m - 1)))
+        rt_log("vk_pipeline: spirv_elide_tex_isnan patched %llu ops across %llu shader modules",
+               (unsigned long long)ops, (unsigned long long)m);
+    *out_n = n;
+    return o;
+}
+
 static VkShaderModule make_module(const uint32_t *w, uint64_t words) {
     uint64_t fixed_n = 0;
     uint32_t *fixed = spirv_fixup(w, words, &fixed_n);
@@ -1296,6 +1405,9 @@ static VkShaderModule make_module(const uint32_t *w, uint64_t words) {
     uint64_t nan_n = 0;
     uint32_t *nan_fixed = spirv_nan_minmax(w, words, &nan_n);
     if (nan_fixed) free(fixed), fixed = nan_fixed, w = nan_fixed, words = nan_n;
+    uint64_t ei_n = 0;
+    uint32_t *ei_fixed = spirv_elide_tex_isnan(w, words, &ei_n);
+    if (ei_fixed) free(fixed), fixed = ei_fixed, w = ei_fixed, words = ei_n;
     uint64_t marked_n = 0;
     uint32_t *marked = spirv_mark(w, words, &marked_n);
     if (marked) free(fixed), fixed = marked, w = marked, words = marked_n;

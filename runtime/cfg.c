@@ -145,6 +145,7 @@ static const char *const known[] = {
     "DUMP_LOG",
     "DYNAMIC_RES",
     "DYN_DELTA",
+    "ELIDE_TEX_ISNAN",
     "EXEFS",
     "EXIT_BUTTONS",
     "FEEDBACK",
@@ -264,6 +265,7 @@ static const char *const known[] = {
     "MIRROR_GAP",
     "MIRROR_LAZY",
     "MIRROR_RETRY_PACE",
+    "MIRROR_SPARSE",
     "MIRROR_STG_POOL",
     "MODS_DIR",
     "MODS_DISABLED",
@@ -674,6 +676,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"MEMORY", "performance"},
     {"MIRROR_LAZY", "performance"},
     {"CUBEMAP_DIV", "performance"},
+    {"ELIDE_TEX_ISNAN", "performance"},
     {"TEX_ALIAS", "performance"},
     {"TEX_VRAM_PRESSURE", "performance"},
     {"TEX_RELEASED_MIB", "performance"},
@@ -947,6 +950,7 @@ static const CfgMeta metas[] = {
     // vk_memory.c lazy granules: 1 copies only the 64 KiB granules of a mirror the replay uses; count and poison test it
     {"MIRROR_LAZY", "0", "0|1|count|poison", RESTART},
     {"CUBEMAP_DIV", "0", "0|1|ab", RESTART},   // frame_rate.c: throttle 1.4.3 cubemap/IBL probe updates to 30 Hz
+    {"ELIDE_TEX_ISNAN", "0", "0|1", RESTART},   // vk_pipeline.c spirv_elide_tex_isnan
     {"TEX_ALIAS", "1", "0|1", RESTART},
     {"TEX_VRAM_PRESSURE", "90", "0..100", RESTART},
     {"TEX_RELEASED_MIB", "256", "0..65536", RESTART},
