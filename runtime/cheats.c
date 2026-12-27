@@ -645,7 +645,11 @@ void cheats_init(void) {
         char *t = (char *)malloc(tn);
         if (!t) rt_fatal("cheats: out of memory");
         t[0] = 0;
-        for (int k = 0; k < c->n; k++) tl += (size_t)snprintf(t + tl, tn - tl, k ? " %08X" : "%08X", c->words[k]);
+        for (int k = 0; k < c->n; k++) {
+            int w = snprintf(t + tl, tn - tl, k ? " %08X" : "%08X", c->words[k]);
+            if (w < 0 || (size_t)w >= tn - tl) { tl = tn - 1; break; }
+            tl += (size_t)w;
+        }
         c->content = fnv(t, tl);
         snprintf(content, sizeof content, "%08X", c->content);
         free(t);

@@ -17,13 +17,14 @@
 #include <windows.h>
 #include <dwmapi.h>
 
+#include "bug_report.h"
 #include "host.h"
 #include "loadwin.h"
 #include "platform/platform.h"
 #include "ui_text.h"
 
-enum { PANEL_W = 600, PANEL_H = 376, LOG_H = 300, PAD = 28, BTN_W = 150, BTN_H = 32, BTN_Y = 324 };
-enum { ID_DETAILS = 101, ID_COPY, ID_CLOSE, ID_LOG };
+enum { PANEL_W = 600, PANEL_H = 376, LOG_H = 300, PAD = 28, BTN_W = 150, REPORT_W = 172, BTN_H = 32, BTN_Y = 324 };
+enum { ID_DETAILS = 101, ID_COPY, ID_CLOSE, ID_LOG, ID_REPORT };
 enum { WM_LW_CLOSE = WM_APP + 1, WM_LW_FATAL };
 enum { TIMER_ID = 1, TIMER_MS = 33 };
 
@@ -40,10 +41,10 @@ enum { TIMER_ID = 1, TIMER_MS = 33 };
 #define C_FAIL RGB(222, 128, 100)
 
 static struct {
-    HWND hwnd, details, copy, close, log;
+    HWND hwnd, details, copy, report, close, log;
     DWORD thread_id;
     PlatEvent ready, gone;
-    int ok, background, expanded, by_player, copied_ticks;
+    int ok, background, expanded, by_player, copied_ticks, report_ticks, report_ok;
     UINT dpi;
     unsigned ticks;
     double last_s;      // the last tick, seconds
@@ -358,14 +359,12 @@ static void paint(HDC dc, RECT cr, uint32_t *px) {
     snprintf(line, sizeof line, menu_text(UI_LW_VERSION), rt_port_version, game);
     draw_u8(dc, line, (RECT){0, S(157), w, S(177)}, DT_CENTER | DT_SINGLELINE | DT_VCENTER, G.f_ver, C_DIM);
 
-    if (v->failed) {   // a heading, the reason in place of the hearts, what to do under it
-        draw_u8(dc, menu_text(UI_LW_FAILED), (RECT){S(PAD), S(188), w - S(PAD), S(220)},
+    if (v->failed) {   // a heading and advice in place of the hearts
+        draw_u8(dc, v->head[0] ? v->head : menu_text(UI_LW_FAILED), (RECT){S(PAD), S(186), w - S(PAD), S(218)},
                 DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS, G.f_stage, C_FAIL);
-        draw_u8(dc, v->why[0] ? v->why : menu_text(UI_LW_FAILED_HINT), (RECT){S(PAD), S(226), w - S(PAD), S(282)},
+        const char *body = v->advice[0] ? v->advice : (v->why[0] ? v->why : menu_text(UI_LW_FAILED_HINT));
+        draw_u8(dc, body, (RECT){S(PAD), S(222), w - S(PAD), S(316)},
                 DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS, G.f_body, C_TEXT);
-        if (v->why[0])
-            draw_u8(dc, menu_text(UI_LW_FAILED_HINT), (RECT){S(PAD), S(284), w - S(PAD), S(316)},
-                    DT_LEFT | DT_WORDBREAK, G.f_small, C_DIM);
     }
 
     // Under the hearts, centred: the stage, its counts and the time left in one line parted by dots; under it the
@@ -404,7 +403,7 @@ static void paint(HDC dc, RECT cr, uint32_t *px) {
         game_text(v->game_left_s, a, sizeof a);
         snprintf(line + n, sizeof line - n, "  \xc2\xb7  %s", a);
     }
-    int right = w - S(PAD) - S(BTN_W) - S(12);
+    int right = w - S(PAD) - S(BTN_W) - S(12) - (v->failed ? S(REPORT_W) + S(10) : 0);
     draw_u8(dc, line, (RECT){S(PAD), S(BTN_Y), right, S(BTN_Y + BTN_H)},
             DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS, G.f_small, C_DIM);
     frame(dc, cr, C_EDGE);
@@ -431,6 +430,9 @@ static void draw_button(const DRAWITEMSTRUCT *d) {
     if (d->CtlID == ID_DETAILS)
         snprintf(text, sizeof text, "%s %s", menu_text(G.expanded ? UI_LW_HIDE : UI_LW_DETAILS),
                  G.expanded ? "\xe2\x96\xb4" : "\xe2\x96\xbe");   // U+25B4, U+25BE
+    else if (d->CtlID == ID_REPORT)
+        snprintf(text, sizeof text, "%s",
+                 menu_text(G.report_ticks ? (G.report_ok ? UI_LW_REPORT_SAVED : UI_MENU_ACTION_FAILED) : UI_LW_REPORT));
     else snprintf(text, sizeof text, "%s", menu_text(G.copied_ticks ? UI_LW_COPIED : UI_LW_COPY));
     draw_u8(dc, text, r, DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS, G.f_btn, C_TEXT);
 }
@@ -453,12 +455,15 @@ static void lay_out(void) {
     SetWindowPos(G.hwnd, NULL, wr.left, top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
     SetWindowPos(G.close, NULL, w - S(40), S(8), S(32), S(32), SWP_NOZORDER | SWP_NOACTIVATE);
     SetWindowPos(G.details, NULL, w - S(PAD) - S(BTN_W), S(BTN_Y), S(BTN_W), S(BTN_H), SWP_NOZORDER | SWP_NOACTIVATE);
+    SetWindowPos(G.report, NULL, w - S(PAD) - S(BTN_W) - S(10) - S(REPORT_W), S(BTN_Y), S(REPORT_W), S(BTN_H),
+                 SWP_NOZORDER | SWP_NOACTIVATE | (G.v.failed ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
     SetWindowPos(G.copy, NULL, w - S(PAD) - S(BTN_W), S(PANEL_H) + S(LOG_H) + S(12), S(BTN_W), S(BTN_H),
                  SWP_NOZORDER | SWP_NOACTIVATE | (G.expanded ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
     SetWindowPos(G.log, NULL, S(PAD), S(PANEL_H), w - 2 * S(PAD), S(LOG_H), SWP_NOZORDER | SWP_NOACTIVATE |
                  (G.expanded ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
     InvalidateRect(G.hwnd, NULL, FALSE);
     InvalidateRect(G.details, NULL, FALSE);
+    if (G.v.failed) InvalidateRect(G.report, NULL, FALSE);
 }
 
 static void set_expanded(int on) {
@@ -576,6 +581,7 @@ static void tick(void) {
     if (dt > 0.25) dt = 0.25;
     int read = G.ticks++ % 2 == 0;
     if (G.copied_ticks && !--G.copied_ticks) InvalidateRect(G.copy, NULL, FALSE);
+    if (G.report_ticks && !--G.report_ticks) InvalidateRect(G.report, NULL, FALSE);
     G.age += dt;
     if (G.finale >= 0) {
         G.finale += dt;
@@ -632,6 +638,18 @@ static LRESULT CALLBACK panel_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_COMMAND:
         if (LOWORD(w) == ID_DETAILS) set_expanded(!G.expanded);
         else if (LOWORD(w) == ID_COPY) log_copy();
+        else if (LOWORD(w) == ID_REPORT) {
+            char zpath[1280];
+            int ok = bug_report_create(G.v.head, G.v.why, zpath, sizeof zpath);
+            if (ok) {
+                char *s1 = strrchr(zpath, '/'), *s2 = strrchr(zpath, '\\');
+                char *sep = s1 && s2 ? (s1 > s2 ? s1 : s2) : (s1 ? s1 : s2);
+                if (sep) { *sep = 0; plat_open_folder(zpath); }
+            }
+            G.report_ok = ok;
+            G.report_ticks = 90;
+            InvalidateRect(G.report, NULL, FALSE);
+        }
         else if (LOWORD(w) == ID_CLOSE) PostMessageW(h, WM_CLOSE, 0, 0);
         return 0;
     case WM_DRAWITEM:
@@ -673,6 +691,7 @@ static LRESULT CALLBACK panel_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         lw_view(&G.v);
         tick();
+        lay_out();
         set_expanded(1);
         ShowWindow(h, IsIconic(h) ? SW_RESTORE : SW_SHOW);
         SetForegroundWindow(h);
@@ -705,6 +724,11 @@ static void dark_scrollbars(HWND h) {
 
 static void panel_main(void *arg) {
     (void)arg;
+    // Reset per-run state while keeping synchronization events and background mode intact for reopening on in-game crashes
+    PlatEvent ready = G.ready, gone = G.gone;
+    int bg = G.background;
+    memset(&G, 0, sizeof G);
+    G.ready = ready, G.gone = gone, G.background = bg;
     G.thread_id = GetCurrentThreadId();
     G.finale = -1, G.swept = -1;
     HINSTANCE inst = GetModuleHandleW(NULL);
@@ -740,6 +764,7 @@ static void panel_main(void *arg) {
     DwmSetWindowAttribute(G.hwnd, 34, &edge, sizeof edge);       // DWMWA_BORDER_COLOR
     G.close = child(L"BUTTON", WS_VISIBLE | BS_OWNERDRAW, ID_CLOSE);
     G.details = child(L"BUTTON", WS_VISIBLE | BS_OWNERDRAW, ID_DETAILS);
+    G.report = child(L"BUTTON", BS_OWNERDRAW, ID_REPORT);
     G.copy = child(L"BUTTON", BS_OWNERDRAW, ID_COPY);
     G.log = child(L"EDIT", WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | ES_NOHIDESEL, ID_LOG);
     SendMessageW(G.log, EM_SETLIMITTEXT, 0, 0);
@@ -748,6 +773,12 @@ static void panel_main(void *arg) {
     dark_scrollbars(G.log);
     G.edit_proc = (WNDPROC)SetWindowLongPtrW(G.log, GWLP_WNDPROC, (LONG_PTR)log_proc);
     lw_view(&G.v);
+    if (G.v.failed) {
+        size_t n = 0;
+        char *t = lw_log_take(&n);
+        if (t) log_append(t, n), free(t);
+        G.expanded = 1;
+    }
     lay_out();
     if (G.background) {
         SetWindowPos(G.hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);

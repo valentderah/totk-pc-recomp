@@ -1217,6 +1217,7 @@ static int checkpoint(void) {
         t->dg_lr = t->cur->x[30];
     }
     int better = t->cur_core >= 0 && core_better_waiter(t, t->cur_core);
+    int gave = 0;
     if (better && ap_disabled(t)) {   // preemption disabled: the switch comes at SVC 0x36
         ap_tlr(t)[1] = 1;
         t->preempt = 0;
@@ -1224,6 +1225,7 @@ static int checkpoint(void) {
     } else if (better) {
         core_put(t);   // clears preempt (after the sched trace reads it)
         core_take(t);
+        gave = 1;
     } else {
         t->preempt = 0;
         t->pre_since = 0;
@@ -1232,7 +1234,7 @@ static int checkpoint(void) {
         g_pre_stale++;
     }
     unlock();
-    return better;
+    return gave;
 }
 
 void kern_checkpoint(void) { checkpoint(); }
@@ -1520,8 +1522,11 @@ void kern_sched_report(uint64_t frame) {
         Row *r = &rows[i];
         char d[128], s[256];
         int o = 0;
-        for (int k = S_RUN; k < S_N; k++)
-            o += snprintf(s + o, sizeof s - o, " %s %.0f%%", s_name[k], 100.0 * r->ns[k] / span);
+        for (int k = S_RUN; k < S_N; k++) {
+            int w = snprintf(s + o, sizeof s - (size_t)o, " %s %.0f%%", s_name[k], 100.0 * r->ns[k] / span);
+            if (w < 0 || (size_t)w >= sizeof s - (size_t)o) { o = (int)sizeof s - 1; break; }
+            o += w;
+        }
         ldr_describe(r->entry, d, sizeof d);
         rt_log("sched: %s%#x p%d m%llx%s cpu %.0f%% blocks %llu preempted %llu (%s)", r->render ? "render " : "",
                r->h, r->prio, (unsigned long long)r->mask, s, 100.0 * r->cpu / span, (unsigned long long)r->nblk,

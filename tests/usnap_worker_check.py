@@ -127,7 +127,7 @@ def main():
     platform = ROOT / "runtime/platform"
     win = sys.platform == "win32"
     flags = ["-D_WIN32_WINNT=0x0A00", "-Wl,--gc-sections", "-lwinmm", "-lpdh", "-lbcrypt",
-             "-lole32", "-lshell32", "-lrstrtmgr", "-luser32", "-luuid"] if win else ["-pthread", "-ldl", "-lm"]
+             "-lole32", "-lshell32", "-lrstrtmgr", "-luser32", "-luuid"] if win else ["-Wl,--gc-sections", "-pthread", "-ldl", "-lm"]
     (ROOT / "build").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT / "build", prefix="snapshot-") as tmp:
         source, exe = Path(tmp) / "test.c", Path(tmp) / "test.exe"

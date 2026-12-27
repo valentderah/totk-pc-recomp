@@ -29,10 +29,13 @@
 #include <string.h>
 
 #include "cfg.h"
+#include "config_app.h"
+#include "crash_explain.h"
 #include "fs.h"
 #include "host.h"
 #include "layout.h"
 #include "loadwin.h"
+#include "mods.h"
 #include "platform/platform.h"
 #include "prompts_diamond.h"
 #include "save_profiles.h"
@@ -482,10 +485,27 @@ static void crash_handler(const PlatCrash *x) {
                     (unsigned long long)crash_other.addr);
         rt_log_raw("\n", 1);
     }
+    int emods = 0;
+    for (int i = 0; i < mods_count(); i++) {
+        const ModInfo *m = mods_at(i);
+        if (m && m->enabled) emods++;
+    }
+    CrashInfo ci = {
+        .fatal_msg = crash_line,
+        .fault_what = x->what,
+        .fault_module = x->module,
+        .cxx_type = x->cxx_type,
+        .commit_used_mb = used,
+        .commit_limit_mb = limit,
+        .enabled_mods = emods,
+    };
+    char head[192], advice[640];
+    crash_explain_text(&ci, head, sizeof head, advice, sizeof advice);
+    rt_log("[crash] %s", head);
     crash_line_log();
     fflush(stderr);
     __atomic_store_n(&done, 1, __ATOMIC_RELEASE);
-    lw_fatal(NULL);   // a crash before the game window: the loading window shows it until the player closes it
+    lw_fatal_explained(head, advice, crash_line);
     plat_exit(71);
 }
 
@@ -750,7 +770,31 @@ static void portable_paths(RtConfig *c, char *exe, size_t cap) {
     c->profile = portable_path(exe, "TOTK_PROFILE_DIR", "profile", NULL, pp_profile, sizeof pp_profile, c->profile);
 }
 
+int config_prepare_paths(int argc, char **argv) {
+    cfg = (RtConfig){.exefs = rt_default_exefs, .romfs = rt_default_romfs, .profile = rt_default_profile,
+                     .gpu = cfg_get("TOTK_GPU")};
+    char exe[PLAT_PATH_MAX * 2];
+    portable_paths(&cfg, exe, sizeof exe);
+    int profile_arg = 0;
+    for (int i = 1; i < argc; i++) {
+        const char **path = !strcmp(argv[i], "--exefs") ? &cfg.exefs : !strcmp(argv[i], "--romfs") ? &cfg.romfs
+                          : !strcmp(argv[i], "--profile") ? &cfg.profile : NULL;
+        if (!path) continue;
+        if (++i == argc) {
+            fprintf(stderr, "usage: %s --config [--tab NAME] [--exefs DIR] [--romfs DIR] [--profile DIR]\n",
+                    argc ? argv[0] : "totk");
+            return 2;
+        }
+        if (path == &cfg.profile) profile_arg = 1;
+        *path = argv[i];
+    }
+    if (!profile_arg && cfg.profile == pp_profile) save_profiles_init(exe);
+    return 0;
+}
+
 int main(int argc, char **argv) {
+    for (int i = 1; i < argc; i++)
+        if (!strcmp(argv[i], "--config")) return config_main(argc, argv);   // no guest memory: the settings window
     mem_init();   // first: claim the guest address space before anything else can land there; reads totk.ini
     // The build that wrote the log, at its top: an attached log from another install or version shows at a glance.
     rt_log("version: TotK Recomp %s, game %d.%d.%d", rt_port_version, rt_game_version / 100, rt_game_version / 10 % 10,

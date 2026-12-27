@@ -99,14 +99,14 @@ def native_check(work, table, source=None, cflags='-march=x86-64-v3'):
     (work / 'patches.h').write_text(defs, encoding='utf-8')
     origin = source or ROOT / 'runtime' / 'freecam.c'
     (work / 'freecam_source.h').write_text('#include "' + origin.as_posix() + '"' + nl, encoding='utf-8')
-    for version in (110, 121, 143, 100, 144):
+    for version in (110, 111, 121, 143, 100, 144):
         exe = work / ('native-%d' % version + ('.exe' if os.name == 'nt' else ''))
         subprocess.run([compiler(), '-std=gnu11', '-O1', '-UNDEBUG', *cflags.split(), '-DTEST_VERSION=%d' % version,
                         '-I', str(work), '-I', str(ROOT / 'runtime'), str(ROOT / 'tests' / 'freecam_contract.c'),
                         str(ROOT / 'runtime' / 'patches.c'),
                         '-o', str(exe)] + ([] if os.name == 'nt' else ['-lm']), check=True)
         subprocess.run([str(exe)], check=True)
-    print('v110 freecam: 5 native version gates and default/off/on settings passed')
+    print('v110 freecam: 6 native version gates and default/off/on settings passed')
 
 
 def diff_check(work, table, cflags):

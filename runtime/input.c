@@ -208,6 +208,24 @@ static const char world_marker[] = "# TOTK_INPUT_RECORD world clock started";
 static int32_t script_mouse[2];      // one-shot raw counts, consumed by the camera hook; under lock
 static int32_t script_wheel;         // one-shot wheel notches, taken with the real ones (wheel_stick); under lock
 
+// Round ticks or world milliseconds before converting. UINT64_MAX itself rounds to 2^64 as a double.
+static int script_time(double value, double unit, uint64_t *out) {
+    double rounded = value * unit + 0.5;
+    if (!(rounded >= 0 && rounded < 0x1p64)) return 0;
+    *out = (uint64_t)rounded;
+    return 1;
+}
+
+// Parse in a wider type before narrowing. A long is only 32 bits on Windows.
+static int script_int(char **cursor, int32_t *out) {
+    char *end;
+    long long value = strtoll(*cursor, &end, 10);
+    if (end == *cursor || value < INT32_MIN || value > INT32_MAX) return 0;
+    *cursor = end;
+    *out = (int32_t)value;
+    return 1;
+}
+
 static void script_load(void) {
     script_state = 1;
     const char *path = cfg_get("TOTK_INPUT_SCRIPT");
@@ -231,29 +249,40 @@ static void script_load(void) {
         if (sscanf(line + timed, "%lf %31s%n", &at, name, &off) < 2 || at < 0) continue;
         off += timed;
         double unit = timed ? 1000.0 : 1.0;   // ms to us, or presents
-        ScriptEv e = {.at = (uint64_t)(at * unit + 0.5), .hold = timed ? 66667 : 4, .bit = -1, .timed = timed};
-        long a, b;
-        double c;
+        ScriptEv e = {.hold = timed ? 66667 : 4, .bit = -1, .timed = timed};
+        if (!script_time(at, unit, &e.at)) {
+            rt_log("input: script line %d: invalid event time", ln);
+            continue;
+        }
+        char *args = line + off;
+        double c = 0;
         if (!strcmp(name, "QUICKSAVE") || !strcmp(name, "QUICKLOAD")) {
             e.stick = name[5] == 'S' ? 5 : 6, e.hold = 1;   // once, as quicksave's keys
             snprintf(e.text, sizeof e.text, "%s", name);
         } else if (!strcmp(name, "WHEEL")) {
-            if (sscanf(line + off, "%ld", &a) != 1) { rt_log("input: script line %d: WHEEL needs notches", ln); continue; }
-            e.stick = 4, e.x = (int32_t)a, e.hold = 1;   // one turn, never held
+            if (!script_int(&args, &e.x)) { rt_log("input: script line %d: WHEEL needs notches", ln); continue; }
+            e.stick = 4, e.hold = 1;   // one turn, never held
             snprintf(e.text, sizeof e.text, "WHEEL %d", e.x);
         } else if (!strcmp(name, "MOUSE") || !strcmp(name, "LSTICK") || !strcmp(name, "RSTICK")) {
-            int n = sscanf(line + off, "%ld %ld %lf", &a, &b, &c);
-            if (n < 2) { rt_log("input: script line %d: %s needs x y [hold]", ln, name); continue; }
-            e.stick = name[0] == 'M' ? 3 : name[0] == 'L' ? 1 : 2; e.x = (int32_t)a; e.y = (int32_t)b;
+            e.stick = name[0] == 'M' ? 3 : name[0] == 'L' ? 1 : 2;
+            if (!script_int(&args, &e.x) || !script_int(&args, &e.y) ||
+                (e.stick != 3 && (e.x < -STICK_MAX || e.x > STICK_MAX || e.y < -STICK_MAX || e.y > STICK_MAX))) {
+                rt_log("input: script line %d: invalid %s coordinates", ln, name);
+                continue;
+            }
+            sscanf(args, "%lf", &c);
             if (e.stick == 3) e.hold = 1;   // a displacement, never a held speed
-            if (n >= 3 && c > 0) e.hold = (uint64_t)(c * unit + 0.5);
             snprintf(e.text, sizeof e.text, "%s %d %d", name, e.x, e.y);
         } else {
             for (size_t i = 0; i < sizeof script_buttons / sizeof *script_buttons; i++)
                 if (!strcmp(name, script_buttons[i].name)) e.bit = script_buttons[i].bit;
             if (e.bit < 0) { rt_log("input: script line %d: unknown button %s", ln, name); continue; }
-            if (sscanf(line + off, "%lf", &c) == 1 && c > 0) e.hold = (uint64_t)(c * unit + 0.5);
+            sscanf(args, "%lf", &c);
             snprintf(e.text, sizeof e.text, "%s", name);
+        }
+        if (!isfinite(c) || (c > 0 && !script_time(c, unit, &e.hold)) || e.hold > UINT64_MAX - e.at) {
+            rt_log("input: script line %d: invalid event duration", ln);
+            continue;
         }
         if (script_n == cap) {
             cap = cap ? cap * 2 : 32;
@@ -301,7 +330,7 @@ static void script_apply(uint64_t *b, int32_t sl[2], int32_t sr[2]) {
 }
 
 // TOTK_INPUT_RECORD=<file>: writes the merged input as TOTK_INPUT_SCRIPT lines, one per button press and per stick
-// segment, so a played session replays as a script. A stick segment ends when an axis moves by more than REC_STICK_STEP.
+// segment, so a played session replays as a script. A stick segment ends on a reversal or an axis change above REC_STICK_STEP.
 // An event that begins on the world clock is written timed ("@<ms>", hold in ms), one before it in ticks
 // (frame_step_ticks). When the world clock starts, menu holds are closed and only what is still down continues
 // as a timed event. The marker line makes a replay stop those menu holds there even when nothing continues.
@@ -393,7 +422,10 @@ static void rec_apply(uint64_t b, const int32_t sl[2], const int32_t sr[2]) {
     for (int s = 0; s < 2; s++) {
         int moved = abs(st[s][0] - rec_stick[s][0]) > REC_STICK_STEP || abs(st[s][1] - rec_stick[s][1]) > REC_STICK_STEP ||
                     ((st[s][0] || st[s][1]) != (rec_stick[s][0] || rec_stick[s][1]));
-        if (!moved) continue;
+        // Near center an entire reversal can fit inside the step. Compare directions so a small
+        // wobble across one axis during a held turn still coalesces.
+        int64_t dot = (int64_t)st[s][0] * rec_stick[s][0] + (int64_t)st[s][1] * rec_stick[s][1];
+        if (!moved && dot >= 0) continue;
         if (rec_stick_from[s]) { rec_close_stick(s, fr, w); wrote = 1; }
         rec_stick[s][0] = st[s][0]; rec_stick[s][1] = st[s][1];
         if (st[s][0] || st[s][1]) rec_stick_from[s] = fr + 1, rec_stick_w[s] = w;
@@ -447,6 +479,17 @@ static float mouse_sens_get(void) {
     double v = cfg_double("TOTK_MOUSE_SENS");
     mouse_sens = (float)(v < 0 ? 0 : v > 10 ? 10 : v);
     return mouse_sens;
+}
+
+static int mouse_strip_vertical;           // TOTK_MOUSE_STRIP_VERTICAL; live (cfg_version)
+static unsigned mouse_strip_vertical_seen = ~0u;
+
+static int mouse_strip_vertical_get(void) {
+    unsigned ver = cfg_version();
+    if (ver == mouse_strip_vertical_seen) return mouse_strip_vertical;
+    mouse_strip_vertical_seen = ver;
+    mouse_strip_vertical = cfg_bool("TOTK_MOUSE_STRIP_VERTICAL");
+    return mouse_strip_vertical;
 }
 
 
@@ -525,7 +568,7 @@ static int mouse_shortcut(uint64_t b, int *kind) {
 static void mouse_camera(int32_t out[2], int selector) {
     static uint64_t frame = ~0ull, t0;
     static int32_t held[2];
-    static int was_selector;
+    static int was_selector, was_vertical;
     static float cursor[2];
     static InputMouseRow row;
     uint64_t now = plat_now_ns();
@@ -533,16 +576,19 @@ static void mouse_camera(int32_t out[2], int selector) {
     if (!input_direct_mouse_enabled() || !ikb_captured()) selector = 0;
     __atomic_store_n(&mouse_selector, selector, __ATOMIC_RELAXED);
     if (selector) {
+        int vertical = selector >= 2 && mouse_strip_vertical_get();
         if (was_selector != selector) cursor[0] = cursor[1] = 0, row = (InputMouseRow){0};
+        else if (was_vertical != vertical) row = (InputMouseRow){0};
         was_selector = selector;
+        was_vertical = vertical;
         ikb_mouse_take(&dx, &dy);
         if (selector == 1) input_direct_mouse_radial(dx, dy, mouse_sens_get(), cursor, out);
-        else input_direct_mouse_row(dx, mouse_sens_get(), now, &row, out);
+        else input_direct_mouse_row(dx, vertical ? dy : 0, mouse_sens_get(), now, &row, out);
         held[0] = held[1] = 0; frame = ~0ull;
         return;
     }
     if (was_selector) {
-        was_selector = 0; cursor[0] = cursor[1] = 0; row = (InputMouseRow){0};
+        was_selector = 0; was_vertical = 0; cursor[0] = cursor[1] = 0; row = (InputMouseRow){0};
         ikb_mouse_take(&dx, &dy);   // release the wheel without sending its last movement to the camera
         held[0] = held[1] = out[0] = out[1] = 0; frame = ~0ull;
         return;
@@ -798,7 +844,7 @@ static void other_pads_check(void) {
         if (pad && SDL_GamepadConnected(pad)) {
             pad_release();
             other_pads[i] = pad;
-            other_pad_held[i] = 1;
+            other_pad_held[i] = 0;   // active_pressed was 0: allow immediate switch back on next press
         } else {
             if (pad) { pad_release(); SDL_CloseGamepad(pad); }
             other_pads[i] = other_pads[--n_other_pads];
@@ -1873,27 +1919,41 @@ static SDL_Gamepad *motion_source(void) {
     return motion_extra ? motion_extra : pad_on ? pad : NULL;
 }
 
-// Under sdl_lock: (re)enable the sensors when the motion source changed; 1 if it has both and they are on.
+// Under sdl_lock. A controller that has both sensors may fail to enable them while connecting.
+// Retry at the discovery cadence without reselecting the calibration or logging on every poll.
 static int sensors_ready(SDL_Gamepad *src) {
+    static uint64_t retry_at;
     SDL_JoystickID id = SDL_GetGamepadID(src);
-    if (id == sensor_pad) return sensor_ok;
-    sensor_pad = id;
-    pad_bias_select(src);
-    // Nothing drains the SDL event queue: no event per sample (the data still updates, SDL_SendJoystickSensor)
-    SDL_SetEventEnabled(SDL_EVENT_GAMEPAD_SENSOR_UPDATE, false);
-    sensor_ok = has_motion(src) &&
-                SDL_SetGamepadSensorEnabled(src, SDL_SENSOR_GYRO, true) &&
+    int changed = id != sensor_pad;
+    if (!changed) {
+        if (sensor_ok || !retry_at || plat_now_ns() < retry_at) return sensor_ok;
+    } else {
+        sensor_pad = id;
+        pad_bias_select(src);
+        if (!has_motion(src)) {
+            retry_at = 0;
+            rt_log("input: \"%s\" has no gyro and accelerometer: the six-axis sensor reads a controller at rest",
+                   SDL_GetGamepadName(src));
+            sensor_ok = 0;
+            return 0;
+        }
+        // Nothing drains the SDL event queue: no event per sample (the data still updates, SDL_SendJoystickSensor)
+        SDL_SetEventEnabled(SDL_EVENT_GAMEPAD_SENSOR_UPDATE, false);
+    }
+    sensor_ok = SDL_SetGamepadSensorEnabled(src, SDL_SENSOR_GYRO, true) &&
                 SDL_SetGamepadSensorEnabled(src, SDL_SENSOR_ACCEL, true);
     if (sensor_ok) {
+        retry_at = 0;
         rt_log("input: motion sensors on (gyro %.0f Hz, accelerometer %.0f Hz)",
                (double)SDL_GetGamepadSensorDataRate(src, SDL_SENSOR_GYRO),
                (double)SDL_GetGamepadSensorDataRate(src, SDL_SENSOR_ACCEL));
         motion_restart(motion_global());   // another controller: its own orientation, from its first reading
-    } else if (has_motion(src))   // after PR #1024: the SDL error, not "no sensors", when enabling them failed
-        rt_log("input: \"%s\" has a gyro and an accelerometer but SDL could not turn them on (%s): the six-axis sensor "
-               "reads a controller at rest", SDL_GetGamepadName(src), SDL_GetError());
-    else rt_log("input: \"%s\" has no gyro and accelerometer: the six-axis sensor reads a controller at rest",
-                SDL_GetGamepadName(src));
+    } else {
+        retry_at = plat_now_ns() + RESCAN_MS * 1000000ull;
+        if (changed)
+            rt_log("input: \"%s\" has a gyro and an accelerometer but SDL could not turn them on (%s): retrying",
+                   SDL_GetGamepadName(src), SDL_GetError());
+    }
     return sensor_ok;
 }
 
@@ -1991,7 +2051,8 @@ void input_motion_calibrate(void) {
     else if (!src) why = "no gamepad";
     // sensors_ready here, not at the gamepad thread's next look at a new pad: that look selects the pad's bias and
     // would cancel the attempt that starts below.
-    else if (!sensors_ready(src)) why = "the gamepad has no gyro and accelerometer";
+    else if (!sensors_ready(src))
+        why = has_motion(src) ? "motion sensors are not ready yet" : "the gamepad has no gyro and accelerometer";
     if (why) rt_log("input: calibrate gyro ignored: %s", why);
     else {
         char id[128], name[128];

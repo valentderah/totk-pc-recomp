@@ -196,6 +196,18 @@ Grep-level look on 2026-10-22, statuses updated 2026-10-26; "saw" is what the gr
     layout and a by-region barrier precedes the draw; without them, or by default on Intel GPUs (`vk_device.c`
     `create_device`), the pass restarts behind a full barrier (`TOTK_FEEDBACK`; an explicit `1` or `layout` forces the
     feedback layout on Intel when supported). **Fixed.**
+    A barrier orders draws, not the triangles of one draw. The soft materials (shrine floors, ground and rock detail)
+    fade by the distance between their depth and the R32F linear depth at the same pixel, which they also write. Where
+    two triangles of such a draw overlap, the front one could read what the back one had just written, and dark 4x4 to
+    8x8 px blocks flickered on shrine floors. `depth_first` records such a draw twice, its depth alone and then all of
+    it where the depth is equal (`TOTK_FEEDBACK_DEPTH_FIRST`). **Fixed.**
+    G-buffer floor decals (Hyrule Castle's dining hall and ruins) sample albedo and normal while rewriting them with
+    blending off and depth writes off; overlapping pieces inside one indexed draw race across GPU tiles and swap tiles,
+    dirt and carpet in 8x8–16x16 px squares. `vk_exec_draw.c` `feedback_split` (core algorithm in
+    `vk_feedback_split.h`) copies the indices once, welds connected pieces, computes per-piece 3D AABBs, assigns each
+    run an overlap-DAG layer via a 32x32 spatial grid, and draws non-overlapping layers with narrow colour-only
+    feedback barriers (`TOTK_FEEDBACK_SPLIT`, `TOTK_FEEDBACK_NARROW`) using a shared 16 MiB-capped cache of reordered
+    index buffers. In the dining hall, up to 12,298 runs collapse to at most 32 layers (avg 4.1). **Fixed.**
 11. **Border colours.** `vk_texture.c` `make_sampler`: custom colour only with `customBorderColorWithoutFormat`, else transparent
     black; integer formats use the float path. Confirm the RX 9070 reports the feature (grass map needs 0.5).
     **OK if supported.**

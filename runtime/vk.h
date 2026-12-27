@@ -212,6 +212,7 @@ void vk_hdr_support(float out[4]);
 // vk_contact.c: screen-space contact shadows on the game's composed scene colour (TOTK_CONTACT_SHADOWS)
 int vk_contact_strength(void);   // percent, 0 = off
 void vk_contact_release(void);   // before the device goes away
+void vk_reshade_release(void);   // the same, reshade_depth's image and pipeline (vk_reshade.c)
 void vk_present_flip(void);
 int vk_present_is_immediate(void);   // the swapchain's actual mode after any fallback
 // 1 when a present submission whose blit may still run reads img (its fence not yet waited for and the timeline short
@@ -308,9 +309,9 @@ extern int vk_mem_census_on;
 void vk_mem_bound_note(void *pool);
 #define VK_MEM_BOUND(sp) do { if (vk_mem_census_on && (sp).pool) vk_mem_bound_note((sp).pool); } while (0)
 void vk_mem_dirty_submit(void);                   // vk_sync_submit, under its lock, before the replay
-// VRAM mirror of buffer-bound pools (vk_memory.c). vk_mirror_on: TOTK_MEMORY=mirror|verify, or the
-// device class is discrete and TOTK_MEMORY is unset or auto; set at device selection. The replay (submitting thread
-// under vk_sync_submit's lock) calls:
+// VRAM mirror of buffer-bound pools (vk_memory.c). vk_mirror_on: TOTK_MEMORY=mirror|verify, or the device class is
+// discrete (or an AMD integrated GPU on native Windows with 12 GiB of memory or more) and TOTK_MEMORY is unset or auto;
+// set at device selection. The replay (submitting thread under vk_sync_submit's lock) calls:
 // - VK_MEM_USE(sp, n) at a vertex, index, uniform, storage or indirect binding of a span vk_mem_resolve returned: the
 //   pool's mirror is created on first use and sp.buffer becomes it (same offsets); a pool that stays imported keeps its
 //   buffer. n: the bytes from sp.offset the GPU may read (sp.avail when the command does not bound them), the bytes a
@@ -503,6 +504,8 @@ int vk_mem_resolve_memo(uint64_t addr, uint64_t size, VkMemSpan *out, VkResolveM
 // Changes whenever vk_mem_resolve plus VK_MEM_USE may give another span for an address: a pool added, finalized or
 // mapped, a mirror created, refused or forgotten, a submission started.
 uint64_t vk_mem_gen(void);
+// Changes only when a pool is added, finalized or mapped (guest memory layout; does not bump per submission).
+uint64_t vk_mem_pool_gen(void);
 // Page write generations over guest memory (mem_written_pages plus vk_guest_written). Returns 1 when a page of the
 // range was written after generation `since`, 0 when not, -1 when the range is not write-watched (treat as written);
 // *now is the generation to pass next time.
@@ -597,6 +600,9 @@ int vk_mem_span_live(const VkMemSpan *sp);
 // The mirror submission serial of a synced mirror over a CPU-written vertex or index range; 0 when its bytes cannot be
 // trusted (vk_memory.c vk_mem_geometry_source).
 uint32_t vk_mem_geometry_source(void *pool, VkBuffer buf, uint64_t off, uint64_t addr, uint64_t size);
+// 1 when [addr, addr + size) lies in a CPU-imported pool without shadow storage, write-back or recorded GPU writes,
+// so host reads plus write-watch track the bytes the GPU sees (vk_memory.c vk_mem_host_source).
+int vk_mem_host_source(void *pool, uint64_t addr, uint64_t size);
 // vk_sync.c, when it starts recording the submission that will signal ctx->timeline with this value: objects destroyed
 // from then on are freed once the timeline reaches it.
 void vk_mem_note_fence(uint64_t timeline_value);
@@ -662,6 +668,8 @@ void vk_hdr_image_gone(VkImage image);
 // name that format for them with writes masked off (vk_exec.c null_attach_view, vk_pipeline.c gkey_fill).
 #define VK_EXEC_NULL_ATTACH_FMT VK_FORMAT_R8_UNORM
 void vk_exec_null_attach_release(void);   // vk_device.c, before the device goes: frees the dummy attachments
+void vk_fbs_release(void);                // vk_device.c, before the allocator goes: frees cached split index buffers
+void vk_fbs_exit_log(void);               // vk_backend.c: logs decal split counts at exit
 // A render target remembered across frames. No texture pin or image pointer survives in this reference.
 typedef struct { uint64_t addr, use_seq; } VkTextureRef;
 VkTextureRef vk_texture_ref(const VkTexImage *img);
@@ -974,6 +982,7 @@ int vk_pipeline_vertex_input_dynamic(void);    // 1: vertex input is VK_EXT_vert
 void vk_pipeline_answers(const VkPipeState *s, GfxShaderAnswers *vs, GfxShaderAnswers *fs);
 int vk_pipeline_tex_type(int nvn_target);      // NVN_TEXTURE_TARGET_* -> GFX_TEX_* (GfxShaderAnswers.tex_type)
 uint32_t vk_pipeline_target_wmask(const VkPipeState *s, int i);   // colour write mask of target i the pipeline uses
+int vk_pipeline_depth_first(VkCommandBuffer cb, const VkPipeState *s, int step);   // a draw's states, depth first
 // The sign of the depth bias a volume mask draw gets (vk_pipeline.c, see there), -1 toward smaller depth, 1 toward
 // larger, 0 for any other draw. vk_pipeline_set_dynamic enables the bias for it; vk_exec_draw.c prepare_draw decides it
 // where the draw's state changes and record_fixed sets the values, VOLUME_BIAS_UNITS and VOLUME_BIAS_SLOPE times the

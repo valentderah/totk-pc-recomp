@@ -11,6 +11,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 HARNESS = r'''
 #include <assert.h>
+#include <setjmp.h>
 #include <stdio.h>
 #include <string.h>
 #include "ipc.h"
@@ -19,7 +20,10 @@ static int probe_printf(const char *format, ...) { (void)format; return 0; }
 static int probe_putchar(int c) { return c; }
 #define printf probe_printf
 #define putchar probe_putchar
+static jmp_buf rejected;
+#define rt_fatal(...) longjmp(rejected, 1)
 PRODUCTION
+#undef rt_fatal
 #undef printf
 #undef putchar
 
@@ -44,7 +48,21 @@ void rt_svc(Cpu *c, uint32_t imm, uint64_t pc) {
     }
 }
 
+static int accepts(unsigned data_words) {
+    // One PID, one copy handle, one send descriptor and one receive-list entry.
+    uint32_t m[IPC_MSG_BYTES / 4] = {T_REQUEST | (1u << 20), (1u << 31) | (2u << 10) | data_words, 3};
+    IpcRequest request;
+    const uint32_t *words;
+    unsigned n;
+    if (setjmp(rejected)) return 0;
+    parse(m, &request, &words, &n);
+    assert(words == m + 9 && n == data_words && request.nc == 1);
+    return 1;
+}
+
 int main(void) {
+    assert(accepts(IPC_MSG_BYTES / 4 - 11));
+    assert(!accepts(IPC_MSG_BYTES / 4 - 10));
     Cpu c = {0};
     uint32_t tlr[IPC_MSG_BYTES / 4] = {0};
     c.tpidrro = (uintptr_t)tlr;
@@ -81,7 +99,8 @@ def production():
     start = text.index('enum { T_CLOSE')
     types = text[start:text.index('};', start) + 2]
     helpers = text[text.index('#define PROBE_FRAMES'):text.index('// A TotK-like renderer:')]
-    return magic + '\n' + types + '\n' + helpers
+    framing = text[text.index('static uint64_t static_addr('):text.index('static void respond(')]
+    return magic + '\n' + types + '\n' + framing + helpers
 
 
 def main():

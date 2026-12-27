@@ -393,15 +393,33 @@ void prompts_hud_draw(int glyph_id, uint32_t w, uint32_t h, uint8_t *dst) {
             draw_pill_label(buf, w, h, style == PROMPTS_XBOX ? "LT" : style == PROMPTS_PLAYSTATION ? "L2" : "ZL", 1);
         else if (p == PAD_ZR)
             draw_pill_label(buf, w, h, style == PROMPTS_XBOX ? "RT" : style == PROMPTS_PLAYSTATION ? "R2" : "ZR", 1);
-        else if (style == PROMPTS_PLAYSTATION) {
-            char sh = p == PAD_SOUTH ? 'X' : p == PAD_EAST ? 'O' : p == PAD_WEST ? 'S' : 'T';
-            draw_ps_shape(buf, w, h, sh);
-        } else if (style == PROMPTS_XBOX) {
-            const char *lbl = p == PAD_SOUTH ? "A" : p == PAD_EAST ? "B" : p == PAD_WEST ? "X" : "Y";
-            draw_disc_label(buf, w, h, lbl);
+        else if (p == PAD_SOUTH || p == PAD_EAST || p == PAD_WEST || p == PAD_NORTH) {
+            if (style == PROMPTS_PLAYSTATION) {
+                char sh = p == PAD_SOUTH ? 'X' : p == PAD_EAST ? 'O' : p == PAD_WEST ? 'S' : 'T';
+                draw_ps_shape(buf, w, h, sh);
+            } else if (style == PROMPTS_XBOX) {
+                const char *lbl = p == PAD_SOUTH ? "A" : p == PAD_EAST ? "B" : p == PAD_WEST ? "X" : "Y";
+                draw_disc_label(buf, w, h, lbl);
+            } else {
+                const char *lbl = p == PAD_EAST ? "A" : p == PAD_SOUTH ? "B" : p == PAD_NORTH ? "X" : "Y";
+                draw_disc_label(buf, w, h, lbl);
+            }
         } else {
-            const char *lbl = p == PAD_EAST ? "A" : p == PAD_SOUTH ? "B" : p == PAD_NORTH ? "X" : "Y";
-            draw_disc_label(buf, w, h, lbl);
+            const char *lbl = p == PAD_LSTICK     ? (style == PROMPTS_PLAYSTATION ? "L3" : "LS")
+                            : p == PAD_RSTICK     ? (style == PROMPTS_PLAYSTATION ? "R3" : "RS")
+                            : p == PAD_START      ? "+"
+                            : p == PAD_BACK       ? "-"
+                            : p == PAD_DPAD_LEFT  ? "DL"
+                            : p == PAD_DPAD_RIGHT ? "DR"
+                            : p == PAD_DPAD_UP    ? "DU"
+                            : p == PAD_DPAD_DOWN  ? "DD"
+                            : p == PAD_LPADDLE1   ? "P1"
+                            : p == PAD_RPADDLE1   ? "P2"
+                            : p == PAD_LPADDLE2   ? "P3"
+                            : p == PAD_RPADDLE2   ? "P4"
+                            : p == PAD_TOUCHPAD   ? "TP"
+                                                  : "?";
+            draw_pill_label(buf, w, h, lbl, 0);
         }
     }
     for (size_t i = 0; i < (size_t)w * h; i++)
