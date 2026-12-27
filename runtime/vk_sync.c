@@ -674,14 +674,20 @@ void vk_sync_part(VkCommandBuffer cb, int pair) {
     VkCtx *c = vk_ctx();
     vk_upload_flush(0);
     rec_drain();
+    VkSemaphore sp_sem = VK_NULL_HANDLE;
+    uint64_t sp_val = 0;
+    int has_sp = vk_mem_sparse_pending() ? vk_mem_sparse_flush(&sp_sem, &sp_val) : 0;
     int pre;
     VkCommandBuffer pro = prologue(c, cur_fence, 1, &pre);
     RecSubmitTimes times = ts_submit_times(pre, pair);
     VkCommandBufferSubmitInfo cbi[2] = {{.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = pro},
                                         {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = cb}};
+    VkSemaphoreSubmitInfo wait_sp = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = sp_sem,
+                                     .value = sp_val, .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
     VkLatencySubmissionPresentIdNV lsid = {.sType = VK_STRUCTURE_TYPE_LATENCY_SUBMISSION_PRESENT_ID_NV,
                                            .presentID = vk_reflex_submit_id()};   // every part carries its frame (vk_sync_split)
     VkSubmitInfo2 si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .pNext = c->has_nv_reflex ? &lsid : NULL,
+                        .waitSemaphoreInfoCount = has_sp ? 1u : 0u, .pWaitSemaphoreInfos = has_sp ? &wait_sp : NULL,
                         .commandBufferInfoCount = pro ? 2 : 1, .pCommandBufferInfos = pro ? cbi : cbi + 1};
     VkResult r;
     int ms = 0;
@@ -707,9 +713,15 @@ VkCommandBuffer vk_sync_split(void) {
     int pre, pair = ts_end(cb);
     if (!rec_end_cb(cb, 0, 0)) vkEndCommandBuffer(cb);   // every command of the part is in cb, ended by its recorder
     vk_upload_flush(0);   // the uploads this part asked for precede it in queue order
+    VkSemaphore sp_sem = VK_NULL_HANDLE;
+    uint64_t sp_val = 0;
+    int has_sp = 0;
+    if (vk_mem_sparse_pending()) { rec_drain(); has_sp = vk_mem_sparse_flush(&sp_sem, &sp_val); }
     VkCommandBuffer pro = prologue(c, cur_fence, 0, &pre);
     VkCommandBufferSubmitInfo cbi[2] = {{.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = pro},
                                         {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = cb}};
+    VkSemaphoreSubmitInfo wait_sp = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = sp_sem,
+                                     .value = sp_val, .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
     VkSemaphoreSubmitInfo psig = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = part_sem,
                                   .value = part_seq + 1, .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
     // Every part carries its frame's present ID, as the submission's last part does (vk_sync_submit). With only the last
@@ -718,6 +730,7 @@ VkCommandBuffer vk_sync_split(void) {
     VkLatencySubmissionPresentIdNV lsid = {.sType = VK_STRUCTURE_TYPE_LATENCY_SUBMISSION_PRESENT_ID_NV,
                                            .presentID = vk_reflex_submit_id()};
     VkSubmitInfo2 si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .pNext = c->has_nv_reflex ? &lsid : NULL,
+                        .waitSemaphoreInfoCount = has_sp ? 1u : 0u, .pWaitSemaphoreInfos = has_sp ? &wait_sp : NULL,
                         .commandBufferInfoCount = pro ? 2 : 1,
                         .pCommandBufferInfos = pro ? cbi : cbi + 1, .signalSemaphoreInfoCount = part_sem ? 1 : 0,
                         .pSignalSemaphoreInfos = &psig};
@@ -806,10 +819,16 @@ uint64_t vk_sync_submit(const uint64_t *handles, int n) {
     if (time_bounds) bounds.replay += replay_ns;
     // After the recording: the uploads it asked for (and every earlier one) precede it in queue order.
     vk_upload_flush(0);
+    VkSemaphore sp_sem = VK_NULL_HANDLE;
+    uint64_t sp_val = 0;
+    int has_sp = 0;
+    if (vk_mem_sparse_pending()) { rec_drain(); has_sp = vk_mem_sparse_flush(&sp_sem, &sp_val); }
     VkCommandBuffer pro = prologue(c, fence, 0, &pre);
     s = &slots[cur_slot];
     VkCommandBufferSubmitInfo cbi[2] = {{.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = pro},
                                         {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = s->cb}};
+    VkSemaphoreSubmitInfo wait_sp = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = sp_sem,
+                                     .value = sp_val, .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
     VkSemaphoreSubmitInfo sig[2] = {{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = c->timeline,
                                      .value = fence, .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT},
                                     {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = part_sem,
@@ -821,6 +840,7 @@ uint64_t vk_sync_submit(const uint64_t *handles, int n) {
     };
     VkSubmitInfo2 si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
                         .pNext = (c->has_nv_reflex) ? &lsid : NULL,
+                        .waitSemaphoreInfoCount = has_sp ? 1u : 0u, .pWaitSemaphoreInfos = has_sp ? &wait_sp : NULL,
                         .commandBufferInfoCount = (pro ? 1u : 0u) + (recorded ? 1u : 0u),
                         .pCommandBufferInfos = pro ? cbi : cbi + 1, .signalSemaphoreInfoCount = part_sem ? 2 : 1,
                         .pSignalSemaphoreInfos = sig};

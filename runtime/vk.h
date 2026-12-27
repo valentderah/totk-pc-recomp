@@ -50,6 +50,7 @@ typedef struct VkCtx {
     int feedback_bounds;                    // TOTK_FEEDBACK_BOUNDS after the device checks (vk_device.c), 0 off
     int has_external_memory_host;           // VK_EXT_external_memory_host; without it CPU-visible pools get shadow
                                             // storage (vk_memory.c mirror_mode), as under Wine
+    int has_sparse_queue;                   // gfx_family supports VK_QUEUE_SPARSE_BINDING_BIT
     uint32_t min_imported_host_alignment;   // VK_EXT_external_memory_host
     VkDeviceSize vma_block;                 // VMA's block size for heaps over 1 GiB (TOTK_VMA_BLOCK_MIB, vk_device.c)
     int device_index;                       // index in vkEnumeratePhysicalDevices
@@ -75,6 +76,7 @@ typedef struct {
     int demote;                        // shaderDemoteToHelperInvocation enabled: modules may use OpDemoteToHelperInvocation
     int null_attach;                   // TOTK_NULL_ATTACH=auto/0/1: empty colour slots get a dummy attachment (vk_exec.c null_attach_view)
     int maintenance5;                  // VK_KHR_maintenance5 advertised by the device
+    int sparse_buf;                    // sparseBinding + sparseResidencyBuffer + sparse queue
     VkDeviceSize fill_limit;           // nonzero: vkCmdFillBuffer writes only below this buffer offset (vk_cmd_fill)
 } VkCaps;
 extern VkCaps vk_caps;
@@ -445,6 +447,10 @@ int vk_mem_parts_on(void);   // the part being recorded is tracked: its writes c
 void vk_mem_mirror_seal(void);   // before vk_mem_shadow_sync: the copies the next vk_mem_mirror_prologue takes
 int vk_mem_mirror_pending(void);
 void vk_mem_mirror_prologue(VkCommandBuffer cb, uint64_t fence);   // fence: the value of the part it precedes
+int vk_mem_sparse_pending(void);
+int vk_mem_sparse_flush(VkSemaphore *out_sem, uint64_t *out_val);  // binds pending sparse pages; returns 1 with timeline signal to wait on
+void vk_mem_sparse_configure(void);  // enables TOTK_MIRROR_SPARSE after vk_caps.sparse_buf is probed
+void vk_mem_sparse_release(void);    // frees sparse mirror device-local slabs and semaphore before vkDestroyDevice
 // Shadow storage (vk_memory.c): vk_sync.c calls vk_mem_shadow_sync right before each submit; the replay notes every GPU
 // write into CPU-visible memory at record time (vk_mem_gpu_pending) and reports it at the fence with vk_gpu_written,
 // which copies the bytes back into guest memory before telling the texture cache (vk_guest_written). An
