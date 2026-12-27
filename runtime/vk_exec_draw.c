@@ -1378,6 +1378,12 @@ VkImageView vk_exec_target_view(const VkTexImage *img, VkFormat format, VkImageV
     vk_texture_lock();
     if (!view_of.klen) nvn_hm_init(&view_of, sizeof(ViewKey)), nvn_hm_init(&views_by_image, sizeof(VkImage));
     VkImageView view = (VkImageView)nvn_hm_get(&view_of, &k);
+    if (img->fmt_list && format != img->format && format != img->fmt_alt) {
+        static uint64_t fmt_warn;
+        if (fmt_warn++ < 16)
+            rt_log("vk_exec: rt_fmt_list warning: view format %d outside image format list (%d, %d)",
+                   (int)format, (int)img->format, (int)img->fmt_alt);
+    }
     if (!view) {
         VkImageViewCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = img->image,
                                     .viewType = type, .format = format, .subresourceRange = {aspect, level, 1, base, layers}};

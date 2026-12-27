@@ -258,7 +258,7 @@ extern "C" int fsr3_dispatch(VkCommandBuffer cb, const Fsr3Frame *f) {
     dd.color = res(f->color, f->color_format, f->w, f->h, false, L"FSR3_Color");
     dd.depth = res(f->depth, VK_FORMAT_D32_SFLOAT, f->w, f->h, false, L"FSR3_Depth");
     dd.motionVectors = res(f->mv, VK_FORMAT_R16G16_SFLOAT, f->w, f->h, false, L"FSR3_MotionVectors");
-    dd.output = res(f->out, VK_FORMAT_R16G16B16A16_SFLOAT, f->ow, f->oh, true, L"FSR3_Output");
+    dd.output = res(f->out, f->out_format ? f->out_format : VK_FORMAT_R16G16B16A16_SFLOAT, f->ow, f->oh, true, L"FSR3_Output");
     dd.dilatedDepth = F.iface.fpGetResource(&F.iface, F.shared[0]);
     dd.dilatedMotionVectors = F.iface.fpGetResource(&F.iface, F.shared[1]);
     dd.reconstructedPrevNearestDepth = F.iface.fpGetResource(&F.iface, F.shared[2]);
