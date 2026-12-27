@@ -1887,27 +1887,41 @@ static SDL_Gamepad *motion_source(void) {
     return motion_extra ? motion_extra : pad_on ? pad : NULL;
 }
 
-// Under sdl_lock: (re)enable the sensors when the motion source changed; 1 if it has both and they are on.
+// Under sdl_lock. A controller that has both sensors may fail to enable them while connecting.
+// Retry at the discovery cadence without reselecting the calibration or logging on every poll.
 static int sensors_ready(SDL_Gamepad *src) {
+    static uint64_t retry_at;
     SDL_JoystickID id = SDL_GetGamepadID(src);
-    if (id == sensor_pad) return sensor_ok;
-    sensor_pad = id;
-    pad_bias_select(src);
-    // Nothing drains the SDL event queue: no event per sample (the data still updates, SDL_SendJoystickSensor)
-    SDL_SetEventEnabled(SDL_EVENT_GAMEPAD_SENSOR_UPDATE, false);
-    sensor_ok = has_motion(src) &&
-                SDL_SetGamepadSensorEnabled(src, SDL_SENSOR_GYRO, true) &&
+    int changed = id != sensor_pad;
+    if (!changed) {
+        if (sensor_ok || !retry_at || plat_now_ns() < retry_at) return sensor_ok;
+    } else {
+        sensor_pad = id;
+        pad_bias_select(src);
+        if (!has_motion(src)) {
+            retry_at = 0;
+            rt_log("input: \"%s\" has no gyro and accelerometer: the six-axis sensor reads a controller at rest",
+                   SDL_GetGamepadName(src));
+            sensor_ok = 0;
+            return 0;
+        }
+        // Nothing drains the SDL event queue: no event per sample (the data still updates, SDL_SendJoystickSensor)
+        SDL_SetEventEnabled(SDL_EVENT_GAMEPAD_SENSOR_UPDATE, false);
+    }
+    sensor_ok = SDL_SetGamepadSensorEnabled(src, SDL_SENSOR_GYRO, true) &&
                 SDL_SetGamepadSensorEnabled(src, SDL_SENSOR_ACCEL, true);
     if (sensor_ok) {
+        retry_at = 0;
         rt_log("input: motion sensors on (gyro %.0f Hz, accelerometer %.0f Hz)",
                (double)SDL_GetGamepadSensorDataRate(src, SDL_SENSOR_GYRO),
                (double)SDL_GetGamepadSensorDataRate(src, SDL_SENSOR_ACCEL));
         motion_restart(motion_global());   // another controller: its own orientation, from its first reading
-    } else if (has_motion(src))   // after PR #1024: the SDL error, not "no sensors", when enabling them failed
-        rt_log("input: \"%s\" has a gyro and an accelerometer but SDL could not turn them on (%s): the six-axis sensor "
-               "reads a controller at rest", SDL_GetGamepadName(src), SDL_GetError());
-    else rt_log("input: \"%s\" has no gyro and accelerometer: the six-axis sensor reads a controller at rest",
-                SDL_GetGamepadName(src));
+    } else {
+        retry_at = plat_now_ns() + RESCAN_MS * 1000000ull;
+        if (changed)
+            rt_log("input: \"%s\" has a gyro and an accelerometer but SDL could not turn them on (%s): retrying",
+                   SDL_GetGamepadName(src), SDL_GetError());
+    }
     return sensor_ok;
 }
 
@@ -2005,7 +2019,8 @@ void input_motion_calibrate(void) {
     else if (!src) why = "no gamepad";
     // sensors_ready here, not at the gamepad thread's next look at a new pad: that look selects the pad's bias and
     // would cancel the attempt that starts below.
-    else if (!sensors_ready(src)) why = "the gamepad has no gyro and accelerometer";
+    else if (!sensors_ready(src))
+        why = has_motion(src) ? "motion sensors are not ready yet" : "the gamepad has no gyro and accelerometer";
     if (why) rt_log("input: calibrate gyro ignored: %s", why);
     else {
         char id[128], name[128];
