@@ -797,6 +797,10 @@ uint64_t vk_mem_gen(void) {
     return __atomic_load_n(&pool_gen, __ATOMIC_ACQUIRE) + __atomic_load_n(&mirror_gen, __ATOMIC_ACQUIRE);
 }
 
+uint64_t vk_mem_pool_gen(void) {
+    return __atomic_load_n(&pool_gen, __ATOMIC_ACQUIRE);
+}
+
 int vk_mem_class_of(uint64_t addr) {
     VkMemSpan m;
     return vk_mem_resolve(addr, 1, &m) ? m.cls : VK_MCLS_NONE;
@@ -3269,6 +3273,15 @@ uint32_t vk_mem_geometry_source(void *pool, VkBuffer buf, uint64_t off, uint64_t
         addr < r->import_lo || addr - r->import_lo != off || addr >= r->import_hi || size > r->import_hi - addr ||
         !gran_all(r, off, size)) return 0;
     return r->mk_sub;
+}
+
+// Host-readable geometry source for feedback_split: allows POOL_IMPORT in mirror, import, and non-shadowed shadow modes,
+// while rejecting POOL_PHYS, POOL_VIRT, shadowed pools, and any pool written back or written by the GPU.
+int vk_mem_host_source(void *pool, uint64_t addr, uint64_t size) {
+    const PoolRec *r = pool;
+    return r && r->kind == POOL_IMPORT && !r->smap && !r->wb_sub &&
+           !__atomic_load_n(&r->gpu_written, __ATOMIC_RELAXED) &&
+           addr >= r->import_lo && addr < r->import_hi && size <= r->import_hi - addr;
 }
 
 void vk_mem_pick(VkMemSpan *sp, uint64_t n) {
