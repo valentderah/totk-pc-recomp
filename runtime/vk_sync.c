@@ -656,6 +656,20 @@ static VkCommandBuffer prologue(VkCtx *c, uint64_t fence, int direct, int *pair)
 // recorder begins, records, ends and submits the parts it owns (vk_rec.c rec_end_cb), so the prologue stays off it:
 // the recorder is made idle first, as the part pool allows one thread at a time, and the prologue is recorded, ended
 // and submitted here without taking the recorder's part away.
+#define SUBMIT_RETRY_MS 5000
+
+int vk_submit_should_retry(VkResult r, int *waited_ms) {
+    static volatile int32_t said;
+    if (r != VK_ERROR_OUT_OF_DEVICE_MEMORY && r != VK_ERROR_OUT_OF_HOST_MEMORY) {
+        if (*waited_ms && r == VK_SUCCESS && plat_inc32(&said) <= 16)
+            rt_log("vk: the driver had no memory for a submission for %d ms, then took it", *waited_ms);
+        return 0;
+    }
+    if (*waited_ms >= SUBMIT_RETRY_MS) return 0;
+    *waited_ms += 20;
+    return 1;
+}
+
 void vk_sync_part(VkCommandBuffer cb, int pair) {
     VkCtx *c = vk_ctx();
     vk_upload_flush(0);
@@ -669,9 +683,17 @@ void vk_sync_part(VkCommandBuffer cb, int pair) {
                                            .presentID = vk_reflex_submit_id()};   // every part carries its frame (vk_sync_split)
     VkSubmitInfo2 si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .pNext = c->has_nv_reflex ? &lsid : NULL,
                         .commandBufferInfoCount = pro ? 2 : 1, .pCommandBufferInfos = pro ? cbi : cbi + 1};
+    VkResult r;
+    int ms = 0;
     vk_queue_lock();
     vk_sync_stamp_submit(&times);
-    VkResult r = vkQueueSubmit2(c->gfx_queue, 1, &si, VK_NULL_HANDLE);
+    for (;;) {
+        r = vkQueueSubmit2(c->gfx_queue, 1, &si, VK_NULL_HANDLE);
+        if (!vk_submit_should_retry(r, &ms)) break;
+        vk_queue_unlock();
+        plat_sleep_ms(20);
+        vk_queue_lock();
+    }
     vk_queue_unlock();
     if (r != VK_SUCCESS) {
         vk_device_fault_report(r);
@@ -943,7 +965,17 @@ void vk_queue_marker_wait(void) {
                                  .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
     VkSubmitInfo2 si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .signalSemaphoreInfoCount = 1,
                         .pSignalSemaphoreInfos = &sig};
-    VkResult r = vkQueueSubmit2(c->gfx_queue, 1, &si, VK_NULL_HANDLE);
+    VkResult r;
+    int ms = 0;
+    for (;;) {
+        r = vkQueueSubmit2(c->gfx_queue, 1, &si, VK_NULL_HANDLE);
+        if (!vk_submit_should_retry(r, &ms)) break;
+        vk_queue_fini_hold(0);
+        vk_queue_unlock();
+        plat_sleep_ms(20);
+        vk_queue_lock();
+        vk_queue_fini_hold(1);
+    }
     vk_queue_fini_hold(0);
     vk_queue_unlock();
     if (r != VK_SUCCESS) {

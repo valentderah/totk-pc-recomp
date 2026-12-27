@@ -355,9 +355,17 @@ typedef struct {
 } A_Submit;
 VkResult rec_submit(const VkSubmitInfo2 *si, RecSubmitTimes times) {
     if (!sub_pending) {
+        VkResult r;
+        int ms = 0;
         vk_queue_lock();
         vk_sync_stamp_submit(&times);
-        VkResult r = vkQueueSubmit2(vk_ctx()->gfx_queue, 1, si, VK_NULL_HANDLE);
+        for (;;) {
+            r = vkQueueSubmit2(vk_ctx()->gfx_queue, 1, si, VK_NULL_HANDLE);
+            if (!vk_submit_should_retry(r, &ms)) break;
+            vk_queue_unlock();
+            plat_sleep_ms(20);
+            vk_queue_lock();
+        }
         vk_queue_unlock();
         return r;
     }
@@ -404,9 +412,17 @@ static void submit_run(const A_Submit *a) {
                         .commandBufferInfoCount = a->ncb,
                         .pCommandBufferInfos = a->cbi, .signalSemaphoreInfoCount = a->nsig,
                         .pSignalSemaphoreInfos = a->nsig ? a->sig : NULL};
+    VkResult r;
+    int ms = 0;
     vk_queue_lock();
     vk_sync_stamp_submit(&a->times);
-    VkResult r = vkQueueSubmit2(vk_ctx()->gfx_queue, 1, &si, VK_NULL_HANDLE);
+    for (;;) {
+        r = vkQueueSubmit2(vk_ctx()->gfx_queue, 1, &si, VK_NULL_HANDLE);
+        if (!vk_submit_should_retry(r, &ms)) break;
+        vk_queue_unlock();
+        plat_sleep_ms(20);
+        vk_queue_lock();
+    }
     vk_queue_unlock();
     r_sub_res = r;
     if (r != VK_SUCCESS && __atomic_load_n(&r_sub_err, __ATOMIC_RELAXED) == VK_SUCCESS)

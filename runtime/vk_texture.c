@@ -778,6 +778,7 @@ static void sweep_released(void) {
 // cap the same route ended with 216 MiB of them, 1.1 GB less process commit and 1 GB less in VMA blocks; 15 dropped
 // textures were created again, and the slow frames stayed the same.
 #define PRESSURE_STEP 32
+#define PRESSURE_MIN_NEED (64ull << 20)   // hysteresis: skip tex_lock + addr_index qsort for tiny overshoots (mkw c7a0a56)
 #define CLEAN_AGE_MS 5000u
 #define DEAD_AGE_MS 30000u
 #define DEAD_QUIET_SUBMITS 600u
@@ -903,7 +904,7 @@ static void sweep_pressure(void) {   // tex_lock held
     int exact;
     if (vram_pressure && vk_mem_vram(&used, &budget, &exact)) {
         uint64_t line = budget / 100 * (uint64_t)vram_pressure;
-        if (used > line && used - line > need) need = used - line;
+        if (used > line + PRESSURE_MIN_NEED && used - line > need) need = used - line;
     }
     if (!need) return;
     int dropped = 0;
