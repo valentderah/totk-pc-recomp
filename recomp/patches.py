@@ -8,6 +8,7 @@ path may be a JSON double-quoted string to preserve spaces, `#` and escaped char
   site <set> <module> <address> <original> <replacement> [<replacement> ...]
 
   spin <module> <head> <back-edge> [<back-edge> ...]
+  poll <module> <head> <back-edge> [<back-edge> ...]
 
   hook <module> <function> [<function> ...]
 
@@ -55,7 +56,11 @@ writes patches.h (set names, switches, the page address, the contested sites) ne
 A `spin` line names a spin wait found by tools/spin_waits.py: a loop with head <head> that only another thread can end,
 and the direct branches back to it (module offsets). Each back-edge (checked: a b, b.cond, cbz / cbnz or tbz / tbnz to
 <head>) is lifted as `rt_spin_gate(c, <head>); goto <head>`, which keeps every register and only adds time
-(runtime/kernel.c kern_spin_gate).
+(runtime/kernel.c rt_spin_gate).
+
+A `poll` line marks the same kind of direct branch in a compute loop. Each taken back-edge polls a pending request
+to preempt its virtual core (runtime/cpu.h rt_loop_poll). The thread keeps computing unless a higher-priority
+waiter wants the core. The poll leaves guest registers unchanged.
 
 The plugin lines carry a mod's exlaunch plugin (layout.py plugin<N>), whose init runs at every start
 (runtime/plugin_init.c) and whose hooks are sites of its set (tools/exefs_plugins.py writes them from the plugin service
@@ -127,14 +132,16 @@ def adrp(pc, target, rd):
 class Table:
     """sets: [(name, env, default)]; sites: {module: {offset: [(set index, [word | ('page', reg)], original)]}} (the
     alternatives of a site in file order); page; ordered: the indices of the ordered sets. What the generated C takes
-    from here (for_module, picks_for, spins_for, hooks_for) is in the lift cache's key (recomp/gen.py chunk_key); a new
-    kind of line the Emitter reads must go there too."""
+    from here (for_module, picks_for, spins_for, polls_for, hooks_for) is in the lift cache's key (recomp/gen.py
+    chunk_key). A new kind of line the Emitter reads must go there too."""
 
-    def __init__(self, sets=(), sites=None, page=0, spins=None, hooks=None, ordered=(), plugins=None, entries=None):
+    def __init__(self, sets=(), sites=None, page=0, spins=None, hooks=None, ordered=(), plugins=None, entries=None,
+                 polls=None):
         self.sets = list(sets)
         self.entries = entries or {}   # {module: {offset}}: `entry` lines
         self.sites = sites or {}
         self.page = page
+        self.polls = polls or {}   # compute loop back-edges with a pending request check
         self.spins = spins or {}   # {module: {back-edge offset: head offset}}
         self.hooks = hooks or {}   # {module: {function offset}}; empty: FN_ENTER in every function
         self.ordered = set(ordered)
@@ -201,6 +208,9 @@ class Table:
         """{absolute back-edge address: absolute head address}."""
         return {base + b: base + h for b, h in self.spins.get(name, {}).items()}
 
+    def polls_for(self, name, base):
+        return {base + b: base + h for b, h in self.polls.get(name, {}).items()}
+
     def for_module(self, name, base, bases=None):
         """{absolute address: [(set index, [words])]} with @page resolved; an @call word becomes ('call', absolute
         address), which needs bases ({module: base})."""
@@ -224,6 +234,7 @@ class Table:
 
 def load(path, mods):
     """Table from a patch file; mods is layout() output [(name, base, size)]."""
+    polls = {}
     sets, index, sites, spins, hooks, ordered, plugins, entries, codes = [], {}, {}, {}, {}, set(), {}, {}, {}
     bases = {n: (b, s) for n, b, s in mods}
     for no, raw in enumerate(Path(path).read_text(encoding='utf-8').splitlines(), 1):
@@ -274,13 +285,14 @@ def load(path, mods):
             if alts and alts[0][2] != orig:
                 raise PatchError(f'{where}: {f[2]}+{off:#x} expects {orig:08x}, an earlier line {alts[0][2]:08x}')
             alts.append((index[f[1]], repl, orig))
-        elif f[0] == 'spin' and len(f) >= 4:
+        elif f[0] in ('spin', 'poll') and len(f) >= 4:
             if f[1] not in bases:
                 raise PatchError(f'{where}: module {f[1]} not in the layout')
-            mod, head = spins.setdefault(f[1], {}), int(f[2], 16)
+            gates, other = (spins, polls) if f[0] == 'spin' else (polls, spins)
+            mod, head = gates.setdefault(f[1], {}), int(f[2], 16)
             for b in f[3:]:
                 b = int(b, 16)
-                if b in mod:
+                if b in mod or b in other.get(f[1], {}):
                     raise PatchError(f'{where}: {f[1]}+{b:#x} is a back-edge twice')
                 mod[b] = head
         elif f[0] == 'plugin' and len(f) == 5:
@@ -317,7 +329,7 @@ def load(path, mods):
     nxt = min((b for _, b, _ in mods if b > base), default=None)
     if nxt is not None and page + PAGE > nxt:
         raise PatchError(f'no room for the patch page after main ({page:#x})')
-    table = Table(sets, sites, page, spins, hooks, ordered, plugins, entries)
+    table = Table(sets, sites, page, spins, hooks, ordered, plugins, entries, polls)
     table.bases = {n: b for n, (b, _) in bases.items()}
     table.codes = codes
     return table
@@ -368,10 +380,11 @@ def check(table, mod, name):
             raise PatchError(f'{name}+{off:#x}: code word outside .text')
         if mod.word(a) != want:
             raise PatchError(f'{name}+{off:#x}: module has {mod.word(a):08x}, the code line expects {want:08x}')
-    for b, head in table.spins.get(name, {}).items():
-        a = mod.base + b
-        if not mod.in_text(a) or branch_target(mod.word(a), a) != mod.base + head:
-            raise PatchError(f'{name}+{b:#x}: not a direct branch to the spin wait head {name}+{head:#x}')
+    for label, gates in (('spin wait', table.spins), ('poll', table.polls)):
+        for b, head in gates.get(name, {}).items():
+            a = mod.base + b
+            if not mod.in_text(a) or branch_target(mod.word(a), a) != mod.base + head:
+                raise PatchError(f'{name}+{b:#x}: not a direct branch to the {label} head {name}+{head:#x}')
 
 
 def branch_target(w, a):

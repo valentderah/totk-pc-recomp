@@ -35,7 +35,8 @@ static PadState sample(SDL_Joystick *expected) {
     return s;
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    assert(argc == 1 || (argc == 2 && !strcmp(argv[1], "--late")));
     assert(SDL_Init(SDL_INIT_GAMEPAD));
     int n = 0;
     SDL_free(SDL_GetGamepads(&n));
@@ -54,13 +55,23 @@ int main(void) {
     sample(a);
     assert(SDL_SetJoystickVirtualButton(b, SDL_GAMEPAD_BUTTON_SOUTH, true));
     assert(sample(b).pd[PAD_SOUTH]);
-    // The old controller was at rest at handoff. A press on the very next sample counts.
-    assert(SDL_SetJoystickVirtualAxis(a, SDL_GAMEPAD_AXIS_RIGHTX, 20000));
-    assert(sample(a).axis[SDL_GAMEPAD_AXIS_RIGHTX] == 20000);
-    sample(a);   // b is still held
+    // A second pad cannot interrupt an active press. Release both, then switch back.
+    assert(SDL_SetJoystickVirtualAxis(a, SDL_GAMEPAD_AXIS_RIGHTX, 28000));
+    sample(b);
+    assert(SDL_SetJoystickVirtualButton(b, SDL_GAMEPAD_BUTTON_SOUTH, false));
+    sample(b);
+    assert(SDL_SetJoystickVirtualAxis(a, SDL_GAMEPAD_AXIS_RIGHTX, 0));
+    sample(b);
+    assert(SDL_SetJoystickVirtualAxis(a, SDL_GAMEPAD_AXIS_RIGHTX, 28000));
+    assert(sample(a).axis[SDL_GAMEPAD_AXIS_RIGHTX] == 28000);
+    assert(SDL_SetJoystickVirtualButton(b, SDL_GAMEPAD_BUTTON_SOUTH, true));
+    sample(a);   // b is already held when a disconnects
     assert(SDL_DetachVirtualJoystick(SDL_GetJoystickID(a)));
-    now += 2000000ull;   // before the next discovery scan
+    // Exercise the next poll and, with --late, a disconnect when discovery is already due.
+    now += argc == 2 ? 1100000000ull : 2000000ull;
     assert(sample(b).pd[PAD_SOUTH]);
+    assert(n_other_pads == 0);
+    assert(SDL_SetJoystickVirtualButton(b, SDL_GAMEPAD_BUTTON_SOUTH, false));
     SDL_Joystick *c = attach("new controller", 4);
     now += 2000000000ull;
     sample(b);
@@ -69,6 +80,7 @@ int main(void) {
     assert(SDL_DetachVirtualJoystick(SDL_GetJoystickID(b)));
     now += 2000000000ull;
     sample(c);
+    assert(n_other_pads == 0);
     SDL_Quit();
     puts("gamepad follow passed");
 }

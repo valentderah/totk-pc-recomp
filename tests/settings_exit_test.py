@@ -35,7 +35,7 @@ def main():
     subprocess.run([
         args.cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-I", str(source / "runtime"),
         "-I", str(out), str(Path(__file__).with_suffix(".c")), str(source / "runtime/cfg.c"),
-        str(source / "runtime/input_map.c"), "-lm", "-o", str(exe),
+        str(source / "runtime/input_map.c"), str(source / "runtime/save_profiles.c"), "-lm", "-o", str(exe),
     ], check=True)
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("TOTK_")}
     env["TOTK_DEVICE_PROFILE"] = "desktop"
@@ -45,14 +45,17 @@ def main():
     failures = 0
     checks = 0
     for restart in (0, 1):
-        for mode in ("scalar", "reset", "binding", "clean", "failed", "elapsed"):
+        for mode in ("scalar", "reset", "binding", "clean", "failed", "elapsed", "profile", "profile-failed",
+                     "profile-link", "profile-file"):
             case = out / f"{mode}-restart{restart}"
             case.mkdir()
             ini = case / "totk.ini"
             ini.write_bytes(initial)
             child = subprocess.run([str(exe), mode, str(restart)], cwd=case, env=env)
             expected = initial
-            if mode in ("scalar", "elapsed"):
+            if mode == "profile":
+                expected = initial + b"profile_dir = profile/player-2\r\n"
+            elif mode in ("scalar", "elapsed"):
                 expected = initial.replace(b"volume = 35", b"volume = 62")
             elif mode == "reset":
                 expected = keep + b"bind_a = key:f,pad:west\r\n" + tail

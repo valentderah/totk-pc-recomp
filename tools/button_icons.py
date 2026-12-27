@@ -182,16 +182,22 @@ def dpad_key(*lit, advance=640):   # a cross with an arrow cut into each directi
     return advance, draw
 
 
-def xbox_icons(g):
+def xbox_icons(g, adv=None):
     """Code point -> (advance, draw(pen)) for the buttons an Xbox controller names differently from a Switch: L R = LB
     RB, ZL ZR = LT RT, Plus and Minus = Menu and View, the d-pad as a cross. g: Glyphs for the letters. The face
-    buttons keep the game's own glyphs (redraw_font swaps them for the Nintendo layout)."""
+    buttons keep the game's own glyphs (redraw_font swaps them for the Nintendo layout). adv (font_advances): each
+    drawing fits the game's advance of its glyph, which it keeps (live prompts); without it the wider key widths."""
+    def a(cp, default):
+        return adv[cp] if adv else default
     return {
-        0xE044: bumper(g, 'LB'), 0xE045: bumper(g, 'RB'), 0xE046: trigger(g, 'LT'), 0xE047: trigger(g, 'RT'),
-        0xE04B: menu_key(), 0xE04C: view_key(),
-        0xE049: dpad_key('up', 'down', 'left', 'right'), 0xE060: dpad_key('up'), 0xE061: dpad_key('down'),
-        0xE062: dpad_key('left'), 0xE063: dpad_key('right'), 0xE064: dpad_key('up', 'down'),
-        0xE065: dpad_key('left', 'right'),
+        0xE044: bumper(g, 'LB', a(0xE044, 820)), 0xE045: bumper(g, 'RB', a(0xE045, 820)),
+        0xE046: trigger(g, 'LT', a(0xE046, 760)), 0xE047: trigger(g, 'RT', a(0xE047, 760)),
+        0xE04B: menu_key(a(0xE04B, 640)), 0xE04C: view_key(a(0xE04C, 640)),
+        0xE049: dpad_key('up', 'down', 'left', 'right', advance=a(0xE049, 640)),
+        0xE060: dpad_key('up', advance=a(0xE060, 640)), 0xE061: dpad_key('down', advance=a(0xE061, 640)),
+        0xE062: dpad_key('left', advance=a(0xE062, 640)), 0xE063: dpad_key('right', advance=a(0xE063, 640)),
+        0xE064: dpad_key('up', 'down', advance=a(0xE064, 640)),
+        0xE065: dpad_key('left', 'right', advance=a(0xE065, 640)),
     }
 
 
@@ -478,6 +484,96 @@ def redraw_font(otf, icons, swaps=()):
     for cp, (advance, _) in icons.items():
         box = BoundsPen(glyphs); glyphs[cmap[cp]].draw(box)
         hmtx[cmap[cp]] = (advance, int(round(box.bounds[0])))
+    out = io.BytesIO(); font.save(out)
+    return out.getvalue()
+
+
+# ---- live prompts (--prompts live): the font holds every style block at U+F000 + 0x40 * variant (PR #1716) and
+# individual keycap glyphs at 0xE900 + KEY_* id (PR #1641) so runtime/prompts_live.c switches styles and live
+# keyboard/pad bindings cleanly via nn::fontll observers and ScreenMgr's glyph-cache reset.
+LIVE_STYLES = ('nintendo', 'xbox', 'xbox-label', 'playstation', 'playstation-xbox', 'pc')
+BUTTON_FIRST, BUTTON_LAST, LIVE_BASE, LIVE_BLOCK = 0xE040, 0xE068, 0xF000, 0x40
+LIVE_KEY_BASE = 0xE900
+# Exact runtime/input_map.h KEY_* order (index 0 is KEY_NONE).
+KEY_NAMES = (None, *'abcdefghijklmnopqrstuvwxyz', *'0123456789',
+             'space', 'tab', 'lshift', 'lctrl', 'up', 'down', 'left', 'right',
+             'mouse_l', 'mouse_r', 'mouse_m', 'mouse_x1', 'mouse_x2',
+             'enter', 'backspace', 'rshift', 'rctrl', 'lalt', 'capslock', 'insert', 'delete', 'home', 'end',
+             'pageup', 'pagedown', 'f2', 'f3', 'f4', 'f5', 'f6', 'f7', 'f9', 'f12',
+             *(f'num{i}' for i in range(10)), 'num_add', 'num_sub', 'num_mul', 'num_div', 'num_decimal',
+             'minus', 'equals', 'lbracket', 'rbracket', 'semicolon', 'apostrophe', 'comma', 'period', 'slash',
+             'backslash', 'grave')
+
+
+def live_codepoint(variant, cp):
+    """The code point of the button glyph cp in the font's block of variant."""
+    return LIVE_BASE + LIVE_BLOCK * variant + cp - BUTTON_FIRST
+
+
+def live_key_icons(g, adv):
+    """LIVE_KEY_BASE + KEY_* id -> (advance, draw) of that key or mouse button, bounded to the face-button advance."""
+    return {LIVE_KEY_BASE + i: pc_icons(g, adv, dict(PC_BINDS, A=name))[0xE040]
+            for i, name in enumerate(KEY_NAMES) if name}
+
+
+def add_live_glyphs(otf, variants, extra=None):
+    """Append variant blocks (at U+F000 + 0x40 * v) and optional extra glyphs (e.g. live_key_icons at U+E900+) to otf,
+    preserving the game's original glyphs and advances so existing TextBox panes do not clip on cache reset."""
+    font = TTFont(io.BytesIO(otf), recalcTimestamp=False)
+    assert font['head'].unitsPerEm == 1000, f'em of {font["head"].unitsPerEm} units, the drawings assume 1000'
+    cff = font['CFF '].cff
+    top = cff.topDictIndex[0]
+    assert not hasattr(top, 'ROS'), 'CID-keyed CFF'
+    assert LIVE_BASE + LIVE_BLOCK * len(variants) <= 0xF8FF, 'the variants outgrow the private use area'
+    charstrings, private, hmtx, cmap = top.CharStrings, top.Private, font['hmtx'], font.getBestCmap()
+    order = list(font.getGlyphOrder())
+    nominal = getattr(private, 'nominalWidthX', 0)
+    sources = [cp for cp in range(BUTTON_FIRST, BUTTON_LAST + 1) if cp in cmap]
+    assert sources, 'no button glyphs in the font'
+    own = {cp: (charstrings[cmap[cp]], hmtx[cmap[cp]]) for cp in sources}
+    tables = [t for t in font['cmap'].tables if t.isUnicode()]
+
+    def append_glyph(target, charstring, advance, lsb):
+        name = f'uni{target:04X}'
+        assert not any(target in t.cmap for t in tables) and name not in charstrings.charStrings, \
+            f'U+{target:04X} is already in the font'
+        charstrings.charStrings[name] = len(charstrings.charStringsIndex)
+        charstrings.charStringsIndex.append(charstring)
+        order.append(name)
+        hmtx[name] = (advance, lsb)
+        for t in tables:
+            t.cmap[target] = name
+
+    for v, (icons, swaps) in enumerate(variants):
+        trade = {**dict(swaps), **{b: a for a, b in swaps}}
+        for s in sources:
+            advance, lsb = own[s][1]
+            rec = RecordingPen()
+            if s in icons:
+                icons[s][1](rec)
+            else:
+                charstring, (other, lsb) = own[trade.get(s, s)]
+                if other == advance:
+                    rec = None
+                else:
+                    charstring.draw(rec)
+            if rec is not None:
+                pen = T2CharStringPen(advance - nominal, None); rec.replay(pen)
+                box = BoundsPen(None); rec.replay(box)
+                charstring = pen.getCharString(private=private, globalSubrs=cff.GlobalSubrs)
+                lsb = int(round(box.bounds[0])) if box.bounds else 0
+            append_glyph(live_codepoint(v, s), charstring, advance, lsb)
+    for target, (advance, draw) in sorted((extra or {}).items()):
+        rec = RecordingPen(); draw(rec)
+        pen = T2CharStringPen(advance - nominal, None); rec.replay(pen)
+        box = BoundsPen(None); rec.replay(box)
+        charstring = pen.getCharString(private=private, globalSubrs=cff.GlobalSubrs)
+        lsb = int(round(box.bounds[0])) if box.bounds else 0
+        append_glyph(target, charstring, advance, lsb)
+    top.charset = order
+    font.setGlyphOrder(order)
+    if 'OS/2' in font:
+        font['OS/2'].updateFirstAndLastCharIndex(font)
     out = io.BytesIO(); font.save(out)
     return out.getvalue()
 

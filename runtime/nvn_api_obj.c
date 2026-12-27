@@ -250,12 +250,12 @@ NVN_API(nvnTextureCompare) {
 NVN_API(nvnTextureGetRawStorageClass) { ret_x(c, 1); }
 
 // ---------- Texture views
-#define VW(c) ((view_t *)arg_p(c, 0))
+#define VIEW_ARG(c) ((view_t *)arg_p(c, 0))
 NVN_API(nvnTextureViewSetDefaults) { memset(arg_p(c, 0), 0, sizeof(view_t)); }
 NVN_API(nvnTextureViewSetLevels) {
     uint32_t base = (uint32_t)arg_x(c, 1), n = (uint32_t)arg_x(c, 2);
     if (base > 255 || n > 255) rt_fatal("nvn: texture view levels %d/%d", (int)base, (int)n);
-    view_t *v = VW(c);
+    view_t *v = VIEW_ARG(c);
     v->set_levels = 1;
     v->base_level = (uint8_t)base;
     v->nlevels = (uint8_t)n;
@@ -263,7 +263,7 @@ NVN_API(nvnTextureViewSetLevels) {
 NVN_API(nvnTextureViewSetLayers) {
     uint32_t first = (uint32_t)arg_x(c, 1), n = (uint32_t)arg_x(c, 2);
     if (first > 65535 || n > 65535) rt_fatal("nvn: texture view layers %d/%d", (int)first, (int)n);
-    view_t *v = VW(c);
+    view_t *v = VIEW_ARG(c);
     v->set_layers = 1;
     v->min_layer = (uint16_t)first;
     v->nlayers = (uint16_t)n;
@@ -271,14 +271,14 @@ NVN_API(nvnTextureViewSetLayers) {
 NVN_API(nvnTextureViewSetFormat) {
     uint32_t f = (uint32_t)arg_x(c, 1);
     if (f > 65535) rt_fatal("nvn: texture view format %d", (int)f);
-    view_t *v = VW(c);
+    view_t *v = VIEW_ARG(c);
     v->set_format = 1;
     v->format = (uint16_t)f;
 }
 NVN_API(nvnTextureViewSetTarget) {
     uint32_t t = (uint32_t)arg_x(c, 1);
     if (t > 255) rt_fatal("nvn: texture view target %d", (int)t);
-    view_t *v = VW(c);
+    view_t *v = VIEW_ARG(c);
     v->set_target = 1;
     v->target = (uint8_t)t;
 }

@@ -93,6 +93,8 @@ ROOT = Path(__file__).resolve().parent.parent
 MAIN_ROOT = (ROOT / 'build').resolve().parent
 UCRT = Path(r'C:\msys64\ucrt64\bin')
 EXE = 'totk.exe' if WIN else 'totk'
+CONFIG_SOURCE = 'configurator/launch.c'
+CONFIG_FLAGS = ['-O2', '-fuse-ld=lld', '-mwindows' if WIN else '-no-pie']
 
 
 def on_path(name):
@@ -154,6 +156,13 @@ PGO_INPUT = None   # the .profdata of --pgo FILE: every compile depends on it, s
 # generated C and the build folder (the install folder with build-kit/ and build-cache/work/) can move without a full
 # recompile.
 PORTABLE = False
+
+
+def set_sysroot(sysroot_dir):
+    """Linux --sysroot: compile and link every target against the bundled sysroot's glibc instead of the host's."""
+    flags = ['--target=x86_64-linux-gnu', f'--sysroot={cmd_path(Path(sysroot_dir).resolve())}']
+    for target in (GEN_FLAGS, RT_FLAGS, LINK_FLAGS, CONFIG_FLAGS):
+        target[:0] = flags
 
 
 def set_pgo(pgo, out):
@@ -228,12 +237,12 @@ LLVM_LINK_LIBS = ['-lpsapi', '-lbcrypt', '-luser32', '-lgdi32', '-ldwmapi', '-li
 DEFAULT_DEPS = ROOT / 'toolchain' / 'deps-mingw'
 # Runtime sources compiled per install, not in the library: romfs.c includes romfs_config.h, patches.c and ov_zstd.c
 # the patches.h of the player's game version (its patch page is the page after that version's main; ov_zstd.c's host
-# functions sit on it). mouse_direct.c, ov_ability.c, freecam.c and exit_buttons.c also register host callbacks
+# functions sit on it). mouse_direct.c, ov_ability.c, freecam.c, exit_buttons.c and frame_rate.c also register host callbacks
 # relative to that version's patch page. plugin_init.c reads the install's own plugin records from patches.h (RT_PLUGINS, RT_PLUGIN_WRITES): a mod plugin
 # the rebuild built in. A library source that includes one of PER_VERSION_HEADERS stops the library build
 # (library_sources).
 INSTALL_SIDE = {'romfs.c', 'patches.c', 'ov_zstd.c', 'mouse_direct.c', 'ov_ability.c', 'plugin_init.c', 'freecam.c',
-                'exit_buttons.c'}
+                'exit_buttons.c', 'frame_rate.c'}
 PER_VERSION_HEADERS = ('"patches.h"', '"romfs_config.h"')
 LIB_NAME = 'libtotkrt.a'
 AR = UCRT / 'llvm-ar.exe' if WIN else on_path('llvm-ar')
@@ -241,7 +250,7 @@ WINDRES = UCRT / 'windres.exe'   # runtime/totk.rc: the manifest of totk.exe
 TOOLCHAIN_BIN = None   # llvm-mingw bin directory, set by main() for --toolchain
 DEPS = None            # the deps directory of an llvm-mingw build
 # tools/data/expected-<display version>.json for each build version name.
-DISPLAY_VERSIONS = {'v0': '1.0.0', 'v110': '1.1.0', 'v112': '1.1.2', 'v121': '1.2.1', 'v143': '1.4.3'}
+DISPLAY_VERSIONS = {'v0': '1.0.0', 'v110': '1.1.0', 'v111': '1.1.1', 'v112': '1.1.2', 'v121': '1.2.1', 'v143': '1.4.3'}
 
 GiB = 1 << 30
 # Peak commit of one compile, 1.2.1 at -O1 (2026-10-20): 120-180 MiB per ~3 MiB chunk, 568 MiB for main_table.c
@@ -429,7 +438,8 @@ def install_stamp(out, runtime_lib):
     link depend on this file, which is rewritten only when the hash changes, so new contents rebuild them whatever the
     file dates are."""
     files = sorted((p for p in RUNTIME.rglob('*') if p.is_file() and
-                    (p.suffix in ('.h', '.inc') or (p.parent == RUNTIME and p.name in INSTALL_SIDE))),
+                    (p.suffix in ('.h', '.inc') or (p.parent == RUNTIME and p.name in INSTALL_SIDE)
+                     or p == RUNTIME / CONFIG_SOURCE)),
                    key=lambda p: p.relative_to(RUNTIME).as_posix())
     h = hashlib.sha256()
     for p in files:
@@ -627,7 +637,7 @@ def ninja_file(gen, out, mods, pool_depth, skip=(), prebuilt=(), runtime_lib=Non
         exe = out / LIB_NAME
         lines += ['', 'rule ar', f'  command = {tool_arg(AR)} rcs $out $in', '  description = AR $out', '', f'build {ninja_path(exe)}: ar ' + ' '.join(ninja_path(o) for o in every),
                   'build objects: phony ' + ' '.join(ninja_path(o) for o in every), f'default {ninja_path(exe)}', '']
-        return '\n'.join(lines), objs, exe
+        return '\n'.join(lines), objs, exe, None
     rule = 'link'
     if runtime_lib:
         # Whole archive: the runtime's weak defaults (nvn_procs.c, nvn_api_core.c, vk_sync.c) would otherwise satisfy
@@ -636,10 +646,18 @@ def ninja_file(gen, out, mods, pool_depth, skip=(), prebuilt=(), runtime_lib=Non
         lines += ['', 'rule link_lib',
                   f'  command = $cc $ldflags @$out.rsp -Wl,--whole-archive {cmd_path(runtime_lib)} -Wl,--no-whole-archive $libs -o $out',
                   '  rspfile = $out.rsp', '  rspfile_content = $in_newline', '  description = LINK $out']
+    launch_src = RUNTIME / CONFIG_SOURCE
+    launch = out / ('totk-config.exe' if WIN else 'totk-config')
+    launch_dep = f' | {ninja_path(stamp)}' if stamp else ''
+    lines += ['', 'rule link_cfg',
+              f'  command = {tool_arg(CLANG)} {" ".join(CONFIG_FLAGS)} $in -o $out',
+              '  description = LINK $out', '',
+              f'build {ninja_path(launch)}: link_cfg {ninja_path(launch_src)}{launch_dep}']
     lines += ['', f'build {ninja_path(exe)}: {rule} ' + ' '.join(ninja_path(o) for o in every) +
               (f' | {ninja_path(runtime_lib)}' if runtime_lib else '') + (f' {ninja_path(stamp)}' if stamp else ''),
-              'build objects: phony ' + ' '.join(ninja_path(o) for o in every), f'default {ninja_path(exe)}', '']
-    return '\n'.join(lines), objs, exe
+              'build objects: phony ' + ' '.join(ninja_path(o) for o in every),
+              f'default {ninja_path(exe)} {ninja_path(launch)}', '']
+    return '\n'.join(lines), objs, exe, launch
 
 
 # Environment variables through which clang adds include directories or options that build.ninja does not show.
@@ -1158,6 +1176,10 @@ def main():
                     help='compile the generated code with RT_FPFORM: cheaper exact forms of the FP result check and '
                          'FPCR tests (runtime/simd_fp.h, runtime/simd.h), bit-identical results; on by default, '
                          '--no-fpform builds the plain forms for A/B builds')
+    ap.add_argument('--fpnative', action=argparse.BooleanOptionalAction, default=True,
+                    help='compile the generated code with RT_FPNATIVE: skip FP result checks for IEEE add/sub/mul/div/'
+                         'sqrt/madd/abd (runtime/simd_fp.h); on by default, --no-fpnative keeps the exact checks for '
+                         'A/B builds')
     ap.add_argument('--expected', type=Path,
                     help='expected hashes (default tools/data/expected-<display version>.json)')
     ap.add_argument('--portable', action='store_true',
@@ -1180,6 +1202,8 @@ def main():
         GEN_FLAGS[GEN_FLAGS.index('-O1')] = '-O2'
     if args.fpform:   # exact forms of runtime/simd_fp.h and simd.h, bit for bit the plain ones (tests/fpform_check.py)
         GEN_FLAGS.append('-DRT_FPFORM')
+    if args.fpnative:
+        GEN_FLAGS.append('-DRT_FPNATIVE')
     extracted = None if args.exefs and args.romfs else work_dir() / 'extracted' / args.version
     paths = {'exefs': (args.exefs or extracted / 'exefs').resolve(),
              'romfs': (args.romfs or extracted / 'romfs').resolve(),
@@ -1223,11 +1247,8 @@ def main():
         for lib in ('opus', 'vpx', 'zstd'):
             LINK_LIBS[LINK_LIBS.index(f'-l{lib}')] = f'-l:lib{lib}.a'
     if args.sysroot and not WIN:
-        # Every compile and the link: the game then needs no newer glibc than the sysroot's (the Steam Runtime's)
-        sysroot = ['--target=x86_64-linux-gnu', f'--sysroot={cmd_path(args.sysroot.resolve())}']
-        GEN_FLAGS[:0] = sysroot
-        RT_FLAGS[:0] = sysroot
-        LINK_FLAGS[:0] = sysroot
+        # Every compile and the link: the game and totk-config then need no newer glibc than the sysroot's
+        set_sysroot(args.sysroot)
     for tool in (CLANG, NINJA):
         if not tool.is_file():
             sys.exit(f'{tool} not found: install ' + ('MSYS2 UCRT64 clang, lld and ninja' if WIN else 'clang, lld and ninja')
@@ -1308,7 +1329,7 @@ def main():
         sys.exit(f'build_game: {", ".join(missing)} missing from {flag_path(RUNTIME)}: the release must ship every '
                  f'INSTALL_SIDE source beside {runtime_lib.name}')
     stamp = install_stamp(out, runtime_lib) if runtime_lib else None
-    text, objs, exe = ninja_file(gen, out, mods, jobs, skip, pairs or {}, runtime_lib, args.make_runtime_lib, stamp)
+    text, objs, exe, launch = ninja_file(gen, out, mods, jobs, skip, pairs or {}, runtime_lib, args.make_runtime_lib, stamp)
     write_if_changed(out / 'build.ninja', text)
 
     env = dict(os.environ)
@@ -1336,7 +1357,8 @@ def main():
         return
     if args.make_runtime_lib:
         exe.unlink(missing_ok=True)   # ar rcs would keep members of deleted sources
-    code, dt, peak_one, _ = run_measured(base + [flag_path(exe)], env)
+    targets = [flag_path(exe)] + ([flag_path(launch)] if launch else [])
+    code, dt, peak_one, _ = run_measured(base + targets, env)
     print(f'link: {dt:.1f} s, peak {mib(peak_one)}')
     if code:
         print(f'build_game: link failed, {flag_path(exe)} is the old one (a running totk.exe from this dir, or an '

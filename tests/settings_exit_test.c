@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "cfg.h"
+#include "save_profiles.h"
 #include "input_map.h"
 #include "platform/platform.h"
 
@@ -55,6 +56,16 @@ int plat_file_write_atomic(const char *path, const void *data, size_t n) {
     return fclose(f) == 0 && ok;
 }
 int plat_exe_path(char *out, size_t cap) { return snprintf(out, cap, "./fixture.exe") < (int)cap; }
+// Player 2 is new, 3 and 4 would collide with an existing file and a link.
+static int player2_kind = PLAT_FS_MISSING;
+int plat_fs_kind(const char *path) {
+    if (!strcmp(path, "./profile/player-2")) return player2_kind;
+    if (!strcmp(path, "./profile/player-3")) return PLAT_FS_FILE;
+    if (!strcmp(path, "./profile/player-4")) return PLAT_FS_LINK;
+    return PLAT_FS_MISSING;
+}
+int playtime_get(uint64_t *total, uint64_t *session) { (void)total; (void)session; return 0; }
+int playtime_preview(const char *path, uint64_t *total) { (void)path; (void)total; return 0; }
 int plat_screen_size(int *w, int *h) { (void)w; (void)h; return 0; }
 int romfs_shaped_prompts_ready(const char *folder, unsigned w, unsigned h) {
     (void)folder; (void)w; (void)h; return 0;
@@ -118,7 +129,25 @@ int main(int argc, char **argv) {
     g_restart = atoi(argv[2]);
     if (!cfg_load("totk.ini")) return 2;
     check(cfg_int("TOTK_VOLUME") == 35, "loaded scalar before edit");
-    if (!strcmp(mode, "clean")) {
+    if (!strcmp(mode, "profile-link") || !strcmp(mode, "profile-file")) {
+        save_profiles_init(".");
+        check(save_profile_available(2), "new player was selectable at startup");
+        player2_kind = !strcmp(mode, "profile-link") ? PLAT_FS_LINK : PLAT_FS_FILE;
+        check(!save_profile_select(2) && !writes && !cfg_get("TOTK_PROFILE_DIR"),
+              "a file or link created during play must not change the next profile");
+        check(!save_profile_available(2), "the invalid player is no longer offered");
+        expect_pending = expect_writes = 0;
+    } else if (!strcmp(mode, "profile") || !strcmp(mode, "profile-failed")) {
+        save_profiles_init(".");
+        check(save_profile_active() == 1, "original saves are player 1");
+        check(!save_profile_select(1) && !save_profile_select(3) && !save_profile_select(4) && !writes,
+              "cannot switch to the current player, a file or a link");
+        fail_write = !strcmp(mode, "profile-failed");
+        check(save_profile_select(2) == !fail_write, "switch depends on saving totk.ini");
+        check(save_profile_active() == 1, "current player stays active through shutdown");
+        expect_writes = fail_write ? 2 : 1;
+        fail_write = 0;   // the shutdown retry must not persist a failed switch
+    } else if (!strcmp(mode, "clean")) {
         expect_pending = 0;
         expect_writes = 0;
     } else {

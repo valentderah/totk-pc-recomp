@@ -42,6 +42,8 @@ static struct {
     volatile int open;              // the panel's thread runs
     int player;                     // a player's run (no --seconds): lw_fatal keeps the panel open
     int failed;
+    char head[192];
+    char advice[640];
     char why[512];
     Stage st[LW_STAGES];
     char *text;                     // log text not yet taken by the panel
@@ -298,6 +300,8 @@ void lw_view(LwView *v) {
     *v = (LwView){.stage = -1, .task_left_s = -1, .other = -1, .game_left_s = -1, .elapsed_s = now};
     plat_mutex_lock(&L.lock);
     v->failed = L.failed;
+    memcpy(v->head, L.head, sizeof v->head);
+    memcpy(v->advice, L.advice, sizeof v->advice);
     memcpy(v->why, L.why, sizeof v->why);
     for (int s = 0; s < LW_STAGES; s++) {
         Stage *t = &L.st[s];
@@ -397,14 +401,51 @@ void lw_closed(int by_player) {
     expect_write(shown, b, e);
 }
 
-void lw_fatal(const char *why) {
-    if (!L.open || !L.player || lw_wsys_on_panel_thread()) return;
+void lw_fatal_explained(const char *head, const char *advice, const char *why) {
+    static volatile int32_t in_fatal;
+    if (__atomic_exchange_n(&in_fatal, 1, __ATOMIC_ACQ_REL)) return;
+    const char *gpu = rt_config()->gpu;
+    const char *bg = cfg_get("TOTK_BACKGROUND_WINDOW");
+    if (!L.player || rt_config()->seconds > 0 || (bg && atoi(bg)) || cfg_bool("TOTK_CONSOLE") ||
+        (gpu && !strcmp(gpu, "null")) || lw_wsys_on_panel_thread())
+        return;
+
     plat_mutex_lock(&L.lock);
     L.failed = 1;
+    snprintf(L.head, sizeof L.head, "%s", head ? head : "");
+    snprintf(L.advice, sizeof L.advice, "%s", advice ? advice : "");
     snprintf(L.why, sizeof L.why, "%s", why ? why : "");
+    int was_open = L.open;
+    if (!was_open && LW_HAS_PANEL) {
+        const char *lp = rt_log_path();
+        if (lp && lp[0]) {
+            uint64_t sz = 0;
+            uint8_t *buf = plat_file_read(lp, &sz);
+            if (buf && sz > 0) {
+                const size_t tail = 65536u;
+                size_t take = sz > tail ? tail : (size_t)sz;
+                text_add((const char *)buf + (size_t)(sz - take), take);
+            }
+            free(buf);
+        }
+    }
     plat_mutex_unlock(&L.lock);
-    lw_wsys_fatal();
-    lw_wsys_wait_closed();
+
+    if (was_open) {
+        lw_wsys_fatal();
+        lw_wsys_wait_closed();
+    } else if (LW_HAS_PANEL) {
+        if (lw_wsys_open(0)) {
+            plat_mutex_lock(&L.lock);
+            L.open = 1;
+            plat_mutex_unlock(&L.lock);
+            lw_wsys_wait_closed();
+        }
+    }
+}
+
+void lw_fatal(const char *why) {
+    lw_fatal_explained(NULL, NULL, why);
 }
 
 #ifndef _WIN32

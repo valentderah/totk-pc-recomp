@@ -686,6 +686,120 @@ void mods_rescan(void) {
     scanned = 0;
 }
 
+// ---- RomFS conflict scan for --config (where romfs.c does not run)
+typedef struct {
+    char *path;
+    uint64_t hash;
+    int owner_id;
+} RfsEntry;
+
+typedef struct {
+    RfsEntry *slots;
+    size_t cap, count;
+} RfsTable;
+
+static uint64_t rfs_hash(const char *s) {
+    uint64_t h = 1469598103934665603ull;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        unsigned char c = *p;
+        if (c >= 'A' && c <= 'Z') c = (unsigned char)(c + 32);
+        else if (c == '\\') c = '/';
+        h ^= c;
+        h *= 1099511628211ull;
+    }
+    return h ? h : 1;
+}
+
+static int rfs_grow(RfsTable *t) {
+    size_t ncap = t->cap ? t->cap * 2 : 1024;
+    RfsEntry *ns = calloc(ncap, sizeof *ns);
+    if (!ns) return 0;
+    for (size_t i = 0; i < t->cap; i++) {
+        if (!t->slots[i].hash) continue;
+        size_t idx = (size_t)(t->slots[i].hash & (ncap - 1));
+        while (ns[idx].hash) idx = (idx + 1) & (ncap - 1);
+        ns[idx] = t->slots[i];
+    }
+    free(t->slots);
+    t->slots = ns;
+    t->cap = ncap;
+    return 1;
+}
+
+// Returns existing owner_id when already present, else inserts owner_id and returns -1.
+static int rfs_insert(RfsTable *t, const char *rel, int owner_id) {
+    if (t->count * 2 >= t->cap && !rfs_grow(t)) return -1;
+    uint64_t h = rfs_hash(rel);
+    size_t idx = (size_t)(h & (t->cap - 1));
+    while (t->slots[idx].hash) {
+        if (t->slots[idx].hash == h && !strcasecmp(t->slots[idx].path, rel))
+            return t->slots[idx].owner_id;
+        idx = (idx + 1) & (t->cap - 1);
+    }
+    t->slots[idx].path = strdup(rel);
+    t->slots[idx].hash = h;
+    t->slots[idx].owner_id = owner_id;
+    t->count++;
+    return -1;
+}
+
+typedef struct {
+    RfsTable *tbl;
+    ModInfo *mod;
+    const char *root;
+    const char *rel_prefix;
+} RfsWalk;
+
+static int rfs_walk_cb(const char *name, int kind, uint64_t size, void *ctx);
+static void rfs_walk_dir(RfsTable *tbl, ModInfo *m, const char *full, const char *rel) {
+    RfsWalk w = {tbl, m, full, rel};
+    plat_fs_list(full, rfs_walk_cb, &w);
+}
+
+static int rfs_walk_cb(const char *name, int kind, uint64_t size, void *ctx) {
+    (void)size;
+    RfsWalk *w = ctx;
+    if (!name || !name[0] || !strcmp(name, ".") || !strcmp(name, "..")) return 1;
+    char full[2400], rel[2048];
+    if (snprintf(full, sizeof full, "%s/%s", w->root, name) >= (int)sizeof full) return 1;
+    if (w->rel_prefix && w->rel_prefix[0]) {
+        if (snprintf(rel, sizeof rel, "%s/%s", w->rel_prefix, name) >= (int)sizeof rel) return 1;
+    } else {
+        if (snprintf(rel, sizeof rel, "%s", name) >= (int)sizeof rel) return 1;
+    }
+    if (kind == PLAT_FS_DIR) {
+        rfs_walk_dir(w->tbl, w->mod, full, rel);
+    } else if (kind == PLAT_FS_FILE) {
+        int owner = rfs_insert(w->tbl, rel, w->mod->id);
+        if (owner >= 0 && owner != w->mod->id) {
+            mods_conflict(owner, w->mod->id, MOD_PART_FILES, 1);
+            w->mod->overridden++;
+        } else {
+            w->mod->added++;
+        }
+    }
+    return 1;
+}
+
+void mods_scan_romfs_conflicts(void) {
+    int keep = 0;
+    for (int i = 0; i < nconflicts; i++)
+        if (conflicts[i].part != MOD_PART_FILES) conflicts[keep++] = conflicts[i];
+    nconflicts = keep;
+    for (int i = 0; i < nmods; i++) {
+        mods[i].replaced = 0;
+        mods[i].added = 0;
+        mods[i].overridden = 0;
+    }
+    RfsTable tbl = {0};
+    for (int i = 0; i < nmods; i++) {
+        if (!mods[i].enabled || mods[i].problem != MOD_OK || !mods[i].romfs[0]) continue;
+        rfs_walk_dir(&tbl, &mods[i], mods[i].romfs, "");
+    }
+    for (size_t i = 0; i < tbl.cap; i++) free(tbl.slots[i].path);
+    free(tbl.slots);
+}
+
 // ---- the conflict table
 
 void mods_conflict(int winner, int loser, ModPart part, uint32_t count) {

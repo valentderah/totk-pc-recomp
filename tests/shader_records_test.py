@@ -2,7 +2,7 @@
 
     python3 tests/shader_records_test.py --vma /path/to/directory/containing/vk_mem_alloc.h
 
-Uses the runtime's normal include dependencies and section GC to link only the recorder.
+Uses the runtime's normal include dependencies and section GC to link only the recorder and mask preloader.
 """
 import argparse
 import subprocess
@@ -44,6 +44,44 @@ void rt_log(const char *fmt, ...) { if (strstr(fmt, "new records appended")) app
 void plat_mutex_lock(PlatMutex *m) { (void)m; }
 void plat_mutex_unlock(PlatMutex *m) { (void)m; }
 uint64_t plat_now_ns(void) { return 3000000000ull; }
+void plat_thread_priority(int prio) { (void)prio; }
+int plat_file_list(const char *dir, const char *ext, int (*cb)(const char *, void *), void *ctx) { return 1; }
+uint8_t *plat_file_read(const char *path, uint64_t *size) { return NULL; }
+
+static uint32_t masks[522][5];
+static int short_reads;
+int64_t plat_file_pread(PlatFile *f, void *buf, uint32_t n, uint64_t off) {
+    assert(off + n <= sizeof masks);
+    reads++;
+    if (short_reads && n > sizeof masks[0]) n--;
+    if (short_reads && off == 12 * sizeof masks[0]) return -1;
+    memcpy(buf, (uint8_t *)masks + off, n);
+    return n;
+}
+
+static void check_masks(int partial) {
+    static PackEnt entries[521];
+    pack_ix = entries;
+    pack_n = COUNT(entries);
+    for (uint32_t i = 0; i < pack_n; i++) {
+        unsigned k = i + (i >= 100);   // a gap between two runs of packed masks
+        entries[i] = (PackEnt){{i >> 8, i & 255}, PACK_USE, sizeof masks[0], k * sizeof masks[0]};
+        uint32_t words[] = {USE_MAGIC, USE_VERSION, i, i + 1, i + 2};
+        memcpy(masks[k], words, sizeof words);
+    }
+    masks[3][0]++;
+    masks[7][1]++;
+    entries[9].size--;
+    entries[520].kind = PACK_IN;
+    short_reads = partial;
+    use_preload(NULL);
+    for (unsigned i = 0; i < pack_n; i++) {
+        UseFile *e = *use_file_slot(entries[i].name);
+        if (i == 3 || i == 7 || i == 9 || i == 520 || (partial && i == 12)) assert(!e);
+        else assert(e && e->m.slots == i && e->m.attrs == i + 1 && e->m.fouts == i + 2);
+    }
+    if (!partial) assert(reads == 4);   // the bad size and the gap split the runs, the last run needs two batches
+}
 
 static void check_read(int scenario) {
     RecHeader header = {"TOTKSANS", ANS_VERSION, ANS_REC};
@@ -84,6 +122,10 @@ static void flush_pair(void) {
 int main(int argc, char **argv) {
     assert(argc == 2);
     int scenario = atoi(argv[1]);
+    if (scenario >= 13) {
+        check_masks(scenario == 14);
+        return 0;
+    }
     if (scenario <= 4) {
         check_read(scenario);
         return 0;
@@ -131,11 +173,11 @@ def main():
         subprocess.run([args.cc, '-std=gnu11', '-march=x86-64-v3', '-O2', '-ffunction-sections',
                         '-fdata-sections', '-Wl,--gc-sections', '-I', ROOT / 'runtime', *inc,
                         src, '-lm', '-o', exe], check=True)
-        for case in range(13):
+        for case in range(15):
             work = folder / str(case)
             work.mkdir()
             subprocess.run([exe, str(case)], cwd=work, check=True)
-        print('shader records: 13 cases passed')
+        print('shader records: 15 cases passed')
 
 
 if __name__ == '__main__':

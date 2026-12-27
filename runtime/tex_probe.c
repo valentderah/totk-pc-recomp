@@ -442,7 +442,7 @@ static int test_virtual(pool_t *phys, pool_t *virt) {
     GCHECK(vk_mem_resolve(v + 0x50000, 0x10000, &sp) && sp.offset == 0 && sp.alloc_offset == 0, "virtual page 5 -> %#llx",
            (unsigned long long)sp.offset);
     VkCommandBuffer cb = vk_upload_begin();
-    vkCmdFillBuffer(cb, sp.buffer, sp.offset + 0x100, 0x100, 0xA5C3A5C3u);
+    vk_cmd_fill(cb, sp.buffer, sp.offset + 0x100, 0x100, 0xA5C3A5C3u);
     VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT,
                            .srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT, .dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT,
                            .dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT};
@@ -581,9 +581,90 @@ static int test_textures(pool_t *tpool, pool_t *phys) {
     return 0;
 }
 
+// vk_cmd_fill past vk_caps.fill_limit, on any GPU: the limit lowered to 1 MiB, a fill that crosses it and needs more
+// than one copy from the 16 MiB source, then a fill wholly past it with another value (the source refilled between).
+// Every word of the 40 MiB buffer is read back.
+static int test_fill_limit(void) {
+    VkCtx *c = vk_ctx();
+    const VkDeviceSize MiB = 1 << 20, size = 40 * MiB;
+    const VkDeviceSize a0 = MiB / 2, a1 = a0 + 36 * MiB + 256, b0 = 38 * MiB, b1 = b0 + 64 * 1024;
+    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size,
+                             .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+    VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+    VkBuffer b;
+    VmaAllocation ba;
+    GCHECK(vmaCreateBuffer(c->vma, &bi, &ai, &b, &ba, NULL) == VK_SUCCESS, "fill limit: a 40 MiB buffer");
+    VkDeviceSize keep = vk_caps.fill_limit;
+    VkCommandBuffer cb = vk_upload_begin();
+    vk_caps.fill_limit = 0;
+    vk_cmd_fill(cb, b, 0, size, 0x11111111u);
+    VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+                           .srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT, .dstStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+                           .dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT};
+    VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &mb};
+    vkCmdPipelineBarrier2(cb, &di);
+    vk_caps.fill_limit = MiB;
+    vk_cmd_fill(cb, b, a0, a1 - a0, 0xA5C3A5C3u);
+    vkCmdPipelineBarrier2(cb, &di);
+    vk_cmd_fill(cb, b, b0, b1 - b0, 0x5A5A5A5Au);
+    vkCmdPipelineBarrier2(cb, &di);
+    vk_caps.fill_limit = keep;
+    vk_upload_end();
+    VkBuffer rb;
+    VmaAllocation ra;
+    const uint32_t *r = vk_staging(size, &rb, &ra);
+    copy_wait(b, 0, rb, 0, size);
+    vmaInvalidateAllocation(c->vma, ra, 0, VK_WHOLE_SIZE);
+    uint64_t bad = 0, first = 0;
+    for (uint64_t i = 0; i < size / 4; i++) {
+        uint64_t o = i * 4;
+        uint32_t want = o >= a0 && o < a1 ? 0xA5C3A5C3u : o >= b0 && o < b1 ? 0x5A5A5A5Au : 0x11111111u;
+        if (r[i] != want && !bad++) first = o;
+    }
+    vmaDestroyBuffer(c->vma, rb, ra);
+    vmaDestroyBuffer(c->vma, b, ba);
+    GCHECK(!bad, "fill limit: %llu of %llu words wrong, the first at %#llx", (unsigned long long)bad,
+           (unsigned long long)(size / 4), (unsigned long long)first);
+    printf("probe-vkmem: fills past a 1 MiB limit: 40 MiB read back, every word right\n");
+    g_gpu_checks += 1;
+    return 0;
+}
+
+// A save load can unmap a pool's guest pages before the next submission retires its buffer. On Adreno an import
+// prevented that decommit (#1124). Runs on Qualcomm's Windows driver whatever the memory path, so with
+// TOTK_VK_NO_HOST_IMPORT=0 it shows whether that driver still refuses; elsewhere only with shadow storage.
+static int test_pool_unmap(void) {
+    if (!vk_caps.qualcomm_win && !vk_mem_shadow_on()) return 0;
+    uint64_t a = mem_layout()->alias.base, n = 0x10000;
+    GCHECK(!mem_map_physical(a, n), "map physical memory for a pool");
+    uint8_t *m = (uint8_t *)(uintptr_t)a;
+    m[0] = 1;
+    pool_t pool = {.magic = NVN_POOL_MAGIC, .flags = 0x24, .mem = m, .size = n, .game_mem = m};
+    VkMemSpan sp;
+    GCHECK(vk_pool_init(&pool) && vk_mem_resolve(a, n, &sp) && sp.buffer, "pool over physical memory");
+    vk_pool_fini(&pool);
+    GCHECK(!mem_unmap_physical(a, n), "unmap physical memory immediately after pool teardown");
+    GCHECK(!mem_map_physical(a, n) && !m[0], "remapped pool storage is not zeroed");
+    GCHECK(!mem_unmap_physical(a, n), "release remapped pool storage");
+    printf("probe-vkmem: physical memory unmapped after pool teardown and remapped zeroed\n");
+    g_gpu_checks++;
+    return 0;
+}
+
 static int test_gpu(void) {
     uint64_t heap = 0;
     GCHECK(mem_set_heap_size(16ull << 20, &heap) == 0 && heap, "SetHeapSize 16 MiB");
+    // Cross a clean 2 MiB region with newer writes just outside both ends (adapted from xc2-recomp 81f8adc, MIT).
+    uint64_t mlo = heap + 0xa01000, mhi = heap + 0xe01000;
+    uint32_t mb, mn;
+    GCHECK(vk_mem_changed(mlo, mhi - mlo, 0, &mb) >= 0, "multi-region range untracked");
+    vk_guest_written(mlo - 1, 1);
+    vk_guest_written(mhi, 1);
+    GCHECK(vk_mem_changed(mlo, mhi - mlo, mb, &mn) == 0, "neighbouring pages reported as changes");
+    vk_guest_written(mhi - 1, 1);
+    GCHECK(vk_mem_changed(mlo, mhi - mlo, mn, &mb) == 1, "last page after a clean region missed");
+    GCHECK(vk_mem_changed(mlo, mhi - mlo, mb, &mn) == 0, "unchanged multi-region range reported dirty");
+    g_gpu_checks += 4;
     uint8_t *h = (uint8_t *)(uintptr_t)heap;
     pool_t pool = {.magic = NVN_POOL_MAGIC, .flags = 0x24, .mem = h + 0x100000, .size = 0x40000, .game_mem = h + 0x100000};
     pool_t tpool = {.magic = NVN_POOL_MAGIC, .flags = 0x22, .mem = h + 0x400000, .size = 0x100000, .game_mem = h + 0x400000};
@@ -591,7 +672,7 @@ static int test_gpu(void) {
                    .size = 0x40000, .game_mem = h + 0x800000, .span = 0x40000};
     pool_t virt = {.magic = NVN_POOL_MAGIC, .flags = 0x2a1, .mem = (uint8_t *)(uintptr_t)(RT_GPU_VA_BASE + 0x200000000ull),
                    .size = 0x80000, .span = 0x80000};
-    if (test_import(&pool) || test_readfile(pool.mem + 0x38000) || test_virtual(&phys, &virt)) return 1;
+    if (test_import(&pool) || test_readfile(pool.mem + 0x38000) || test_virtual(&phys, &virt) || test_fill_limit()) return 1;
     GCHECK(vk_pool_init(&tpool), "vk_pool_init of the texture pool");
     if (test_textures(&tpool, &phys)) return 1;
     VkMemStats st;
@@ -603,7 +684,7 @@ static int test_gpu(void) {
     vk_mem_stats(&st);
     GCHECK(!st.imported_pools && !st.physical_pools && !st.virtual_pools, "pools left after fini");
     g_gpu_checks += 2;
-    return 0;
+    return test_pool_unmap();
 }
 
 int probe_vkmem(void) {
@@ -612,6 +693,7 @@ int probe_vkmem(void) {
            "%u unsupported by the GPU, %u unmapped, %u with a fallback)\n",
            g_cases, g_astc_blocks, n_mapped, n_supported, n_unsupported, n_unmapped, n_fallback);
     int bad = test_gpu();
+    vk_sync_shutdown();   // pool teardown can start the completion thread for a queue marker
     vk_mem_shutdown();
     vk_shutdown();
     long errors = vk_validation_errors_total();

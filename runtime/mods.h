@@ -109,6 +109,9 @@ long mods_exefs_data(const ModInfo *m, uint64_t base, uint64_t size, uint64_t co
 // fresh scan at the next mods_scan.
 void mods_probe_cache(const char *status, const char *data);
 void mods_rescan(void);
+// Scan enabled mods' RomFS folders for overlapping relative paths and populate MOD_PART_FILES conflicts (used by
+// --config, where romfs.c does not run). Safe to call again after mods_rescan + mods_scan.
+void mods_scan_romfs_conflicts(void);
 // The ExeFS patch files of the enabled mods that the build lacks, their FNV-1a mixed into *key (cheats.c starts the
 // rebuild for them).
 int mods_exefs_pending(uint32_t *key);

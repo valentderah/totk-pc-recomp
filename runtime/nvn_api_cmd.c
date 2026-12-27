@@ -508,11 +508,31 @@ static int fence_sync_recorded;   // 1 once nvnCommandBufferFenceSync recorded a
 static copy_prefix **zombies;
 static uint32_t nzombies, cap_zombies;
 
+static void big_drain(void);
+
+// copy_lock held. Never sleep or wait for replay to advance while growing an index (xc2-recomp c8641e0, MIT).
+static void *copy_resize(void *old, uint32_t count, size_t stride) {
+    if (!count || stride > SIZE_MAX / count) rt_fatal("nvn: recording index capacity overflow");
+    void *p = realloc(old, count * stride);
+    if (!p) {
+        big_drain();
+        p = realloc(old, count * stride);
+        if (!p) rt_fatal("nvn: out of memory (recording index)");
+    }
+    return p;
+}
+
+static void copy_reserve_entry(nvn_hmap *map) {
+    if (nvn_hm_reserve_one(map)) return;
+    big_drain();
+    if (!nvn_hm_reserve_one(map)) rt_fatal("nvn: out of memory (recording map)");
+}
+
 static void zombie_add(copy_prefix *pf) {   // copy_lock held
     if (nzombies == cap_zombies) {
-        cap_zombies = cap_zombies ? cap_zombies * 2 : 64;
-        zombies = realloc(zombies, sizeof *zombies * cap_zombies);
-        if (!zombies) rt_fatal("nvn: out of memory (released recording copies)");
+        uint32_t cap = cap_zombies ? cap_zombies * 2 : 64;
+        zombies = copy_resize(zombies, cap, sizeof *zombies);
+        cap_zombies = cap;
     }
     zombies[nzombies++] = pf;
 }
@@ -830,15 +850,17 @@ static void copy_add(uintptr_t lo, uintptr_t hi, uint8_t *copy) {
     plat_mutex_lock(&copy_lock);
     pf->made_at = nsubmits;
     copy_bucket *b = nvn_hm_get(&copy_pages, &page);
+    copy_reserve_entry(&copy_live);
     if (!b) {
-        b = calloc(1, sizeof *b);
-        if (!b) rt_fatal("nvn: command copy index");
+        copy_reserve_entry(&copy_pages);
+        b = copy_resize(NULL, 1, sizeof *b);
+        *b = (copy_bucket){0};
         nvn_hm_put(&copy_pages, &page, b);
     }
     if (b->n == b->cap) {
-        b->cap = b->cap ? b->cap * 2 : 8;
-        b->v = realloc(b->v, b->cap * sizeof *b->v);
-        if (!b->v) rt_fatal("nvn: command copy index");
+        uint32_t cap = b->cap ? b->cap * 2 : 8;
+        b->v = copy_resize(b->v, cap, sizeof *b->v);
+        b->cap = cap;
     }
     b->v[b->n++] = (cmd_copy){lo, hi, copy};
     nvn_hm_put(&copy_live, &handle, pf);
@@ -1790,21 +1812,25 @@ NVN_API(nvnCommandBufferDrawArraysInstanced) {
 // NVNbufferAddress indices)
 NVN_API(nvnCommandBufferDrawElements) {
     cmd_t *o = cmd_of(c);
-    *REC(o, OP_DRAW_IDX, p_draw_idx) = (p_draw_idx){(int)arg_x(c, 1), (int)arg_x(c, 2), (int)arg_x(c, 3), 0, 0, 1, arg_x(c, 4)};
+    int count = (int)arg_x(c, 3);
+    uint64_t ibuf = arg_x(c, 4);
+    uint32_t fade = grass_fade_word(c, &count, &ibuf);
+    if (count || !arg_x(c, 3))
+        *REC(o, OP_DRAW_IDX, p_draw_idx) = (p_draw_idx){(int16_t)arg_x(c, 1), fade != 0, (int)arg_x(c, 2), count, 0, (int)fade, 1, ibuf};
     hw_fix(o, 48);
 }
 // void nvnCommandBufferDrawElementsBaseVertex(..., NVNbufferAddress indices, int base_vertex)
 NVN_API(nvnCommandBufferDrawElementsBaseVertex) {
     cmd_t *o = cmd_of(c);
     *REC(o, OP_DRAW_IDX, p_draw_idx) =
-        (p_draw_idx){(int)arg_x(c, 1), (int)arg_x(c, 2), (int)arg_x(c, 3), (int)arg_x(c, 5), 0, 1, arg_x(c, 4)};
+        (p_draw_idx){(int16_t)arg_x(c, 1), 0, (int)arg_x(c, 2), (int)arg_x(c, 3), (int)arg_x(c, 5), 0, 1, arg_x(c, 4)};
     hw_fix(o, 44);
 }
 // void nvnCommandBufferDrawElementsInstanced(..., NVNbufferAddress indices, int base_vertex, int base_instance,
 // int instances): assumed to use the 6-parameter draw macro of the base-vertex form (unverified)
 NVN_API(nvnCommandBufferDrawElementsInstanced) {
     cmd_t *o = cmd_of(c);
-    *REC(o, OP_DRAW_IDX, p_draw_idx) = (p_draw_idx){(int)arg_x(c, 1), (int)arg_x(c, 2), (int)arg_x(c, 3),
+    *REC(o, OP_DRAW_IDX, p_draw_idx) = (p_draw_idx){(int16_t)arg_x(c, 1), 0, (int)arg_x(c, 2), (int)arg_x(c, 3),
                                                     (int)arg_x(c, 5), (int)arg_x(c, 6), (int)arg_x(c, 7), arg_x(c, 4)};
     hw_fix(o, 44);
 }

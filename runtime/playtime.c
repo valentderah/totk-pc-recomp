@@ -49,6 +49,17 @@ static int parse(const uint8_t *b, uint64_t n, uint64_t *seconds) {
     return 1;
 }
 
+// Read only the prefix parse uses. Previewing another player must never reset or back up their counter.
+int playtime_preview(const char *file, uint64_t *seconds) {
+    if (plat_file_size(file) <= 0) return 0;   // skip empty files and pipes before a blocking open
+    PlatFile *f = plat_fs_open(file, 0, NULL);
+    if (!f) return 0;
+    uint8_t b[66];
+    int64_t n = plat_file_pread(f, b, sizeof b, 0);
+    plat_file_close(f);
+    return n > 0 && parse(b, n, seconds);
+}
+
 // Holding lock. dir: the profile directory.
 static void load(const char *dir) {
     if (loaded) return;
@@ -213,6 +224,7 @@ int probe_playtime(void) {
     tick_locked(2000 + 3600000, 3600000, 1, &last_save);   // a machine that slept: one tick adds TICK_CAP_MS, and saves
     playtime_get(&total, &session);
     CHECK(total == 3 && session == 3, "played ticks count, an idle one does not, a long one is capped");
+    CHECK(playtime_preview(file, &s) && s == 3, "preview the saved total");
     CHECK(file_is(file, "total_seconds 3\n"), "the save after SAVE_EVERY_MS writes the total");
 
     reset();
@@ -222,6 +234,8 @@ int probe_playtime(void) {
 
     static const char damaged[] = "total_seconds twelve\n";
     plat_file_write_atomic(file, damaged, sizeof damaged - 1);
+    CHECK(!playtime_preview(file, &s) && file_is(file, damaged) && !plat_file_exists(bad),
+          "previewing a damaged counter leaves it alone");
     reset();
     load(dir);
     playtime_get(&total, &session);

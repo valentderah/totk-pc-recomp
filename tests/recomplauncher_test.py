@@ -34,7 +34,8 @@ class ManifestTest(unittest.TestCase):
         apprun = (ROOT / 'tools' / 'make_release_linux.py').read_text(encoding='utf-8')
         release = (ROOT / 'tools' / 'make_release.py').read_text(encoding='utf-8')
         self.assertEqual(MANIFEST['start'], {'program': ['TotK-Setup.exe', 'TotK-Setup-x86_64.AppImage'],
-                                             'args': ['--play']})
+                                             'args': ['--play'],
+                                             'opens': 'game'})
         self.assertIn('L"--play"', launcher)
         self.assertIn(f'"$HERE/{rl.GAME_DIR}/totk"', apprun)
         self.assertIn('if [ "$1" = "--play" ]', apprun)
@@ -79,6 +80,13 @@ class ManifestTest(unittest.TestCase):
         setting = next(s for s in MANIFEST['settings'] if s['id'] == 'language')
         codes = [c['set']['language/lang'] for c in setting['choices']]
         self.assertEqual(sorted(codes), sorted(steps.ini.LANGUAGES))
+
+    def test_game_and_update_inputs_check_title_ids(self):
+        expected = json.loads((ROOT / 'tools' / 'data' / 'expected-v1.0.0.json').read_text(encoding='utf-8'))
+        game = next(i for i in MANIFEST['inputs'] if i['id'] == 'game')
+        update = next(i for i in MANIFEST['inputs'] if i['id'] == 'update')
+        self.assertEqual(game['check']['ids'], [expected['title_id']])
+        self.assertEqual(update['check']['ids'], [steps.UPDATE_TITLE_ID])
 
 
 class TranslatorTest(unittest.TestCase):

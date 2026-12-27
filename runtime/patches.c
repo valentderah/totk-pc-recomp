@@ -78,6 +78,8 @@ void rt_patches_init(void) {
         const char *e = cfg_get(sets[i].env);
         // a set with a row in the settings table takes its default from there; the generated default serves the rest
         rt_patch_on[i] = (uint8_t)(cfg_meta(sets[i].env) ? cfg_bool(sets[i].env) : e && *e ? strcmp(e, "0") != 0 : sets[i].on);
+        // cheats_init switches an enabled mod's cheats on: a disabled or removed mod's saved switch must not
+        if (!strncmp(sets[i].name, "cheat_", 6)) rt_patch_on[i] = 0;
         n += (size_t)snprintf(list + n, sizeof list - n, "%s%s %s", i ? ", " : "", sets[i].name,
                               rt_patch_on[i] ? "on" : "off");
         if (n >= sizeof list) n = sizeof list - 1;

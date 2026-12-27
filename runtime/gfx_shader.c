@@ -843,6 +843,129 @@ out:
     free(cc);
 }
 
+// In the deferred sun pass the second cascade takes the darker of its four-tap visibility and one
+// extra lookup in the first cascade. The two filters disagree most on foliage. Taking the minimum
+// biases the overlap dark and the bias ends in a line that follows the camera. Blend the two existing
+// samples for the first metre past the split. Fade out the near lookup at its map border too: beyond
+// that border the sampler returns full sun even on a surface in shadow.
+//
+// Match the translator's camera depth tests and the extra compare's PCSS/ordinary join. The
+// third cascade uses the same minimum with a different pair of maps and keeps it. Both
+// paths of translator patch 0010 already have all the samples. Only the in-memory module changes.
+static uint32_t *spirv_blend_cascades(const uint32_t *w, uint64_t n, uint32_t camera_binding, uint32_t sun_binding, uint64_t *words) {
+    enum { IMPORT = 11, EXT = 12, TYPE_INT = 21, TYPE_FLOAT = 22, CONSTANT = 43, LOAD = 61, ACCESS = 65,
+           DECORATE = 71, BINDING = 33, EXTRACT = 81, DREF = 90, ADD = 129, SUB = 131, MUL = 133,
+           SELECT = 169, GREATER = 186, PHI = 245, LABEL = 248, FMIN = 37, FMAX = 40, MIX = 46, SMOOTH = 49 };
+    if (n < 5 || w[3] > (1u << 20)) return NULL;
+    uint32_t camera = 0, sun = 0, glsl = 0, sint = 0, f = 0, row = 0, index[2] = {0};
+    uint32_t zero = 0, one = 0, margin = 0, depth = 0, split = 0, past_second = 0;
+    uint32_t image = 0, plain = 0, coord = 0, samples = 0, groups = 0;
+    uint32_t label = 0, plain_label = 0;
+    uint64_t at = 0;
+    for (uint64_t i = 5; i < n;) {
+        const uint32_t *p = w + i;
+        uint32_t len = p[0] >> 16, op = p[0] & 0xffff;
+        if (!len || len > n - i) return NULL;
+        if (op == IMPORT && len == 6 && !memcmp(p + 2, "GLSL.std.450", 13)) glsl = p[1];
+        if (op == DECORATE && len == 4 && p[2] == BINDING) {
+            if (p[3] == camera_binding) camera = p[1];
+            if (p[3] == sun_binding) sun = p[1];
+        }
+        if (op == TYPE_INT && len == 4 && p[2] == 32 && p[3] == 1) sint = p[1];
+        if (op == TYPE_FLOAT && len == 3 && p[2] == 32) f = p[1];
+        if (op == CONSTANT && len == 4 && p[1] == sint) {
+            if (p[3] == 58) row = p[2];
+            if (p[3] < 2) index[p[3]] = p[2];
+        }
+        if (op == CONSTANT && len == 4 && p[1] == f) {
+            if (p[3] == 0) zero = p[2];
+            if (p[3] == 0x3f800000) one = p[2];
+            if (p[3] == 0x3c23d70a) margin = p[2];   // 0.01 UV
+        }
+        // fp_c4[58].xy are the first two ends. Reuse the view depth and the second test from
+        // the cascade selection that precedes the shadow lookups.
+        if (op == ACCESS && len == 7 && p[3] == camera && p[4] == index[0] && p[5] == row &&
+            n - i >= 16 && p[7] == (4u << 16 | LOAD) && p[8] == f && p[10] == p[2] &&
+            p[11] == (5u << 16 | GREATER) && p[15] == p[9]) {
+            if (p[6] == index[0]) {
+                if (split || groups) return NULL;
+                depth = p[14], split = p[9];
+            } else if (p[6] == index[1]) {
+                if (!split || past_second || groups) return NULL;
+                past_second = p[13];
+            }
+        }
+        if (op == LOAD && len == 4 && p[3] == sun) {
+            if (!past_second || (groups && samples != 9)) return NULL;
+            image = p[2], samples = 0, groups++;
+        }
+        if (op == DREF && len == 8 && p[3] == image) {
+            // The plain sample must open its block so its coordinates are available on both paths.
+            if (samples == 0) {
+                if (!label) return NULL;
+                plain = p[2], coord = p[4], plain_label = label;
+            }
+            samples++;
+        }
+        label = op == LABEL && len == 2 ? p[1] : 0;
+        // OpPhi(pcss, plain) followed by FMin(primary, phi) on the fifth lookup.
+        if (groups == 5 && samples == 9 && op == PHI && len == 7 && p[1] == f && p[5] == plain && p[6] == plain_label &&
+            n - i >= 14 && p[7] == (7u << 16 | EXT) && p[8] == f && p[10] == glsl && p[11] == FMIN && p[13] == p[2])
+            at = i + 7;
+        i += len;
+    }
+    if (groups != 5 || samples != 9 || !at || !zero || !one || !margin || !coord || !depth || !glsl) return NULL;
+
+    const uint32_t *m = w + at;
+    uint32_t primary = m[5], near_sample = m[6], id = w[3];
+    // near weight = (1 - depth fade) * smoothstep(0, margin, min(u, v, 1-u, 1-v)).
+    const uint32_t code[] = {
+        5u << 16 | ADD, f, id, split, one,
+        8u << 16 | EXT, f, id+1, glsl, SMOOTH, split, id, depth,
+        5u << 16 | EXTRACT, f, id+2, coord, 0,
+        5u << 16 | EXTRACT, f, id+3, coord, 1,
+        7u << 16 | EXT, f, id+4, glsl, FMIN, id+2, id+3,
+        7u << 16 | EXT, f, id+5, glsl, FMAX, id+2, id+3,
+        5u << 16 | SUB, f, id+6, one, id+5,
+        7u << 16 | EXT, f, id+7, glsl, FMIN, id+4, id+6,
+        8u << 16 | EXT, f, id+8, glsl, SMOOTH, zero, margin, id+7,
+        5u << 16 | SUB, f, id+9, one, id+1,
+        5u << 16 | MUL, f, id+10, id+9, id+8,
+        8u << 16 | EXT, f, id+11, glsl, MIX, primary, near_sample, id+10,
+        7u << 16 | EXT, f, id+12, glsl, FMIN, primary, near_sample,
+        6u << 16 | SELECT, f, m[2], past_second, id+12, id+11,
+    };
+    uint32_t *out = malloc((n - 7) * sizeof *out + sizeof code);
+    if (!out) return NULL;
+    memcpy(out, w, at * sizeof *out);
+    memcpy(out + at, code, sizeof code);
+    memcpy(out + at + COUNT(code), m + 7, (n - at - 7) * sizeof *out);
+    out[3] = id + 13;
+    *words = n - 7 + COUNT(code);
+    return out;
+}
+
+static void patch_sun_cascades(GfxShader *s) {
+    if (s->stage != GFX_STAGE_FS) return;
+    int camera = -1, sun = -1;
+    for (int i = 0; i < s->nres[GFX_RES_TEX]; i++) {
+        const GfxShaderRes *r = &s->res[GFX_RES_TEX][i];
+        if (r->slot == 6 && r->type == 0x503) sun = r->binding;   // 2D array shadow
+    }
+    if (sun < 0) return;
+    for (int i = 0; i < s->nres[GFX_RES_UBO]; i++) {
+        const GfxShaderRes *r = &s->res[GFX_RES_UBO][i];
+        if (r->slot == 4) camera = r->binding;
+    }
+    if (camera < 0 || !cfg_bool("TOTK_SHADOW_CASCADE_BLEND")) return;
+    uint32_t *out = spirv_blend_cascades(s->spirv, s->words, camera, sun, &s->words);
+    if (!out) return;
+    free(s->spirv);
+    s->spirv = out;
+    static volatile int32_t logged;
+    if (plat_inc32(&logged) == 1) rt_log("gfx_shader: blending the first two sun shadow cascades");
+}
+
 static void reflect(GfxShader *s) {
     static const char *const kinds[GFX_RES_KINDS] = {"cbufs", "sbufs", "textures", "images"};
     const char *js = s->reflection;
@@ -857,6 +980,7 @@ static void reflect(GfxShader *s) {
     }
     reflect_spirv(s);
     patch_txd_transpose(s);
+    patch_sun_cascades(s);
 }
 
 // ---- use masks (see the cache key at the top)
@@ -964,18 +1088,31 @@ static void use_preload(void *arg) {
     (void)arg;
     plat_thread_priority(PLAT_PRIO_BELOW_NORMAL);
     uint64_t t0 = plat_now_ns();
-    int n = 0, bad = 0;
+    int n = 0, bad = 0, batched = 0;
+    uint32_t masks[256][5], first = 0, end = 0;
     for (uint32_t i = 0; i < pack_n; i++) {   // the packed masks; the loose files below add the masks found since
-        uint32_t u[5];
+        const PackEnt *e = &pack_ix[i];
         UseFile **slot, *x;
-        if (pack_ix[i].kind != PACK_USE) continue;
-        if (pack_ix[i].size != sizeof u || !pack_read_at(pack_ix[i].offset, u, sizeof u) || u[0] != USE_MAGIC ||
-            u[1] != USE_VERSION) {
+        if (e->kind != PACK_USE) continue;
+        if (e->size != sizeof masks[0]) {
             bad++;
             continue;
         }
-        if (!*(slot = use_file_slot(pack_ix[i].name)) && (x = malloc(sizeof *x))) {
-            memcpy(x->name, pack_ix[i].name, 32);
+        // The packer writes masks consecutively. Retry a short read one mask at a time to keep readable neighbours.
+        if (i >= end) {
+            first = i, end = i + 1;
+            while (end < pack_n && end - first < COUNT(masks) && pack_ix[end].kind == PACK_USE &&
+                   pack_ix[end].size == e->size && pack_ix[end].offset == e->offset + (end - first) * e->size)
+                end++;
+            batched = end - first > 1 && pack_read_at(e->offset, masks, (end - first) * e->size);
+        }
+        uint32_t *u = masks[i - first];
+        if ((!batched && !pack_read_at(e->offset, u, e->size)) || u[0] != USE_MAGIC || u[1] != USE_VERSION) {
+            bad++;
+            continue;
+        }
+        if (!*(slot = use_file_slot(e->name)) && (x = malloc(sizeof *x))) {
+            memcpy(x->name, e->name, 32);
             x->next = NULL, x->m.slots = u[2], x->m.attrs = u[3], x->m.fouts = u[4];
             *slot = x, n++;
         }

@@ -32,17 +32,29 @@ static inline void *nvn_hm_get(const nvn_hmap *m, const void *k) {
     }
 }
 static inline void *nvn_hm_put(nvn_hmap *m, const void *k, void *v);
-static inline void nvn_hm_grow(nvn_hmap *m) {
+static inline int nvn_hm_try_grow(nvn_hmap *m) {
     nvn_hmap o = *m;
-    m->cap = o.cap ? o.cap * 2 : 64; m->n = 0;
-    m->keys = malloc((size_t)m->cap * m->klen); m->vals = calloc(m->cap, sizeof *m->vals);
-    if (!m->keys || !m->vals) abort();
+    if (o.cap > UINT32_MAX / 2) return 0;
+    uint32_t cap = o.cap ? o.cap * 2 : 64;
+    if (o.klen > SIZE_MAX / cap) return 0;
+    uint8_t *keys = malloc((size_t)cap * m->klen);
+    if (!keys) return 0;
+    void **vals = calloc(cap, sizeof *vals);
+    if (!vals) { free(keys); return 0; }
+    m->keys = keys; m->vals = vals; m->cap = cap; m->n = 0;
     for (uint32_t i = 0; i < o.cap; i++) if (o.vals[i]) nvn_hm_put(m, o.keys + (size_t)i * o.klen, o.vals[i]);
     free(o.keys); free(o.vals);
+    return 1;
+}
+static inline void nvn_hm_grow(nvn_hmap *m) {
+    if (!nvn_hm_try_grow(m)) abort();
+}
+static inline int nvn_hm_reserve_one(nvn_hmap *m) {
+    return m->n < m->cap - m->cap / 4 || nvn_hm_try_grow(m);
 }
 // v must not be NULL; returns the old value for the same key (NULL if none)
 static inline void *nvn_hm_put(nvn_hmap *m, const void *k, void *v) {
-    if ((m->n + 1) * 4 > m->cap * 3) nvn_hm_grow(m);   // Load factor <= 3/4
+    if (!nvn_hm_reserve_one(m)) abort();   // Load factor <= 3/4
     for (uint32_t i = (uint32_t)nvn_hm_hash(k, m->klen) & (m->cap - 1);; i = (i + 1) & (m->cap - 1)) {
         uint8_t *ki = m->keys + (size_t)i * m->klen;
         if (!m->vals[i]) { memcpy(ki, k, m->klen); m->vals[i] = v; m->n++; return NULL; }

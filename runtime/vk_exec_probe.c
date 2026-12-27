@@ -1135,9 +1135,11 @@ int probe_vkexec(void) {
     printf("probe-vkexec: target history part passed (a new target replaces the oldest way of its own set)\n");
     uint64_t heap = 0;
     CHECK(mem_set_heap_size(16ull << 20, &heap) == 0 && heap, "SetHeapSize 16 MiB");
-    // Out-of-memory waits (oom.c): the first two staging buffers, the first texture image and the first draw-data chunk
-    // fail; every part below passes through the wait or the retry that follows.
-    rt_oom_force(RT_OOM_STAGING, 2), rt_oom_force(RT_OOM_IMAGE, 1), rt_oom_force(RT_OOM_CHUNK, 1);
+    // Out-of-memory waits (oom.c): the first two staging buffers (initial attempt and retry in the staging pool,
+    // which then falls back outside the staging pool to VMA's default pool), the first three texture image attempts
+    // (initial, retry after vk_oom_release, and fallback outside the texture pool before falling back to system memory)
+    // and the first draw-data chunk fail; every part below passes through the wait, retry or fallback that follows.
+    rt_oom_force(RT_OOM_STAGING, 2), rt_oom_force(RT_OOM_IMAGE, 3), rt_oom_force(RT_OOM_CHUNK, 1);
     uint8_t *guest = (uint8_t *)(uintptr_t)heap;
     uint64_t first = 0, last = 0;
     int w = 0, h = 0, inside = 0, xfer_bytes = 0;

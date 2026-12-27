@@ -533,7 +533,7 @@ void menu_cursor_poll(uint64_t *buttons) {
 }
 
 // The open screens once, for an open ability wheel or D-pad strip: each one found is cached for screen_cached_open.
-// 1: one of them is open.
+// Return the open shortcut kind, or zero.
 static int scan_shortcut_screens(void) {
     uint64_t sm = screen_mgr();
     if (!sm) return 0;
@@ -546,35 +546,44 @@ static int scan_shortcut_screens(void) {
         if (!game_object(scr, SCR_REQUEST + 1) || rd8(scr + SCR_STATE) != SCR_OPENED) continue;
         char nm[48];
         layout_name(scr, nm, sizeof nm);
-        if (!strcmp(nm, "ShortCutMainItem_00")) { __atomic_store_n(&wheel_scr, scr, __ATOMIC_RELAXED); found = 1; }
-        else if (!strcmp(nm, "ShortCut_00")) { __atomic_store_n(&strip_scr, scr, __ATOMIC_RELAXED); found = 1; }
+        if (!strcmp(nm, "ShortCutMainItem_00")) { __atomic_store_n(&wheel_scr, scr, __ATOMIC_RELAXED); found = SHORTCUT_WHEEL; }
+        else if (!strcmp(nm, "ShortCut_00")) {
+            __atomic_store_n(&strip_scr, scr, __ATOMIC_RELAXED);
+            if (!found) found = SHORTCUT_STRIP;
+        }
     }
     return found;
 }
-// The L ability wheel or a D-pad strip (materials, weapons, shields, bows) is open: 1 / 0, -1 with the menu cursor off
+// The L ability wheel or a D-pad strip (materials, weapons, shields, bows) is open: return its kind, 0 if neither, -1 with the menu cursor off
 // (the screens are not read). input.c asks while L or the D-pad is held, before it gives the mouse to their selectors:
 // L also soothes the horse and turns menu tabs, the D-pad does other things too.
-int menu_cursor_shortcut(void) {
+int menu_cursor_shortcut_kind(void) {
     if (!enabled()) return -1;
     Focus f = focus_now();
     char nm[48] = "";
     if (f.screen) layout_name(f.screen, nm, sizeof nm);
-    if (f.screen && (!strcmp(nm, "ShortCutMainItem_00") || !strcmp(nm, "ShortCut_00"))) return 1;
+    if (!strcmp(nm, "ShortCutMainItem_00")) return SHORTCUT_WHEEL;
+    if (!strcmp(nm, "ShortCut_00")) return SHORTCUT_STRIP;
     // On 1.4.3 the wheel (ShortCutMainItem_00) and the strips (ShortCut_00) open without the focus box, so their
     // screens are read directly: the cached ones first, and while one of the two was never found (or was forgotten),
     // a scan of the open screens at most every 20 ms, so the first open after a load is seen without waiting for
     // menu_cursor_poll's 100 ms scan.
-    if (screen_cached_open("ShortCutMainItem_00", &wheel_scr) || screen_cached_open("ShortCut_00", &strip_scr))
-        return 1;
+    if (screen_cached_open("ShortCutMainItem_00", &wheel_scr)) return SHORTCUT_WHEEL;
+    if (screen_cached_open("ShortCut_00", &strip_scr)) return SHORTCUT_STRIP;
     if (!__atomic_load_n(&wheel_scr, __ATOMIC_RELAXED) || !__atomic_load_n(&strip_scr, __ATOMIC_RELAXED)) {
         static volatile uint64_t scan_at;
         uint64_t now = plat_now_ms(), prev = __atomic_load_n(&scan_at, __ATOMIC_RELAXED);
         if (!prev || now - prev >= 20) {
             __atomic_store_n(&scan_at, now, __ATOMIC_RELAXED);
-            if (scan_shortcut_screens()) return 1;
+            return scan_shortcut_screens();
         }
     }
     return 0;
+}
+
+int menu_cursor_shortcut(void) {
+    int kind = menu_cursor_shortcut_kind();
+    return kind > 0 ? 1 : kind;
 }
 
 // ---- The game's menus for quicksave.c, on the game thread: the same reads and focus writes as above, by name

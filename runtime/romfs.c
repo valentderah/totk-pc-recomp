@@ -35,9 +35,11 @@
 #include "cfg.h"
 #include "fs.h"
 #include "host.h"
+#include "input.h"
 #include "input_map.h"
 #include "loadwin.h"
 #include "mods.h"
+#include "prompts_live.h"
 #include "romfs_config.h"
 #include "romfs_path.h"
 #include "audio_cat.h"
@@ -1130,12 +1132,38 @@ static void draw_distance_overlay(int actor_grown) {
 // did not load (ROMFS_PROMPTS_*). The menu compares them with the settings in effect (ui/menu.cpp prompts_note).
 // Each folder keeps its name, but at a game resolution of another shape than 16:9 its files come from dir,
 // <name>-<w>x<h> (overlay_init), and ready is that one's.
-#define PROMPTS_FOLDERS 5   // the two Xbox folders, the two PlayStation ones, the PC one (overlay_init)
+#define PROMPTS_FOLDERS 6   // two Xbox, two PlayStation, PC, and live (overlay_init)
 static struct { const char *name; int ready; char dir[64]; } prompts_folders[PROMPTS_FOLDERS];
 static const char *prompts_wanted, *prompts_loaded;
 static int prompts_off;
+static int prompts_live_on;
+static int auto_pick;
 
 const char *romfs_prompts(void) { return prompts_loaded; }
+int romfs_prompts_live_loaded(void) { return prompts_live_on; }
+
+static void auto_resolve(void *arg) {
+    (void)arg;
+    char name[128];
+    int kind = input_pad_kind_now(name, sizeof name);
+    int got = input_prompts_for_pad(kind);
+    const char *style = got == PROMPTS_PLAYSTATION ? "playstation"
+                        : got == PROMPTS_XBOX ? "xbox"
+                        : got == PROMPTS_PC ? "pc"
+                        : "nintendo";
+    if (kind == PAD_KIND_NONE) rt_log("input: prompts = auto: no gamepad, PC prompts");
+    else if (kind == PAD_KIND_DISABLED) rt_log("input: prompts = auto: input is off (TOTK_INPUT=none), Nintendo prompts");
+    else rt_log("input: prompts = auto: %s for \"%s\"", style, name);
+    auto_pick = got;
+}
+
+int romfs_prompts_pick(void) {
+    static PlatOnce once = PLAT_ONCE_INIT;
+    int pick = input_prompts_pick(cfg_get("TOTK_PROMPTS"), cfg_value("TOTK_PAD_LAYOUT"));
+    if (pick != PROMPTS_AUTO) return pick;
+    plat_once(&once, auto_resolve, NULL);
+    return auto_pick;
+}
 
 int romfs_prompts_ready(const char *folder) {
     for (int i = 0; i < PROMPTS_FOLDERS; i++)
@@ -1260,12 +1288,13 @@ static void overlay_init(void) {
                    "or tools/make_romfs_patches.py --aspect %ux%u)", name, shape[0], shape[1]);
         }
     }
-    // one of each Xbox and PlayStation folder, then the PC one
+    // one of each Xbox and PlayStation folder, then the PC one, then live
     static const char *const layouts[2] = {"nintendo", "xbox"};
     for (int i = 0; i < PROMPTS_FOLDERS; i++) {
         const char *name = i < 2 ? input_prompts_folder(PROMPTS_XBOX, layouts[i])
                           : i < 4 ? input_prompts_folder(PROMPTS_PLAYSTATION, layouts[i - 2])
-                                  : input_prompts_folder(PROMPTS_PC, 0);
+                          : i == 4 ? input_prompts_folder(PROMPTS_PC, 0)
+                                   : input_prompts_folder(PROMPTS_LIVE, 0);
         char *dir = prompts_folders[i].dir;
         prompts_folders[i].name = name;
         if (wide) {
@@ -1278,8 +1307,9 @@ static void overlay_init(void) {
             snprintf(path, sizeof path, "%s/%s/manifest.tsv", index_dir, dir) < (int)sizeof path && plat_file_exists(path);
     }
     const char *layout = cfg_value("TOTK_PAD_LAYOUT");
-    int pick = input_prompts_pick(cfg_get("TOTK_PROMPTS"), layout);
-    const char *style = pick == PROMPTS_PC            ? "keyboard and mouse"
+    int pick = romfs_prompts_pick();
+    const char *style = pick == PROMPTS_LIVE          ? "live"
+                        : pick == PROMPTS_PC          ? "keyboard and mouse"
                         : pick == PROMPTS_PLAYSTATION ? "PlayStation"
                                                       : "Xbox";
     prompts_wanted = input_prompts_folder(pick, layout);
@@ -1317,7 +1347,9 @@ static void overlay_init(void) {
                                                 ? "TOTK_ROMFS_PATCHES is set"
                                                 : "their folder has no manifest.tsv (run the setup again)");
         rt_log("RomFS overlay: prompts = %s, but %s; Switch prompts stay",
-               pick == PROMPTS_PC ? "pc" : pick == PROMPTS_PLAYSTATION ? "playstation" : "xbox", why);
+               pick == PROMPTS_LIVE ? "live"
+               : pick == PROMPTS_PC ? "pc"
+               : pick == PROMPTS_PLAYSTATION ? "playstation" : "xbox", why);
     }
     // A folder the settings in effect ask for and the install lacks (an older setup, a failed setup step, a display
     // of another shape): its generator starts in the background for the next start when the setup's tools are next to
@@ -1347,6 +1379,10 @@ static void overlay_init(void) {
         prompts_off = ROMFS_PROMPTS_MODS;
         if (wide) overlay_load(def, 0, 0);
         else if (plain_ok) overlay_load(plain, 0, 0);
+    }
+    if (prompts_loaded && !strcmp(prompts_loaded, "romfs-patches-live")) {
+        prompts_live_on = 1;
+        prompts_live_loaded();
     }
     restbl_collect();
     int port_layout = port_layout_loaded();
@@ -2001,12 +2037,15 @@ uint32_t romfs_size(int64_t *out, uint64_t h) {
 }
 
 void romfs_close(uint64_t h) {
-    PlatFile *f;
-    uint64_t base, size;
-    if (!handle_source(h, &f, &base, &size))
+    if (!romfs_handle(h))
         rt_fatal("RomFS: close of invalid file handle %#llx", (unsigned long long)h);
     uint64_t j = h - ROMFS_HANDLE_BASE;
+    // Validate and free under one lock so concurrent closes of the same handle cannot both pass.
     plat_mutex_lock(&lock);
+    if (!handles[j]) {
+        plat_mutex_unlock(&lock);
+        rt_fatal("RomFS: close of invalid file handle %#llx", (unsigned long long)h);
+    }
     PlatFile *of = handle_ovl[j] ? handle_file[j] : NULL;
     handles[j] = 0;
     handle_ovl[j] = 0;
