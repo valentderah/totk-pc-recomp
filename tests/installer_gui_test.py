@@ -395,6 +395,7 @@ class CatalogTest(unittest.TestCase):
         for loc, lang in (('ru_RU.UTF-8', 'ru'), ('pt_BR.UTF-8', 'pt-BR'), ('pt_PT.UTF-8', 'en'),
                           ('zh_CN.UTF-8', 'zh-Hans'), ('zh_TW.UTF-8', 'zh-Hans'), ('zh_HK', 'zh-Hans'),
                           ('de_AT.UTF-8', 'de'), ('fr_CA', 'fr'), ('ja_JP.UTF-8', 'ja'), ('ko_KR.UTF-8', 'ko'),
+                          ('fr@euro', 'fr'), ('de@euro', 'de'), ('zh@Hans', 'zh-Hans'), ('pt@BR', 'en'),
                           ('pt-Latn-BR', 'pt-BR'),
                           ('PT_latn_br', 'pt-BR'),
                           ('pt_BR.UTF-8', 'pt-BR'),
