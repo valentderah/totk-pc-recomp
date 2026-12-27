@@ -11,6 +11,7 @@
 #include "layout.h"
 #include "platform/platform.h"
 #include "prompts_diamond.h"
+#include "prompts_clear.h"
 #include "prompts_live.h"
 
 static uint64_t screen_mgr_slot(void) { return rt_game_version == 143 ? 0x3acf960ull : 0x471ae40ull; }
@@ -140,9 +141,22 @@ static uint32_t remap_cp(uint32_t cp) {
     return LIVE_BASE + LIVE_BLOCK * (uint32_t)v + (cp - BUTTON_FIRST);
 }
 
+// Glyph requests, for the second clear of a switch (prompts_clear.h): when the last one ended, whether one saw the
+// style change while it ran, and how many are currently inside obs_acquire.
+static uint64_t acq_end_ns;
+static int32_t acq_straddled;
+static int32_t acq_in_flight;
+
 static void obs_acquire(Cpu *c) {
-    if (prompts_live_active()) c->x[1] = remap_cp((uint32_t)c->x[1]);
+    if (!prompts_live_active()) { rt_original(c); return; }
+    __atomic_fetch_add(&acq_in_flight, 1, __ATOMIC_ACQ_REL);
+    uint32_t seen = __atomic_load_n(&pl_packed, __ATOMIC_ACQUIRE);
+    c->x[1] = remap_cp((uint32_t)c->x[1]);
     rt_original(c);
+    __atomic_store_n(&acq_end_ns, plat_now_ns(), __ATOMIC_RELEASE);
+    if (__atomic_load_n(&pl_packed, __ATOMIC_ACQUIRE) != seen)
+        __atomic_store_n(&acq_straddled, 1, __ATOMIC_RELEASE);
+    __atomic_fetch_sub(&acq_in_flight, 1, __ATOMIC_RELEASE);
 }
 static void obs_advance(Cpu *c) {
     if (prompts_live_active()) c->x[5] = remap_cp((uint32_t)c->x[5]);
@@ -178,7 +192,8 @@ static uint64_t find_manager(void) {
     return ok_at(name, sizeof want) && !memcmp((const void *)(uintptr_t)name, want, sizeof want) ? m : 0;
 }
 
-// Run the reset twice per switch (150 ms apart) so a glyph worker racing the first reset is cleared too.
+// Run the reset twice per switch (150 ms apart) so a glyph worker racing the first reset is cleared too, unless no glyph
+// request can have raced it (prompts_clear.h): the second one redraws the text again, and it flashes twice.
 enum { RESET_AGAIN_NS = 150000000ull };
 static int reset_wanted;
 static uint64_t reset_mgr, reset_ns, reset_again_ns;
@@ -186,6 +201,7 @@ static uint32_t reset_count;
 static int reset_waits;
 static int reset_phase = 3;
 static uint32_t seen_gen;
+static uint64_t switched_ns;   // when the last switch stored its style, 0 before the first (the start: clears twice)
 
 static int reset_request(void) {
     uint64_t m = find_manager();
@@ -203,8 +219,15 @@ static void reset_tick(void) {
     if (reset_waits && ok_at(reset_mgr, 0x40) && rd32(reset_mgr + 0x38) != reset_count) {
         reset_waits = 0;
         if (reset_phase == 0) {
-            reset_phase = 1;
-            reset_again_ns = now + RESET_AGAIN_NS;
+            if (prompts_clear_again(switched_ns, __atomic_load_n(&acq_end_ns, __ATOMIC_ACQUIRE),
+                                    __atomic_load_n(&acq_straddled, __ATOMIC_ACQUIRE) ||
+                                        __atomic_load_n(&acq_in_flight, __ATOMIC_ACQUIRE) > 0)) {
+                reset_phase = 1;
+                reset_again_ns = now + RESET_AGAIN_NS;
+            } else {
+                reset_phase = 3;
+                rt_log("prompts: live: no glyph request was in flight at the switch: cleared once");
+            }
         } else {
             reset_phase = 3;
         }
@@ -263,7 +286,11 @@ void prompts_live_poll(void) {
         int style = input_prompts_active_style();
         int layout = input_prompts_pad_layout();
         int v = prompts_live_variant_for(style, layout);
-        __atomic_store_n(&pl_packed, pl_pack(v, style, layout), __ATOMIC_RELEASE);
+        __atomic_store_n(&acq_straddled, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&pl_packed, pl_pack(v, style, layout), __ATOMIC_SEQ_CST);
+        switched_ns = plat_now_ns();
+        if (__atomic_load_n(&acq_in_flight, __ATOMIC_SEQ_CST) > 0)
+            __atomic_store_n(&acq_straddled, 1, __ATOMIC_RELEASE);
         prompts_diamond_want(v);
         if (!reset_request()) reset_wanted = 1;
         else { reset_wanted = 0; reset_phase = 0; }
