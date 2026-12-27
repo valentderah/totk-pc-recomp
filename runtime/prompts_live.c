@@ -141,18 +141,22 @@ static uint32_t remap_cp(uint32_t cp) {
     return LIVE_BASE + LIVE_BLOCK * (uint32_t)v + (cp - BUTTON_FIRST);
 }
 
-// Glyph requests, for the second clear of a switch (prompts_clear.h): when the last one ended, and whether one saw the
-// style change while it ran
-static volatile uint64_t acq_end_ns;
-static volatile int32_t acq_straddled;
+// Glyph requests, for the second clear of a switch (prompts_clear.h): when the last one ended, whether one saw the
+// style change while it ran, and how many are currently inside obs_acquire.
+static uint64_t acq_end_ns;
+static int32_t acq_straddled;
+static int32_t acq_in_flight;
 
 static void obs_acquire(Cpu *c) {
     if (!prompts_live_active()) { rt_original(c); return; }
+    __atomic_fetch_add(&acq_in_flight, 1, __ATOMIC_ACQ_REL);
     uint32_t seen = __atomic_load_n(&pl_packed, __ATOMIC_ACQUIRE);
     c->x[1] = remap_cp((uint32_t)c->x[1]);
     rt_original(c);
-    __atomic_store_n(&acq_end_ns, plat_now_ns(), __ATOMIC_RELAXED);
-    if (__atomic_load_n(&pl_packed, __ATOMIC_ACQUIRE) != seen) __atomic_store_n(&acq_straddled, 1, __ATOMIC_RELAXED);
+    __atomic_store_n(&acq_end_ns, plat_now_ns(), __ATOMIC_RELEASE);
+    if (__atomic_load_n(&pl_packed, __ATOMIC_ACQUIRE) != seen)
+        __atomic_store_n(&acq_straddled, 1, __ATOMIC_RELEASE);
+    __atomic_fetch_sub(&acq_in_flight, 1, __ATOMIC_RELEASE);
 }
 static void obs_advance(Cpu *c) {
     if (prompts_live_active()) c->x[5] = remap_cp((uint32_t)c->x[5]);
@@ -215,8 +219,9 @@ static void reset_tick(void) {
     if (reset_waits && ok_at(reset_mgr, 0x40) && rd32(reset_mgr + 0x38) != reset_count) {
         reset_waits = 0;
         if (reset_phase == 0) {
-            if (prompts_clear_again(switched_ns, __atomic_load_n(&acq_end_ns, __ATOMIC_RELAXED),
-                                    __atomic_load_n(&acq_straddled, __ATOMIC_RELAXED))) {
+            if (prompts_clear_again(switched_ns, __atomic_load_n(&acq_end_ns, __ATOMIC_ACQUIRE),
+                                    __atomic_load_n(&acq_straddled, __ATOMIC_ACQUIRE) ||
+                                        __atomic_load_n(&acq_in_flight, __ATOMIC_ACQUIRE) > 0)) {
                 reset_phase = 1;
                 reset_again_ns = now + RESET_AGAIN_NS;
             } else {
@@ -281,9 +286,11 @@ void prompts_live_poll(void) {
         int style = input_prompts_active_style();
         int layout = input_prompts_pad_layout();
         int v = prompts_live_variant_for(style, layout);
-        switched_ns = plat_now_ns();   // before the store: a request that sees the change cannot be missed
         __atomic_store_n(&acq_straddled, 0, __ATOMIC_RELAXED);
-        __atomic_store_n(&pl_packed, pl_pack(v, style, layout), __ATOMIC_RELEASE);
+        __atomic_store_n(&pl_packed, pl_pack(v, style, layout), __ATOMIC_SEQ_CST);
+        switched_ns = plat_now_ns();
+        if (__atomic_load_n(&acq_in_flight, __ATOMIC_SEQ_CST) > 0)
+            __atomic_store_n(&acq_straddled, 1, __ATOMIC_RELEASE);
         prompts_diamond_want(v);
         if (!reset_request()) reset_wanted = 1;
         else { reset_wanted = 0; reset_phase = 0; }
