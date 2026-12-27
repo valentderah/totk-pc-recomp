@@ -1,6 +1,11 @@
 // Linux, SDL 3 virtual controllers, no game or physical input needed.
-// clang -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections -Iruntime -Itoolchain/vma
-//     tests/motion_enable_check.c -D_REENTRANT -I/usr/include/fribidi -I/usr/include/libdrm -I/usr/include/libdecor-0 -lSDL3 -lm -o build/motion-enable
+// Build from the repository root on Linux with the SDL 3 development package and VMA header:
+/*
+mkdir -p build
+clang -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections -Iruntime -Itoolchain/vma \
+    tests/motion_enable_check.c $(pkg-config --cflags --libs sdl3) -lm -o build/motion-enable
+build/motion-enable
+*/
 #include "input.c"
 #include <assert.h>
 
