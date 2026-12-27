@@ -30,6 +30,8 @@
 
 typedef struct { const char *key, *name; int fatal; uint64_t addr; int bound, calls; } Ov;
 static Ov ovs[] = {
+    // nvn_api_core.c: host memory fill
+    {"memset", "memset"},
     // ov_system.c: nn::oe
     {"oe.Initialize", "_ZN2nn2oe10InitializeEv"},
     {"oe.GetDesiredLanguage", "_ZN2nn2oe18GetDesiredLanguageEv"},
@@ -1178,8 +1180,20 @@ static void probe_menu_text(void) {
     free(saved_env);
 }
 
+static void probe_memset(void) {
+    const uint8_t expected[] = {0, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0};
+    uint8_t *buf = guest_alloc(sizeof expected);
+    memset(buf, 0, sizeof expected);
+    uint64_t dst = U(buf + 1);
+    CHECK(CALL("memset", dst, 0x1ab, 6) == dst, "memset returned the wrong destination");
+    CHECK(!memcmp(buf, expected, sizeof expected), "memset fill byte or range");
+    CHECK(CALL("memset", dst, 0, 0) == dst, "zero-length memset returned the wrong destination");
+    CHECK(!memcmp(buf, expected, sizeof expected), "zero-length memset changed memory");
+}
+
 static void probe_main(Cpu *c) {
     gc = c;
+    probe_memset();
     probe_oe();
     probe_messages();
     probe_applet();
