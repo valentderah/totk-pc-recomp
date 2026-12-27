@@ -53,6 +53,7 @@ TESTS = {
     # ---- no game files, no build ----
     'flags_check':              ('.venv', 'cc', [], 'compiles the CPU flag helpers with clang'),
     'fpform_check':             ('.venv', 'cc', [], 'compiles the FP helpers in both forms with clang'),
+    'prompts_clear_again_check': ('.venv', 'cc', [], 'compiles the live prompts second-clear decision with clang'),
     'vk_fault_report_test':     ('system', 'cc+vkheaders', ['--cc', '<cc>'], 'checks device loss with a mock driver'),
     'excl_mt':                  ('.venv', 'cc', [], 'compiles the threaded exclusive-monitor harness with clang'),
     'profile_lock_check': ('.venv', 'cc', ['--cc', '<cc>'], 'checks profile exclusion across real OS processes'),
@@ -61,6 +62,7 @@ TESTS = {
     'hostcheck_test':           ('.venv-py314', None, [], ''),
     'compile_budget_test':      ('.venv', None, [], ''),
     'extract_skip_base_romfs_test': ('.venv-py314', None, [], ''),
+    'perf_wait_test':           ('.venv', 'cc', ['--cc', '<cc>'], 'checks replay waits across frame and window boundaries'),
     'perf_summary_test':        ('.venv', None, [], ''),
     'pack_shader_cache_test':   ('.venv', None, [], ''),
     'spin_waits_test':          ('.venv', None, [], ''),
@@ -84,6 +86,7 @@ TESTS = {
     'settings_doc_check':       ('.venv', None, [], ''),
     'mouse_direct_check':       ('.venv', 'cc', ['--cc', '<cc>'], 'compiles its checks with clang'),
     'cheats_vm_check':          ('.venv', 'cc', ['--cc', '<cc>'], 'compiles runtime/cheats.c into a harness with clang'),
+    'input_script_time_test':   ('.venv', 'cc', ['--cc', '<cc>'], 'checks script timing with the runtime parser'),
     'cheats_tab_check':         ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the Cheats tab into a harness with clang'),
     'mod_install_test':         ('.venv', 'cc', ['--cc', '<cc>'], 'compiles mod_zip.c and mod_install.c into a harness'),
     'crash_report_test':        ('.venv', 'cc', ['--cc', '<cc>'], 'compiles crash_explain.c and bug_report.c into a harness'),

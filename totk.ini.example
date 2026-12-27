@@ -149,6 +149,12 @@
 # Draw the soft ground and floor surfaces depth first, in two steps, so that no small dark squares flicker on shrine
 # floors. 0 draws them in one step, as before. Read at start.
 # feedback_depth_first = 1
+# Split overlapping G-buffer floor decals (no depth writes) into non-overlapping DAG layers with barriers between them,
+# so tile, dirt and carpet decals do not flicker in 8x8-16x16 squares in Hyrule Castle. 0 draws them whole. Read at start.
+# feedback_split = 1
+# In-pass feedback barriers wait only for colour writes on colour-only reads and for depth writes when depth is read.
+# 0 waits for both colour and depth on every feedback barrier. Read at start.
+# feedback_narrow = 1
 # Build known pipelines ahead of time.
 # pipe_prebuild = 1
 # Threads that translate known shaders at start (1 to 64; default: half the CPU threads, at most 16).
