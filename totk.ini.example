@@ -287,6 +287,9 @@
 # and restart the game. 0 disables the workaround. 1 forces it on any driver and costs a few MB of VRAM.
 # Try 1 for a crash just after the logo on Intel HD 520 or UHD 620 with a legacy 101.21xx driver.
 # null_attach = auto
+# Skip the NaN guard on texture coordinates in translated shaders when no other instruction consumes the guarded value
+# (experimental: NaN coordinates on some GPUs can cause black pixels or flicker). Read at start.
+# elide_tex_isnan = 0
 
 [display]
 # Device profile: auto (the Steam Deck when this is one), desktop or deck. On a Steam Deck the keys this file does not

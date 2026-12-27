@@ -71,6 +71,46 @@ static volatile int32_t g_focus_msgs;
 static PlatRMutex g_start_lock;       // gfx_window_start / vsync start
 static int g_started;
 
+// Slow-display acquire guard (adapted from mkw-recomp 417543e, MIT): a display that holds swapchain images past
+// ACQ_WAIT puts acquire into non-blocking mode so frames are skipped cleanly instead of stalling replay and game.
+#define ACQ_WAIT 100000000ull
+#define ACQ_EVERY 1000000000ull
+#define ACQ_REMAKE 3000000000ull
+static struct {
+    int late, errors, remade;
+    unsigned skipped;
+    uint64_t last, since, began;
+} g_acq;
+
+static uint64_t acq_wait(int every) { return every ? ACQ_EVERY : g_acq.late ? 0 : ACQ_WAIT; }
+
+static int acq_done(VkResult r, uint64_t t0, uint64_t t1) {
+    static unsigned said;
+    if (!g_acq.late && t1 - t0 >= ACQ_WAIT) {
+        g_acq.late = 1, g_acq.skipped = 0, g_acq.began = t0;
+        if (said < 8)
+            rt_log("gfx: the display kept the window's images %.0f ms: skipping frames until it gives them back",
+                   (t1 - t0) / 1e6);
+    }
+    if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) {
+        if (g_acq.late && t1 - t0 < ACQ_WAIT && t1 - g_acq.last < ACQ_WAIT) {
+            g_acq.late = 0;
+            if (said++ < 8)
+                rt_log("gfx: the display gives images back again after %.1f s (%u frames skipped)",
+                       (t1 - g_acq.began) / 1e9, g_acq.skipped);
+        }
+        g_acq.last = t1, g_acq.since = 0, g_acq.errors = g_acq.remade = 0;
+        return 0;
+    }
+    g_acq.skipped++;
+    if (!g_acq.since) g_acq.since = t0;
+    int timeout = r == VK_TIMEOUT || r == VK_NOT_READY;
+    if (g_acq.remade || (timeout ? t1 - g_acq.since < ACQ_REMAKE : ++g_acq.errors < 3)) return 0;
+    g_acq.remade = 1;
+    rt_log("gfx: no swapchain image for %.1f s (%d): rebuilding the swapchain", (t1 - g_acq.since) / 1e9, (int)r);
+    return 1;
+}
+
 void gfx_window_mark_dirty(void) { plat_xchg32(&g_dirty, 1); }
 
 // The window gained or lost the focus: the game hears it as nn::oe's focus state and a notification message. The line
@@ -1101,13 +1141,15 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
         if (g_releasing || plat_cas32(&g_hold, 0, 0) || wsys_minimized() || !g_sc) goto out;
         // When deferred flips are waiting for flip_main (TOTK_FG_ASYNC_FLIP), do not hold g_pl across a blocking
         // acquire: try non-blocking first and yield g_pl so flip_main can call vkQueuePresentKHR and return an image.
-        uint64_t timeout = defer && g_flip_n > 0 ? 0ull : 1000000000ull;
+        int async_flip = defer && g_flip_n > 0;
+        uint64_t timeout = async_flip ? 0ull : acq_wait(g_capture);
         uint64_t seq = 0;
-        if (timeout == 0ull) {
+        if (async_flip) {
             plat_mutex_lock(&g_flip_wait_l);
             seq = g_flip_done_seq;
             plat_mutex_unlock(&g_flip_wait_l);
         }
+        uint64_t a0 = plat_now_ns();
         r = vkAcquireNextImageKHR(c->device, g_sc, timeout, g_acquire[slot], VK_NULL_HANDLE, &idx);
         if (r == VK_ERROR_OUT_OF_DATE_KHR && !rebuilt) {
             rebuilt = 1;
@@ -1115,7 +1157,7 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
             if (!create_swapchain()) goto out;
             continue;
         }
-        if ((r == VK_NOT_READY || r == VK_TIMEOUT) && timeout == 0ull) {
+        if (async_flip && (r == VK_NOT_READY || r == VK_TIMEOUT)) {
             if (!acq_t0) acq_t0 = plat_now_ns();
             if (plat_now_ns() - acq_t0 >= 1000000000ull) break;
             plat_rmutex_unlock(&g_pl);
@@ -1128,6 +1170,10 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
                 if (!create_swapchain() && !g_sc) goto out;
             }
             continue;
+        }
+        if (!async_flip && acq_done(r, a0, plat_now_ns())) {
+            plat_xchg32(&g_dirty, 1);
+            create_swapchain();
         }
         break;
     }

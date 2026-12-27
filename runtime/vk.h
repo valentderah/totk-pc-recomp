@@ -50,6 +50,7 @@ typedef struct VkCtx {
     int feedback_bounds;                    // TOTK_FEEDBACK_BOUNDS after the device checks (vk_device.c), 0 off
     int has_external_memory_host;           // VK_EXT_external_memory_host; without it CPU-visible pools get shadow
                                             // storage (vk_memory.c mirror_mode), as under Wine
+    int has_sparse_queue;                   // gfx_family supports VK_QUEUE_SPARSE_BINDING_BIT
     uint32_t min_imported_host_alignment;   // VK_EXT_external_memory_host
     VkDeviceSize vma_block;                 // VMA's block size for heaps over 1 GiB (TOTK_VMA_BLOCK_MIB, vk_device.c)
     int device_index;                       // index in vkEnumeratePhysicalDevices
@@ -75,6 +76,7 @@ typedef struct {
     int demote;                        // shaderDemoteToHelperInvocation enabled: modules may use OpDemoteToHelperInvocation
     int null_attach;                   // TOTK_NULL_ATTACH=auto/0/1: empty colour slots get a dummy attachment (vk_exec.c null_attach_view)
     int maintenance5;                  // VK_KHR_maintenance5 advertised by the device
+    int sparse_buf;                    // sparseBinding + sparseResidencyBuffer + sparse queue
     VkDeviceSize fill_limit;           // nonzero: vkCmdFillBuffer writes only below this buffer offset (vk_cmd_fill)
 } VkCaps;
 extern VkCaps vk_caps;
@@ -445,6 +447,10 @@ int vk_mem_parts_on(void);   // the part being recorded is tracked: its writes c
 void vk_mem_mirror_seal(void);   // before vk_mem_shadow_sync: the copies the next vk_mem_mirror_prologue takes
 int vk_mem_mirror_pending(void);
 void vk_mem_mirror_prologue(VkCommandBuffer cb, uint64_t fence);   // fence: the value of the part it precedes
+int vk_mem_sparse_pending(void);
+int vk_mem_sparse_flush(VkSemaphore *out_sem, uint64_t *out_val);  // binds pending sparse pages; returns 1 with timeline signal to wait on
+void vk_mem_sparse_configure(void);  // enables TOTK_MIRROR_SPARSE after vk_caps.sparse_buf is probed
+void vk_mem_sparse_release(void);    // frees sparse mirror device-local slabs and semaphore before vkDestroyDevice
 // Shadow storage (vk_memory.c): vk_sync.c calls vk_mem_shadow_sync right before each submit; the replay notes every GPU
 // write into CPU-visible memory at record time (vk_mem_gpu_pending) and reports it at the fence with vk_gpu_written,
 // which copies the bytes back into guest memory before telling the texture cache (vk_guest_written). An
@@ -653,6 +659,8 @@ typedef struct {
     uint8_t scale;                 // 1, or TOTK_SHADOW_SCALE for a shadow map made larger than the game's (vk_texture.c
                                    // shadow_scale_of): width and height above are the larger ones, the game's regions
                                    // are multiplied by it
+    uint8_t fmt_list;              // created with VkImageFormatListCreateInfo (TOTK_RT_FMT_LIST)
+    VkFormat fmt_alt;              // second format in the list (UNORM/SRGB twin), or VK_FORMAT_UNDEFINED
     uint8_t gone;                  // the entry was dropped (vk_texture.c destroy_tex, under the texture lock): image and
                                    // record live until the submission being recorded is done, and nothing may be cached
                                    // by its image handle, which the driver can hand out again after that
@@ -765,6 +773,9 @@ int vk_sync_feedback_bounds(void);          // TOTK_FEEDBACK_BOUNDS for the subm
 void vk_sync_feedback_draws(uint64_t n);    // feedback draws of the submission just recorded, for the timing decision
 void vk_sync_start(void);                  // vk_init (fatal without a device) and the completion thread; idempotent
 uint64_t vk_sync_submit(const uint64_t *handles, int n);   // records with vk_exec_record, submits; returns the value
+// Retries vkQueueSubmit / vkQueueSubmit2 on VK_ERROR_OUT_OF_DEVICE_MEMORY / VK_ERROR_OUT_OF_HOST_MEMORY up to 5 s.
+// Returns 1 when the caller should unlock the queue, sleep 20 ms, re-lock and retry.
+int vk_submit_should_retry(VkResult r, int *waited_ms);
 uint64_t vk_sync_reserve(void);            // asynchronous replay: the value the next queued submission signals
 int vk_sync_fence_wait(uint64_t value, uint64_t timeout_ns);   // 1 when done; 0 on timeout or a value never submitted
 uint64_t vk_sync_fence_done(void);         // highest done value

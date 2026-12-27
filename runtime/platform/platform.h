@@ -444,6 +444,8 @@ int plat_open_url(const char *url);                       // opens an https:// U
 // in the system directories only. NULL when missing.
 void *plat_lib_open(const char *name);
 void *plat_lib_sym(void *lib, const char *name);
+// Prefetches the executable's mapped code pages on a background thread (cold-SSD load hitch reduction).
+void plat_code_read_ahead(void);
 // Why the calling thread's last plat_lib_open failed, for a log line (the OS error code on Windows, dlerror on Linux).
 void plat_lib_error(char *out, size_t cap);
 

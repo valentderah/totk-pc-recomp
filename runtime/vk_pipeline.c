@@ -1286,6 +1286,115 @@ static uint32_t *spirv_nan_minmax(const uint32_t *w, uint64_t n, uint64_t *out_n
     return o;
 }
 
+static uint64_t elide_isnan_mods, elide_isnan_ops;
+
+static int elide_tex_isnan_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        on = rt_knob("ELIDE_TEX_ISNAN", "0");
+        if (on) rt_log("vk_pipeline: texture-coord OpIsNan elision on (TOTK_ELIDE_TEX_ISNAN=1)");
+    }
+    return on;
+}
+
+// Rewrites OpSelect(is_nan_cond, fallback, orig) feeding only ImageSample/Fetch/Gather/Read/QueryLod coordinates into
+// OpCopyObject(orig) + 2x OpNop. Any non-coordinate consumer marks non_tex[id] so the guard stays intact.
+static uint32_t *spirv_elide_tex_isnan(const uint32_t *w, uint64_t n, uint64_t *out_n) {
+    if (!elide_tex_isnan_on() || n < 5 || w[0] != 0x07230203u) return NULL;
+    uint32_t bound = w[3];
+    if (!bound || bound > (1u << 20)) return NULL;
+    uint8_t *is_nan = calloc(bound, 1);
+    uint8_t *is_tex = calloc(bound, 1);
+    uint8_t *non_tex = calloc(bound, 1);
+    if (!is_nan || !is_tex || !non_tex) { free(is_nan), free(is_tex), free(non_tex); return NULL; }
+    uint64_t hits = 0;
+    for (uint64_t i = 5; i < n;) {
+        uint32_t op = w[i] & 0xffffu, len = w[i] >> 16;
+        if (!len || i + len > n) { free(is_nan), free(is_tex), free(non_tex); return NULL; }
+        if (op == 156 && len == 4 && w[i + 2] < bound) {
+            is_nan[w[i + 2]] = 1;   // OpIsNan
+            if (w[i + 3] < bound) non_tex[w[i + 3]] = 1;
+        } else if (op == 166 && len == 5 && w[i + 2] < bound && w[i + 3] < bound && w[i + 4] < bound) {
+            if (is_nan[w[i + 3]] && is_nan[w[i + 4]]) is_nan[w[i + 2]] = 1;   // OpLogicalOr of is_nan
+            non_tex[w[i + 3]] = 1;
+            non_tex[w[i + 4]] = 1;
+        } else if ((op >= 87 && op <= 98) || op == 106) {
+            if (len >= 4 && w[i + 3] < bound) non_tex[w[i + 3]] = 1;   // SampledImage/Image
+            if (len >= 5 && w[i + 4] < bound) is_tex[w[i + 4]] = 1;    // Coordinate only
+            uint32_t mask_idx = (op == 89 || op == 90 || op == 93 || op == 94 || op == 97) ? 6u : 5u;
+            if (mask_idx == 6u && len >= 6 && w[i + 5] < bound) non_tex[w[i + 5]] = 1;   // Dref
+            for (uint32_t j = mask_idx + 1u; j < len; j++)   // skip ImageOperands literal mask at mask_idx
+                if (w[i + j] < bound) non_tex[w[i + j]] = 1;
+        } else if (op == 99) {   // OpImageWrite: Image, Coordinate, Texel, [ImageOperands literal, ...]
+            for (uint32_t j = 1; j < 4u && j < len; j++)
+                if (w[i + j] < bound) non_tex[w[i + j]] = 1;
+            for (uint32_t j = 5u; j < len; j++)
+                if (w[i + j] < bound) non_tex[w[i + j]] = 1;
+        } else if (op == 12) {   // OpExtInst: skip literal instruction number at w[i+4]
+            for (uint32_t j = 5u; j < len; j++)
+                if (w[i + j] < bound) non_tex[w[i + j]] = 1;
+        } else if (op == 79) {   // OpVectorShuffle: skip literal component indices
+            for (uint32_t j = 3u; j < 5u && j < len; j++)
+                if (w[i + j] < bound) non_tex[w[i + j]] = 1;
+        } else if (op == 81) {   // OpCompositeExtract: skip literal indices
+            if (len >= 4 && w[i + 3] < bound) non_tex[w[i + 3]] = 1;
+        } else if (op == 82) {   // OpCompositeInsert: skip literal indices
+            for (uint32_t j = 3u; j < 5u && j < len; j++)
+                if (w[i + j] < bound) non_tex[w[i + j]] = 1;
+        } else if (op == 61) {   // OpLoad: skip MemoryAccess literal
+            if (len >= 4 && w[i + 3] < bound) non_tex[w[i + 3]] = 1;
+        } else if (op == 62) {   // OpStore: skip MemoryAccess literal
+            for (uint32_t j = 1u; j < 3u && j < len; j++)
+                if (w[i + j] < bound) non_tex[w[i + j]] = 1;
+        } else if (op == 65 || op == 66) {   // OpAccessChain / OpInBoundsAccessChain
+            for (uint32_t j = 3u; j < len; j++)
+                if (w[i + j] < bound) non_tex[w[i + j]] = 1;
+        } else if (op == 245) {   // OpPhi: value IDs at odd offsets starting at 3
+            for (uint32_t j = 3u; j < len; j += 2u)
+                if (w[i + j] < bound) non_tex[w[i + j]] = 1;
+        } else if (op == 250 || op == 251 || op == 254) {   // BranchConditional / Switch / ReturnValue
+            if (len >= 2 && w[i + 1] < bound) non_tex[w[i + 1]] = 1;
+        } else if (op >= 77 && op <= 207 && !(op >= 100 && op <= 108)) {
+            for (uint32_t j = 3u; j < len; j++)
+                if (w[i + j] < bound) non_tex[w[i + j]] = 1;
+        }
+        i += len;
+    }
+    for (uint64_t i = 5; i < n;) {
+        uint32_t op = w[i] & 0xffffu, len = w[i] >> 16;
+        if (op == 169 && len == 6 && w[i + 2] < bound && w[i + 3] < bound && w[i + 5] < bound &&
+            is_nan[w[i + 3]] && is_tex[w[i + 2]] && !non_tex[w[i + 2]])
+            hits++;
+        i += len;
+    }
+    if (!hits) { free(is_nan), free(is_tex), free(non_tex); return NULL; }
+    uint32_t *o = malloc((size_t)n * sizeof *o);
+    if (!o) { free(is_nan), free(is_tex), free(non_tex); return NULL; }
+    memcpy(o, w, (size_t)n * sizeof *o);
+    for (uint64_t i = 5; i < n;) {
+        uint32_t op = o[i] & 0xffffu, len = o[i] >> 16;
+        if (op == 169 && len == 6 && o[i + 2] < bound && o[i + 3] < bound && o[i + 5] < bound &&
+            is_nan[o[i + 3]] && is_tex[o[i + 2]] && !non_tex[o[i + 2]]) {
+            uint32_t rty = o[i + 1], rid = o[i + 2], orig = o[i + 5];
+            o[i + 0] = (4u << 16) | 83u;   // OpCopyObject
+            o[i + 1] = rty;
+            o[i + 2] = rid;
+            o[i + 3] = orig;
+            o[i + 4] = (1u << 16) | 0u;    // OpNop
+            o[i + 5] = (1u << 16) | 0u;    // OpNop
+        }
+        i += len;
+    }
+    free(is_nan), free(is_tex), free(non_tex);
+    uint64_t m = __atomic_add_fetch(&elide_isnan_mods, 1, __ATOMIC_RELAXED);
+    uint64_t ops = __atomic_add_fetch(&elide_isnan_ops, hits, __ATOMIC_RELAXED);
+    if (!(m & (m - 1)))
+        rt_log("vk_pipeline: spirv_elide_tex_isnan patched %llu ops across %llu shader modules",
+               (unsigned long long)ops, (unsigned long long)m);
+    *out_n = n;
+    return o;
+}
+
 static VkShaderModule make_module(const uint32_t *w, uint64_t words) {
     uint64_t fixed_n = 0;
     uint32_t *fixed = spirv_fixup(w, words, &fixed_n);
@@ -1296,6 +1405,9 @@ static VkShaderModule make_module(const uint32_t *w, uint64_t words) {
     uint64_t nan_n = 0;
     uint32_t *nan_fixed = spirv_nan_minmax(w, words, &nan_n);
     if (nan_fixed) free(fixed), fixed = nan_fixed, w = nan_fixed, words = nan_n;
+    uint64_t ei_n = 0;
+    uint32_t *ei_fixed = spirv_elide_tex_isnan(w, words, &ei_n);
+    if (ei_fixed) free(fixed), fixed = ei_fixed, w = ei_fixed, words = ei_n;
     uint64_t marked_n = 0;
     uint32_t *marked = spirv_mark(w, words, &marked_n);
     if (marked) free(fixed), fixed = marked, w = marked, words = marked_n;
@@ -1663,8 +1775,60 @@ typedef struct {                       // normalized: zero where the state is dy
     uint8_t attr_bind[32];
     uint8_t rate[17];                  // per binding: 0 unused, 1 vertex, 2 instance
     uint8_t indep;                     // P.indep when built: the probe draws through both layouts
-    uint8_t pad2[2];
+    uint8_t fs_elided;                 // depth-only pass whose fragment shader has no side effects (TOTK_FS_ELIDE)
+    uint8_t pad2;
 } GKey;
+
+// TOTK_FS_ELIDE (default 1): drop the fragment shader stage on depth-only passes when it cannot discard, write depth
+// or sample mask, or perform storage/image/atomic writes.
+static int fs_elide_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        on = rt_knob("FS_ELIDE", "1");
+        rt_log("vk_pipeline: depth-only fragment shader elision %s (TOTK_FS_ELIDE=%d)", on ? "on" : "off", on);
+    }
+    return on;
+}
+static uint64_t fs_elided_cnt, fs_kept_cnt;
+
+static int fs_elidable(const GfxShader *fs) {
+    uint64_t n = 0;
+    const uint32_t *w = gfx_shader_spirv(fs, &n);
+    if (!w || n < 5) return 0;
+    for (uint64_t i = 5; i < n;) {
+        uint32_t hdr = w[i];
+        uint32_t wc = hdr >> 16;
+        uint32_t op = hdr & 0xffffu;
+        if (!wc || i + wc > n) return 0;
+        switch (op) {
+        case 252:   // OpKill
+        case 4416:  // OpTerminateInvocation
+        case 5380:  // OpDemoteToHelperInvocation
+        case 99:    // OpImageWrite
+        case 100:   // OpImageTexelPointer
+        case 246:   // OpAtomicFlagTestAndSet
+        case 4422:  // OpAtomicFAddEXT
+        case 4423:  // OpAtomicFMinEXT / Max
+        case 5948:  // OpAtomicFMinEXT
+        case 6035:  // OpAtomicFMaxEXT
+        case 6036:
+            return 0;
+        case 32:    // OpTypePointer: reject storage buffers
+        case 59:    // OpVariable: reject storage buffers
+            if (wc >= 4 && (w[i + 2] == 12 || w[i + 2] == 5349)) return 0;
+            break;
+        case 71:    // OpDecorate
+            if (wc >= 3 && w[i + 2] == 3) return 0;   // BufferBlock (SSBO)
+            if (wc >= 4 && w[i + 2] == 11 && (w[i + 3] == 22 || w[i + 3] == 20)) return 0;   // FragDepth / SampleMask
+            break;
+        default:
+            if (op >= 227 && op <= 241) return 0;   // OpAtomic*
+            break;
+        }
+        i += wc;
+    }
+    return 1;
+}
 
 static int blendable(VkFormat f) {
     return f != VK_FORMAT_UNDEFINED && (format_features(f, 1) & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT);
@@ -1722,8 +1886,15 @@ static void gkey_fill(const VkPipeState *s, GKey *k) {
     k->samples = s->samples > 1 ? s->samples : 1;
     k->topo_class = (uint8_t)topology_class(vk_pipeline_topology(s->prim));
     k->minus_w = s->depth_minus_w != 0;
-    k->dsb = s->fs && P.f_dual_src && uses_src1(s);
-    k->fbl = s->fs ? s->feedback : 0;
+    int elide = 0;
+    if (k->n_color == 0 && s->fs && !s->ms.a2c && !s->grass_fade && !s->feedback && fs_elide_on()) {
+        if (fs_elidable(s->fs)) elide = 1, __atomic_fetch_add(&fs_elided_cnt, 1, __ATOMIC_RELAXED);
+        else __atomic_fetch_add(&fs_kept_cnt, 1, __ATOMIC_RELAXED);
+    }
+    k->fs_elided = (uint8_t)elide;
+    if (elide) k->fs = NULL;
+    k->dsb = !elide && s->fs && P.f_dual_src && uses_src1(s);
+    k->fbl = !elide && s->fs ? s->feedback : 0;
     k->fade = s->grass_fade;
     if (!P.dyn_clamp) k->clamp = s->depth_clamp && P.f_depth_clamp;
     if (!P.dyn_poly) k->poly_mode = (uint8_t)polygon_mode(s->poly.mode);
@@ -1887,9 +2058,10 @@ static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Lay
             else vcode = vpatched, vw = n2;
         }
     }
-    if (s->fs) {
+    const GfxShader *fs = k->fs_elided ? NULL : s->fs;
+    if (fs) {
         GfxShaderIo fin[32], vout[32];
-        uint32_t need = gfx_shader_inputs(s->fs, fin), have = gfx_shader_outputs(s->vs, vout), missing = 0;
+        uint32_t need = gfx_shader_inputs(fs, fin), have = gfx_shader_outputs(s->vs, vout), missing = 0;
         for (int i = 0; i < 32; i++) {
             if (!(need >> i & 1) || fin[i].packed) continue;
             if (!(have >> i & 1)) missing |= 1u << i;
@@ -1902,7 +2074,7 @@ static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Lay
             if (!vpatched) LOG_ONCE("vk_pipeline: cannot add missing vertex outputs (mask %#x)", missing);
             else vcode = vpatched, vw = n2;
         }
-        const uint32_t *fcode = gfx_shader_spirv(s->fs, &fw);
+        const uint32_t *fcode = gfx_shader_spirv(fs, &fw);
         if (k->dsb) {
             uint64_t n2 = 0;
             uint32_t *d = spirv_dual_source(fcode, fw, &n2);
@@ -1932,7 +2104,7 @@ static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Lay
     vm = make_module(vcode, vw);
     free(vpatched), free(fpatched);
     VkPipeline pipe = VK_NULL_HANDLE;
-    if (!vm || (s->fs && !fm)) goto out;
+    if (!vm || (fs && !fm)) goto out;
 
     uint32_t pass = adreno_terrain(k);
     if (pass) {
@@ -1951,7 +2123,7 @@ static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Lay
     uint64_t sw;
     const uint32_t *scode = gfx_shader_spirv(s->vs, &sw);   // vcode may be a patched copy that is freed by now
     pin_subgroup32(&stages[0], &rqv, scode, sw);
-    if (s->fs) pin_subgroup32(&stages[1], &rqf, gfx_shader_spirv(s->fs, &sw), sw);
+    if (fs) pin_subgroup32(&stages[1], &rqf, gfx_shader_spirv(fs, &sw), sw);
     VkVertexInputAttributeDescription va[32];
     VkVertexInputBindingDescription vb[17];
     uint32_t na = 0, nb = 0;
@@ -2004,7 +2176,7 @@ static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Lay
                                         .pColorAttachmentFormats = (const VkFormat *)k->color,
                                         .depthAttachmentFormat = (VkFormat)k->depth, .stencilAttachmentFormat = (VkFormat)k->stencil};
     VkGraphicsPipelineCreateInfo pi = {.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &ri,
-                                       .stageCount = gm ? 3 : s->fs ? 2 : 1, .pStages = stages, .pVertexInputState = &vi,
+                                       .stageCount = gm ? 3 : fs ? 2 : 1, .pStages = stages, .pVertexInputState = &vi,
                                        .pInputAssemblyState = &ia, .pViewportState = &vp, .pRasterizationState = &rs,
                                        .pMultisampleState = &ms, .pDepthStencilState = &ds, .pColorBlendState = &cb,
                                        .pDynamicState = &dy, .layout = l->layout};
@@ -2134,9 +2306,10 @@ static VkPipeline lib_create(int kind, const VkPipeState *s, const GKey *k, VkPi
         pi.stageCount = 1, pi.pStages = &st, pi.pViewportState = &vp, pi.pRasterizationState = &rs;
         pi.layout = lay;
     } else if (kind == LIB_FS) {
-        if (s->fs) {
+        const GfxShader *fs = k->fs_elided ? NULL : s->fs;
+        if (fs) {
             uint64_t fw, sw, n2 = 0;
-            const uint32_t *fcode = gfx_shader_spirv(s->fs, &fw), *scode = fcode;
+            const uint32_t *fcode = gfx_shader_spirv(fs, &fw), *scode = fcode;
             sw = fw;
             uint32_t *d = NULL;
             if (k->dsb && fcode) {
@@ -2326,7 +2499,7 @@ static void lib_keys(const VkPipeState *s, const GKey *k, ViKey *v, PrKey *pk, F
     for (int i = 0; i < 32; i++)
         if (pk->missing >> i & 1) pk->fin[i] = fin[i];
     memset(fk, 0, sizeof *fk);
-    fk->kind = LIB_FS, fk->fs = s->fs, fk->dsb = k->dsb, fk->samples = k->samples, fk->a2c = k->a2c, fk->fade = k->fade;
+    fk->kind = LIB_FS, fk->fs = k->fs_elided ? NULL : s->fs, fk->dsb = k->dsb, fk->samples = k->samples, fk->a2c = k->a2c, fk->fade = k->fade;
     memset(ok, 0, sizeof *ok);
     ok->kind = LIB_FO, ok->n_color = k->n_color, ok->samples = k->samples, ok->a2c = k->a2c, ok->logic_op = k->logic_op;
     ok->blend_en = k->blend_en, ok->depth = k->depth, ok->stencil = k->stencil, ok->wmask = k->wmask;
@@ -4246,6 +4419,8 @@ void vk_pipeline_autosave(void) {
 
 void vk_pipeline_shutdown(void) {
     if (!P.ready) return;
+    if (fs_elided_cnt || fs_kept_cnt)
+        rt_log("vk_pipeline: fs_elide: elided %llu, kept %llu", (unsigned long long)fs_elided_cnt, (unsigned long long)fs_kept_cnt);
     nan_minmax_mods = nan_minmax_ops = 0;
     lb_stop();
     workers_drain();   // jobs point at layouts and Pipe entries freed below

@@ -521,6 +521,36 @@ static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init) {
     int fb_usage = c->feedback == VK_FEEDBACK_LAYOUT && !block_views &&
                    (usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT));
     if (fb_usage) ci.usage = usage |= VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT;
+    // Narrow MUTABLE_FORMAT to the image's own format (and its UNORM/SRGB twin) so RADV/iGPUs keep DCC compression.
+    static int rt_fmt_list = -1;
+    if (rt_fmt_list < 0) {
+        rt_fmt_list = rt_knob("RT_FMT_LIST", "1");
+        rt_log("vk: colour render target format lists %s (TOTK_RT_FMT_LIST=%d)", rt_fmt_list ? "on" : "off", rt_fmt_list);
+    }
+    VkFormat fmt_list[2] = {f.vk, VK_FORMAT_UNDEFINED};
+    uint32_t nfmt_list = 1;
+    VkImageFormatListCreateInfo fli = {.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO,
+                                       .viewFormatCount = 0, .pViewFormats = fmt_list};
+    int use_fmt_list = 0;
+    if (rt_fmt_list && !ds && !block_views && f.vk == f.ideal && (usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) &&
+        (flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT)) {
+        int cbw = 0, cbh = 0;
+        if (nvn_fmt_bpb(d->format, &cbw, &cbh) && cbw == 1 && cbh == 1) {
+            VkFormat alt = VK_FORMAT_UNDEFINED;
+            switch (f.vk) {
+            case VK_FORMAT_R8G8B8A8_UNORM: alt = VK_FORMAT_R8G8B8A8_SRGB; break;
+            case VK_FORMAT_R8G8B8A8_SRGB: alt = VK_FORMAT_R8G8B8A8_UNORM; break;
+            case VK_FORMAT_B8G8R8A8_UNORM: alt = VK_FORMAT_B8G8R8A8_SRGB; break;
+            case VK_FORMAT_B8G8R8A8_SRGB: alt = VK_FORMAT_B8G8R8A8_UNORM; break;
+            default: break;
+            }
+            if (alt != VK_FORMAT_UNDEFINED) fmt_list[nfmt_list++] = alt;
+            fli.viewFormatCount = nfmt_list;
+            fli.pNext = ci.pNext;
+            ci.pNext = &fli;
+            use_fmt_list = 1;
+        }
+    }
     Tex *e = calloc(1, sizeof *e);
     if (!e) rt_fatal("vk: out of memory for a texture");
     e->key = *k;
@@ -593,6 +623,8 @@ static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init) {
     p->block_views = (uint8_t)block_views;
     p->fb_usage = (uint8_t)fb_usage;
     p->scale = (uint8_t)scale;
+    p->fmt_list = (uint8_t)use_fmt_list;
+    p->fmt_alt = nfmt_list > 1 ? fmt_list[1] : VK_FORMAT_UNDEFINED;
 
     if (!defer_init) init_new(e);
     return e;
@@ -778,6 +810,7 @@ static void sweep_released(void) {
 // cap the same route ended with 216 MiB of them, 1.1 GB less process commit and 1 GB less in VMA blocks; 15 dropped
 // textures were created again, and the slow frames stayed the same.
 #define PRESSURE_STEP 32
+#define PRESSURE_MIN_NEED (64ull << 20)   // hysteresis: skip tex_lock + addr_index qsort for tiny overshoots (mkw c7a0a56)
 #define CLEAN_AGE_MS 5000u
 #define DEAD_AGE_MS 30000u
 #define DEAD_QUIET_SUBMITS 600u
@@ -903,7 +936,7 @@ static void sweep_pressure(void) {   // tex_lock held
     int exact;
     if (vram_pressure && vk_mem_vram(&used, &budget, &exact)) {
         uint64_t line = budget / 100 * (uint64_t)vram_pressure;
-        if (used > line && used - line > need) need = used - line;
+        if (used > line + PRESSURE_MIN_NEED && used - line > need) need = used - line;
     }
     if (!need) return;
     int dropped = 0;
@@ -3026,20 +3059,40 @@ uint64_t vk_texture_dirty_fence(uint64_t addr, uint64_t size) {
 }
 
 // TOTK_SYNC_AHEAD=1 in place: the small targets written back lately, with the frame of the write-back. A target not in
-// the table within ONEOFF_FRAMES is a one-off read (a photo, a pick), which the frame wait waits for up to the value
-// that rendered it (vk_texture_oneshot); a target read back every frame or in turns gets the frame before. Adapted from
-// Savage Wind Recomp runtime/nvn/vulkan/exec.c readback_schedule (https://github.com/Revivedx/SavageWindRecomp @
-// bf6146c14c37fee8781a601e5a544b93dff6d75e, MIT, Copyright (c) 2026 Revivedx and the Savage Wind Recomp contributors,
-// Copyright (c) 2026 Peiikai). tex_lock.
-#define ONEOFF_N 64
+// the table within ONEOFF_FRAMES (or ONEOFF_STREAM_FRAMES once it has already repeated at the same address) is a
+// one-off read (a photo, a pick), which the frame wait waits for up to the value that rendered it (vk_texture_oneshot);
+// a target read back every frame or periodically gets the frame before. LRU eviction avoids slot thrashing once more
+// than ONEOFF_N targets stream through the table. Adapted from Savage Wind Recomp runtime/nvn/vulkan/exec.c
+// readback_schedule (https://github.com/Revivedx/SavageWindRecomp @ bf6146c14c37fee8781a601e5a544b93dff6d75e, MIT,
+// Copyright (c) 2026 Revivedx and the Savage Wind Recomp contributors, Copyright (c) 2026 Peiikai). tex_lock.
+#define ONEOFF_N 128
 #define ONEOFF_FRAMES 16
-static struct { uint64_t addr, frame; } oneoff_last[ONEOFF_N];
+#define ONEOFF_STREAM_FRAMES 64
+static struct { uint64_t addr, frame; uint8_t hits; } oneoff_last[ONEOFF_N];
+
+static int oneoff_slot(uint64_t addr) {
+    int empty = -1, oldest = 0;
+    for (int k = 0; k < ONEOFF_N; k++) {
+        if (oneoff_last[k].addr == addr) return k;
+        if (empty < 0 && !oneoff_last[k].addr) empty = k;
+        if (oneoff_last[k].frame < oneoff_last[oldest].frame) oldest = k;
+    }
+    return empty >= 0 ? empty : oldest;
+}
 
 static int oneoff_streaming(uint64_t addr, uint64_t fr, int note) {
-    int k = 0;
-    while (k < ONEOFF_N - 1 && oneoff_last[k].addr && oneoff_last[k].addr != addr) k++;
-    int streaming = oneoff_last[k].addr == addr && oneoff_last[k].frame + ONEOFF_FRAMES >= fr;
-    if (note) oneoff_last[k].addr = addr, oneoff_last[k].frame = fr;
+    int k = oneoff_slot(addr);
+    int found = oneoff_last[k].addr == addr;
+    uint64_t win = found && oneoff_last[k].hits >= 2 ? ONEOFF_STREAM_FRAMES : ONEOFF_FRAMES;
+    int streaming = found && oneoff_last[k].frame + win >= fr;
+    if (note) {
+        if (found && oneoff_last[k].frame + ONEOFF_STREAM_FRAMES >= fr) {
+            if (oneoff_last[k].hits < 255) oneoff_last[k].hits++;
+        } else {
+            oneoff_last[k].hits = 1;
+        }
+        oneoff_last[k].addr = addr, oneoff_last[k].frame = fr;
+    }
     return streaming;
 }
 
