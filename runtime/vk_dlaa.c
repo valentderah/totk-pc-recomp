@@ -548,7 +548,28 @@ static void to_general(VkCommandBuffer cb, const VkImage *im, uint32_t n) {
     vkCmdPipelineBarrier2(cb, &di);
 }
 
+static VkFormat out_format(void) {
+    static VkFormat fmt = VK_FORMAT_UNDEFINED;
+    if (fmt == VK_FORMAT_UNDEFINED) {
+        int want = (D.fsr == UPSCALER_FSR3 || D.fsr == UPSCALER_FSR4) && !vk_hdr_wanted() &&
+                   rt_knob("FSR_R11G11B10", "1");
+        if (want) {
+            VkFormatProperties fp;
+            vkGetPhysicalDeviceFormatProperties(vk_ctx()->phys, VK_FORMAT_B10G11R11_UFLOAT_PACK32, &fp);
+            VkFormatFeatureFlags need = VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+                                        VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+            if ((fp.optimalTilingFeatures & need) == need) fmt = VK_FORMAT_B10G11R11_UFLOAT_PACK32;
+        }
+        if (fmt == VK_FORMAT_UNDEFINED) fmt = VK_FORMAT_R16G16B16A16_SFLOAT;
+        if (D.fsr == UPSCALER_FSR3 || D.fsr == UPSCALER_FSR4)
+            rt_log("fsr: output format %s (TOTK_FSR_R11G11B10)",
+                   fmt == VK_FORMAT_B10G11R11_UFLOAT_PACK32 ? "B10G11R11_UFLOAT_PACK32" : "R16G16B16A16_SFLOAT");
+    }
+    return fmt;
+}
+
 static struct Size *size_for(VkCommandBuffer cb, uint32_t w, uint32_t h, uint32_t ow, uint32_t oh, int out) {
+    VkFormat ofmt = out_format();
     VkImageUsageFlags u = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                           VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     VkImageUsageFlags u8 = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
@@ -557,7 +578,7 @@ static struct Size *size_for(VkCommandBuffer cb, uint32_t w, uint32_t h, uint32_
         struct Size *z = &D.sizes[i];
         if (z->mv && z->w == w && z->h == h && z->ow == ow && z->oh == oh) {
             if (out && !z->out) {
-                if (!image2d(ow, oh, VK_FORMAT_R16G16B16A16_SFLOAT, u, &z->out, &z->out_mem, &z->out_view)) return NULL;
+                if (!image2d(ow, oh, ofmt, u, &z->out, &z->out_mem, &z->out_view)) return NULL;
                 to_general(cb, &z->out, 1);
             }
             return z;
@@ -569,7 +590,7 @@ static struct Size *size_for(VkCommandBuffer cb, uint32_t w, uint32_t h, uint32_
         if (D.last == lru) D.last = NULL;
         free_size(e = lru);
     }
-    if ((out && !image2d(ow, oh, VK_FORMAT_R16G16B16A16_SFLOAT, u, &e->out, &e->out_mem, &e->out_view)) ||
+    if ((out && !image2d(ow, oh, ofmt, u, &e->out, &e->out_mem, &e->out_view)) ||
         !image2d(w, h, VK_FORMAT_R16G16_SFLOAT, u | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, &e->mv, &e->mv_mem, &e->mv_view) ||
         !image2d(w, h, VK_FORMAT_R8_UNORM, u8, &e->mask, &e->mask_mem, &e->mask_view) ||
         !image2d(w, h, VK_FORMAT_R8_UNORM, u8, &e->chars[0], &e->chars_mem[0], &e->chars_view[0]) ||
@@ -1571,13 +1592,14 @@ static int fsr_evaluate(VkExec *ex, struct Size *e, const VkExecTarget *t, const
         VkFfxDispatch fd = {.color = {t->image, t->format, t->width, t->height},
                             .depth = {z->image, z->format, t->width, t->height},
                             .mv = {e->mv, VK_FORMAT_R16G16_SFLOAT, t->width, t->height},
-                            .out = {e->out, VK_FORMAT_R16G16B16A16_SFLOAT, ow, oh}, .jx = jx, .jy = jy,
+                            .out = {e->out, out_format(), ow, oh}, .jx = jx, .jy = jy,
                             .dt_ms = dt_ms, .cam_near = cam->near_m, .cam_far = far_m, .fov_y = cam->fov_y,
                             .sharpness = sharp / 100.0f, .reset = D.reset, .fence = ex->fence};
         ok = vk_ffx_dispatch(ex->cb, &fd);
     } else {
         Fsr3Frame fr = {.reactive = masked ? e->mask : VK_NULL_HANDLE,
                         .color = t->image, .color_format = t->format, .depth = z->image, .mv = e->mv, .out = e->out,
+                        .out_format = out_format(),
                         .w = t->width, .h = t->height, .ow = ow, .oh = oh, .jx = jx, .jy = jy, .near_m = cam->near_m,
                         .far_m = far_m, .fov_y = cam->fov_y, .dt_ms = dt_ms, .reset = D.reset,
                         .sharpness = sharp / 100.0f, .fence = ex->fence};

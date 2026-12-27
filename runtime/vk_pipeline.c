@@ -1663,8 +1663,60 @@ typedef struct {                       // normalized: zero where the state is dy
     uint8_t attr_bind[32];
     uint8_t rate[17];                  // per binding: 0 unused, 1 vertex, 2 instance
     uint8_t indep;                     // P.indep when built: the probe draws through both layouts
-    uint8_t pad2[2];
+    uint8_t fs_elided;                 // depth-only pass whose fragment shader has no side effects (TOTK_FS_ELIDE)
+    uint8_t pad2;
 } GKey;
+
+// TOTK_FS_ELIDE (default 1): drop the fragment shader stage on depth-only passes when it cannot discard, write depth
+// or sample mask, or perform storage/image/atomic writes.
+static int fs_elide_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        on = rt_knob("FS_ELIDE", "1");
+        rt_log("vk_pipeline: depth-only fragment shader elision %s (TOTK_FS_ELIDE=%d)", on ? "on" : "off", on);
+    }
+    return on;
+}
+static uint64_t fs_elided_cnt, fs_kept_cnt;
+
+static int fs_elidable(const GfxShader *fs) {
+    uint64_t n = 0;
+    const uint32_t *w = gfx_shader_spirv(fs, &n);
+    if (!w || n < 5) return 0;
+    for (uint64_t i = 5; i < n;) {
+        uint32_t hdr = w[i];
+        uint32_t wc = hdr >> 16;
+        uint32_t op = hdr & 0xffffu;
+        if (!wc || i + wc > n) return 0;
+        switch (op) {
+        case 252:   // OpKill
+        case 4416:  // OpTerminateInvocation
+        case 5380:  // OpDemoteToHelperInvocation
+        case 99:    // OpImageWrite
+        case 100:   // OpImageTexelPointer
+        case 246:   // OpAtomicFlagTestAndSet
+        case 4422:  // OpAtomicFAddEXT
+        case 4423:  // OpAtomicFMinEXT / Max
+        case 5948:  // OpAtomicFMinEXT
+        case 6035:  // OpAtomicFMaxEXT
+        case 6036:
+            return 0;
+        case 32:    // OpTypePointer: reject storage buffers
+        case 59:    // OpVariable: reject storage buffers
+            if (wc >= 4 && (w[i + 2] == 12 || w[i + 2] == 5349)) return 0;
+            break;
+        case 71:    // OpDecorate
+            if (wc >= 3 && w[i + 2] == 3) return 0;   // BufferBlock (SSBO)
+            if (wc >= 4 && w[i + 2] == 11 && (w[i + 3] == 22 || w[i + 3] == 20)) return 0;   // FragDepth / SampleMask
+            break;
+        default:
+            if (op >= 227 && op <= 241) return 0;   // OpAtomic*
+            break;
+        }
+        i += wc;
+    }
+    return 1;
+}
 
 static int blendable(VkFormat f) {
     return f != VK_FORMAT_UNDEFINED && (format_features(f, 1) & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT);
@@ -1722,8 +1774,15 @@ static void gkey_fill(const VkPipeState *s, GKey *k) {
     k->samples = s->samples > 1 ? s->samples : 1;
     k->topo_class = (uint8_t)topology_class(vk_pipeline_topology(s->prim));
     k->minus_w = s->depth_minus_w != 0;
-    k->dsb = s->fs && P.f_dual_src && uses_src1(s);
-    k->fbl = s->fs ? s->feedback : 0;
+    int elide = 0;
+    if (k->n_color == 0 && s->fs && !s->ms.a2c && !s->grass_fade && !s->feedback && fs_elide_on()) {
+        if (fs_elidable(s->fs)) elide = 1, __atomic_fetch_add(&fs_elided_cnt, 1, __ATOMIC_RELAXED);
+        else __atomic_fetch_add(&fs_kept_cnt, 1, __ATOMIC_RELAXED);
+    }
+    k->fs_elided = (uint8_t)elide;
+    if (elide) k->fs = NULL;
+    k->dsb = !elide && s->fs && P.f_dual_src && uses_src1(s);
+    k->fbl = !elide && s->fs ? s->feedback : 0;
     k->fade = s->grass_fade;
     if (!P.dyn_clamp) k->clamp = s->depth_clamp && P.f_depth_clamp;
     if (!P.dyn_poly) k->poly_mode = (uint8_t)polygon_mode(s->poly.mode);
@@ -1887,9 +1946,10 @@ static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Lay
             else vcode = vpatched, vw = n2;
         }
     }
-    if (s->fs) {
+    const GfxShader *fs = k->fs_elided ? NULL : s->fs;
+    if (fs) {
         GfxShaderIo fin[32], vout[32];
-        uint32_t need = gfx_shader_inputs(s->fs, fin), have = gfx_shader_outputs(s->vs, vout), missing = 0;
+        uint32_t need = gfx_shader_inputs(fs, fin), have = gfx_shader_outputs(s->vs, vout), missing = 0;
         for (int i = 0; i < 32; i++) {
             if (!(need >> i & 1) || fin[i].packed) continue;
             if (!(have >> i & 1)) missing |= 1u << i;
@@ -1902,7 +1962,7 @@ static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Lay
             if (!vpatched) LOG_ONCE("vk_pipeline: cannot add missing vertex outputs (mask %#x)", missing);
             else vcode = vpatched, vw = n2;
         }
-        const uint32_t *fcode = gfx_shader_spirv(s->fs, &fw);
+        const uint32_t *fcode = gfx_shader_spirv(fs, &fw);
         if (k->dsb) {
             uint64_t n2 = 0;
             uint32_t *d = spirv_dual_source(fcode, fw, &n2);
@@ -1932,7 +1992,7 @@ static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Lay
     vm = make_module(vcode, vw);
     free(vpatched), free(fpatched);
     VkPipeline pipe = VK_NULL_HANDLE;
-    if (!vm || (s->fs && !fm)) goto out;
+    if (!vm || (fs && !fm)) goto out;
 
     uint32_t pass = adreno_terrain(k);
     if (pass) {
@@ -1951,7 +2011,7 @@ static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Lay
     uint64_t sw;
     const uint32_t *scode = gfx_shader_spirv(s->vs, &sw);   // vcode may be a patched copy that is freed by now
     pin_subgroup32(&stages[0], &rqv, scode, sw);
-    if (s->fs) pin_subgroup32(&stages[1], &rqf, gfx_shader_spirv(s->fs, &sw), sw);
+    if (fs) pin_subgroup32(&stages[1], &rqf, gfx_shader_spirv(fs, &sw), sw);
     VkVertexInputAttributeDescription va[32];
     VkVertexInputBindingDescription vb[17];
     uint32_t na = 0, nb = 0;
@@ -2004,7 +2064,7 @@ static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Lay
                                         .pColorAttachmentFormats = (const VkFormat *)k->color,
                                         .depthAttachmentFormat = (VkFormat)k->depth, .stencilAttachmentFormat = (VkFormat)k->stencil};
     VkGraphicsPipelineCreateInfo pi = {.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &ri,
-                                       .stageCount = gm ? 3 : s->fs ? 2 : 1, .pStages = stages, .pVertexInputState = &vi,
+                                       .stageCount = gm ? 3 : fs ? 2 : 1, .pStages = stages, .pVertexInputState = &vi,
                                        .pInputAssemblyState = &ia, .pViewportState = &vp, .pRasterizationState = &rs,
                                        .pMultisampleState = &ms, .pDepthStencilState = &ds, .pColorBlendState = &cb,
                                        .pDynamicState = &dy, .layout = l->layout};
@@ -2134,9 +2194,10 @@ static VkPipeline lib_create(int kind, const VkPipeState *s, const GKey *k, VkPi
         pi.stageCount = 1, pi.pStages = &st, pi.pViewportState = &vp, pi.pRasterizationState = &rs;
         pi.layout = lay;
     } else if (kind == LIB_FS) {
-        if (s->fs) {
+        const GfxShader *fs = k->fs_elided ? NULL : s->fs;
+        if (fs) {
             uint64_t fw, sw, n2 = 0;
-            const uint32_t *fcode = gfx_shader_spirv(s->fs, &fw), *scode = fcode;
+            const uint32_t *fcode = gfx_shader_spirv(fs, &fw), *scode = fcode;
             sw = fw;
             uint32_t *d = NULL;
             if (k->dsb && fcode) {
@@ -2326,7 +2387,7 @@ static void lib_keys(const VkPipeState *s, const GKey *k, ViKey *v, PrKey *pk, F
     for (int i = 0; i < 32; i++)
         if (pk->missing >> i & 1) pk->fin[i] = fin[i];
     memset(fk, 0, sizeof *fk);
-    fk->kind = LIB_FS, fk->fs = s->fs, fk->dsb = k->dsb, fk->samples = k->samples, fk->a2c = k->a2c, fk->fade = k->fade;
+    fk->kind = LIB_FS, fk->fs = k->fs_elided ? NULL : s->fs, fk->dsb = k->dsb, fk->samples = k->samples, fk->a2c = k->a2c, fk->fade = k->fade;
     memset(ok, 0, sizeof *ok);
     ok->kind = LIB_FO, ok->n_color = k->n_color, ok->samples = k->samples, ok->a2c = k->a2c, ok->logic_op = k->logic_op;
     ok->blend_en = k->blend_en, ok->depth = k->depth, ok->stencil = k->stencil, ok->wmask = k->wmask;
@@ -4246,6 +4307,8 @@ void vk_pipeline_autosave(void) {
 
 void vk_pipeline_shutdown(void) {
     if (!P.ready) return;
+    if (fs_elided_cnt || fs_kept_cnt)
+        rt_log("vk_pipeline: fs_elide: elided %llu, kept %llu", (unsigned long long)fs_elided_cnt, (unsigned long long)fs_kept_cnt);
     nan_minmax_mods = nan_minmax_ops = 0;
     lb_stop();
     workers_drain();   // jobs point at layouts and Pipe entries freed below

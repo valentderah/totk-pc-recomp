@@ -5219,8 +5219,16 @@ uint64_t vk_upload_flush(int wait) {
         vk_crumb(open_b.cb, VK_CRUMB_UPLOAD_END, open_b.seq);
         upload_check(vkEndCommandBuffer(open_b.cb), "command buffer end");
         VkSubmitInfo si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &open_b.cb};
+        VkResult r;
+        int ms = 0;
         vk_queue_lock();
-        VkResult r = vkQueueSubmit(c->gfx_queue, 1, &si, open_b.fence);
+        for (;;) {
+            r = vkQueueSubmit(c->gfx_queue, 1, &si, open_b.fence);
+            if (!vk_submit_should_retry(r, &ms)) break;
+            vk_queue_unlock();
+            plat_sleep_ms(20);
+            vk_queue_lock();
+        }
         vk_queue_unlock();
         upload_check(r, "submit");
         if (ninflight == cap_inflight) grow((void **)&inflight, &cap_inflight, sizeof *inflight);

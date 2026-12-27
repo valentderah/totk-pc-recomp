@@ -653,6 +653,8 @@ typedef struct {
     uint8_t scale;                 // 1, or TOTK_SHADOW_SCALE for a shadow map made larger than the game's (vk_texture.c
                                    // shadow_scale_of): width and height above are the larger ones, the game's regions
                                    // are multiplied by it
+    uint8_t fmt_list;              // created with VkImageFormatListCreateInfo (TOTK_RT_FMT_LIST)
+    VkFormat fmt_alt;              // second format in the list (UNORM/SRGB twin), or VK_FORMAT_UNDEFINED
     uint8_t gone;                  // the entry was dropped (vk_texture.c destroy_tex, under the texture lock): image and
                                    // record live until the submission being recorded is done, and nothing may be cached
                                    // by its image handle, which the driver can hand out again after that
@@ -765,6 +767,9 @@ int vk_sync_feedback_bounds(void);          // TOTK_FEEDBACK_BOUNDS for the subm
 void vk_sync_feedback_draws(uint64_t n);    // feedback draws of the submission just recorded, for the timing decision
 void vk_sync_start(void);                  // vk_init (fatal without a device) and the completion thread; idempotent
 uint64_t vk_sync_submit(const uint64_t *handles, int n);   // records with vk_exec_record, submits; returns the value
+// Retries vkQueueSubmit / vkQueueSubmit2 on VK_ERROR_OUT_OF_DEVICE_MEMORY / VK_ERROR_OUT_OF_HOST_MEMORY up to 5 s.
+// Returns 1 when the caller should unlock the queue, sleep 20 ms, re-lock and retry.
+int vk_submit_should_retry(VkResult r, int *waited_ms);
 uint64_t vk_sync_reserve(void);            // asynchronous replay: the value the next queued submission signals
 int vk_sync_fence_wait(uint64_t value, uint64_t timeout_ns);   // 1 when done; 0 on timeout or a value never submitted
 uint64_t vk_sync_fence_done(void);         // highest done value

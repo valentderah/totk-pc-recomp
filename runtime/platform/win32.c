@@ -1747,6 +1747,28 @@ void *plat_lib_open(const char *name) {
 
 void *plat_lib_sym(void *lib, const char *name) { return lib ? (void *)GetProcAddress((HMODULE)lib, name) : NULL; }
 
+// Prefetches the executable's mapped code pages in 8 MiB pieces on a low-priority thread so cold SSD page faults
+// do not stall early world loads (adapted from mkw-recomp 36d84c4, MIT).
+#define READ_AHEAD_PIECE (8u << 20)
+typedef BOOL (WINAPI *PrefetchVmFn)(HANDLE, ULONG_PTR, PWIN32_MEMORY_RANGE_ENTRY, ULONG);
+static void code_read_ahead_main(void *arg) {
+    (void)arg;
+    HMODULE k32 = GetModuleHandleW(L"kernel32.dll");
+    PrefetchVmFn pf = k32 ? (PrefetchVmFn)(void *)GetProcAddress(k32, "PrefetchVirtualMemory") : NULL;
+    if (!pf) return;
+    MODULEINFO mi;
+    if (!GetModuleInformation(GetCurrentProcess(), GetModuleHandleW(NULL), &mi, sizeof mi) || !mi.SizeOfImage) return;
+    plat_thread_priority(PLAT_PRIO_BELOW_NORMAL);
+    const uint8_t *base = (const uint8_t *)mi.lpBaseOfDll;
+    size_t size = mi.SizeOfImage;
+    for (size_t at = 0; at < size; at += READ_AHEAD_PIECE) {
+        WIN32_MEMORY_RANGE_ENTRY r = {(void *)(base + at),
+                                      size - at < READ_AHEAD_PIECE ? size - at : READ_AHEAD_PIECE};
+        pf(GetCurrentProcess(), 1, &r, 0);
+    }
+}
+void plat_code_read_ahead(void) { plat_thread_spawn(code_read_ahead_main, NULL, "read ahead", 0); }
+
 void plat_lib_error(char *out, size_t cap) { snprintf(out, cap, "error %lu", GetLastError()); }
 
 int plat_ngx_core_path(char *out, size_t cap) {

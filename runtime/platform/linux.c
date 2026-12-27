@@ -1823,6 +1823,28 @@ int plat_open_url(const char *url) {
 void *plat_lib_open(const char *name) { return dlopen(name, RTLD_NOW | RTLD_LOCAL); }
 void *plat_lib_sym(void *lib, const char *name) { return lib ? dlsym(lib, name) : NULL; }
 
+// Queues MADV_WILLNEED for the executable's mapped segments on a background thread (mkw-recomp 36d84c4, MIT).
+static int read_ahead_object(struct dl_phdr_info *o, size_t size, void *arg) {
+    (void)size;
+    uintptr_t code = (uintptr_t)arg, page = (uintptr_t)sysconf(_SC_PAGESIZE);
+    int ours = 0;
+    for (int i = 0; i < o->dlpi_phnum; i++) {
+        const ElfW(Phdr) *p = &o->dlpi_phdr[i];
+        ours |= p->p_type == PT_LOAD && code - (o->dlpi_addr + p->p_vaddr) < p->p_memsz;
+    }
+    for (int i = 0; ours && i < o->dlpi_phnum; i++) {
+        const ElfW(Phdr) *p = &o->dlpi_phdr[i];
+        if (p->p_type != PT_LOAD || !p->p_filesz) continue;
+        uintptr_t a = (o->dlpi_addr + p->p_vaddr) & ~(page - 1), b = o->dlpi_addr + p->p_vaddr + p->p_filesz;
+        madvise((void *)a, b - a, MADV_WILLNEED);
+    }
+    return ours;
+}
+static void code_read_ahead_main(void *arg) { dl_iterate_phdr(read_ahead_object, arg); }
+void plat_code_read_ahead(void) {
+    plat_thread_spawn(code_read_ahead_main, (void *)(uintptr_t)&plat_code_read_ahead, "read ahead", 0);
+}
+
 void plat_lib_error(char *out, size_t cap) {
     const char *e = dlerror();
     snprintf(out, cap, "%s", e ? e : "unknown error");
