@@ -589,7 +589,17 @@
 # audio_device = default
 
 [input]
-# Set to none to pass both stick clicks through to the game. F10 still cycles the performance overlay.
+# Keyboard key(s) that open and close the settings menu (comma-separated key names from the bind_ lines, or none).
+# menu_key = f1
+# Whether Esc opens the settings menu and releases the cursor during play (0 = off; Esc still closes an open menu).
+# menu_esc = 1
+# Gamepad button or combination(s) that open and close the settings menu (comma-separated alternatives; default =
+# back+start, guide / home, none, or any '+'-separated pad button combination).
+# menu_pad = default
+# Keyboard key(s) that cycle the performance overlay (off, fps, full), comma-separated, or none to disable.
+# perf_overlay_key = f10
+# Gamepad button or combination(s) that cycle the performance overlay (comma-separated alternatives; default =
+# lstick+rstick, none, or any '+'-separated pad button combination).
 # perf_overlay_pad = default
 # Gamepad motion controls (0 = off) and vibration (0 = off).
 # motion = 1

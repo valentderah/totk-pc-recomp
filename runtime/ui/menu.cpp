@@ -821,14 +821,23 @@ static int key_action(const InputMap *m, int key) {
 
 int menu_key_taken_note(const char *setting, char *note, size_t size) {
     const char *cur = cfg_value(setting);
+    if (!cur || !*cur) return 0;
     InputMap m;
     input_map_snapshot(&m);
-    for (int k = KEY_A; k < KEY_COUNT; k++) {
-        if (!input_key_name(k) || strcasecmp(input_key_name(k), cur)) continue;
+    char buf[256];
+    snprintf(buf, sizeof buf, "%s", cur);
+    for (char *save = NULL, *tok = strtok_r(buf, ",", &save); tok; tok = strtok_r(NULL, ",", &save)) {
+        while (*tok == ' ' || *tok == '\t') tok++;
+        char *e = tok + strlen(tok);
+        while (e > tok && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r')) *--e = 0;
+        if (!*tok || !strcasecmp(tok, "none")) continue;
+        int k = input_key_id(tok);
+        if (k == KEY_NONE) continue;
         int a = key_action(&m, k);
-        if (a < 0 || !input_action_name(a)) return 0;
-        snprintf(note, size, menu_text(UI_MENU_WALK_KEY_TAKEN), input_action_name(a));
-        return 1;
+        if (a >= 0 && input_action_name(a)) {
+            snprintf(note, size, menu_text(UI_MENU_WALK_KEY_TAKEN), input_action_name(a));
+            return 1;
+        }
     }
     return 0;
 }

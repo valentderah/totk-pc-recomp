@@ -18,6 +18,7 @@
 #include "gfx.h"
 #include "host.h"
 #include "input.h"
+#include "input_map.h"
 #include "kernel.h"
 #include "ov.h"
 #include "platform/platform.h"
@@ -1021,6 +1022,37 @@ static void probe_menu_gate(void) {
     int t5 = input_menu_gate(&held, 0, &b, st);
     CHECK(!t5 && b == (minus | a) && !held, "Minus after the release did not pass: buttons %#llx", (unsigned long long)b);
     printf("menu gate: Minus alone passes, Minus+Plus is consumed and toggles once per hold, an open menu gives a neutral pad\n");
+    CHECK(input_key_id("f1") == KEY_F1 && input_key_id("f10") == KEY_F10 && input_key_id("escape") == KEY_ESCAPE,
+          "shortcut key ids: f1=%d f10=%d escape=%d", input_key_id("f1"), input_key_id("f10"), input_key_id("escape"));
+    // Generic combo gate: single-button (guide), two-button (back+start), release-without-leak, held = -1 guard.
+    int ch = 0;
+    const uint32_t guide_mask = 1u << PAD_COUNT, bs_mask = (1u << PAD_BACK) | (1u << PAD_START);
+    CHECK(input_pad_combo_gate(guide_mask, &ch, guide_mask) == 1 && ch == 1, "guide edge did not fire");
+    CHECK(input_pad_combo_gate(guide_mask, &ch, guide_mask) == 0 && ch == 1, "guide re-fired while held");
+    CHECK(input_pad_combo_gate(guide_mask, &ch, 0) == 0 && ch == 0, "guide did not release");
+    ch = 0;
+    CHECK(input_pad_combo_gate(bs_mask, &ch, 1u << PAD_BACK) == 0 && ch == 0, "partial back+start fired");
+    CHECK(input_pad_combo_gate(bs_mask, &ch, bs_mask) == 1 && ch == 1, "back+start edge did not fire");
+    CHECK(input_pad_combo_gate(bs_mask, &ch, 1u << PAD_BACK) == 0 && ch == 1, "back+start released before both up");
+    CHECK(input_pad_combo_gate(bs_mask, &ch, 0) == 0 && ch == 0, "back+start did not release");
+    ch = -1;
+    CHECK(input_pad_combo_gate(guide_mask, &ch, guide_mask) == 0 && ch == -1, "held=-1 fired before release");
+    CHECK(input_pad_combo_gate(guide_mask, &ch, 0) == 0 && ch == 0, "held=-1 did not clear on release");
+    CHECK(input_pad_combo_gate(guide_mask, &ch, guide_mask) == 1 && ch == 1, "guide failed after held=-1 cleared");
+    CHECK(input_pad_combo_gate(0, &ch, guide_mask) == 0 && ch == -1, "mask=0 did not latch held button");
+    CHECK(input_pad_combo_gate(0, &ch, 0) == 0 && ch == 0, "mask=0 did not clear on release");
+    const char *rst_keys[2] = {"MENU_KEY", "PERF_OVERLAY_KEY"};
+    cfg_set("TOTK_MENU_KEY", "f1, f2");
+    CHECK(input_menu_key_match(KEY_F1) && input_menu_key_match(KEY_F2) && !input_menu_key_match(KEY_F3),
+          "TOTK_MENU_KEY comma list did not match f1 and f2 only");
+    cfg_set("TOTK_MENU_KEY", "none");
+    CHECK(!input_menu_key_match(KEY_F1) && !input_menu_key_match(KEY_F2), "TOTK_MENU_KEY=none matched a key");
+    cfg_set("TOTK_PERF_OVERLAY_KEY", "f9, f10");
+    CHECK(input_perf_overlay_key_match(KEY_F9) && input_perf_overlay_key_match(KEY_F10) &&
+              !input_perf_overlay_key_match(KEY_F12),
+          "TOTK_PERF_OVERLAY_KEY comma list did not match f9 and f10 only");
+    cfg_reset(rst_keys, 2);
+    printf("shortcut gate: key ids, comma key lists, and generic pad combo gate passed\n");
 }
 
 // ---- shared fonts: the extracted files when present (the missing case is a fatal child)

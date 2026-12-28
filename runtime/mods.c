@@ -318,9 +318,11 @@ static void plugin_file(ModInfo *m, const char *leaf) {
         if (*over) snprintf(m->overrides + at, sizeof m->overrides - at, "%s%s", at ? "," : "", over);
     } else {
         code_unrun(m, leaf);
-        if (!m->plugin_note[0]) snprintf(m->plugin_note, sizeof m->plugin_note, "%s", note);
+        if (*note && !m->plugin_note[0]) {
+            snprintf(m->plugin_file, sizeof m->plugin_file, "%s", leaf);
+            snprintf(m->plugin_note, sizeof m->plugin_note, "%s", note);
+        }
     }
-    if (!m->plugin_file[0]) snprintf(m->plugin_file, sizeof m->plugin_file, "%s", leaf);
 }
 
 typedef struct {
@@ -350,10 +352,14 @@ static int exefs_file_cb(const char *leaf, int kind, uint64_t size, void *ctx) {
     if (ips) {
         for_main = same_build(leaf, strlen(leaf) - 4);
     } else {
-        char *id = NULL;   // after "@nsobid-" at the start of a line
-        for (char *p = data; !id && p && data + n - p > 8;) {
-            if (!memcmp(p, "@nsobid-", 8)) id = p + 8;
-            p = memchr(p, '\n', (size_t)(data + n - p));
+        // After "@nsobid-" at the start of a line. As in tools/exefs_patches.py parse_pchtxt, blanks may come before
+        // it, and before the first line the UTF-8 byte order mark some editors save.
+        char *id = NULL, *p = data, *end = data + n;
+        if (n >= 3 && !memcmp(p, "\xEF\xBB\xBF", 3)) p += 3;
+        while (!id && p) {
+            while (p < end && (*p == ' ' || *p == '\t')) p++;
+            if (end - p > 8 && !memcmp(p, "@nsobid-", 8)) id = p + 8;
+            p = memchr(p, '\n', (size_t)(end - p));
             if (p) p++;
         }
         size_t len = 0;

@@ -165,6 +165,15 @@ class Classify(unittest.TestCase):
         self.assertEqual(kind, 'data')
         self.assertEqual(runs, [(0x1000, b'\xAA\xBB', False), (0x2200, b'XY', False)])
 
+    def test_pchtxt_build_id_forms(self):
+        # The game's reader takes the same forms: runtime/mods_probe.c probe_pchtxt
+        for head, want in ((b'@nsobid-', 'code'), (b'\xEF\xBB\xBF@nsobid-', 'code'), (b' \t@nsobid-', 'code'),
+                           (b'\xEF\xBB\xBF# title\r\n@nsobid-', 'code'), (b'title @nsobid-', 'other')):
+            with self.subTest(head=head):
+                raw = head + f'{BID_NAME}\r\n@enabled\r\n00000108 {struct.pack("<I", MOV_W8_200).hex()}\r\n'.encode()
+                kind, *_ = ep.classify(self.m, self.md, self.m.nso.build_id, Path('x.pchtxt'), raw)
+                self.assertEqual(kind, want)
+
 
 class Tool(unittest.TestCase):
     """The command line: build, then the check after the lift."""
