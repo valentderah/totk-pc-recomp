@@ -8360,9 +8360,16 @@ static int depth_first(VkExec *ex, int step) {
     if (!(reads & own) || !(reads & mixed)) return 0;
     static int mode = -1;
     if (mode < 0) {
-        mode = rt_knob("FEEDBACK_DEPTH_FIRST", "1");
-        rt_log("vk_exec: draws that read the linear depth and a colour they write: %s (TOTK_FEEDBACK_DEPTH_FIRST)",
-               mode == 2 ? "depth first in the B blocks (TOTK_AB)" : mode ? "depth first" : "drawn once");
+        const char *env = cfg_get("TOTK_FEEDBACK_DEPTH_FIRST");
+        if ((!env || !*env) && vk_caps.anv_preempt_bug) {
+            mode = 0;
+            rt_log("vk_exec: draws that read the linear depth and a colour they write: drawn once (default off on Mesa "
+                   "ANV iGPU before 26.2.8 / 26.3.2; set feedback_depth_first = 1 to force)");
+        } else {
+            mode = rt_knob("FEEDBACK_DEPTH_FIRST", "1");
+            rt_log("vk_exec: draws that read the linear depth and a colour they write: %s (TOTK_FEEDBACK_DEPTH_FIRST)",
+                   mode == 2 ? "depth first in the B blocks (TOTK_AB)" : mode ? "depth first" : "drawn once");
+        }
     }
     if (!RT_KNOB_ON(mode)) return 0;
     // feedback_prepare does not look at the first draw of a pass outside the feedback layout. With feedback = restart

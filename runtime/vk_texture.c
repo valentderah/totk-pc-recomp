@@ -1519,12 +1519,19 @@ static int upload_hud_glyph(Tex *e) {
                    e->glyph_id, d->width, d->height, (unsigned long long)e->pub.addr);
     }
     if (!e->glyph_id) return 0;
+    // The generation the image is drawn for, read first: a switch while it is drawn uploads it again
+    uint32_t gen = input_prompts_generation();
     size_t sz = (size_t)d->width * d->height;
+    uint8_t img[108 * 108];
+    if (!prompts_hud_draw(e->glyph_id, d->width, d->height, img)) {
+        e->glyph_gen = gen;   // the game's own image for this generation: the plain upload below
+        return 0;
+    }
     VkBuffer sb;
     VmaAllocation sa;
     uint8_t *stg = vk_staging(sz, &sb, &sa);
     if (!stg) return 0;
-    prompts_hud_draw(e->glyph_id, d->width, d->height, stg);
+    memcpy(stg, img, sz);
     vmaFlushAllocation(vk_ctx()->vma, sa, 0, sz);
     VkCommandBuffer cb = vk_upload_begin();
     VkBufferImageCopy rg = {.imageSubresource = {e->pub.aspect, 0, 0, 1}, .imageExtent = {d->width, d->height, 1}};
@@ -1534,7 +1541,7 @@ static int upload_hud_glyph(Tex *e) {
     vk_defer_buffer(sb, sa);
     vk_upload_end();
     if (vk_upload_held() > UPLOAD_HELD_MAX) vk_upload_flush(0);
-    e->glyph_gen = input_prompts_generation();
+    e->glyph_gen = gen;
     up_why = UP_MODE;
     return 1;
 }

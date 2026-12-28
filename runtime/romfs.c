@@ -1137,6 +1137,7 @@ static struct { const char *name; int ready; char dir[64]; } prompts_folders[PRO
 static const char *prompts_wanted, *prompts_loaded;
 static int prompts_off;
 static int prompts_live_on;
+static char prompts_live_dir[2100];   // the folder romfs-patches-live was loaded from (a shape's one at another shape)
 static int auto_pick;
 
 const char *romfs_prompts(void) { return prompts_loaded; }
@@ -1313,6 +1314,14 @@ static void overlay_init(void) {
                         : pick == PROMPTS_PLAYSTATION ? "PlayStation"
                                                       : "Xbox";
     prompts_wanted = input_prompts_folder(pick, layout);
+    // A pick whose own folder the install lacks is shown by the live folder when that is there: prompts_live.c keeps
+    // the style the settings name, and the menu changes it without a restart (ui/menu.cpp prompts_note).
+    const char *live_folder = input_prompts_folder(PROMPTS_LIVE, 0);
+    if (prompts_wanted && pick != PROMPTS_LIVE && input_prompts_live_ok() && !romfs_prompts_ready(prompts_wanted) &&
+        romfs_prompts_ready(live_folder)) {
+        rt_log("RomFS overlay: %s is not installed; the live prompts show that style", prompts_wanted);
+        prompts_wanted = live_folder;
+    }
     const char *wanted_dir = prompts_wanted;   // the folder its files come from
     for (int i = 0; i < PROMPTS_FOLDERS; i++)
         if (prompts_wanted && !strcmp(prompts_folders[i].name, prompts_wanted)) wanted_dir = prompts_folders[i].dir;
@@ -1331,6 +1340,7 @@ static void overlay_init(void) {
         snprintf(path, sizeof path, "%s/%s", index_dir, wanted_dir);
         if (overlay_load(path, 1, 0)) {
             prompts_loaded = prompts_wanted;
+            snprintf(prompts_live_dir, sizeof prompts_live_dir, "%s", path);
             rt_log("RomFS overlay: %s button prompts (%s)", style, path);
             if (wide) patches = NULL;   // in place of romfs-patches-<w>x<h>, whose UI layout it carries
         } else {
@@ -1382,7 +1392,7 @@ static void overlay_init(void) {
     }
     if (prompts_loaded && !strcmp(prompts_loaded, "romfs-patches-live")) {
         prompts_live_on = 1;
-        prompts_live_loaded();
+        prompts_live_loaded(prompts_live_dir);
     }
     restbl_collect();
     int port_layout = port_layout_loaded();
