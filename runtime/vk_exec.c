@@ -704,11 +704,11 @@ static void barrier_to(VkExec *ex, const VkImage *want, const VkImageAspectFlags
     uint32_t n = 0;
     for (int i = 0; i < ex->nfbl; i++)
         if (!has_image(want, nwant, ex->fbl_img[i]))
-            ib[n++] = layout_barrier(ex->fbl_img[i], ex->fbl_aspect[i], VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT,
+            ib[n++] = layout_barrier(ex->fbl_img[i], ex->fbl_aspect[i], vk_ctx()->fb_layout,
                                      VK_IMAGE_LAYOUT_GENERAL);
     for (int i = 0; i < nwant; i++)
         if (!has_image(ex->fbl_img, ex->nfbl, want[i]))
-            ib[n++] = layout_barrier(want[i], wasp[i], VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT);
+            ib[n++] = layout_barrier(want[i], wasp[i], VK_IMAGE_LAYOUT_GENERAL, vk_ctx()->fb_layout);
     if (n || nwant != ex->nfbl) ex->fbl_serial++;   // the images in the feedback layout changed
     for (int i = 0; i < nwant; i++) ex->fbl_img[i] = want[i], ex->fbl_aspect[i] = wasp[i];
     ex->nfbl = nwant;
@@ -887,7 +887,7 @@ void vk_exec_pass_begin(VkExec *ex) {
             continue;
         }
         ca[i].imageView = view_of(ex, t);
-        ca[i].imageLayout = fbl >> i & 1 ? VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT : VK_IMAGE_LAYOUT_GENERAL;
+        ca[i].imageLayout = fbl >> i & 1 ? vk_ctx()->fb_layout : VK_IMAGE_LAYOUT_GENERAL;
         if ((pending >> i) & 1) {
             ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
             ca[i].clearValue.color = ex->clear_cval[i];
@@ -901,7 +901,7 @@ void vk_exec_pass_begin(VkExec *ex) {
     const VkExecTarget *d = &ex->depth;
     if (d->image) {
         VkRenderingAttachmentInfo a = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = view_of(ex, d),
-                                       .imageLayout = fbl >> 8 & 1 ? VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT
+                                       .imageLayout = fbl >> 8 & 1 ? vk_ctx()->fb_layout
                                                                    : VK_IMAGE_LAYOUT_GENERAL,
                                        .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
         if (d->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) {

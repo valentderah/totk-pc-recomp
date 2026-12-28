@@ -1151,6 +1151,13 @@ int plat_setenv(const char *name, const char *value) { return _putenv_s(name, va
 
 uint32_t plat_process_id(void) { return GetCurrentProcessId(); }
 
+int plat_display_adapter(const char *id) {
+    DISPLAY_DEVICEA d = {.cb = sizeof d};
+    for (DWORD i = 0; EnumDisplayDevicesA(NULL, i, &d, 0); i++, d.cb = sizeof d)
+        if (strstr(d.DeviceID, id)) return 1;
+    return 0;
+}
+
 static uint64_t ft64(FILETIME f) { return (uint64_t)f.dwHighDateTime << 32 | f.dwLowDateTime; }
 
 uint64_t plat_process_cpu_ns(void) {

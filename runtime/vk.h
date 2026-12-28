@@ -47,6 +47,9 @@ typedef struct VkCtx {
     // (attachable images get feedback usage, a by-region barrier inside the pass); else (or TOTK_FEEDBACK=restart)
     // VK_FEEDBACK_RESTART (the pass ends and restarts behind the full barrier).
     int feedback;                           // VK_FEEDBACK_*
+    int fb_general;                         // adreno_direct (vk_device.c): VK_FEEDBACK_LAYOUT without the layout extension,
+                                            // sampled targets stay in GENERAL, the barrier in the pass by local_read
+    VkImageLayout fb_layout;                // the layout of a sampled target of the open pass
     int feedback_bounds;                    // TOTK_FEEDBACK_BOUNDS after the device checks (vk_device.c), 0 off
     int has_external_memory_host;           // VK_EXT_external_memory_host; without it CPU-visible pools get shadow
                                             // storage (vk_memory.c mirror_mode), as under Wine
