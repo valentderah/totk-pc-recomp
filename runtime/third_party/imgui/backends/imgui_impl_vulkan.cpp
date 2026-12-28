@@ -728,6 +728,11 @@ bool ImGui_ImplVulkan_CreateFontsTexture()
 
     // Create the Descriptor Set:
     backend_tex->DescriptorSet = ImGui_ImplVulkan_AddTexture(bd->TexSampler, backend_tex->ImageView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    if (backend_tex->DescriptorSet == VK_NULL_HANDLE)
+    {
+        ImGui_ImplVulkan_DestroyFontsTexture();
+        return false;
+    }
 
     // Create the Upload Buffer:
     VkDeviceMemory upload_buffer_memory;
@@ -1234,6 +1239,8 @@ VkDescriptorSet ImGui_ImplVulkan_AddTexture(VkSampler sampler, VkImageView image
         alloc_info.pSetLayouts = &bd->DescriptorSetLayout;
         VkResult err = vkAllocateDescriptorSets(v->Device, &alloc_info, &descriptor_set);
         check_vk_result(err);
+        if (err != VK_SUCCESS)
+            return VK_NULL_HANDLE;
     }
 
     // Update the Descriptor Set:

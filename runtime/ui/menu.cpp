@@ -37,6 +37,7 @@ static int g_font_bad;
 #include "ui/menu_tabs.h"
 #include "ui/option_rows.h"
 #include "ui/osk.h"
+#include "ui/sage_wheel.h"
 #include "ui/updates.h"
 
 extern "C" {
@@ -50,6 +51,7 @@ extern "C" {
 #include "input_wsys.h"
 #include "mods.h"
 #include "perfmon.h"
+#include "sage_covenant.h"
 #include "platform/platform.h"
 #include "save_profiles.h"
 #include "ui/menu.h"
@@ -378,6 +380,7 @@ static void make_context(void) {
 static void vk_down(void) {
     if (!g_vk_ok) return;
     ach_icons_vk_down();
+    sage_wheel_vk_reset();
     ImGui_ImplVulkan_Shutdown();
     g_vk_ok = 0;
     g_font_scale = 0;
@@ -514,6 +517,7 @@ static int fonts_up(float scale) {
         ImFontGlyphRangesBuilder b;
         b.AddText(ui_text_in("en", kCjk[i].name));
         ui_text_visit(kCjk[i].lang, add_row_glyphs, &b);
+        if (!strcmp(kCjk[i].lang, "zh-Hans")) sage_wheel_add_font_glyphs(add_row_glyphs, &b);
         // Text the menu shows that no catalog row holds: a mod's cheat names and its folder name,
         // both read from disk at runtime. Their glyphs would otherwise fall back to the missing-glyph box.
         for (int k = 0; k < cheats_count(); k++)
@@ -1941,10 +1945,11 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
             open = true;
         }
     }
+    bool sage_wheel = !is_cfg && !open && (sage_covenant_ui_active() || sage_covenant_badge_visible());
     if (!open) {
         // closed: the last change goes to totk.ini now, and the folders it needs start being made
         if (g_save_pending) g_save_pending = opt_save_tick(1) | folders_tick(true);
-        if (!g_perf_mode && !toast_live() && !achievement_toast_live() && notice_left <= 0) {
+        if (!sage_wheel && !g_perf_mode && !toast_live() && !achievement_toast_live() && notice_left <= 0) {
             return 0;
         }
     }
@@ -1959,8 +1964,9 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
     bool amiibo_rebuild = amiibo_check_font_rebuild();
     // The atlas also follows the menu language: fonts_up merges that language's system font first, so its glyphs win
     // on the code points two fonts share. A string compare per menu frame; the game's frame path never gets here.
+    bool backend_ready = vk_up(t);
     bool font_stale = g_font_scale != scale || strcmp(g_font_lang, menu_text_lang()) != 0;
-    if (!vk_up(t) || ((font_stale || amiibo_rebuild) && !fonts_up(scale))) {
+    if (!backend_ready || ((font_stale || amiibo_rebuild) && !fonts_up(scale))) {
         rt_log("menu: Dear ImGui Vulkan back end set-up failed; the menu stays closed");
         g_failed.store(1);
         set_open(0);
@@ -2006,6 +2012,7 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
         if (osk_take_confirmed()) opt_focus_first();
     }
     if (!is_cfg) {
+        if (sage_wheel) sage_wheel_frame(t);
         perf_draw(t, scale);
         if (notice_left > 0) update_notice(t, scale, u.version);
         toast_draw(t, scale);

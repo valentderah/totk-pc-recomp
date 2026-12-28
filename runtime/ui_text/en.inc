@@ -518,6 +518,13 @@
         "stays while Link plays on, and it comes back. While it flies: W A S D fly along the view and sideways, the "
         "keys bound to ZR and ZL (X and Z by default) up and down, the mouse and the arrow keys turn, and the keys "
         "bound to L and R (Q and R) halve or double the speed. Game version 1.4.3.",
+    [UI_MENU_SAGE_COVENANT] = "Sage wheel",
+    [UI_MENU_SAGE_COVENANT_DESC] = "Hold L, point to the upper-left slot and release L. Use the D-pad to choose a sage "
+                                  "(up Tulin, right Riju, down Yunobo, left Sidon) or press B to cancel. Minus opens the map.",
+    [UI_MENU_SAGE_PROMPT] = "Nearby sage prompts",
+    [UI_MENU_SAGE_PROMPT_LOCKED] = "Enable the Sage wheel to turn off nearby A interactions.",
+    [UI_MENU_SAGE_PROMPT_DESC] = "Show the A prompt to use a nearby sage's ability. Tulin while gliding and Yunobo on "
+                                "vehicles stay available even when this is off.",
     [UI_MENU_GROUP_GAMEPLAY_TWEAKS] = "Gameplay tweaks",
     [UI_MENU_GAMEPLAY_TWEAKS_ENABLED] = "Gameplay tweaks",
     [UI_MENU_GAMEPLAY_TWEAKS_ENABLED_DESC] = "Mouse wheel controls for Ultrahand rotation and distance, item and weapon switching, and smooth map zoom.",

@@ -541,6 +541,11 @@
                                  "impostazione predefinita) in su e in giù, il mouse e i tasti freccia la girano, e i "
                                  "tasti assegnati a L e R (Q e R) dimezzano o raddoppiano la velocità. Versione del "
                                  "gioco 1.4.3.",
+    [UI_MENU_SAGE_COVENANT] = "Ruota dei saggi",
+    [UI_MENU_SAGE_COVENANT_DESC] = "Tieni premuto L, scegli il settore in alto a sinistra e rilascia L. Usa la croce direzionale per attivare un potere o B per annullare. Il pulsante meno apre la mappa.",
+    [UI_MENU_SAGE_PROMPT] = "Comandi vicino ai saggi",
+    [UI_MENU_SAGE_PROMPT_LOCKED] = "Attiva la ruota dei saggi per disattivare le interazioni con A nelle vicinanze.",
+    [UI_MENU_SAGE_PROMPT_DESC] = "Mostra il pulsante A vicino ai saggi. I comandi restano visibili in volo e sui veicoli.",
     [UI_MENU_GROUP_GAMEPLAY_TWEAKS] = "Ritocchi di gioco",
     [UI_MENU_GAMEPLAY_TWEAKS_ENABLED] = "Ritocchi di gioco",
     [UI_MENU_GAMEPLAY_TWEAKS_ENABLED_DESC] = "Comandi con la rotellina del mouse per rotazione e distanza "

@@ -404,6 +404,8 @@ static const char *const known[] = {
     "RUMBLE_CURVE",
     "RUMBLE_STRENGTH",
     "RUMBLE_TRIGGERS",
+    "SAGE_COVENANT",
+    "SAGE_PROMPT",
     "SCENE_UPSCALER",
     "SHADER_CACHE",
     "SHADER_MEMO",
@@ -769,6 +771,8 @@ static const struct { const char *key, *section; } sections[] = {
     {"GAMEPLAY_ITEM_SENSITIVITY", "gameplay tweaks"},
     {"GAMEPLAY_WEAPON_WHEEL", "gameplay tweaks"},
     {"GAMEPLAY_WEAPON_SENSITIVITY", "gameplay tweaks"},
+    {"SAGE_COVENANT", "sage covenant"},
+    {"SAGE_PROMPT", "sage covenant"},
 };
 
 // The settings the menu shows: the value in effect when the key is unset, and what the key accepts. The only place a
@@ -921,6 +925,10 @@ static const CfgMeta metas[] = {
     {"GAMEPLAY_ITEM_SENSITIVITY", "1", "0.25..4", LIVE},
     {"GAMEPLAY_WEAPON_WHEEL", "1", "0|1", LIVE},
     {"GAMEPLAY_WEAPON_SENSITIVITY", "1", "0.25..4", LIVE},
+    // Sage Covenant: the L wheel's map wedge opens the four-sage selection screen instead of the map; the second key
+    // leaves the native proximity A prompt and its use on, while forced Tulin/Yunobo prompts always stay on.
+    {"SAGE_COVENANT", "0", "0|1", LIVE},
+    {"SAGE_PROMPT", "1", "0|1", LIVE},
     {"MENU_LANG", "", "en|ru|pt-BR|zh-Hans|de|fr|es|it|nl|ja|ko|vi", LIVE},
     // plat_font_path on Linux: 1 asks fontconfig which file draws the language, 0 keeps the fixed distribution
     // paths. A rebuild of the atlas reads it, so a change shows on the next window size or language switch.

@@ -543,6 +543,11 @@
                                  "gelegten Tasten (standardmäßig X und Z) nach oben und unten, Maus und Pfeiltasten "
                                  "drehen, und die auf L und R gelegten Tasten (Q und R) halbieren oder verdoppeln das "
                                  "Tempo. Spielversion 1.4.3.",
+    [UI_MENU_SAGE_COVENANT] = "Weisenrad",
+    [UI_MENU_SAGE_COVENANT_DESC] = "Halte L gedrückt, wähle das Feld oben links und lasse L los. Das Steuerkreuz aktiviert die Fähigkeit eines Weisen. B bricht ab, Minus öffnet die Karte.",
+    [UI_MENU_SAGE_PROMPT] = "Hinweise bei Weisen",
+    [UI_MENU_SAGE_PROMPT_LOCKED] = "Aktiviere das Weisenrad, um Interaktionen mit A in der Nähe zu deaktivieren.",
+    [UI_MENU_SAGE_PROMPT_DESC] = "Zeigt die A-Taste in der Nähe von Weisen an. Beim Gleiten und auf Fahrzeugen bleiben die Hinweise sichtbar.",
     [UI_MENU_GROUP_GAMEPLAY_TWEAKS] = "Gameplay-Anpassungen",
     [UI_MENU_GAMEPLAY_TWEAKS_ENABLED] = "Gameplay-Anpassungen",
     [UI_MENU_GAMEPLAY_TWEAKS_ENABLED_DESC] = "Mausrad-Steuerung für Drehung und Abstand der Ultrahand, Wechsel von "

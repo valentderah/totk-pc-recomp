@@ -496,6 +496,13 @@
         "chơi tiếp, và quay lại. Khi đang bay: W A S D bay theo hướng nhìn và sang ngang, các phím gán cho ZR và ZL (mặc định "
         "X và Z) lên và xuống, chuột và phím mũi tên xoay, và các phím gán cho L và R (Q và R) giảm một nửa hoặc tăng gấp đôi "
         "tốc độ. Game phiên bản 1.4.3.",
+    [UI_MENU_SAGE_COVENANT] = "Vòng chọn hiền giả",
+    [UI_MENU_SAGE_COVENANT_DESC] = "Giữ L, chọn ô trên cùng bên trái rồi thả L. Dùng phím hướng để kích hoạt kỹ năng "
+                                  "của hiền giả hoặc nhấn B để hủy. Nhấn nút trừ để mở bản đồ.",
+    [UI_MENU_SAGE_PROMPT] = "Gợi ý khi ở gần hiền giả",
+    [UI_MENU_SAGE_PROMPT_LOCKED] = "Bật vòng chọn hiền giả để tắt tương tác bằng nút A khi ở gần.",
+    [UI_MENU_SAGE_PROMPT_DESC] = "Hiện nút A khi ở gần hiền giả. Gợi ý khi bay lượn và khi đi trên phương tiện vẫn "
+                                "hiện dù tắt tùy chọn này.",
     [UI_MENU_GROUP_GAMEPLAY_TWEAKS] = "Tinh chỉnh lối chơi",
     [UI_MENU_GAMEPLAY_TWEAKS_ENABLED] = "Tinh chỉnh lối chơi",
     [UI_MENU_GAMEPLAY_TWEAKS_ENABLED_DESC] = "Điều khiển bằng con lăn chuột cho xoay và khoảng cách của Ultrahand, đổi vật phẩm và vũ khí, và thu phóng bản đồ mượt.",

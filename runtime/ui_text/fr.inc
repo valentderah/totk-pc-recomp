@@ -550,6 +550,11 @@
                                  "et ZL (X et Z par défaut) vers le haut et le bas, la souris et les flèches "
                                  "tournent, et les touches attribuées à L et R (Q et R) divisent par deux ou doublent "
                                  "la vitesse. Version 1.4.3 du jeu.",
+    [UI_MENU_SAGE_COVENANT] = "Roue des sages",
+    [UI_MENU_SAGE_COVENANT_DESC] = "Maintenez L, choisissez la case en haut à gauche et relâchez L. Utilisez la croix directionnelle pour activer un pouvoir ou B pour annuler. Le bouton moins ouvre la carte.",
+    [UI_MENU_SAGE_PROMPT] = "Indications près des sages",
+    [UI_MENU_SAGE_PROMPT_LOCKED] = "Activez la roue des Sages pour désactiver les interactions de proximité avec A.",
+    [UI_MENU_SAGE_PROMPT_DESC] = "Afficher le bouton A près des sages. Les indications restent visibles en planeur et à bord des véhicules.",
     [UI_MENU_GROUP_GAMEPLAY_TWEAKS] = "Ajustements de jeu",
     [UI_MENU_GAMEPLAY_TWEAKS_ENABLED] = "Ajustements de jeu",
     [UI_MENU_GAMEPLAY_TWEAKS_ENABLED_DESC] = "Commandes à la molette de la souris pour la rotation et la distance de "

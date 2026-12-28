@@ -822,6 +822,15 @@
 # gameplay_distance_sensitivity = 1
 # gameplay_item_sensitivity = 1
 
+# Game > Port Features on 1.4.3. Changes take effect immediately.
+[sage covenant]
+# Use the Map slot on the L wheel for sage abilities. Minus still opens the map.
+# D-pad up Tulin, right Riju, down Yunobo, left Sidon. B cancels.
+# sage_covenant = 0
+# Nearby A interactions can be disabled only while the wheel is enabled.
+# Gliding and vehicle prompts always stay available.
+# sage_prompt = 1
+
 [cheats]
 # One line per cheat of the mods' cheat files, mods\<mod>\cheats\<build id>.txt (docs/cheats.md); the Cheats tab of
 # the menu writes them. cheat_<hash> = 1 switches a cheat on, the hash being FNV-1a 32 of "<mod folder>/<cheat name>".

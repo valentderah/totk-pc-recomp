@@ -532,6 +532,11 @@
                                  "(standaard X en Z) omhoog en omlaag, de muis en de pijltoetsen draaien, en de "
                                  "toetsen gekoppeld aan L en R (Q en R) halveren of verdubbelen de snelheid. "
                                  "Spelversie 1.4.3.",
+    [UI_MENU_SAGE_COVENANT] = "Wijzenwiel",
+    [UI_MENU_SAGE_COVENANT_DESC] = "Houd L ingedrukt, kies het vak linksboven en laat L los. Gebruik de richtingsknoppen voor een kracht of druk op B om te annuleren. De minknop opent de kaart.",
+    [UI_MENU_SAGE_PROMPT] = "Aanwijzingen bij wijzen",
+    [UI_MENU_SAGE_PROMPT_LOCKED] = "Schakel het wijzenwiel in om interacties met A in de buurt uit te zetten.",
+    [UI_MENU_SAGE_PROMPT_DESC] = "Toon de A-knop in de buurt van wijzen. Tijdens het zweven en op voertuigen blijven de aanwijzingen zichtbaar.",
     [UI_MENU_GROUP_GAMEPLAY_TWEAKS] = "Spelaanpassingen",
     [UI_MENU_GAMEPLAY_TWEAKS_ENABLED] = "Spelaanpassingen",
     [UI_MENU_GAMEPLAY_TWEAKS_ENABLED_DESC] = "Muiswielbesturing voor draaien en afstand bij Ultrahand, wisselen van "

@@ -539,6 +539,11 @@
                                  "de forma predeterminada) arriba y abajo, el ratón y las flechas giran, y las teclas "
                                  "asignadas a L y R (Q y R) dividen a la mitad o duplican la velocidad. Versión 1.4.3 "
                                  "del juego.",
+    [UI_MENU_SAGE_COVENANT] = "Rueda de los sabios",
+    [UI_MENU_SAGE_COVENANT_DESC] = "Mantén pulsado L, elige la casilla superior izquierda y suelta L. Usa la cruceta para activar un poder o B para cancelar. El botón menos abre el mapa.",
+    [UI_MENU_SAGE_PROMPT] = "Avisos cerca de los sabios",
+    [UI_MENU_SAGE_PROMPT_LOCKED] = "Activa la rueda de sabios para desactivar las interacciones cercanas con A.",
+    [UI_MENU_SAGE_PROMPT_DESC] = "Mostrar el botón A al acercarte a los sabios. Los avisos al planear y al viajar en vehículos se mantienen activos.",
     [UI_MENU_GROUP_GAMEPLAY_TWEAKS] = "Jugabilidad",
     [UI_MENU_GAMEPLAY_TWEAKS_ENABLED] = "Ajustes de jugabilidad",
     [UI_MENU_GAMEPLAY_TWEAKS_ENABLED_DESC] = "Controles con la rueda del ratón para el giro y la distancia de la "

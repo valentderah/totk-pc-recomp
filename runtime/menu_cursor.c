@@ -613,7 +613,7 @@ static uint64_t pane_find(uint64_t pane, const char *name, int depth) {
     return 0;
 }
 
-int menu_ui_open(const char *layout) {
+static uint64_t open_screen(const char *layout) {
     main_range();
     uint64_t sm = screen_mgr();
     if (!sm) return 0;
@@ -625,9 +625,19 @@ int menu_ui_open(const char *layout) {
         if (!game_object(scr, SCR_REQUEST + 1) || rd8(scr + SCR_STATE) != SCR_OPENED) continue;
         char nm[48];
         layout_name(scr, nm, sizeof nm);
-        if (!strcmp(nm, layout)) return 1;
+        if (!strcmp(nm, layout)) return scr;
     }
     return 0;
+}
+int menu_ui_open(const char *layout) { return open_screen(layout) != 0; }
+
+// UIShortCutMainItemScreen on 1.4.3 stores a cursor and eight item IDs. Map has ID 1.
+int menu_ui_wheel(int *cursor, int *id) {
+    uint64_t scr = open_screen("ShortCutMainItem_00");
+    if (!scr || !ok_at(scr, 0x290)) return 0;
+    *cursor = (int32_t)rd32(scr + 0x23c);
+    *id = (unsigned)*cursor < 8 ? rd32(scr + 0x270 + 4ull * *cursor) : 0;
+    return 1;
 }
 
 int menu_ui_focus(char *screen, size_t n, uint64_t *node) {

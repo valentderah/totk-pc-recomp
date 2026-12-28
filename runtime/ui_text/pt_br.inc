@@ -698,6 +698,13 @@
         "parada enquanto o Link volta a ser controlado, e volta. Enquanto ela voa: W A S D voam na direção da visão e "
         "para os lados, as teclas de ZR e ZL (X e Z por padrão) sobem e descem, o mouse e as setas giram, e as teclas "
         "de L e R (Q e R) reduzem a velocidade à metade ou a dobram. Versão do jogo 1.4.3.",
+    [UI_MENU_SAGE_COVENANT] = "Roda dos sábios",
+    [UI_MENU_SAGE_COVENANT_DESC] = "Segure L, escolha o setor superior esquerdo e solte L. Use o direcional para ativar "
+                                  "a habilidade de um sábio ou B para cancelar. Menos abre o mapa.",
+    [UI_MENU_SAGE_PROMPT] = "Avisos de sábios próximos",
+    [UI_MENU_SAGE_PROMPT_LOCKED] = "Ative a roda dos sábios para desativar as interações por proximidade com A.",
+    [UI_MENU_SAGE_PROMPT_DESC] = "Mostrar o botão A perto dos sábios. Os avisos ao planar e ao andar em veículos "
+                                "continuam ativos mesmo com essa opção desativada.",
     [UI_MENU_GROUP_GAMEPLAY_TWEAKS] = "Ajustes de jogabilidade",
     [UI_MENU_GAMEPLAY_TWEAKS_ENABLED] = "Ajustes de jogabilidade",
     [UI_MENU_GAMEPLAY_TWEAKS_ENABLED_DESC] = "Controles com a roda do mouse para rotação e distância na Ultramão, seleção de armas e itens, e zoom suave no mapa.",

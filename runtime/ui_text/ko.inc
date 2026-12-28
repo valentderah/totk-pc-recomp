@@ -434,6 +434,11 @@
     [UI_MENU_FREECAM_KEY_DESC] = "시점을 같은 단계로 바꾸는 키입니다: 링크에게서 떨어져 날아다니고, 링크가 계속 플레이하는 동안 머물고, 다시 돌아옵니다. 날아다니는 동안: W A "
                                  "S D는 시선 방향과 옆으로, ZR과 ZL에 지정된 키(기본값 X와 Z)는 위아래로 움직이고, 마우스와 화살표 키는 회전하며, L과 R에 지정된 "
                                  "키(Q와 R)는 속도를 절반 또는 두 배로 합니다. 게임 버전 1.4.3.",
+    [UI_MENU_SAGE_COVENANT] = "현자 능력 휠",
+    [UI_MENU_SAGE_COVENANT_DESC] = "L을 누른 채 왼쪽 위를 선택하고 L을 놓으세요. 방향 버튼으로 현자의 능력을 사용하거나 B로 취소할 수 있습니다. 마이너스 버튼으로 지도를 엽니다.",
+    [UI_MENU_SAGE_PROMPT] = "현자 근처에서 버튼 표시",
+    [UI_MENU_SAGE_PROMPT_LOCKED] = "현자 능력 휠을 켜면 근처 현자와의 A 버튼 상호작용을 끌 수 있습니다.",
+    [UI_MENU_SAGE_PROMPT_DESC] = "현자에게 다가가면 A 버튼을 표시합니다. 꺼도 활공 중이거나 탈것에 타고 있을 때는 표시됩니다.",
     [UI_MENU_GROUP_GAMEPLAY_TWEAKS] = "게임플레이 조정",
     [UI_MENU_GAMEPLAY_TWEAKS_ENABLED] = "게임플레이 조정",
     [UI_MENU_GAMEPLAY_TWEAKS_ENABLED_DESC] = "울트라핸드 회전과 거리, 아이템과 무기 전환, 부드러운 지도 확대를 마우스 휠로 조작합니다.",

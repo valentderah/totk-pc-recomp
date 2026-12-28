@@ -431,6 +431,11 @@
     [UI_MENU_FREECAM_KEY_DESC] = "視点を同じ段階で切り替えるキーです: リンクから離れて飛ぶ、リンクがプレイを続ける間とどまる、元に戻る。飛んでいる間: W A S D で視線の方向と横に飛び、ZR "
                                  "と ZL に割り当てたキー (既定では X と Z) で上下、マウスと矢印キーで向きを変え、L と R に割り当てたキー (Q と R) で速度を半分または 2 "
                                  "倍にします。ゲームのバージョン 1.4.3。",
+    [UI_MENU_SAGE_COVENANT] = "賢者の能力ホイール",
+    [UI_MENU_SAGE_COVENANT_DESC] = "Lを押しながら左上を選び、Lを離します。方向ボタンで賢者の能力を発動し、Bでキャンセルします。マップはマイナスボタンで開けます。",
+    [UI_MENU_SAGE_PROMPT] = "賢者に近づいたときの表示",
+    [UI_MENU_SAGE_PROMPT_LOCKED] = "賢者の能力ホイールをオンにすると、近くの賢者との A ボタン操作をオフにできます。",
+    [UI_MENU_SAGE_PROMPT_DESC] = "賢者に近づくとAボタンを表示します。オフにしても滑空中や乗り物に乗っているときは表示されます。",
     [UI_MENU_GROUP_GAMEPLAY_TWEAKS] = "ゲームプレイの調整",
     [UI_MENU_GAMEPLAY_TWEAKS_ENABLED] = "ゲームプレイの調整",
     [UI_MENU_GAMEPLAY_TWEAKS_ENABLED_DESC] = "マウスホイールによる、ウルトラハンドの回転と距離、アイテムと武器の切り替え、マップの滑らかなズームの操作です。",

@@ -1,4 +1,4 @@
-// Game tab: Language & System, Port Features (Quick Save, Exit to Desktop, Free Camera, Gameplay Tweaks),
+// Game tab: Language & System, Port Features (Quick Save, Exit to Desktop, Free Camera, Sages, Gameplay Tweaks),
 // Profiles & Updates.
 #include <math.h>
 #include <stdio.h>
@@ -25,6 +25,7 @@ static const char *const kGameKeys[] = {
     "LANG", "MENU_LANG", "OPERATION_MODE", "ASSUME_FOCUS", "DISCORD_RPC",
     "QUICKSAVE", "QUICKSAVE_KEY", "QUICKLOAD_KEY", "EXIT_BUTTONS",
     "FREECAM_PATCH", "FREECAM_PAD", "FREECAM_KEY",
+    "SAGE_COVENANT", "SAGE_PROMPT",
     "GAMEPLAY_TWEAKS_ENABLED", "GAMEPLAY_ULTRAHAND_ROTATE", "GAMEPLAY_ULTRAHAND_C_AXIS",
     "GAMEPLAY_ROTATION_SENSITIVITY", "GAMEPLAY_ULTRAHAND_DISTANCE", "GAMEPLAY_DISTANCE_SENSITIVITY",
     "GAMEPLAY_WEAPON_WHEEL", "GAMEPLAY_WEAPON_SENSITIVITY", "GAMEPLAY_ITEM_WHEEL",
@@ -222,6 +223,16 @@ void tab_game_rows(float scale, const updates::State &u) {
     if (rt_game_version != 143) opt_disable_next(UI_MENU_FREECAM_PAD_V143);
     opt_toggle("TOTK_EXIT_BUTTONS", UI_MENU_EXIT_BUTTONS, UI_MENU_EXIT_BUTTONS_DESC);
     rows_freecam();
+    if (rt_game_version != 143) opt_disable_next(UI_MENU_FREECAM_PAD_V143);
+    opt_toggle("TOTK_SAGE_COVENANT", UI_MENU_SAGE_COVENANT, UI_MENU_SAGE_COVENANT_DESC);
+    opt_indent(1);
+    if (rt_game_version == 143 && cfg_bool("TOTK_SAGE_COVENANT")) {
+        opt_toggle("TOTK_SAGE_PROMPT", UI_MENU_SAGE_PROMPT, UI_MENU_SAGE_PROMPT_DESC);
+    } else {
+        opt_disable_next(rt_game_version == 143 ? UI_MENU_SAGE_PROMPT_LOCKED : UI_MENU_FREECAM_PAD_V143);
+        opt_toggle_text("TOTK_SAGE_PROMPT", menu_text(UI_MENU_SAGE_PROMPT), menu_text(UI_MENU_SAGE_PROMPT_DESC), true);
+    }
+    opt_indent(0);
     rows_gameplay_tweaks();
 
     // 3. Profiles & Updates (hide heading when empty)

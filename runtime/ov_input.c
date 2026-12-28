@@ -17,6 +17,7 @@
 #include "input.h"
 #include "ov.h"
 #include "platform/platform.h"
+#include "sage_covenant.h"
 
 typedef struct { int64_t sampling; uint64_t buttons; int32_t lx, ly, rx, ry; uint32_t attributes, pad; } NpadState;
 typedef struct { int64_t sampling; int32_t x, y, dx, dy, wx, wy; uint32_t buttons, attributes; } MouseState;
@@ -93,7 +94,11 @@ static void npad_states(Cpu *c, uint32_t want) {
     plat_mutex_unlock(&lock);
     if (live) {
         s.attributes = ATTR_CONNECTED;
-        input_poll(&s.buttons, &s.lx, &s.ly, &s.rx, &s.ry);
+        // Only live guest samples advance the wheel. A background cheat poll must not consume a press.
+        if (input_poll_npad(&s.buttons, &s.lx, &s.ly, &s.rx, &s.ry)) {
+            sage_covenant_input(&s.buttons, &s.lx, &s.ly, &s.rx, &s.ry);
+            sage_covenant_guest(c);
+        }
         quicksave_guest(c);   // quick save and load call into the game here, between two of its own calls
         vk_reflex_marker(6, vk_reflex_frame());   // VK_LATENCY_MARKER_INPUT_SAMPLE_NV
     }
