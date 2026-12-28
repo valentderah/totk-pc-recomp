@@ -215,7 +215,7 @@ class RealArchiveTest(unittest.TestCase):
         baseline_source = subprocess.check_output(['git', 'show', 'f85058070e955eae0e45c9adbbe903d340b05b32:tools/ultrawide_layout.py'], cwd=ROOT, text=True)
         baseline = {}
         exec(compile(baseline_source, '<dev layout>', 'exec'), baseline)
-        for width, height in ((3840, 1080), (3440, 1440), (1280, 800)):
+        for width, height in ((3840, 1080), (3440, 1440), (1280, 800), (1600, 1200)):
             full = bytearray(original)
             ui.apply(full, members, width, height)
             expected = bytearray(original)
@@ -227,11 +227,25 @@ class RealArchiveTest(unittest.TestCase):
             # is byte for byte.
             for member in ('blyt/AppMap_00.bflyt', 'blyt/AppMenuOverlay_00.bflyt', 'blyt/LoadingFade_00.bflyt',
                            'blyt/CameraSystemWindow_00.bflyt', 'blyt/Time_00.bflyt',
-                           'blyt/ShopMenu_00.bflyt', 'blyt/SystemLoadList_00.bflyt', 'blyt/SystemOption_00.bflyt',
                            'anim/AppMap_00_MiniMap.bflan', 'anim/LoadingFade_00_BarIn.bflan',
                            'anim/LoadingFade_00_BarOut.bflan'):
                 lo, hi = members[member]
                 expected[lo:hi] = full[lo:hi]
+            # Only four y coordinates differ on tall screens. Check their positions in the actual
+            # archive and keep comparing every other byte of these layouts, including on wide screens.
+            k = (width / height) / (16 / 9)
+            if k < 1:
+                for layout, pane, canvas_y in (('ShopMenu_00', 'N_BG_00', 0.0),
+                                                ('ShopMenu_00', 'A_AlignGuide_00', -540 + 63 * k),
+                                                ('SystemLoadList_00', 'Pa_Guide_00', -540 + 66 * k),
+                                                ('SystemOption_00', 'A_Guide_00', -540 + 66 * k)):
+                    root_y = value(full, members, layout, 'RootPane', 'y')
+                    scale = value(full, members, layout, 'RootPane', 'scale_y')
+                    self.assertAlmostEqual(root_y + scale * value(full, members, layout, pane, 'y'),
+                                           canvas_y, delta=0.0001)
+                    lo, hi = members[f'blyt/{layout}.bflyt']
+                    at = ui.panes(expected, lo, hi)[pane] + ui.FIELD['y']
+                    expected[at:at + 4] = full[at:at + 4]
             self.assertEqual(full, expected)
         for cap, extension in ((16 / 9, 0), (21 / 9, 300)):
             data = bytearray(original)
