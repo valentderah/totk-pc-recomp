@@ -869,6 +869,34 @@ class IniTest(unittest.TestCase):
                     ini.write(folder, 'auto')
                     self.assertEqual(path.read_bytes(), original.replace(b'lang = ja' + ending, b''))
 
+    def test_a_file_that_is_not_utf8_keeps_its_bytes(self):
+        # An editor that saves as ANSI: cp1252 'ó' and 'ñ' are not valid UTF-8
+        original = '; comentario con acentuación\r\nlang = es\r\nmods_dir = D:\\Juegos\\Añadidos\r\n'.encode('cp1252')
+        with self.assertRaises(UnicodeDecodeError):
+            original.decode('utf-8')
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'totk.ini'
+            path.write_bytes(original)
+            self.assertEqual(ini.read_language(folder, automatic=True), 'es')
+            self.assertEqual(ini.installed_language(folder, {'lang': 'ja'}), 'es')
+            ini.write(folder, 'es')
+            self.assertEqual(path.read_bytes(), original)
+            ini.write(folder, 'de')
+            self.assertEqual(path.read_bytes(), original.replace(b'lang = es', b'lang = de'))
+            ini.write(folder, 'auto')
+            self.assertEqual(path.read_bytes(), original.replace(b'lang = es\r\n', b''))
+
+    def test_a_utf16_file_becomes_utf8(self):
+        text = '; Ключ\r\nlang = es\r\nvsync = 0\r\n'
+        for encoding, lang in (('utf-16-le', 'es'), ('utf-16-le', 'de'), ('utf-16-be', 'de'), ('utf-16-le', 'auto')):
+            with self.subTest(encoding=encoding, lang=lang), tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / 'totk.ini'
+                path.write_bytes(('\ufeff' + text).encode(encoding))
+                self.assertEqual(ini.read_language(folder, automatic=True), 'es')
+                ini.write(folder, lang)
+                want = text.replace('lang = es\r\n', '' if lang == 'auto' else f'lang = {lang}\r\n')
+                self.assertEqual(path.read_bytes(), want.encode('utf-8'))
+
     def test_language_insertions_and_unterminated_lines(self):
         self.assertEqual(ini.set_language('[language]\r\n# lang = ja\rvolume = 25', 'de'),
                          '[language]\r\nlang = de\rvolume = 25')
@@ -1109,10 +1137,12 @@ class CleanupTest(unittest.TestCase):
         self.ctx.state['lang'] = 'fr'
         self.ctx.options = SimpleNamespace(lang=None)
         path = self.dest / 'totk.ini'
-        for content in (None, b'lang = unknown', b'\xff'):
+        for content in (None, b'lang = unknown'):
             if content is not None:
                 path.write_bytes(content)
             self.assertEqual(steps.requested_lang(self.ctx), 'fr')
+        path.write_bytes(b'; \xff')   # saved as ANSI, without a language: the game reads it and picks its own
+        self.assertEqual(steps.requested_lang(self.ctx), 'auto')
         path.write_text('lang = zh-TW')
         self.assertEqual(steps.requested_lang(self.ctx), 'zh-Hant')
         self.ctx.options.lang = 'ja'
