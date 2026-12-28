@@ -3,14 +3,16 @@
 #include <stdint.h>
 
 extern "C" {
+#include "stats.h"
 #include "ui_text.h"
 }
 
 namespace updates { struct State; }
 
-// Tab order shown in the left vertical sidebar (TAB_CHEATS and TAB_AMIIBO are hidden in MENU_CONFIG).
+// Tab order shown in the left vertical sidebar (TAB_CHEATS, TAB_AMIIBO and TAB_ACHIEVEMENTS are hidden in MENU_CONFIG).
 enum {
     TAB_GAME,
+    TAB_ACHIEVEMENTS,
     TAB_SCREEN,
     TAB_SOUND,
     TAB_CONTROLS,
@@ -61,3 +63,6 @@ bool tab_cheats_rows(float scale);   // returns true when "Rebuild the game now"
 
 void tab_advanced_rows(float scale);
 int tab_advanced_keys(const char *const **out);
+
+void tab_achievements(float scale);
+int ach_title_text(const StatsView *s, const StatsAch *a, char *out, size_t n);

@@ -723,6 +723,16 @@ const CheatInfo *cheats_info(int i) { return i >= 0 && i < g_n ? &g_cheats[i].in
 
 int cheats_on(int i) { return i >= 0 && i < g_n && __atomic_load_n(&g_cheats[i].on, __ATOMIC_RELAXED); }
 
+int cheats_any_active(void) {
+    for (int i = 0; i < g_n; i++) {
+        CheatKind k = g_cheats[i].info.kind;
+        if ((k == CHEAT_CODE || k == CHEAT_KEY || k == CHEAT_DATA) &&
+            __atomic_load_n(&g_cheats[i].on, __ATOMIC_RELAXED))
+            return 1;
+    }
+    return 0;
+}
+
 const char *cheats_file(void) { return g_file; }
 
 void cheats_set(int i, int on) {

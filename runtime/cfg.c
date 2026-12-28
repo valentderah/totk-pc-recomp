@@ -39,6 +39,9 @@ static const char *const known[] = {
     "AB",
     "ABILITY_GUARD",
     "AB_ORDER",
+    "ACHIEVEMENTS",
+    "ACH_DEMO",
+    "ACH_SOUND",
     "ADDR_REPORT",
     "ADRENO_TERRAIN",
     "AI_TURN_FIX",
@@ -566,6 +569,9 @@ static const struct { const char *key, *section; } sections[] = {
     {"DISCORD_RPC", "discord"},
     {"DISCORD_APP_ID", "discord"},
     {"DISCORD_IMAGE", "discord"},
+    {"ACHIEVEMENTS", "achievements"},
+    {"ACH_SOUND", "achievements"},
+    {"ACH_DEMO", "achievements"},
     {"CONSOLE", "diagnostics"},
     {"SHADOW_SCALE", "display"},
     {"SHADOW_RANGE", "display"},
@@ -922,6 +928,10 @@ static const CfgMeta metas[] = {
     {"DISCORD_RPC", "0", "0|1", LIVE},
     {"DISCORD_APP_ID", "1567232599846293504", NULL, LIVE},
     {"DISCORD_IMAGE", "totk_512x512", NULL, LIVE},
+    // Achievements & statistics (stats.c, ach_sound.c): off by default; the Achievements tab switches it.
+    {"ACHIEVEMENTS", "0", "0|1", LIVE},
+    {"ACH_SOUND", "1", "0|1", LIVE},
+    {"ACH_DEMO", "0", NULL, LIVE},
     // loadwin.c: 1 keeps the console window of a game run and shows no loading window
     {"CONSOLE", "0", "0|1", RESTART},
     // Advanced: scheduling
