@@ -371,5 +371,6 @@ void vk_exec_oq_pass_end(VkExec *ex);
 void vk_exec_oq_forget(VkExec *ex);
 void vk_exec_oq_flush(VkExec *ex);    // the end of a chunk: its closed queries counted as a segment without a report   // vk_exec_xfer_shutdown: the context's queries belonged to the old pool
 int vk_exec_gpu_ts_sub(void);         // TOTK_GPU_TIMESTAMPS sampled once per submission (vk_exec_record)
+int vk_exec_gpu_ts_active(void);      // 1 when GPU timestamp query pool is active and TOTK_GPU_TIMESTAMPS is on
 // vk_exec.c: fn on every recording context (teardown, the device idle).
 void vk_exec_contexts(void (*fn)(VkExec *ex));

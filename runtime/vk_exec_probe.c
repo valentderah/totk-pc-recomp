@@ -840,7 +840,7 @@ static int test_xfer(const GfxBackend *b, uint8_t *guest, int *bytes) {
           "timestamp pair 2 is {%llu, %llu} -> {%llu, %llu}", (unsigned long long)ts2->counter,
           (unsigned long long)ts2->timestamp, (unsigned long long)ts3->counter, (unsigned long long)ts3->timestamp);
     uint64_t dt1 = ts1->timestamp - ts0->timestamp, dt2 = ts3->timestamp - ts2->timestamp;
-    if (vk_exec_gpu_ts_sub() && vk_ctx()->gfx_timestamp_bits > 0 && vk_ctx()->props.limits.timestampPeriod > 0.0f) {
+    if (vk_exec_gpu_ts_active()) {
         CHECK(dt1 > 0 && dt1 < 19200000ull, "GPU timestamp pair 1 delta is %llu ticks (expected 1..19199999)",
               (unsigned long long)dt1);
         CHECK(dt2 > 0 && dt2 < 19200000ull, "GPU timestamp pair 2 delta is %llu ticks (expected 1..19199999)",

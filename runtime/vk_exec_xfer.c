@@ -175,6 +175,10 @@ int vk_exec_gpu_ts_sub(void) {
     return RT_KNOB_ON(gt_mode);
 }
 
+int vk_exec_gpu_ts_active(void) {
+    return __atomic_load_n(&gt_state, __ATOMIC_ACQUIRE) > 0 && vk_exec_gpu_ts_sub();
+}
+
 static int gt_ready(void) {
     int st = __atomic_load_n(&gt_state, __ATOMIC_ACQUIRE);
     if (st) return st > 0;
@@ -205,7 +209,8 @@ static int gt_ready(void) {
                 gt_period_ns = (double)period;
                 gt_tick_scale = (double)period * (12.0 / 625.0);
                 gt_host_to_ns = plat_scale(1000000000ull, plat_counter_hz());
-                gt_wrap_quarter_ns = (bits >= 2 && bits < 63) ? (uint64_t)((double)(1ull << (bits - 2)) * gt_period_ns) : 0;
+                double qns = (bits >= 2 && bits < 63) ? (double)(1ull << (bits - 2)) * gt_period_ns : 0.0;
+                gt_wrap_quarter_ns = qns >= 2000000000.0 ? 2000000000ull : (uint64_t)qns;
                 gt_cal_fn = NULL;
                 if (v->has_calibrated) {
                     gt_cal_fn = (PFN_vkGetCalibratedTimestampsKHR)vkGetDeviceProcAddr(
