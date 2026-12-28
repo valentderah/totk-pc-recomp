@@ -65,7 +65,7 @@ static void check(int status, int count, int fail, int prefix) {
     assert(g_sc_n == (uint32_t)prefix && sems == prefix && views == prefix);
     assert(calls == prefix + !!fail);
     destroy_swapchain_locked(&ctx);
-    assert(!g_sc && !g_sc_n && !sems && !views && destroyed == 1);
+    assert(!g_sc && !g_sc_n && !g_sc_min && !sems && !views && destroyed == 1);
 }
 int main(void) {
     check(5, MAX_IMAGES, 0, 0);  // VK_INCOMPLETE

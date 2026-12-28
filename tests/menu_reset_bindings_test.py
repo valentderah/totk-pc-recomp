@@ -18,7 +18,7 @@ def main():
     args = parser.parse_args()
     source = args.source.resolve()
     out = args.out.resolve()
-    if not any(out.is_relative_to(source / folder) for folder in ("build", "generated")):
+    if not any(out.is_relative_to((source / folder).resolve()) for folder in ("build", "generated")):
         parser.error("--out must be under the selected source's build/ or generated/")
     if out.exists():
         parser.error("--out must be a new directory")
