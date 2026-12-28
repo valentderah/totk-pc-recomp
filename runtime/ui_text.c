@@ -6377,7 +6377,7 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_GAME_EXIT] = "Salir al escritorio",
     [UI_GAME_EXIT_CONFIRM] = "¿Salir al escritorio?\nSe perderá el progreso desde la última partida guardada.",
     [UI_GAME_EXIT_CONFIRM_TITLE] = "¿Salir al escritorio?",
-    [UI_GAME_EXIT_YES] = "Salir",
+    [UI_GAME_EXIT_YES] = "Al escritorio",
     [UI_MENU_EXIT_BUTTONS] = "Salir al escritorio en los menús del juego",
     [UI_MENU_EXIT_BUTTONS_DESC] = "Muestra «Salir al escritorio» en la pestaña Sistema del menú de pausa (encima de la vuelta "
         "a la pantalla de título) y al final del menú de título, donde una Switch 2 sin el paquete "
@@ -11984,9 +11984,15 @@ SWKBD_ONLY(text_pt, "Sair para o ambiente de trabalho",
 SWKBD_ONLY(text_zh_hant, "退出至桌面", "要退出至桌面嗎？\n上次存檔之後的進度將會遺失。", "要退出至桌面嗎？", "退出",
            "正在關閉遊戲…",
            "文字輸入", "請輸入名字", "馬兒", "確定", "取消", "手把：A 確定，B 取消");
+SWKBD_ONLY(text_es_419, "Salir al escritorio",
+           "¿Quieres salir al escritorio?\n(Se perderán los avances que no hayas guardado).",
+           "¿Quieres salir al escritorio?", "Al escritorio", "Cerrando el juego...",
+           "Introducir texto", "Introduce un nombre", "Caballo", "Aceptar", "Cancelar",
+           "Mando: A = Aceptar, B = Cancelar");
 
 static const Row rows[] = {
     {"en", text_en}, {"ja", text_ja}, {"fr", text_fr}, {"de", text_de}, {"it", text_it}, {"es", text_es},
+    {"es-419", text_es_419},
     {"nl", text_nl}, {"pt", text_pt}, {"ru", text_ru}, {"zh-Hans", text_zh_hans}, {"zh-Hant", text_zh_hant},
     {"ko", text_ko}, {"pt-BR", text_pt_br}, {"vi", text_vi},
 };
@@ -12015,7 +12021,7 @@ static int locale_region(const char *tag, const char *language, char region[4]) 
 
 const char *ui_text_lang(const char *code) {
     static const struct { const char *code, *lang; } map[] = {
-        {"en-US", "en"}, {"en-GB", "en"}, {"fr-CA", "fr"}, {"es-419", "es"},
+        {"en-US", "en"}, {"en-GB", "en"}, {"fr-CA", "fr"},
         {"zh-CN", "zh-Hans"}, {"zh-TW", "zh-Hant"},
     };
     for (size_t i = 0; i < sizeof map / sizeof *map; i++)

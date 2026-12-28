@@ -1151,6 +1151,11 @@ static void probe_menu_text(void) {
     // a Brazilian game language gets the Brazilian keyboard row, Portugal's Portuguese keeps its own
     CHECK(!strcmp(ui_text_lang("pt-BR"), "pt-BR") && !strcmp(ui_text_lang("pt"), "pt") &&
           strcmp(ui_text_in("pt-BR", UI_SWKBD_PROMPT), ui_text_in("pt", UI_SWKBD_PROMPT)), "pt-BR keyboard row not used");
+    // Latin Spanish has its own Exit to Desktop texts while keeping the Spanish F1 menu
+    CHECK(!strcmp(ui_text_lang("es-419"), "es-419") &&
+          !strcmp(ui_text_in("es-419", UI_GAME_EXIT_YES), "Al escritorio") &&
+          strstr(ui_text_in("es-419", UI_GAME_EXIT_CONFIRM), "avances"),
+          "es-419 Exit to Desktop texts not used");
     // An environment value, even an empty one on Linux, takes precedence over the live menu setting.
     const char *override = getenv("TOTK_MENU_LANG");
     char *saved_env = override ? strdup(override) : NULL;
@@ -1193,6 +1198,9 @@ static void probe_menu_text(void) {
     // Traditional Chinese (zh-TW, zh-HK) reads the Simplified Chinese menu
     cfg_set("TOTK_MENU_LANG", "zh-TW");
     CHECK(menu_text(UI_MENU_TITLE) == ui_text_in("zh-Hans", UI_MENU_TITLE), "zh-TW does not get the zh-Hans menu");
+    // Latin Spanish still reads the Spanish menu
+    cfg_set("TOTK_MENU_LANG", "es-419");
+    CHECK(menu_text(UI_MENU_TITLE) == ui_text_in("es", UI_MENU_TITLE), "es-419 does not get the es menu");
     cfg_set("TOTK_MENU_LANG", "");
     // the system language as ui_text.c resolve_menu_lang takes it: the tag, else its base language (ru-RU: ru), else
     // Simplified Chinese for any Chinese, else en
