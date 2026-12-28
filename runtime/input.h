@@ -98,6 +98,12 @@ int input_menu_gate(int *held, int menu_open, uint64_t *buttons, int32_t sticks[
 int input_overlay_gate(int *held, uint64_t *buttons);   // L3+R3: 1 in the poll both go down
 // Optional overlay shortcut: off passes clicks through; after re-enabling, first release any held click.
 int input_overlay_pad_gate(int enabled, int *held, uint64_t *buttons);
+// Generic latched gamepad combo edge detector: mask 0 disables and waits for release on re-enable.
+int input_pad_combo_gate(uint32_t mask, int *held, uint32_t raw);
+// Live host shortcut keys (comma-separated key names, "none" disables) and Esc-to-open-menu toggle.
+int input_menu_key_match(int key);
+int input_menu_esc_enabled(void);
+int input_perf_overlay_key_match(int key);
 // A gamepad combo setting: buttons by position joined with '+' (guide+south: Home and the bottom face button, the
 // pad: names of the bind_ lines plus guide or home). Bit p is PAD_* p, bit PAD_COUNT the Home button; 0 for an empty
 // value or one with a name that is no button, which logs a line naming env.
