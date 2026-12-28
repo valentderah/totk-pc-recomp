@@ -8,7 +8,7 @@ store, so clang's SROA keeps each local register in an XMM register. This module
 
 - turns the direct forms into the accessors (c->v[n] = e -> VSET, c->v[n] -> VGET, lane forms -> VLANE/VLSET),
 - picks the K registers the function names most often (VMASK),
-- loads them at entry; before every call, rt_dispatch, rt_svc/rt_udf/rt_brk, rt_spin_gate and exit stores the ones
+- loads them at entry; before every call, rt_dispatch, rt_svc/rt_udf/rt_brk and exit stores the ones
   the function writes (VSYNC_OUT_D: only if the dirty mask may have the bit; the mask folds to a constant on most
   paths); after a call reloads them, except V8-V15 with trust (AAPCS64: a callee preserves their low 64 bits, and a
   conforming caller does not read their upper halves after the call).
@@ -60,7 +60,8 @@ PLAIN = ('\n    const unsigned VMASK = 0; u128 *const vr = c->v; unsigned vd_ = 
 
 # The function heads of recomp/gen.py fn_head.
 FN = re.compile(r'^(?:static )?void (?:f|fb)_[0-9a-f]+\(Cpu \*c_\) \{ Cpu \*const c = rt_cpu_rebase\(c_\);$', re.M)
-CALL = re.compile(r'\b(?:f|fb)_[0-9a-f]+\(c\);|\brt_dispatch\(c\);|\brt_(?:svc|udf|brk|spin_gate)\(c,[^;]*;')
+# rt_spin_gate and rt_loop_poll leave every guest register unchanged (runtime/kernel.c, runtime/cpu.h), so they need no sync.
+CALL = re.compile(r'\b(?:f|fb)_[0-9a-f]+\(c\);|\brt_dispatch\(c\);|\brt_(?:svc|udf|brk)\(c,[^;]*;')
 RET = re.compile(r'(?:__attribute__\(\(musttail\)\)\s*)?\breturn\b[^;]*;')
 RET_BLOCK = re.compile(r'(\{ [^{}]*?(?:__attribute__\(\(musttail\)\) )?return\b[^;]*; \})')
 LANE = re.compile(r'\(\((\w+) \*\)&c->v\[')
