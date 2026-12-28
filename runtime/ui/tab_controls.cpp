@@ -50,7 +50,7 @@ static const char *pad_layout_note(void) {
 
 static const char *prompts_note(bool *restart) {
     *restart = false;
-    if (menu_mode() == MENU_CONFIG) return nullptr;
+    if (menu_mode() == MENU_CONFIG || romfs_prompts_live_loaded()) return nullptr;
     const char *layout = cfg_value("TOTK_PAD_LAYOUT"), *used = romfs_prompts();
     int pick = input_prompts_pick(cfg_get("TOTK_PROMPTS"), layout);
     if (pick == PROMPTS_AUTO) pick = romfs_prompts_pick();
