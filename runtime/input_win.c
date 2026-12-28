@@ -74,8 +74,25 @@ static int key_vk(int key) {
     case KEY_SLASH: return VK_OEM_2;
     case KEY_BACKSLASH: return VK_OEM_5;
     case KEY_GRAVE: return VK_OEM_3;
+    case KEY_F1: return VK_F1;
+    case KEY_F10: return VK_F10;
+    case KEY_ESCAPE: return VK_ESCAPE;
     }
     return 0;
+}
+
+int ikb_key_from_vk(unsigned vk, uintptr_t lparam) {
+    if (vk == VK_SHIFT) {
+        UINT ex = MapVirtualKeyW((UINT)((lparam >> 16) & 0xff), MAPVK_VSC_TO_VK_EX);
+        return ex == VK_RSHIFT ? KEY_RSHIFT : KEY_LSHIFT;
+    }
+    if (vk == VK_CONTROL) return (lparam & (1u << 24)) ? KEY_RCTRL : KEY_LCTRL;
+    if (vk == VK_MENU) return (lparam & (1u << 24)) ? KEY_NONE : KEY_LALT;
+    for (int k = KEY_A; k < KEY_COUNT; k++) {
+        if (k >= KEY_MOUSE_L && k <= KEY_MOUSE_X2) continue;
+        if ((unsigned)key_vk(k) == vk) return k;
+    }
+    return KEY_NONE;
 }
 
 uint32_t input_key_char(int key) {
@@ -221,8 +238,11 @@ int input_window_msg(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *res) {
     case WM_SYSCOMMAND:   // Alt pressed alone would enter the window menu loop, which stalls the game: Alt is a game key
         if ((w & 0xFFF0) == SC_KEYMENU && l == 0) { *res = 0; return 1; }
         break;
-    case WM_KEYDOWN:   // Esc is unbound in the game layout: it releases the cursor and opens the menu (menu_window_msg)
-        if (w == VK_ESCAPE && !(cur_rel & CUR_REL)) { cur_rel_update(rel_esc); cursor_update(h); }
+    case WM_KEYDOWN:   // Esc releases the cursor and opens the menu (menu_window_msg) when menu_esc is on
+        if (w == VK_ESCAPE && cfg_bool("TOTK_MENU_ESC") && !(cur_rel & CUR_REL)) {
+            cur_rel_update(rel_esc);
+            cursor_update(h);
+        }
         break;
     case WM_LBUTTONDOWN: case WM_RBUTTONDOWN: case WM_MBUTTONDOWN:   // client area only; poll_merged drops the click
         if (cur_rel & CUR_REL) { cur_rel_update(rel_clear); cursor_update(h); }

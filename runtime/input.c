@@ -1321,17 +1321,156 @@ static int freecam_key(void) {
     return key;
 }
 
-// Live host shortcut. Invalid/absent settings keep the legacy L3+R3 behavior. Under lock.
-static int overlay_pad_enabled(void) {
-    static int read, enabled;
-    static unsigned seen;
+// Live host shortcut key lists (window thread or input thread, lock-free 128-bit mask keyed by cfg_version).
+enum { SHORTCUT_KEYS_MAX = 8, PAD_COMBO_ALT_MAX = 4 };
+_Static_assert(KEY_COUNT <= 128, "shortcut key mask fits in 128 bits");
+
+typedef struct {
+    unsigned seen;
+    int read;
+    uint64_t lo, hi;
+} KeyMaskCache;
+
+static void key_mask_set(uint64_t *lo, uint64_t *hi, int k) {
+    if (k <= KEY_NONE || k >= KEY_COUNT) return;
+    if (k < 64) *lo |= 1ull << k;
+    else *hi |= 1ull << (k - 64);
+}
+
+static int key_mask_test(uint64_t lo, uint64_t hi, int k) {
+    if (k <= KEY_NONE || k >= KEY_COUNT) return 0;
+    return k < 64 ? (int)((lo >> k) & 1u) : (int)((hi >> (k - 64)) & 1u);
+}
+
+static int cached_key_match(const char *name, int fallback, KeyMaskCache *c, int key) {
+    if (key <= KEY_NONE || key >= KEY_COUNT) return 0;
     unsigned v = cfg_version();
-    if (!read || seen != v) {
-        enabled = cfg_perf_overlay_pad_enabled();
-        seen = v;
-        read = 1;
+    if (__atomic_load_n(&c->read, __ATOMIC_ACQUIRE) && __atomic_load_n(&c->seen, __ATOMIC_ACQUIRE) == v) {
+        return key_mask_test(__atomic_load_n(&c->lo, __ATOMIC_RELAXED),
+                             __atomic_load_n(&c->hi, __ATOMIC_RELAXED), key);
     }
-    return enabled;
+    const char *s = cfg_value(name);
+    uint64_t lo = 0, hi = 0;
+    int saw_none = 0, saw_any = 0, count = 0;
+    char buf[256];
+    snprintf(buf, sizeof buf, "%s", s ? s : "");
+    for (char *save = NULL, *tok = strtok_r(buf, ",", &save); tok; tok = strtok_r(NULL, ",", &save)) {
+        while (*tok == ' ' || *tok == '\t') tok++;
+        char *e = tok + strlen(tok);
+        while (e > tok && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r')) *--e = 0;
+        if (!*tok) continue;
+        saw_any = 1;
+        if (!strcasecmp(tok, "none")) {
+            saw_none = 1;
+            continue;
+        }
+        int k = input_key_id(tok);
+        if (k == KEY_NONE) {
+            rt_log("input: %s: '%s' is not a key name (docs/controls.md)", name, tok);
+            continue;
+        }
+        if (count < SHORTCUT_KEYS_MAX && !key_mask_test(lo, hi, k)) {
+            key_mask_set(&lo, &hi, k);
+            count++;
+        }
+    }
+    if (!count && saw_any && !saw_none) key_mask_set(&lo, &hi, fallback);
+    __atomic_store_n(&c->lo, lo, __ATOMIC_RELAXED);
+    __atomic_store_n(&c->hi, hi, __ATOMIC_RELAXED);
+    __atomic_store_n(&c->seen, v, __ATOMIC_RELEASE);
+    __atomic_store_n(&c->read, 1, __ATOMIC_RELEASE);
+    return key_mask_test(lo, hi, key);
+}
+
+int input_menu_key_match(int key) {
+    static KeyMaskCache cache;
+    return cached_key_match("TOTK_MENU_KEY", KEY_F1, &cache, key);
+}
+
+int input_menu_esc_enabled(void) {
+    return cfg_bool("TOTK_MENU_ESC");
+}
+
+int input_perf_overlay_key_match(int key) {
+    static KeyMaskCache cache;
+    return cached_key_match("TOTK_PERF_OVERLAY_KEY", KEY_F10, &cache, key);
+}
+
+// Live host gamepad shortcut combo lists (under lock). Comma-separated alternatives, each a '+'-joined combo.
+typedef struct {
+    unsigned seen;
+    int read, count;
+    uint32_t masks[PAD_COMBO_ALT_MAX];
+} PadComboCache;
+
+static int cached_pad_combos(const char *name, uint32_t def_mask, PadComboCache *c, uint32_t out[PAD_COMBO_ALT_MAX]) {
+    unsigned v = cfg_version();
+    if (!c->read || v != c->seen) {
+        c->read = 1, c->seen = v, c->count = 0;
+        const char *s = cfg_value(name);
+        if (!s || !*s) {
+            c->masks[c->count++] = def_mask;
+        } else {
+            char buf[256];
+            snprintf(buf, sizeof buf, "%s", s);
+            for (char *save = NULL, *tok = strtok_r(buf, ",", &save); tok && c->count < PAD_COMBO_ALT_MAX;
+                 tok = strtok_r(NULL, ",", &save)) {
+                while (*tok == ' ' || *tok == '\t') tok++;
+                char *e = tok + strlen(tok);
+                while (e > tok && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r')) *--e = 0;
+                if (!*tok || !strcasecmp(tok, "none")) continue;
+                uint32_t m = !strcasecmp(tok, "default") ? def_mask : input_pad_combo(name, tok);
+                if (!m) continue;
+                int dup = 0;
+                for (int i = 0; i < c->count; i++)
+                    if (c->masks[i] == m) dup = 1;
+                if (!dup) c->masks[c->count++] = m;
+            }
+        }
+    }
+    for (int i = 0; i < c->count; i++) out[i] = c->masks[i];
+    for (int i = c->count; i < PAD_COMBO_ALT_MAX; i++) out[i] = 0;
+    return c->count;
+}
+
+static int menu_pad_masks(uint32_t out[PAD_COMBO_ALT_MAX]) {
+    static PadComboCache cache;
+    return cached_pad_combos("TOTK_MENU_PAD", (1u << PAD_BACK) | (1u << PAD_START), &cache, out);
+}
+
+static int overlay_pad_masks(uint32_t out[PAD_COMBO_ALT_MAX]) {
+    static PadComboCache cache;
+    return cached_pad_combos("TOTK_PERF_OVERLAY_PAD", (1u << PAD_LSTICK) | (1u << PAD_RSTICK), &cache, out);
+}
+
+static int pad_combo_list_eval(const uint32_t masks[PAD_COMBO_ALT_MAX], int held[PAD_COMBO_ALT_MAX],
+                               uint32_t prev[PAD_COMBO_ALT_MAX], uint64_t *b, int layout) {
+    int fired = 0;
+    uint64_t clear_all = 0;
+    for (int i = 0; i < PAD_COMBO_ALT_MAX; i++) {
+        uint32_t mask = masks[i];
+        uint32_t raw = 0;
+        uint64_t clear = 0;
+        for (int p = PAD_SOUTH; p <= PAD_GUIDE; p++) {
+            if (!(mask >> p & 1)) continue;
+            uint64_t mapped = 0;
+            if (p < PAD_COUNT) {
+                uint8_t one[PAD_COUNT] = {0};
+                one[p] = 1;
+                mapped = input_map_pad_buttons(one, layout);
+            }
+            if (pad_seen[p] || (mapped && (script_seen & mapped))) raw |= 1u << p;
+            clear |= mapped;
+        }
+        if (mask != prev[i]) {
+            held[i] = raw ? -1 : 0;
+            prev[i] = mask;
+        }
+        if (input_pad_combo_gate(mask, &held[i], raw)) fired = 1;
+        if (held[i] > 0) clear_all |= clear;
+    }
+    *b &= ~clear_all;
+    return fired;
 }
 
 static float trigger_unit(int16_t v) {   // 0..1 past a 5 % dead zone
@@ -1568,15 +1707,23 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
     gameplay_tweaks_apply(__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), keyboard_items || input_gameplay_active(),
                           &b, &sl[0], &sl[1], &sr[0], &sr[1]);
     rec_apply(b, sl, sr);
-    // Track L3+R3 before the menu clears the buttons. A hold through menu close is not a new press.
-    static int overlay_held;
-    int overlay = input_overlay_pad_gate(overlay_pad_enabled(), &overlay_held, &b);
-    // Minus and Plus held together (gamepad or keys) open or close the menu and never reach the game
-    static int combo_held;
-    int32_t st[4] = {sl[0], sl[1], sr[0], sr[1]};
-    int toggle = input_menu_gate(&combo_held, menu_is_open(), &b, st);
+    // Track configured gamepad shortcuts before the menu clears the buttons. A hold through menu close is not a new press.
+    int layout = pad_layout_get();
+    static int overlay_held[PAD_COMBO_ALT_MAX];
+    static uint32_t overlay_prev[PAD_COMBO_ALT_MAX];
+    uint32_t overlay_masks[PAD_COMBO_ALT_MAX];
+    overlay_pad_masks(overlay_masks);
+    int overlay = pad_combo_list_eval(overlay_masks, overlay_held, overlay_prev, &b, layout);
+    static int combo_held[PAD_COMBO_ALT_MAX];
+    static uint32_t combo_prev[PAD_COMBO_ALT_MAX];
+    uint32_t menu_masks[PAD_COMBO_ALT_MAX];
+    menu_pad_masks(menu_masks);
+    int toggle = pad_combo_list_eval(menu_masks, combo_held, combo_prev, &b, layout);
+    if (menu_is_open()) {
+        b = 0;
+        sl[0] = sl[1] = sr[0] = sr[1] = 0;
+    }
     if (toggle || g_menu || g_block) overlay = 0;
-    sl[0] = st[0], sl[1] = st[1], sr[0] = st[2], sr[1] = st[3];
     freecam_gate(&b, sl, sr, down, toggle || g_menu || g_block);   // free camera takes the pad while moving; the key reads this poll's sample (freecam.c)
     plat_mutex_unlock(&lock);
     if (toggle) menu_toggle();

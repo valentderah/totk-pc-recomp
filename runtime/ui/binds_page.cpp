@@ -35,8 +35,9 @@ static const int kButtons[] = {B_A, B_B, B_X, B_Y, B_L, B_R, B_ZL, B_ZR, B_STICK
 static const int kMove[] = {B_SL_UP, B_SL_DOWN, B_SL_LEFT, B_SL_RIGHT};
 static const int kCamera[] = {B_SR_UP, B_SR_DOWN, B_SR_LEFT, B_SR_RIGHT};
 
-// A key setting's row (binds_key_row) waits as this action, with the setting and its label beside it
-enum { ACTION_SETTING = ACTION_COUNT };
+// A key setting's row (binds_key_row / binds_keys_row) waits as one of these actions.
+enum { ACTION_SETTING = ACTION_COUNT, ACTION_SETTING_LIST = ACTION_COUNT + 1 };
+enum { SETTING_KEYS_MAX = 8 };
 static struct {
     int action = -1, cell;   // the cell waiting for a press (0, 1 keys, 2 the controller); action -1 none
     bool reset;              // the next capture poll takes what is held as the start
@@ -49,7 +50,7 @@ static int g_note_action = -1;
 static uint64_t g_note_until;
 
 static const char *action_label(int a) {
-    return a == ACTION_SETTING ? menu_text(g_cap.label) : menu_text((UiTextId)(UI_BIND_A + a));
+    return a >= ACTION_SETTING ? menu_text(g_cap.label) : menu_text((UiTextId)(UI_BIND_A + a));
 }
 
 static UiTextId action_desc(int a) {
@@ -73,6 +74,7 @@ static void utf8(uint32_t c, char *out, size_t n) {
 // layout in use, else its totk.ini name in capitals (letters, digits, F keys).
 static const char *key_label(int k, char *buf, size_t n) {
     if (k == KEY_NONE) return "";
+    if (k == KEY_ESCAPE) return "Esc";
     if (k >= KEY_SPACE && k <= KEY_PAGEDOWN) return menu_text((UiTextId)(UI_KEY_SPACE + (k - KEY_SPACE)));
     if (k >= KEY_NUM0 && k <= KEY_NUM_DECIMAL) {
         static const char *const ops[] = {"+", "-", "*", "/", "."};
@@ -203,7 +205,7 @@ static void row_action(int a, const InputMap &m, int layout) {
     int r = opt_bind_row(key, action_label(a), action_desc(a), cells, enabled, note);
     if (g_cap.action >= 0 || r < 0) return;
     if (r < 3) {
-        g_cap.action = a;
+        __atomic_store_n(&g_cap.action, a, __ATOMIC_RELEASE);
         g_cap.cell = r;
         g_cap.reset = true;
         g_cap.start = plat_now_ns();
@@ -211,6 +213,67 @@ static void row_action(int a, const InputMap &m, int layout) {
     } else {
         change(a, r - 10, 0);   // KEY_NONE / PAD_NONE
     }
+}
+
+static int parse_key_list(const char *cur, int out[SETTING_KEYS_MAX]) {
+    int n = 0;
+    char buf[256];
+    snprintf(buf, sizeof buf, "%s", cur ? cur : "");
+    for (char *save = NULL, *tok = strtok_r(buf, ",", &save); tok && n < SETTING_KEYS_MAX;
+         tok = strtok_r(NULL, ",", &save)) {
+        while (*tok == ' ' || *tok == '\t') tok++;
+        char *e = tok + strlen(tok);
+        while (e > tok && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r')) *--e = 0;
+        if (!*tok || !strcasecmp(tok, "none")) continue;
+        int k = input_key_id(tok);
+        if (k == KEY_NONE) continue;
+        int dup = 0;
+        for (int i = 0; i < n; i++)
+            if (out[i] == k) dup = 1;
+        if (!dup) out[n++] = k;
+    }
+    return n;
+}
+
+static void write_key_list(const char *setting, const int keys[], int n) {
+    char buf[256];
+    if (n <= 0) {
+        snprintf(buf, sizeof buf, "none");
+    } else {
+        size_t pos = 0;
+        buf[0] = 0;
+        for (int i = 0; i < n && pos < sizeof buf; i++) {
+            const char *name = input_key_name(keys[i]);
+            if (!name) continue;
+            pos += (size_t)snprintf(buf + pos, sizeof buf - pos, "%s%s", pos ? ", " : "", name);
+        }
+        if (!buf[0]) snprintf(buf, sizeof buf, "none");
+    }
+    cfg_set(setting, buf);
+    opt_save_soon();
+    rt_log("menu: %s = %s", setting + 5, buf);
+}
+
+static void set_key_list_slot(const char *setting, int slot, int key_id) {
+    int keys[SETTING_KEYS_MAX];
+    int n = parse_key_list(cfg_value(setting), keys);
+    if (key_id == KEY_NONE) {
+        if (slot < 0 || slot >= n) return;
+        for (int i = slot; i + 1 < n; i++) keys[i] = keys[i + 1];
+        n--;
+    } else {
+        if (slot >= 0 && slot < n) keys[slot] = key_id;
+        else if (n < SETTING_KEYS_MAX) keys[n++] = key_id;
+        int w = 0;
+        for (int i = 0; i < n; i++) {
+            int dup = 0;
+            for (int j = 0; j < w; j++)
+                if (keys[j] == keys[i]) dup = 1;
+            if (!dup) keys[w++] = keys[i];
+        }
+        n = w;
+    }
+    write_key_list(setting, keys, n);
 }
 
 // The window over the page while a cell waits: the press is polled from the devices (input_capture), so the menu's own
@@ -227,6 +290,8 @@ static void capture_window(void) {
             cfg_set(g_cap.setting, input_key_name(id));
             opt_save_soon();
             rt_log("menu: %s = %s", g_cap.setting + 5, input_key_name(id));
+        } else if (got == INPUT_CAPTURE_KEY && g_cap.action == ACTION_SETTING_LIST) {
+            set_key_list_slot(g_cap.setting, g_cap.cell, id);
         } else if (got == INPUT_CAPTURE_KEY && !pad_cell) change(g_cap.action, g_cap.cell, id);
         if (got == INPUT_CAPTURE_PAD && pad_cell) change(g_cap.action, g_cap.cell, id);
         if (got != INPUT_CAPTURE_NONE && !(got == INPUT_CAPTURE_KEY && pad_cell)) g_cap.done = now;
@@ -244,16 +309,16 @@ static void capture_window(void) {
         if (g_cap.done && now - g_cap.done > kDoneNs) {
             ImGui::CloseCurrentPopup();
             char id[48];
-            if (g_cap.action == ACTION_SETTING) snprintf(id, sizeof id, "%s#0", g_cap.setting + 5);
+            if (g_cap.action >= ACTION_SETTING) snprintf(id, sizeof id, "%s#%d", g_cap.setting + 5, g_cap.cell);
             else snprintf(id, sizeof id, "BIND_%s#%d", input_action_name(g_cap.action), g_cap.cell);
             opt_focus_key(id);   // back on the cell it came from
-            g_cap.action = -1;
+            __atomic_store_n(&g_cap.action, -1, __ATOMIC_RELEASE);
         }
         ImGui::EndPopup();
     }
 }
 
-bool binds_modal(void) { return g_cap.action >= 0; }
+bool binds_modal(void) { return __atomic_load_n(&g_cap.action, __ATOMIC_ACQUIRE) >= 0; }
 
 // A key setting (quick save's keys): its key in the first cell, taken by the same capture window as a binding's key;
 // Delete, Backspace or X sets it to none. The other two cells stay empty (no controller button for it). note: e.g. the
@@ -269,12 +334,31 @@ void binds_key_row(const char *setting, UiTextId label, UiTextId desc, const cha
     int r = opt_bind_row(setting + 5, menu_text(label), desc, cells, enabled, note);
     if (g_cap.action >= 0 || r < 0) return;
     if (r == 0) {
-        g_cap.action = ACTION_SETTING, g_cap.cell = 0, g_cap.setting = setting, g_cap.label = label;
+        __atomic_store_n(&g_cap.action, ACTION_SETTING, __ATOMIC_RELEASE), g_cap.cell = 0, g_cap.setting = setting,
+            g_cap.label = label;
         g_cap.reset = true, g_cap.start = plat_now_ns(), g_cap.done = 0;
     } else if (r == 10) {
         cfg_set(setting, "none");
         opt_save_soon();
         rt_log("menu: %s = none", setting + 5);
+    }
+}
+
+void binds_keys_row(const char *setting, UiTextId label, UiTextId desc, const char *note) {
+    int keys[SETTING_KEYS_MAX];
+    int n = parse_key_list(cfg_value(setting), keys);
+    char b0[48], b1[48];
+    const char *cells[3] = {n > 0 ? key_label(keys[0], b0, sizeof b0) : "",
+                            n > 1 ? key_label(keys[1], b1, sizeof b1) : "", ""};
+    const bool enabled[3] = {true, true, false};
+    int r = opt_bind_row(setting + 5, menu_text(label), desc, cells, enabled, note);
+    if (g_cap.action >= 0 || r < 0) return;
+    if (r == 0 || r == 1) {
+        __atomic_store_n(&g_cap.action, ACTION_SETTING_LIST, __ATOMIC_RELEASE), g_cap.cell = r, g_cap.setting = setting,
+            g_cap.label = label;
+        g_cap.reset = true, g_cap.start = plat_now_ns(), g_cap.done = 0;
+    } else if (r == 10 || r == 11) {
+        set_key_list_slot(setting, r - 10, KEY_NONE);
     }
 }
 
