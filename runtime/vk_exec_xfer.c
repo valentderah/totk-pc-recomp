@@ -42,6 +42,7 @@
 #include "host.h"
 #include "nvn_api.h"
 #include "nvn_tex.h"
+#include "platform/platform.h"
 #include "tex.h"
 #include "vk.h"
 #include "vk_exec.h"
@@ -93,16 +94,162 @@ static void event_cb(void *arg) {
 }
 
 // NVNcounterData = {counter, timestamp}; timestamps are Tegra 19.2 MHz ticks (the base of GetSystemTick).
+static PlatScale ns_to_ticks;
+__attribute__((constructor)) static void ns_to_ticks_init(void) { ns_to_ticks = plat_scale(12, 625); }
+static uint64_t cpu_now_ticks(void) { return plat_scaled(ns_to_ticks, kern_now_ns()); }
+
 static uint64_t counter_last;   // the newest timestamp written (completion thread), for the bound below
-static void write_counter(uint64_t addr, uint64_t counter) {
-    uint64_t rec[2] = {counter, (uint64_t)((unsigned __int128)kern_now_ns() * 12 / 625)};
+static void write_counter_ticks(uint64_t addr, uint64_t counter, uint64_t ticks) {
+    // Keep written timestamps non-decreasing across GPU/CPU fallback sources and TOP/BOTTOM_OF_PIPE reordering.
+    uint64_t last = counter_last;
+    if (ticks < last) ticks = last;
+    if (!ticks) ticks = 1;
+    uint64_t rec[2] = {counter, ticks};
     memcpy((void *)(uintptr_t)addr, rec, sizeof rec);
-    __atomic_store_n(&counter_last, rec[1], __ATOMIC_RELEASE);
+    __atomic_store_n(&counter_last, ticks, __ATOMIC_RELEASE);
+}
+
+static void write_counter(uint64_t addr, uint64_t counter) {
+    write_counter_ticks(addr, counter, cpu_now_ticks());
 }
 
 // Pass the guest address directly in arg to avoid a heap allocation per timestamp report.
 static void counter_cb(void *arg) {
     write_counter((uint64_t)(uintptr_t)arg, 0);
+}
+
+#define LOG_ONCE(...) do { static volatile char once_; if (!__atomic_exchange_n(&once_, 1, __ATOMIC_RELAXED)) rt_log(__VA_ARGS__); } while (0)
+
+// ---- GPU timestamp counter reports (TOTK_GPU_TIMESTAMPS)
+//
+// When enabled, OP_REPORT_COUNTER for TIMESTAMP / TIMESTAMP_TOP records vkCmdWriteTimestamp2 into a bounded ring of
+// host-reset timestamp queries (hostQueryReset, matching oq_pool so open render passes are never split and no
+// vkCmdResetQueryPool is needed). The completion thread resolves each slot without waiting on unavailable queries,
+// unwraps/scales deltas into Tegra 19.2 MHz ticks anchored to the host monotonic clock, and falls back to CPU time if
+// the device lacks valid timestamps or hostQueryReset, the ring is full, or a query is unavailable after its fence.
+#define GT_N 4096
+#define GT_SHIFT 12
+_Static_assert(GT_N == (1u << GT_SHIFT) && sizeof(uintptr_t) == 8, "gt_cb packs addr and query slot into arg");
+static VkQueryPool gt_pool;
+static int gt_state;                     // 0 not set up, 1 available, -1 unavailable
+static PlatMutex gt_init_lock = PLAT_MUTEX_INIT;
+static uint32_t gt_bits;
+static uint64_t gt_mask;
+static double gt_tick_scale;             // timestampPeriod * (12 / 625): GPU ticks -> Tegra 19.2 MHz ticks
+static volatile uint8_t gt_busy[GT_N];   // from vkCmdWriteTimestamp2 until the completion thread reads and resets it
+static uint32_t gt_next;                 // replay: next ring slot (atomic for chunk workers)
+static int gt_anchored;                  // completion thread state below
+static uint64_t gt_base_ticks, gt_prev_raw;
+static int64_t gt_acc_raw;
+static int gt_mode = -1;                 // TOTK_GPU_TIMESTAMPS via rt_knob (read once)
+
+int vk_exec_gpu_ts_sub(void) {
+    if (gt_mode < 0) gt_mode = rt_knob("GPU_TIMESTAMPS", "0");
+    return RT_KNOB_ON(gt_mode);
+}
+
+static int gt_ready(void) {
+    int st = __atomic_load_n(&gt_state, __ATOMIC_ACQUIRE);
+    if (st) return st > 0;
+    plat_mutex_lock(&gt_init_lock);
+    if (!gt_state) {
+        VkCtx *v = vk_ctx();
+        VkPhysicalDeviceVulkan12Features f12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+        VkPhysicalDeviceFeatures2 f2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &f12};
+        vkGetPhysicalDeviceFeatures2(v->phys, &f2);
+        uint32_t bits = v->gfx_timestamp_bits;
+        float period = v->props.limits.timestampPeriod;
+        int ok = 0;
+        if (!bits || period <= 0.0f) {
+            rt_log("vk: no GPU timestamps on graphics queue (valid bits %u, period %.3f ns): "
+                   "counter reports use CPU timestamps", bits, period);
+        } else if (!f12.hostQueryReset) {
+            rt_log("vk: no hostQueryReset: GPU counter report timestamps use CPU timestamps");
+        } else {
+            VkQueryPoolCreateInfo qi = {.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
+                                        .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = GT_N};
+            VkResult r = vkCreateQueryPool(v->device, &qi, NULL, &gt_pool);
+            if (r != VK_SUCCESS) {
+                rt_log("vk: GPU counter timestamp pool creation failed (%d): counter reports use CPU timestamps", (int)r);
+            } else {
+                vkResetQueryPool(v->device, gt_pool, 0, GT_N);
+                gt_bits = bits;
+                gt_mask = bits >= 64 ? ~0ull : (1ull << bits) - 1;
+                gt_tick_scale = (double)period * (12.0 / 625.0);
+                gt_anchored = 0, gt_prev_raw = 0, gt_acc_raw = 0, gt_base_ticks = 0;
+                rt_log("vk: GPU counter report timestamps enabled (%u valid bits, %.3f ns/tick, %u slots)",
+                       bits, period, GT_N);
+                ok = 1;
+            }
+        }
+        __atomic_store_n(&gt_state, ok ? 1 : -1, __ATOMIC_RELEASE);
+    }
+    plat_mutex_unlock(&gt_init_lock);
+    return __atomic_load_n(&gt_state, __ATOMIC_ACQUIRE) > 0;
+}
+
+static uint32_t gt_take(void) {
+    uint32_t q = __atomic_fetch_add(&gt_next, 1, __ATOMIC_RELAXED) % GT_N;
+    if (__atomic_exchange_n(&gt_busy[q], 1, __ATOMIC_ACQUIRE)) {
+        LOG_ONCE("vk: GPU counter timestamp ring full: falling back to CPU timestamps");
+        return UINT32_MAX;
+    }
+    return q;
+}
+
+static uint64_t gt_to_tegra_ticks(uint64_t raw) {
+    if (!gt_anchored) {
+        gt_base_ticks = cpu_now_ticks();
+        gt_prev_raw = raw;
+        gt_acc_raw = 0;
+        gt_anchored = 1;
+        return gt_base_ticks;
+    }
+    // Signed masked delta handles both hardware counter wraparound and TOP_OF_PIPE racing ahead of BOTTOM_OF_PIPE.
+    int64_t sdiff;
+    if (gt_bits >= 64) sdiff = (int64_t)(raw - gt_prev_raw);
+    else {
+        uint64_t sign = 1ull << (gt_bits - 1);
+        uint64_t diff = (raw - gt_prev_raw) & gt_mask;
+        sdiff = (int64_t)((diff ^ sign) - sign);
+    }
+    gt_prev_raw = raw;
+    gt_acc_raw += sdiff;
+    int64_t delta_ticks = (int64_t)((double)gt_acc_raw * gt_tick_scale);
+    uint64_t out;
+    if (delta_ticks >= 0) out = gt_base_ticks + (uint64_t)delta_ticks;
+    else {
+        uint64_t neg = (uint64_t)(-delta_ticks);
+        out = gt_base_ticks > neg ? gt_base_ticks - neg : 1;
+    }
+    // Re-anchor periodically so gt_acc_raw stays well within double's 53-bit significand over long sessions.
+    if (gt_acc_raw > (1ll << 44) || gt_acc_raw < -(1ll << 44)) {
+        gt_base_ticks = out;
+        gt_acc_raw = 0;
+    }
+    return out ? out : 1;
+}
+
+static void gt_cb(void *arg) {
+    uint64_t packed = (uint64_t)(uintptr_t)arg;
+    uint32_t q = (uint32_t)(packed & (GT_N - 1));
+    uint64_t addr = packed >> GT_SHIFT;
+    VkDevice dev = vk_ctx()->device;
+    uint64_t v[2] = {0, 0};
+    // The fence has passed, so an unavailable query will not become available: never block the completion thread.
+    VkResult r = vkGetQueryPoolResults(dev, gt_pool, q, 1, sizeof v, v, sizeof v,
+                                       VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+    if (r != VK_SUCCESS && r != VK_NOT_READY) {
+        vk_device_fault_report(r);
+        rt_fatal("vk: GPU counter timestamp query results failed (%d)", (int)r);
+    }
+    vkResetQueryPool(dev, gt_pool, q, 1);
+    __atomic_store_n(&gt_busy[q], 0, __ATOMIC_RELEASE);
+    if (r == VK_SUCCESS && v[1]) write_counter_ticks(addr, 0, gt_to_tegra_ticks(v[0] & gt_mask));
+    else {
+        LOG_ONCE("vk: GPU counter timestamp slot %u not available after its fence, using CPU timestamp", q);
+        write_counter(addr, 0);
+    }
 }
 
 // Reports queued by the replay that the GPU has not finished. The condition of RENDER_COND reads a timestamp one as 0
@@ -135,7 +282,6 @@ static void pending_add(uint64_t addr, uint64_t fence, int unknown) {
 // (hostQueryReset, Vulkan 1.2), so the replay records no reset commands. A full ring (no slot read back yet) leaves the
 // draw uncounted and the segment's count at least 1, as does a query still unavailable after its fence. Without hostQueryReset the counts stay 0.
 #define OQ_N 4096
-#define LOG_ONCE(...) do { static volatile char once_; if (!__atomic_exchange_n(&once_, 1, __ATOMIC_RELAXED)) rt_log(__VA_ARGS__); } while (0)
 static VkQueryPool oq_pool;
 static int oq_state;                     // 0 not set up, 1 counting available, -1 unavailable
 static VkQueryControlFlags oq_flags;
@@ -241,6 +387,10 @@ void vk_exec_oq_forget(VkExec *ex) {
 void vk_exec_xfer_shutdown(void) {
     if (oq_state > 0) vkDestroyQueryPool(vk_ctx()->device, oq_pool, NULL);
     oq_pool = VK_NULL_HANDLE, oq_state = 0, oq_next = 0, oq_count = 0;
+    if (gt_state > 0) vkDestroyQueryPool(vk_ctx()->device, gt_pool, NULL);
+    gt_pool = VK_NULL_HANDLE, gt_state = 0, gt_next = 0;
+    gt_anchored = 0, gt_prev_raw = 0, gt_acc_raw = 0, gt_base_ticks = 0;
+    memset((void *)gt_busy, 0, sizeof gt_busy);
     vk_exec_contexts(vk_exec_oq_forget);
     memset((void *)oq_busy, 0, sizeof oq_busy);
 }
@@ -359,7 +509,19 @@ static void report_counter(VkExec *ex, const p_report_counter *p) {
     if (samples) oq_report(ex, p->addr);
     else {
         oq_flush_ops(ex);   // preserve submit order between samples-passed writes and timestamp counter reports
-        vk_completion_add(ex->fence, counter_cb, (void *)(uintptr_t)p->addr);
+        int ts_type = p->type == NVN_COUNTER_TYPE_TIMESTAMP || p->type == NVN_COUNTER_TYPE_TIMESTAMP_TOP;
+        uint32_t q = UINT32_MAX;
+        if (ts_type && ex->gpu_ts && p->addr < (1ull << (64 - GT_SHIFT)) && gt_ready()) q = gt_take();
+        if (q != UINT32_MAX) {
+            VkPipelineStageFlags2 stage = p->type == NVN_COUNTER_TYPE_TIMESTAMP_TOP
+                                              ? VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT
+                                              : VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT;
+            vkCmdWriteTimestamp2(ex->cb, stage, gt_pool, q);
+            ex->recorded++;
+            vk_completion_add(ex->fence, gt_cb, (void *)(uintptr_t)((p->addr << GT_SHIFT) | q));
+        } else {
+            vk_completion_add(ex->fence, counter_cb, (void *)(uintptr_t)p->addr);
+        }
     }
     if (!ex->chunked) pending_add(p->addr, ex->fence, samples);   // else the scan's
 }
