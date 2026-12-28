@@ -346,6 +346,7 @@ static prog_t *dr_prog(const char *root, const DrawEnt *e[], int n) {
 
 static int layouts_equal;   // texels compared equal between the two layouts (0: not compared)
 static int ind_draw_texels, ind_dispatches;   // indirect draws' texels compared, indirect dispatches run
+static int u8_draw_texels, quads_drawn;       // uint8 indexed texels compared, quads changed texels
 
 // The draw part's stream up to the draw: target cleared, viewport, program, three RGBA32F vertices at 0x80000 of the
 // pool, identity uniforms at 0x90000.
@@ -568,11 +569,13 @@ static int test_draw(const GfxBackend *b, uint8_t *guest, int *n_drawn, int *n_t
     static tex_t color;
     init_tex(&color, &pool, 0, NVN_FORMAT_RGBA8);
     CHECK(color.L.size <= 0x80000, "draw-part target exceeds its pool slot");
-    // Vertex data at 0x80000: three vertices of DR_ATTRS RGBA32F attributes, attribute 0 the position. Uniform data at
-    // 0x90000: identity matrices back to back, so that a vertex shader multiplying the position by one passes it through.
+    // Vertex data at 0x80000: four vertices of DR_ATTRS RGBA32F attributes, attribute 0 the position (0..2 form the
+    // base triangle, 0..3 form a quad). Uniform data at 0x90000: identity matrices back to back, so that a vertex
+    // shader multiplying the position by one passes it through.
     float *vtx = (float *)(pool.mem + 0x80000);
-    static const float pos[3][4] = {{-0.8f, -0.8f, 0.0f, 1.0f}, {0.8f, -0.8f, 0.0f, 1.0f}, {0.0f, 0.8f, 0.0f, 1.0f}};
-    for (int v = 0; v < 3; v++)
+    static const float pos[4][4] = {{-0.8f, -0.8f, 0.0f, 1.0f}, {0.8f, -0.8f, 0.0f, 1.0f},
+                                    {0.0f, 0.8f, 0.0f, 1.0f}, {-0.8f, 0.8f, 0.0f, 1.0f}};
+    for (int v = 0; v < 4; v++)
         for (int a = 0; a < DR_ATTRS; a++)
             for (int c = 0; c < 4; c++) vtx[(v * DR_ATTRS + a) * 4 + c] = a == 0 ? pos[v][c] : c == 3 ? 1.0f : 0.5f;
     float *ub = (float *)(pool.mem + 0x90000);
@@ -650,6 +653,70 @@ static int test_draw(const GfxBackend *b, uint8_t *guest, int *n_drawn, int *n_t
         CHECK(!ne, "indirect draw with count %u: %d of %d texels differ from the %s", want[0], ne, TEX_W * TEX_H,
               pass ? "cleared target" : "direct draw");
         ind_draw_texels += TEX_W * TEX_H;
+    }
+
+    // Byte-indexed draws (NVN_INDEX_TYPE_UNSIGNED_BYTE): plain triangle list and triangle strip with 0xff primitive
+    // restart (covers both native VK_INDEX_TYPE_UINT8 and the widened 16-bit fallback), plus QUADS and LINE_LOOP.
+    uint8_t *ix8 = pool.mem + 0xA0300;
+    ix8[0] = 0, ix8[1] = 1, ix8[2] = 2;
+    uint8_t *ix8_strip = pool.mem + 0xA0310;
+    const uint8_t strip_vals[7] = {0, 1, 2, 0xff, 0, 1, 2};
+    memcpy(ix8_strip, strip_vals, sizeof strip_vals);
+    for (int pass = 0; pass < 2; pass++) {
+        uint8_t *q = draw_prefix(stream, hit, &pool, &color);
+        if (pass) {
+            const p_prim_restart pr = {1, 0xffu};
+            q = put(q, OP_PRIM_RESTART, &pr, sizeof pr);
+        }
+        const p_draw_idx di = {
+            .prim = (int16_t)(pass ? NVN_DRAW_PRIMITIVE_TRIANGLE_STRIP : NVN_DRAW_PRIMITIVE_TRIANGLES),
+            .itype = NVN_INDEX_TYPE_UNSIGNED_BYTE,
+            .count = pass ? 7 : 3,
+            .ibuf = (uint64_t)(uintptr_t)(pass ? ix8_strip : ix8),
+        };
+        q = put(q, OP_DRAW_IDX, &di, sizeof di);
+        if (pass) {
+            const p_prim_restart pr_off = {0, 0};
+            q = put(q, OP_PRIM_RESTART, &pr_off, sizeof pr_off);
+        }
+        q = put(q, OP_END, NULL, 0);
+        CHECK(q <= stream + sizeof stream, "uint8 draw op stream overflow");
+        uint64_t handle = (uint64_t)(uintptr_t)stream;
+        uint64_t f = b->submit(&handle, 1);
+        CHECK(b->fence_wait(f, 20000000000ull), "fence_wait of the uint8 indexed draw timed out");
+        static uint32_t pxu[TEX_W * TEX_H];
+        const NVNcopyRegion r = {0, 0, 0, TEX_W, TEX_H, 1};
+        b->read_texels(&color, NULL, &r, (uint8_t *)pxu, TEX_W * 4, TEX_W * TEX_H * 4);
+        int ne = 0;
+        for (int k = 0; k < TEX_W * TEX_H; k++) ne += pxu[k] != px[k];
+        CHECK(!ne, "uint8 indexed %s draw: %d of %d texels differ from the direct draw",
+              pass ? "strip+0xff-restart" : "triangle", ne, TEX_W * TEX_H);
+        u8_draw_texels += TEX_W * TEX_H;
+    }
+    {
+        uint8_t *q = draw_prefix(stream, hit, &pool, &color);
+        const p_draw dq = {NVN_DRAW_PRIMITIVE_QUADS, 0, 4, 0, 0};
+        q = put(q, OP_DRAW, &dq, sizeof dq);
+        q = put(q, OP_END, NULL, 0);
+        uint64_t handle = (uint64_t)(uintptr_t)stream;
+        uint64_t f = b->submit(&handle, 1);
+        CHECK(b->fence_wait(f, 20000000000ull), "fence_wait of the QUADS draw timed out");
+        static uint32_t pxq[TEX_W * TEX_H];
+        const NVNcopyRegion r = {0, 0, 0, TEX_W, TEX_H, 1};
+        b->read_texels(&color, NULL, &r, (uint8_t *)pxq, TEX_W * 4, TEX_W * TEX_H * 4);
+        int qdiff = 0;
+        for (int k = 0; k < TEX_W * TEX_H; k++) qdiff += pxq[k] != clear_v;
+        CHECK(qdiff >= drawn, "QUADS draw changed %d texels, expected at least %d", qdiff, drawn);
+        quads_drawn = qdiff;
+    }
+    {
+        uint8_t *q = draw_prefix(stream, hit, &pool, &color);
+        const p_draw dl = {NVN_DRAW_PRIMITIVE_LINE_LOOP, 0, 3, 0, 0};
+        q = put(q, OP_DRAW, &dl, sizeof dl);
+        q = put(q, OP_END, NULL, 0);
+        uint64_t handle = (uint64_t)(uintptr_t)stream;
+        uint64_t f = b->submit(&handle, 1);
+        CHECK(b->fence_wait(f, 20000000000ull), "fence_wait of the LINE_LOOP draw timed out");
     }
 
     // Compute: a few census compute shaders, one dispatch each, resources unbound (zero buffers and stand-in images).
@@ -1196,6 +1263,9 @@ int probe_vkexec(void) {
     printf("probe-vkexec: indirect part passed (DrawElementsIndirect with GPU-copied arguments: count 3 texel-equal to the "
            "direct draw, count 0 draws nothing, %d texels compared; %d census compute shaders dispatched indirectly)\n",
            ind_draw_texels, ind_dispatches);
+    printf("probe-vkexec: uint8+scratch part passed (UNSIGNED_BYTE triangle list and strip with 0xff restart texel-equal, "
+           "%d texels compared; QUADS changed %d texels; LINE_LOOP submitted, TOTK_INDEX_UINT8=%s)\n",
+           u8_draw_texels, quads_drawn, cfg_get("TOTK_INDEX_UINT8") ? cfg_get("TOTK_INDEX_UINT8") : "0");
     printf("probe-vkexec: nvnx part passed (ClearBuffer then ReportValue in GPU order, a CPU-invisible pool fill copied out, "
            "Downsample 64x64 -> 32x32 within 1 of the 2x2 average, stencil view aspect of D24S8, %d bytes compared)\n",
            nvnx_bytes);

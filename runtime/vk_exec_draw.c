@@ -8322,9 +8322,10 @@ static void op_draw(VkExec *ex, const p_draw *d) {
 
 // Primitive restart of an indexed draw. NVN restarts strips wherever an index equals the SetPrimitiveRestart value;
 // Vulkan restarts only at the all-ones value of the bound index type, and only strips and fans without
-// primitiveTopologyListRestart. Byte indices are widened to 16 bits, so their restart value becomes 0xffff
-// (op_draw_idx). Without restart the 0xffff entries of TOTK's terrain and cliff strips fetch vertex 65535 + base and
-// the triangles around them drop out.
+// primitiveTopologyListRestart. With TOTK_INDEX_UINT8=1 and indexTypeUint8 support, byte indices bind natively with
+// restart value 0xff; on the fallback path they are widened to 16 bits with restart value 0xffff (op_draw_idx). Without
+// restart the 0xffff entries of TOTK's terrain and cliff strips fetch vertex 65535 + base and the triangles around
+// them drop out.
 static int restart_for(const VkExec *ex, int prim, int itype) {
     if (!ex->prim_restart.enable) return 0;
     switch (vk_pipeline_topology(prim)) {
