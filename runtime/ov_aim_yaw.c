@@ -8,7 +8,7 @@
 // (-3506, 387, 3570) where float32 ULP is 2^-12 m), adding a short dir vector to pos discards the low bits of dir;
 // small horizontal inputs round straight back to the previous at and are permanently lost (#2099, #2026).
 //
-// Two sites keep the exact dir vector without altering the guest's at/pos values or dist:
+// Two sites keep the exact dir vector without altering the guest's at/pos values:
 //   - main+0x23c20b0 (b page+0xf30): performs the original at = pos + dir leaf update and caches {ctx, pos, at, dir}
 //     when dir is finite.
 //   - main+0x2e230c (bl page+0xf20): replaces `stur s0, [x29, #-4]` right before `bl 0x2e2468`. If ctx, pos and at
@@ -62,12 +62,17 @@ static void aim_set_at_from_dir(Cpu *c) {
     memcpy(&bits, &pos[1], sizeof bits), c->v[4] = bits;
     memcpy(&bits, &pos[2], sizeof bits), c->v[5] = bits;
 
-    if (!isfinite(dir[0]) || !isfinite(dir[1]) || !isfinite(dir[2])) return;
+    int valid = isfinite(dir[0]) && isfinite(dir[1]) && isfinite(dir[2]);
     plat_mutex_lock(&aim_lock);
     int pick = 0;
     for (int i = 0; i < AIM_DIR_SLOTS; i++) {
         if (aim_slots[i].ctx == ctx) { pick = i; break; }
         if (aim_slots[i].stamp < aim_slots[pick].stamp) pick = i;
+    }
+    if (!valid) {
+        if (aim_slots[pick].ctx == ctx) aim_slots[pick] = (AimDirSlot){0};
+        plat_mutex_unlock(&aim_lock);
+        return;
     }
     aim_slots[pick].ctx = ctx;
     aim_slots[pick].stamp = ++aim_stamp;
@@ -87,19 +92,22 @@ static void aim_dir_spherical_arg(Cpu *c) {
     int hit = 0;
     plat_mutex_lock(&aim_lock);
     for (int i = 0; i < AIM_DIR_SLOTS; i++) {
-        if (aim_slots[i].ctx == ctx &&
-            !memcmp(aim_slots[i].at, at_bits, sizeof at_bits) &&
+        if (aim_slots[i].ctx != ctx) continue;
+        if (!memcmp(aim_slots[i].at, at_bits, sizeof at_bits) &&
             !memcmp(aim_slots[i].pos, pos_bits, sizeof pos_bits)) {
             memcpy(saved_dir, aim_slots[i].dir, sizeof saved_dir);
             hit = 1;
-            break;
+        } else {
+            // A later return to the same rounded coordinates cannot restore the old direction.
+            aim_slots[i] = (AimDirSlot){0};
         }
+        break;
     }
     plat_mutex_unlock(&aim_lock);
 
     if (hit) {
         static int logged;
-        if (!logged) {
+        if (!__atomic_load_n(&logged, __ATOMIC_RELAXED)) {
             float pos[3], dir[3], dx, dz;
             memcpy(pos, pos_bits, sizeof pos);
             memcpy(dir, saved_dir, sizeof dir);
@@ -109,8 +117,7 @@ static void aim_dir_spherical_arg(Cpu *c) {
             float yaw_exact = atan2f(dir[0], dir[2]) * 57.295776f;
             float yaw_round = atan2f(dx, dz) * 57.295776f;
             float diff = fabsf(remainderf(yaw_exact - yaw_round, 360.0f));
-            if (diff > 1e-4f) {
-                logged = 1;
+            if (diff > 1e-4f && !__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED)) {
                 rt_log("aim_yaw: preserved unrounded look vector at pos (%.1f, %.1f, %.1f), r=%.3f m, yaw loss %.4f deg",
                        pos[0], pos[1], pos[2], sqrtf(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]), diff);
             }

@@ -573,6 +573,9 @@
 # audio_device = default
 
 [input]
+# Preserve small horizontal aiming inputs far from the world origin (1.4.3 only). Restart to apply.
+# aim_yaw_fix = 1
+
 # Set to none to pass both stick clicks through to the game. F10 still cycles the performance overlay.
 # perf_overlay_pad = default
 # Gamepad motion controls (0 = off) and vibration (0 = off).

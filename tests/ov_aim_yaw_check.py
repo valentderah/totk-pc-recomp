@@ -154,6 +154,17 @@ int main(void) {
     run_arg(ctx, d);
     assert(fabsf(yaw_deg(d) - 0.0f) < 0.05f);
 
+    // Returning to the same rounded target must not revive a direction from before the change.
+    make_dir(0.5f, 45.005f, dir);
+    run_set_at(cam, dir);
+    float rounded[3];
+    memcpy(rounded, ctx + 0x338, sizeof rounded);
+    memcpy(ctx + 0x338, ext_at, sizeof ext_at);
+    run_arg(ctx, d);
+    memcpy(ctx + 0x338, rounded, sizeof rounded);
+    run_arg(ctx, d);
+    assert(d[0] == rounded[0] - hebra[0] && d[2] == rounded[2] - hebra[2]);
+
     // External pos modification also misses the cache.
     make_dir(1.0f, 90.0f, dir);
     run_set_at(cam, dir);
@@ -164,10 +175,18 @@ int main(void) {
 
     // Non-finite dir updates at as shipped without polluting the cache.
     memcpy(ctx + 0x344, hebra, 12);
+    make_dir(0.5f, 45.005f, dir);
+    run_set_at(cam, dir);
     float bad_dir[3] = {NAN, 0.0f, 1.0f};
     run_set_at(cam, bad_dir);
     run_arg(ctx, d);
     assert(isnan(d[0]));
+    // The invalid setter must discard the old direction even without an intervening read.
+    run_set_at(cam, dir);
+    run_set_at(cam, bad_dir);
+    memcpy(ctx + 0x338, rounded, sizeof rounded);
+    run_arg(ctx, d);
+    assert(d[0] == rounded[0] - hebra[0]);
 
     // Slot eviction preserves the newest 4 distinct contexts.
     unsigned char ctxs[5][0x440], cams[5][0x40];
@@ -202,13 +221,13 @@ def main():
         src = tmp / 'harness.c'
         exe = tmp / ('harness.exe' if os.name == 'nt' else 'harness')
         src.write_text(HARNESS, encoding='utf-8')
-        for ver in (143, 121):
+        for ver in (143, 121, 111, 110):
             cmd = [args.cc, '-O2', '-Wall', '-Wextra', '-Werror', f'-DTEST_GAME_VERSION={ver}',
                    f'-DRT_PATCH_PAGE=0x7003adf000ull', f'-I{ROOT / "runtime"}',
                    str(src), '-lm', '-o', str(exe)]
             subprocess.run(cmd, check=True)
             subprocess.run([str(exe)], check=True)
-    print('ov_aim_yaw_check: passed (v143, v121)')
+    print('ov_aim_yaw_check: passed (v143, v121, v111, v110)')
 
 if __name__ == '__main__':
     main()
