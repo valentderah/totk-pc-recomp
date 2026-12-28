@@ -1074,6 +1074,7 @@
     [UI_MENU_ADDR_REPORT_DESC] = "GPU-Buffer-Adressen zur Diagnose von Device-Lost-Abstürzen (-4) erfassen.",
     [UI_LW_REPORT] = "Bericht speichern (.zip)",
     [UI_LW_REPORT_SAVED] = "Gespeichert",
+    [UI_LW_OLD_ADRENO_DRIVER] = "Der Grafiktreiber dieses Snapdragon-PCs ist zu alt: Das Bild kann fehlerhaft sein und der Bildschirm einfrieren. Installiere den Qualcomm-Grafiktreiber 31.0.121.0 oder neuer.\n\nSetze adreno_driver_warning = 0 in totk.ini, um diese Meldung auszublenden.",
     [UI_MENU_BUG_REPORT] = "Fehlerbericht (.zip)",
     [UI_MENU_BUG_REPORT_DESC] = "Packt Log, totk.ini, Version, Hardware und Mod-Namen nach logs/ (ohne Spielstände oder Keys).",
     [UI_MENU_BUG_REPORT_DONE] = "Gespeichert",

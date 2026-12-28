@@ -448,6 +448,11 @@ void lw_fatal(const char *why) {
     lw_fatal_explained(NULL, NULL, why);
 }
 
+void lw_warn(const char *text) {
+    const char *bg = cfg_get("TOTK_BACKGROUND_WINDOW");
+    if (L.open && L.player && !(bg && atoi(bg))) lw_wsys_warn(text);
+}
+
 #ifndef _WIN32
 int lw_wsys_open(int background) { (void)background; return 0; }
 void lw_wsys_close(void) {}
@@ -456,4 +461,5 @@ void lw_wsys_wait_closed(void) {}
 int lw_wsys_detach_console(void) { return 0; }
 int lw_wsys_want_console(void) { return 0; }
 int lw_wsys_on_panel_thread(void) { return 0; }
+void lw_wsys_warn(const char *text) { (void)text; }
 #endif

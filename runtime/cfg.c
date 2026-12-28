@@ -43,6 +43,7 @@ static const char *const known[] = {
     "ACH_DEMO",
     "ACH_SOUND",
     "ADDR_REPORT",
+    "ADRENO_DRIVER_WARNING",
     "ADRENO_TERRAIN",
     "AI_TURN_FIX",
     "AMIIBO_DIR",
@@ -958,6 +959,7 @@ static const CfgMeta metas[] = {
     {"PIPE_SKIP", "fullscreen", "strict|any|fullscreen", RESTART},
     {"PIPE_ICON_WAIT", "1", "0|1", RESTART},
     {"BARRIER_MERGE", "1", "0|1", RESTART},
+    {"ADRENO_DRIVER_WARNING", "1", "0|1", RESTART},   // vk_device.c warn_adreno_driver
     {"FEEDBACK_BOUNDS", "1", "0|1|force|check|ab", RESTART},
     {"FEEDBACK_DEPTH_FIRST", "1", "0|1|ab", RESTART},
     {"FEEDBACK_NARROW", "1", "0|1|ab", RESTART},

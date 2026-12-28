@@ -47,6 +47,9 @@ void lw_game_window(void);
 void lw_fatal(const char *why);
 // Same as lw_fatal, with a human-readable headline and advice from crash_explain.c.
 void lw_fatal_explained(const char *head, const char *advice, const char *why);
+// While the panel is open in a player's run: shows text (UTF-8) in a message window and returns when the player closes
+// it. The panel's close button still ends the game meanwhile. Returns at once otherwise (test runs, console = 1).
+void lw_warn(const char *text);
 
 // ---- loadwin.c to loadwin_win.c
 typedef struct {
@@ -78,3 +81,4 @@ void lw_wsys_wait_closed(void);   // returns when the panel's thread has ended
 int lw_wsys_detach_console(void); // 1 when this process alone used its console and left it
 int lw_wsys_want_console(void);   // 1 when it made a console for a run that started without one (totk.manifest)
 int lw_wsys_on_panel_thread(void);
+void lw_wsys_warn(const char *text);   // a message window beside the panel; returns when the player closes it

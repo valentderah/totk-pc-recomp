@@ -911,6 +911,7 @@
     [UI_MENU_ADDR_REPORT_DESC] = "device lost (-4) 調査用に GPU バッファアドレスを追跡します。",
     [UI_LW_REPORT] = "レポート保存 (.zip)",
     [UI_LW_REPORT_SAVED] = "保存しました",
+    [UI_LW_OLD_ADRENO_DRIVER] = "この Snapdragon PC のグラフィックスドライバーは古すぎます。映像が乱れたり、画面が固まったりすることがあります。Qualcomm のグラフィックスドライバー 31.0.121.0 以降をインストールしてください。\n\nこのメッセージを隠すには、totk.ini で adreno_driver_warning = 0 にします。",
     [UI_MENU_BUG_REPORT] = "バグレポート保存 (.zip)",
     [UI_MENU_BUG_REPORT_DESC] = "ログ、totk.ini、バージョン、環境、Mod 名を logs/ に保存します（セーブ・キー除外）。",
     [UI_MENU_BUG_REPORT_DONE] = "保存完了",

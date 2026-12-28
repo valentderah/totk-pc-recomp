@@ -914,6 +914,7 @@
     [UI_MENU_ADDR_REPORT_DESC] = "device lost (-4) 진단을 위해 GPU 버퍼 주소를 추적합니다.",
     [UI_LW_REPORT] = "리포트 저장 (.zip)",
     [UI_LW_REPORT_SAVED] = "저장됨",
+    [UI_LW_OLD_ADRENO_DRIVER] = "이 Snapdragon PC의 그래픽 드라이버가 너무 오래되었습니다. 화면이 잘못 표시되거나 멈출 수 있습니다. Qualcomm 그래픽 드라이버 31.0.121.0 이상을 설치하세요.\n\n이 메시지를 숨기려면 totk.ini에서 adreno_driver_warning = 0으로 설정하세요.",
     [UI_MENU_BUG_REPORT] = "버그 리포트 저장 (.zip)",
     [UI_MENU_BUG_REPORT_DESC] = "로그, totk.ini, 버전, 하드웨어, 모드 이름을 logs/에 저장합니다(세이브·키 제외).",
     [UI_MENU_BUG_REPORT_DONE] = "저장됨",

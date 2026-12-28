@@ -1081,6 +1081,7 @@
     [UI_MENU_ADDR_REPORT_DESC] = "Traccia gli indirizzi GPU per diagnosticare crash device lost (-4).",
     [UI_LW_REPORT] = "Salva report (.zip)",
     [UI_LW_REPORT_SAVED] = "Report salvato",
+    [UI_LW_OLD_ADRENO_DRIVER] = "Il driver grafico di questo PC Snapdragon è troppo vecchio: l'immagine può essere errata e lo schermo può bloccarsi. Installa il driver grafico Qualcomm 31.0.121.0 o successivo.\n\nPer nascondere questo messaggio, imposta adreno_driver_warning = 0 in totk.ini.",
     [UI_MENU_BUG_REPORT] = "Salva report (.zip)",
     [UI_MENU_BUG_REPORT_DESC] = "Raccoglie log, totk.ini, versione, hardware e nomi delle mod in logs/ senza salvataggi o chiavi.",
     [UI_MENU_BUG_REPORT_DONE] = "Salvato",

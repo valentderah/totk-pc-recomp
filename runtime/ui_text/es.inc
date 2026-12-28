@@ -1096,6 +1096,7 @@
     [UI_MENU_ADDR_REPORT_DESC] = "Rastrear direcciones GPU para diagnosticar fallos device lost (-4).",
     [UI_LW_REPORT] = "Guardar informe (.zip)",
     [UI_LW_REPORT_SAVED] = "Informe guardado",
+    [UI_LW_OLD_ADRENO_DRIVER] = "El controlador gráfico de este PC Snapdragon es demasiado antiguo: la imagen puede verse mal y la pantalla puede congelarse. Instala el controlador gráfico de Qualcomm 31.0.121.0 o posterior.\n\nPara ocultar este mensaje, pon adreno_driver_warning = 0 en totk.ini.",
     [UI_MENU_BUG_REPORT] = "Guardar informe (.zip)",
     [UI_MENU_BUG_REPORT_DESC] = "Empaqueta el registro, totk.ini, versión, hardware y nombres de mods en logs/ sin partidas ni claves.",
     [UI_MENU_BUG_REPORT_DONE] = "Guardado",

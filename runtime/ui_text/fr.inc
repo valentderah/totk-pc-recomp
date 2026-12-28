@@ -1096,6 +1096,7 @@
     [UI_MENU_ADDR_REPORT_DESC] = "Suivre les adresses GPU pour diagnostiquer les erreurs device lost (-4).",
     [UI_LW_REPORT] = "Enregistrer rapport (.zip)",
     [UI_LW_REPORT_SAVED] = "Rapport enregistré",
+    [UI_LW_OLD_ADRENO_DRIVER] = "Le pilote graphique de ce PC Snapdragon est trop ancien : l'image peut être incorrecte et l'écran peut se figer. Installez le pilote graphique Qualcomm 31.0.121.0 ou plus récent.\n\nPour masquer ce message, réglez adreno_driver_warning = 0 dans totk.ini.",
     [UI_MENU_BUG_REPORT] = "Enregistrer rapport (.zip)",
     [UI_MENU_BUG_REPORT_DESC] = "Regroupe le journal, totk.ini, la version, le matériel et les mods dans logs/ sans sauvegardes ni clés.",
     [UI_MENU_BUG_REPORT_DONE] = "Enregistré",

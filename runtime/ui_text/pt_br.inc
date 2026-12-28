@@ -975,6 +975,7 @@
     [UI_MENU_ADDR_REPORT_DESC] = "Registrar endereços de buffers GPU para diagnosticar falhas device lost (-4).",
     [UI_LW_REPORT] = "Salvar relatório (.zip)",
     [UI_LW_REPORT_SAVED] = "Relatório salvo",
+    [UI_LW_OLD_ADRENO_DRIVER] = "O driver gráfico deste PC Snapdragon é antigo demais: a imagem pode sair errada e a tela pode travar. Instale o driver gráfico da Qualcomm 31.0.121.0 ou mais recente.\n\nPara ocultar esta mensagem, defina adreno_driver_warning = 0 em totk.ini.",
     [UI_MENU_BUG_REPORT] = "Salvar relatório (.zip)",
     [UI_MENU_BUG_REPORT_DESC] = "Empacota o log, totk.ini, versão, hardware e nomes dos mods em logs/ sem saves, chaves ou arquivos do jogo.",
     [UI_MENU_BUG_REPORT_DONE] = "Salvo",

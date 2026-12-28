@@ -1063,6 +1063,7 @@
     [UI_MENU_ADDR_REPORT_DESC] = "Volg GPU-bufferadressen om device-lost (-4) crashes te diagnosticeren.",
     [UI_LW_REPORT] = "Rapport opslaan (.zip)",
     [UI_LW_REPORT_SAVED] = "Opgeslagen",
+    [UI_LW_OLD_ADRENO_DRIVER] = "Het grafische stuurprogramma van deze Snapdragon-pc is te oud: het beeld kan fouten tonen en het scherm kan vastlopen. Installeer het grafische stuurprogramma van Qualcomm 31.0.121.0 of nieuwer.\n\nZet adreno_driver_warning = 0 in totk.ini om deze melding te verbergen.",
     [UI_MENU_BUG_REPORT] = "Foutrapport (.zip)",
     [UI_MENU_BUG_REPORT_DESC] = "Verpakt log, totk.ini, versie, hardware en modnamen in logs/ zonder saves of sleutels.",
     [UI_MENU_BUG_REPORT_DONE] = "Opgeslagen",
