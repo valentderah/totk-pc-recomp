@@ -1,9 +1,8 @@
 """Check vk_mem_sparse_flush groups pending binds by buffer.
 
 mirror_touch appends to sp_binds in touch order, so one buffer's pages can be
-interleaved with another buffer's. vkQueueBindSparse requires each buffer at
-most once per call, so the flush must group by buffer, not only merge
-consecutive runs.
+interleaved with another buffer's. Check that each buffer gets a single
+entry even when its pages arrive out of order.
 
     python tests/sparse_bind_check.py [--cc path/to/clang]
 """
@@ -128,6 +127,14 @@ static void check_grouped(void) {
     for (int i = 0; i < cap_nbi; i++)
         for (uint32_t j = 0; j < cap_count[i]; j++, k++) {
             assert(cap_binds[k].size == 0x10000ull);
+            int found = 0;
+            for (int m = 0; m < cap_nbinds; m++) {
+                if (pool[m].buf != cap_buf[i] || pool[m].off != cap_binds[k].resourceOffset) continue;
+                assert(pool[m].mem == cap_binds[k].memory);
+                assert(pool[m].mem_off == cap_binds[k].memoryOffset);
+                found++;
+            }
+            assert(found == 1);
             if (j) assert(cap_binds[k].resourceOffset > cap_binds[k - 1].resourceOffset);
         }
     assert(k == cap_nbinds);
@@ -142,7 +149,7 @@ int main(void) {
     uint64_t out_val;
     // Interleaved touches: A, B, A, B, A, C.
     reset();
-    push(11, 0x00000, 101, 0x00000);
+    push(11, 0x30000, 104, 0x50000);
     push(22, 0x00000, 102, 0x00000);
     push(11, 0x10000, 101, 0x10000);
     push(22, 0x10000, 102, 0x10000);
@@ -179,7 +186,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--cc", default=shutil.which("clang") or r"C:\msys64\ucrt64\bin\clang.exe")
     args = parser.parse_args()
-    source = (ROOT / "runtime/vk_memory.c").read_text()
+    source = (ROOT / "runtime/vk_memory.c").read_text(encoding="utf-8")
 
     def extract_function(start):
         i = source.index(start)
