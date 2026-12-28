@@ -155,6 +155,9 @@
 # In-pass feedback barriers wait only for colour writes on colour-only reads and for depth writes when depth is read.
 # 0 waits for both colour and depth on every feedback barrier. Read at start.
 # feedback_narrow = 1
+# On Snapdragon X laptops (Adreno X1, Windows) warn at start when Qualcomm's graphics driver is older than 31.0.121.0,
+# which can show a wrong picture or freeze the screen. 0 starts without the message. Default: 1; others ignore it.
+# adreno_driver_warning = 1
 # Build known pipelines ahead of time.
 # pipe_prebuild = 1
 # Threads that translate known shaders at start (1 to 64; default: half the CPU threads, at most 16).
@@ -301,6 +304,8 @@
 # Window client area in screen pixels (640x360 to 7680x4320), and borderless fullscreen. Windows display scaling does
 # not apply: at 150% scale, 1920x1080 covers the area 1280x720 covers at 100%. F11 switches fullscreen and saves it
 # here. Changes while the game runs take effect at once.
+# F1 offers the current monitor size in Window size and, for supported even dimensions, Game resolution.
+# Window size affects windowed play. Select Game resolution to change the picture drawn in fullscreen.
 # window_size = 1920x1080
 # fullscreen = 0
 
@@ -554,6 +559,15 @@
 # Language of the settings menu and the overlay: en, ru, pt-BR, zh-Hans, de, fr, es, it, nl, ja, ko or vi. Default: the
 # Windows display language (Simplified Chinese for any Chinese), English if it is none of them.
 # menu_lang = en
+
+[achievements]
+# Achievements and save statistics (the Achievements tab in the F1 menu). 1 turns on background tracking of
+# progress.sav, footprint.sav and live GameData flags under <profile>/achievements/. 0 starts no thread and writes
+# nothing. Tracking pauses automatically while any cheat is switched on.
+# achievements = 1
+# Sound played when an achievement toast appears (Korok "Yahaha!" or quest chime from the player's RomFS, else
+# <profile>/achievements/achievement.wav, else a short synthesized jingle). Follows the master volume.
+# ach_sound = 1
 
 [discord]
 # Rich Presence: "Playing TotK Recomp" with the play time in your Discord status while the game runs, through the

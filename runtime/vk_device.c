@@ -8,8 +8,10 @@
 
 #include "cfg.h"
 #include "host.h"
+#include "loadwin.h"
 #include "memx.h"
 #include "nvn_api.h"
+#include "ui_text.h"
 #include "vk.h"
 #include "vk_present_features.h"
 #include "platform/platform.h"
@@ -240,6 +242,26 @@ static int name_has(const char *s, const char *sub) {
     return 0;
 }
 
+// The GPUs of Qualcomm's qcdx8380 Windows driver, the X1-85 and the X1-45: Vulkan's device ID is the hardware ID of the
+// driver's INF, ACPI\VEN_QCOM&DEV_0C36 and DEV_0D17, as text. 31.0.121.0 is the first of it that runs the game well:
+// 117.0 and older lose the depth write state across a pipeline bind, and 105.0 can hang the display. Vulkan reports a
+// number of its own that goes up with the Windows one (112.0: 0.827.0, 117.0: 0.834.0, 121.0: 0.840.0, 128.0: 0.843.0,
+// 133.1: 0.851.0, 178.0: 0.893.0). Before a device is made on an older one, the player gets a warning
+// (TOTK_ADRENO_DRIVER_WARNING=0 leaves only the log line).
+#define QCDX8380_MIN 0x80348000u
+static void warn_adreno_driver(void) {
+    const VkPhysicalDeviceProperties *p = &g_vk.props;
+    if (p->vendorID != 0x5143 || (p->deviceID != 0x36334330u && p->deviceID != 0x37314430u) || p->driverVersion >= QCDX8380_MIN)
+        return;
+    VkPhysicalDeviceDriverProperties d = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+    VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &d};
+    vkGetPhysicalDeviceProperties2(g_vk.phys, &p2);
+    if (d.driverID != VK_DRIVER_ID_QUALCOMM_PROPRIETARY) return;   // Mesa's Turnip numbers its versions differently
+    rt_log("vk: warning: the driver of this %s (Vulkan driver 0.%u.%u) is older than 31.0.121.0 (0.840.0): wrong pictures "
+           "and display hangs are possible", p->deviceName, p->driverVersion >> 12 & 0x3ff, p->driverVersion & 0xfff);
+    if (cfg_bool("TOTK_ADRENO_DRIVER_WARNING")) lw_warn(menu_text(UI_LW_OLD_ADRENO_DRIVER));
+}
+
 // First discrete GPU with Vulkan 1.3, the required extensions and a graphics+present queue; TOTK_GPU_INDEX (index) or
 // TOTK_GPU_NAME (case-insensitive part of the name) overrides.
 static int pick_device(void) {
@@ -284,6 +306,7 @@ static int pick_device(void) {
     g_vk.device_index = best;
     free(pd);
     vkGetPhysicalDeviceProperties(g_vk.phys, &g_vk.props);
+    warn_adreno_driver();   // before anything runs on it
     vkGetPhysicalDeviceMemoryProperties(g_vk.phys, &g_vk.mem_props);
     uint32_t nq = 0;
     vkGetPhysicalDeviceQueueFamilyProperties(g_vk.phys, &nq, NULL);

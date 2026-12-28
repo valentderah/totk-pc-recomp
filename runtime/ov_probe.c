@@ -31,6 +31,8 @@
 
 typedef struct { const char *key, *name; int fatal; uint64_t addr; int bound, calls; } Ov;
 static Ov ovs[] = {
+    // nvn_api_core.c: host memory fill
+    {"memset", "memset"},
     // ov_system.c: nn::oe
     {"oe.Initialize", "_ZN2nn2oe10InitializeEv"},
     {"oe.GetDesiredLanguage", "_ZN2nn2oe18GetDesiredLanguageEv"},
@@ -271,6 +273,9 @@ static void probe_oe(void) {
         {NULL, "en-GB-u-ca-gregory", "en-GB"}, {NULL, "fr-FR-u-ca-gregory", "fr"},
         {NULL, "es-ES-u-nu-latn", "es"}, {NULL, "zh-CN-x-tw", "zh-Hans"},
         {NULL, "zh-CN-x-hant", "zh-Hans"}, {"ja", "zh-Hans-TW", "ja"},
+        {NULL, "fr_CA.UTF-8", "fr-CA"}, {NULL, "en_GB.UTF-8", "en-GB"},
+        {NULL, "zh_TW.UTF-8", "zh-Hant"}, {NULL, "es_MX@latin", "es-419"},
+        {NULL, "de.UTF-8", "de"}, {NULL, "zh_Hans_TW.UTF-8", "zh-Hans"},
         {NULL, "pt-BR", br}, {NULL, "pt_BR.UTF-8", br}, {NULL, "pt-PT", br}, {NULL, "pt", br}, {"pt-BR", NULL, br}};
     int bad = 0;
     char *settings_code = guest_alloc(8);
@@ -1218,8 +1223,20 @@ static void probe_menu_text(void) {
     free(saved_env);
 }
 
+static void probe_memset(void) {
+    const uint8_t expected[] = {0, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0};
+    uint8_t *buf = guest_alloc(sizeof expected);
+    memset(buf, 0, sizeof expected);
+    uint64_t dst = U(buf + 1);
+    CHECK(CALL("memset", dst, 0x1ab, 6) == dst, "memset returned the wrong destination");
+    CHECK(!memcmp(buf, expected, sizeof expected), "memset fill byte or range");
+    CHECK(CALL("memset", dst, 0, 0) == dst, "zero-length memset returned the wrong destination");
+    CHECK(!memcmp(buf, expected, sizeof expected), "zero-length memset changed memory");
+}
+
 static void probe_main(Cpu *c) {
     gc = c;
+    probe_memset();
     probe_oe();
     probe_messages();
     probe_applet();

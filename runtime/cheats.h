@@ -36,6 +36,7 @@ int cheats_rebuild_pending(void);
 void cheats_rebuild_allow(void);
 const CheatInfo *cheats_info(int i);
 int cheats_on(int i);                      // the player's switch (1 for a master cheat)
+int cheats_any_active(void);               // 1 when any code, key or data cheat is switched on
 void cheats_set(int i, int on);            // switches at once and sets the cheat's setting (the menu saves totk.ini)
 const char *cheats_file(void);             // "<build id>.txt", the name the files have for this game version
 // Every presented frame (the present path): the data cheats' VM and the button state of CHEAT_KEY cheats.

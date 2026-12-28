@@ -39,7 +39,11 @@ static const char *const known[] = {
     "AB",
     "ABILITY_GUARD",
     "AB_ORDER",
+    "ACHIEVEMENTS",
+    "ACH_DEMO",
+    "ACH_SOUND",
     "ADDR_REPORT",
+    "ADRENO_DRIVER_WARNING",
     "ADRENO_TERRAIN",
     "AI_TURN_FIX",
     "AMIIBO_DIR",
@@ -438,6 +442,7 @@ static const char *const known[] = {
     "SWKBD_TEST",
     "SYNC_AHEAD",
     "SYNC_AHEAD_PARTS",
+    "SYNC_WAKE_TARGET",
     "TEST_OOM",
     "TEST_PAD",
     "TEST_PAD_RUMBLE_MS",
@@ -569,6 +574,9 @@ static const struct { const char *key, *section; } sections[] = {
     {"DISCORD_RPC", "discord"},
     {"DISCORD_APP_ID", "discord"},
     {"DISCORD_IMAGE", "discord"},
+    {"ACHIEVEMENTS", "achievements"},
+    {"ACH_SOUND", "achievements"},
+    {"ACH_DEMO", "achievements"},
     {"CONSOLE", "diagnostics"},
     {"SHADOW_SCALE", "display"},
     {"SHADOW_RANGE", "display"},
@@ -931,6 +939,10 @@ static const CfgMeta metas[] = {
     {"DISCORD_RPC", "0", "0|1", LIVE},
     {"DISCORD_APP_ID", "1567232599846293504", NULL, LIVE},
     {"DISCORD_IMAGE", "totk_512x512", NULL, LIVE},
+    // Achievements & statistics (stats.c, ach_sound.c): on by default; the Achievements tab switches it.
+    {"ACHIEVEMENTS", "1", "0|1", LIVE},
+    {"ACH_SOUND", "1", "0|1", LIVE},
+    {"ACH_DEMO", "0", NULL, LIVE},
     // loadwin.c: 1 keeps the console window of a game run and shows no loading window
     {"CONSOLE", "0", "0|1", RESTART},
     // Advanced: scheduling
@@ -957,6 +969,7 @@ static const CfgMeta metas[] = {
     {"PIPE_SKIP", "fullscreen", "strict|any|fullscreen", RESTART},
     {"PIPE_ICON_WAIT", "1", "0|1", RESTART},
     {"BARRIER_MERGE", "1", "0|1", RESTART},
+    {"ADRENO_DRIVER_WARNING", "1", "0|1", RESTART},   // vk_device.c warn_adreno_driver
     {"FEEDBACK_BOUNDS", "1", "0|1|force|check|ab", RESTART},
     {"FEEDBACK_DEPTH_FIRST", "1", "0|1|ab", RESTART},
     {"FEEDBACK_NARROW", "1", "0|1|ab", RESTART},

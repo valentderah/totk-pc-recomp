@@ -666,6 +666,24 @@ class SmallScreenTest(unittest.TestCase):
         self.app = gui.App(self.root, 'en', layouts.dev_layout(ROOT))
         self.root.update()
 
+    def test_language_prefill_follows_destination_until_manually_selected(self):
+        app = self.app
+        installed = Path(self.tmp.name) / 'installed'
+        installed.mkdir()
+        statefile.save(installed, statefile.empty('old') | {'lang': 'de'})
+        fresh = Path(self.tmp.name) / 'fresh'
+        app.vars['dest'].set(str(installed))
+        self.assertEqual(app.selected_lang(), 'de')
+        app.vars['dest'].set(str(fresh))
+        self.assertEqual(app.selected_lang(), 'en-US')
+
+        app.lang_box.set(app.lang_label('pt-BR'))
+        app.lang_box.event_generate('<<ComboboxSelected>>')
+        app.vars['dest'].set(str(installed))
+        self.assertEqual(app.selected_lang(), 'pt-BR')
+        app.vars['dest'].set(str(fresh))
+        self.assertEqual(app.selected_lang(), 'pt-BR')
+
     def assert_start_visible(self):
         self.assertLessEqual(self.root.winfo_height(), 700)
         bottom = self.app.start_button.winfo_rooty() + self.app.start_button.winfo_height()
@@ -719,16 +737,36 @@ class SmallScreenTest(unittest.TestCase):
         self.app.toggle_details()
         self.root.update()
         canvas = self.app.scroll_areas['form'].canvas
-        for event, params in (('<MouseWheel>', {'delta': -120}), ('<Button-5>', {})):
-            with self.subTest(event=event):
-                canvas.yview_moveto(0)
-                if event == '<Button-5>' and not sys.platform.startswith('linux'):
-                    self.app.scroll_areas['form'].wheel(SimpleNamespace(widget=canvas, num=5, delta=0))
-                else:
-                    canvas.event_generate(event, **params)
-                self.root.update()
-                self.assertGreater(canvas.yview()[0], 0)
-                self.assert_start_visible()
+        canvas.yview_moveto(0)
+        canvas.event_generate('<MouseWheel>', delta=-120)
+        self.root.update()
+        self.assertGreater(canvas.yview()[0], 0)
+        canvas.event_generate('<MouseWheel>', delta=120)
+        self.root.update()
+        self.assertEqual(canvas.yview()[0], 0)
+        self.assert_start_visible()
+
+        if sys.platform.startswith('linux') and gui.tk.TkVersion >= 9:
+            # The old wheel bindings must leave side buttons available to later handlers.
+            seen = []
+            for button in ('<Button-4>', '<Button-5>'):
+                self.root.bind(button, lambda e: seen.append(e.num), add='+')
+                canvas.event_generate(button)
+            self.root.update()
+            self.assertEqual(len(seen), 2)
+            self.assertEqual(canvas.yview()[0], 0)
+        elif sys.platform.startswith('linux'):
+            canvas.event_generate('<Button-5>')
+            self.root.update()
+            self.assertGreater(canvas.yview()[0], 0)
+            canvas.event_generate('<Button-4>')
+            self.root.update()
+            self.assertEqual(canvas.yview()[0], 0)
+        else:
+            self.app.scroll_areas['form'].wheel(SimpleNamespace(widget=canvas, num=5, delta=0))
+            self.root.update()
+            self.assertGreater(canvas.yview()[0], 0)
+        self.assert_start_visible()
 
     def test_content_that_fits_needs_no_scrollbar(self):
         with unittest.mock.patch.object(self.root, 'winfo_screenheight', return_value=2000):

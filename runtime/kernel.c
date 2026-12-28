@@ -66,6 +66,8 @@ struct RtThread {
     int wkind, woke;
     uint64_t waddr, wkey;
     uint32_t wtag, wres;
+    uintptr_t w_objs[64];      // wait target addresses for WaitSynchronization (equality only, holding G)
+    int w_nobj;
     uint64_t wseq;             // registration order: equal priority wakes first come first
     RtThread *next;            // wait list
     RtThread *lnext;           // lock waiter list (g_lockw), with TOTK_KWORK
@@ -278,10 +280,28 @@ static void wake(RtThread *t, uint32_t res) {
     plat_cond_signal(&t->cv);
 }
 
-static void wake_sync_waiters(void) {
+// Wake only WaitSynchronization waiters whose target list contains obj (or all of them with TOTK_SYNC_WAKE_TARGET=0).
+static int g_sync_wake_target = -1;
+static int sync_wake_target_on(void) {
+    int on = __atomic_load_n(&g_sync_wake_target, __ATOMIC_ACQUIRE);
+    if (on >= 0) return on;
+    const char *e = cfg_get("TOTK_SYNC_WAKE_TARGET");
+    int want = !(e && !strcmp(e, "0"));
+    int exp = -1;
+    if (__atomic_compare_exchange_n(&g_sync_wake_target, &exp, want, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        return want;
+    return exp;
+}
+
+static void wake_sync_waiters(uintptr_t obj) {
+    int target = sync_wake_target_on();
     for (RtThread *w = g_wait; w;) {
         RtThread *n = w->next;
-        if (w->wkind == W_SYNC) wake(w, (uint32_t)-1);
+        if (w->wkind == W_SYNC) {
+            int hit = !target;
+            for (int i = 0; !hit && i < w->w_nobj; i++) hit = obj && w->w_objs[i] == obj;
+            if (hit) wake(w, (uint32_t)-1);
+        }
         w = n;
     }
 }
@@ -1660,7 +1680,7 @@ static void thread_finish(RtThread *t) {
     if (t->hthr) plat_intr_free(t->hthr);   // no waiter interrupts a thread without a core
     t->hthr = NULL;
     t->exited = 1;
-    wake_sync_waiters();
+    wake_sync_waiters((uintptr_t)t);
     if (t->closed) thr_free(t);
     unlock();
 }
@@ -1777,7 +1797,8 @@ static void sleep_ns(RtThread *t, int64_t ns) {
 }
 
 // ---- synchronization objects
-static int sig_obj(uint32_t h, int *bad) {   // 1 = signaled (holding G)
+static int sig_obj(uint32_t h, int *bad, uintptr_t *obj) {   // 1 = signaled (holding G)
+    if (obj) *obj = 0;
     unsigned i = h - 0x1000;
     if (h == H_CUR_THREAD) return 0;
     if (i == 0 || i >= MAX_H) {
@@ -1785,10 +1806,21 @@ static int sig_obj(uint32_t h, int *bad) {   // 1 = signaled (holding G)
         return 0;
     }
     switch (g_h[i].type) {
-    case O_THREAD: return ((RtThread *)g_h[i].obj)->exited;
-    case O_EVENT_R: return ((Event *)g_h[i].obj)->signaled;
+    case O_THREAD:
+        if (obj) *obj = (uintptr_t)g_h[i].obj;
+        return ((RtThread *)g_h[i].obj)->exited;
+    case O_EVENT_R:
+        if (obj) *obj = (uintptr_t)g_h[i].obj;
+        return ((Event *)g_h[i].obj)->signaled;
     default: *bad = 1; return 0;
     }
+}
+
+uint64_t kern_sync_blocks(void) {
+    lock();
+    uint64_t n = g_sync_blocks;
+    unlock();
+    return n;
 }
 
 int kern_thread_state(uint32_t h) {
@@ -2152,7 +2184,7 @@ int kern_svc(Cpu *c, uint32_t imm) {
             if (r == R_BAD_HANDLE) rt_log("kernel: event svc %#x: invalid handle %#x", imm, h);
         } else if (imm == 0x11) {
             e->signaled = 1;
-            wake_sync_waiters();
+            wake_sync_waiters((uintptr_t)e);
         } else if (imm == 0x17 && !e->signaled) {
             r = R_BAD_STATE;
         } else {
@@ -2181,6 +2213,8 @@ int kern_svc(Cpu *c, uint32_t imm) {
         // object leaves it pending. A cancel that wakes this wait (CancelSynchronization wakes it with R_CANCELLED; a
         // signal wakes it with -1 to look again) ends it cancelled, signalled objects or not.
         uint32_t woke = 0;
+        int target = sync_wake_target_on();
+        int put = 0;
         for (;;) {
             if (woke == R_CANCELLED) {
                 t->cancel = 0;
@@ -2188,8 +2222,9 @@ int kern_svc(Cpu *c, uint32_t imm) {
                 break;
             }
             int bad = 0;
+            uintptr_t objs[64];
             for (int i = 0; i < n && idx < 0; i++)
-                if (sig_obj(hs[i], &bad)) idx = i;
+                if (sig_obj(hs[i], &bad, &objs[i])) idx = i;
             if (bad) {
                 r = R_BAD_HANDLE;
                 break;
@@ -2216,14 +2251,31 @@ int kern_svc(Cpu *c, uint32_t imm) {
                 }
                 left = ns - (int64_t)spent;
             }
+            if (n > 0) memcpy(t->w_objs, objs, (size_t)n * sizeof *objs);
+            t->w_nobj = n;
             t->wobj = n ? hs[0] | (uint64_t)n << 32 : 0;
             g_sync_blocks++;
-            woke = block(t, W_SYNC, left);
+            if (target) {
+                // Keep the virtual core released across any re-check loop inside this wait.
+                if (!put) {
+                    t->waker = 0;
+                    core_put(t);
+                    t->nblk++;
+                    put = 1;
+                }
+                acct(t, S_SYNC);
+                t->waker = 0;
+                woke = block_inner(t, W_SYNC, left);
+            } else {
+                woke = block(t, W_SYNC, left);
+            }
             if (woke == R_TIMEOUT) {
                 r = R_TIMEOUT;
                 break;
             }
         }
+        t->w_nobj = 0;
+        if (put) core_take(t);
         unlock();
         x[0] = r;
         x[1] = idx >= 0 ? (uint64_t)idx : 0;
@@ -2234,7 +2286,10 @@ int kern_svc(Cpu *c, uint32_t imm) {
         RtThread *t = h_get((uint32_t)x[0], O_THREAD);
         if (t) {
             t->cancel = 1;
-            if (t->wkind == W_SYNC) wake(t, R_CANCELLED);
+            if (t->wkind == W_SYNC) {
+                t->w_nobj = 0;
+                wake(t, R_CANCELLED);
+            }
         }
         unlock();
         x[0] = t ? R_OK : R_BAD_HANDLE;
@@ -2289,7 +2344,7 @@ void kern_event_signal(uint32_t hw) {
     Event *e = h_peek(hw, O_EVENT_W);
     if (!e) rt_fatal("kern_event_signal: %#x is not a writable event handle", hw);
     e->signaled = 1;
-    wake_sync_waiters();
+    wake_sync_waiters((uintptr_t)e);
     unlock();
 }
 
@@ -2366,7 +2421,7 @@ int kern_signal_bound_system_event(uint64_t ev) {
     Event *e = se_live(ev) ? h_peek(wh, O_EVENT_W) : NULL;
     if (e) {
         e->signaled = 1;
-        wake_sync_waiters();
+        wake_sync_waiters((uintptr_t)e);
     }
     unlock();
     return e != NULL;
