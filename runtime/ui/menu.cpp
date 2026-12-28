@@ -517,7 +517,6 @@ static int fonts_up(float scale) {
         ImFontGlyphRangesBuilder b;
         b.AddText(ui_text_in("en", kCjk[i].name));
         ui_text_visit(kCjk[i].lang, add_row_glyphs, &b);
-        if (!strcmp(kCjk[i].lang, "zh-Hans")) sage_wheel_add_font_glyphs(add_row_glyphs, &b);
         // Text the menu shows that no catalog row holds: a mod's cheat names and its folder name,
         // both read from disk at runtime. Their glyphs would otherwise fall back to the missing-glyph box.
         for (int k = 0; k < cheats_count(); k++)

@@ -13,6 +13,7 @@
 extern "C" {
 #include "fs.h"
 #include "platform/platform.h"
+uint64_t nvn_bl_offset(uint32_t x, uint32_t y, uint32_t z, uint32_t row_bytes, uint32_t rows, unsigned th, unsigned td);
 void tex_bl_copy(uint8_t *bl, uint8_t *lin, size_t pitch, uint32_t row_bytes, uint32_t rows, uint32_t slices,
                  unsigned th, unsigned td, int to_linear);
 void astc_decode_ldr(const uint8_t *blocks, uint32_t width, uint32_t height, uint32_t bw, uint32_t bh, bool srgb,
@@ -163,9 +164,9 @@ void ach_icons_vk_down(void) {
 }
 
 // Decode a TotK .bntx.zs icon into RGBA8 (malloc'd). Supports ASTC 4x4 (0x2d06 / 0x2d01) and RGBA8 (0x0b06 / 0x0b01).
-static uint8_t *decode_bntx_zs(const char *rel, uint32_t *out_w, uint32_t *out_h) {
+uint8_t *romfs_icon_rgba(const char *rel, uint32_t *out_w, uint32_t *out_h) {
     size_t zs_n = 0, raw_n = 0;
-    uint8_t *zs = (uint8_t *)romfs_load(rel, &zs_n, "achievement icon uses fallback");
+    uint8_t *zs = (uint8_t *)romfs_load(rel, &zs_n, "menu icon uses fallback");
     if (!zs) return nullptr;
     uint8_t *raw = (uint8_t *)romfs_zs_unpack(zs, zs_n, 8u << 20, &raw_n);
     free(zs);
@@ -200,6 +201,14 @@ static uint8_t *decode_bntx_zs(const char *rel, uint32_t *out_w, uint32_t *out_h
     }
 
     uint32_t fmt_base = fmt >> 8;
+    // A mod can replace an icon. Verify the tiled extent as well as the declared byte count before deswizzling.
+    uint32_t row_bytes = fmt_base == 0x2d ? ((w + 3) / 4) * 16 : w * 4;
+    uint32_t rows = fmt_base == 0x2d ? (h + 3) / 4 : h;
+    if ((fmt_base != 0x2d && fmt_base != 0x0b) ||
+        nvn_bl_offset(row_bytes - 1, rows - 1, 0, row_bytes, rows, bh_log2, 0) >= img_sz) {
+        free(raw);
+        return nullptr;
+    }
     bool is_srgb = (fmt & 0xff) == 6;
     uint8_t *rgba = (uint8_t *)malloc((size_t)w * (size_t)h * 4);
     if (!rgba) {
@@ -209,25 +218,18 @@ static uint8_t *decode_bntx_zs(const char *rel, uint32_t *out_w, uint32_t *out_h
 
     if (fmt_base == 0x2d) {
         // ASTC 4x4 block-linear -> linear blocks -> RGBA8
-        uint32_t bx = (w + 3) / 4, by = (h + 3) / 4;
-        uint32_t row_bytes = bx * 16;
-        uint8_t *lin = (uint8_t *)malloc((size_t)row_bytes * by);
+        uint8_t *lin = (uint8_t *)malloc((size_t)row_bytes * rows);
         if (!lin) {
             free(rgba);
             free(raw);
             return nullptr;
         }
-        tex_bl_copy(raw + mip0, lin, row_bytes, row_bytes, by, 1, bh_log2, 0, 1);
+        tex_bl_copy(raw + mip0, lin, row_bytes, row_bytes, rows, 1, bh_log2, 0, 1);
         astc_decode_ldr(lin, w, h, 4, 4, is_srgb, rgba);
         free(lin);
-    } else if (fmt_base == 0x0b) {
-        // RGBA8 block-linear -> linear
-        uint32_t row_bytes = w * 4;
-        tex_bl_copy(raw + mip0, rgba, row_bytes, row_bytes, h, 1, bh_log2, 0, 1);
     } else {
-        free(rgba);
-        free(raw);
-        return nullptr;
+        // RGBA8 block-linear -> linear
+        tex_bl_copy(raw + mip0, rgba, row_bytes, row_bytes, h, 1, bh_log2, 0, 1);
     }
     free(raw);
     *out_w = w;
@@ -498,7 +500,7 @@ extern "C" void ach_icon_predecode(const StatsAch *a) {
     plat_mutex_unlock(&g_predecode_lock);
 
     uint32_t w = 0, h = 0;
-    uint8_t *rgba = decode_bntx_zs(path, &w, &h);
+    uint8_t *rgba = romfs_icon_rgba(path, &w, &h);
     if (!rgba) return;
 
     plat_mutex_lock(&g_predecode_lock);
@@ -557,7 +559,7 @@ static ImTextureID get_icon_tex(const char *path) {
     slot.path = path;
     uint32_t w = 0, h = 0;
     uint8_t *rgba = take_predecoded(path, &w, &h);
-    if (!rgba) rgba = decode_bntx_zs(path, &w, &h);
+    if (!rgba) rgba = romfs_icon_rgba(path, &w, &h);
     if (rgba && upload_rgba(rgba, w, h, slot)) {
         slot.state = 1;
     } else {

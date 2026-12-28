@@ -1,5 +1,5 @@
 // The Map-slot badge and expanded sage wheel share a four-column RGBA atlas, one column per D-pad direction.
-// When the local atlas is unavailable, both views draw the sages' initials instead.
+// Both views draw initials until the local or RomFS icons are ready.
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -9,6 +9,7 @@
 #include "imgui.h"
 #include "backends/imgui_impl_vulkan.h"
 
+#include "ach_icon.h"
 #include "sage_wheel.h"
 
 extern "C" {
@@ -40,33 +41,22 @@ static const Rgb kTextBright{236, 242, 236};
 static const Rgb kKeyInk{60, 42, 34};         // the B badge letter on cream
 
 struct SageDef {
-    const char *name_zh, *name_en;     // 丘栗 / Tulin
-    const char *title_zh, *title_en;   // 风之贤者 / Sage of Wind
-    const char *initial_zh, *initial_en;   // fallback medallion letter
+    UiTextId name, title;
     Rgb colour;                        // measured from the v1.4.3 Vow icons
 };
 // Slot order is the D-pad order and the atlas column order: up Tulin/wind, right Riju/lightning, down Yunobo/fire,
 // left Sidon/water.
 static const SageDef kSages[SAGE_COUNT] = {
-    {"丘栗", "Tulin", "风之贤者", "Sage of Wind", "丘", "T", {71, 191, 119}},
-    {"露珠", "Riju", "雷之贤者", "Sage of Lightning", "露", "R", {230, 173, 40}},
-    {"阿沅", "Yunobo", "火之贤者", "Sage of Fire", "阿", "Y", {235, 70, 70}},
-    {"希多", "Sidon", "水之贤者", "Sage of Water", "希", "S", {56, 170, 251}},
+    {UI_SAGE_TULIN, UI_ACH_S_SAGE_WIND, {71, 191, 119}},
+    {UI_SAGE_RIJU, UI_ACH_S_SAGE_LIGHTNING, {230, 173, 40}},
+    {UI_SAGE_YUNOBO, UI_ACH_S_SAGE_FIRE, {235, 70, 70}},
+    {UI_SAGE_SIDON, UI_ACH_S_SAGE_WATER, {56, 170, 251}},
 };
 // Wedge centre angle in degrees in screen space (y down): up -90, right 0, down 90, left 180.
 static const float kDirAngle[SAGE_COUNT] = {-90.0f, 0.0f, 90.0f, 180.0f};
 
 // The atlas has three rows. Only a ready avatar uses the luminous row.
 enum { SAGE_LOCKED = 0, SAGE_UNLOCKED = 1, SAGE_READY = 2 };
-
-// The Chinese copy of the screen. It is not in the menu catalog, so fonts_up has to add its glyphs to the merged
-// system CJK fonts (sage_wheel_add_font_glyphs). Kept in one place so the list and the drawing code stay in step.
-static const char *const kGlyphText[] = {
-    "贤者盟约", "选择方向", "方向键", "发动", "返回", "已选择", "未解锁",
-    "未召唤", "暂不可用", "冷却中", "已就绪", "秒",
-    "尚未获得该贤者的盟约", "丘栗", "露珠", "阿沅", "希多",
-    "风之贤者", "雷之贤者", "火之贤者", "水之贤者", "风 · 雷 · 火 · 水",
-};
 
 // ---- small helpers
 static float clamp01(float v) { return v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v; }
@@ -119,8 +109,17 @@ static float tracked_draw(ImDrawList *dl, ImFont *font, float size, float x, flo
     }
     return x;
 }
-static void tracked_centered(ImDrawList *dl, ImFont *font, float size, float cx, float y, const char *s, ImU32 c, float track) {
+static void tracked_centered(ImDrawList *dl, ImFont *font, float size, float cx, float y, const char *s, ImU32 c,
+                             float track, float max_width = FLT_MAX) {
     float w = tracked_width(font, size, s, track);
+    // Fit longer translations inside the same badge or hub, keeping their vertical centre.
+    if (w > max_width) {
+        float ratio = max_width / w;
+        y += size * (1 - ratio) * 0.5f;
+        size *= ratio;
+        track *= ratio;
+        w = max_width;
+    }
     tracked_draw(dl, font, size, cx - w * 0.5f, y, s, c, track);
 }
 
@@ -159,8 +158,10 @@ static void add_b_badge(ImDrawList *dl, ImFont *font, float cx, float cy, float 
 enum { SAGE_ATLAS_W = 768, SAGE_ATLAS_H = 576, SAGE_ATLAS_CELL = 192, SAGE_ATLAS_COLS = 4, SAGE_ATLAS_ROWS = 3 };
 static const uint32_t kAtlasBytes = (uint32_t)SAGE_ATLAS_W * SAGE_ATLAS_H * 4;
 
-static int g_atlas_missing_logged, g_atlas_bad_logged, g_atlas_tex_logged;
+static int g_atlas_bad_logged, g_atlas_tex_logged;
 static uint64_t g_atlas_retry_ns;
+static PlatThread *g_atlas_worker;
+static uint8_t *g_atlas_result;   // the render thread takes ownership only after joining the worker
 
 static VkDevice g_dev;
 static VkImage g_image;
@@ -169,8 +170,45 @@ static VkImageView g_view;
 static VkSampler g_sampler;
 static VkDescriptorSet g_set;        // the ImTextureID the icons are drawn with
 
-// The atlas lives next to the exe, in the mods folder, or under the profile; a missing file is retried every 3 s so
-// dropping it in while the game runs works, and is logged once.
+// Use the inventory's Vow and Solemn Vow icons, in D-pad order. The locked row shares the Vow silhouette.
+static uint8_t *atlas_from_romfs(void) {
+    static const char *const tribes[] = {"Rito", "Gerudo", "Goron", "Zora"};
+    uint8_t *atlas = (uint8_t *)calloc(1, kAtlasBytes);
+    if (!atlas) return nullptr;
+    for (int col = 0; col < SAGE_ATLAS_COLS; col++) {
+        for (int row = SAGE_UNLOCKED; row <= SAGE_READY; row++) {
+            char path[80];
+            snprintf(path, sizeof path, "UI/Tex/Icon/Obj_SageSoul%s_%s.bntx.zs", row == SAGE_READY ? "Plus" : "", tribes[col]);
+            uint32_t w, h;
+            uint8_t *icon = romfs_icon_rgba(path, &w, &h);
+            if (!icon) {
+                free(atlas);
+                return nullptr;
+            }
+            // Keep the native 144 px emblems at full resolution and fit larger texture packs into the same cells.
+            const unsigned size = 144, pad = (SAGE_ATLAS_CELL - size) / 2;
+            for (unsigned y = 0; y < size; y++) {
+                size_t offset = (y + pad) * SAGE_ATLAS_W + col * SAGE_ATLAS_CELL + pad;
+                uint8_t *locked = atlas + 4 * offset;
+                uint8_t *dest = locked + 4 * row * SAGE_ATLAS_CELL * SAGE_ATLAS_W;
+                const uint8_t *src = icon + 4 * (y * h / size) * w;
+                for (unsigned x = 0; x < size; x++) {
+                    const uint8_t *pixel = src + 4 * (x * w / size);
+                    memcpy(dest + 4 * x, pixel, 4);
+                    if (row == SAGE_UNLOCKED) {
+                        int grey = (77 * pixel[0] + 150 * pixel[1] + 29 * pixel[2]) / 256;
+                        memset(locked + 4 * x, grey, 3);
+                        locked[4 * x + 3] = pixel[3] * 5 / 8;
+                    }
+                }
+            }
+            free(icon);
+        }
+    }
+    return atlas;
+}
+
+// A custom atlas takes precedence over the emblems in the player's RomFS.
 static uint8_t *atlas_load_cpu(void) {
     char paths[3][PLAT_PATH_MAX + 80];
     int n = 0;
@@ -186,30 +224,29 @@ static uint8_t *atlas_load_cpu(void) {
     const RtConfig *cfg = rt_config();
     if (cfg && cfg->profile && cfg->profile[0] && n < 3)
         snprintf(paths[n++], sizeof paths[0], "%s/sage_wheel/sage_icons_atlas.rgba", cfg->profile);
-    int bad = 0;
     for (int i = 0; i < n; i++) {
         uint64_t size = 0;
         uint8_t *data = plat_file_read(paths[i], &size);
         if (!data) continue;
         if (size != kAtlasBytes) {
             if (!g_atlas_bad_logged) {
-                rt_log("sage: icon atlas %s is %llu bytes, expected %u (768x576 RGBA8); drawing vector emblems", paths[i],
+                rt_log("sage: icon atlas %s is %llu bytes, expected %u (768x576 RGBA8); skipping", paths[i],
                        (unsigned long long)size, kAtlasBytes);
                 g_atlas_bad_logged = 1;
             }
             free(data);
-            bad = 1;
             continue;
         }
         rt_log("sage: icon atlas loaded from %s (%dx%d RGBA8, straight alpha)", paths[i], SAGE_ATLAS_W, SAGE_ATLAS_H);
         return data;
     }
-    if (!bad && !g_atlas_missing_logged) {
-        rt_log("sage: icon atlas missing (looked in <exe>/sage_wheel/, <exe>/mods/Sage Covenant Wheel/sage_wheel/ and "
-               "<profile>/sage_wheel/); drawing vector emblems");
-        g_atlas_missing_logged = 1;
-    }
-    return NULL;
+    uint8_t *atlas = atlas_from_romfs();
+    rt_log("sage: %s", atlas ? "loaded Vow icons from RomFS" : "icons unavailable; drawing vector emblems");
+    return atlas;
+}
+
+static void atlas_load_worker(void *) {
+    g_atlas_result = atlas_load_cpu();
 }
 
 static uint32_t memory_type_index(const VkPhysicalDeviceMemoryProperties *mp, uint32_t bits, VkMemoryPropertyFlags want) {
@@ -415,6 +452,12 @@ static int atlas_texture_up(const MenuTarget *t, const uint8_t *pixels) {
 }
 
 extern "C" void sage_wheel_vk_reset(void) {
+    if (g_atlas_worker) {
+        plat_thread_join(g_atlas_worker);
+        g_atlas_worker = nullptr;
+        free(g_atlas_result);
+        g_atlas_result = nullptr;
+    }
     if (g_set) {
         ImGui_ImplVulkan_RemoveTexture(g_set);
         g_set = VK_NULL_HANDLE;
@@ -439,11 +482,6 @@ extern "C" void sage_wheel_vk_reset(void) {
     g_atlas_retry_ns = 0;   // the next back end gets another try at once
 }
 
-extern "C" void sage_wheel_add_font_glyphs(void (*add)(void *ctx, const char *text), void *ctx) {
-    if (!add) return;
-    for (const char *s : kGlyphText) add(ctx, s);
-}
-
 // ---- drawing
 // Scaled geometry and shared state of one frame. R/r/hub and all sizes below are already multiplied by the current
 // scale (including the opening animation).
@@ -453,7 +491,7 @@ struct Ui {
     float scale, cx, cy;
     float R, r, hub;
     float screen_w, screen_h;
-    bool zh;
+    bool cjk;
     bool atlas;
     ImTextureID atlas_tex;
     int flash;                      // the sage whose direction was just pressed, -1 none
@@ -466,12 +504,11 @@ static int atlas_row(const SageSlotState &s) {
     return s.summoned && s.ready && !cooling(s) ? SAGE_READY : SAGE_UNLOCKED;
 }
 
-static const char *status_label(const SageSlotState &s, bool zh) {
-    if (!s.unlocked) return zh ? "未解锁" : "Locked";
-    if (!s.summoned) return zh ? "未召唤" : "Dismissed";
-    if (cooling(s)) return zh ? "冷却中" : "Cooling down";
-    if (!s.ready) return zh ? "暂不可用" : "Unavailable";
-    return zh ? "已就绪" : "Ready";
+static const char *status_label(const SageSlotState &s) {
+    if (!s.unlocked) return menu_text(UI_SAGE_LOCKED);
+    if (!s.summoned) return menu_text(UI_SAGE_DISMISSED);
+    if (cooling(s)) return menu_text(UI_SAGE_COOLDOWN);
+    return menu_text(s.ready ? UI_SAGE_READY : UI_SAGE_UNAVAILABLE);
 }
 
 // Full-screen ink veil. The frozen native wheel sits around the screen centre (radius about 0.22 H at y == 0.39 H,
@@ -583,11 +620,12 @@ static void add_fallback_emblem(const Ui &u, int i, int state, float x, float y,
         float halo = 0.55f + 0.35f * pulse;
         dl->AddCircle(ImVec2(x, y), rad * 1.18f, col(kGoldBright, halo, fade), 56, fmaxf(1.0f, cell * 0.011f));
     }
-    const char *txt = u.zh ? kSages[i].initial_zh : kSages[i].initial_en;
+    const char *txt = menu_text(kSages[i].name);
+    const char *end = txt + utf8_len(txt);
     float fs = cell * 0.44f;
-    ImVec2 sz = u.font->CalcTextSizeA(fs, FLT_MAX, 0.0f, txt);
+    ImVec2 sz = u.font->CalcTextSizeA(fs, FLT_MAX, 0.0f, txt, end);
     ImU32 tc = state == SAGE_LOCKED ? col(kSlateText, 0.95f, fade) : col(kCream, 0.96f, fade);
-    dl->AddText(u.font, fs, ImVec2(x - sz.x * 0.5f, y - sz.y * 0.5f), tc, txt);
+    dl->AddText(u.font, fs, ImVec2(x - sz.x * 0.5f, y - sz.y * 0.5f), tc, txt, end);
 }
 
 // One wedge: glow, radial fill, rims and ornament arcs, halo rings and the atlas cell (or the vector medallion).
@@ -696,8 +734,8 @@ static void draw_wedge(const Ui &u, int i, float fade, float pulse, bool compact
     }
     if (timer) {
         char seconds[24];
-        snprintf(seconds, sizeof seconds, u.zh ? "%.0f 秒" : "%.0fs", ceilf(slot.cooldown));
-        tracked_centered(dl, u.font, 36.0f * sc, ix, cy + 30.0f * sc, seconds, col(kCooldownText, 1, fade), 0);
+        snprintf(seconds, sizeof seconds, menu_text(UI_SAGE_SECONDS), ceilf(slot.cooldown));
+        tracked_centered(dl, u.font, 36.0f * sc, ix, cy + 30.0f * sc, seconds, col(kCooldownText, 1, fade), 0, 126 * sc);
     }
 }
 
@@ -720,40 +758,40 @@ static void draw_hub(const Ui &u, float fade) {
     float tag_fs, tag_tr, name_fs, name_tr, title_fs, title_tr;
     Rgb name_rgb, title_rgb;
     if (target) {
-        tag = state == SAGE_READY ? (u.zh ? "已选择" : "SELECTED") : status_label(u.slot[u.flash], u.zh);
-        name = u.zh ? kSages[u.flash].name_zh : kSages[u.flash].name_en;
+        tag = state == SAGE_READY ? menu_text(UI_SAGE_SELECTED) : status_label(u.slot[u.flash]);
+        name = menu_text(kSages[u.flash].name);
         if (locked) {
-            title = u.zh ? "尚未获得该贤者的盟约" : "Vow not yet obtained";
-            title_fs = (u.zh ? 13.5f : 13.0f) * sc;
-            title_tr = (u.zh ? 0.8f : 0.4f) * sc;
+            title = menu_text(UI_SAGE_NO_VOW);
+            title_fs = (u.cjk ? 13.5f : 13.0f) * sc;
+            title_tr = (u.cjk ? 0.8f : 0.4f) * sc;
         } else {
-            title = u.zh ? kSages[u.flash].title_zh : kSages[u.flash].title_en;
-            title_fs = (u.zh ? 17.4f : 14.0f) * sc;
-            title_tr = (u.zh ? 2.64f : 1.6f) * sc;
+            title = menu_text(kSages[u.flash].title);
+            title_fs = (u.cjk ? 17.4f : 14.0f) * sc;
+            title_tr = (u.cjk ? 2.64f : 1.6f) * sc;
         }
-        name_fs = (u.zh ? 39.6f : 34.0f) * sc;
-        name_tr = (u.zh ? 3.6f : 1.2f) * sc;
+        name_fs = (u.cjk ? 39.6f : 34.0f) * sc;
+        name_tr = (u.cjk ? 3.6f : 1.2f) * sc;
         name_rgb = locked ? kSlateText : kCream;
         title_rgb = locked ? kSlateText : mix(kGold, kCream, 0.45f);
     } else {
-        tag = u.zh ? "贤者盟约" : "SAGE COVENANT";
-        name = u.zh ? "选择方向" : "Choose a direction";
-        title = u.zh ? "风 · 雷 · 火 · 水" : "D-PAD TO CAST";
-        name_fs = (u.zh ? 32.0f : 20.0f) * sc;
-        name_tr = (u.zh ? 3.0f : 0.4f) * sc;
-        title_fs = (u.zh ? 17.4f : 13.0f) * sc;
-        title_tr = (u.zh ? 2.64f : 2.2f) * sc;
+        tag = menu_text(UI_SAGE_TITLE);
+        name = menu_text(UI_SAGE_CHOOSE);
+        title = menu_text(UI_SAGE_HINT);
+        name_fs = (u.cjk ? 32.0f : 20.0f) * sc;
+        name_tr = (u.cjk ? 3.0f : 0.4f) * sc;
+        title_fs = (u.cjk ? 17.4f : 13.0f) * sc;
+        title_tr = (u.cjk ? 2.64f : 2.2f) * sc;
         name_rgb = kCream;
         title_rgb = mix(kGold, kCream, 0.45f);
     }
-    tag_fs = (u.zh ? 15.0f : 12.0f) * sc;
-    tag_tr = (u.zh ? 2.4f : 2.8f) * sc;
+    tag_fs = (u.cjk ? 15.0f : 12.0f) * sc;
+    tag_tr = (u.cjk ? 2.4f : 2.8f) * sc;
 
-    tracked_centered(dl, u.font, tag_fs, hx, hy - 69.6f * sc, tag, col(locked ? kSlateText : kGoldBright, 0.92f, fade), tag_tr);
+    tracked_centered(dl, u.font, tag_fs, hx, hy - 69.6f * sc, tag, col(locked ? kSlateText : kGoldBright, 0.92f, fade), tag_tr, 144 * sc);
     dl->AddLine(ImVec2(hx - 31.2f * sc, hy - 40.8f * sc), ImVec2(hx + 31.2f * sc, hy - 40.8f * sc),
                 col(colour, locked ? 0.5f : 0.75f, fade), fmaxf(1.0f, 1.68f * sc));
-    tracked_centered(dl, u.font, name_fs, hx, hy - 32.4f * sc, name, col(name_rgb, 1.0f, fade), name_tr);
-    tracked_centered(dl, u.font, title_fs, hx, hy + 26.4f * sc, title, col(title_rgb, 0.92f, fade), title_tr);
+    tracked_centered(dl, u.font, name_fs, hx, hy - 32.4f * sc, name, col(name_rgb, 1.0f, fade), name_tr, 186 * sc);
+    tracked_centered(dl, u.font, title_fs, hx, hy + 26.4f * sc, title, col(title_rgb, 0.92f, fade), title_tr, 166 * sc);
     for (int i = 0; i < SAGE_COUNT; i++) {
         float x = hx + ((float)i - 1.5f) * 15.6f * sc;
         float r = 3.12f * sc;
@@ -766,20 +804,22 @@ static void draw_hub(const Ui &u, float fade) {
 static void draw_captions(const Ui &u, float fade) {
     ImDrawList *dl = u.dl;
     const float sc = u.scale;
-    const float name_fs = 34.8f * sc, name_tr = 2.4f * sc;
-    const float sub_fs = (u.zh ? 23.0f : 21.0f) * sc, sub_tr = (u.zh ? 1.8f : 0.5f) * sc;
+    const float sub_fs = (u.cjk ? 23.0f : 21.0f) * sc, sub_tr = (u.cjk ? 1.8f : 0.5f) * sc;
     const float arrow_s = 9.0f * sc, gap = 10.8f * sc;
     const float deg = 3.14159265358979323846f / 180.0f;
     for (int i = 0; i < SAGE_COUNT; i++) {
         const SageSlotState &slot = u.slot[i];
         const bool locked = !slot.unlocked;
         const Rgb colour = kSages[i].colour;
-        const char *name = u.zh ? kSages[i].name_zh : kSages[i].name_en;
-        const char *status = status_label(slot, u.zh);
+        const char *name = menu_text(kSages[i].name);
+        const char *status = status_label(slot);
         const float a = kDirAngle[i] * deg;
         const float r_cap = u.R + ((i == 0 || i == 2) ? 55.0f : 91.0f) * sc;
         const float cxp = u.cx + cosf(a) * r_cap, cyp = u.cy + sinf(a) * r_cap;
-        const float name_w = tracked_width(u.font, name_fs, name, name_tr);
+        const float width = tracked_width(u.font, 34.8f * sc, name, 2.4f * sc);
+        const float fit = fminf(1.0f, 138 * sc / width);
+        const float name_fs = 34.8f * sc * fit, name_tr = 2.4f * sc * fit;
+        const float name_w = width * fit;
         const float total = arrow_s * 2.0f + gap + name_w;
         const ImU32 name_col = col(locked ? kSlateText : kTextBright, 1.0f, fade);
         Rgb status_colour = kSlateText;
@@ -788,24 +828,20 @@ static void draw_captions(const Ui &u, float fade) {
         const ImU32 arrow_col = col(locked ? kSlate : colour, 0.94f, fade);
         const float x0 = cxp - total * 0.5f;
         add_arrow(dl, x0 + arrow_s, cyp - 17.0f * sc, i, arrow_s, arrow_col);
-        tracked_draw(dl, u.font, name_fs, x0 + arrow_s * 2.0f + gap, cyp - 34.8f * sc, name, name_col, name_tr);
-        tracked_centered(dl, u.font, sub_fs, cxp, cyp + 9.0f * sc, status, col(status_colour, 1, fade), sub_tr);
+        tracked_draw(dl, u.font, name_fs, x0 + arrow_s * 2.0f + gap,
+                     cyp - 17.4f * sc - name_fs * 0.5f, name, name_col, name_tr);
+        tracked_centered(dl, u.font, sub_fs, cxp, cyp + 9.0f * sc, status, col(status_colour, 1, fade), sub_tr, 162 * sc);
     }
 }
 
-// The editorial header: the title, its small Latin subtitle and a gold rule with a centre diamond. Kept compact at
+// The editorial header: the title, its subtitle and a gold rule with a centre diamond. Kept compact at
 // the top so the up caption of the centred wheel clears it at every height.
 static void draw_header(const Ui &u, float scale, float fade) {
     ImDrawList *dl = u.dl;
-    if (u.zh) {
-        tracked_centered(dl, u.font, 60.0f * scale, u.cx, 12.0f * scale, "贤者盟约", col(kCream, 0.97f, fade), 14.0f * scale);
-        tracked_centered(dl, u.font, 13.5f * scale, u.cx, 68.0f * scale, "SAGE COVENANT", col(mix(kGold, kCream, 0.35f), 0.92f, fade),
-                         6.4f * scale);
-    } else {
-        tracked_centered(dl, u.font, 42.0f * scale, u.cx, 20.0f * scale, "SAGE COVENANT", col(kCream, 0.97f, fade), 8.0f * scale);
-        tracked_centered(dl, u.font, 13.0f * scale, u.cx, 72.0f * scale, "FOUR SAGES · FOUR VOWS",
-                         col(mix(kGold, kCream, 0.35f), 0.92f, fade), 5.0f * scale);
-    }
+    tracked_centered(dl, u.font, (u.cjk ? 60 : 42) * scale, u.cx, (u.cjk ? 12 : 20) * scale,
+                     menu_text(UI_SAGE_TITLE), col(kCream, 0.97f, fade), (u.cjk ? 14 : 8) * scale, 770 * scale);
+    tracked_centered(dl, u.font, 13.5f * scale, u.cx, (u.cjk ? 68 : 72) * scale, menu_text(UI_SAGE_SUBTITLE),
+                     col(mix(kGold, kCream, 0.35f), 0.92f, fade), (u.cjk ? 6.4f : 5.0f) * scale, 470 * scale);
     const float ry = 94.0f * scale, near_x = 52.0f * scale, far_x = 240.0f * scale;
     dl->AddLine(ImVec2(u.cx - far_x, ry), ImVec2(u.cx - near_x, ry), col(kGold, 0.37f, fade), fmaxf(1.0f, 1.0f * scale));
     dl->AddLine(ImVec2(u.cx + near_x, ry), ImVec2(u.cx + far_x, ry), col(kGold, 0.37f, fade), fmaxf(1.0f, 1.0f * scale));
@@ -819,15 +855,13 @@ static void draw_prompts(const Ui &u, float scale, float fade) {
     ImDrawList *dl = u.dl;
     ImFont *font = u.font;
     const float fs = 22.0f * scale, tr = 1.8f * scale;
-    const char *a = u.zh ? "方向键" : "D-pad:";
-    const char *b = u.zh ? "发动" : "cast";
-    const char *c = u.zh ? "返回" : "back";
-    const char *colon = u.zh ? "" : ":";   // "D-pad: cast · B: back" with the B drawn as its button badge
+    const char *a = menu_text(UI_SAGE_DPAD);
+    const char *b = menu_text(UI_SAGE_CAST);
+    const char *c = menu_text(UI_SAGE_BACK);
     const float w_dpad = 40.8f * scale, w_badge = 36.0f * scale;
     const float gap = 10.8f * scale, gap2 = 9.6f * scale, big = 57.6f * scale;
     const float wa = tracked_width(font, fs, a, tr), wb = tracked_width(font, fs, b, tr), wc = tracked_width(font, fs, c, tr);
-    const float w_colon = tracked_width(font, fs, colon, 0.0f);
-    const float total = w_dpad + gap + wa + gap2 + wb + big + w_badge + w_colon + gap2 + wc;
+    const float total = w_dpad + gap + wa + gap2 + wb + big + w_badge + gap2 + wc;
     const float y = 1018.0f * scale;
     float x = u.cx - total * 0.5f;
     add_dpad(dl, x + w_dpad * 0.5f, y + 15.6f * scale, 12.6f * scale, col(kGold, 0.96f, fade), col(kInk, 0.96f, fade));
@@ -839,9 +873,7 @@ static void draw_prompts(const Ui &u, float scale, float fade) {
     tracked_centered(dl, font, fs, x, y, "·", col(kGold, 0.55f, fade), 0.0f);
     x += big * 0.5f;
     add_b_badge(dl, font, x + w_badge * 0.5f, y + 16.8f * scale, 15.6f * scale, col(kCream, 0.99f, fade), col(kKeyInk, 1.0f, fade));
-    x += w_badge;
-    if (*colon) tracked_draw(dl, font, fs, x, y, colon, col(kCream, 0.98f, fade), 0.0f);
-    x += w_colon + gap2;
+    x += w_badge + gap2;
     tracked_draw(dl, font, fs, x, y, c, col(kCream, 0.98f, fade), tr);
 }
 
@@ -865,11 +897,11 @@ static void draw_badge(Ui u, const MenuTarget *t, bool selected) {
     if (!selected) return;
 
     const float cx = t->width * 0.5f, cy = t->height * 0.5f + 201.0f * sy;
-    const float half = (u.zh ? 98.0f : 135.0f) * sy;
+    const float half = (u.cjk ? 98.0f : 135.0f) * sy;
     u.dl->AddRectFilled(ImVec2(cx - half, cy - 22 * sy), ImVec2(cx + half, cy + 22 * sy),
                         col(kInk, 1, 1), 22 * sy);
-    tracked_centered(u.dl, u.font, 30 * sy, cx, cy - 15 * sy, u.zh ? "贤者盟约" : "Sage Covenant",
-                     col(kCream, 1, 1), 2 * sy);
+    tracked_centered(u.dl, u.font, 30 * sy, cx, cy - 15 * sy, menu_text(UI_SAGE_TITLE),
+                     col(kCream, 1, 1), 2 * sy, 2 * half - 26 * sy);
 }
 
 extern "C" void sage_wheel_frame(const MenuTarget *t) {
@@ -879,11 +911,15 @@ extern "C" void sage_wheel_frame(const MenuTarget *t) {
     if (!expanded && !badge) return;
     const float scale = fminf(t->height / 1080.0f, t->width / 1100.0f);
 
-    if (!g_set && plat_now_ns() >= g_atlas_retry_ns) {
-        uint8_t *pixels = atlas_load_cpu();
-        if (!pixels) g_atlas_retry_ns = plat_now_ns() + 3000000000ull;
-        else if (!atlas_texture_up(t, pixels)) g_atlas_retry_ns = plat_now_ns() + 5000000000ull;
-        free(pixels);
+    // File access and ASTC decoding run off the render thread. Missing icons fall back until a backend reset.
+    if (g_atlas_worker && plat_thread_join_ns(g_atlas_worker, 0)) {
+        g_atlas_worker = nullptr;
+        if (g_atlas_result && !atlas_texture_up(t, g_atlas_result)) g_atlas_retry_ns = plat_now_ns() + 5000000000ull;
+        free(g_atlas_result);
+        g_atlas_result = nullptr;
+    } else if (!g_set && !g_atlas_worker && plat_now_ns() >= g_atlas_retry_ns) {
+        g_atlas_retry_ns = UINT64_MAX;
+        g_atlas_worker = plat_thread_new(atlas_load_worker, nullptr, "sage icons");
     }
 
     // Opening: 120 ms ease-out scale 0.94 -> 1.0 and alpha 0 -> 1; the captions, hub, title and hints follow 40 ms
@@ -908,7 +944,7 @@ extern "C" void sage_wheel_frame(const MenuTarget *t) {
     u.screen_w = (float)t->width;
     u.screen_h = (float)t->height;
     const char *lang = menu_text_lang();
-    u.zh = lang && lang[0] == 'z' && lang[1] == 'h';
+    u.cjk = !strcmp(lang, "zh-Hans") || !strcmp(lang, "ja") || !strcmp(lang, "ko");
     u.atlas = g_set != VK_NULL_HANDLE;
     u.atlas_tex = (ImTextureID)(uintptr_t)g_set;
     const int dir = sage_covenant_ui_dir();
