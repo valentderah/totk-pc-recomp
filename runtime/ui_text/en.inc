@@ -933,6 +933,7 @@
     [UI_MENU_ADDR_REPORT_DESC] = "Track GPU buffer addresses to diagnose device-lost (-4) crashes. May slightly slow recording on some drivers.",
     [UI_LW_REPORT] = "Save report (.zip)",
     [UI_LW_REPORT_SAVED] = "Report saved",
+    [UI_LW_OLD_ADRENO_DRIVER] = "The graphics driver of this Snapdragon PC is too old: the picture can be wrong and the screen can freeze. Install Qualcomm's graphics driver 31.0.121.0 or newer.\n\nSet adreno_driver_warning = 0 in totk.ini to hide this message.",
     [UI_MENU_BUG_REPORT] = "Save bug report (.zip)",
     [UI_MENU_BUG_REPORT_DESC] = "Packages the log, totk.ini, version, hardware, and mod names into logs/ without saves, keys, or game files. Paths with your username are redacted.",
     [UI_MENU_BUG_REPORT_DONE] = "Saved",

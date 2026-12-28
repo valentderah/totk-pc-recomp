@@ -1005,6 +1005,7 @@
     [UI_MENU_ADDR_REPORT_DESC] = "跟踪 GPU 缓冲区地址以排查 device lost (-4) 崩溃。",
     [UI_LW_REPORT] = "保存报告 (.zip)",
     [UI_LW_REPORT_SAVED] = "已保存报告",
+    [UI_LW_OLD_ADRENO_DRIVER] = "这台 Snapdragon 电脑的显卡驱动过旧：画面可能出错，屏幕可能卡死。请安装 Qualcomm 显卡驱动 31.0.121.0 或更新版本。\n\n如需隐藏此提示，请在 totk.ini 中设置 adreno_driver_warning = 0。",
     [UI_MENU_BUG_REPORT] = "保存错误报告 (.zip)",
     [UI_MENU_BUG_REPORT_DESC] = "将日志、totk.ini、版本、硬件和模组名称打包到 logs/（不含存档、密钥或游戏文件）。",
     [UI_MENU_BUG_REPORT_DONE] = "已保存",

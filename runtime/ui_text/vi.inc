@@ -901,6 +901,7 @@
     [UI_MENU_ADDR_REPORT_DESC] = "Theo dõi địa chỉ bộ đệm GPU để chẩn đoán lỗi device lost (-4).",
     [UI_LW_REPORT] = "Lưu báo cáo (.zip)",
     [UI_LW_REPORT_SAVED] = "Đã lưu",
+    [UI_LW_OLD_ADRENO_DRIVER] = "Trình điều khiển đồ họa của máy Snapdragon này quá cũ: hình ảnh có thể bị lỗi và màn hình có thể bị treo. Hãy cài trình điều khiển đồ họa Qualcomm 31.0.121.0 trở lên.\n\nĐể ẩn thông báo này, đặt adreno_driver_warning = 0 trong totk.ini.",
     [UI_MENU_BUG_REPORT] = "Lưu báo cáo lỗi (.zip)",
     [UI_MENU_BUG_REPORT_DESC] = "Đóng gói log, totk.ini, phiên bản, phần cứng và tên mod vào logs/ (không gồm save hoặc key).",
     [UI_MENU_BUG_REPORT_DONE] = "Đã lưu",

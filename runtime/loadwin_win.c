@@ -824,6 +824,12 @@ void lw_wsys_wait_closed(void) { plat_event_wait(&G.gone); }
 
 int lw_wsys_on_panel_thread(void) { return GetCurrentThreadId() == G.thread_id; }
 
+void lw_wsys_warn(const char *text) {
+    wchar_t w[1024];
+    if (!MultiByteToWideChar(CP_UTF8, 0, text, -1, w, (int)(sizeof w / sizeof *w))) return;
+    MessageBoxW(NULL, w, L"TotK Recomp", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST);
+}
+
 // A console that only this process uses was made for it by Windows (a start from Explorer or a shortcut): leaving it
 // closes its window, in conhost and in Windows Terminal alike. A console shared with a shell stays.
 // totk.manifest's consoleAllocationPolicy leaves a run started without a console (Explorer, a shortcut, a frontend)
