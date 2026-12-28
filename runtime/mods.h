@@ -57,8 +57,8 @@ typedef struct {
     // sets[] whose init runs at start (plugin_init.c); a refused one is a code module it cannot run (code).
     int nplugins, plugin_hooks;             // built plugins and their hooks
     uint32_t plugin_keys[4], plugin_contents[4];   // their file and content hashes, for plugins.stale
-    char plugin_file[64];                   // the first plugin's file name
-    char plugin_note[256];                  // why the build refused a plugin ("" none)
+    char plugin_file[64];                   // file name of the plugin that plugin_note describes
+    char plugin_note[256];                  // first nonempty reason the build gave for refusing a plugin ("" none)
     char plugin_off[256];                   // why its plugin stays off this run: its start differed from the build
 } ModInfo;
 

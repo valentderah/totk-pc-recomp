@@ -230,23 +230,26 @@ static void probe_plugins(const char *root) {
     static const char *const table[] = {"fps60", names[1], names[2], names[3]};
     set_name(names[1], sizeof names[1], "P/exefs/subsdk9");
     set_name(names[2], sizeof names[2], q);
-    set_name(names[3], sizeof names[3], "T/exefs/subsdk9");
     char status[256], plugins[512];
     snprintf(status, sizeof status, "%08X\t%08X\tcode\t-\t\n", fnv(q, strlen(q)), fnv("probe", 5));
-    snprintf(plugins, sizeof plugins, "%08X\t%08X\tplugin\tfps60\tplugin0, 7 hooks\n"
-             "%08X\t%08X\tunsupported\t-\tthe code its hooks reach has svc 0x40\n"
-             "%08X\t%08X\tplugin\t-\tplugin1, 2 hooks\n"
-             "%08X\t%08X\tunsupported\t-\tthe run was refused: svc 0x1 at plugin2+0x50a0\n", fnv("P/exefs/subsdk9", 15),
-             fnv("probe", 5), fnv("S/exefs/subsdk9", 15), fnv("probe", 5), fnv("T/exefs/subsdk9", 15), fnv("probe", 5),
-             fnv("T/exefs/subsdk8", 15), fnv("probe", 5));
     static const int16_t s0[] = {1, 2};
     static const RtPatchPick picks[] = {{"main", 0x100, s0, 2}};
     mods_probe_cache(status, "");
-    mods_probe_plugins(plugins, "");
     cfg_set("TOTK_MODS_DIR", root);
     cfg_set("TOTK_MODS_DISABLED", "");
     cfg_set("TOTK_MODS_NO_CODE", "");
     for (int round = 0; round < 2; round++) {
+        // Swap which file was refused so the check does not depend on directory order.
+        const char *built = round ? "T/exefs/subsdk9" : "T/exefs/subsdk8";
+        const char *refused = round ? "T/exefs/subsdk8" : "T/exefs/subsdk9";
+        set_name(names[3], sizeof names[3], built);
+        snprintf(plugins, sizeof plugins, "%08X\t%08X\tplugin\tfps60\tplugin0, 7 hooks\n"
+                 "%08X\t%08X\tunsupported\t-\tthe code its hooks reach has svc 0x40\n"
+                 "%08X\t%08X\tplugin\t-\tplugin1, 2 hooks\n"
+                 "%08X\t%08X\tunsupported\t-\tthe run was refused: svc 0x1 at plugin2+0x50a0\n", fnv("P/exefs/subsdk9", 15),
+                 fnv("probe", 5), fnv("S/exefs/subsdk9", 15), fnv("probe", 5), fnv(built, strlen(built)), fnv("probe", 5),
+                 fnv(refused, strlen(refused)), fnv("probe", 5));
+        mods_probe_plugins(plugins, "");
         cfg_set("TOTK_MODS_ORDER", round ? "Q|P" : "P|Q");
         mods_rescan();
         mods_scan();
@@ -259,6 +262,7 @@ static void probe_plugins(const char *root) {
         if (!pm || !qm || !rm || !sm || !tm) break;
         CHECK(pm->problem == MOD_OK && pm->nsets == 1 && pm->nplugins == 1 && pm->plugin_hooks == 7 && !pm->code[0] &&
                   EQ(pm->overrides, "fps60"), "a built plugin: its set, its hooks, the built-in set it replaces");
+        CHECK(!pm->plugin_file[0] && !pm->plugin_note[0], "a built plugin supplies no refusal name or reason");
         CHECK(rt_patch_enabled(1) && !rt_patch_enabled(0), "the plugin's set on, the built-in set it replaces off");
         CHECK(rt_patch_pick_winner(0) == (round ? 1 : 0), round ? "Q above P: Q's patch runs at their site"
                                                                 : "P above Q: P's plugin hook runs at their site");
@@ -266,11 +270,14 @@ static void probe_plugins(const char *root) {
                   mods_conflict_at(0)->winner == (round ? qm : pm)->id,
               "the conflict table: a plugin site against a patch file goes by the order");
         CHECK(rm->problem == MOD_EXEFS_LATER && rm->pending == 1, "a plugin the build lacks waits for the rebuild");
-        CHECK(sm->problem == MOD_PLUGIN && EQ(sm->code, "subsdk9") && strstr(sm->plugin_note, "svc 0x40"),
+        CHECK(sm->problem == MOD_PLUGIN && EQ(sm->code, "subsdk9") && EQ(sm->plugin_file, "subsdk9") &&
+                  strstr(sm->plugin_note, "svc 0x40"),
               "a refused plugin keeps its mod off and says why");
-        CHECK(tm->problem == MOD_PLUGIN && tm->nplugins == 1 && tm->plugin_hooks == 2 && EQ(tm->code, "subsdk8") &&
-                  strstr(tm->plugin_note, "svc 0x1") && !rt_patch_enabled(3),
-              "a built plugin beside a refused one: the mod off, the refused one's reason on its row");
+        CHECK(tm->problem == MOD_PLUGIN && tm->nplugins == 1 && tm->plugin_hooks == 2 &&
+                  EQ(tm->code, round ? "subsdk8" : "subsdk9") && !rt_patch_enabled(3),
+              "a built plugin beside a refused one: the mod stays off");
+        CHECK(EQ(tm->plugin_file, tm->code) && strstr(tm->plugin_note, "svc 0x1"),
+              "the Mods tab pairs the refused plugin's file name with its reason");
     }
     // P above Q, then P's start differs from the build
     cfg_set("TOTK_MODS_ORDER", "P|Q");
