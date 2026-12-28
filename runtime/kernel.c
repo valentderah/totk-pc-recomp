@@ -2258,6 +2258,7 @@ int kern_svc(Cpu *c, uint32_t imm) {
             if (target) {
                 // Keep the virtual core released across any re-check loop inside this wait.
                 if (!put) {
+                    t->waker = 0;
                     core_put(t);
                     t->nblk++;
                     put = 1;
