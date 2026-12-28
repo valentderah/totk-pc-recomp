@@ -273,6 +273,9 @@ static void probe_oe(void) {
         {NULL, "en-GB-u-ca-gregory", "en-GB"}, {NULL, "fr-FR-u-ca-gregory", "fr"},
         {NULL, "es-ES-u-nu-latn", "es"}, {NULL, "zh-CN-x-tw", "zh-Hans"},
         {NULL, "zh-CN-x-hant", "zh-Hans"}, {"ja", "zh-Hans-TW", "ja"},
+        {NULL, "fr_CA.UTF-8", "fr-CA"}, {NULL, "en_GB.UTF-8", "en-GB"},
+        {NULL, "zh_TW.UTF-8", "zh-Hant"}, {NULL, "es_MX@latin", "es-419"},
+        {NULL, "de.UTF-8", "de"}, {NULL, "zh_Hans_TW.UTF-8", "zh-Hans"},
         {NULL, "pt-BR", br}, {NULL, "pt_BR.UTF-8", br}, {NULL, "pt-PT", br}, {NULL, "pt", br}, {"pt-BR", NULL, br}};
     int bad = 0;
     char *settings_code = guest_alloc(8);
