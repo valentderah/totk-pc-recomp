@@ -41,6 +41,7 @@ static const char *const known[] = {
     "AB_ORDER",
     "ADDR_REPORT",
     "ADRENO_TERRAIN",
+    "AIM_YAW_FIX",
     "AI_TURN_FIX",
     "AMIIBO_DIR",
     "ANISO",
@@ -964,6 +965,7 @@ static const CfgMeta metas[] = {
     // crash guards: code patch sets (recomp/patches-v*.txt) over game reads that crash on stale data
     {"OPTREF_GUARD", "1", "0|1", RESTART},
     {"ABILITY_GUARD", "1", "0|1", RESTART},
+    {"AIM_YAW_FIX", "1", "0|1", RESTART},
     {"REPORT_GUARD", "1", "0|1", RESTART},
     {"AUTOBUILD_GUARD", "1", "0|1", RESTART},
     {"DESTRUCT_GUARD", "1", "0|1", RESTART},
