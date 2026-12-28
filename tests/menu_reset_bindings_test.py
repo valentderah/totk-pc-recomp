@@ -25,7 +25,7 @@ def main():
 
     menu = (source / "runtime/ui/menu.cpp").read_text(encoding="utf-8")
     start = menu.index("static void reset_all(void) {")
-    end = menu.index("// A button's result", start)
+    end = menu.index("\n}\n", start) + 2
     body = menu[start:end].strip()
     if not body.endswith("}"):
         raise RuntimeError("could not isolate menu reset_all")
