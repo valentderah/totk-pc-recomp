@@ -318,9 +318,11 @@ static void plugin_file(ModInfo *m, const char *leaf) {
         if (*over) snprintf(m->overrides + at, sizeof m->overrides - at, "%s%s", at ? "," : "", over);
     } else {
         code_unrun(m, leaf);
-        if (!m->plugin_note[0]) snprintf(m->plugin_note, sizeof m->plugin_note, "%s", note);
+        if (*note && !m->plugin_note[0]) {
+            snprintf(m->plugin_file, sizeof m->plugin_file, "%s", leaf);
+            snprintf(m->plugin_note, sizeof m->plugin_note, "%s", note);
+        }
     }
-    if (!m->plugin_file[0]) snprintf(m->plugin_file, sizeof m->plugin_file, "%s", leaf);
 }
 
 typedef struct {
