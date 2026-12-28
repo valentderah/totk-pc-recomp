@@ -194,7 +194,7 @@ static int test_clear(const GfxBackend *b, uint8_t *guest, int *n_inside) {
     init_tex(&depth, &pool, 0x100000, NVN_FORMAT_DEPTH32F);
     CHECK(color.L.size <= 0x100000 && depth.L.size <= 0x100000, "clear-part textures exceed their pool halves");
 
-    static _Alignas(8) uint8_t stream[4096];
+    static _Alignas(8) uint8_t stream[16384];
     uint8_t *p = stream;
     p = put(p, OP_BEGIN, NULL, 0);
     p_set_rt rt;
@@ -736,7 +736,7 @@ static int test_xfer(const GfxBackend *b, uint8_t *guest, int *bytes) {
     *event = 0, ctr->counter = 99, ctr->timestamp = 0;
     sp->counter = 99, sp->timestamp = 0;
 
-    static _Alignas(8) uint8_t stream[4096];
+    static _Alignas(8) uint8_t stream[16384];
     uint8_t *p = stream;
     p = put(p, OP_BEGIN, NULL, 0);
     const p_copy_b2b bb = {(uint64_t)(uintptr_t)m, (uint64_t)(uintptr_t)(m + 0x1000), 4096};
@@ -798,6 +798,57 @@ static int test_xfer(const GfxBackend *b, uint8_t *guest, int *bytes) {
           (unsigned long long)ctr->timestamp);
     CHECK(sp->counter == 0 && sp->timestamp != 0, "samples-passed report after a reset and no draw is {%llu, %llu}",
           (unsigned long long)sp->counter, (unsigned long long)sp->timestamp);
+
+    // Paired GPU timestamps around real copy work with an interleaved samples-passed report (oq_batch_cb):
+    // catches host completion timestamps poisoning the GPU timestamp monotonicity floor to 0 ms deltas.
+    NVNcounterData *ts0 = (NVNcounterData *)(m + 0xE300), *ts1 = (NVNcounterData *)(m + 0xE400);
+    NVNcounterData *sp2 = (NVNcounterData *)(m + 0xE500);
+    NVNcounterData *ts2 = (NVNcounterData *)(m + 0xE600), *ts3 = (NVNcounterData *)(m + 0xE700);
+    memset(ts0, 0, sizeof *ts0), memset(ts1, 0, sizeof *ts1), memset(sp2, 0, sizeof *sp2);
+    memset(ts2, 0, sizeof *ts2), memset(ts3, 0, sizeof *ts3);
+    p = put(stream, OP_BEGIN, NULL, 0);
+    const p_report_counter rt0 = {NVN_COUNTER_TYPE_TIMESTAMP_TOP, (uint64_t)(uintptr_t)ts0};
+    p = put(p, OP_REPORT_COUNTER, &rt0, sizeof rt0);
+    p_copy_t2t tba = tt;
+    tba.src = &tb, tba.dst = &ta;
+    for (int i = 0; i < 32; i++) {
+        p = put(p, OP_COPY_T2T, &tt, sizeof tt);
+        p = put(p, OP_COPY_T2T, &tba, sizeof tba);
+    }
+    p = put(p, OP_COPY_B2B, &bb, sizeof bb);
+    const p_report_counter rt1 = {NVN_COUNTER_TYPE_TIMESTAMP, (uint64_t)(uintptr_t)ts1};
+    p = put(p, OP_REPORT_COUNTER, &rt1, sizeof rt1);
+    p = put(p, OP_RESET_COUNTER, &rs, sizeof rs);
+    const p_report_counter rsp2 = {NVN_COUNTER_TYPE_SAMPLES_PASSED, (uint64_t)(uintptr_t)sp2};
+    p = put(p, OP_REPORT_COUNTER, &rsp2, sizeof rsp2);
+    const p_report_counter rt2 = {NVN_COUNTER_TYPE_TIMESTAMP_TOP, (uint64_t)(uintptr_t)ts2};
+    p = put(p, OP_REPORT_COUNTER, &rt2, sizeof rt2);
+    for (int i = 0; i < 32; i++) {
+        p = put(p, OP_COPY_T2T, &tt, sizeof tt);
+        p = put(p, OP_COPY_T2T, &tba, sizeof tba);
+    }
+    const p_report_counter rt3 = {NVN_COUNTER_TYPE_TIMESTAMP, (uint64_t)(uintptr_t)ts3};
+    p = put(p, OP_REPORT_COUNTER, &rt3, sizeof rt3);
+    CHECK(p <= stream + sizeof stream - sizeof(op_hdr), "xfer timestamp pair op stream overflow");
+    CHECK(xf_submit(b, stream, p), "fence_wait of the xfer timestamp pair submission timed out");
+    CHECK(ts0->counter == 0 && ts0->timestamp != 0 && ts1->counter == 0 && ts1->timestamp >= ts0->timestamp,
+          "timestamp pair 1 is {%llu, %llu} -> {%llu, %llu}", (unsigned long long)ts0->counter,
+          (unsigned long long)ts0->timestamp, (unsigned long long)ts1->counter, (unsigned long long)ts1->timestamp);
+    CHECK(sp2->counter == 0 && sp2->timestamp != 0, "interleaved samples-passed report is {%llu, %llu}",
+          (unsigned long long)sp2->counter, (unsigned long long)sp2->timestamp);
+    CHECK(ts2->counter == 0 && ts2->timestamp != 0 && ts3->counter == 0 && ts3->timestamp >= ts2->timestamp,
+          "timestamp pair 2 is {%llu, %llu} -> {%llu, %llu}", (unsigned long long)ts2->counter,
+          (unsigned long long)ts2->timestamp, (unsigned long long)ts3->counter, (unsigned long long)ts3->timestamp);
+    uint64_t dt1 = ts1->timestamp - ts0->timestamp, dt2 = ts3->timestamp - ts2->timestamp;
+    if (vk_exec_gpu_ts_sub() && vk_ctx()->gfx_timestamp_bits > 0 && vk_ctx()->props.limits.timestampPeriod > 0.0f) {
+        CHECK(dt1 > 0 && dt1 < 19200000ull, "GPU timestamp pair 1 delta is %llu ticks (expected 1..19199999)",
+              (unsigned long long)dt1);
+        CHECK(dt2 > 0 && dt2 < 19200000ull, "GPU timestamp pair 2 delta is %llu ticks (expected 1..19199999)",
+              (unsigned long long)dt2);
+    }
+    printf("probe-vkexec: timestamp pair deltas (TOTK_GPU_TIMESTAMPS=%s): pair1 %llu ticks (%.1f us), pair2 %llu ticks (%.1f us)\n",
+           cfg_get("TOTK_GPU_TIMESTAMPS") ? cfg_get("TOTK_GPU_TIMESTAMPS") : "0", (unsigned long long)dt1, (double)dt1 * 625.0 / 12000.0,
+           (unsigned long long)dt2, (double)dt2 * 625.0 / 12000.0);
     b->texture_release(&ta);
     b->texture_release(&tb);
     b->texture_release(&tc);
