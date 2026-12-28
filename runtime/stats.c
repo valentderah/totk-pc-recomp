@@ -200,7 +200,15 @@ static void msbt_names(const uint8_t *p, size_t n) {
             uint32_t idx = rd32(lbl + at + 1 + len);
             at += 1 + len + 4;
             if (len <= 5 || memcmp(label + len - 5, "_Name", 5) || idx >= count) continue;
-            uint32_t from = rd32(txt + 4 + 4 * idx), to = idx + 1 < count ? rd32(txt + 8 + 4 * idx) : (uint32_t)txt_n;
+            // idx indexes the TXT2 offset table, but count is only the file's declared entry count: a huge
+            // count lets idx point past the section, and 4 * idx wraps in 32 bits. Bound both reads.
+            if (4 + 4 * (uint64_t)idx + 4 > txt_n) continue;
+            uint32_t from = rd32(txt + 4 + 4 * idx);
+            uint32_t to = (uint32_t)txt_n;
+            if (idx + 1 < count) {
+                if (8 + 4 * (uint64_t)idx + 4 > txt_n) continue;
+                to = rd32(txt + 8 + 4 * idx);
+            }
             if (from >= to || to > txt_n) continue;
             char actor[128], text[128];
             if (len - 5 >= (int)sizeof actor) continue;
