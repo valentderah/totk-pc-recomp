@@ -229,6 +229,7 @@ static const char *const known[] = {
     "HORSE_SPUR_CHIME_FIX",
     "HOST_CHECKPOINT",
     "HUD_WIDTH",
+    "INDEX_UINT8",
     "INJECT_US",
     "INJ_GUEST",
     "INJ_REPLAY",
