@@ -345,6 +345,16 @@ static void sp_drop_buf_and_free(VkBuffer buf, uint32_t *spages, uint32_t ngran)
 
 int vk_mem_sparse_pending(void) { return __atomic_load_n(&sp_pending, __ATOMIC_ACQUIRE); }
 
+// mirror_touch appends binds in touch order, so one buffer's pages can be interleaved with another
+// buffer's. Sort by buffer (then offset) so the flush's consecutive-run grouping below emits one
+// VkSparseBufferMemoryBindInfo per buffer. Compare integer keys since handles can be opaque pointers.
+static int sp_bind_cmp(const void *a, const void *b) {
+    const SparseBind *x = a, *y = b;
+    if (x->buf != y->buf) return (uint64_t)x->buf < (uint64_t)y->buf ? -1 : 1;
+    if (x->off != y->off) return x->off < y->off ? -1 : 1;
+    return 0;
+}
+
 int vk_mem_sparse_flush(VkSemaphore *out_sem, uint64_t *out_val) {
     if (!vk_mem_sparse_pending()) return 0;
     VkCtx *c = vk_ctx();
@@ -371,6 +381,7 @@ int vk_mem_sparse_flush(VkSemaphore *out_sem, uint64_t *out_val) {
     __atomic_store_n(&sp_pending, 0, __ATOMIC_RELEASE);
     plat_mutex_unlock(&sparse_lock);
 
+    if (n > 1) qsort(list, (size_t)n, sizeof *list, sp_bind_cmp);
     VkSparseMemoryBind *mb = calloc((size_t)n, sizeof *mb);
     VkSparseBufferMemoryBindInfo *bi = calloc((size_t)n, sizeof *bi);
     if (!mb || !bi) rt_fatal("vk: out of memory (sparse bind info)");
