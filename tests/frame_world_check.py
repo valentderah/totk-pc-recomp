@@ -18,6 +18,7 @@ HARNESS = r'''
 #include <string.h>
 #define MOD_MAIN_BASE 0x7000000000ull
 #define RT_V110 (version == 110)
+#define RT_V111 (version == 111)
 #define RT_V143 (version >= 143)
 static int version;
 static uint8_t memory[0x8000];
@@ -32,6 +33,7 @@ static int plat_mem_read(uint64_t address, void *out, size_t size) {
 static void put64(uint64_t address, uint64_t value) { memcpy(memory + address, &value, 8); }
 static void put32(uint64_t address, int32_t value) { memcpy(memory + address, &value, 4); }
 static void frame_limit_live(void) {}
+static void grass_fade_live(void) {}
 static uint64_t rt_guest_start_ns;
 static uint64_t kern_now_ns(void) { return 0; }
 static void rt_log(const char *fmt, ...) { (void)fmt; }
@@ -118,7 +120,9 @@ def main():
     start = source.index("static int read_guest(")
     end = source.index("static void speed_report(", start)
     timing = source[source.index("#define STEP_SAMPLES"):source.index("static void frame_limit_live(void);")]
-    production = timing + source[start:end] + source[source.index("static _Atomic int64_t world_us"):]
+    world = source.index("static _Atomic int64_t world_us")
+    production = (timing + source[start:end] + source[world:source.index("// TOTK_GRASS_FADE", world)]
+                  + source[source.index("void frame_step_present("):])
     with tempfile.TemporaryDirectory(prefix="world-clock-", dir=ROOT / "build") as directory:
         directory = Path(directory)
         path, exe = directory / "check.c", directory / "check.exe"

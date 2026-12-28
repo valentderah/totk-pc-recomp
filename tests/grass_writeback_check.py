@@ -121,6 +121,7 @@ static uint8_t patch_page[192];
 #define rt_patch_switch(set, on) ((void)0)
 #define rt_log(...) ((void)0)
 #define RT_V110 0
+#define RT_V111 0
 #define RT_V143 1
 RESOLUTION
 
@@ -165,6 +166,7 @@ static void stream(int pct, unsigned side) {
     vk_texture_write_back_small(completed);
     assert(guest == 101 && !map.gpu_dirty && !small_pending);
     gfx_counters.frames += 17;
+    memset(oneoff_last, 0, sizeof oneoff_last);   // the address has left the streaming window
     map.run = 0;
     render(gfx_counters.frames);
     assert(vk_texture_oneshot(completed, map.gpu_fence) == map.gpu_fence);
@@ -257,7 +259,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--cc", default=shutil.which("clang") or r"C:\msys64\ucrt64\bin\clang.exe")
     args = parser.parse_args()
-    source = (ROOT / "runtime/vk_texture.c").read_text()
+    source = (ROOT / "runtime/vk_texture.c").read_text(encoding="utf-8")
 
     def section(start, end):
         i = source.index(start)
@@ -272,7 +274,7 @@ def main():
         section("#define ONEOFF_N ", "// The image is the newest"),
         section("static void write_previous_grass(", "// -----"),
     ])
-    resolution = (ROOT / "runtime/resolution.c").read_text()
+    resolution = (ROOT / "runtime/resolution.c").read_text(encoding="utf-8")
     resolution = resolution[resolution.index("uint32_t res_grass_cut_px("):resolution.index("void res_init(")]
     (ROOT / "build").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="grass-writeback-", dir=ROOT / "build") as directory:
