@@ -528,7 +528,7 @@ void opt_text(UiTextId text, bool warn) {
 }
 
 bool opt_choice_list(const char *key, UiTextId label, const char *const *values, const char *const *names, int n,
-                     UiTextId desc, int cur, const char *note) {
+                     UiTextId desc, int cur, const char *note, const char *desc_extra) {
     const CfgMeta *m = cfg_meta(key);
     const char *now = cfg_value(key);
     if (cur < 0)
@@ -538,7 +538,14 @@ bool opt_choice_list(const char *key, UiTextId label, const char *const *values,
     for (int i = 0; m && i < n; i++)
         if (!strcmp(values[i], m->def)) def = i;
     RowView v = {cur >= 0 ? names[cur] : now, cur == def, true, note};
-    int step = row(key, label, desc, v);
+    int step;
+    if (desc_extra && *desc_extra) {
+        char full_desc[2048];
+        snprintf(full_desc, sizeof full_desc, "%s\n\n%s", menu_text(desc), desc_extra);
+        step = row_text(key, menu_text(label), full_desc, v, false);
+    } else {
+        step = row(key, label, desc, v);
+    }
     if (!step || n <= 0) return false;
     int nv;
     if (cur < 0) nv = 0;

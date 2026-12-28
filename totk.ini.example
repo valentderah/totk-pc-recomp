@@ -543,7 +543,7 @@
 # Achievements and save statistics (the Achievements tab in the F1 menu). 1 turns on background tracking of
 # progress.sav, footprint.sav and live GameData flags under <profile>/achievements/. 0 starts no thread and writes
 # nothing. Tracking pauses automatically while any cheat is switched on.
-# achievements = 0
+# achievements = 1
 # Sound played when an achievement toast appears (Korok "Yahaha!" or quest chime from the player's RomFS, else
 # <profile>/achievements/achievement.wav, else a short synthesized jingle). Follows the master volume.
 # ach_sound = 1

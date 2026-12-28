@@ -928,8 +928,8 @@ static const CfgMeta metas[] = {
     {"DISCORD_RPC", "0", "0|1", LIVE},
     {"DISCORD_APP_ID", "1567232599846293504", NULL, LIVE},
     {"DISCORD_IMAGE", "totk_512x512", NULL, LIVE},
-    // Achievements & statistics (stats.c, ach_sound.c): off by default; the Achievements tab switches it.
-    {"ACHIEVEMENTS", "0", "0|1", LIVE},
+    // Achievements & statistics (stats.c, ach_sound.c): on by default; the Achievements tab switches it.
+    {"ACHIEVEMENTS", "1", "0|1", LIVE},
     {"ACH_SOUND", "1", "0|1", LIVE},
     {"ACH_DEMO", "0", NULL, LIVE},
     // loadwin.c: 1 keeps the console window of a game run and shows no loading window
