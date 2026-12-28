@@ -90,6 +90,17 @@ static uint32_t rd32(const uint8_t *p) {
 static uint64_t rd64(const uint8_t *p) { return (uint64_t)rd32(p) | (uint64_t)rd32(p + 4) << 32; }
 static bool fits(size_t n, size_t off, size_t len) { return off <= n && len <= n - off; }
 
+// Bytes tex_bl_copy reads from block-linear storage (tex_deswizzle.c nvn_bl_offset): GOBs of 512 bytes fill blocks of
+// 2^th GOB rows, blocks fill the level x -> y row-major. A header whose declared img_sz is smaller than this span lets
+// the copy read past the buffer, so the span is checked against the file too. The last GOB's offsets and the copy's
+// 16-byte reads stay inside it (gob_off < 512, segments + 16 < 512).
+static size_t bl_span(uint32_t row_bytes, uint32_t rows, unsigned th) {
+    uint64_t gobs_x = ((uint64_t)row_bytes + 63) / 64;
+    uint64_t gob_rows = (uint64_t)8 << th;
+    uint64_t blocks_y = ((uint64_t)rows + gob_rows - 1) / gob_rows;
+    return (size_t)(gobs_x * blocks_y * (512ull << th));
+}
+
 static uint32_t find_mem_type(uint32_t type_bits, VkMemoryPropertyFlags props) {
     VkPhysicalDeviceMemoryProperties mp;
     vkGetPhysicalDeviceMemoryProperties(g_phys, &mp);
@@ -211,6 +222,11 @@ static uint8_t *decode_bntx_zs(const char *rel, uint32_t *out_w, uint32_t *out_h
         // ASTC 4x4 block-linear -> linear blocks -> RGBA8
         uint32_t bx = (w + 3) / 4, by = (h + 3) / 4;
         uint32_t row_bytes = bx * 16;
+        if (!fits(raw_n, (size_t)mip0, bl_span(row_bytes, by, bh_log2))) {
+            free(rgba);
+            free(raw);
+            return nullptr;
+        }
         uint8_t *lin = (uint8_t *)malloc((size_t)row_bytes * by);
         if (!lin) {
             free(rgba);
@@ -223,6 +239,11 @@ static uint8_t *decode_bntx_zs(const char *rel, uint32_t *out_w, uint32_t *out_h
     } else if (fmt_base == 0x0b) {
         // RGBA8 block-linear -> linear
         uint32_t row_bytes = w * 4;
+        if (!fits(raw_n, (size_t)mip0, bl_span(row_bytes, h, bh_log2))) {
+            free(rgba);
+            free(raw);
+            return nullptr;
+        }
         tex_bl_copy(raw + mip0, rgba, row_bytes, row_bytes, h, 1, bh_log2, 0, 1);
     } else {
         free(rgba);
