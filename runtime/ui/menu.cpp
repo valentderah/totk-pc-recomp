@@ -95,6 +95,9 @@ static bool g_open_restart_profiles;
 
 extern "C" void menu_set_mode(MenuMode mode) { g_mode = mode; }
 extern "C" MenuMode menu_mode(void) { return g_mode; }
+// The quick save copy can outlive the game's commit. Check both before a restart or an update closes the game.
+bool menu_save_busy(void) { return fs_save_busy() || quicksave_saving(); }
+
 bool menu_installing(void) { return g_installing.load(); }
 void menu_set_installing(bool on) { g_installing.store(on); }
 
@@ -945,7 +948,7 @@ static void restart_confirm(bool footer = false, bool profiles = false) {
     }
     ImGui::TextUnformatted(menu_text(UI_MENU_RESTART_CONFIRM));
     if (profiles) ImGui::PopTextWrapPos();
-    bool saving = fs_save_busy() || (profiles && quicksave_saving());
+    bool saving = menu_save_busy();
     if (saving || !cfg_last_save_ok())
         ImGui::TextColored(ImVec4(0.95f, 0.45f, 0.35f, 1), "%s",
                            menu_text(saving ? UI_MENU_RESTART_SAVING : UI_MENU_SAVE_FAILED));
@@ -1927,7 +1930,7 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
     if (open || u.phase != updates::Available) notice_left = 0;
     if (g_installing.load()) {
         if (u.phase == updates::Failed) g_installing.store(false);
-        if (u.phase == updates::Ready && !fs_save_busy()) gfx_window_request_close();
+        if (u.phase == updates::Ready && !menu_save_busy()) gfx_window_request_close();
     }
     if (g_test.at && !g_test.opened && frame >= g_test.at) {
         g_test.opened = frame;
