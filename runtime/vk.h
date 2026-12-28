@@ -71,6 +71,7 @@ typedef struct {
     int amd_prop;                      // AMD's own driver (VK_DRIVER_ID_AMD_PROPRIETARY: Windows), any branch
     int mesa;                          // a Mesa driver the game runs on: RADV, ANV or NVK
     int anv_discrete;                  // Mesa's Intel driver (ANV, Linux) on a discrete GPU (Arc)
+    int anv_preempt_bug;               // Mesa ANV iGPU before 26.2.8 / 26.3.2 (Gfx11 3DPRIMITIVE preemption fix)
     int intel_igpu_win;                // Intel's Windows driver on an integrated GPU (UHD, Iris Xe, Core Ultra graphics)
     int qualcomm_win;                  // Qualcomm's proprietary Windows driver (Adreno)
     int demote;                        // shaderDemoteToHelperInvocation enabled: modules may use OpDemoteToHelperInvocation
@@ -80,7 +81,7 @@ typedef struct {
     VkDeviceSize fill_limit;           // nonzero: vkCmdFillBuffer writes only below this buffer offset (vk_cmd_fill)
 } VkCaps;
 extern VkCaps vk_caps;
-void vk_caps_driver(VkPhysicalDevice p);             // first, before choosing device extensions: vk_caps.amd, amd_sc, amd_prop, mesa, anv_discrete, intel_igpu_win, qualcomm_win, fill_limit
+void vk_caps_driver(VkPhysicalDevice p);             // first, before choosing device extensions: vk_caps.amd, amd_sc, amd_prop, mesa, anv_discrete, anv_preempt_bug, intel_igpu_win, qualcomm_win, fill_limit
 // vkCmdFillBuffer of [off, off + size) of b (size a multiple of 4, never VK_WHOLE_SIZE) that keeps to vk_caps.fill_limit:
 // the part at or past it is filled by copies from a buffer holding the value (vk_memory.c). Every runtime fill goes
 // through it; the FidelityFX SDK's own clears (vk_fsr3.cpp) are of its small resources.
