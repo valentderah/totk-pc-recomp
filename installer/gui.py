@@ -684,13 +684,11 @@ class App:
         form = self.form()
         state = form.installed_state()
         self.match_prefill(state)
-        if state is not None:
-            self.update_hint.configure(text=self.cat('ui.update_mode'))
-            recorded = ini.installed_language(form.dest.strip(), state)
-            if recorded in ini.LANGUAGE_CHOICES and not self.lang_touched:
-                self.vars['lang'].set(self.lang_label(recorded))
-        else:
-            self.update_hint.configure(text='')
+        self.update_hint.configure(text=self.cat('ui.update_mode') if state is not None else '')
+        if not self.lang_touched:
+            recorded = ini.installed_language(form.dest.strip(), state) if state is not None else None
+            code = recorded if recorded in ini.LANGUAGE_CHOICES else self.lang_code
+            self.vars['lang'].set(self.lang_label(code))
         self.fit()
 
     def pick_file(self, name, pick_id):
