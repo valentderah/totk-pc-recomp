@@ -165,8 +165,10 @@ static void stream(int pct, unsigned side) {
     completed = map.gpu_fence;
     vk_texture_write_back_small(completed);
     assert(guest == 101 && !map.gpu_dirty && !small_pending);
-    gfx_counters.frames += 17;
-    memset(oneoff_last, 0, sizeof oneoff_last);   // the address has left the streaming window
+    // Repeated writes keep the address streaming through the last frame of the window.
+    assert(oneoff_streaming(map.pub.addr, gfx_counters.frames + ONEOFF_STREAM_FRAMES, 0));
+    gfx_counters.frames += ONEOFF_STREAM_FRAMES + 1;
+    assert(!oneoff_streaming(map.pub.addr, gfx_counters.frames, 0));
     map.run = 0;
     render(gfx_counters.frames);
     assert(vk_texture_oneshot(completed, map.gpu_fence) == map.gpu_fence);
@@ -207,7 +209,8 @@ int main(void) {
     eager_rotate_grass(&other);
     assert(other.eager == map.eager);
     wb_grass_lag = 1;
-    render(119);
+    unsigned resumed = map.run_frame;
+    render(resumed + 1);
     completed = map.gpu_fence - 3;
     rejected();                    // still in flight
     completed++;
@@ -233,8 +236,8 @@ int main(void) {
     rejected();                    // stale snapshot
     map.previous->frame++;
     vk_texture_write_back_small(completed);
-    assert(guest == 118);
-    render(120);
+    assert(guest == resumed);
+    render(resumed + 2);
     completed += 2;
     guest = 255;
     generation++;
@@ -243,13 +246,13 @@ int main(void) {
     completed += 2;
     vk_texture_write_back_small(completed);
     assert(guest == 255 && !map.gpu_dirty);
-    render(121);
+    render(resumed + 3);
     guard++;
     vk_texture_storage_bound_locked(&map);
-    render(122);
+    render(resumed + 4);
     completed = map.gpu_fence - 2;
     vk_texture_write_back_small(completed);
-    assert(guest == 255 && map.gpu_dirty);   // a storage write superseded frame 121 before frame 122
+    assert(guest == 255 && map.gpu_dirty);   // a storage write superseded the preceding frame
     puts("Grass map write-back passed");
 }
 '''
