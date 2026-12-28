@@ -127,6 +127,23 @@ class HudLayoutTest(unittest.TestCase):
                                   ('GameOver_00', 'P_BG_00', 'scale_x'), ('PlayerStatus_00', 'RootPane', 'scale_x')):
             self.assertEqual(value(data, members, name, pane, field), value(full, members, name, pane, field))
 
+    def test_tall_shop_and_system_guides(self):
+        for width, height in ((2560, 1600), (1600, 1200)):
+            with self.subTest(width=width, height=height):
+                k = (width / height) / (16 / 9)
+                table = {(layout, pane, field): val for layout, pane, field, val in ui.tall_edits(k)}
+                shipped = {(layout, pane, field): val for layout, pane, field, val in ui.tall_edits(1.0)}
+                bg_y = table[('ShopMenu_00', 'RootPane', 'y')] + k * table[('ShopMenu_00', 'N_BG_00', 'y')]
+                self.assertEqual(shipped[('ShopMenu_00', 'N_BG_00', 'y')], 0.0)
+                self.assertAlmostEqual(bg_y, 0.0, places=4)
+                for layout, guide, base_y in (('ShopMenu_00', 'A_AlignGuide_00', -477.0),
+                                              ('SystemLoadList_00', 'Pa_Guide_00', -474.0),
+                                              ('SystemOption_00', 'A_Guide_00', -474.0)):
+                    self.assertEqual(shipped[(layout, guide, 'y')], base_y)
+                    margin = 540.0 + base_y
+                    guide_y = table[(layout, 'RootPane', 'y')] + k * table[(layout, guide, 'y')]
+                    self.assertAlmostEqual(guide_y, -540.0 + margin * k, places=4)
+
     def test_mod_archive_matching_game_equals_game(self):
         # A mod whose layouts are the game's (it changed only textures) gets exactly the game's edits.
         full, members = archive()
@@ -205,9 +222,12 @@ class RealArchiveTest(unittest.TestCase):
             baseline['apply'](expected, members, width, height)
             # The map (its layout and the minimap animation's width keys), the Purah Pad's frame and the loading screen
             # changed on purpose after it (the maps fill the screen, the frame keeps its width, the camera's album window
-            # has the screen's shape, the inn's clock follows the choices to the bottom edge); the rest is byte for byte.
+            # has the screen's shape, the inn's clock follows the choices to the bottom edge, ShopMenu's background and
+            # the bottom guides of ShopMenu/SystemLoadList/SystemOption account for their shifted RootPane); the rest
+            # is byte for byte.
             for member in ('blyt/AppMap_00.bflyt', 'blyt/AppMenuOverlay_00.bflyt', 'blyt/LoadingFade_00.bflyt',
                            'blyt/CameraSystemWindow_00.bflyt', 'blyt/Time_00.bflyt',
+                           'blyt/ShopMenu_00.bflyt', 'blyt/SystemLoadList_00.bflyt', 'blyt/SystemOption_00.bflyt',
                            'anim/AppMap_00_MiniMap.bflan', 'anim/LoadingFade_00_BarIn.bflan',
                            'anim/LoadingFade_00_BarOut.bflan'):
                 lo, hi = members[member]
