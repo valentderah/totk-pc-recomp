@@ -29,6 +29,7 @@ int menu_folders_state(int) { return 0; }
 int menu_folders_missing() { return 0; }
 const char *menu_text(int) { return ""; }
 void menu_folders_retry(const char *, int) {}
+void row_startup_monitor() {}
 void opt_choice_list(const char *key, int, const char *const *vals, const char *const *labels, int n, int,
                      int=-1, const char * = nullptr) {
     auto &list = !strcmp(key,"TOTK_WINDOW_SIZE") ? window : game;
