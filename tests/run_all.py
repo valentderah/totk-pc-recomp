@@ -104,6 +104,7 @@ TESTS = {
     'ipc_probe_check':          ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the IPC probe helpers with forced kernel failures'),
     'sync_ahead_check':         ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the production sync-ahead wait selection'),
     'grass_writeback_check':    ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the grass map fence write-back with a simulated GPU'),
+    'upload_failure_check':     ('.venv', 'cc', ['--cc', '<cc>'], 'injects upload recording, submission and retirement failures'),
     'sparse_bind_check':        ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the sparse mirror bind grouping with a mock driver'),
     'loadwin_pace':             ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the loading window into a harness'),
     'pgo_test':                 ('.venv', None, [], ''),
