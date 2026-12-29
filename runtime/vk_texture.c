@@ -522,10 +522,14 @@ static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init) {
                    (usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT));
     if (fb_usage) ci.usage = usage |= VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT;
     // Narrow MUTABLE_FORMAT to the image's own format (and its UNORM/SRGB twin) so RADV/iGPUs keep DCC compression.
+    // AMD's Windows driver branch for RDNA 2 and older (vk_caps.amd_sc) corrupts pool-aliased colour targets such as the
+    // minimap when created with a format list (#2187); default it off there.
     static int rt_fmt_list = -1;
     if (rt_fmt_list < 0) {
-        rt_fmt_list = rt_knob("RT_FMT_LIST", "1");
-        rt_log("vk: colour render target format lists %s (TOTK_RT_FMT_LIST=%d)", rt_fmt_list ? "on" : "off", rt_fmt_list);
+        rt_fmt_list = rt_knob("RT_FMT_LIST", vk_caps.amd_sc ? "0" : "1");
+        rt_log("vk: colour render target format lists %s (TOTK_RT_FMT_LIST=%d%s)", rt_fmt_list ? "on" : "off",
+               rt_fmt_list, !rt_fmt_list && vk_caps.amd_sc && !cfg_get("TOTK_RT_FMT_LIST")
+                                ? "; default off on AMD's driver for RDNA 2 and older" : "");
     }
     VkFormat fmt_list[2] = {f.vk, VK_FORMAT_UNDEFINED};
     uint32_t nfmt_list = 1;
