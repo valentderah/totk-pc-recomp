@@ -90,6 +90,7 @@ TESTS = {
     'settings_exit_test':       ('.venv', 'cc', ['--cc', '<cc>', '--out', '<out>'], 'checks settings and profile persistence on exit'),
     'settings_doc_check':       ('.venv', None, [], ''),
     'mouse_direct_check':       ('.venv', 'cc', ['--cc', '<cc>'], 'compiles its checks with clang'),
+    'patch_log_check':          ('.venv', 'cc', ['--cc', '<cc>'], 'checks startup logs with synthetic patch sets'),
     'cheats_vm_check':          ('.venv', 'cc', ['--cc', '<cc>'], 'compiles runtime/cheats.c into a harness with clang'),
     'input_script_time_test':   ('.venv', 'cc', ['--cc', '<cc>'], 'checks script timing with the runtime parser'),
     'cheats_tab_check':         ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the Cheats tab into a harness with clang'),
