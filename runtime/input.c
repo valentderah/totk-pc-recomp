@@ -823,6 +823,11 @@ static uint8_t other_pad_held[OTHER_PADS];
 static int n_other_pads;
 static uint64_t next_other_scan;
 
+static void remove_other_pad(int i) {
+    other_pads[i] = other_pads[--n_other_pads];
+    other_pad_held[i] = other_pad_held[n_other_pads];
+}
+
 static int pad_pressed(SDL_Gamepad *g) {
     for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT; b++)
         if (b != SDL_GAMEPAD_BUTTON_GUIDE && SDL_GetGamepadButton(g, (SDL_GamepadButton)b)) return 1;
@@ -841,8 +846,7 @@ static void other_pads_check(void) {
         for (int i = 0; i < n_other_pads;) {
             if (!SDL_GamepadConnected(other_pads[i])) {
                 SDL_CloseGamepad(other_pads[i]);
-                other_pads[i] = other_pads[--n_other_pads];
-                other_pad_held[i] = other_pad_held[n_other_pads];
+                remove_other_pad(i);
             } else i++;
         }
         int n = 0;
@@ -873,8 +877,7 @@ static void other_pads_check(void) {
             other_pad_held[i] = 0;   // active_pressed was 0: allow immediate switch back on next press
         } else {
             if (pad) { pad_release(); SDL_CloseGamepad(pad); }
-            other_pads[i] = other_pads[--n_other_pads];
-            other_pad_held[i] = other_pad_held[n_other_pads];
+            remove_other_pad(i);
         }
         pad = g;
         pad_adopt();
@@ -954,7 +957,14 @@ static void scan_pads(void) {
             if (steam_hidden_id(ids[i]) == pass) {
                 // The controller motion_source holds for its sensors serves as the pad too: one open handle
                 if (motion_extra && SDL_GetGamepadID(motion_extra) == ids[i]) { pad = motion_extra; motion_extra = NULL; }
-                else pad = SDL_OpenGamepad(ids[i]);
+                // A rescan after disconnect can select a gamepad already open for handoff.
+                // Transfer its handle so it cannot also occupy a standby slot.
+                for (int j = 0; j < n_other_pads && !pad; j++) {
+                    if (SDL_GetGamepadID(other_pads[j]) != ids[i]) continue;
+                    pad = other_pads[j];
+                    remove_other_pad(j);
+                }
+                if (!pad) pad = SDL_OpenGamepad(ids[i]);
             }
     SDL_free(ids);
     if (!pad) return;
@@ -1247,7 +1257,14 @@ static void wheel_route(uint64_t *bp, int32_t sl[2], int32_t sr[2], int *kind) {
 // Under sdl_lock, on the gamepad thread: the open gamepad read into s (scanning for one when none is open, or while the
 // open one is a controller Steam hid); 0 without a connected gamepad.
 static int pad_sample(PadState *s) {
-    if ((!pad || !SDL_GamepadConnected(pad) || pad_hidden) && plat_now_ns() / 1000000u >= next_scan) { next_scan = plat_now_ns() / 1000000u + RESCAN_MS; scan_pads(); }
+    int disconnected = pad && !SDL_GamepadConnected(pad);
+    if (!pad || disconnected || pad_hidden) {
+        uint64_t now = plat_now_ns() / 1000000u;
+        if (now >= next_scan || (disconnected && n_other_pads)) {
+            next_scan = now + RESCAN_MS;
+            scan_pads();
+        }
+    }
     SDL_UpdateGamepads();
     other_pads_check();
     pad_family_watch();
