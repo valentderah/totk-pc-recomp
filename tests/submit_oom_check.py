@@ -1,9 +1,7 @@
 """Check vk_submit_should_retry in runtime/vk_sync.c asks for GPU memory back mid-wait.
 
-A submission that fails with -1/-2 is retried for up to 5 s. Halfway through the wait
-the helper must ask for memory back once per episode (rt_oom_request, an atomic
-store the next texture submit consumes), so a small card whose VRAM is held by
-released textures can succeed instead of ending the run. The old code only slept.
+Each submission should request reclamation once after 500 ms of retries.
+The next texture submit consumes the request. Actual reclamation is asynchronous.
 
     python tests/submit_oom_check.py [--cc path/to/clang]
 """
@@ -57,17 +55,20 @@ int main(void) {
     assert(oom_requests == 1 && strstr(last_log, "asking for GPU memory back"));
     puts("one release per episode passed");
 
-    // Success ends the episode and resets the flag: a second episode asks again.
-    ms = 0;
-    r = VK_SUCCESS;
-    assert(!vk_submit_should_retry(r, &ms));
-    oom_requests = 0;
-    ms = 0;
-    r = VK_ERROR_OUT_OF_HOST_MEMORY;
-    steps = 0;
-    while (vk_submit_should_retry(r, &ms)) steps++;
-    assert(oom_requests == 1 && steps == 250);
-    puts("episode reset passed");
+    // Two concurrent counters after a timeout, without an intervening success.
+    int other = 0;
+    ms = oom_requests = 0;
+    for (int i = 0; i < 25; ++i) {
+        assert(vk_submit_should_retry(VK_ERROR_OUT_OF_DEVICE_MEMORY, &ms));
+        assert(vk_submit_should_retry(VK_ERROR_OUT_OF_HOST_MEMORY, &other));
+    }
+    assert(ms == 500 && other == 500 && !oom_requests);
+    assert(vk_submit_should_retry(VK_ERROR_OUT_OF_DEVICE_MEMORY, &ms) && oom_requests == 1);
+    assert(vk_submit_should_retry(VK_ERROR_OUT_OF_HOST_MEMORY, &other) && oom_requests == 2);
+    assert(!vk_submit_should_retry(VK_SUCCESS, &ms));
+    while (vk_submit_should_retry(VK_ERROR_OUT_OF_HOST_MEMORY, &other)) {}
+    assert(oom_requests == 2 && other == 5000);
+    puts("independent retries passed");
 
     // A device loss is not retried and asks for nothing.
     ms = 0;

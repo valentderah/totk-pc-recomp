@@ -661,23 +661,19 @@ static VkCommandBuffer prologue(VkCtx *c, uint64_t fence, int direct, int *pair)
 
 int vk_submit_should_retry(VkResult r, int *waited_ms) {
     static volatile int32_t said;
-    static volatile int released;   // one VRAM release per retry episode
     if (r != VK_ERROR_OUT_OF_DEVICE_MEMORY && r != VK_ERROR_OUT_OF_HOST_MEMORY) {
-        released = 0;
         if (*waited_ms && r == VK_SUCCESS && plat_inc32(&said) <= 16)
             rt_log("vk: the driver had no memory for a submission for %d ms, then took it", *waited_ms);
         return 0;
     }
     if (*waited_ms >= SUBMIT_RETRY_MS) return 0;
-    *waited_ms += 20;
-    // A small card can be out of memory for a submission while released textures and the spare headroom blocks still
-    // hold VRAM: ask for them back once halfway through the wait. rt_oom_request is an atomic store; the release runs
-    // at the next vk_texture_new_submit (texture lock only) while this loop sleeps between attempts, so no lock is
-    // taken under the queue lock here.
-    if (*waited_ms >= SUBMIT_RELEASE_MS && !__atomic_exchange_n(&released, 1, __ATOMIC_ACQ_REL)) {
+    // Each submit owns its elapsed wait. Request once after 500 ms, even if other submits retry
+    // concurrently. The next texture submit can reclaim memory when it runs outside this queue lock.
+    if (*waited_ms == SUBMIT_RELEASE_MS) {
         rt_log("vk: the driver had no memory for a submission; asking for GPU memory back and retrying");
         rt_oom_request();
     }
+    *waited_ms += 20;
     return 1;
 }
 
