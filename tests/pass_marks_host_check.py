@@ -43,7 +43,10 @@ typedef struct {
 static int vk_pass_marks_on;
 static int pm_amd;
 static int pm_host;
-static uint32_t host_last;
+static VkPassMark host_last;
+static int host_lock;
+static void plat_mutex_lock(int *lock) { assert(!*lock); *lock = 1; }
+static void plat_mutex_unlock(int *lock) { assert(*lock); *lock = 0; }
 static PFN_vkCmdWriteBufferMarkerAMD write_marker;
 static PFN_vkCmdSetCheckpointNV set_checkpoint;
 static volatile uint32_t *words;
@@ -81,7 +84,7 @@ static void reset_all(const char *cfg, int marker, int nv) {
     words = marker ? words_buf : NULL;
     set_checkpoint = nv ? (PFN_vkCmdSetCheckpointNV)(uintptr_t)1 : NULL;
     vk_pass_marks_on = pm_amd = pm_host = 0;
-    host_last = 0;
+    host_last.id = 0;
     seq = 0;
     rec_calls = 0;
     last_log[0] = 0;
@@ -91,26 +94,37 @@ static void reset_all(const char *cfg, int marker, int nv) {
 int main(void) {
     VkCtx ctx = {.has_nv_checkpoints = 0, .device = NULL};
     // No GPU marker on the driver: host-side recording on, the ring fills, no commands are recorded.
+    (void)describe_mark;
     reset_all(NULL, 0, 0);
     pass_marks_init(&ctx);
     assert(!vk_pass_marks_on && pm_host && !pm_amd);
     assert(strstr(last_log, "host-side recording on"));
     VkPassMark *m = vk_pass_mark_begin((VkCommandBuffer)(uintptr_t)1, VK_MARK_PASS, 42);
     assert(m && m->id == 1 && m->kind == VK_MARK_PASS && m->fence == 42);
-    assert(host_last == 1 && rec_calls == 0);
+    assert(!host_last.id && rec_calls == 0);
+    vk_pass_marks_report();
+    assert(strstr(last_log, "no completed host recording"));
     m->step = 3, m->w = 1920, m->h = 1080, m->d = 1, m->ncolor = 2;
     vk_pass_mark_end((VkCommandBuffer)(uintptr_t)1, m);
-    assert(rec_calls == 0 && host_last == 1);
+    assert(rec_calls == 0 && host_last.id == 1);
     last_log[0] = 0;
     vk_pass_marks_report();
     assert(strstr(last_log, "mark 1") && strstr(last_log, "pass 3 of submission 42"));
+    m->step = 99; // reusing a slot must not change the published snapshot
+    vk_pass_marks_report();
+    assert(strstr(last_log, "pass 3 of submission 42"));
+    m = vk_pass_mark_begin((VkCommandBuffer)(uintptr_t)1, VK_MARK_DISPATCH, 43);
+    m->step = 4;
+    vk_pass_mark_end((VkCommandBuffer)(uintptr_t)1, m);
+    vk_pass_marks_report();
+    assert(strstr(last_log, "dispatch 4 of submission 43") && !host_lock && !rec_calls);
     puts("host-side pass marks passed");
     // A GPU marker present: marks go to the GPU, no host tracking, as before.
     reset_all(NULL, 1, 0);
     pass_marks_init(&ctx);
     assert(vk_pass_marks_on && pm_amd && !pm_host);
     m = vk_pass_mark_begin((VkCommandBuffer)(uintptr_t)1, VK_MARK_PASS, 7);
-    assert(m && rec_calls == 1 && host_last == 0);
+    assert(m && rec_calls == 1 && host_last.id == 0);
     vk_pass_mark_end((VkCommandBuffer)(uintptr_t)1, m);
     assert(rec_calls == 2);
     // TOTK_PASS_CRUMBS=0: nothing recorded anywhere.
