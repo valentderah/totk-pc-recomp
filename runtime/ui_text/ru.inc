@@ -639,6 +639,12 @@
     [UI_MENU_DISCORD_RPC] = "Discord Rich Presence",
     [UI_MENU_DISCORD_RPC_DESC] = "Пока игра запущена, показывает «Играю в TotK Recomp» со временем игры в статусе "
                                  "Discord. Приложение выбирают discord_app_id и discord_image в totk.ini.",
+    [UI_MENU_GROUP_COMPANION] = "Программы-компаньоны", [UI_MENU_CONTROL] = "Подключение для карт",
+    [UI_MENU_CONTROL_DESC] = "Позволяет карте или другой программе на этом ПК следить за Линком: она может узнать, где "
+                             "он и куда смотрит. Подключиться могут только программы на этом ПК, и они ничего не могут "
+                             "изменить в игре. Другой порт: control в totk.ini.",
+    [UI_MENU_CONTROL_ON] = "Вкл., порт %s", [UI_MENU_CONTROL_LISTENING] = "работает",
+    [UI_MENU_CONTROL_BUSY] = "порт занят",
 
     [UI_MENU_ADV_WARNING] = "Эти настройки нужны для тестов и поиска неполадок. Меняйте их, только если знаете зачем.",
     [UI_MENU_GROUP_SCHED] = "Планирование", [UI_MENU_GROUP_SHADERS] = "Шейдеры и конвейеры",

@@ -603,6 +603,11 @@
     [UI_MENU_DISCORD_RPC] = "Discord Rich Presence",
     [UI_MENU_DISCORD_RPC_DESC] = "ゲームの実行中、Discord のステータスにプレイ時間付きで \"TotK Recomp をプレイ中\" と表示します。totk.ini の "
                                  "discord_app_id と discord_image でアプリケーションを選びます。",
+    [UI_MENU_GROUP_COMPANION] = "連携アプリ", [UI_MENU_CONTROL] = "マップアプリの接続",
+    [UI_MENU_CONTROL_DESC] = "この PC のマップなどのアプリがリンクを追跡できるようにします。アプリはリンクの位置と向きを読み取れます。"
+                             "接続できるのはこの PC のプログラムだけで、ゲームの内容は変更できません。別のポート: totk.ini の control。",
+    [UI_MENU_CONTROL_ON] = "オン、ポート %s", [UI_MENU_CONTROL_LISTENING] = "待ち受け中",
+    [UI_MENU_CONTROL_BUSY] = "ポートは使用中",
     [UI_MENU_ADV_WARNING] = "これらはテストとトラブルシューティング用の設定です。理由がわかっているときだけ変更してください。",
     [UI_MENU_GROUP_SCHED] = "スケジューリング",
     [UI_MENU_GROUP_SHADERS] = "シェーダーとパイプライン",

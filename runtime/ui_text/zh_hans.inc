@@ -482,6 +482,11 @@
     [UI_MENU_DISCORD_RPC] = "Discord Rich Presence",
     [UI_MENU_DISCORD_RPC_DESC] = "游戏运行时在 Discord 状态中显示“正在玩 TotK Recomp”及游戏时长。totk.ini 中的 "
                                  "discord_app_id 和 discord_image 选择应用。",
+    [UI_MENU_GROUP_COMPANION] = "配套应用", [UI_MENU_CONTROL] = "地图应用连接",
+    [UI_MENU_CONTROL_DESC] = "让本机上的地图或其他应用跟随林克：它可以读取林克的位置和朝向。只有本机上的程序可以连接，"
+                             "且无法更改游戏中的任何内容。更换端口：totk.ini 中的 control。",
+    [UI_MENU_CONTROL_ON] = "开，端口 %s", [UI_MENU_CONTROL_LISTENING] = "监听中",
+    [UI_MENU_CONTROL_BUSY] = "端口被占用",
     [UI_MENU_ADV_WARNING] = "这些设置用于测试和排查问题，请在了解原因后再修改。",
     [UI_MENU_GROUP_SCHED] = "调度",
     [UI_MENU_GROUP_SHADERS] = "着色器和管线",

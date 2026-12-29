@@ -611,6 +611,12 @@
     [UI_MENU_DISCORD_RPC] = "Trạng thái Discord (Rich Presence)",
     [UI_MENU_DISCORD_RPC_DESC] = "Hiện \"Playing TotK Recomp\" cùng thời gian chơi trong trạng thái Discord của bạn khi game "
                                  "chạy. discord_app_id và discord_image trong totk.ini chọn ứng dụng.",
+    [UI_MENU_GROUP_COMPANION] = "Ứng dụng đồng hành", [UI_MENU_CONTROL] = "Kết nối cho ứng dụng bản đồ",
+    [UI_MENU_CONTROL_DESC] = "Cho phép bản đồ hoặc ứng dụng khác trên PC này theo dõi Link: nó đọc được Link đang ở đâu và quay "
+                             "mặt về hướng nào. Chỉ chương trình trên PC này kết nối được, và chúng không thể thay đổi gì "
+                             "trong game. Dùng cổng khác: control trong totk.ini.",
+    [UI_MENU_CONTROL_ON] = "Bật, cổng %s", [UI_MENU_CONTROL_LISTENING] = "đang chờ kết nối",
+    [UI_MENU_CONTROL_BUSY] = "cổng đang bị chiếm",
 
     [UI_MENU_ADV_WARNING] = "Các cài đặt này dành cho kiểm thử và khắc phục sự cố. Chỉ đổi khi bạn biết lý do.",
     [UI_MENU_GROUP_SCHED] = "Lập lịch", [UI_MENU_GROUP_SHADERS] = "Bộ đổ bóng và đường ống đồ họa",
