@@ -106,6 +106,7 @@ TESTS = {
     'ipc_probe_check':          ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the IPC probe helpers with forced kernel failures'),
     'sync_ahead_check':         ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the production sync-ahead wait selection'),
     'grass_writeback_check':    ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the grass map fence write-back with a simulated GPU'),
+    'upload_failure_check':     ('.venv', 'cc', ['--cc', '<cc>'], 'injects upload recording, submission and retirement failures'),
     'sparse_bind_check':        ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the sparse mirror bind grouping with a mock driver'),
     'adreno_driver_check':      ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the Adreno too-old driverVersion decision'),
     'ach_icon_check':           ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the achievement icon BNTX bounds checks'),

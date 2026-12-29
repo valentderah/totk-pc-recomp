@@ -5118,6 +5118,13 @@ static void free_staging(VkCtx *c, Batch *b) {
     b->nstg = 0;
 }
 
+static void upload_check(VkResult r, const char *operation) {
+    if (r != VK_SUCCESS) {
+        vk_device_fault_report(r);
+        rt_fatal("vk: upload %s failed (%d)", operation, (int)r);
+    }
+}
+
 // Batches complete in submission order (one queue): retire from the front while their fences are signalled.
 static void retire(VkCtx *c, int wait_all) {
     int k = 0;
@@ -5125,9 +5132,14 @@ static void retire(VkCtx *c, int wait_all) {
         Batch *b = &inflight[k];
         if (wait_all) {
             uint64_t p0 = perf_begin();
-            vkWaitForFences(c->device, 1, &b->fence, VK_TRUE, UINT64_MAX);
+            VkResult r = vkWaitForFences(c->device, 1, &b->fence, VK_TRUE, UINT64_MAX);
             perf_end(PERF_FENCE, p0);
-        } else if (vkGetFenceStatus(c->device, b->fence) != VK_SUCCESS) break;
+            upload_check(r, "fence wait");
+        } else {
+            VkResult r = vkGetFenceStatus(c->device, b->fence);
+            if (r == VK_NOT_READY) break;
+            upload_check(r, "fence status");
+        }
         free_staging(c, b);
         done_seq = b->seq;
         if (nspare == cap_spare) grow((void **)&spare, &cap_spare, sizeof *spare);
@@ -5156,7 +5168,7 @@ static void dead_destroy(VkCtx *c, const Dead *d, uint64_t tl) {
 static void collect_locked(VkCtx *c) {
     retire(c, 0);
     uint64_t tl = 0;
-    if (c->timeline) vkGetSemaphoreCounterValue(c->device, c->timeline, &tl);
+    if (c->timeline) upload_check(vkGetSemaphoreCounterValue(c->device, c->timeline, &tl), "timeline query");
     int k = 0;
     for (int i = 0; i < ndead; i++) {
         Dead *d = &dead[i];
@@ -5164,13 +5176,6 @@ static void collect_locked(VkCtx *c) {
         dead_destroy(c, d, tl);
     }
     ndead = k;
-}
-
-static void upload_check(VkResult r, const char *operation) {
-    if (r != VK_SUCCESS) {
-        vk_device_fault_report(r);
-        rt_fatal("vk: upload %s failed (%d)", operation, (int)r);
-    }
 }
 
 VkCommandBuffer vk_upload_begin(void) {
@@ -5690,7 +5695,7 @@ int vk_mem_reap(int max) {
     plat_rmutex_lock(&cmd_lock);
     retire(c, 0);
     uint64_t tl = 0;
-    if (c->timeline) vkGetSemaphoreCounterValue(c->device, c->timeline, &tl);
+    if (c->timeline) upload_check(vkGetSemaphoreCounterValue(c->device, c->timeline, &tl), "timeline query");
     if (reap_cap < max) {
         Dead *n = realloc(reap_buf, sizeof *n * (size_t)max);
         if (!n) rt_fatal("vk: out of memory (deferred frees)");
@@ -5740,8 +5745,9 @@ void vk_mem_shutdown(void) {
     if (!c) return;
     vk_upload_flush(1);
     vk_queue_lock();
-    vkDeviceWaitIdle(c->device);
+    VkResult idle = vkDeviceWaitIdle(c->device);
     vk_queue_unlock();
+    upload_check(idle, "shutdown wait");
     merge_release(c);
     vk_texture_shutdown();
     plat_mutex_lock(&reap_lock);   // no completion-thread destroy in flight from here on (vk_mem_reap)
