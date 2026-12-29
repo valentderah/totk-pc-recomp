@@ -1,8 +1,8 @@
-// The game's zstd decoder on the host's libzstd. Most RomFS files of TotK 1.4.3 are zstd frames, many with a
+// The game's zstd decoder on the host's libzstd. Most RomFS files of TotK 1.4.3 and 1.1.0 are zstd frames, many with a
 // dictionary from Pack/ZsDic.pack.zs; the decoder is BSD zstd linked into main. The patch set "zstd"
-// (recomp/patches-v143.txt) sends every call of ZSTD_decompressMultiFrame (main+0x3a1f0) and of ZSTD_decompress_usingDDict
-// (main+0x3a1e0) to the two host functions below, on the patch page. Lifted, the decoder ran its literal and match
-// copies as chains of small functions with the registers in Cpu; here the same frames decode in native code.
+// (recomp/patches-v143.txt, recomp/patches-v110.txt) sends every call of ZSTD_decompressMultiFrame and of
+// ZSTD_decompress_usingDDict to the two host functions below, on the patch page. Lifted, the decoder ran its literal and
+// match copies as chains of small functions with the registers in Cpu; here the same frames decode in native code.
 //
 // - Results match the guest's: libzstd decodes the same format, and every result that is an error goes to the guest
 //   decoder again (it writes its own error code; a frame libzstd rejects may still be one the game's version accepts).
@@ -24,18 +24,29 @@
 
 #if __has_include("patches.h")
 #include "patches.h"
+#include "layout.h"
 #include "platform/platform.h"
 #endif
 
 #ifdef RT_PATCH_PAGE
 
-#define GUEST_MULTIFRAME 0x700003a1f0ull   // 1.4.3 main: ZSTD_decompressMultiFrame (only 1.4.3 has the patch sites)
-#define GUEST_USING_DDICT 0x700003a1e0ull  // ZSTD_decompress_usingDDict
 #define HOST_MULTIFRAME (RT_PATCH_PAGE + 0xff0)
 #define HOST_USING_DDICT (RT_PATCH_PAGE + 0xfe0)
 #define AWAY_BYTES (64u << 10)
 #define MAX_DICT (64u << 20)
 #define NDICT 32
+
+static uint64_t guest_multiframe(void) {
+    if (rt_game_version == 143) return MOD_MAIN_BASE + 0x03a1f0ull;
+    if (rt_game_version == 110) return MOD_MAIN_BASE + 0x88cfc0ull;
+    return 0;
+}
+
+static uint64_t guest_using_ddict(void) {
+    if (rt_game_version == 143) return MOD_MAIN_BASE + 0x03a1e0ull;
+    if (rt_game_version == 110) return MOD_MAIN_BASE + 0x88cfb0ull;
+    return 0;
+}
 
 static void *gp(uint64_t a) { return (void *)(uintptr_t)a; }
 
@@ -247,10 +258,11 @@ static void decode(Cpu *c, uint64_t dict, uint64_t dict_size, uint64_t ddict, ui
         audio_cat_scan_bars(dst, (uint64_t)r, audio_cat_lookup(src));
 }
 
-static void host_multiframe(Cpu *c) { decode(c, c->x[5], c->x[6], c->x[7], GUEST_MULTIFRAME, 8); }
-static void host_using_ddict(Cpu *c) { decode(c, 0, 0, c->x[5], GUEST_USING_DDICT, 6); }
+static void host_multiframe(Cpu *c) { decode(c, c->x[5], c->x[6], c->x[7], guest_multiframe(), 8); }
+static void host_using_ddict(Cpu *c) { decode(c, 0, 0, c->x[5], guest_using_ddict(), 6); }
 
 __attribute__((constructor)) static void zstd_register(void) {
+    if (!guest_multiframe() || !guest_using_ddict()) return;
     rt_register_host(HOST_MULTIFRAME, host_multiframe);
     rt_register_host(HOST_USING_DDICT, host_using_ddict);
 }

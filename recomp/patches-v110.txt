@@ -295,6 +295,16 @@ site lightning main bdddf4 bd4f5109 bd4f5109 f001d28a f944914a f940014a f940654a
 #   each: the game's load; adrp x10, main+0x4630000; ldr x10, [x10, #0x920]; ldr x10, [x10];
 #   ldr x10, [x10, #0xc8]; ldr s3, [x10, #0x38] (ratio); fmov s4, #1.0; fminnm s3, s3, s4; fmul (chance * ratio)
 
+# Native zstd decoder (runtime/ov_zstd.c; patches-v143.txt describes the host bridge): redirect calls of
+# ZSTD_decompressMultiFrame (main+0x88cfc0) and ZSTD_decompress_usingDDict (main+0x88cfb0) to the patch page
+# (+0xff0 and +0xfe0). main+0x139d700 is deliberately excluded (matching 1.4.3 main+0x547a04), and main+0x88cfbc is
+# the unconditional tail branch to ZSTD_decompressMultiFrame inside ZSTD_decompress_usingDDict.
+set zstd     TOTK_ZSTD_NATIVE    1
+site zstd   main ac0aec 97f73135 94f1b541   # bl ZSTD_decompressMultiFrame -> page+0xff0
+site zstd   main c7bc18 97f044ea 94eac8f6   # bl ZSTD_decompressMultiFrame -> page+0xff0
+site zstd   main 21d79c4 979ad57f 9495598b  # bl ZSTD_decompressMultiFrame -> page+0xff0
+site zstd   main 2688414 978812e7 948296f3  # bl ZSTD_decompress_usingDDict -> page+0xfe0
+
 # Spin waits, from tools/spin_waits.py --exefs build/extracted/v110/exefs --patches recomp/patches-v110.txt: loops that only
 # another thread can end; their back-edges pass rt_spin_gate (runtime/kernel.c), TOTK_SPIN=0 keeps the core.
 
