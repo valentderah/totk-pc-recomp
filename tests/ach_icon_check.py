@@ -115,7 +115,7 @@ static uint32_t span_of(uint32_t fmt, uint32_t w, uint32_t h, uint32_t bh_log2) 
 
 static void case_ok(uint32_t fmt, uint32_t w, uint32_t h, uint32_t bh_log2) {
     uint32_t img_sz = span_of(fmt, w, h, bh_log2);
-    make_bntx(fmt, w, h, bh_log2, img_sz, 0);
+    make_bntx(fmt, w, h, bh_log2, img_sz, 0x200 + img_sz);
     g_bl_calls = 0;
     uint32_t ow = 0, oh = 0;
     uint8_t *rgba = decode_bntx_zs("icon.bntx.zs", &ow, &oh);
@@ -141,6 +141,9 @@ int main(void) {
     // file, so tex_bl_copy read a 1 MiB span out of a 16 KiB buffer.
     case_rejected(0x2d06, 1024, 1024, 5, 64, 0x400 + 64);
     case_rejected(0x0b06, 1024, 1024, 5, 16, 0x400 + 16);
+    // Trailing bytes outside the declared image cannot satisfy a short image.
+    case_rejected(0x2d06, 64, 64, 2, 64, 0x200 + 4096);
+    case_rejected(0x0b06, 64, 64, 2, 16, 0x200 + 16384);
     // Boundary: the file ends one byte short of the span; img_sz alone would pass.
     {
         uint32_t img_sz = span_of(0x2d06, 16, 16, 2) - 1;

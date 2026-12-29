@@ -92,8 +92,8 @@ static bool fits(size_t n, size_t off, size_t len) { return off <= n && len <= n
 
 // Bytes tex_bl_copy reads from block-linear storage (tex_deswizzle.c nvn_bl_offset): GOBs of 512 bytes fill blocks of
 // 2^th GOB rows, blocks fill the level x -> y row-major. A header whose declared img_sz is smaller than this span lets
-// the copy read past the buffer, so the span is checked against the file too. The last GOB's offsets and the copy's
-// 16-byte reads stay inside it (gob_off < 512, segments + 16 < 512).
+// the copy read past the image. The caller already checked that img_sz fits in the file. The last GOB's offsets and the copy's
+// 16-byte reads stay inside it (gob_off < 512, segments + 16 <= 512).
 static size_t bl_span(uint32_t row_bytes, uint32_t rows, unsigned th) {
     uint64_t gobs_x = ((uint64_t)row_bytes + 63) / 64;
     uint64_t gob_rows = (uint64_t)8 << th;
@@ -222,7 +222,7 @@ static uint8_t *decode_bntx_zs(const char *rel, uint32_t *out_w, uint32_t *out_h
         // ASTC 4x4 block-linear -> linear blocks -> RGBA8
         uint32_t bx = (w + 3) / 4, by = (h + 3) / 4;
         uint32_t row_bytes = bx * 16;
-        if (!fits(raw_n, (size_t)mip0, bl_span(row_bytes, by, bh_log2))) {
+        if (bl_span(row_bytes, by, bh_log2) > img_sz) {
             free(rgba);
             free(raw);
             return nullptr;
@@ -239,7 +239,7 @@ static uint8_t *decode_bntx_zs(const char *rel, uint32_t *out_w, uint32_t *out_h
     } else if (fmt_base == 0x0b) {
         // RGBA8 block-linear -> linear
         uint32_t row_bytes = w * 4;
-        if (!fits(raw_n, (size_t)mip0, bl_span(row_bytes, h, bh_log2))) {
+        if (bl_span(row_bytes, h, bh_log2) > img_sz) {
             free(rgba);
             free(raw);
             return nullptr;
