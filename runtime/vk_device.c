@@ -359,6 +359,11 @@ typedef struct {
 #ifdef VK_EXT_SHADER_FLOAT8_EXTENSION_NAME
     VkPhysicalDeviceShaderFloat8FeaturesEXT f8;          // FSR 4 (vk_ffx.c)
 #endif
+#if defined(VK_KHR_INDEX_TYPE_UINT8_EXTENSION_NAME)
+    VkPhysicalDeviceIndexTypeUint8FeaturesKHR u8idx;
+#elif defined(VK_EXT_INDEX_TYPE_UINT8_EXTENSION_NAME)
+    VkPhysicalDeviceIndexTypeUint8FeaturesEXT u8idx;
+#endif
     VkPhysicalDeviceAntiLagFeaturesAMD al;
 } FeatureChain;
 
@@ -428,6 +433,29 @@ static int create_device(void) {
         CHAIN(fbl, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ATTACHMENT_FEEDBACK_LOOP_LAYOUT_FEATURES_EXT);
         CHAIN(lr, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES_KHR);
     }
+    // Native uint8 index buffers (TOTK_INDEX_UINT8): prefer KHR since the instance and VMA use Vulkan 1.3.
+#if defined(VK_KHR_INDEX_TYPE_UINT8_EXTENSION_NAME) || defined(VK_EXT_INDEX_TYPE_UINT8_EXTENSION_NAME)
+    int has_u8idx = 0;
+#if defined(VK_KHR_INDEX_TYPE_UINT8_EXTENSION_NAME)
+    if (has_ext(ep, ne, VK_KHR_INDEX_TYPE_UINT8_EXTENSION_NAME)) {
+        has_u8idx = 1;
+        ext[n_ext++] = VK_KHR_INDEX_TYPE_UINT8_EXTENSION_NAME;
+        CHAIN(u8idx, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INDEX_TYPE_UINT8_FEATURES_KHR);
+#ifdef VK_EXT_INDEX_TYPE_UINT8_EXTENSION_NAME
+    } else if (has_ext(ep, ne, VK_EXT_INDEX_TYPE_UINT8_EXTENSION_NAME)) {
+        has_u8idx = 1;
+        ext[n_ext++] = VK_EXT_INDEX_TYPE_UINT8_EXTENSION_NAME;
+        CHAIN(u8idx, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INDEX_TYPE_UINT8_FEATURES_EXT);
+#endif
+    }
+#else
+    if (has_ext(ep, ne, VK_EXT_INDEX_TYPE_UINT8_EXTENSION_NAME)) {
+        has_u8idx = 1;
+        ext[n_ext++] = VK_EXT_INDEX_TYPE_UINT8_EXTENSION_NAME;
+        CHAIN(u8idx, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INDEX_TYPE_UINT8_FEATURES_EXT);
+    }
+#endif
+#endif
     vk_dlaa_device_exts(ep, ne, ext, &n_ext, 40);   // NGX's or FSR 4's; the twelve slots after it stay for the nine below
     // FSR 4's shader extensions (vk_ffx_device_exts) are enabled with their features, as far as the driver reports them
     for (uint32_t i = 0; i < n_ext; i++) {
@@ -511,6 +539,14 @@ static int create_device(void) {
     // Vulkan 1.3 requires the feature, and the chain goes to vkCreateDevice as the driver filled it, so it is enabled
     // wherever reported; vk_pipeline.c spirv_demote emits OpDemoteToHelperInvocation only when it is.
     vk_caps.demote = c->f13.shaderDemoteToHelperInvocation;
+#if defined(VK_KHR_INDEX_TYPE_UINT8_EXTENSION_NAME) || defined(VK_EXT_INDEX_TYPE_UINT8_EXTENSION_NAME)
+    vk_caps.index_uint8 = has_u8idx && c->u8idx.indexTypeUint8;
+    rt_log("vk: uint8 index buffer: %s (ext %d, feature %d)",
+           vk_caps.index_uint8 ? "available" : "unavailable", has_u8idx, (int)c->u8idx.indexTypeUint8);
+#else
+    vk_caps.index_uint8 = 0;
+    rt_log("vk: uint8 index buffer: unavailable (headers lack extension)");
+#endif
     vk_caps.sparse_buf = g_vk.has_sparse_queue && c->f2.features.sparseBinding && c->f2.features.sparseResidencyBuffer;
     rt_log("vk: sparse buffer mirrors: %s (queue %d, binding %d, residency %d)",
            vk_caps.sparse_buf ? "available" : "unavailable", g_vk.has_sparse_queue,

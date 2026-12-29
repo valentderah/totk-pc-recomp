@@ -1428,6 +1428,8 @@ int vk_drawrest;
 // vk_drawcut is. What a side records it keeps in fields of its own (MemoKey.sk, VkExecDraw.FK), so an off side pays
 // nothing for them and a memo made on one side stays valid on the other.
 static int sk_mode = -1, sk_cur, fk_mode = -1, fk_cur;
+// TOTK_INDEX_UINT8: sampled once per submission in vk_exec_drawcut_begin so draw recording never calls rt_ab().
+static int idx_u8_mode = -1, idx_u8_cur;
 
 static const char *knob_side(int m) { return m == 3 ? "check" : m == 2 ? "on in the B blocks (TOTK_AB)" : "on"; }
 
@@ -1647,6 +1649,14 @@ void vk_exec_drawcut_begin(void) {
     }
     __atomic_store_n(&sk_cur, sk_mode == 3 ? 3 : RT_KNOB_ON(sk_mode), __ATOMIC_RELAXED);
     __atomic_store_n(&fk_cur, fk_mode == 3 ? 3 : RT_KNOB_ON(fk_mode), __ATOMIC_RELAXED);
+    if (idx_u8_mode < 0) {
+        idx_u8_mode = rt_knob("INDEX_UINT8", "0");
+        rt_log("vk_exec: native uint8 index buffers (TOTK_INDEX_UINT8) %s (device %s)",
+               idx_u8_mode == 2 ? "in the B blocks (TOTK_AB)" : idx_u8_mode ? "on" : "off",
+               vk_caps.index_uint8 ? "capable" : "unavailable");
+    }
+    int u8_on = vk_caps.index_uint8 && RT_KNOB_ON(idx_u8_mode);
+    __atomic_store_n(&idx_u8_cur, u8_on, __ATOMIC_RELAXED);
     if (mode < 0) {
         mode = rt_knob("DRAWCUT", "1");
         rt_log("vk_exec: per-draw cuts (TOTK_DRAWCUT) %s", mode == 2 ? "in the B blocks" : mode ? "on" : "off");
@@ -8269,14 +8279,6 @@ int vk_mvobj_execute(VkExec *ex, uint64_t cam, VkImageView mv, VkImageView depth
     return 1;
 }
 
-static void bind_index(VkExec *ex, const void *data, uint64_t bytes, VkIndexType type) {
-    VkBuffer b;
-    VkDeviceSize o;
-    MX_CPY(scratch(ex, bytes, &b, &o), data, bytes);
-    vkCmdBindIndexBuffer(ex->cb, b, o, type);
-    ex->recorded++;
-}
-
 // Whether the draw takes the shader variants of a fading grass draw (p_draw_idx.grass_fade)
 static inline void grass_fade_state(VkExec *ex, uint8_t on) {
     if (ex->pipe.grass_fade != on) ex->pipe.grass_fade = on, ex->pipe_gen++;
@@ -8291,22 +8293,26 @@ static void op_draw(VkExec *ex, const p_draw *d) {
     uint32_t inst = d->instances > 0 ? (uint32_t)d->instances : 1, first = (uint32_t)d->first, n = (uint32_t)d->count;
     if (d->prim == NVN_DRAW_PRIMITIVE_QUADS && n >= 4) {   // quads become two triangles each
         uint32_t q = n / 4;
-        uint32_t *ix = malloc(sizeof *ix * 6 * q);
-        if (!ix) rt_fatal("vk: out of memory");
+        uint64_t bytes = (uint64_t)q * 6 * sizeof(uint32_t);
+        VkBuffer b;
+        VkDeviceSize o;
+        uint32_t *ix = (uint32_t *)scratch(ex, bytes, &b, &o);
         for (uint32_t i = 0; i < q; i++) {
             uint32_t v = first + 4 * i, k[6] = {0, 1, 2, 0, 2, 3};
             for (int j = 0; j < 6; j++) ix[6 * i + j] = v + k[j];
         }
-        bind_index(ex, ix, sizeof *ix * 6 * q, VK_INDEX_TYPE_UINT32);
-        free(ix);
+        vkCmdBindIndexBuffer(ex->cb, b, o, VK_INDEX_TYPE_UINT32);
+        ex->recorded++;
         vkCmdDrawIndexed(ex->cb, 6 * q, inst, 0, 0, (uint32_t)d->base_instance);
     } else if (d->prim == NVN_DRAW_PRIMITIVE_LINE_LOOP && n >= 2) {   // a strip that returns to its first vertex
-        uint32_t *ix = malloc(sizeof *ix * (n + 1));
-        if (!ix) rt_fatal("vk: out of memory");
+        uint64_t bytes = ((uint64_t)n + 1) * sizeof(uint32_t);
+        VkBuffer b;
+        VkDeviceSize o;
+        uint32_t *ix = (uint32_t *)scratch(ex, bytes, &b, &o);
         for (uint32_t i = 0; i < n; i++) ix[i] = first + i;
         ix[n] = first;
-        bind_index(ex, ix, sizeof *ix * (n + 1), VK_INDEX_TYPE_UINT32);
-        free(ix);
+        vkCmdBindIndexBuffer(ex->cb, b, o, VK_INDEX_TYPE_UINT32);
+        ex->recorded++;
         vkCmdDrawIndexed(ex->cb, n + 1, inst, 0, 0, (uint32_t)d->base_instance);
     } else {
         vkCmdDraw(ex->cb, n, inst, first, (uint32_t)d->base_instance);
@@ -8316,9 +8322,10 @@ static void op_draw(VkExec *ex, const p_draw *d) {
 
 // Primitive restart of an indexed draw. NVN restarts strips wherever an index equals the SetPrimitiveRestart value;
 // Vulkan restarts only at the all-ones value of the bound index type, and only strips and fans without
-// primitiveTopologyListRestart. Byte indices are widened to 16 bits, so their restart value becomes 0xffff
-// (op_draw_idx). Without restart the 0xffff entries of TOTK's terrain and cliff strips fetch vertex 65535 + base and
-// the triangles around them drop out.
+// primitiveTopologyListRestart. With TOTK_INDEX_UINT8=1 and indexTypeUint8 support, byte indices bind natively with
+// restart value 0xff; on the fallback path they are widened to 16 bits with restart value 0xffff (op_draw_idx). Without
+// restart the 0xffff entries of TOTK's terrain and cliff strips fetch vertex 65535 + base and the triangles around
+// them drop out.
 static int restart_for(const VkExec *ex, int prim, int itype) {
     if (!ex->prim_restart.enable) return 0;
     switch (vk_pipeline_topology(prim)) {
@@ -8403,24 +8410,36 @@ static void op_draw_idx(VkExec *ex, const p_draw_idx *d) {
     ex->fr.draws++;
     uint64_t bytes = (uint64_t)d->count * isize[d->itype];
     if (!idx.used && !vk_mem_resolve(d->ibuf, bytes, &sp)) return warn_once(W_INDEX, "index buffer %#llx is not backed: draws with it are skipped", (unsigned long long)d->ibuf);
-    if (d->itype == NVN_INDEX_TYPE_UNSIGNED_BYTE) {   // no uint8 index type here: widen (host-readable backing only)
+    int u8_native = d->itype == NVN_INDEX_TYPE_UNSIGNED_BYTE && __atomic_load_n(&idx_u8_cur, __ATOMIC_RELAXED);
+    if (d->itype == NVN_INDEX_TYPE_UNSIGNED_BYTE && !u8_native) {   // widen to 16-bit (host-readable backing only)
         if (sp.alloc) return warn_once(W_INDEX, "byte indices in device-local memory: draw skipped");
         vk_mem_count(sp.cls, VK_MUSE_CPU_READ, bytes);
         vk_mem_count(VK_MCLS_SCRATCH, VK_MUSE_IB, 2 * bytes);
-        uint16_t *ix = malloc(sizeof *ix * (size_t)d->count);
-        if (!ix) rt_fatal("vk: out of memory");
+        VkBuffer b;
+        VkDeviceSize o;
+        uint16_t *ix = (uint16_t *)scratch(ex, 2 * bytes, &b, &o);
+        const uint8_t *src = (const uint8_t *)(uintptr_t)d->ibuf;
         for (int i = 0; i < d->count; i++) {
-            uint8_t v = ((const uint8_t *)(uintptr_t)d->ibuf)[i];
+            uint8_t v = src[i];
             ix[i] = restart && v == 0xff ? 0xffff : v;
         }
-        bind_index(ex, ix, sizeof *ix * (size_t)d->count, VK_INDEX_TYPE_UINT16);
-        free(ix);
+        vkCmdBindIndexBuffer(ex->cb, b, o, VK_INDEX_TYPE_UINT16);
+        ex->recorded++;
     } else if (sp.offset % isize[d->itype]) {
         return warn_once(W_INDEX, "index buffer %#llx is not aligned to its index size: draw skipped", (unsigned long long)d->ibuf);
     } else {
         if (!idx.used) VK_MEM_USE(sp, bytes);
         VK_AHEAD_READ(sp, d->ibuf, bytes, VK_MUSE_IB);
-        vkCmdBindIndexBuffer(ex->cb, sp.buffer, sp.offset, d->itype == NVN_INDEX_TYPE_UNSIGNED_SHORT ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
+#if defined(VK_KHR_INDEX_TYPE_UINT8_EXTENSION_NAME)
+        VkIndexType it = u8_native ? VK_INDEX_TYPE_UINT8_KHR
+                       : d->itype == NVN_INDEX_TYPE_UNSIGNED_SHORT ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
+#elif defined(VK_EXT_INDEX_TYPE_UINT8_EXTENSION_NAME)
+        VkIndexType it = u8_native ? VK_INDEX_TYPE_UINT8_EXT
+                       : d->itype == NVN_INDEX_TYPE_UNSIGNED_SHORT ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
+#else
+        VkIndexType it = d->itype == NVN_INDEX_TYPE_UNSIGNED_SHORT ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
+#endif
+        vkCmdBindIndexBuffer(ex->cb, sp.buffer, sp.offset, it);
         ex->recorded++;
         vk_mem_count(sp.cls, VK_MUSE_IB, bytes);
         VK_MEM_BOUND(sp);
