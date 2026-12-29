@@ -483,19 +483,19 @@
     [UI_MENU_WALK_SCALE_DESC] = "Độ nghiêng của các cần bàn phím khi giữ phím đi bộ. Một nửa là đi bộ, nghiêng hết là chạy.",
     [UI_MENU_FREECAM] = "Camera tự do",
     [UI_MENU_FREECAM_DESC] = "Cho phép một tổ hợp hoặc một phím bên dưới tách góc nhìn khỏi Link và bay đi. Mặc định tắt: khi "
-        "tắt, mã camera của game chạy nguyên bản. Có hiệu lực sau khi khởi động lại. Game phiên bản 1.4.3.",
+        "tắt, mã camera của game chạy nguyên bản. Có hiệu lực sau khi khởi động lại. Game phiên bản 1.1.0 và 1.4.3.",
     [UI_MENU_FREECAM_OFF_NOTE] = "Hãy bật Camera tự do ở trên rồi khởi động lại",
     [UI_MENU_FREECAM_PAD] = "Tổ hợp camera tự do",
     [UI_MENU_FREECAM_PAD_DESC] = "Các nút tay cầm nhấn cùng lúc để chuyển góc nhìn qua ba giai đoạn: rời Link và bay, đứng yên "
         "tại chỗ vừa để trong khi Link chơi tiếp, và quay lại. Khi đang bay game không nhận điều khiển: cần trái bay theo "
         "hướng nhìn và sang ngang, các cò lên và xuống, cần phải xoay, và mỗi lần nhấn L hoặc R giảm một nửa hoặc tăng gấp "
-        "đôi tốc độ. Khi khóa, Link đi theo hướng cần trái chỉ trên màn hình. Game phiên bản 1.4.3.",
-    [UI_MENU_FREECAM_PAD_V143] = "Chỉ game phiên bản 1.4.3",
+        "đôi tốc độ. Khi khóa, Link đi theo hướng cần trái chỉ trên màn hình. Game phiên bản 1.1.0 và 1.4.3.",
+    [UI_MENU_FREECAM_PAD_V143] = "Chỉ game phiên bản 1.1.0 và 1.4.3",
     [UI_MENU_FREECAM_KEY] = "Phím camera tự do",
     [UI_MENU_FREECAM_KEY_DESC] = "Một phím chuyển góc nhìn qua cùng các giai đoạn: rời Link và bay, đứng yên trong khi Link "
         "chơi tiếp, và quay lại. Khi đang bay: W A S D bay theo hướng nhìn và sang ngang, các phím gán cho ZR và ZL (mặc định "
         "X và Z) lên và xuống, chuột và phím mũi tên xoay, và các phím gán cho L và R (Q và R) giảm một nửa hoặc tăng gấp đôi "
-        "tốc độ. Game phiên bản 1.4.3.",
+        "tốc độ. Game phiên bản 1.1.0 và 1.4.3.",
     [UI_MENU_GROUP_GAMEPLAY_TWEAKS] = "Tinh chỉnh lối chơi",
     [UI_MENU_GAMEPLAY_TWEAKS_ENABLED] = "Tinh chỉnh lối chơi",
     [UI_MENU_GAMEPLAY_TWEAKS_ENABLED_DESC] = "Điều khiển bằng con lăn chuột cho xoay và khoảng cách của Ultrahand, đổi vật phẩm và vũ khí, và thu phóng bản đồ mượt.",

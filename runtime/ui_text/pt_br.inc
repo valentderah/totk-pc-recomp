@@ -690,20 +690,20 @@
     [UI_MENU_FREECAM] = "Câmera livre",
     [UI_MENU_FREECAM_DESC] = "Permite que uma combinação ou uma tecla abaixo solte a câmera do Link e a faça voar."
         " Desligada por padrão: assim o código de câmera do jogo roda como foi lançado. Vale "
-        "depois de reiniciar. Versão 1.4.3 do jogo.",
+        "depois de reiniciar. Versão 1.1.0 / 1.4.3 do jogo.",
     [UI_MENU_FREECAM_OFF_NOTE] = "Ligue a Câmera livre acima e reinicie",
     [UI_MENU_FREECAM_PAD] = "Combinação da câmera livre",
     [UI_MENU_FREECAM_PAD_DESC] = "Botões do controle pressionados juntos que passam a câmera por três etapas: ela se "
         "solta do Link e voa, fica parada onde foi deixada enquanto o Link volta a ser controlado, e volta. Enquanto "
         "ela voa o jogo não recebe comandos: o analógico esquerdo voa na direção da visão e para os lados, os gatilhos "
         "sobem e descem, o analógico direito gira, e cada toque em L ou R reduz a velocidade à metade ou a dobra. Com "
-        "a câmera parada, o Link anda para onde o analógico esquerdo aponta na tela. Versão do jogo 1.4.3.",
-    [UI_MENU_FREECAM_PAD_V143] = "Só na versão 1.4.3 do jogo",
+        "a câmera parada, o Link anda para onde o analógico esquerdo aponta na tela. Versão do jogo 1.1.0 / 1.4.3.",
+    [UI_MENU_FREECAM_PAD_V143] = "Só na versão 1.1.0 / 1.4.3 do jogo",
     [UI_MENU_FREECAM_KEY] = "Tecla da câmera livre",
     [UI_MENU_FREECAM_KEY_DESC] = "Uma tecla que passa a câmera pelas mesmas etapas: ela se solta do Link e voa, fica "
         "parada enquanto o Link volta a ser controlado, e volta. Enquanto ela voa: W A S D voam na direção da visão e "
         "para os lados, as teclas de ZR e ZL (X e Z por padrão) sobem e descem, o mouse e as setas giram, e as teclas "
-        "de L e R (Q e R) reduzem a velocidade à metade ou a dobram. Versão do jogo 1.4.3.",
+        "de L e R (Q e R) reduzem a velocidade à metade ou a dobram. Versão do jogo 1.1.0 / 1.4.3.",
     [UI_MENU_GROUP_GAMEPLAY_TWEAKS] = "Ajustes de jogabilidade",
     [UI_MENU_GAMEPLAY_TWEAKS_ENABLED] = "Ajustes de jogabilidade",
     [UI_MENU_GAMEPLAY_TWEAKS_ENABLED_DESC] = "Controles com a roda do mouse para rotação e distância na Ultramão, seleção de armas e itens, e zoom suave no mapa.",

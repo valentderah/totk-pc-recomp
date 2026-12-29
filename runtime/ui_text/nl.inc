@@ -514,7 +514,7 @@
     [UI_MENU_FREECAM] = "Vrije camera",
     [UI_MENU_FREECAM_DESC] = "Laat een combinatie of een toets hieronder het beeld van Link losmaken en ermee "
                              "vliegen. Standaard uit: zolang het uit staat, draait de cameracode van het spel zoals "
-                             "uitgebracht. Werkt na een herstart. Spelversie 1.4.3.",
+                             "uitgebracht. Werkt na een herstart. Spelversies 1.1.0 en 1.4.3.",
     [UI_MENU_FREECAM_OFF_NOTE] = "Zet Vrije camera hierboven aan en herstart",
     [UI_MENU_FREECAM_PAD] = "Combinatie vrije camera",
     [UI_MENU_FREECAM_PAD_DESC] = "Controllerknoppen die samen ingedrukt het beeld door drie fasen leiden: het verlaat "
@@ -523,15 +523,15 @@
                                  "linkerstick vliegt langs de kijkrichting en zijwaarts, de triggers omhoog en "
                                  "omlaag, de rechterstick draait, en elke druk op L of R halveert of verdubbelt de "
                                  "snelheid. Vastgezet loopt Link waar de linkerstick op het scherm heen wijst. "
-                                 "Spelversie 1.4.3.",
-    [UI_MENU_FREECAM_PAD_V143] = "Alleen spelversie 1.4.3",
+                                 "Spelversies 1.1.0 en 1.4.3.",
+    [UI_MENU_FREECAM_PAD_V143] = "Alleen spelversies 1.1.0 en 1.4.3",
     [UI_MENU_FREECAM_KEY] = "Toets vrije camera",
     [UI_MENU_FREECAM_KEY_DESC] = "Een toets die het beeld door dezelfde fasen leidt: het verlaat Link en vliegt, het "
                                  "blijft staan terwijl Link verder speelt, en het komt terug. Zolang het vliegt: W A "
                                  "S D vliegen langs de kijkrichting en zijwaarts, de toetsen gekoppeld aan ZR en ZL "
                                  "(standaard X en Z) omhoog en omlaag, de muis en de pijltoetsen draaien, en de "
                                  "toetsen gekoppeld aan L en R (Q en R) halveren of verdubbelen de snelheid. "
-                                 "Spelversie 1.4.3.",
+                                 "Spelversies 1.1.0 en 1.4.3.",
     [UI_MENU_GROUP_GAMEPLAY_TWEAKS] = "Spelaanpassingen",
     [UI_MENU_GAMEPLAY_TWEAKS_ENABLED] = "Spelaanpassingen",
     [UI_MENU_GAMEPLAY_TWEAKS_ENABLED_DESC] = "Muiswielbesturing voor draaien en afstand bij Ultrahand, wisselen van "

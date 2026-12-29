@@ -65,8 +65,9 @@ static void row_quicksave_keys(void) {
 }
 
 static void rows_freecam(void) {
-    UiTextId why = rt_game_version != 143 ? UI_MENU_FREECAM_PAD_V143 : UI_MENU_FREECAM_OFF_NOTE;
-    if (rt_game_version != 143) opt_disable_next(UI_MENU_FREECAM_PAD_V143);
+    const bool supported = rt_game_version == 110 || rt_game_version == 143;
+    UiTextId why = !supported ? UI_MENU_FREECAM_PAD_V143 : UI_MENU_FREECAM_OFF_NOTE;
+    if (!supported) opt_disable_next(UI_MENU_FREECAM_PAD_V143);
     opt_toggle("TOTK_FREECAM_PATCH", UI_MENU_FREECAM, UI_MENU_FREECAM_DESC);
     if (!cfg_bool("TOTK_FREECAM_PATCH") && !opt_filter_active() && !opt_count_only()) return;
     opt_indent(1);
@@ -82,10 +83,10 @@ static void rows_freecam(void) {
         names[i] = shown[i];
     }
     names[N - 1] = menu_text(UI_MENU_OFF);
-    if (rt_game_version != 143 || (!freecam_available() && menu_mode() == MENU_IN_GAME)) opt_disable_next(why);
+    if (!supported || (!freecam_available() && menu_mode() == MENU_IN_GAME)) opt_disable_next(why);
     opt_choice_list("TOTK_FREECAM_PAD", UI_MENU_FREECAM_PAD, combos, names, N, UI_MENU_FREECAM_PAD_DESC);
     static char note[64];
-    const char *knote = (freecam_available() || menu_mode() == MENU_CONFIG)
+    const char *knote = (supported && (freecam_available() || menu_mode() == MENU_CONFIG))
                             ? (menu_key_taken_note("TOTK_FREECAM_KEY", note, sizeof note) ? note : nullptr)
                             : menu_text(why);
     binds_key_row("TOTK_FREECAM_KEY", UI_MENU_FREECAM_KEY, UI_MENU_FREECAM_KEY_DESC, knote);

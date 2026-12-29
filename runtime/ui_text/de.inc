@@ -525,7 +525,7 @@
     [UI_MENU_FREECAM] = "Freie Kamera",
     [UI_MENU_FREECAM_DESC] = "Lässt eine Tastenkombination oder eine Taste darunter die Ansicht von Link lösen und "
                              "frei fliegen. Standardmäßig aus: Ist sie aus, läuft der Kameracode des Spiels "
-                             "unverändert. Wirkt nach einem Neustart. Spielversion 1.4.3.",
+                             "unverändert. Wirkt nach einem Neustart. Spielversionen 1.1.0 und 1.4.3.",
     [UI_MENU_FREECAM_OFF_NOTE] = "Schalte oben Freie Kamera ein und starte dann neu",
     [UI_MENU_FREECAM_PAD] = "Freie-Kamera-Kombi",
     [UI_MENU_FREECAM_PAD_DESC] = "Gleichzeitig gedrückte Controller-Tasten, die die Ansicht durch drei Stufen "
@@ -534,15 +534,15 @@
                                  "Eingaben: Der linke Stick fliegt entlang der Blickrichtung und seitwärts, die "
                                  "Trigger nach oben und unten, der rechte Stick dreht, und jeder Druck auf L oder R "
                                  "halbiert oder verdoppelt das Tempo. Bei festgestellter Ansicht geht Link dorthin, "
-                                 "wohin der linke Stick auf dem Bildschirm zeigt. Spielversion 1.4.3.",
-    [UI_MENU_FREECAM_PAD_V143] = "Nur Spielversion 1.4.3",
+                                 "wohin der linke Stick auf dem Bildschirm zeigt. Spielversionen 1.1.0 und 1.4.3.",
+    [UI_MENU_FREECAM_PAD_V143] = "Nur Spielversionen 1.1.0 und 1.4.3",
     [UI_MENU_FREECAM_KEY] = "Freie-Kamera-Taste",
     [UI_MENU_FREECAM_KEY_DESC] = "Eine Taste, die die Ansicht durch dieselben Stufen schaltet: Sie verlässt Link und "
                                  "fliegt, sie bleibt, während Link weiterspielt, und sie kehrt zurück. Während sie "
                                  "fliegt: W A S D fliegen entlang der Blickrichtung und seitwärts, die auf ZR und ZL "
                                  "gelegten Tasten (standardmäßig X und Z) nach oben und unten, Maus und Pfeiltasten "
                                  "drehen, und die auf L und R gelegten Tasten (Q und R) halbieren oder verdoppeln das "
-                                 "Tempo. Spielversion 1.4.3.",
+                                 "Tempo. Spielversionen 1.1.0 und 1.4.3.",
     [UI_MENU_GROUP_GAMEPLAY_TWEAKS] = "Gameplay-Anpassungen",
     [UI_MENU_GAMEPLAY_TWEAKS_ENABLED] = "Gameplay-Anpassungen",
     [UI_MENU_GAMEPLAY_TWEAKS_ENABLED_DESC] = "Mausrad-Steuerung für Drehung und Abstand der Ultrahand, Wechsel von "
