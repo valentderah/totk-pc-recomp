@@ -309,6 +309,92 @@ static void probe_plugins(const char *root) {
     remove_tree(root);
 }
 
+// One mod's plugins and code patches share its 16 sets. Give each plugin different contents and a different hook
+// count so a stale line for the wrong file or content cannot pass. Swap the refused file around the built ones.
+static void probe_plugin_capacity(const char *root) {
+    static const struct { int built, patches, refused; ModProblem problem; } cases[] = {
+        {4, 0, 0, MOD_OK}, {5, 0, 0, MOD_OK}, {4, 1, 0, MOD_OK}, {5, 1, 0, MOD_OK},
+        {5, 1, 1, MOD_PLUGIN}, {5, 1, 6, MOD_PLUGIN},
+        {5, 11, 0, MOD_OK}, {5, 12, 0, MOD_EXEFS_UNSUPPORTED}, {16, 0, 0, MOD_OK}, {17, 0, 0, MOD_PLUGIN},
+    };
+    const char *bid = *mods_main_build_id() ? mods_main_build_id() : "0";
+    cfg_set("TOTK_MODS_DIR", root);
+    cfg_set("TOTK_MODS_DISABLED", "");
+    cfg_set("TOTK_MODS_NO_CODE", "");
+    for (size_t t = 0; t < sizeof cases / sizeof *cases; t++) {
+        remove_tree(root);
+        int n = cases[t].built, total = n + cases[t].patches, built = 0;
+        char plugins[1024] = "", patches[512] = "", data[512] = "", names[17][16], refused[32] = "";
+        const char *table[17];
+        put(root, "Bundle/exefs/");
+        for (int i = 1; i <= n + (cases[t].refused != 0); i++) {
+            char leaf[32], rel[64], path[2048];
+            snprintf(leaf, sizeof leaf, "subsdk%d", i);
+            snprintf(rel, sizeof rel, "Bundle/exefs/%s", leaf);
+            snprintf(path, sizeof path, "%s/%s", root, rel);
+            plat_file_write(path, leaf, strlen(leaf));
+            size_t at = strlen(plugins);
+            uint32_t key = fnv(rel, strlen(rel)), content = fnv(leaf, strlen(leaf));
+            if (i == cases[t].refused) {
+                snprintf(refused, sizeof refused, "%s", leaf);
+                snprintf(plugins + at, sizeof plugins - at, "%08X\t%08X\tunsupported\t-\tinit refused\n", key, content);
+            } else {
+                set_name(names[built], sizeof names[built], rel);
+                snprintf(plugins + at, sizeof plugins - at, "%08X\t%08X\tplugin\t-\tplugin%d, %d hooks\n",
+                         key, content, i - 1, built + 1);
+                built++;
+            }
+        }
+        for (int i = n; i < total; i++) {
+            char rel[160];
+            snprintf(rel, sizeof rel, "Bundle/atmosphere/exefs_patches/%d/%s.ips", i, bid);
+            put(root, rel);
+            set_name(names[i], sizeof names[i], rel);
+            uint32_t key = fnv(rel, strlen(rel)), content = fnv("probe", 5);
+            size_t at = strlen(patches);
+            snprintf(patches + at, sizeof patches - at, "%08X\t%08X\tcode\t-\tdata 1\n", key, content);
+            at = strlen(data);
+            snprintf(data + at, sizeof data - at, "%08X\t%08X\t%X\tAA\n", key, content, 16u + (unsigned)i);
+        }
+        for (int i = 0; i < total; i++) table[i] = names[i];
+        mods_probe_cache(patches, data);
+        mods_probe_plugins(plugins, "");
+        mods_rescan();
+        mods_scan();
+        const ModInfo *m = by_name("Bundle");
+        CHECK(m && m->problem == cases[t].problem, "a plugin bundle stays usable up to the shared set limit");
+        if (!m) break;
+        rt_patch_probe_table(table, total, NULL, 0);
+        uint8_t img[64] = {0};
+        mods_exefs_apply((uint64_t)(uintptr_t)img, sizeof img, 16, store_buffer);
+        CHECK(m->nsets == (total > 16 ? 16 : total) && m->nplugins == (n > 16 ? 16 : n),
+              "each built plugin takes one set, alongside the code patches");
+        CHECK(m->data_bytes == (uint32_t)(m->nsets - m->nplugins), "only the code patches that fit count data bytes");
+        CHECK(n > 16 || m->plugin_hooks == n * (n + 1) / 2, "all built plugins contribute their hooks");
+        CHECK(EQ(m->plugin_file, refused) && EQ(m->plugin_note, *refused ? "init refused" : ""),
+              "only a refusal supplies a plugin name and reason, even at the set limit");
+        int on = 0, stored = 0;
+        for (int i = 0; i < total; i++) on += rt_patch_enabled(i);
+        for (int i = n; i < total; i++) stored += img[16 + i] == 0xAA;
+        CHECK(on == (cases[t].problem == MOD_OK ? total : 0), "a bundle's sets switch on together or stay off");
+        CHECK(stored == (cases[t].problem == MOD_OK ? cases[t].patches : 0), "the data writes follow their sets");
+        if (n == 5 && total == 6 && !*refused) {
+            mods_plugin_off(4, "probe: fifth plugin changed");
+            CHECK(!rt_patch_enabled(4) && rt_patch_enabled(3) && rt_patch_enabled(5) &&
+                      EQ(m->plugin_off, "probe: fifth plugin changed"),
+                  "only the fifth plugin's set goes off");
+            mods_rescan();
+            mods_scan();
+            m = by_name("Bundle");
+            CHECK(m && m->problem == MOD_EXEFS_LATER && m->pending == 1 && m->nplugins == 4 && m->plugin_hooks == 10,
+                  "the fifth plugin's stale line identifies its file and content on the next scan");
+        }
+        rt_patch_probe_table(NULL, 0, NULL, 0);
+    }
+    mods_probe_cache(NULL, NULL);
+    remove_tree(root);
+}
+
 // Mods with code the port cannot run (a code module, an ExeFS patch file it cannot apply): used without that code
 // by their own switch (mods_no_code) or by mods_without_code for every mod.
 static void probe_without_code(const char *root) {
@@ -518,6 +604,7 @@ int probe_mods(void) {
     probe_code(root);
     probe_pchtxt(root);
     probe_plugins(root);
+    probe_plugin_capacity(root);
     mods_probe_plugins(NULL, NULL);
     printf("mods: %s\n", fails ? "FAIL" : "ok");
     int table = restbl_probe();

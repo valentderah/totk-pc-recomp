@@ -12,6 +12,7 @@
 #include <stdint.h>
 
 enum { MOD_ROMFS = 1, MOD_EXEFS = 2, MOD_SUBSDK = 4, MOD_CHEATS = 8 };   // ModInfo.kind bits
+enum { MOD_MAX_SETS = 16 };   // code patches and plugins together, per mod
 typedef enum {
     MOD_OK,
     MOD_EMPTY,          // no RomFS file, no ExeFS patch, no cheat file
@@ -47,7 +48,7 @@ typedef struct {
     char note[256];                         // an unsupported ExeFS patch file: which and why
     uint32_t pending, pending_key;          // ExeFS patch files the build lacks; FNV-1a of their names and contents
     int nsets;
-    uint32_t sets[16];                      // the built patch sets mod_<hash> of its ExeFS patch files
+    uint32_t sets[MOD_MAX_SETS];            // the built patch sets mod_<hash> of its ExeFS patch files and plugins
     int ndata;
     uint32_t data[16];                      // the hashes of its ExeFS patch files with data writes only (no set)
     uint32_t data_bytes;                    // the bytes its usable ExeFS patch files write into main's data, as their
@@ -56,7 +57,7 @@ typedef struct {
     // Its exefs/subsdk* plugins (build-cache/plugins.status, tools/exefs_plugins.py): the built ones are patch sets in
     // sets[] whose init runs at start (plugin_init.c); a refused one is a code module it cannot run (code).
     int nplugins, plugin_hooks;             // built plugins and their hooks
-    uint32_t plugin_keys[4], plugin_contents[4];   // their file and content hashes, for plugins.stale
+    uint32_t plugin_keys[MOD_MAX_SETS], plugin_contents[MOD_MAX_SETS];   // file and content hashes for plugins.stale
     char plugin_file[64];                   // file name of the plugin that plugin_note describes
     char plugin_note[256];                  // first nonempty reason the build gave for refusing a plugin ("" none)
     char plugin_off[256];                   // why its plugin stays off this run: its start differed from the build
