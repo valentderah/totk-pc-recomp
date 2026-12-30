@@ -152,6 +152,43 @@ static void blocks(void) {
     }
 }
 
+// The verdict that a box misses the screen: every vertex lies past one and the same edge.
+static void check_nothing(float (*p)[3], int n, const float *m, const float *a, float w, float h) {
+    int side = 15;
+    for (int i = 0; i < n; i++) {
+        float q[3], v[3];
+        for (int j = 0; j < 3; j++) q[j] = row(m+4*j, p[i]);
+        for (int j = 0; j < 3; j++) v[j] = row(a+4*j, q);
+        float cw = row(a+40, v), x = row(a+28, v) / cw * w * .5f, y = row(a+32, v) / cw * h * .5f;
+        assert(cw > 0);
+        side &= (x > w * .5f + 3) | (x < -w * .5f - 3) << 1 | (y > h * .5f + 3) << 2 | (y < -h * .5f - 3) << 3;
+    }
+    assert(side);
+}
+
+// The error bound of a point through both transforms against double precision, far from the world's origin, where the
+// camera takes away nearly all of a large sum.
+static void rounding(void) {
+    double worst = 0;
+    for (int k = 0; k < 200000; k++) {
+        float m[12], a[12], p[3], e[3] = {0};
+        double d[3], q[3];
+        for (int j = 0; j < 3; j++) d[j] = p[j] = between(-40, 40);
+        for (int j = 0; j < 12; j++) m[j] = j % 4 == 3 ? between(-9000, 9000) : between(-1, 1), a[j] = between(-1, 1);
+        for (int j = 0; j < 3; j++) a[4*j+3] = -row(a+4*j, (float[]){m[3],m[7],m[11]}) + between(-20, 20);
+        assert(fb_point(p, e, m, 2) && fb_point(p, e, a, 2));
+        for (int j = 0; j < 3; j++) q[j] = (double)m[4*j]*d[0] + (double)m[4*j+1]*d[1] + (double)m[4*j+2]*d[2] + m[4*j+3];
+        for (int j = 0; j < 3; j++) {
+            double err = fabs((double)a[4*j]*q[0] + (double)a[4*j+1]*q[1] + (double)a[4*j+2]*q[2] + a[4*j+3] - p[j]);
+            assert(err <= e[j]);
+            if (err > worst) worst = err;
+        }
+    }
+    assert(worst > 1e-4);   // the errors are real: without the bound this fails
+    float huge[12] = {1e14f,1e14f,1e14f,0, 1,0,0,0, 0,1,0,0}, p[3] = {1,1,1}, e[3] = {1e4f,1e4f,1e4f};
+    assert(!fb_point(p, e, huge, 2));
+}
+
 static void project(void) {
     float m[12] = {1,0,0,0, 0,1,0,0, 0,0,1,0}, a[44] = {0};
     memcpy(a, m, sizeof m);
@@ -160,23 +197,34 @@ static void project(void) {
     FbRect b;
     assert(!fb_project(&b, cube, m, a, 3840, 2160));
     m[11] = 20;
-    assert(fb_project(&b, cube, m, a, 3840, 2160));
+    assert(fb_project(&b, cube, m, a, 3840, 2160) == FB_RECT);
     assert(!fb_project(&b, cube, m, a, 0, 2160));
     assert(!fb_project(&b, cube, m, a, 3840, 10000));
     m[3] = 19;
-    assert(fb_project(&b, cube, m, a, 3840, 2160));
+    assert(fb_project(&b, cube, m, a, 3840, 2160) == FB_RECT);
     assert(b.left < 1920 && b.right > 1920);
     m[3] = -19;
-    assert(fb_project(&b, cube, m, a, 3840, 2160));
+    assert(fb_project(&b, cube, m, a, 3840, 2160) == FB_RECT);
     assert(b.left < -1920 && b.right > -1920);
     m[3] = 25;
-    assert(!fb_project(&b, cube, m, a, 3840, 2160));
+    assert(fb_project(&b, cube, m, a, 3840, 2160) == FB_NOTHING);
+    m[3] = 0, m[7] = -25;
+    assert(fb_project(&b, cube, m, a, 3840, 2160) == FB_NOTHING);
+    m[7] = 0;
+    // The near face just beyond W 4 and just within it; the far face may lie many times as far away.
+    FbBox deep = {{-1,-1,0}, {1,1,60}};
+    m[3] = 0, m[11] = 4.01f;
+    assert(fb_project(&b, deep, m, a, 3840, 2160) == FB_RECT);
+    assert(b.left < -1920 / 4.01f - 3 && b.right > 1920 / 4.01f + 3 && b.right < 1920 / 4.01f + 6);
+    m[11] = 3.99f;
+    assert(fb_project(&b, deep, m, a, 3840, 2160) == FB_UNKNOWN);
+    m[11] = 20;
     m[3] = NAN;
     assert(!fb_project(&b, cube, m, a, 3840, 2160));
     m[3] = 0;
     a[42] = INFINITY;
     assert(!fb_project(&b, cube, m, a, 3840, 2160));
-    unsigned accepted = 0, jittered = 0;
+    unsigned accepted = 0, jittered = 0, nothing = 0;
     for (int k = 0; k < 40000; k++) {
         float xyz[9][3] = {{0}};
         for (int i = 1; i < 9; i++)
@@ -197,14 +245,16 @@ static void project(void) {
         float jit[44], sx = between(-1.f, 1.f) / w, sy = between(-1.f, 1.f) / h;
         memcpy(jit, a, sizeof jit);
         for (int j = 0; j < 4; j++) jit[28+j] += sx * a[40+j], jit[32+j] += sy * a[40+j];
-        if (fb_project(&b, box, m, jit, w, h)) {
+        if (fb_project(&b, box, m, jit, w, h) == FB_RECT) {
             jittered++;
             for (int i = 0; i < 9; i++) {
                 check_vertex(b, xyz[i], m, jit, w, h);
                 check_vertex(b, xyz[i], m, a, w, h);
             }
         }
-        if (!fb_project(&b, box, m, a, w, h)) continue;
+        int on = fb_project(&b, box, m, a, w, h);
+        if (on == FB_NOTHING) nothing++, check_nothing(xyz, 9, m, a, w, h);
+        if (on != FB_RECT) continue;
         accepted++;
         for (int i = 0; i < 9; i++) check_vertex(b, xyz[i], m, a, w, h);
         for (int i = 0; i < 8; i++) {
@@ -213,7 +263,7 @@ static void project(void) {
             check_vertex(b, p, m, a, w, h);
         }
     }
-    assert(accepted > 20000 && jittered > 20000);
+    assert(accepted > 20000 && jittered > 20000 && nothing > 500);
     printf("%u projected vertices and corners checked\n", accepted * 17 + jittered * 18);
 }
 
@@ -233,6 +283,12 @@ static void order(void) {
     assert(!fb_can_share(&batch, (FbRect){500,0,510,10}));
 
     FbRect other = {11, 11, 20, 20};
+    batch = (FbBatch){0};
+    assert(!fb_append(&batch, &first, 21, 9, 51, 1));
+    fb_skip(&batch, 52), fb_skip(&batch, 53);           // two draws off the screen in between
+    assert(fb_append(&batch, &other, 21, 9, 54, 1));
+    fb_skip(&batch, 56);                                 // not the next draw: 55 may have written anything
+    assert(!fb_append(&batch, &(FbRect){30, 30, 40, 40}, 21, 9, 57, 1));
     batch = (FbBatch){0};
     assert(!fb_append(&batch, &first, 21, 9, 51, 1));
     assert(fb_append(&batch, &other, 21, 9, 52, 1));
@@ -284,6 +340,7 @@ int main(void) {
     budget();
     mesh();
     cache();
+    rounding();
     project();
     blocks();
     order();
