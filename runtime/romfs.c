@@ -42,6 +42,7 @@
 #include "prompts_live.h"
 #include "romfs_config.h"
 #include "romfs_path.h"
+#include "romfs_prefetch.h"
 #include "audio_cat.h"
 #include "platform/platform.h"
 #include "restbl.h"
@@ -67,6 +68,7 @@ static size_t index_size;
 static uint64_t file_count, strings_offset;
 static PlatFile *image;
 static const uint8_t *image_map;
+static int prefetch_enabled;
 static char image_file[2048];
 static char index_dir[2048];         // the directory of romfs-index.bin: the proof file's default place
 // The RomFS mount names, under lock: [0] is the first MountRom (the game's), which stays mounted; "" is a free slot.
@@ -1892,6 +1894,9 @@ static void init_once(void *param) {
         }
     }
     overlay_init();
+#ifdef _WIN32
+    if (rt_knob("ROMFS_PREFETCH", "0")) prefetch_enabled = romfs_prefetch_init(image, image_map);
+#endif
     lw_end(LW_FILES);
     rt_log("RomFS ready: %llu files, %zu overlays, %zu added, %.2f s", (unsigned long long)file_count, noverlay,
            nadded, now_s() - t0);
@@ -2116,7 +2121,7 @@ uint32_t romfs_open(uint64_t *out, const char *path, int mode) {
 
 // The handle's index row (an added file's is empty: its bytes are all in its overlay), and where its bytes come from:
 // the overlay file, or the original's range of the image.
-static int handle_source(uint64_t h, PlatFile **f, uint64_t *base, uint64_t *size) {
+static int handle_source(uint64_t h, PlatFile **f, uint64_t *base, uint64_t *size, const char **image_name) {
     if (!romfs_handle(h)) return 0;
     uint64_t j = h - ROMFS_HANDLE_BASE;
     plat_mutex_lock_shared(&lock);
@@ -2134,6 +2139,7 @@ static int handle_source(uint64_t h, PlatFile **f, uint64_t *base, uint64_t *siz
         *f = image;
         *base = e.offset;
         *size = e.size;
+        if (image_name) *image_name = entry_name(e);
     }
     return 1;
 }
@@ -2141,7 +2147,8 @@ static int handle_source(uint64_t h, PlatFile **f, uint64_t *base, uint64_t *siz
 uint32_t romfs_read(uint64_t *out, uint64_t h, int64_t offset, void *buffer, uint64_t size) {
     PlatFile *f;
     uint64_t base, fsize;
-    if (!out || offset < 0 || !handle_source(h, &f, &base, &fsize)) return FS_R_INVALID;
+    const char *name = NULL;
+    if (!out || offset < 0 || !handle_source(h, &f, &base, &fsize, prefetch_enabled ? &name : NULL)) return FS_R_INVALID;
     if ((uint64_t)offset > fsize || (!buffer && size)) return FS_R_INVALID;
     uint64_t n = size < fsize - (uint64_t)offset ? size : fsize - (uint64_t)offset, done = 0;
     if (f == image && image_map) {
@@ -2155,6 +2162,9 @@ uint32_t romfs_read(uint64_t *out, uint64_t h, int64_t offset, void *buffer, uin
         done += (uint64_t)r;
     }
     *out = done;
+#ifdef _WIN32
+    if (name && done) romfs_prefetch_read(name, base + (uint64_t)offset, done);
+#endif
     uint64_t j = h - ROMFS_HANDLE_BASE;
     if (handle_audio_cat[j] != AUDIO_CAT_UNKNOWN && done && audio_cat_active()) {
         if (offset == 0) audio_cat_scan_bwav(buffer, done, handle_audio_cat[j]);
@@ -2166,7 +2176,7 @@ uint32_t romfs_read(uint64_t *out, uint64_t h, int64_t offset, void *buffer, uin
 uint32_t romfs_size(int64_t *out, uint64_t h) {
     PlatFile *f;
     uint64_t base, size;
-    if (!out || !handle_source(h, &f, &base, &size)) return FS_R_INVALID;
+    if (!out || !handle_source(h, &f, &base, &size, NULL)) return FS_R_INVALID;
     *out = (int64_t)size;
     return 0;
 }
