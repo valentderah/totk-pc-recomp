@@ -1,5 +1,5 @@
 // While the sage picker is open the game keeps its own wheel and pause state. B closes it without opening Map.
-// The game thread owns input and guest calls. The overlay only reads the display state.
+// One guest pad reader at a time owns input and guest calls. The overlay only reads the display state.
 #include <stdint.h>
 #include <string.h>
 
@@ -100,16 +100,17 @@ void sage_covenant_slots(SageSlotState out[SAGE_COUNT]) {
 }
 
 // ---- the map-wedge interception
-void sage_covenant_input(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
-    if (!buttons) return;
+static void wheel_input(uint64_t *buttons) {
     static unsigned seen = UINT32_MAX;
     static int enabled;
     unsigned version = cfg_version();
     if (version != seen) {
+        int was_enabled = enabled, old_prompt = g_show_prompt;
         enabled = rt_game_version == 143 && cfg_bool("TOTK_SAGE_COVENANT");
         // Keep a way to use abilities even when an old profile has both settings off.
         g_show_prompt = !enabled || cfg_bool("TOTK_SAGE_PROMPT");
-        rt_log("sage: wheel %s, nearby prompts %s", enabled ? "on" : "off", g_show_prompt ? "on" : "off");
+        if (enabled != was_enabled || g_show_prompt != old_prompt)
+            rt_log("sage: wheel %s, nearby prompts %s", enabled ? "on" : "off", g_show_prompt ? "on" : "off");
         seen = version;
         if (!enabled) {
             if (g_mode != M_IDLE) rt_log("sage: off, closing the sage screen");
@@ -216,24 +217,41 @@ void sage_covenant_input(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *r
         break;
     }
 
-    if (g_mode == M_SAGE || g_mode == M_CLOSING) {
-        b &= ~(1ull << B_R | DPAD_BITS);     // no native page turn or quick menus while the sage screen is up
-
-        if (lx) *lx = 0;
-        if (ly) *ly = 0;
-        if (rx) *rx = 0;
-        if (ry) *ry = 0;
-    } else {
-        // Mask the keys we took until they release, also after the screen is gone.
-        b &= ~g_wait_release;
-    }
-
+    if (g_mode == M_IDLE) b &= ~g_wait_release;
     g_prev_l = raw_l;
     g_prev_d = (int)raw_d;
     *buttons = b;
 }
 
-void sage_covenant_guest(void *cpu) {
+void sage_covenant_poll(void *cpu, int64_t sample, uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
+    // Several guest threads read the pad. A guest call can itself poll or wait for another reader,
+    // so release the lock before calling into the game. Overlapping and late samples apply only the
+    // wheel's input overrides to their own pad state, without advancing edges or dispatching twice.
+    static PlatMutex lock = PLAT_MUTEX_INIT;
+    static int64_t newest;
+    static int busy;
+    static uint64_t suppress, force;
+    plat_mutex_lock(&lock);
+    int advance = !busy && sample > newest;
+    if (sample > newest) newest = sample;
+    if (advance) {
+        busy = 1;
+        uint64_t raw = *buttons;
+        wheel_input(buttons);
+        suppress = raw & ~*buttons;
+        force = *buttons & ~raw;
+        // Hold Map's L until an advancing poll can handle the release.
+        if (g_mode != M_IDLE || sage_covenant_badge_visible() == 2) force |= 1ull << B_L;
+    } else {
+        *buttons = (*buttons & ~suppress) | force;
+    }
+    if (g_mode != M_IDLE) {
+        *buttons &= ~(1ull << B_R | DPAD_BITS);
+        *lx = *ly = *rx = *ry = 0;
+    }
+    plat_mutex_unlock(&lock);
+    if (!advance) return;
+
     sage_prompt_update(g_show_prompt);
     sage_fire_poll(cpu);
     sage_cast_poll();
@@ -242,4 +260,7 @@ void sage_covenant_guest(void *cpu) {
         g_cast_dir = 0;
         if (plat_now_ms() - g_cast_at < GAME_CLOSE_MS) sage_cast(cpu, dir);
     }
+    plat_mutex_lock(&lock);
+    busy = 0;
+    plat_mutex_unlock(&lock);
 }

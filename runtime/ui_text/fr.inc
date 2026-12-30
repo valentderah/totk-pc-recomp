@@ -532,7 +532,7 @@
     [UI_MENU_FREECAM] = "Caméra libre",
     [UI_MENU_FREECAM_DESC] = "Permet à une combinaison ou à une touche ci-dessous de détacher la vue de Link et de la "
                              "faire voler. Désactivée par défaut : ainsi, le code de caméra du jeu s'exécute tel "
-                             "quel. S'applique après un redémarrage. Version 1.4.3 du jeu.",
+                             "quel. S'applique après un redémarrage. Versions 1.1.0 et 1.4.3 du jeu.",
     [UI_MENU_FREECAM_OFF_NOTE] = "Activez Caméra libre ci-dessus, puis redémarrez",
     [UI_MENU_FREECAM_PAD] = "Combinaison caméra libre",
     [UI_MENU_FREECAM_PAD_DESC] = "Boutons de manette pressés ensemble qui font passer la vue par trois étapes : elle "
@@ -541,15 +541,16 @@
                                  "stick gauche fait voler le long de la vue et sur les côtés, les gâchettes vers le "
                                  "haut et le bas, le stick droit tourne, et chaque appui sur L ou R divise par deux "
                                  "ou double la vitesse. Vue fixée, Link marche là où pointe le stick gauche à "
-                                 "l'écran. Version 1.4.3 du jeu.",
-    [UI_MENU_FREECAM_PAD_V143] = "Version 1.4.3 du jeu uniquement",
+                                 "l'écran. Versions 1.1.0 et 1.4.3 du jeu.",
+    [UI_MENU_FREECAM_PAD_V143] = "Versions 1.1.0 et 1.4.3 du jeu uniquement",
     [UI_MENU_FREECAM_KEY] = "Touche de caméra libre",
     [UI_MENU_FREECAM_KEY_DESC] = "Une touche qui fait passer la vue par les mêmes étapes : elle quitte Link et vole, "
                                  "elle reste pendant que Link continue de jouer, puis elle revient. Pendant le vol : "
                                  "W A S D font voler le long de la vue et sur les côtés, les touches attribuées à ZR "
                                  "et ZL (X et Z par défaut) vers le haut et le bas, la souris et les flèches "
                                  "tournent, et les touches attribuées à L et R (Q et R) divisent par deux ou doublent "
-                                 "la vitesse. Version 1.4.3 du jeu.",
+                                 "la vitesse. Versions 1.1.0 et 1.4.3 du jeu.",
+    [UI_MENU_GAME_V143_ONLY] = "Version 1.4.3 du jeu uniquement",
     [UI_SAGE_TULIN] = "Babil",
     [UI_SAGE_RIJU] = "Riju",
     [UI_SAGE_YUNOBO] = "Yunobo",
@@ -770,6 +771,12 @@
     [UI_MENU_DISCORD_RPC_DESC] = "Affiche \"Joue à TotK Recomp\" avec le temps de jeu dans votre statut Discord "
                                  "pendant que le jeu tourne. discord_app_id et discord_image dans totk.ini "
                                  "choisissent l'application.",
+    [UI_MENU_GROUP_COMPANION] = "Applications compagnons", [UI_MENU_CONTROL] = "Connexion pour applis de carte",
+    [UI_MENU_CONTROL_DESC] = "Permet à une carte ou à une autre application de ce PC de suivre Link : elle peut lire où il est "
+                             "et dans quelle direction il regarde. Seuls les programmes de ce PC peuvent se connecter, et ils "
+                             "ne peuvent rien changer dans le jeu. Autre port : control dans totk.ini.",
+    [UI_MENU_CONTROL_ON] = "Activé, port %s", [UI_MENU_CONTROL_LISTENING] = "en écoute",
+    [UI_MENU_CONTROL_BUSY] = "port déjà utilisé",
     [UI_MENU_ADV_WARNING] = "Ces paramètres servent aux tests et au dépannage. Ne les modifiez que si vous savez "
                             "pourquoi.",
     [UI_MENU_GROUP_SCHED] = "Ordonnancement",

@@ -521,7 +521,7 @@
     [UI_MENU_FREECAM] = "Cámara libre",
     [UI_MENU_FREECAM_DESC] = "Permite que una combinación o una tecla de abajo separe la vista de Link y la haga "
                              "volar. Desactivada de forma predeterminada: así el código de cámara del juego funciona "
-                             "tal como se publicó. Se aplica tras reiniciar. Versión 1.4.3 del juego.",
+                             "tal como se publicó. Se aplica tras reiniciar. Versiones 1.1.0 y 1.4.3 del juego.",
     [UI_MENU_FREECAM_OFF_NOTE] = "Activa «Cámara libre» arriba y reinicia",
     [UI_MENU_FREECAM_PAD] = "Botones de cámara libre",
     [UI_MENU_FREECAM_PAD_DESC] = "Botones del mando pulsados a la vez que pasan la vista por tres fases: se separa de "
@@ -530,15 +530,16 @@
                                  "dirección de la vista y de lado, los gatillos arriba y abajo, el stick derecho "
                                  "gira, y cada pulsación de L o R divide a la mitad o duplica la velocidad. Con la "
                                  "vista fija, Link camina hacia donde apunta el stick izquierdo en la pantalla. "
-                                 "Versión 1.4.3 del juego.",
-    [UI_MENU_FREECAM_PAD_V143] = "Solo la versión 1.4.3 del juego",
+                                 "Versiones 1.1.0 y 1.4.3 del juego.",
+    [UI_MENU_FREECAM_PAD_V143] = "Solo las versiones 1.1.0 y 1.4.3 del juego",
     [UI_MENU_FREECAM_KEY] = "Tecla de cámara libre",
     [UI_MENU_FREECAM_KEY_DESC] = "Una tecla que pasa la vista por las mismas fases: se separa de Link y vuela, se "
                                  "queda quieta mientras sigues jugando con Link, y vuelve. Mientras vuela: W A S D "
                                  "vuelan en la dirección de la vista y de lado, las teclas asignadas a ZR y ZL (X y Z "
                                  "de forma predeterminada) arriba y abajo, el ratón y las flechas giran, y las teclas "
-                                 "asignadas a L y R (Q y R) dividen a la mitad o duplican la velocidad. Versión 1.4.3 "
+                                 "asignadas a L y R (Q y R) dividen a la mitad o duplican la velocidad. Versiones 1.1.0 y 1.4.3 "
                                  "del juego.",
+    [UI_MENU_GAME_V143_ONLY] = "Solo la versión 1.4.3 del juego",
     [UI_SAGE_TULIN] = "Tureli",
     [UI_SAGE_RIJU] = "Riju",
     [UI_SAGE_YUNOBO] = "Yunobo",
@@ -756,6 +757,12 @@
     [UI_MENU_DISCORD_RPC_DESC] = "Muestra \"Jugando a TotK Recomp\" con el tiempo de juego en tu estado de Discord "
                                  "mientras el juego está abierto. discord_app_id y discord_image en totk.ini eligen "
                                  "la aplicación.",
+    [UI_MENU_GROUP_COMPANION] = "Aplicaciones complementarias", [UI_MENU_CONTROL] = "Conexión para apps de mapas",
+    [UI_MENU_CONTROL_DESC] = "Permite que un mapa u otra aplicación de este PC siga a Link: puede leer dónde está y hacia dónde "
+                             "mira. Solo pueden conectarse programas de este PC, y no pueden cambiar nada en el juego. Otro "
+                             "puerto: control en totk.ini.",
+    [UI_MENU_CONTROL_ON] = "Sí, puerto %s", [UI_MENU_CONTROL_LISTENING] = "a la escucha",
+    [UI_MENU_CONTROL_BUSY] = "puerto en uso",
     [UI_MENU_ADV_WARNING] = "Estos ajustes son para pruebas y resolución de problemas. Cámbialos solo si sabes por "
                             "qué.",
     [UI_MENU_GROUP_SCHED] = "Planificación",

@@ -1,6 +1,6 @@
 # Controls
 
-Input comes from the first SDL3 gamepad, the keyboard and the mouse, merged into one Switch controller (`runtime/input_win.c`). Buttons are ORed; each stick takes the source with the larger deflection. Keys and mouse buttons count only while the game window is in the foreground. `TOTK_INPUT=none` disables both (automated runs). `TOTK_*` settings can also be set in `totk.ini` next to `totk.exe` (`input = none`, `motion = 0`, `rumble = 0`); the environment overrides the file. `TOTK_RUMBLE_STRENGTH` is the rumble strength in percent (0 to 300, default 130; 0 is the same as `rumble = 0`). `TOTK_RUMBLE_CURVE` is the exponent applied to the amplitude before the strength (0.2 to 1.5, default 0.6; lower makes weak pulses stronger, 1 is linear). `TOTK_RUMBLE_TRIGGERS=1` also drives the impulse triggers of an Xbox pad.
+Input comes from one SDL3 gamepad, the keyboard and the mouse, merged into one Switch controller (`runtime/input.c`). Buttons are ORed; each stick takes the source with the larger deflection. Keys and mouse buttons count only while the game window is in the foreground. `TOTK_INPUT=none` disables both (automated runs). `TOTK_*` settings can also be set in `totk.ini` next to `totk.exe` (`input = none`, `motion = 0`, `rumble = 0`); the environment overrides the file. `TOTK_RUMBLE_STRENGTH` is the rumble strength in percent (0 to 300, default 130; 0 is the same as `rumble = 0`). `TOTK_RUMBLE_CURVE` is the exponent applied to the amplitude before the strength (0.2 to 1.5, default 0.6; lower makes weak pulses stronger, 1 is linear). `TOTK_RUMBLE_TRIGGERS=1` also drives the impulse triggers of an Xbox pad.
 
 `TOTK_PAD_LAYOUT` (`pad_layout`, the *Button layout* row on the Controls tab, live) picks which face button is Switch A:
 
@@ -143,7 +143,7 @@ bind_Y = pad:north, key:mouse_l
 
 ## Free camera
 
-On game 1.4.3, a chosen gamepad combo or a key steps the free camera through three stages: move, lock, and off again.
+On games 1.1.0 and 1.4.3, a chosen gamepad combo or a key steps the free camera through three stages: move, lock, and off again.
 It is off by default: turn on *Free camera* on the Game tab (`freecam_patch = 1`) and restart. Then pick the
 combo or the key, neither set by default, with `freecam_pad` and `freecam_key` in `totk.ini` or on the Game tab
 (for example ZL+ZR+L3, LT+RT+L3 on an Xbox pad, and F2; `none` turns one off). An input script can press the combo as a
@@ -174,6 +174,9 @@ the site keeps writing the overrides without moving them. The up
 vector is levelled through the component's up offset (+0x200), which is kept and put back. Of the three components a
 frame updates, the free camera drives the two that share the player camera's eye and leaves the one at the default pose
 (eye 0, 0, 10). After a load replaced the components it picks the new ones and keeps its position.
+The corresponding 1.1.0 update is main+0xcdb628, with its site at main+0xcdb6cc in `recomp/patches-v110.txt`;
+its field offsets are the same. The component-count observation above is from 1.4.3; 1.1.0 world-camera selection
+still needs gameplay acceptance. See [the 1.1.0 proof and tests](patches-v110.md#free-camera).
 
 ## Mouse camera
 
@@ -271,7 +274,7 @@ In stick-emulation mode, mouse motion (raw input) becomes right-stick deflection
 
 `TOTK_STICK_DEADZONE` (0 to 50, default 8) is the gamepad stick dead zone in percent of full deflection, the same for both sticks. It is round: a stick inside the circle reads centred, and the rest of its travel is scaled to start at 0 at the edge, so full deflection still reaches full. Raise it for a stick that drifts. The game's own dead zone applies after it. `TOTK_LSTICK_DEADZONE` and `TOTK_RSTICK_DEADZONE` (the *Left/Right stick dead zone* rows under *Analog sticks* on the Controls tab) set one stick each and fall back to `TOTK_STICK_DEADZONE` while unset, so a worn stick can get a larger zone than the other. With a gamepad connected each row shows its stick's deflection now, before the dead zone (*stick now*): let go of the stick and set the row a few percent above the value it rests at.
 
-The stick direction bits (`StickLLeft` to `StickRDown`) are derived from the sticks at 50% deflection. A gamepad plugged in later is picked up within one second; with none connected the log says `input: no gamepad`.
+The stick direction bits (`StickLLeft` to `StickRDown`) are derived from the sticks at 50% deflection. A gamepad plugged in later is picked up within one second; with none connected the log says `input: no gamepad`. With several gamepads connected, the game starts with the first available one and watches up to eight others. To switch, let the other controller rest, then press a button or move a stick or trigger past about 73% of its range. Holding a button on the previous pad will not switch back until you release it and press again. Steam Input keeps control of the buttons on devices it hides. A hidden controller can still supply motion.
 
 ## Mouse in the game's menus
 

@@ -248,10 +248,18 @@ static int name_has(const char *s, const char *sub) {
 // number of its own that goes up with the Windows one (112.0: 0.827.0, 117.0: 0.834.0, 121.0: 0.840.0, 128.0: 0.843.0,
 // 133.1: 0.851.0, 178.0: 0.893.0). Before a device is made on an older one, the player gets a warning
 // (TOTK_ADRENO_DRIVER_WARNING=0 leaves only the log line).
-#define QCDX8380_MIN 0x80348000u
+// 0.840.0 is the first Vulkan driverVersion that runs the game well. Compare only the major and minor fields: the
+// variant bits of driverVersion are driver-specific, so a raw comparison against one encoding warns on every driver
+// whose variant differs.
+static int adreno_driver_too_old(uint32_t driver_version) {
+    uint32_t major = VK_API_VERSION_MAJOR(driver_version), minor = VK_API_VERSION_MINOR(driver_version);
+    return major == 0 && minor < 840;
+}
+
 static void warn_adreno_driver(void) {
     const VkPhysicalDeviceProperties *p = &g_vk.props;
-    if (p->vendorID != 0x5143 || (p->deviceID != 0x36334330u && p->deviceID != 0x37314430u) || p->driverVersion >= QCDX8380_MIN)
+    if (p->vendorID != 0x5143 || (p->deviceID != 0x36334330u && p->deviceID != 0x37314430u) ||
+        !adreno_driver_too_old(p->driverVersion))
         return;
     VkPhysicalDeviceDriverProperties d = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
     VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &d};

@@ -11,9 +11,7 @@ extern "C" {
 // Draw the Map-slot badge or expanded sage wheel between ImGui::NewFrame and ImGui::Render.
 void sage_wheel_frame(const MenuTarget *t);
 
-// Drops the atlas texture's descriptor set and its Vulkan objects. Call this before ImGui_ImplVulkan_Shutdown (in
-// vk_down) so the descriptor set is freed while the backend's pool still exists. The next sage frame reloads the
-// atlas from disk. Safe when the screen never ran.
+// Join any atlas worker and reset loading state. ach_icons_vk_down releases the GPU texture.
 void sage_wheel_vk_reset(void);
 
 #ifdef __cplusplus

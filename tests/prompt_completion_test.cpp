@@ -15,9 +15,12 @@ enum { ROMFS_PROMPTS_FAILED = 1, ROMFS_PROMPTS_MODS, ROMFS_PROMPTS_PATCHES };
 enum {
     UI_MENU_PROMPTS_PREPARING, UI_MENU_SHAPE_PREPARE_FAILED, UI_MENU_PROMPTS_MISSING,
     UI_MENU_PROMPTS_OFF_SHAPE, UI_MENU_PROMPTS_FAILED, UI_MENU_PROMPTS_OFF_MODS,
-    UI_MENU_PROMPTS_OFF_PATCHES, UI_MENU_PROMPTS_RESTART
+    UI_MENU_PROMPTS_OFF_PATCHES, UI_MENU_PROMPTS_RESTART,
+    // The menu pad guide row in the extracted controls chunk names these too.
+    UI_MENU_PAD_GUIDE, UI_MENU_OFF, UI_MENU_MENU_PAD, UI_MENU_MENU_PAD_DESC
 };
-static const char *notes[] = {"preparing", "start failed", "missing", "missing shape", "failed", "mods", "patches", "restart"};
+static const char *notes[] = {"preparing", "start failed", "missing", "missing shape", "failed", "mods", "patches",
+                              "restart", "pad guide", "off", "menu pad", "menu pad description"};
 static const char *menu_text(int id) { return notes[id]; }
 static std::atomic<uint64_t> clock_ns{1000000000ull};
 static unsigned version;
@@ -120,6 +123,11 @@ enum { MENU_IN_GAME, MENU_CONFIG };
 static int g_mode = MENU_IN_GAME;
 static int menu_mode() { return g_mode; }
 [[maybe_unused]] static void rt_log(const char *, ...) {}
+// The extracted controls chunk also holds the menu pad guide row (row_menu_pad) and its combo_index helper: the pad
+// ids it labels and the two row helpers it calls. main() calls the row once; these let it compile and run.
+enum { PAD_NONE = 0, PAD_SOUTH, PAD_EAST, PAD_WEST, PAD_NORTH, PAD_LSTICK, PAD_RSTICK, PAD_L, PAD_R, PAD_START, PAD_BACK };
+static const char *binds_pad_label(int) { return "button"; }
+static bool opt_choice_list(const char *, int, const char *const *, const char *const *, int, int, int) { return false; }
 #include "prompt_completion_body.h"
 static int folders_state(int need) { return menu_folders_state(need); }
 
@@ -356,6 +364,9 @@ int main() {
     plat_mutex_unlock(&g_folder_check.lock);
     worker.join();
 #endif
+    // The extracted controls chunk also defines the menu pad guide row; one call keeps it from tripping -Werror's
+    // unused-function and exercises the stubs the row needs.
+    row_menu_pad();
     std::printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

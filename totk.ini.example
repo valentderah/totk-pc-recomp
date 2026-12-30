@@ -152,9 +152,13 @@
 # Split overlapping G-buffer floor decals (no depth writes) into non-overlapping DAG layers with barriers between them,
 # so tile, dirt and carpet decals do not flicker in 8x8-16x16 squares in Hyrule Castle. 0 draws them whole. Read at start.
 # feedback_split = 1
-# In-pass feedback barriers wait only for colour writes on colour-only reads and for depth writes when depth is read.
-# 0 waits for both colour and depth on every feedback barrier. Read at start.
-# feedback_narrow = 1
+# Which pieces of those draws get a barrier between them: 1 only pieces whose surfaces lie on each other, 0 every pair
+# whose bounding boxes meet, which slows down the sky islands. Read at start.
+# feedback_split_exact = 1
+# 1 makes in-pass feedback barriers wait only for colour writes on colour-only reads and for depth writes when depth is
+# read. 0 (default) waits for both colour and depth on every feedback barrier because NVIDIA drivers stall heavily on
+# colour-only in-pass feedback barriers. Read at start.
+# feedback_narrow = 0
 # On Snapdragon X laptops (Adreno X1, Windows) warn at start when Qualcomm's graphics driver is older than 31.0.121.0,
 # which can show a wrong picture or freeze the screen. 0 starts without the message. Default: 1; others ignore it.
 # adreno_driver_warning = 1
@@ -565,6 +569,16 @@
 # The key of the application's uploaded art asset shown as the status's large image.
 # discord_image = totk_512x512
 
+[companion apps]
+# Control socket: a port number opens a local text endpoint a companion app on this PC (such as a progress map) reads
+# live game state from, such as where Link is and which way he faces, the way Savage Wind's control endpoint works.
+# Off (0) by default. It listens on 127.0.0.1 only, so other machines cannot reach it, and it closes a connection that
+# looks like a web page's request. Read only: its commands (help, pos, state) never change the game. The environment
+# variable TOTK_CONTROL=<port> overrides this line. The F1 menu switches it on the Game tab ("Connection for map
+# apps", port 7777 unless this line names another) and it takes effect at once: turning it off closes the port and
+# every connection. Protocol: docs/control.md.
+# control = 0
+
 [audio]
 # none mixes without opening an audio device.
 # audio = default
@@ -726,7 +740,7 @@
 # ZL and again to release it. This also affects shielding and targeting. Switching to a gamepad,
 # opening settings or leaving the game window clears the hold. Gamepad triggers keep their usual behavior.
 # toggle_zl = 0
-# Free camera (game 1.4.3): 1 puts its hook in the game's camera update; 0, the default, runs the game's camera code
+# Free camera (games 1.1.0 and 1.4.3): 1 puts its hook in the game's camera update; 0, the default, runs the game's camera code
 # as shipped and the combo and key below do nothing. Read at start.
 # freecam_patch = 0
 # The gamepad combo that steps it through move, lock and off, buttons by position joined with +, the pad: names of the

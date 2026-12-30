@@ -422,18 +422,19 @@
     [UI_MENU_WALK_SCALE_DESC] = "걷기 키를 누르고 있는 동안 키보드 스틱의 기울기입니다. 절반이면 걷기, 끝까지면 달리기입니다.",
     [UI_MENU_FREECAM] = "자유 카메라",
     [UI_MENU_FREECAM_DESC] = "아래 조합이나 키로 시점을 링크에게서 떼어 내 날아다니게 합니다. 기본값은 끔이며, 끄면 게임의 카메라 코드가 원래대로 실행됩니다. 재시작 후 적용됩니다. "
-                             "게임 버전 1.4.3.",
+                             "게임 버전 1.1.0과 1.4.3.",
     [UI_MENU_FREECAM_OFF_NOTE] = "위의 '자유 카메라'를 켜고 재시작하세요",
     [UI_MENU_FREECAM_PAD] = "자유 카메라 조합",
     [UI_MENU_FREECAM_PAD_DESC] = "함께 누르면 시점을 세 단계로 바꾸는 컨트롤러 버튼입니다: 링크에게서 떨어져 날아다니고, 링크가 계속 플레이하는 동안 남겨진 자리에 머물고, 다시 "
                                  "돌아옵니다. 날아다니는 동안에는 게임에 입력이 가지 않습니다. 왼쪽 스틱은 시선 방향과 옆으로, 트리거는 위아래로 움직이고, 오른쪽 스틱은 회전하며, "
                                  "L이나 R을 누를 때마다 속도가 절반 또는 두 배가 됩니다. 고정된 동안에는 링크가 화면에서 왼쪽 스틱이 가리키는 쪽으로 걷습니다. 게임 버전 "
-                                 "1.4.3.",
-    [UI_MENU_FREECAM_PAD_V143] = "게임 버전 1.4.3 전용",
+                                 "1.1.0과 1.4.3.",
+    [UI_MENU_FREECAM_PAD_V143] = "게임 버전 1.1.0과 1.4.3 전용",
     [UI_MENU_FREECAM_KEY] = "자유 카메라 키",
     [UI_MENU_FREECAM_KEY_DESC] = "시점을 같은 단계로 바꾸는 키입니다: 링크에게서 떨어져 날아다니고, 링크가 계속 플레이하는 동안 머물고, 다시 돌아옵니다. 날아다니는 동안: W A "
                                  "S D는 시선 방향과 옆으로, ZR과 ZL에 지정된 키(기본값 X와 Z)는 위아래로 움직이고, 마우스와 화살표 키는 회전하며, L과 R에 지정된 "
-                                 "키(Q와 R)는 속도를 절반 또는 두 배로 합니다. 게임 버전 1.4.3.",
+                                 "키(Q와 R)는 속도를 절반 또는 두 배로 합니다. 게임 버전 1.1.0과 1.4.3.",
+    [UI_MENU_GAME_V143_ONLY] = "게임 버전 1.4.3 전용",
     [UI_SAGE_TULIN] = "튤리",
     [UI_SAGE_RIJU] = "루쥬",
     [UI_SAGE_YUNOBO] = "윤돌",
@@ -634,6 +635,11 @@
     [UI_MENU_DISCORD_RPC] = "Discord Rich Presence",
     [UI_MENU_DISCORD_RPC_DESC] = "게임이 실행되는 동안 Discord 상태에 플레이 시간과 함께 \"TotK Recomp 플레이 중\"을 표시합니다. totk.ini의 "
                                  "discord_app_id와 discord_image로 애플리케이션을 고릅니다.",
+    [UI_MENU_GROUP_COMPANION] = "연동 앱", [UI_MENU_CONTROL] = "지도 앱 연결",
+    [UI_MENU_CONTROL_DESC] = "이 PC의 지도나 다른 앱이 링크를 따라갈 수 있게 합니다. 앱은 링크의 위치와 바라보는 방향을 읽을 수 있습니다. "
+                             "이 PC의 프로그램만 연결할 수 있으며 게임의 어떤 것도 바꿀 수 없습니다. 다른 포트: totk.ini의 control.",
+    [UI_MENU_CONTROL_ON] = "켜기, 포트 %s", [UI_MENU_CONTROL_LISTENING] = "연결 대기 중",
+    [UI_MENU_CONTROL_BUSY] = "포트 사용 중",
     [UI_MENU_ADV_WARNING] = "테스트와 문제 해결용 설정입니다. 이유를 알 때만 바꾸세요.",
     [UI_MENU_GROUP_SCHED] = "스케줄링",
     [UI_MENU_GROUP_SHADERS] = "셰이더와 파이프라인",

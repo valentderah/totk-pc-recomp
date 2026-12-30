@@ -523,8 +523,8 @@
     [UI_MENU_FREECAM] = "Telecamera libera",
     [UI_MENU_FREECAM_DESC] = "Permette a una combinazione o a un tasto qui sotto di staccare la visuale da Link e "
                              "farla volare. Disattivata per impostazione predefinita: così il codice della telecamera "
-                             "del gioco funziona come in origine. Ha effetto dopo il riavvio. Versione del gioco "
-                             "1.4.3.",
+                             "del gioco funziona come in origine. Ha effetto dopo il riavvio. Versioni 1.1.0 e 1.4.3 "
+                             "del gioco.",
     [UI_MENU_FREECAM_OFF_NOTE] = "Attiva «Telecamera libera» qui sopra, poi riavvia",
     [UI_MENU_FREECAM_PAD] = "Combo telecamera libera",
     [UI_MENU_FREECAM_PAD_DESC] = "Pulsanti del controller premuti insieme che portano la visuale attraverso tre fasi: "
@@ -532,15 +532,16 @@
                                  "torna indietro. Mentre vola il gioco non riceve input: la levetta sinistra la fa "
                                  "volare lungo la visuale e di lato, i grilletti in su e in giù, la levetta destra la "
                                  "gira, e ogni pressione di L o R dimezza o raddoppia la velocità. Quando è ferma, "
-                                 "Link cammina dove punta la levetta sinistra sullo schermo. Versione del gioco 1.4.3.",
-    [UI_MENU_FREECAM_PAD_V143] = "Solo versione 1.4.3 del gioco",
+                                 "Link cammina dove punta la levetta sinistra sullo schermo. Versioni 1.1.0 e 1.4.3 del gioco.",
+    [UI_MENU_FREECAM_PAD_V143] = "Solo versioni 1.1.0 e 1.4.3 del gioco",
     [UI_MENU_FREECAM_KEY] = "Tasto telecamera libera",
     [UI_MENU_FREECAM_KEY_DESC] = "Un tasto che porta la visuale attraverso le stesse fasi: lascia Link e vola, resta "
                                  "ferma mentre Link continua a muoversi, e torna indietro. Mentre vola: W A S D la "
                                  "fanno volare lungo la visuale e di lato, i tasti assegnati a ZR e ZL (X e Z per "
                                  "impostazione predefinita) in su e in giù, il mouse e i tasti freccia la girano, e i "
-                                 "tasti assegnati a L e R (Q e R) dimezzano o raddoppiano la velocità. Versione del "
-                                 "gioco 1.4.3.",
+                                 "tasti assegnati a L e R (Q e R) dimezzano o raddoppiano la velocità. Versioni 1.1.0 e "
+                                 "1.4.3 del gioco.",
+    [UI_MENU_GAME_V143_ONLY] = "Solo versione 1.4.3 del gioco",
     [UI_SAGE_TULIN] = "Tulin",
     [UI_SAGE_RIJU] = "Riju",
     [UI_SAGE_YUNOBO] = "Yunobo",
@@ -760,6 +761,12 @@
     [UI_MENU_DISCORD_RPC_DESC] = "Mostra \"Sta giocando a TotK Recomp\" con il tempo di gioco nel tuo stato Discord "
                                  "mentre il gioco è in esecuzione. discord_app_id e discord_image in totk.ini "
                                  "scelgono l'applicazione.",
+    [UI_MENU_GROUP_COMPANION] = "App complementari", [UI_MENU_CONTROL] = "Connessione per app di mappe",
+    [UI_MENU_CONTROL_DESC] = "Permette a una mappa o a un'altra app su questo PC di seguire Link: può leggere dove si trova e in "
+                             "che direzione guarda. Solo i programmi su questo PC possono connettersi, e non possono cambiare "
+                             "nulla nel gioco. Altra porta: control in totk.ini.",
+    [UI_MENU_CONTROL_ON] = "Sì, porta %s", [UI_MENU_CONTROL_LISTENING] = "in ascolto",
+    [UI_MENU_CONTROL_BUSY] = "porta in uso",
     [UI_MENU_ADV_WARNING] = "Queste impostazioni servono per test e risoluzione dei problemi. Cambiale solo se sai "
                             "perché.",
     [UI_MENU_GROUP_SCHED] = "Pianificazione",

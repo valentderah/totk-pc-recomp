@@ -13,7 +13,6 @@
 extern "C" {
 #include "fs.h"
 #include "platform/platform.h"
-uint64_t nvn_bl_offset(uint32_t x, uint32_t y, uint32_t z, uint32_t row_bytes, uint32_t rows, unsigned th, unsigned td);
 void tex_bl_copy(uint8_t *bl, uint8_t *lin, size_t pitch, uint32_t row_bytes, uint32_t rows, uint32_t slices,
                  unsigned th, unsigned td, int to_linear);
 void astc_decode_ldr(const uint8_t *blocks, uint32_t width, uint32_t height, uint32_t bw, uint32_t bh, bool srgb,
@@ -52,6 +51,7 @@ struct PredecodedIcon {
     uint32_t w, h;
 };
 static IconSlot g_slots[MAX_ICONS];
+static IconSlot g_atlas;
 static int g_nslots = 0;
 static PendingUpload g_pending_uploads[MAX_PENDING_UPLOADS];
 static int g_npending_uploads = 0;
@@ -61,19 +61,12 @@ static int g_npredecoded = 0;
 static int g_upload_frame = -1;
 static int g_uploads_this_frame = 0;
 
-static void reap_pending_uploads(bool wait_all) {
+static void reap_pending_uploads(bool queue_idle) {
     if (!g_dev || g_npending_uploads <= 0) return;
     int keep = 0;
     for (int i = 0; i < g_npending_uploads; i++) {
         PendingUpload &u = g_pending_uploads[i];
-        bool done = false;
-        if (wait_all) {
-            vkWaitForFences(g_dev, 1, &u.fence, VK_TRUE, 5000000000ull);
-            done = true;
-        } else {
-            done = vkGetFenceStatus(g_dev, u.fence) == VK_SUCCESS;
-        }
-        if (done) {
+        if (queue_idle || vkGetFenceStatus(g_dev, u.fence) == VK_SUCCESS) {
             if (u.fence != VK_NULL_HANDLE) vkDestroyFence(g_dev, u.fence, nullptr);
             if (u.cb != VK_NULL_HANDLE && g_pool != VK_NULL_HANDLE) vkFreeCommandBuffers(g_dev, g_pool, 1, &u.cb);
             if (u.stage_buf != VK_NULL_HANDLE) vkDestroyBuffer(g_dev, u.stage_buf, nullptr);
@@ -90,6 +83,17 @@ static uint32_t rd32(const uint8_t *p) {
 }
 static uint64_t rd64(const uint8_t *p) { return (uint64_t)rd32(p) | (uint64_t)rd32(p + 4) << 32; }
 static bool fits(size_t n, size_t off, size_t len) { return off <= n && len <= n - off; }
+
+// Bytes tex_bl_copy reads from block-linear storage (tex_deswizzle.c nvn_bl_offset): GOBs of 512 bytes fill blocks of
+// 2^th GOB rows, blocks fill the level x -> y row-major. A header whose declared img_sz is smaller than this span lets
+// the copy read past the image. The caller already checked that img_sz fits in the file. The last GOB's offsets and the copy's
+// 16-byte reads stay inside it (gob_off < 512, segments + 16 <= 512).
+static size_t bl_span(uint32_t row_bytes, uint32_t rows, unsigned th) {
+    uint64_t gobs_x = ((uint64_t)row_bytes + 63) / 64;
+    uint64_t gob_rows = (uint64_t)8 << th;
+    uint64_t blocks_y = ((uint64_t)rows + gob_rows - 1) / gob_rows;
+    return (size_t)(gobs_x * blocks_y * (512ull << th));
+}
 
 static uint32_t find_mem_type(uint32_t type_bits, VkMemoryPropertyFlags props) {
     VkPhysicalDeviceMemoryProperties mp;
@@ -132,22 +136,24 @@ void ach_icons_vk_up(VkPhysicalDevice phys, VkDevice device, uint32_t queue_fami
     g_vk_ready = true;
 }
 
+static void release_icon(IconSlot &s) {
+    if (s.ds != VK_NULL_HANDLE) ImGui_ImplVulkan_RemoveTexture(s.ds);
+    if (s.view != VK_NULL_HANDLE) vkDestroyImageView(g_dev, s.view, nullptr);
+    if (s.img != VK_NULL_HANDLE) vkDestroyImage(g_dev, s.img, nullptr);
+    if (s.mem != VK_NULL_HANDLE) vkFreeMemory(g_dev, s.mem, nullptr);
+    s = {};
+}
+
 void ach_icons_vk_down(void) {
     if (!g_dev) return;
-    reap_pending_uploads(true);
-    if (g_queue && g_nslots > 0) {
+    if (g_queue && (g_nslots > 0 || g_atlas.ds)) {
         vk_queue_lock();
         vkQueueWaitIdle(g_queue);
         vk_queue_unlock();
     }
-    for (int i = 0; i < g_nslots; i++) {
-        IconSlot &s = g_slots[i];
-        if (s.ds != VK_NULL_HANDLE) ImGui_ImplVulkan_RemoveTexture(s.ds);
-        if (s.view != VK_NULL_HANDLE) vkDestroyImageView(g_dev, s.view, nullptr);
-        if (s.img != VK_NULL_HANDLE) vkDestroyImage(g_dev, s.img, nullptr);
-        if (s.mem != VK_NULL_HANDLE) vkFreeMemory(g_dev, s.mem, nullptr);
-        s = {};
-    }
+    reap_pending_uploads(true);
+    release_icon(g_atlas);
+    for (int i = 0; i < g_nslots; i++) release_icon(g_slots[i]);
     g_nslots = 0;
     if (g_pool != VK_NULL_HANDLE) {
         vkDestroyCommandPool(g_dev, g_pool, nullptr);
@@ -201,14 +207,6 @@ uint8_t *romfs_icon_rgba(const char *rel, uint32_t *out_w, uint32_t *out_h) {
     }
 
     uint32_t fmt_base = fmt >> 8;
-    // A mod can replace an icon. Verify the tiled extent as well as the declared byte count before deswizzling.
-    uint32_t row_bytes = fmt_base == 0x2d ? ((w + 3) / 4) * 16 : w * 4;
-    uint32_t rows = fmt_base == 0x2d ? (h + 3) / 4 : h;
-    if ((fmt_base != 0x2d && fmt_base != 0x0b) ||
-        nvn_bl_offset(row_bytes - 1, rows - 1, 0, row_bytes, rows, bh_log2, 0) >= img_sz) {
-        free(raw);
-        return nullptr;
-    }
     bool is_srgb = (fmt & 0xff) == 6;
     uint8_t *rgba = (uint8_t *)malloc((size_t)w * (size_t)h * 4);
     if (!rgba) {
@@ -218,18 +216,35 @@ uint8_t *romfs_icon_rgba(const char *rel, uint32_t *out_w, uint32_t *out_h) {
 
     if (fmt_base == 0x2d) {
         // ASTC 4x4 block-linear -> linear blocks -> RGBA8
-        uint8_t *lin = (uint8_t *)malloc((size_t)row_bytes * rows);
+        uint32_t bx = (w + 3) / 4, by = (h + 3) / 4;
+        uint32_t row_bytes = bx * 16;
+        if (bl_span(row_bytes, by, bh_log2) > img_sz) {
+            free(rgba);
+            free(raw);
+            return nullptr;
+        }
+        uint8_t *lin = (uint8_t *)malloc((size_t)row_bytes * by);
         if (!lin) {
             free(rgba);
             free(raw);
             return nullptr;
         }
-        tex_bl_copy(raw + mip0, lin, row_bytes, row_bytes, rows, 1, bh_log2, 0, 1);
+        tex_bl_copy(raw + mip0, lin, row_bytes, row_bytes, by, 1, bh_log2, 0, 1);
         astc_decode_ldr(lin, w, h, 4, 4, is_srgb, rgba);
         free(lin);
-    } else {
+    } else if (fmt_base == 0x0b) {
         // RGBA8 block-linear -> linear
+        uint32_t row_bytes = w * 4;
+        if (bl_span(row_bytes, h, bh_log2) > img_sz) {
+            free(rgba);
+            free(raw);
+            return nullptr;
+        }
         tex_bl_copy(raw + mip0, rgba, row_bytes, row_bytes, h, 1, bh_log2, 0, 1);
+    } else {
+        free(rgba);
+        free(raw);
+        return nullptr;
     }
     free(raw);
     *out_w = w;
@@ -239,19 +254,13 @@ uint8_t *romfs_icon_rgba(const char *rel, uint32_t *out_w, uint32_t *out_h) {
 
 static bool upload_rgba(const uint8_t *rgba, uint32_t w, uint32_t h, IconSlot &out) {
     if (!g_vk_ready || !rgba || !w || !h) return false;
-    reap_pending_uploads(false);
-    if (g_npending_uploads >= MAX_PENDING_UPLOADS) {
-        PendingUpload &u = g_pending_uploads[0];
-        vkWaitForFences(g_dev, 1, &u.fence, VK_TRUE, 5000000000ull);
-        reap_pending_uploads(false);
-    }
+    if (g_npending_uploads >= MAX_PENDING_UPLOADS) return false;
     VkDeviceSize sz = (VkDeviceSize)w * h * 4;
 
     VkBuffer stage_buf = VK_NULL_HANDLE;
     VkDeviceMemory stage_mem = VK_NULL_HANDLE;
     VkCommandBuffer cb = VK_NULL_HANDLE;
     VkFence fence = VK_NULL_HANDLE;
-    bool ok = false;
 
     VkBufferCreateInfo bci = {};
     bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
@@ -352,6 +361,18 @@ static bool upload_rgba(const uint8_t *rgba, uint32_t w, uint32_t h, IconSlot &o
         VkFenceCreateInfo fci = {};
         fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
         if (vkCreateFence(g_dev, &fci, nullptr, &fence) != VK_SUCCESS) goto cleanup;
+    }
+
+    {
+        VkImageViewCreateInfo ivci = {};
+        ivci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        ivci.image = out.img;
+        ivci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        ivci.format = VK_FORMAT_R8G8B8A8_UNORM;
+        ivci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        if (vkCreateImageView(g_dev, &ivci, nullptr, &out.view) != VK_SUCCESS) goto cleanup;
+        out.ds = ImGui_ImplVulkan_AddTexture(g_sampler, out.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        if (out.ds == VK_NULL_HANDLE) goto cleanup;
 
         VkSubmitInfo si = {};
         si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
@@ -363,53 +384,24 @@ static bool upload_rgba(const uint8_t *rgba, uint32_t w, uint32_t h, IconSlot &o
         if (sr != VK_SUCCESS) goto cleanup;
     }
 
-    {
-        VkImageViewCreateInfo ivci = {};
-        ivci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-        ivci.image = out.img;
-        ivci.viewType = VK_IMAGE_VIEW_TYPE_2D;
-        ivci.format = VK_FORMAT_R8G8B8A8_UNORM;
-        ivci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        if (vkCreateImageView(g_dev, &ivci, nullptr, &out.view) != VK_SUCCESS) {
-            vkWaitForFences(g_dev, 1, &fence, VK_TRUE, 5000000000ull);
-            goto cleanup;
-        }
-
-        out.ds = ImGui_ImplVulkan_AddTexture(g_sampler, out.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        if (out.ds == VK_NULL_HANDLE) {
-            vkWaitForFences(g_dev, 1, &fence, VK_TRUE, 5000000000ull);
-            goto cleanup;
-        }
-    }
-
     // Queue transfer resources for non-blocking fence-gated cleanup; same-queue ordering ensures the
     // TRANSFER -> FRAGMENT_SHADER barrier completes before ImGui samples the image this frame.
-    if (g_npending_uploads < MAX_PENDING_UPLOADS) {
-        g_pending_uploads[g_npending_uploads++] = {fence, cb, stage_buf, stage_mem};
-        fence = VK_NULL_HANDLE;
-        cb = VK_NULL_HANDLE;
-        stage_buf = VK_NULL_HANDLE;
-        stage_mem = VK_NULL_HANDLE;
-    } else {
-        vkWaitForFences(g_dev, 1, &fence, VK_TRUE, 5000000000ull);
-    }
-    ok = true;
+    g_pending_uploads[g_npending_uploads++] = {fence, cb, stage_buf, stage_mem};
+    return true;
 
 cleanup:
     if (fence != VK_NULL_HANDLE) vkDestroyFence(g_dev, fence, nullptr);
     if (cb != VK_NULL_HANDLE) vkFreeCommandBuffers(g_dev, g_pool, 1, &cb);
     if (stage_buf != VK_NULL_HANDLE) vkDestroyBuffer(g_dev, stage_buf, nullptr);
     if (stage_mem != VK_NULL_HANDLE) vkFreeMemory(g_dev, stage_mem, nullptr);
-    if (!ok) {
-        if (out.view != VK_NULL_HANDLE) vkDestroyImageView(g_dev, out.view, nullptr);
-        if (out.img != VK_NULL_HANDLE) vkDestroyImage(g_dev, out.img, nullptr);
-        if (out.mem != VK_NULL_HANDLE) vkFreeMemory(g_dev, out.mem, nullptr);
-        out.view = VK_NULL_HANDLE;
-        out.img = VK_NULL_HANDLE;
-        out.mem = VK_NULL_HANDLE;
-        out.ds = VK_NULL_HANDLE;
-    }
-    return ok;
+    release_icon(out);
+    return false;
+}
+
+ImTextureID menu_icon_atlas(const uint8_t *rgba, uint32_t w, uint32_t h) {
+    reap_pending_uploads(false);
+    if (!g_atlas.ds && rgba) upload_rgba(rgba, w, h, g_atlas);
+    return (ImTextureID)g_atlas.ds;
 }
 
 static const char *icon_romfs_path(const StatsAch *a) {
@@ -545,7 +537,7 @@ static ImTextureID get_icon_tex(const char *path) {
         if (g_slots[i].path && !strcmp(g_slots[i].path, path))
             return g_slots[i].state == 1 ? (ImTextureID)g_slots[i].ds : (ImTextureID)0;
 
-    if (g_nslots >= MAX_ICONS) return (ImTextureID)0;
+    if (g_nslots >= MAX_ICONS || g_npending_uploads >= MAX_PENDING_UPLOADS) return (ImTextureID)0;
     int fc = ImGui::GetFrameCount();
     if (fc != g_upload_frame) {
         g_upload_frame = fc;
@@ -556,7 +548,6 @@ static ImTextureID get_icon_tex(const char *path) {
 
     IconSlot &slot = g_slots[g_nslots++];
     slot = {};
-    slot.path = path;
     uint32_t w = 0, h = 0;
     uint8_t *rgba = take_predecoded(path, &w, &h);
     if (!rgba) rgba = romfs_icon_rgba(path, &w, &h);
@@ -566,6 +557,7 @@ static ImTextureID get_icon_tex(const char *path) {
         slot.state = -1;
         rt_log("ach_icon: failed to load %s", path);
     }
+    slot.path = path;   // Upload failure clears the slot. Cache the failure for this path too.
     free(rgba);
     return slot.state == 1 ? (ImTextureID)slot.ds : (ImTextureID)0;
 }

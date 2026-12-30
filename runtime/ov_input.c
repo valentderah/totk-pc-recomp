@@ -96,8 +96,7 @@ static void npad_states(Cpu *c, uint32_t want) {
         s.attributes = ATTR_CONNECTED;
         // Only live guest samples advance the wheel. A background cheat poll must not consume a press.
         if (input_poll_npad(&s.buttons, &s.lx, &s.ly, &s.rx, &s.ry)) {
-            sage_covenant_input(&s.buttons, &s.lx, &s.ly, &s.rx, &s.ry);
-            sage_covenant_guest(c);
+            sage_covenant_poll(c, s.sampling, &s.buttons, &s.lx, &s.ly, &s.rx, &s.ry);
         }
         quicksave_guest(c);   // quick save and load call into the game here, between two of its own calls
         vk_reflex_marker(6, vk_reflex_frame());   // VK_LATENCY_MARKER_INPUT_SAMPLE_NV

@@ -200,7 +200,15 @@ static void msbt_names(const uint8_t *p, size_t n) {
             uint32_t idx = rd32(lbl + at + 1 + len);
             at += 1 + len + 4;
             if (len <= 5 || memcmp(label + len - 5, "_Name", 5) || idx >= count) continue;
-            uint32_t from = rd32(txt + 4 + 4 * idx), to = idx + 1 < count ? rd32(txt + 8 + 4 * idx) : (uint32_t)txt_n;
+            // idx indexes the TXT2 offset table, but count is only the file's declared entry count: a huge
+            // count lets idx point past the section, and 4 * idx wraps in 32 bits. Bound both reads.
+            if (4 + 4 * (uint64_t)idx + 4 > txt_n) continue;
+            uint32_t from = rd32(txt + 4 + 4 * idx);
+            uint32_t to = (uint32_t)txt_n;
+            if (idx + 1 < count) {
+                if (8 + 4 * (uint64_t)idx + 4 > txt_n) continue;
+                to = rd32(txt + 8 + 4 * idx);
+            }
             if (from >= to || to > txt_n) continue;
             char actor[128], text[128];
             if (len - 5 >= (int)sizeof actor) continue;
@@ -500,6 +508,7 @@ static int live_find(void) {
         else live_add(&out, &n, &cap, &ints, 0x28, 0x1c, LV_U32, mm3(st->flag));
         if (st->alt_flag) live_add(&out, &n, &cap, &bools, 0x18, 0x16, LV_U8, mm3(st->alt_flag));
     }
+    live_add(&out, &n, &cap, &bools, 0x18, 0x16, LV_U8, mm3("HavePlayedEvent.Dm_OP_0015"));
     live_add(&out, &n, &cap, &ints, 0x28, 0x1c, LV_U32, mm3("PlayerStatus.MaxLife"));
     live_add(&out, &n, &cap, &floats, 0x28, 0x1c, LV_U32, mm3("PlayerStatus.MaxStamina"));
     qsort(out, n, sizeof *out, live_cmp);
@@ -724,6 +733,15 @@ static void compute_story(StatsView *s) {
                                      s->story_prog[STORY_SAGE_SPIRIT];
 }
 
+// During the prologue (OpeningField), Link temporarily holds 30 hearts and 3 stamina wheels before
+// Ganondorf drains them and Link wakes up in the Room of Awakening (Dm_OP_0015 / Purah Pad).
+// Gate heart and stamina stats while either flag is present in the save/live table and neither is set.
+static int in_prologue(void) {
+    const Flag *op15 = flag(mm3("HavePlayedEvent.Dm_OP_0015"));
+    const Flag *pad = flag(mm3("IsGet.Obj_DRStone_Get"));
+    return (op15 || pad) && (!op15 || !op15->v) && (!pad || !pad->v);
+}
+
 static void compute(StatsView *s) {
     memset(s->family, 0, sizeof s->family);
     families_name();
@@ -805,11 +823,16 @@ static void compute(StatsView *s) {
     }
     s->dist_m = foot.dist_m, s->deaths = foot.deaths, s->warps = foot.warps, s->footprints = foot.points;
     memcpy(s->dist_layer_m, foot.layer_m, sizeof s->dist_layer_m);
-    const Flag *life = flag(mm3("PlayerStatus.MaxLife")), *stamina = flag(mm3("PlayerStatus.MaxStamina"));
-    s->hearts = life ? life->v / 4 : 0;
-    float st = 0;
-    if (stamina) memcpy(&st, &stamina->v, 4);
-    s->stamina_wheels = st / 1000.0f;
+    if (in_prologue()) {
+        s->hearts = 0;
+        s->stamina_wheels = 0.0f;
+    } else {
+        const Flag *life = flag(mm3("PlayerStatus.MaxLife")), *stamina = flag(mm3("PlayerStatus.MaxStamina"));
+        s->hearts = life ? life->v / 4 : 0;
+        float st = 0;
+        if (stamina) memcpy(&st, &stamina->v, 4);
+        s->stamina_wheels = st / 1000.0f;
+    }
     compute_story(s);
 }
 
@@ -1438,6 +1461,29 @@ int probe_stats(void) {
     ach_update(1, 0);
     publish_notices_locked();
     PCHECK(stats_take_notice(&notice) < 0, "saving again does not repeat a notice");
+
+    // Prologue gate (#2183): temporary 30 hearts / 3 stamina wheels must not unlock before Dm_OP_0015 / Purah Pad.
+    uint32_t op15 = mm3("HavePlayedEvent.Dm_OP_0015"), pad_h = mm3("IsGet.Obj_DRStone_Get"),
+             stam_h = mm3("PlayerStatus.MaxStamina");
+    const uint32_t pro_pairs[4][2] = {{life, 120}, {stam_h, 0x453b8000u}, {op15, 0}, {pad_h, 0}};
+    PCHECK(probe_save(save, pro_pairs, 4, 0x40, 0x40, NULL) && load_save(save), "prologue save is read");
+    memset(unlocked, 0, sizeof unlocked);
+    memset(streak, 0, sizeof streak);
+    memset(&view, 0, sizeof view);
+    nachs = 2;
+    achs[0] = (Ach){"hearts_10", STATS_HEARTS, -1, 10, 0};
+    achs[1] = (Ach){"stamina_2", STATS_STAMINA, -1, 2, 0};
+    compute(&view);
+    view.valid = 1;
+    ach_update(1, 0);
+    PCHECK(view.hearts == 0 && view.stamina_wheels == 0.0f, "prologue hides temporary hearts and stamina");
+    PCHECK(!unlocked[0] && !unlocked[1], "prologue does not unlock heart or stamina achievements");
+    const uint32_t post_pairs[4][2] = {{life, 40}, {stam_h, 0x44fa0000u}, {op15, 1}, {pad_h, 0}};
+    PCHECK(probe_save(save, post_pairs, 4, 0x40, 0x40, NULL) && load_save(save), "post-prologue save is read");
+    compute(&view);
+    ach_update(1, 0);
+    PCHECK(view.hearts == 10 && view.stamina_wheels == 2.0f, "post-prologue reports real hearts and stamina");
+    PCHECK(unlocked[0] && unlocked[1], "post-prologue unlocks heart and stamina achievements");
 
     plat_file_delete(save);
     plat_file_delete(foot_path);

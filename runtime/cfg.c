@@ -109,6 +109,7 @@ static const char *const known[] = {
     "CONSOLE",
     "CONTACT_DEBUG",
     "CONTACT_SHADOWS",
+    "CONTROL",
     "CORE_DIAG",
     "CRIT",
     "CRIT_OUT",
@@ -157,6 +158,7 @@ static const char *const known[] = {
     "FEEDBACK_DEPTH_FIRST",
     "FEEDBACK_NARROW",
     "FEEDBACK_SPLIT",
+    "FEEDBACK_SPLIT_EXACT",
     "FG_ASYNC_FLIP",
     "FG_DEBUG",
     "FG_OBJECTS",
@@ -577,6 +579,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"ACH_SOUND", "achievements"},
     {"ACH_DEMO", "achievements"},
     {"CONSOLE", "diagnostics"},
+    {"CONTROL", "companion apps"},
     {"SHADOW_SCALE", "display"},
     {"SHADOW_RANGE", "display"},
     {"SHADOW_CASCADE_BLEND", "display"},
@@ -686,6 +689,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"FEEDBACK_DEPTH_FIRST", "performance"},
     {"FEEDBACK_NARROW", "performance"},
     {"FEEDBACK_SPLIT", "performance"},
+    {"FEEDBACK_SPLIT_EXACT", "performance"},
     {"LIB_PREBUILD", "performance"},
     {"LIB_PREBUILD_THREADS", "performance"},
     {"PIPE_PREBUILD", "performance"},
@@ -944,6 +948,8 @@ static const CfgMeta metas[] = {
     {"ACH_DEMO", "0", NULL, LIVE},
     // loadwin.c: 1 keeps the console window of a game run and shows no loading window
     {"CONSOLE", "0", "0|1", RESTART},
+    // the control socket for companion apps (control.c): a port, 0 off; the Menu tab switches it
+    {"CONTROL", "0", NULL, LIVE},
     // Advanced: scheduling
     {"ASYNC_PREEMPT", "1", "0|1|2", RESTART},
     {"HOST_CHECKPOINT", "1", "0|1", RESTART},
@@ -971,8 +977,9 @@ static const CfgMeta metas[] = {
     {"ADRENO_DRIVER_WARNING", "1", "0|1", RESTART},   // vk_device.c warn_adreno_driver
     {"FEEDBACK_BOUNDS", "1", "0|1|force|check|ab", RESTART},
     {"FEEDBACK_DEPTH_FIRST", "1", "0|1|ab", RESTART},
-    {"FEEDBACK_NARROW", "1", "0|1|ab", RESTART},
+    {"FEEDBACK_NARROW", "0", "0|1|ab", RESTART},
     {"FEEDBACK_SPLIT", "1", "0|1|ab", RESTART},
+    {"FEEDBACK_SPLIT_EXACT", "1", "0|1|ab", RESTART},
     {"LIB_PREBUILD", "1", "0|1", RESTART},
     {"LIB_PREBUILD_THREADS", "", "1..64", RESTART},
     {"PIPE_PREBUILD", "1", "0|1", RESTART},
@@ -1048,7 +1055,7 @@ static const CfgMeta metas[] = {
     {"WB_FAST", "1", "0|1", RESTART},
     {"WB_GRASS_LAG", "1", "0|1", RESTART},   // vk_texture.c: previous grass cut map; 0 keeps only the newest copy
     {"WB_EAGER", "1", "0|1|check", RESTART},   // vk_texture.c: part of sync_ahead; 0 and check for comparing
-    {"PASS_CRUMBS", "", "0|1", RESTART},   // vk_crumbs.c pass marks; unset: VK_AMD_buffer_marker only
+    {"PASS_CRUMBS", "", "0|1", RESTART},   // vk_crumbs.c pass marks; unset: VK_AMD_buffer_marker, host-side recording elsewhere
     {"ADDR_REPORT", "0", "0|1", RESTART},   // vk_device.c GPU address map for device faults
     {"PLUGIN_TRACE", "0", "0|1", RESTART},   // plugin_init.c: the first call of each mod plugin hook entry
     {"INPUT_RECORD", "", NULL, RESTART},

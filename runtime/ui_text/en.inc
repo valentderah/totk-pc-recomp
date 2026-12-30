@@ -504,20 +504,21 @@
     [UI_MENU_FREECAM] = "Free camera",
     [UI_MENU_FREECAM_DESC] = "Lets a combo or a key below detach the view from Link and fly it. Off by default: "
         "with it off the game's camera code runs as shipped. Takes effect after a restart. "
-        "Game version 1.4.3.",
+        "Game versions 1.1.0 and 1.4.3.",
     [UI_MENU_FREECAM_OFF_NOTE] = "Turn on Free camera above, then restart",
     [UI_MENU_FREECAM_PAD] = "Free camera combo",
     [UI_MENU_FREECAM_PAD_DESC] = "Gamepad buttons pressed together that step the view through three stages: it leaves "
         "Link and flies, it stays where it was left while Link plays on, and it comes back. While it flies the game "
         "gets no input: the left stick flies along the view and sideways, the triggers up and down, the right stick "
         "turns, and each press of L or R halves or doubles the speed. Locked, Link walks where the left stick points "
-        "on screen. Game version 1.4.3.",
-    [UI_MENU_FREECAM_PAD_V143] = "Game version 1.4.3 only",
+        "on screen. Game versions 1.1.0 and 1.4.3.",
+    [UI_MENU_FREECAM_PAD_V143] = "Game versions 1.1.0 and 1.4.3 only",
     [UI_MENU_FREECAM_KEY] = "Free camera key",
     [UI_MENU_FREECAM_KEY_DESC] = "A key that steps the view through the same stages: it leaves Link and flies, it "
         "stays while Link plays on, and it comes back. While it flies: W A S D fly along the view and sideways, the "
         "keys bound to ZR and ZL (X and Z by default) up and down, the mouse and the arrow keys turn, and the keys "
-        "bound to L and R (Q and R) halve or double the speed. Game version 1.4.3.",
+        "bound to L and R (Q and R) halve or double the speed. Game versions 1.1.0 and 1.4.3.",
+    [UI_MENU_GAME_V143_ONLY] = "Game version 1.4.3 only",
     [UI_SAGE_TULIN] = "Tulin",
     [UI_SAGE_RIJU] = "Riju",
     [UI_SAGE_YUNOBO] = "Yunobo",
@@ -660,6 +661,12 @@
     [UI_MENU_DISCORD_RPC] = "Discord Rich Presence",
     [UI_MENU_DISCORD_RPC_DESC] = "Shows \"Playing TotK Recomp\" with the play time in your Discord status while the "
                                  "game runs. discord_app_id and discord_image in totk.ini choose the application.",
+    [UI_MENU_GROUP_COMPANION] = "Companion apps", [UI_MENU_CONTROL] = "Connection for map apps",
+    [UI_MENU_CONTROL_DESC] = "Lets a map or another app on this PC follow Link: it can read where he is and which way "
+                             "he faces. Only programs on this PC can connect, and they cannot change anything in the "
+                             "game. Another port: control in totk.ini.",
+    [UI_MENU_CONTROL_ON] = "On, port %s", [UI_MENU_CONTROL_LISTENING] = "listening",
+    [UI_MENU_CONTROL_BUSY] = "port in use",
 
     [UI_MENU_ADV_WARNING] = "These settings are for testing and troubleshooting. Change them only when you know why.",
     [UI_MENU_GROUP_SCHED] = "Scheduling", [UI_MENU_GROUP_SHADERS] = "Shaders and pipelines",

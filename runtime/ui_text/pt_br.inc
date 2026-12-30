@@ -398,6 +398,12 @@
     [UI_MENU_DISCORD_RPC_DESC] = "Mostra \"Jogando TotK Recomp\" com o tempo de jogo no seu status do Discord "
                                  "enquanto o jogo roda. discord_app_id e discord_image no totk.ini escolhem a "
                                  "aplicação.",
+    [UI_MENU_GROUP_COMPANION] = "Apps complementares", [UI_MENU_CONTROL] = "Conexão para apps de mapa",
+    [UI_MENU_CONTROL_DESC] = "Permite que um mapa ou outro app neste PC acompanhe o Link: ele pode ler onde o Link "
+                             "está e para onde olha. Só programas neste PC podem se conectar, e eles não podem mudar "
+                             "nada no jogo. Outra porta: control no totk.ini.",
+    [UI_MENU_CONTROL_ON] = "Ligado, porta %s", [UI_MENU_CONTROL_LISTENING] = "ativa",
+    [UI_MENU_CONTROL_BUSY] = "porta em uso",
 
     [UI_MENU_ADV_WARNING] = "Estas configurações são para testes e solução de problemas. Altere-as só quando souber "
                             "por quê.",
@@ -684,20 +690,21 @@
     [UI_MENU_FREECAM] = "Câmera livre",
     [UI_MENU_FREECAM_DESC] = "Permite que uma combinação ou uma tecla abaixo solte a câmera do Link e a faça voar."
         " Desligada por padrão: assim o código de câmera do jogo roda como foi lançado. Vale "
-        "depois de reiniciar. Versão 1.4.3 do jogo.",
+        "depois de reiniciar. Versão 1.1.0 / 1.4.3 do jogo.",
     [UI_MENU_FREECAM_OFF_NOTE] = "Ligue a Câmera livre acima e reinicie",
     [UI_MENU_FREECAM_PAD] = "Combinação da câmera livre",
     [UI_MENU_FREECAM_PAD_DESC] = "Botões do controle pressionados juntos que passam a câmera por três etapas: ela se "
         "solta do Link e voa, fica parada onde foi deixada enquanto o Link volta a ser controlado, e volta. Enquanto "
         "ela voa o jogo não recebe comandos: o analógico esquerdo voa na direção da visão e para os lados, os gatilhos "
         "sobem e descem, o analógico direito gira, e cada toque em L ou R reduz a velocidade à metade ou a dobra. Com "
-        "a câmera parada, o Link anda para onde o analógico esquerdo aponta na tela. Versão do jogo 1.4.3.",
-    [UI_MENU_FREECAM_PAD_V143] = "Só na versão 1.4.3 do jogo",
+        "a câmera parada, o Link anda para onde o analógico esquerdo aponta na tela. Versão do jogo 1.1.0 / 1.4.3.",
+    [UI_MENU_FREECAM_PAD_V143] = "Só na versão 1.1.0 / 1.4.3 do jogo",
     [UI_MENU_FREECAM_KEY] = "Tecla da câmera livre",
     [UI_MENU_FREECAM_KEY_DESC] = "Uma tecla que passa a câmera pelas mesmas etapas: ela se solta do Link e voa, fica "
         "parada enquanto o Link volta a ser controlado, e volta. Enquanto ela voa: W A S D voam na direção da visão e "
         "para os lados, as teclas de ZR e ZL (X e Z por padrão) sobem e descem, o mouse e as setas giram, e as teclas "
-        "de L e R (Q e R) reduzem a velocidade à metade ou a dobram. Versão do jogo 1.4.3.",
+        "de L e R (Q e R) reduzem a velocidade à metade ou a dobram. Versão do jogo 1.1.0 / 1.4.3.",
+    [UI_MENU_GAME_V143_ONLY] = "Só na versão 1.4.3 do jogo",
     [UI_SAGE_TULIN] = "Tulin",
     [UI_SAGE_RIJU] = "Riju",
     [UI_SAGE_YUNOBO] = "Yunobo",

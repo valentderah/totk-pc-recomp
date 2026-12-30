@@ -45,6 +45,7 @@
 #include "layout.h"
 #include "gfx.h"
 #include "platform/platform.h"
+#include "sage_covenant.h"
 #include "ui/menu.h"
 #include "ui_text.h"
 
@@ -350,6 +351,10 @@ static int poll_locked(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx,
         // Drop overlapping requests before recovery can wait on the copy worker or select a changing slot.
         if (save_state() || m.reading) {
             rt_log("quickload: ignored while a quick save or load is in progress");
+            return 0;
+        }
+        if (sage_covenant_ui_active() || sage_covenant_badge_visible()) {
+            say(UI_QS_NOT_NOW, "quickload: not now", "the sage wheel is open");
             return 0;
         }
         char data[1200];

@@ -426,8 +426,10 @@ void tab_mods_rows(float scale) {
             snprintf(plugin, sizeof plugin, menu_text(UI_MENU_MODS_PLUGIN_OFF), m->plugin_off);
         else if (m->plugin_hooks && m->problem == MOD_OK)
             snprintf(plugin, sizeof plugin, menu_text(UI_MENU_MODS_PLUGIN_ON), m->plugin_hooks);
-        else if (m->plugin_note[0] && m->problem != MOD_PLUGIN)
-            snprintf(plugin, sizeof plugin, menu_text(UI_MENU_MODS_PLUGIN_REFUSED), m->plugin_file, m->plugin_note);
+        // The same mod can have a built plugin and a refused one. MOD_PLUGIN reports the refusal below.
+        char refused[512] = "";
+        if (m->plugin_note[0] && m->problem != MOD_PLUGIN)
+            snprintf(refused, sizeof refused, menu_text(UI_MENU_MODS_PLUGIN_REFUSED), m->plugin_file, m->plugin_note);
         if (m->code[0] && m->problem != MOD_PLUGIN)
             snprintf(skipped, sizeof skipped, menu_text(UI_MENU_MODS_CODE_SKIPPED), m->code);
         if (m->unsupported && m->problem != MOD_EXEFS_UNSUPPORTED)
@@ -457,7 +459,7 @@ void tab_mods_rows(float scale) {
         default: break;
         }
         int k = snprintf(desc, sizeof desc, menu_text(UI_MENU_MODS_ROW_DESC), m->replaced, m->added);
-        const char *parts[] = {over, other, cheat, code, plugin, skipped, left, problem,
+        const char *parts[] = {over, other, cheat, code, plugin, refused, skipped, left, problem,
                                filtering ? menu_text(UI_MENU_MODS_MOVE_LOCKED) : menu_text(UI_MENU_MODS_MOVE_HINT)};
         for (const char *part : parts)
             if (*part && k >= 0 && k < (int)sizeof desc) k += snprintf(desc + k, sizeof desc - k, "\n\n%s", part);

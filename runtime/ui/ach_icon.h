@@ -12,6 +12,9 @@ extern "C" {
 
 void ach_icons_vk_up(VkPhysicalDevice phys, VkDevice device, uint32_t queue_family, VkQueue queue);
 void ach_icons_vk_down(void);
+// On the render thread, supply pixels once and pass nullptr on later frames to poll upload completion.
+// The menu owns this single atlas until ach_icons_vk_down.
+ImTextureID menu_icon_atlas(const uint8_t *rgba, uint32_t w, uint32_t h);
 // Decode the first mip of a RomFS icon. The caller frees the RGBA8 pixels.
 uint8_t *romfs_icon_rgba(const char *rel, uint32_t *out_w, uint32_t *out_h);
 extern "C" void ach_icon_predecode(const StatsAch *a);

@@ -7,7 +7,6 @@
 #include <string.h>
 
 #include "imgui.h"
-#include "backends/imgui_impl_vulkan.h"
 
 #include "ach_icon.h"
 #include "sage_wheel.h"
@@ -18,8 +17,6 @@ extern "C" {
 #include "sage_covenant.h"
 #include "ui_text.h"           // menu_text_lang
 void gfx_fit_rect(int cw, int ch, int dw, int dh, int out[4]);
-void vk_queue_lock(void);
-void vk_queue_unlock(void);
 }
 
 // ---- palette and copy
@@ -158,17 +155,10 @@ static void add_b_badge(ImDrawList *dl, ImFont *font, float cx, float cy, float 
 enum { SAGE_ATLAS_W = 768, SAGE_ATLAS_H = 576, SAGE_ATLAS_CELL = 192, SAGE_ATLAS_COLS = 4, SAGE_ATLAS_ROWS = 3 };
 static const uint32_t kAtlasBytes = (uint32_t)SAGE_ATLAS_W * SAGE_ATLAS_H * 4;
 
-static int g_atlas_bad_logged, g_atlas_tex_logged;
+static int g_atlas_bad_logged;
 static uint64_t g_atlas_retry_ns;
 static PlatThread *g_atlas_worker;
 static uint8_t *g_atlas_result;   // the render thread takes ownership only after joining the worker
-
-static VkDevice g_dev;
-static VkImage g_image;
-static VkDeviceMemory g_image_mem;
-static VkImageView g_view;
-static VkSampler g_sampler;
-static VkDescriptorSet g_set;        // the ImTextureID the icons are drawn with
 
 // Use the inventory's Vow and Solemn Vow icons, in D-pad order. The locked row shares the Vow silhouette.
 static uint8_t *atlas_from_romfs(void) {
@@ -249,208 +239,6 @@ static void atlas_load_worker(void *) {
     g_atlas_result = atlas_load_cpu();
 }
 
-static uint32_t memory_type_index(const VkPhysicalDeviceMemoryProperties *mp, uint32_t bits, VkMemoryPropertyFlags want) {
-    for (uint32_t i = 0; i < mp->memoryTypeCount; i++)
-        if ((bits & (1u << i)) && (mp->memoryTypes[i].propertyFlags & want) == want) return i;
-    return UINT32_MAX;
-}
-
-// Uploads the atlas as a device-local RGBA8 image (the cells carry straight alpha; the format matches the font
-// atlas) and registers a linear/clamp sampler and view with the ImGui Vulkan backend.
-static int atlas_texture_up(const MenuTarget *t, const uint8_t *pixels) {
-    const VkDevice dev = t->device;
-    VkPhysicalDeviceMemoryProperties mp;
-    vkGetPhysicalDeviceMemoryProperties(t->phys, &mp);
-
-    VkBuffer staging = VK_NULL_HANDLE;
-    VkDeviceMemory staging_mem = VK_NULL_HANDLE;
-    VkImage image = VK_NULL_HANDLE;
-    VkDeviceMemory image_mem = VK_NULL_HANDLE;
-    VkImageView view = VK_NULL_HANDLE;
-    VkSampler sampler = VK_NULL_HANDLE;
-    VkCommandPool pool = VK_NULL_HANDLE;
-    VkCommandBuffer cb = VK_NULL_HANDLE;
-    VkMemoryRequirements req;
-    VkMemoryAllocateInfo mai = {};
-    mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    // Destroy everything made so far (the atlas descriptor and the committed globals only appear after AddTexture
-    // succeeds, so a failure leaves the previous state alone) and return 0.
-    auto fail = [&]() -> int {
-        if (pool) vkDestroyCommandPool(dev, pool, NULL);
-        if (staging) vkDestroyBuffer(dev, staging, NULL);
-        if (staging_mem) vkFreeMemory(dev, staging_mem, NULL);
-        if (view) vkDestroyImageView(dev, view, NULL);
-        if (sampler) vkDestroySampler(dev, sampler, NULL);
-        if (image) vkDestroyImage(dev, image, NULL);
-        if (image_mem) vkFreeMemory(dev, image_mem, NULL);
-        if (!g_atlas_tex_logged) {
-            g_atlas_tex_logged = 1;
-            rt_log("sage: icon atlas texture upload failed; drawing vector emblems");
-        }
-        return 0;
-    };
-
-    // Staging buffer holding the raw pixels.
-    VkBufferCreateInfo bci = {};
-    bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-    bci.size = kAtlasBytes;
-    bci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-    bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    if (vkCreateBuffer(dev, &bci, NULL, &staging) != VK_SUCCESS) return fail();
-    vkGetBufferMemoryRequirements(dev, staging, &req);
-    uint32_t mt = memory_type_index(&mp, req.memoryTypeBits,
-                                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    if (mt == UINT32_MAX) return fail();
-    mai.allocationSize = req.size;
-    mai.memoryTypeIndex = mt;
-    if (vkAllocateMemory(dev, &mai, NULL, &staging_mem) != VK_SUCCESS) return fail();
-    if (vkBindBufferMemory(dev, staging, staging_mem, 0) != VK_SUCCESS) return fail();
-    {
-        void *mapped = NULL;
-        if (vkMapMemory(dev, staging_mem, 0, kAtlasBytes, 0, &mapped) != VK_SUCCESS || !mapped) return fail();
-        memcpy(mapped, pixels, kAtlasBytes);
-        vkUnmapMemory(dev, staging_mem);
-    }
-
-    // The sampled image: TRANSFER_DST | SAMPLED, one level, RGBA8 UNORM.
-    VkImageCreateInfo ici = {};
-    ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-    ici.imageType = VK_IMAGE_TYPE_2D;
-    ici.format = VK_FORMAT_R8G8B8A8_UNORM;
-    ici.extent.width = SAGE_ATLAS_W;
-    ici.extent.height = SAGE_ATLAS_H;
-    ici.extent.depth = 1;
-    ici.mipLevels = 1;
-    ici.arrayLayers = 1;
-    ici.samples = VK_SAMPLE_COUNT_1_BIT;
-    ici.tiling = VK_IMAGE_TILING_OPTIMAL;
-    ici.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-    ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    if (vkCreateImage(dev, &ici, NULL, &image) != VK_SUCCESS) return fail();
-    vkGetImageMemoryRequirements(dev, image, &req);
-    mt = memory_type_index(&mp, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (mt == UINT32_MAX) mt = memory_type_index(&mp, req.memoryTypeBits, 0);
-    if (mt == UINT32_MAX) return fail();
-    mai.allocationSize = req.size;
-    mai.memoryTypeIndex = mt;
-    if (vkAllocateMemory(dev, &mai, NULL, &image_mem) != VK_SUCCESS) return fail();
-    if (vkBindImageMemory(dev, image, image_mem, 0) != VK_SUCCESS) return fail();
-
-    // One upload command buffer: copy the pixels, then move the image to SHADER_READ_ONLY.
-    VkCommandPoolCreateInfo cpci = {};
-    cpci.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
-    cpci.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
-    cpci.queueFamilyIndex = t->queue_family;
-    if (vkCreateCommandPool(dev, &cpci, NULL, &pool) != VK_SUCCESS) return fail();
-    VkCommandBufferAllocateInfo cbai = {};
-    cbai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-    cbai.commandPool = pool;
-    cbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-    cbai.commandBufferCount = 1;
-    if (vkAllocateCommandBuffers(dev, &cbai, &cb) != VK_SUCCESS) return fail();
-    VkCommandBufferBeginInfo cbbi = {};
-    cbbi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-    cbbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    if (vkBeginCommandBuffer(cb, &cbbi) != VK_SUCCESS) return fail();
-    VkImageMemoryBarrier barrier = {};
-    barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.image = image;
-    barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    barrier.subresourceRange.levelCount = 1;
-    barrier.subresourceRange.layerCount = 1;
-    barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    barrier.srcAccessMask = 0;
-    barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1,
-                         &barrier);
-    VkBufferImageCopy region = {};
-    region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    region.imageSubresource.layerCount = 1;
-    region.imageExtent.width = SAGE_ATLAS_W;
-    region.imageExtent.height = SAGE_ATLAS_H;
-    region.imageExtent.depth = 1;
-    vkCmdCopyBufferToImage(cb, staging, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-    barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, NULL, 0, NULL,
-                         1, &barrier);
-    if (vkEndCommandBuffer(cb) != VK_SUCCESS) return fail();
-    {
-        VkSubmitInfo si = {};
-        si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-        si.commandBufferCount = 1;
-        si.pCommandBuffers = &cb;
-        // Only the submit needs the queue lock. Wait for the upload before releasing its staging resources.
-        VkFenceCreateInfo fci = {};
-        fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-        VkFence done;
-        if (vkCreateFence(dev, &fci, NULL, &done) != VK_SUCCESS) return fail();
-        vk_queue_lock();
-        VkResult r = vkQueueSubmit(t->queue, 1, &si, done);
-        vk_queue_unlock();
-        if (r == VK_SUCCESS) {
-            r = vkWaitForFences(dev, 1, &done, VK_TRUE, UINT64_MAX);
-            if (r != VK_SUCCESS && r != VK_ERROR_DEVICE_LOST) {
-                // A failed host wait can leave the upload in flight.
-                vk_queue_lock();
-                r = vkQueueWaitIdle(t->queue);
-                vk_queue_unlock();
-            }
-        }
-        vkDestroyFence(dev, done, NULL);
-        if (r != VK_SUCCESS) return fail();
-    }
-    cb = VK_NULL_HANDLE;   // freed with the pool below
-    vkDestroyCommandPool(dev, pool, NULL);
-    pool = VK_NULL_HANDLE;
-    vkDestroyBuffer(dev, staging, NULL);
-    staging = VK_NULL_HANDLE;
-    vkFreeMemory(dev, staging_mem, NULL);
-    staging_mem = VK_NULL_HANDLE;
-
-    VkImageViewCreateInfo ivci = {};
-    ivci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-    ivci.image = image;
-    ivci.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    ivci.format = VK_FORMAT_R8G8B8A8_UNORM;
-    ivci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    ivci.subresourceRange.levelCount = 1;
-    ivci.subresourceRange.layerCount = 1;
-    if (vkCreateImageView(dev, &ivci, NULL, &view) != VK_SUCCESS) return fail();
-
-    VkSamplerCreateInfo sci = {};
-    sci.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
-    sci.magFilter = VK_FILTER_LINEAR;
-    sci.minFilter = VK_FILTER_LINEAR;
-    sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
-    sci.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    sci.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    sci.compareEnable = VK_FALSE;
-    sci.compareOp = VK_COMPARE_OP_ALWAYS;
-    sci.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK;
-    sci.unnormalizedCoordinates = VK_FALSE;
-    if (vkCreateSampler(dev, &sci, NULL, &sampler) != VK_SUCCESS) return fail();
-
-    {
-        VkDescriptorSet set = ImGui_ImplVulkan_AddTexture(sampler, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        if (!set) return fail();
-        g_dev = dev;
-        g_image = image;
-        g_image_mem = image_mem;
-        g_view = view;
-        g_sampler = sampler;
-        g_set = set;
-    }
-    return 1;
-}
-
 extern "C" void sage_wheel_vk_reset(void) {
     if (g_atlas_worker) {
         plat_thread_join(g_atlas_worker);
@@ -458,27 +246,6 @@ extern "C" void sage_wheel_vk_reset(void) {
         free(g_atlas_result);
         g_atlas_result = nullptr;
     }
-    if (g_set) {
-        ImGui_ImplVulkan_RemoveTexture(g_set);
-        g_set = VK_NULL_HANDLE;
-    }
-    if (g_view) {
-        vkDestroyImageView(g_dev, g_view, NULL);
-        g_view = VK_NULL_HANDLE;
-    }
-    if (g_sampler) {
-        vkDestroySampler(g_dev, g_sampler, NULL);
-        g_sampler = VK_NULL_HANDLE;
-    }
-    if (g_image) {
-        vkDestroyImage(g_dev, g_image, NULL);
-        g_image = VK_NULL_HANDLE;
-    }
-    if (g_image_mem) {
-        vkFreeMemory(g_dev, g_image_mem, NULL);
-        g_image_mem = VK_NULL_HANDLE;
-    }
-    g_dev = VK_NULL_HANDLE;
     g_atlas_retry_ns = 0;   // the next back end gets another try at once
 }
 
@@ -912,12 +679,14 @@ extern "C" void sage_wheel_frame(const MenuTarget *t) {
     const float scale = fminf(t->height / 1080.0f, t->width / 1100.0f);
 
     // File access and ASTC decoding run off the render thread. Missing icons fall back until a backend reset.
-    if (g_atlas_worker && plat_thread_join_ns(g_atlas_worker, 0)) {
+    const bool loaded = g_atlas_worker && plat_thread_join_ns(g_atlas_worker, 0);
+    ImTextureID atlas = menu_icon_atlas(loaded ? g_atlas_result : nullptr, SAGE_ATLAS_W, SAGE_ATLAS_H);
+    if (loaded) {
         g_atlas_worker = nullptr;
-        if (g_atlas_result && !atlas_texture_up(t, g_atlas_result)) g_atlas_retry_ns = plat_now_ns() + 5000000000ull;
+        if (g_atlas_result && !atlas) g_atlas_retry_ns = plat_now_ns() + 5000000000ull;
         free(g_atlas_result);
         g_atlas_result = nullptr;
-    } else if (!g_set && !g_atlas_worker && plat_now_ns() >= g_atlas_retry_ns) {
+    } else if (!atlas && !g_atlas_worker && plat_now_ns() >= g_atlas_retry_ns) {
         g_atlas_retry_ns = UINT64_MAX;
         g_atlas_worker = plat_thread_new(atlas_load_worker, nullptr, "sage icons");
     }
@@ -945,8 +714,8 @@ extern "C" void sage_wheel_frame(const MenuTarget *t) {
     u.screen_h = (float)t->height;
     const char *lang = menu_text_lang();
     u.cjk = !strcmp(lang, "zh-Hans") || !strcmp(lang, "ja") || !strcmp(lang, "ko");
-    u.atlas = g_set != VK_NULL_HANDLE;
-    u.atlas_tex = (ImTextureID)(uintptr_t)g_set;
+    u.atlas = atlas != 0;
+    u.atlas_tex = atlas;
     const int dir = sage_covenant_ui_dir();
     u.flash = dir >= SAGE_DIR_UP && dir <= SAGE_DIR_LEFT ? dir - 1 : -1;
     sage_covenant_slots(u.slot);

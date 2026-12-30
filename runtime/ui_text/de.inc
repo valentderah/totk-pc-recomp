@@ -525,7 +525,7 @@
     [UI_MENU_FREECAM] = "Freie Kamera",
     [UI_MENU_FREECAM_DESC] = "Lässt eine Tastenkombination oder eine Taste darunter die Ansicht von Link lösen und "
                              "frei fliegen. Standardmäßig aus: Ist sie aus, läuft der Kameracode des Spiels "
-                             "unverändert. Wirkt nach einem Neustart. Spielversion 1.4.3.",
+                             "unverändert. Wirkt nach einem Neustart. Spielversionen 1.1.0 und 1.4.3.",
     [UI_MENU_FREECAM_OFF_NOTE] = "Schalte oben Freie Kamera ein und starte dann neu",
     [UI_MENU_FREECAM_PAD] = "Freie-Kamera-Kombi",
     [UI_MENU_FREECAM_PAD_DESC] = "Gleichzeitig gedrückte Controller-Tasten, die die Ansicht durch drei Stufen "
@@ -534,15 +534,16 @@
                                  "Eingaben: Der linke Stick fliegt entlang der Blickrichtung und seitwärts, die "
                                  "Trigger nach oben und unten, der rechte Stick dreht, und jeder Druck auf L oder R "
                                  "halbiert oder verdoppelt das Tempo. Bei festgestellter Ansicht geht Link dorthin, "
-                                 "wohin der linke Stick auf dem Bildschirm zeigt. Spielversion 1.4.3.",
-    [UI_MENU_FREECAM_PAD_V143] = "Nur Spielversion 1.4.3",
+                                 "wohin der linke Stick auf dem Bildschirm zeigt. Spielversionen 1.1.0 und 1.4.3.",
+    [UI_MENU_FREECAM_PAD_V143] = "Nur Spielversionen 1.1.0 und 1.4.3",
     [UI_MENU_FREECAM_KEY] = "Freie-Kamera-Taste",
     [UI_MENU_FREECAM_KEY_DESC] = "Eine Taste, die die Ansicht durch dieselben Stufen schaltet: Sie verlässt Link und "
                                  "fliegt, sie bleibt, während Link weiterspielt, und sie kehrt zurück. Während sie "
                                  "fliegt: W A S D fliegen entlang der Blickrichtung und seitwärts, die auf ZR und ZL "
                                  "gelegten Tasten (standardmäßig X und Z) nach oben und unten, Maus und Pfeiltasten "
                                  "drehen, und die auf L und R gelegten Tasten (Q und R) halbieren oder verdoppeln das "
-                                 "Tempo. Spielversion 1.4.3.",
+                                 "Tempo. Spielversionen 1.1.0 und 1.4.3.",
+    [UI_MENU_GAME_V143_ONLY] = "Nur Spielversion 1.4.3",
     [UI_SAGE_TULIN] = "Tulin",
     [UI_SAGE_RIJU] = "Riju",
     [UI_SAGE_YUNOBO] = "Yunobo",
@@ -755,6 +756,12 @@
     [UI_MENU_DISCORD_RPC] = "Discord Rich Presence",
     [UI_MENU_DISCORD_RPC_DESC] = "Zeigt \"Spielt TotK Recomp\" mit der Spielzeit in deinem Discord-Status, solange "
                                  "das Spiel läuft. discord_app_id und discord_image in totk.ini wählen die Anwendung.",
+    [UI_MENU_GROUP_COMPANION] = "Begleit-Apps", [UI_MENU_CONTROL] = "Verbindung für Karten-Apps",
+    [UI_MENU_CONTROL_DESC] = "Lässt eine Karte oder eine andere App auf diesem PC Link folgen: Sie kann lesen, wo er ist und "
+                             "wohin er blickt. Nur Programme auf diesem PC können sich verbinden, und sie können im Spiel "
+                             "nichts ändern. Anderer Port: control in totk.ini.",
+    [UI_MENU_CONTROL_ON] = "Ein, Port %s", [UI_MENU_CONTROL_LISTENING] = "wartet auf Verbindungen",
+    [UI_MENU_CONTROL_BUSY] = "Port belegt",
     [UI_MENU_ADV_WARNING] = "Diese Einstellungen dienen Tests und der Fehlersuche. Ändere sie nur, wenn du weißt, "
                             "warum.",
     [UI_MENU_GROUP_SCHED] = "Zeitplanung",

@@ -483,19 +483,20 @@
     [UI_MENU_WALK_SCALE_DESC] = "Độ nghiêng của các cần bàn phím khi giữ phím đi bộ. Một nửa là đi bộ, nghiêng hết là chạy.",
     [UI_MENU_FREECAM] = "Camera tự do",
     [UI_MENU_FREECAM_DESC] = "Cho phép một tổ hợp hoặc một phím bên dưới tách góc nhìn khỏi Link và bay đi. Mặc định tắt: khi "
-        "tắt, mã camera của game chạy nguyên bản. Có hiệu lực sau khi khởi động lại. Game phiên bản 1.4.3.",
+        "tắt, mã camera của game chạy nguyên bản. Có hiệu lực sau khi khởi động lại. Game phiên bản 1.1.0 và 1.4.3.",
     [UI_MENU_FREECAM_OFF_NOTE] = "Hãy bật Camera tự do ở trên rồi khởi động lại",
     [UI_MENU_FREECAM_PAD] = "Tổ hợp camera tự do",
     [UI_MENU_FREECAM_PAD_DESC] = "Các nút tay cầm nhấn cùng lúc để chuyển góc nhìn qua ba giai đoạn: rời Link và bay, đứng yên "
         "tại chỗ vừa để trong khi Link chơi tiếp, và quay lại. Khi đang bay game không nhận điều khiển: cần trái bay theo "
         "hướng nhìn và sang ngang, các cò lên và xuống, cần phải xoay, và mỗi lần nhấn L hoặc R giảm một nửa hoặc tăng gấp "
-        "đôi tốc độ. Khi khóa, Link đi theo hướng cần trái chỉ trên màn hình. Game phiên bản 1.4.3.",
-    [UI_MENU_FREECAM_PAD_V143] = "Chỉ game phiên bản 1.4.3",
+        "đôi tốc độ. Khi khóa, Link đi theo hướng cần trái chỉ trên màn hình. Game phiên bản 1.1.0 và 1.4.3.",
+    [UI_MENU_FREECAM_PAD_V143] = "Chỉ game phiên bản 1.1.0 và 1.4.3",
     [UI_MENU_FREECAM_KEY] = "Phím camera tự do",
     [UI_MENU_FREECAM_KEY_DESC] = "Một phím chuyển góc nhìn qua cùng các giai đoạn: rời Link và bay, đứng yên trong khi Link "
         "chơi tiếp, và quay lại. Khi đang bay: W A S D bay theo hướng nhìn và sang ngang, các phím gán cho ZR và ZL (mặc định "
         "X và Z) lên và xuống, chuột và phím mũi tên xoay, và các phím gán cho L và R (Q và R) giảm một nửa hoặc tăng gấp đôi "
-        "tốc độ. Game phiên bản 1.4.3.",
+        "tốc độ. Game phiên bản 1.1.0 và 1.4.3.",
+    [UI_MENU_GAME_V143_ONLY] = "Chỉ game phiên bản 1.4.3",
     [UI_SAGE_TULIN] = "Tulin",
     [UI_SAGE_RIJU] = "Riju",
     [UI_SAGE_YUNOBO] = "Yunobo",
@@ -637,6 +638,12 @@
     [UI_MENU_DISCORD_RPC] = "Trạng thái Discord (Rich Presence)",
     [UI_MENU_DISCORD_RPC_DESC] = "Hiện \"Playing TotK Recomp\" cùng thời gian chơi trong trạng thái Discord của bạn khi game "
                                  "chạy. discord_app_id và discord_image trong totk.ini chọn ứng dụng.",
+    [UI_MENU_GROUP_COMPANION] = "Ứng dụng đồng hành", [UI_MENU_CONTROL] = "Kết nối cho ứng dụng bản đồ",
+    [UI_MENU_CONTROL_DESC] = "Cho phép bản đồ hoặc ứng dụng khác trên PC này theo dõi Link: nó đọc được Link đang ở đâu và quay "
+                             "mặt về hướng nào. Chỉ chương trình trên PC này kết nối được, và chúng không thể thay đổi gì "
+                             "trong game. Dùng cổng khác: control trong totk.ini.",
+    [UI_MENU_CONTROL_ON] = "Bật, cổng %s", [UI_MENU_CONTROL_LISTENING] = "đang chờ kết nối",
+    [UI_MENU_CONTROL_BUSY] = "cổng đang bị chiếm",
 
     [UI_MENU_ADV_WARNING] = "Các cài đặt này dành cho kiểm thử và khắc phục sự cố. Chỉ đổi khi bạn biết lý do.",
     [UI_MENU_GROUP_SCHED] = "Lập lịch", [UI_MENU_GROUP_SHADERS] = "Bộ đổ bóng và đường ống đồ họa",

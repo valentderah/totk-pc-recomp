@@ -11,6 +11,7 @@ Usage: crit_path.py <crit.bin> [--top N]
 import argparse
 import bisect
 import struct
+import sys
 from collections import Counter, defaultdict
 
 import numpy as np
@@ -18,14 +19,23 @@ import numpy as np
 STATES = ['off', 'run', 'core', 'host', 'sleep', 'sync', 'cv', 'lock', 'addr']
 S_RUN, S_CORE, S_HOST, S_SLEEP = 1, 2, 3, 4
 CRIT_STATE, CRIT_WAKE, CRIT_FRAME = 0, 1, 2
+CRIT_N = 1 << 22  # runtime/kernel.c stops recording events when this buffer fills
 EV = np.dtype([('ts', '<u8'), ('obj', '<u8'), ('a', '<u4'), ('b', '<u4'), ('kind', '<u2'), ('st', '<u2'),
                ('pad', '<u4')])
 
 
 def load(path):
-    data = open(path, 'rb').read()
-    assert data[:4] == b'CRIT', path
+    with open(path, 'rb') as f:
+        data = f.read()
+    if len(data) < 12 or data[:4] != b'CRIT':
+        raise SystemExit(f'{path}: missing or invalid CRIT header')
     nt, ne = struct.unpack_from('<II', data, 4)
+    expected = 12 + 16 * nt + EV.itemsize * ne
+    if len(data) < expected:
+        raise SystemExit(f'{path}: truncated CRIT recording ({len(data)} bytes, expected {expected})')
+    if ne == CRIT_N:
+        print(f'{path}: warning: event buffer full, the end of the requested interval may be missing. '
+              'Use a shorter TOTK_CRIT range.', file=sys.stderr)
     threads = {}
     for i in range(nt):
         h, prio, flags, tid = struct.unpack_from('<IiII', data, 12 + 16 * i)
@@ -60,11 +70,15 @@ def main():
             w = wakes[int(e['a'])]
             w[0].append(int(e['ts']))
             w[1].append(int(e['b']))
-        else:
+        elif k == CRIT_FRAME:
             frames.append((int(e['ts']), int(e['a']), int(e['obj'])))
+        else:
+            raise SystemExit(f'{a.crit}: unknown CRIT event type {k}')
     tot = Counter()
     lens = []
-    for (t0, p0, _), (t1, p1, _) in zip(frames, frames[1:]):
+    for (t0, p0, _), (t1, p1, frame) in zip(frames, frames[1:]):
+        if t1 <= t0:
+            raise SystemExit(f'{a.crit}: non-increasing timestamp at present {frame}')
         x, t, steps = p1, t1, 0
         acc = Counter()
         while t > t0 and steps < 100000:
@@ -102,6 +116,7 @@ def main():
     n = len(lens)
     if not n:
         raise SystemExit('fewer than two presents recorded')
+    print(f'Recorded presents {frames[0][2]} through {frames[-1][2]} ({sum(lens) / 1e9:.3f} s)')
     frame_ms = sum(lens) / n / 1e6
     print(f'{n} frames, mean interval {frame_ms:.2f} ms; critical path per frame (ms, share):')
     for (h, kind), ns in tot.most_common(a.top):

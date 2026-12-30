@@ -18,7 +18,7 @@ typedef struct {
 
 // ov_input.c (npad_states): while the native hold-L wheel is open with the Map wedge highlighted, the release of L is
 // taken back so the native map never opens; the wheel stays open under the host's sage screen. D-pad casts, B exits.
-void sage_covenant_input(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry);
+void sage_covenant_poll(void *cpu, int64_t sample, uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry);
 // 0 closed, 1 visible, 2 highlighted.
 int sage_covenant_badge_visible(void);
 
@@ -27,7 +27,3 @@ int sage_covenant_ui_active(void);
 int sage_covenant_ui_dir(void);      // SAGE_DIR_*: the direction whose sage is being cast (or was just pressed)
 float sage_covenant_ui_seconds(void);   // time since the screen opened, for the opening fade and the summon pulse
 void sage_covenant_slots(SageSlotState out[SAGE_COUNT]);
-
-// Set by the input side when the D-pad picked a direction; ov_input.c calls the game with its Cpu on the same game
-// thread after the wheel has closed and the game is stepping again.
-void sage_covenant_guest(void *cpu);

@@ -18,6 +18,7 @@
 // Commit; a crash or an Unmount before Commit leaves the previous committed save. Commit returns at once and the copy
 // runs on a background thread (section "save transactions"); fs_save_flush lets the exit paths wait for it. Paths are
 // UTF-8 (platform.h plat_fs_*).
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -498,12 +499,33 @@ static int swap_in(void) {
     return 0;
 }
 
-// The number n of a "ready-<n>" name, 0 for any other name.
+// Only save_commit_locked's ready-%010u names can supersede a finished save. Parse in a
+// wider type because unsigned long is 32 bits on Windows and strtoul saturates on overflow.
 static unsigned ready_number(const char *name) {
-    char *end;
-    if (strncmp(name, "ready-", 6) || name[6] < '0' || name[6] > '9') return 0;
-    unsigned long n = strtoul(name + 6, &end, 10);
-    return *end || n > 0xffffffffu ? 0 : (unsigned)n;
+    if (strncmp(name, "ready-", 6) || strspn(name + 6, "0123456789") != 10 || name[16]) return 0;
+    unsigned long long n = strtoull(name + 6, NULL, 10);
+    return n > 0xffffffffu ? 0 : (unsigned)n;
+}
+
+// Sequence zero is not recoverable. Before reusing low numbers, make sure no older directory
+// can outrank them. If the last commit still waits, rename it atomically so either name recovers it.
+static int restart_ready_sequence(void) {
+    Listing l;
+    int bad = list_dir(tx_root, &l);
+    for (int i = 0; i < l.n && !bad; i++) {
+        unsigned n = ready_number(l.e[i].name);
+        if (l.e[i].kind == PLAT_FS_DIR && n && (!*ready_root || n != ready_seq)) bad = 1;
+    }
+    listing_free(l.e, l.n);
+    if (bad) return -1;
+    if (*ready_root) {
+        char first[1100];
+        snprintf(first, sizeof first, "%s/ready-0000000001", tx_root);
+        if (move_dir(ready_root, first, MOVE_TRIES)) return -1;
+        snprintf(ready_root, sizeof ready_root, "%s", first);
+    }
+    ready_seq = *ready_root ? 1 : 0;
+    return 0;
 }
 
 // Startup: the newest finished commit into ready_root; the older ones, which it supersedes, are deleted.
@@ -524,6 +546,16 @@ static void ready_scan(void) {
     listing_free(l.e, l.n);
 }
 
+// Only work_clear's unpadded work-%d names are disposable. The first copy is "work", so numbering starts at 2.
+static int numbered_work_name(const char *name) {
+    if (strncmp(name, "work-", 5) || name[5] == '0') return 0;
+    const char *digits = name + 5;
+    size_t len = strspn(digits, "0123456789");
+    if (!len || len > 10 || digits[len]) return 0;
+    unsigned long long n = strtoull(digits, NULL, 10);
+    return n >= 2 && n <= INT_MAX;
+}
+
 // Startup: delete the last run's working copy and any older work-<n> leftovers that can go now. If Windows refuses to
 // remove one (for example OS error 5 from a prior elevated run or a file held by another program), leave it for a later
 // start and work in save-tx/work-<n> instead of ending the game (adapted from mkw-recomp runtime/sdk/fs/fs_host.c, MIT).
@@ -531,7 +563,7 @@ static int work_clear(void) {
     Listing l;
     list_dir(tx_root, &l);
     for (int i = 0; i < l.n; i++)
-        if (l.e[i].kind == PLAT_FS_DIR && !strncmp(l.e[i].name, "work-", 5)) {
+        if (l.e[i].kind == PLAT_FS_DIR && numbered_work_name(l.e[i].name)) {
             char *p = join(tx_root, l.e[i].name);
             remove_tree(p);
             free(p);
@@ -539,7 +571,11 @@ static int work_clear(void) {
     listing_free(l.e, l.n);
     if (!exists(work_root)) return 0;
     if (!remove_tree_retry(work_root)) return 1;
-    for (int n = 2; exists(work_root); n++) snprintf(work_root, sizeof work_root, "%s/work-%d", tx_root, n);
+    for (int n = 2;; n++) {
+        snprintf(work_root, sizeof work_root, "%s/work-%d", tx_root, n);
+        if (!exists(work_root)) break;
+        need(n < INT_MAX, "no free save working copy name");
+    }
     rt_log("fs: cannot delete the old save working copy: %s (OS error %d); this run's is %s", remove_failed, remove_error,
            work_root);
     return 1;
@@ -613,6 +649,11 @@ static uint32_t save_commit_locked(void) {
         rt_log("fs commit save: %d files, none changed, in %.0f ms%s", nfiles, (plat_now_ns() - t0) / 1e6,
                waits ? "; the newest save waits in save-tx" : "");
         return 0;
+    }
+    if (ready_seq == 0xffffffffu && restart_ready_sequence()) {
+        rt_log("fs: save commit: cannot restart the ready sequence; the newest save is unchanged");
+        remove_tree(new_root);
+        return FS_R_INVALID_ARGUMENT;
     }
     char ready[1100];
     snprintf(ready, sizeof ready, "%s/ready-%010u", tx_root, ready_seq + 1);
@@ -2487,18 +2528,70 @@ static void probe_save_tx(const uint64_t *uid) {
     CHECK(tx_write(a, 1) && tx_write(b, 1) && tx_commit() == 0 && tx_read_committed("tx_a.sav") == 1,
           "Commit of generation 1");
 
+    // A higher number in an unrelated directory must not displace the only finished commit.
+    char *finished = join(tx_root, "ready-0000000002"), *other = join(tx_root, "ready-9");
+    CHECK(!move_dir(save_root, finished, MOVE_TRIES) && !plat_fs_mkdir(other), "stage recovery name check");
+    probe_restart(uid);
+    CHECK(tx_read(a) == 1 && tx_read(b) == 1 && exists(other), "recovery used a noncanonical commit name");
+    CHECK(!remove_tree(other), "clean up recovery name check");
+    free(other);
+    free(finished);
+    CHECK(!ready_number("ready-00000000009") && !ready_number("ready-4294967296") &&
+          !ready_number("ready-0000000000") && !ready_number("ready-0000000003-old") &&
+          ready_number("ready-4294967295") == 0xffffffffu, "ready name bounds");
+
     // uncommitted changes: the game reads them; the committed save and the next start do not see them
     CHECK(tx_write(a, 2) && tx_write("save:/tx_c.sav", 2), "uncommitted writes");
     CHECK(tx_read(a) == 2 && tx_read("save:/tx_c.sav") == 2, "reads do not see the game's uncommitted writes");
     CHECK(tx_read_committed("tx_a.sav") == 1 && tx_read_committed("tx_c.sav") == -1,
           "an uncommitted write reached the committed save");
+
+    // Only numbered working copies can be discarded alongside work. Keep a file in each lookalike.
+    static const struct { const char *name; int discard; } copies[] = {
+        {"work-2", 1}, {"work-10", 1}, {"work-2147483647", 1}, {"work-backup", 0}, {"work-", 0},
+        {"work-0", 0}, {"work-1", 0}, {"work-02", 0}, {"work-+2", 0}, {"work--2", 0}, {"work- 2", 0},
+        {"work-2-old", 0}, {"work-2147483648", 0}, {"work-18446744073709551616", 0}
+    };
+    for (unsigned i = 0; i < sizeof copies / sizeof *copies; i++) {
+        char *dir = join(tx_root, copies[i].name), *marker = join(dir, "marker");
+        CHECK(!plat_fs_mkdir(dir) && plat_file_write(marker, "x", 1), "stage %s", copies[i].name);
+        free(marker);
+        free(dir);
+    }
     probe_restart(uid);
     CHECK(tx_read(a) == 1 && tx_read("save:/tx_c.sav") == -1, "an uncommitted write survived a restart");
+    for (unsigned i = 0; i < sizeof copies / sizeof *copies; i++) {
+        char *dir = join(tx_root, copies[i].name), *marker = join(dir, "marker");
+        CHECK(copies[i].discard ? !exists(dir) : exists(marker), "working copy cleanup for %s", copies[i].name);
+        free(marker);
+        free(dir);
+    }
 
-    // committed changes survive a restart; an Unmount without Commit drops changes
-    CHECK(tx_write(a, 3) && tx_write(b, 3) && tx_commit() == 0, "Commit of generation 3");
+    // Recover the highest valid sequence. Interrupt the next commit just after its ready rename.
+    char *last = join(tx_root, "ready-4294967295");
+    CHECK(!move_dir(save_root, last, MOVE_TRIES), "stage the last ready sequence");
+    probe_restart(uid);
+    CHECK(tx_write(a, 3) && tx_write(b, 3), "write generation 3");
+    tx_crash_at = 4;   // two files, staging complete, ready rename
+    tx_commit();
+    CHECK(tx_dead && *ready_root, "interrupt generation 3 at the commit point");
     probe_restart(uid);
     CHECK(tx_read(a) == 3 && tx_read(b) == 3, "a commit lost in a restart");
+
+    // A still-pending commit must also survive a restart immediately after renumbering.
+    CHECK(!move_dir(save_root, last, MOVE_TRIES), "stage a pending last sequence");
+    ready_scan();
+    char *stale = join(tx_root, "ready-0000000008");
+    CHECK(!plat_fs_mkdir(stale) && restart_ready_sequence() && exists(last),
+          "refuse to renumber past another pending commit");
+    CHECK(!remove_tree(stale) && !restart_ready_sequence() && ready_seq == 1 && exists(ready_root),
+          "renumber the only pending commit");
+    free(stale);
+    free(last);
+    probe_restart(uid);
+    CHECK(tx_read(a) == 3 && tx_read(b) == 3, "renumbering lost the pending commit");
+
+    // An Unmount without Commit drops changes.
     CHECK(tx_write(a, 4), "write before Unmount");
     CALL(S_UNMOUNT, U("save"));
     CHECK(RES(S_MOUNT_SAVE, U("save"), U(uid)) == 0 && tx_read(a) == 3, "Unmount without Commit kept the change");
