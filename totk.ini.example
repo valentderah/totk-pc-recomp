@@ -803,6 +803,9 @@
 # as changed when its size, write time or file id did). It saves the merge at start. A tool that rewrites a mod file
 # with the same size and write time is not seen: set 0 while editing mod files that way. Read at start. Default: 0.
 # restbl_cache = 0
+# RomFS image reads. 0 uses positional reads. small uses a memory mapping for reads up to 64 KiB to reduce
+# small-read overhead on Windows. 1 uses the mapping for all image reads. Restart to apply.
+# romfs_mmap = 0
 # Extra room in MiB (0 to 4096) for the heap the world's textures stream into, for HD texture packs. Packs made for
 # emulators with 8 GB of DRAM grow it in their own HeapDef table (System/HeapSize/Product.Nin_NX_NVN.HeapDef.byml.zs):
 # the port reads that growth at start and applies it itself (about 3339 MiB for the HDPacks 4K pack), so such a pack
