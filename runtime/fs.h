@@ -49,6 +49,7 @@ int romfs_zsdic(const char *member, const void **p, size_t *n);
 // A zstd frame with its content size of at most max bytes, unpacked with the game's dictionary its id names (none for
 // a frame without one): malloc'd, NULL when it cannot be.
 void *romfs_zs_unpack(const void *in, size_t n, size_t max, size_t *out_n);
+int romfs_travel_gradient(void);   // the fast travel loading layout was installed at startup
 int romfs_owns(const char *path);                          // path is on the mounted RomFS ("<mount>:...")
 int romfs_handle(uint64_t h);                              // h is a RomFS file handle
 // nn::fs::MountRom: name joins the RomFS mount names (ROMFS_MOUNTS of them); the same name again returns 0.

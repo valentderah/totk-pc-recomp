@@ -46,6 +46,7 @@
 #include "platform/platform.h"
 #include "restbl.h"
 #include "sha256.h"
+#include "travel.h"
 
 #include <zstd.h>
 
@@ -1178,6 +1179,33 @@ void *romfs_zs_unpack(const void *in, size_t n, size_t max, size_t *out_n) {
     return out;
 }
 
+// Build from the selected button prompts and screen shape. Leave files supplied by mods alone.
+static int travel_gradient;
+int romfs_travel_gradient(void) { return travel_gradient; }
+
+static void travel_overlay(void) {
+    if (rt_game_version != 143 || !cfg_bool("TOTK_TRAVEL_FAST")) return;
+    static const char keeps[] = "keeping the current travel file";
+    for (unsigned i = 0; travel_path(i); i++) {
+        const char *path = travel_path(i);
+        Overlay *base;
+        size_t n, out_n;
+        void *in = read_served(path, &base, &n, keeps);
+        if (!in) continue;
+        if (base && base->prio) {
+            free(in);
+            continue;
+        }
+        void *out = travel_build(i, in, n, &out_n);
+        free(in);
+        if (!out) {
+            rt_log("RomFS: cannot apply faster travel to %s; %s", path, keeps);
+            continue;
+        }
+        if (serve_generated(path, base, out, out_n, "travel", "faster travel", keeps) && !i) travel_gradient = 1;
+    }
+}
+
 static void camera_overlay(void) {
     if (cam_speed_wanted() == 1.0f) return;
     static const char keeps[] = "the camera keeps its own speed";
@@ -1511,6 +1539,7 @@ static void overlay_init(void) {
     lw_count_end(LW_FILES);
     int actor_grown = heapdef_overlay();
     camera_overlay();
+    travel_overlay();
     draw_distance_overlay(actor_grown);
     added_init();
     if (noverlay) qsort(overlays, noverlay, sizeof *overlays, overlay_order);

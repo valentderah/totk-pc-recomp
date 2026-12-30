@@ -385,6 +385,9 @@
     [UI_GAME_EXIT_CONFIRM] = "Exit to the desktop?\nProgress since your last save will be lost.",
     [UI_GAME_EXIT_CONFIRM_TITLE] = "Exit to the desktop?",
     [UI_GAME_EXIT_YES] = "Exit",
+    [UI_MENU_TRAVEL_FAST] = "Faster travel (experimental)",
+    [UI_MENU_TRAVEL_FAST_DESC] = "Shortens map warps and skips the walk on arrival at a shrine. On supported layouts, a gradient replaces loading tips and the progress bar, including when loading a save. The game still waits for the scene to be ready.",
+    [UI_MENU_TRAVEL_FAST_V143] = "Game version 1.4.3 only.",
     [UI_MENU_EXIT_BUTTONS] = "Exit to Desktop in the game's menus",
     [UI_MENU_EXIT_BUTTONS_DESC] = "Shows Exit to Desktop on the System tab of the pause menu (above To Title Screen) and at the "
         "bottom of the title menu, where a Switch 2 without the upgrade pack shows Nintendo Switch "

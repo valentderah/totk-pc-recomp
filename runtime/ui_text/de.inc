@@ -476,6 +476,9 @@
     [UI_GAME_EXIT_CONFIRM] = "Zum Desktop beenden?\nFortschritt seit dem letzten Speichern geht verloren.",
     [UI_GAME_EXIT_CONFIRM_TITLE] = "Zum Desktop beenden?",
     [UI_GAME_EXIT_YES] = "Beenden",
+    [UI_MENU_TRAVEL_FAST] = "Schnelleres Reisen (experimentell)",
+    [UI_MENU_TRAVEL_FAST_DESC] = "Verkürzt das Teleportieren über die Karte und überspringt den Fußweg bei der Ankunft im Schrein. Bei unterstützten Layouts ersetzt ein Farbverlauf die Tipps und den Ladebalken, auch beim Laden eines Spielstands. Das Spiel wartet weiterhin, bis die Szene bereit ist.",
+    [UI_MENU_TRAVEL_FAST_V143] = "Nur für Spielversion 1.4.3.",
     [UI_MENU_EXIT_BUTTONS] = "Zum Desktop in den Spielmenüs",
     [UI_MENU_EXIT_BUTTONS_DESC] = "Zeigt „Zum Desktop“ im Reiter „System“ des Pausenmenüs (über „Zum Titelbildschirm“) "
         "und unten im Titelmenü, wo eine Switch 2 ohne Upgrade-Paket Nintendo Switch 2 Edition zeigt. "

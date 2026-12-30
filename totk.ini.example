@@ -98,6 +98,10 @@
 # free_cores = 0
 # Windows timer resolution of 1 ms for steadier frame pacing (0 = the Windows default).
 # timer_1ms = 1
+# Faster travel (experimental, game 1.4.3 only). Set to 1 to shorten map warps and skip the walk on arrival at a shrine.
+# If the UI hash matches a supported 16:9 or 3440x1440 layout, a gradient replaces loading tips and the progress bar,
+# including when loading a save. Mods take priority. The game still waits for the scene to be ready. Restart to apply.
+# travel_fast = 0
 
 # One frame ahead of the GPU.
 # Let the game build the next frame while the GPU still draws the previous one, 0 or 1. Default: on. Each frame the

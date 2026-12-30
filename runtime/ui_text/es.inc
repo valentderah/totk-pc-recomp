@@ -474,6 +474,9 @@
     [UI_GAME_EXIT_CONFIRM] = "¿Salir al escritorio?\nSe perderá el progreso desde la última partida guardada.",
     [UI_GAME_EXIT_CONFIRM_TITLE] = "¿Salir al escritorio?",
     [UI_GAME_EXIT_YES] = "Al escritorio",
+    [UI_MENU_TRAVEL_FAST] = "Viajes más rápidos (experimental)",
+    [UI_MENU_TRAVEL_FAST_DESC] = "Acorta los viajes desde el mapa y omite la caminata al llegar a un santuario. En las interfaces compatibles, un degradado sustituye los consejos y la barra de progreso, incluso al cargar una partida. El juego sigue esperando a que la escena esté lista.",
+    [UI_MENU_TRAVEL_FAST_V143] = "Solo para la versión 1.4.3 del juego.",
     [UI_MENU_EXIT_BUTTONS] = "Salir al escritorio en los menús del juego",
     [UI_MENU_EXIT_BUTTONS_DESC] = "Muestra «Salir al escritorio» en la pestaña Sistema del menú de pausa (encima de la vuelta "
         "a la pantalla de título) y al final del menú de título, donde una Switch 2 sin el paquete "
