@@ -715,6 +715,16 @@ static void probe_feedback(uint32_t pid, uint32_t style) {
     CHECK(moved == MOTION_CALIB_MOVED && near3(ms[0].gyro, 0, 0, 0, 1e-4),
           "calibration of a moving controller: state %d, resting gyro %.5f %.5f %.5f rev/s", moved,
           (double)ms[0].gyro[0], (double)ms[0].gyro[1], (double)ms[0].gyro[2]);
+    // SDL can return zeroes for both sensors before the first report. Even a full calibration's worth must
+    // neither replace the previous bias nor keep the attempt alive past five seconds.
+    motion_calibrate_start(m, "probe pad", t);
+    for (int i = 0; i < 375; i++) motion_feed(m, still, still, t += 4000000);
+    CHECK(motion_calib_poll(m, t) == MOTION_CALIB_COLLECTING, "calibration finished on empty readings");
+    for (int i = 375; i <= 1250; i++) motion_feed(m, still, still, t += 4000000);
+    CHECK(motion_calib_poll(m, t) == MOTION_CALIB_DONE, "empty readings kept calibration alive");
+    motion_feed(m, down, bias, t += 4000000);
+    CHECK(motion_read(m, ms, 1, t) == 1 && near3(ms[0].gyro, 0, 0, 0, 1e-4),
+          "empty readings replaced the calibrated bias");
     motion_bias_reset(m);
     motion_calibrate_start(m, "probe pad", t);
     int waiting = motion_calib_poll(m, t + 1000000000ull), failed = motion_calib_poll(m, t + 6000000000ull);
@@ -724,6 +734,21 @@ static void probe_feedback(uint32_t pid, uint32_t style) {
           fabs(ms[0].gyro[2] - bias[2] / (2 * M_PI)) < 1e-6,
           "calibration without samples: state %d after 1 s, %d after 6 s; after a reset the raw gyro passes", waiting,
           failed);
+    // The menu times out from the last reading, even if a later poll of the sensors returned zeroes.
+    motion_calibrate_start(m, "probe pad", t);
+    motion_feed(m, down, bias, t += 4000000);
+    motion_feed(m, still, still, t + 4000000);
+    CHECK(motion_calib_poll(m, t + 5000000000ull) == MOTION_CALIB_COLLECTING &&
+          motion_calib_poll(m, t + 5000000001ull) == MOTION_CALIB_FAILED, "calibration timeout after one reading");
+    t += 5000000001ull;
+    // Only readings count toward settling and averaging. With gravity present, zero rotation is a valid bias.
+    motion_calibrate_start(m, "probe pad", t);
+    motion_feed(m, still, still, t += 4000000);
+    for (int i = 0; i < 374; i++) motion_feed(m, down, still, t += 4000000);
+    motion_feed(m, still, still, t += 4000000);
+    CHECK(motion_calib_poll(m, t) == MOTION_CALIB_COLLECTING, "calibration finished after 374 readings");
+    motion_feed(m, down, still, t += 4000000);
+    CHECK(motion_calib_poll(m, t) == MOTION_CALIB_DONE, "calibration missed a stationary reading");
     // A sensor just switched on reads zero: the frame starts at the first reading, here standing on the bottom edge
     // (controller y up). Then the down is wrong by a quarter turn (laid flat without turning): a second held still
     // levels it to within 8 degrees.
