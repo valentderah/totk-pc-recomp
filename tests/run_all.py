@@ -101,6 +101,7 @@ TESTS = {
     'pad_remap_test': ('.venv', 'cc', ['--cc', '<cc>'], 'checks shared gamepad bindings and persistence'),
     'romfs_shapes_check':       ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the production overlay selection helpers'),
     'mouse_shortcut_test':      ('system', 'cc', ['--cc', '<cc>'], 'checks mouse routing for wheel and D-pad screens'),
+    'hdr_metadata_check':       ('system', 'cc', ['--cc', '<cc>'], 'checks HDR10 metadata updates during settings edits'),
     'swapchain_setup_check':    ('system', 'cc', ['--cc', '<cc>'], 'checks partial swapchain setup and recovery'),
     'frame_world_check':        ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the production world-clock player walk'),
     'ipc_probe_check':          ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the IPC probe helpers with forced kernel failures'),
