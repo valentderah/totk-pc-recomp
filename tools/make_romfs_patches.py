@@ -11,6 +11,12 @@ captured at once (upstream checked weapon, shield, material and ability wheel at
 The game-over flow fix of the same upstream script is 1.0.0 only (1.1.0, 1.2.1 and 1.4.3 run DmF_SY_GameOver.110) and is
 left out.
 
+1.4.3 only, --quick-shrines shortens the entrance pause from 30 to 3 frames and skips the scripted fade out.
+The arrival walk and the wait for the loading screen to close still run. --loading-fade quick shortens the shared
+loading screen animations to one UI frame. --loading-fade minimal replaces the loading panels with a short gradient
+transition. Both affect all uses of that screen. These options add suffixes to the default folder. Set
+TOTK_ROMFS_PATCHES to the resulting folder to use it.
+
 1.2.1 only, Colgera's turn module scales its turn by the frame rate twice (AI_FIXES): QueryPhysicsCctCalcDirRotateToTarget
 multiplies its RotateAngularSpeed (rad/s) by the frame's seconds, and the module feeds it a speed already multiplied
 by QueryGenericGetTotalStepRate (the 30 Hz ratio, 0.5 at 60 fps), so above 30 fps Colgera turns slower. 1.4.3 drops
@@ -119,6 +125,9 @@ ap.add_argument('--binds', type=Path, help='--prompts pc: a totk.ini whose bind_
 ap.add_argument('--xbox-prompts', dest='prompts', action='store_const', const='xbox', help='the same as --prompts xbox')
 ap.add_argument('--ai-turn-fix', choices=('0', '1'), default='1',
                 help='1 (default): include the 1.2.1 Colgera turn-rate fix; 0: omit it')
+ap.add_argument('--quick-shrines', action='store_true', help='1.4.3: shorten the shrine entrance pause and fade')
+ap.add_argument('--loading-fade', choices=('quick', 'minimal'),
+                help='1.4.3: shorten shared loading screen transitions, optionally using a plain gradient')
 ap.add_argument('--reuse', type=Path,
                 help='an overlay folder made before: its files with the same contents are linked, not compressed again')
 ap.add_argument('--background', action='store_true',
@@ -128,6 +137,8 @@ ap.add_argument('--archive', type=Path,
                      'is made where the mod kept the game\'s value and skipped (listed in the summary) where it changed '
                      'it. The manifest\'s original SHA-256 is the mod file\'s')
 args = ap.parse_args()
+if (args.quick_shrines or args.loading_fade) and (args.version != 'v143' or args.archive):
+    ap.error('--quick-shrines and --loading-fade require original 1.4.3 files')
 args.romfs = args.romfs or root / 'build/extracted' / args.version / 'romfs'
 if args.archive and args.prompts: ap.error('--archive takes no --prompts: the prompts replace the archive as a whole')
 if args.archive and not args.archive.is_file(): ap.error(f'--archive {args.archive}: no such file')
@@ -148,6 +159,8 @@ if not args.out:
     name = f'romfs-patches-{args.prompts}' if args.prompts else 'romfs-patches'
     if args.aspect: name += '-' + args.aspect
     if args.hud != 'full': name += '-hud' + args.hud.replace(':', 'x')
+    if args.quick_shrines: name += '-shrines'
+    if args.loading_fade: name += '-' + args.loading_fade
     args.out = root / 'build' / args.version / name
 PART_STALE_S = 3600   # a .part folder untouched this long belongs to a run that was stopped
 
@@ -223,6 +236,92 @@ def sarc_nodes(data):
 def sarc_members(data):
     """name -> (absolute start, end) of every SARC member."""
     return {name: (lo, hi) for name, _, lo, hi in sarc_nodes(data)}
+
+
+def shorten_loading_fades(blarc, members, minimal):
+    """Retime the non-looping loading screen entrances and exits and optionally replace the panels with a gradient.
+
+    In 1.4.3 the screen waits for all five exit animations before closing.
+    Scale both the tag span and playback duration. Hermite tangents are in
+    units per frame, so their scale is the inverse of the key time scale.
+    """
+    changed = []
+    for part in ('', 'Bar', 'Guide', 'Logo', 'Status', 'Tips', 'TipsNext'):
+        for direction in ('In', 'Out'):
+            member = f'anim/LoadingFade_00_{part}{direction}.bflan'
+            lo, hi = members[member]
+            data = bytearray(blarc[lo:hi])
+            retime_loading_animation(data, 5 if minimal and not part else 1)
+            blarc[lo:hi] = data
+            changed.append(member)
+    if minimal:
+        layout = 'blyt/LoadingFade_00.bflyt'
+        found = ultrawide.panes(blarc, *members[layout])
+        for name in ('N_BarInOut_00', 'P_Bar_00', 'N_Logo_00', 'N_Tips_00', 'N_Status_00'):
+            pane = ultrawide.find_pane(found, layout, name)
+            # Visibility is animated, so keep the screen controller running with zero-size panels.
+            struct.pack_into('<ff', blarc, pane + 68, 0, 0)
+        bg = ultrawide.find_pane(found, layout, 'P_BG_00')
+        if blarc[bg + 84:bg + 100] != bytes((0, 0, 0, 255)) * 4:
+            raise ValueError('unexpected loading backdrop')
+        blarc[bg + 84:bg + 100] = bytes((6, 17, 23, 255)) * 2 + bytes((17, 69, 63, 255)) * 2
+        # The untextured backdrop multiplies the four vertex colors by a black material tint.
+        lo, hi = members[layout]
+        section = lo + struct.unpack_from('<H', blarc, lo + 6)[0]
+        for _ in range(struct.unpack_from('<H', blarc, lo + 16)[0]):
+            if blarc[section:section + 4] == b'mat1':
+                break
+            section += struct.unpack_from('<I', blarc, section + 4)[0]
+        else:
+            raise ValueError('missing loading material table')
+        index = struct.unpack_from('<H', blarc, bg + 100)[0]
+        material = section + struct.unpack_from('<I', blarc, section + 12 + 4 * index)[0]
+        if (material + 44 > hi or blarc[material:material + 8] != b'P_BG_00\0' or
+                blarc[material + 40:material + 44] != bytes((0, 0, 0, 255))):
+            raise ValueError('unexpected loading backdrop material')
+        blarc[material + 40:material + 43] = bytes((255, 255, 255))
+        changed.append(layout)
+    return changed
+
+
+def retime_loading_animation(data, target):
+    def u16(offset):
+        return struct.unpack_from('<H', data, offset)[0]
+
+    def u32(offset):
+        return struct.unpack_from('<I', data, offset)[0]
+
+    def offsets(base, table, count):
+        for i in range(count):
+            yield base + u32(table + 4 * i)
+
+    if data[:6] != b'FLAN\xff\xfe' or u16(16) != 2 or data[20:24] != b'pat1':
+        raise ValueError('unexpected loading animation header')
+    pai = 20 + u32(24)
+    if data[pai:pai + 4] != b'pai1' or pai + u32(pai + 4) != len(data) or data[pai + 10]:
+        raise ValueError('unexpected loading animation section or loop')
+    duration = u16(pai + 8)
+    start, end = struct.unpack_from('<HH', data, 44)
+    if not duration or end - start != duration:
+        raise ValueError('inconsistent loading animation duration')
+    struct.pack_into('<H', data, 46, start + target)
+    struct.pack_into('<H', data, pai + 8, target)
+    for entry in offsets(pai, pai + u32(pai + 16), u16(pai + 14)):
+        for tag in offsets(entry, entry + 32, data[entry + 28]):
+            for curve in offsets(tag, tag + 8, data[tag + 4]):
+                kind = data[curve + 2]
+                if kind not in (1, 2):
+                    raise ValueError('unexpected loading animation curve')
+                key = curve + u32(curve + 8)
+                for _ in range(u16(curve + 4)):
+                    frame, = struct.unpack_from('<f', data, key)
+                    if not 0 <= frame <= duration:
+                        raise ValueError('loading animation key out of bounds')
+                    struct.pack_into('<f', data, key, frame * target / duration)
+                    if kind == 2:
+                        slope, = struct.unpack_from('<f', data, key + 8)
+                        struct.pack_into('<f', data, key + 8, slope * duration / target)
+                    key += 12 if kind == 2 else 8
 
 
 def flvi_keys(data, base):
@@ -462,6 +561,13 @@ AI_FIXES = {'v121': [
      '2066ed41d4d64970122a453daa8bd80481ab5b7084c028ca2e22a7d7634fd81a',
      [(0x62a4, '4d00000000000000', 'ffff000001000080')]),   # node 2 RotateAngularSpeed: node 77 -> CurRotSpeed
 ]}.get(args.version, []) if not args.archive and args.ai_turn_fix == '1' else []   # --archive makes the Common archive alone
+# EventFlow parameters in the unpacked 1.4.3 files, checked before publishing an overlay.
+SHRINE_EDITS = [
+    ('Event/EventFlow/DmF_SY_SmallDungeon2Go.bfevfl.zs',
+     'e96ebf745e2dc7f849f219ff8a2208262e2e3b8886cf714bdde8ad06d070ef43',
+     [(0x810, '1e000000', '03000000'),    # Event16 EventWait.Frames: 30 -> 3
+      (0x8e8, '00000000', '01000080')]),  # Event22 EventEventFadeOut.IsNoPlayAnime
+] if args.quick_shrines else []
 by_position = args.prompts == 'xbox'   # the face buttons' prompts swapped to the labels (pad_layout = nintendo)
 pc = args.prompts == 'pc'
 ps = args.prompts in ('playstation', 'playstation-xbox')
@@ -491,7 +597,8 @@ with (args.romfs / 'romfs.bin').open('rb') as image:
         dictionaries[d.dict_id] = d
     prompt_files = (FONTS + (MALS if (letter_panes and not live) else []) + [RESTBL]) if args.prompts else []
     ai_packs = [pack for packs, *_ in AI_FIXES for pack in packs]
-    originals = {path: read(path) for path in [ARCHIVE] + prompt_files + ai_packs}
+    shrine_files = [path for path, _, _ in SHRINE_EDITS]
+    originals = {path: read(path) for path in [ARCHIVE] + prompt_files + ai_packs + shrine_files}
 if args.archive:   # a mod's copy (runtime/romfs.c layout_overlay); its frame may carry no dictionary or content size
     originals[ARCHIVE] = args.archive.read_bytes()
 raw = originals[ARCHIVE]
@@ -525,13 +632,15 @@ for member, panes in MEMBERS.items():
     assert args.archive or sorted(changed) == sorted(panes), (member, changed)
     patched[member] = changed
 layout = []
-if args.aspect:
+if args.aspect or args.loading_fade == 'minimal':
     spec = importlib.util.spec_from_file_location('ultrawide_layout', Path(__file__).with_name('ultrawide_layout.py'))
     ultrawide = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(ultrawide)
+if args.aspect:
     layout = ultrawide.apply(blarc, members, width, height, HUD_CAP, skipped if args.archive else None)
+loading = shorten_loading_fades(blarc, members, args.loading_fade == 'minimal') if args.loading_fade else []
 diff = [i for i in range(len(original)) if original[i] != blarc[i]]
-touched = [members[m] for m in (*MEMBERS, *layout) if m in members]
+touched = [members[m] for m in (*MEMBERS, *layout, *loading) if m in members]
 assert (diff or args.archive) and all(any(lo <= i < hi for lo, hi in touched) for i in diff), diff
 outputs = {ARCHIVE: bytes(blarc)}   # RomFS path -> new contents (before compression)
 prompts = None
@@ -664,6 +773,20 @@ for packs, member, sha, edits in AI_FIXES:
         assert len(outputs[path]) == len(pack), path   # same size: the resource size table holds
         ai_fixed[path] = member
 
+for path, digest, edits in SHRINE_EDITS:
+    frame = originals[path]
+    dictionary = dictionaries.get(zstd.get_frame_info(frame).dictionary_id)
+    body = bytearray(zstd.decompress(frame, zstd_dict=dictionary))
+    if hashlib.sha256(body).hexdigest() != digest:
+        raise SystemExit(f'{path}: unexpected 1.4.3 event file')
+    for at, old, new in edits:
+        old, new = bytes.fromhex(old), bytes.fromhex(new)
+        if len(old) != len(new) or body[at:at + len(old)] != old:
+            raise SystemExit(f'{path}: unexpected event parameter at {at:#x}')
+        body[at:at + len(old)] = new
+    outputs[path] = bytes(body)
+
+
 def reusable(path, contents, dictionary):
     """The --reuse folder's copy of path when it holds these contents under the same dictionary, else None. The level 19
     compression is most of a run (about 80 s for the four fonts of 1.4.3), and romfs-patches-<style>-<w>x<h> differs
@@ -751,4 +874,6 @@ except BaseException:
 print(json.dumps(dict(status='pass', path=ARCHIVE, members=patched, changed_bytes=len(diff),
                       ultrawide_layout=dict(aspect=args.aspect, hud=args.hud, members=len(layout)) if args.aspect else None,
                       prompts=prompts, ai_fixes=ai_fixed, reused=reused, **({} if published else {'kept': str(args.out)}),
+                      **({'loading_fade': args.loading_fade} if loading else {}),
+                      **({'quick_shrines': shrine_files} if shrine_files else {}),
                       **({'archive': str(args.archive), 'skipped': skipped} if args.archive else {}))))
