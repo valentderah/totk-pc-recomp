@@ -817,6 +817,7 @@
 # their mods into the mods folder instead ([mods]). Default: none.
 # romfs_mods =
 # Experimental on Windows. Keep up to eight map travel and shrine read plans in <profile>/romfs-prefetch.bin.
+# Plans include positions and file ranges. A match can start prefetching during the departure animation.
 # On a repeat match, ask Windows to read up to 32 MiB of the previous visit's assets ahead. A wrong prediction
 # can add disk traffic. Restart to apply. Default 0.
 # romfs_prefetch = 0

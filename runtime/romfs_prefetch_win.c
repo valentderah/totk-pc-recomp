@@ -2,6 +2,7 @@
 // parameters identify its interior. These files may stay resident after a first visit, so a later launch is
 // often the next chance to recognize the same load. A false match only warms the wrong pages.
 #include <windows.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -10,9 +11,11 @@
 
 enum { DESTINATIONS = 8, RANGES = 1024, BUDGET = 32 << 20, WINDOW_MS = 2500 };
 typedef struct { uint32_t area, terrain; } Destination;   // terrain is zero for a shrine
-// Only one-based index IDs and file-relative ranges go to disk. The cache contains no names, pointers or assets.
+// The map uses the layer for Y. A shrine uses the player's position at the entrance sound.
+typedef struct { float x, y, z; } Position;
+typedef struct { Position pos; uint64_t time; int warp; } Cue;
 typedef struct { uint32_t id, offset, size; } Range;
-typedef struct { Destination key; uint32_t count; Range reads[RANGES]; } Plan;
+typedef struct { Destination key; Position pos; uint32_t count; Range reads[RANGES]; } Plan;
 typedef struct {
     char index_hash[64];
     uint32_t version, next;
@@ -30,6 +33,34 @@ static Plan learning;
 static uint64_t started, warp_until;
 static uint32_t area, terrain, budget;
 static int pending;
+static Cue cursor, queued;
+static uint64_t last_cue;
+
+void romfs_prefetch_map(float x, float z, uint32_t layer) {
+    if (!plat_mutex_trylock(&lock)) return;
+    cursor = (Cue){{x, (float)layer, z}, plat_now_ms(), 1};
+    plat_mutex_unlock(&lock);
+}
+
+static int valid(Position p) {
+    return isfinite(p.x) && isfinite(p.y) && isfinite(p.z) && (p.x || p.y || p.z);
+}
+
+// Only speculate for a unique nearby match. Wait for the scene files before updating the plan.
+static Plan *nearby(Cue cue) {
+    Plan *match = NULL;
+    if (!valid(cue.pos)) return NULL;
+    for (unsigned i = 0; i < DESTINATIONS; i++) {
+        Plan *p = &history.plans[i];
+        if (!p->count || !!p->key.terrain != cue.warp || !valid(p->pos)) continue;
+        float dx = p->pos.x - cue.pos.x, dy = p->pos.y - cue.pos.y, dz = p->pos.z - cue.pos.z;
+        if (cue.warp && dy != 0) continue;
+        if (dx * dx + dy * dy + dz * dz > 25) continue;
+        if (match) return NULL;
+        match = p;
+    }
+    return match;
+}
 
 static int starts(const char *name, const char *prefix) { return !strncmp(name, prefix, strlen(prefix)); }
 
@@ -112,22 +143,28 @@ static Plan *lookup(Destination key) {
     return NULL;
 }
 
-static void request(Destination key, uint64_t when) {
+static int request(Destination key, uint64_t when, int early) {
     static unsigned visits, matches;
     WIN32_MEMORY_RANGE_ENTRY ranges[RANGES];
     Plan *p = lookup(key);
     uint64_t begin = plat_now_ns();
     unsigned bytes = p ? resolve(p, ranges) : 0, count = 0;
+    int requested = 0;
     const char *result = "learning";
     visits++;
     if (bytes) {
         matches++;
         count = combine(ranges, p->count);
         if (begin / 1000000 - when > 250) result = "stale";
-        else result = prefetch(GetCurrentProcess(), count, ranges, 0) ? "requested" : "failed";
+        else {
+            requested = prefetch(GetCurrentProcess(), count, ranges, 0);
+            result = requested ? "requested" : "failed";
+        }
     }
-    rt_log("RomFS prefetch: %s, %u visits, %u matches, %u ranges, %u KiB budgeted, %.2f ms, %s",
-           key.terrain ? "warp" : "shrine", visits, matches, count, bytes >> 10, (plat_now_ns() - begin) / 1e6, result);
+    rt_log("RomFS prefetch: %s %s, %u attempts, %u matches, %u ranges, %u KiB budgeted, %.2f ms, %s",
+           key.terrain ? "warp" : "shrine", early ? "animation" : "scene", visits, matches, count,
+           bytes >> 10, (plat_now_ns() - begin) / 1e6, result);
+    return requested;
 }
 
 // The mapped view and index live until exit. Readers only offer samples. The worker owns the cache, snapshots the
@@ -136,15 +173,38 @@ static void worker(void *arg) {
     (void)arg;
     plat_thread_priority(PLAT_PRIO_BELOW_NORMAL);
     load_cache();
+    Cue cue = {0};
+    Destination predicted = {0};
     for (;;) {
         plat_mutex_lock(&lock);
-        while (!pending && !learning.key.area) plat_cond_wait(&ready, &lock);
+        while (!queued.time && !pending && !learning.key.area) plat_cond_wait(&ready, &lock);
+        if (queued.time) {
+            cue = queued;
+            queued.time = 0;
+            plat_mutex_unlock(&lock);
+            if (!cue.warp) {
+                float xyz[3];
+                if (frame_step_player_pos(xyz)) cue.pos = (Position){xyz[0], xyz[1], xyz[2]};
+            }
+            Plan *match = nearby(cue);
+            predicted = (Destination){0};
+            if (match && request(match->key, cue.time, 1)) predicted = match->key;
+            continue;
+        }
         if (pending) {
             Destination key = learning.key;
             uint64_t when = started;
+            int recent = cue.time && when >= cue.time && when - cue.time < 15000 && cue.warp == !!key.terrain;
+            if (recent && valid(cue.pos)) learning.pos = cue.pos;
             pending = 0;
             plat_mutex_unlock(&lock);
-            request(key, when);
+            // Spend the budget only once, even if the prediction was wrong.
+            if (recent && predicted.area)
+                rt_log("RomFS prefetch: prediction %s, %llu ms before scene",
+                       predicted.area == key.area && predicted.terrain == key.terrain ? "matched" : "missed",
+                       (unsigned long long)(when - cue.time));
+            else request(key, when, 0);
+            cue.time = 0;
             continue;
         }
         uint64_t elapsed = plat_now_ms() - started;
@@ -161,7 +221,7 @@ static void worker(void *arg) {
         if (!p) {
             p = &history.plans[history.next];
             history.next = (history.next + 1) % DESTINATIONS;
-        }
+        } else if (!valid(observed.pos)) observed.pos = p->pos;
         if (!memcmp(p, &observed, sizeof observed)) continue;
         *p = observed;
         if (!plat_file_write_atomic(cache_path, &history, sizeof history)) rt_log("RomFS prefetch: cache write failed");
@@ -173,7 +233,7 @@ int romfs_prefetch_init(PlatFile *image, const uint8_t *map, const char *index_h
     if (kernel) prefetch = (void *)GetProcAddress(kernel, "PrefetchVirtualMemory");
     int n = snprintf(cache_path, sizeof cache_path, "%s/romfs-prefetch.bin", rt_config()->profile);
     if (!prefetch || n < 0 || (size_t)n >= sizeof cache_path) return 0;
-    history.version = 1;
+    history.version = 2;
     memcpy(history.index_hash, index_hash, sizeof history.index_hash);
     image_size = size;
     view = map ? map : plat_file_map(image);
@@ -201,8 +261,22 @@ void romfs_prefetch_read(uint32_t id, uint64_t offset, uint64_t size) {
     if (!name || !plat_mutex_trylock(&lock)) return;
     uint64_t now = plat_now_ms();
     if (!strcmp(name, "Sound/Resource/Stream/Event_Demo_MapWarpIn.bwav")) {
-        warp_until = now + 15000;
-        area = terrain = 0;
+        if (!last_cue || now - last_cue > 1000) {
+            last_cue = now;
+            warp_until = now + 15000;
+            area = terrain = 0;
+            if (cursor.time && now - cursor.time < 5000) {
+                queued = cursor;
+                queued.time = now;
+                plat_cond_signal(&ready);
+            }
+        }
+    } else if (!strcmp(name, "Sound/Resource/Stream/DgnObj_ZonauShrineEntranceGate_MarkVanish.bwav")) {
+        if (!last_cue || now - last_cue > 1000) {
+            last_cue = now;
+            queued = (Cue){.time = now};
+            plat_cond_signal(&ready);
+        }
     } else if (starts(name, "Banc/GameBancParam/Dungeon")) {
         if (learning.key.area != id) visit(id, 0, now);
     } else if (now < warp_until) {
