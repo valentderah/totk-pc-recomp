@@ -18,6 +18,7 @@
 // Commit; a crash or an Unmount before Commit leaves the previous committed save. Commit returns at once and the copy
 // runs on a background thread (section "save transactions"); fs_save_flush lets the exit paths wait for it. Paths are
 // UTF-8 (platform.h plat_fs_*).
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -545,6 +546,16 @@ static void ready_scan(void) {
     listing_free(l.e, l.n);
 }
 
+// Only work_clear's unpadded work-%d names are disposable. The first copy is "work", so numbering starts at 2.
+static int numbered_work_name(const char *name) {
+    if (strncmp(name, "work-", 5) || name[5] == '0') return 0;
+    const char *digits = name + 5;
+    size_t len = strspn(digits, "0123456789");
+    if (!len || len > 10 || digits[len]) return 0;
+    unsigned long long n = strtoull(digits, NULL, 10);
+    return n >= 2 && n <= INT_MAX;
+}
+
 // Startup: delete the last run's working copy and any older work-<n> leftovers that can go now. If Windows refuses to
 // remove one (for example OS error 5 from a prior elevated run or a file held by another program), leave it for a later
 // start and work in save-tx/work-<n> instead of ending the game (adapted from mkw-recomp runtime/sdk/fs/fs_host.c, MIT).
@@ -552,7 +563,7 @@ static int work_clear(void) {
     Listing l;
     list_dir(tx_root, &l);
     for (int i = 0; i < l.n; i++)
-        if (l.e[i].kind == PLAT_FS_DIR && !strncmp(l.e[i].name, "work-", 5)) {
+        if (l.e[i].kind == PLAT_FS_DIR && numbered_work_name(l.e[i].name)) {
             char *p = join(tx_root, l.e[i].name);
             remove_tree(p);
             free(p);
@@ -560,7 +571,11 @@ static int work_clear(void) {
     listing_free(l.e, l.n);
     if (!exists(work_root)) return 0;
     if (!remove_tree_retry(work_root)) return 1;
-    for (int n = 2; exists(work_root); n++) snprintf(work_root, sizeof work_root, "%s/work-%d", tx_root, n);
+    for (int n = 2;; n++) {
+        snprintf(work_root, sizeof work_root, "%s/work-%d", tx_root, n);
+        if (!exists(work_root)) break;
+        need(n < INT_MAX, "no free save working copy name");
+    }
     rt_log("fs: cannot delete the old save working copy: %s (OS error %d); this run's is %s", remove_failed, remove_error,
            work_root);
     return 1;
@@ -2530,8 +2545,27 @@ static void probe_save_tx(const uint64_t *uid) {
     CHECK(tx_read(a) == 2 && tx_read("save:/tx_c.sav") == 2, "reads do not see the game's uncommitted writes");
     CHECK(tx_read_committed("tx_a.sav") == 1 && tx_read_committed("tx_c.sav") == -1,
           "an uncommitted write reached the committed save");
+
+    // Only numbered working copies can be discarded alongside work. Keep a file in each lookalike.
+    static const struct { const char *name; int discard; } copies[] = {
+        {"work-2", 1}, {"work-10", 1}, {"work-2147483647", 1}, {"work-backup", 0}, {"work-", 0},
+        {"work-0", 0}, {"work-1", 0}, {"work-02", 0}, {"work-+2", 0}, {"work--2", 0}, {"work- 2", 0},
+        {"work-2-old", 0}, {"work-2147483648", 0}, {"work-18446744073709551616", 0}
+    };
+    for (unsigned i = 0; i < sizeof copies / sizeof *copies; i++) {
+        char *dir = join(tx_root, copies[i].name), *marker = join(dir, "marker");
+        CHECK(!plat_fs_mkdir(dir) && plat_file_write(marker, "x", 1), "stage %s", copies[i].name);
+        free(marker);
+        free(dir);
+    }
     probe_restart(uid);
     CHECK(tx_read(a) == 1 && tx_read("save:/tx_c.sav") == -1, "an uncommitted write survived a restart");
+    for (unsigned i = 0; i < sizeof copies / sizeof *copies; i++) {
+        char *dir = join(tx_root, copies[i].name), *marker = join(dir, "marker");
+        CHECK(copies[i].discard ? !exists(dir) : exists(marker), "working copy cleanup for %s", copies[i].name);
+        free(marker);
+        free(dir);
+    }
 
     // Recover the highest valid sequence. Interrupt the next commit just after its ready rename.
     char *last = join(tx_root, "ready-4294967295");
