@@ -1933,6 +1933,8 @@ const char *romfs_entry(uint64_t i, uint64_t *offset, uint64_t *size) {
 const char *romfs_image_path(void) { return image_file; }
 
 #ifdef _WIN32
+uint32_t romfs_prefetch_lower(const char *prefix) { return (uint32_t)lower(prefix) + 1; }
+
 const char *romfs_prefetch_entry(uint32_t id, uint64_t *base, uint64_t *size) {
     if (!id || id > file_count || overlay_slot(id - 1)) return NULL;
     return romfs_entry(id - 1, base, size);

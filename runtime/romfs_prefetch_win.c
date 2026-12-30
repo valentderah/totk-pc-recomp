@@ -6,6 +6,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <stdatomic.h>
+#include <zstd.h>
+
+#include "cfg.h"
+#include "fs.h"
 #include "host.h"
 #include "romfs_prefetch.h"
 
@@ -25,6 +30,9 @@ typedef struct {
 static BOOL (WINAPI *prefetch)(HANDLE, ULONG_PTR, PWIN32_MEMORY_RANGE_ENTRY, ULONG);
 static const uint8_t *view;
 static uint64_t image_size;
+static PlatFile *source;
+static int local_only;
+static uint32_t warp_sound, shrine_sound;
 static char cache_path[PLAT_PATH_MAX * 2];
 static Cache history;   // owned by the worker after startup
 static PlatMutex lock = PLAT_MUTEX_INIT;
@@ -115,6 +123,116 @@ static unsigned combine(WIN32_MEMORY_RANGE_ENTRY *ranges, unsigned n) {
     return count;
 }
 
+// The worker builds one batch in private while published is zero. Readers never wait for it.
+// Hold both compressed and decoded bytes. Guest buffers can be reused and mods can replace file contents.
+enum { FRAMES = 128, TEXTURE_MAX = 2 << 20, DECODE_BYTES = 32 << 20 };
+typedef struct { unsigned offset, in, out; } Frame;
+static PlatMutex decoded_lock = PLAT_MUTEX_INIT;
+static _Atomic unsigned published;
+static Frame frames[FRAMES];
+static uint8_t *decoded;
+
+size_t romfs_prefetch_decoded(void *dst, size_t cap, const void *src, size_t size) {
+    if (!atomic_load_explicit(&published, memory_order_relaxed) || !plat_mutex_trylock_shared(&decoded_lock)) return 0;
+    size_t result = 0;
+    unsigned n = atomic_load_explicit(&published, memory_order_acquire);
+    for (unsigned i = 0; i < n; i++) {
+        Frame f = frames[i];
+        if (f.in != size || f.out > cap) continue;
+        if (!mem_guest_readable((uintptr_t)src, size)) break;
+        if (!memcmp(decoded + f.offset, src, size)) {
+            memcpy(dst, decoded + f.offset + size, f.out);
+            result = f.out;
+            break;
+        }
+    }
+    plat_mutex_unlock_shared(&decoded_lock);
+    return result;
+}
+
+typedef struct { unsigned count, used, budget; uint8_t *scratch; } Batch;
+
+// Texture mip levels are independent Zstd frames following a variable-size header. Only take complete,
+// dictionary-free frames with a known output size. The normal decoder handles all misses.
+static void texture(Batch *batch, uint64_t base, uint64_t size) {
+    if (size > TEXTURE_MAX || size < (64u << 10) || batch->count == FRAMES ||
+        plat_file_pread(source, batch->scratch, (uint32_t)size, base) != (int64_t)size) return;
+    const uint8_t *data = batch->scratch;
+    size_t pos = 0;
+    while (pos + 4 <= size && pos < 4096 && memcmp(data + pos, "\x28\xb5\x2f\xfd", 4)) pos++;
+    while (pos < size && batch->count < FRAMES) {
+        const uint8_t *src = data + pos;
+        size_t n = ZSTD_findFrameCompressedSize(src, size - pos);
+        if (!n || ZSTD_isError(n) || n > size - pos) break;
+        pos += n;
+        if (n < (64u << 10) || ZSTD_getDictID_fromFrame(src, n)) continue;
+        unsigned long long out = ZSTD_getFrameContentSize(src, n);
+        if (!out || n > DECODE_BYTES - batch->used || out > DECODE_BYTES - batch->used - n) continue;
+        uint8_t *slot = decoded + batch->used;
+        if (ZSTD_decompress(slot + n, (size_t)out, src, n) != out) continue;
+        memcpy(slot, src, n);
+        frames[batch->count++] = (Frame){batch->used, (unsigned)n, (unsigned)out};
+        batch->used += (unsigned)(n + out);
+    }
+}
+
+static void local_files(Batch *batch, const char *prefix, int volume) {
+    uint64_t files = romfs_file_count();
+    for (uint32_t id = romfs_prefetch_lower(prefix); id <= files; id++) {
+        const char *name = romfs_entry(id - 1, NULL, NULL);
+        if (!name || !starts(name, prefix)) break;
+        uint64_t base, size;
+        if (!romfs_prefetch_entry(id, &base, &size) || !size || size > batch->budget ||
+            base > image_size || size > image_size - base) continue;
+        uint64_t bytes = charge(base, (uint32_t)size);
+        if (bytes > batch->budget) continue;
+        batch->budget -= (unsigned)bytes;
+        if (volume) {
+            WIN32_MEMORY_RANGE_ENTRY range = {(void *)(view + base), (SIZE_T)size};
+            prefetch(GetCurrentProcess(), 1, &range, 0);
+        } else texture(batch, base, size);
+    }
+}
+
+static void local_preload(Cue cue) {
+    Position p = cue.pos;
+    if (cue.warp && (!valid(p) || p.y != 1 || p.x < -5000 || p.x >= 5000 || p.z < -4000 || p.z >= 4000)) return;
+    plat_mutex_lock(&decoded_lock);
+    atomic_store_explicit(&published, 0, memory_order_relaxed);
+    plat_mutex_unlock(&decoded_lock);
+    if (!decoded) decoded = malloc(DECODE_BYTES);
+    if (!decoded) return;
+    Batch batch = {.budget = BUDGET, .scratch = malloc(TEXTURE_MAX)};
+    if (!batch.scratch) return;
+    if (cue.warp) {
+        // Surface lighting uses 125 m cells and volume data uses 500 m cells, both from the northwest corner.
+        int x = (int)((p.x + 5000) / 125), z = (int)((p.z + 4000) / 125);
+        for (int i = -1; i <= 1; i++) {
+            for (int j = -1; j <= 1; j++) {
+                char path[128];
+                snprintf(path, sizeof path, "TexToGo/RBake_Scene_MainField_G_%d_%d_d0_t0.txtg", x + i, z + j);
+                local_files(&batch, path, 0);
+            }
+        }
+        for (int i = -1; i <= 1; i++) {
+            for (int j = -1; j <= 1; j++) {
+                char path[128];
+                snprintf(path, sizeof path, "VolumeStats/MainField/X%d_Z%d.vsts.zs", x / 4 + i, z / 4 + j);
+                local_files(&batch, path, 1);
+            }
+        }
+    } else {
+        local_files(&batch, "TexToGo/DgnObj_Small_BoxPartsFloor", 0);
+        local_files(&batch, "TexToGo/DgnObj_Small_Goal", 0);
+        local_files(&batch, "TexToGo/DgnObj_Small_ZenGarden", 0);
+    }
+    free(batch.scratch);
+    atomic_store_explicit(&published, batch.count, memory_order_release);
+    rt_log("RomFS prefetch: local %s, %u KiB budgeted, %u frames staged in %llu ms",
+           cue.warp ? "warp" : "shrine", (BUDGET - batch.budget) >> 10, batch.count,
+           (unsigned long long)(plat_now_ms() - cue.time));
+}
+
 static void load_cache(void) {
     PlatFile *f = plat_file_open(cache_path);
     if (!f) return;
@@ -172,7 +290,7 @@ static int request(Destination key, uint64_t when, int early) {
 static void worker(void *arg) {
     (void)arg;
     plat_thread_priority(PLAT_PRIO_BELOW_NORMAL);
-    load_cache();
+    if (!local_only) load_cache();
     Cue cue = {0};
     Destination predicted = {0};
     for (;;) {
@@ -182,6 +300,10 @@ static void worker(void *arg) {
             cue = queued;
             queued.time = 0;
             plat_mutex_unlock(&lock);
+            if (local_only) {
+                if (plat_now_ms() - cue.time <= 250) local_preload(cue);
+                continue;
+            }
             if (!cue.warp) {
                 float xyz[3];
                 if (frame_step_player_pos(xyz)) cue.pos = (Position){xyz[0], xyz[1], xyz[2]};
@@ -228,11 +350,22 @@ static void worker(void *arg) {
     }
 }
 
+static uint32_t sound_id(const char *path) {
+    uint32_t id = romfs_prefetch_lower(path);
+    const char *name = romfs_prefetch_entry(id, NULL, NULL);
+    return name && !strcmp(name, path) ? id : 0;
+}
+
 int romfs_prefetch_init(PlatFile *image, const uint8_t *map, const char *index_hash, uint64_t size) {
     HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
     if (kernel) prefetch = (void *)GetProcAddress(kernel, "PrefetchVirtualMemory");
     int n = snprintf(cache_path, sizeof cache_path, "%s/romfs-prefetch.bin", rt_config()->profile);
     if (!prefetch || n < 0 || (size_t)n >= sizeof cache_path) return 0;
+    const char *mode = cfg_get("TOTK_ROMFS_PREFETCH");
+    local_only = mode && !strcmp(mode, "local");
+    warp_sound = sound_id("Sound/Resource/Stream/Event_Demo_MapWarpIn.bwav");
+    shrine_sound = sound_id("Sound/Resource/Stream/DgnObj_ZonauShrineEntranceGate_MarkVanish.bwav");
+    source = image;
     history.version = 2;
     memcpy(history.index_hash, index_hash, sizeof history.index_hash);
     image_size = size;
@@ -241,7 +374,7 @@ int romfs_prefetch_init(PlatFile *image, const uint8_t *map, const char *index_h
         rt_log("RomFS prefetch: unavailable");
         return 0;
     }
-    rt_log("RomFS prefetch: learning repeat visits, %u MiB per transition", BUDGET >> 20);
+    rt_log("RomFS prefetch: %s, %u MiB per transition", local_only ? "local" : "learning repeat visits", BUDGET >> 20);
     return 1;
 }
 
@@ -255,12 +388,13 @@ static void visit(uint32_t scene, uint32_t tile, uint64_t now) {
 }
 
 void romfs_prefetch_read(uint32_t id, uint64_t offset, uint64_t size) {
+    if (local_only && id != warp_sound && id != shrine_sound) return;
     // Losing a sample to contention is cheaper than making an asset reader wait for the predictor.
     uint64_t base;
     const char *name = romfs_prefetch_entry(id, &base, NULL);
     if (!name || !plat_mutex_trylock(&lock)) return;
     uint64_t now = plat_now_ms();
-    if (!strcmp(name, "Sound/Resource/Stream/Event_Demo_MapWarpIn.bwav")) {
+    if (id == warp_sound) {
         if (!last_cue || now - last_cue > 1000) {
             last_cue = now;
             warp_until = now + 15000;
@@ -271,7 +405,7 @@ void romfs_prefetch_read(uint32_t id, uint64_t offset, uint64_t size) {
                 plat_cond_signal(&ready);
             }
         }
-    } else if (!strcmp(name, "Sound/Resource/Stream/DgnObj_ZonauShrineEntranceGate_MarkVanish.bwav")) {
+    } else if (id == shrine_sound) {
         if (!last_cue || now - last_cue > 1000) {
             last_cue = now;
             queued = (Cue){.time = now};
