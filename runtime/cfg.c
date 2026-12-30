@@ -506,6 +506,7 @@ static const char *const known[] = {
     "XLATE_ID",
     "XLATE_KEEP",
     "XLATE_PROCS",
+    "ZSTD_CACHE",
     "ZSTD_CHECK",
     "ZSTD_NATIVE",
 };
@@ -995,6 +996,7 @@ static const CfgMeta metas[] = {
     {"ASTC_BC", "", "0|1", RESTART},
     {"ASTC_BAND", "1", "0|1", RESTART},
     {"ZSTD_NATIVE", "1", "0|1", RESTART},
+    {"ZSTD_CACHE", "0", "0|1", RESTART},
     {"ZSTD_CHECK", "0", "0|1", RESTART},
     // crash guards: code patch sets (recomp/patches-v*.txt) over game reads that crash on stale data
     {"OPTREF_GUARD", "1", "0|1", RESTART},
