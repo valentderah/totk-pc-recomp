@@ -16,7 +16,7 @@ enum {
     FBS_GRID_CELLS = 1 << 15,
     FBS_GRID_THRESHOLD = 256,
     FBS_OVERFLOW_CELLS = 27,
-    FBS_NEAR_DIV = 64,               // surfaces further apart than extent / 64 are not layers of one surface
+    FBS_NEAR_DIV = 256,              // surfaces further apart than extent / 256 are not layers of one surface
     FBS_SURFACE_TESTS = 1 << 20      // triangle box tests of one mesh before the piece boxes decide alone
 };
 
@@ -486,14 +486,16 @@ static inline uint32_t fbs_layer_runs(FbsScratch *sc, uint32_t nruns, const floa
     // Cube-shaped cells over the mesh's box, halved while the grid fits: a long mesh gets many cells along its length
     // instead of a few crowded slices.
     float cell = fmaxf(all[3] - all[0], fmaxf(all[4] - all[1], all[5] - all[2])) / 8.0f;
-    if (!(cell > 1e-6f)) cell = 1e-6f;
-    int dim[3];
-    for (int halve = 1;;) {
-        uint32_t cells = 1;
-        for (int c = 0; c < 3; c++) dim[c] = 1 + (int)((all[3 + c] - all[c]) / cell), cells *= (uint32_t)dim[c];
-        if (!halve) break;
-        if (cells * 8 > FBS_GRID_CELLS) halve = 0;   // the next halving can take up to 8 times as many
-        else cell *= 0.5f;
+    int dim[3] = {1, 1, 1};
+    if (cell > 1e-6f) {
+        for (;;) {
+            uint32_t cells = 1;
+            for (int c = 0; c < 3; c++) dim[c] = 1 + (int)((all[3 + c] - all[c]) / cell), cells *= (uint32_t)dim[c];
+            if (cells * 8 > FBS_GRID_CELLS || cell * 0.5f <= 1e-6f) break;
+            cell *= 0.5f;
+        }
+    } else {
+        cell = 1.0f;
     }
     uint32_t ncells = (uint32_t)dim[0] * (uint32_t)dim[1] * (uint32_t)dim[2];
     if (!fbs_grow_u32(&sc->g_head, &sc->ghead_cap, ncells)) return 0;

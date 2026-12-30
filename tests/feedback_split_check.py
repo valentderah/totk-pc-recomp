@@ -372,6 +372,29 @@ static void test_overlap_matches_sampling(void) {
     assert(found > 400 && found < 3900 && wides > 100);
 }
 
+static void test_degenerate_grid(FbsScratch *sc) {
+    enum { N = FBS_GRID_THRESHOLD + 64 };
+    static float tri[N][3][3];
+    float all[6];
+    // Zero-extent mesh: all triangles collapse to one point.
+    for (uint32_t i = 0; i < N; i++)
+        for (int v = 0; v < 3; v++)
+            tri[i][v][0] = 1.0f, tri[i][v][1] = 2.0f, tri[i][v][2] = 3.0f;
+    set_tris(sc, tri, N, all);
+    assert(tri_layers(sc, N, all, 0, 0) >= 1);
+    assert(tri_layers(sc, N, all, 1, 0) >= 1);
+    // Tiny-extent mesh (1e-9): well below cell floor.
+    for (uint32_t i = 0; i < N; i++) {
+        float d = (float)(i % 4) * 2.5e-10f;
+        tri[i][0][0] = 1.0f + d, tri[i][0][1] = 2.0f, tri[i][0][2] = 3.0f;
+        tri[i][1][0] = 1.0f + d + 1e-10f, tri[i][1][1] = 2.0f, tri[i][1][2] = 3.0f;
+        tri[i][2][0] = 1.0f + d, tri[i][2][1] = 2.0f, tri[i][2][2] = 3.0f + 1e-10f;
+    }
+    set_tris(sc, tri, N, all);
+    assert(tri_layers(sc, N, all, 0, 0) >= 1);
+    assert(tri_layers(sc, N, all, 1, 0) >= 1);
+}
+
 int main(void) {
     FbsScratch sc = {0};
     test_single_and_disjoint(&sc);
@@ -383,6 +406,7 @@ int main(void) {
     test_shared_face_and_thin(&sc);
     test_tilt_and_gap();
     test_overlap_matches_sampling();
+    test_degenerate_grid(&sc);
     test_decode_pos3();
     fbs_scratch_free(&sc);
     printf("feedback_split_check passed\n");
