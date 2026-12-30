@@ -522,14 +522,22 @@ static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init) {
                    (usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT));
     if (fb_usage) ci.usage = usage |= VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT;
     // Narrow MUTABLE_FORMAT to the image's own format (and its UNORM/SRGB twin) so RADV/iGPUs keep DCC compression.
-    // AMD's Windows driver branch for RDNA 2 and older (vk_caps.amd_sc) corrupts pool-aliased colour targets such as the
-    // minimap when created with a format list (#2187); default it off there.
+    // Default it off on AMD's Windows driver branch for RDNA 2 and older (vk_caps.amd_sc), where pool-aliased colour
+    // targets such as the minimap show tiled colour noise (#2187), and whenever attachment feedback loops do not use
+    // VK_FEEDBACK_LAYOUT (all Intel GPUs and drivers lacking the feedback-loop extensions): those colour targets do
+    // not carry VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT, and enabling CCS_E via a bounded format list on Mesa
+    // ANV produces black 4x4/8x8 tiles on soft-blended cave walls and ground in G-buffer feedback draws (#2189).
     static int rt_fmt_list = -1;
     if (rt_fmt_list < 0) {
-        rt_fmt_list = rt_knob("RT_FMT_LIST", vk_caps.amd_sc ? "0" : "1");
+        int def_off = vk_caps.amd_sc || c->feedback != VK_FEEDBACK_LAYOUT;
+        rt_fmt_list = rt_knob("RT_FMT_LIST", def_off ? "0" : "1");
+        const char *env = cfg_get("TOTK_RT_FMT_LIST");
+        const char *why = "";
+        if (!rt_fmt_list && def_off && (!env || !*env))
+            why = vk_caps.amd_sc ? "; default off on AMD's driver for RDNA 2 and older"
+                                 : "; default off without attachment feedback loop layout";
         rt_log("vk: colour render target format lists %s (TOTK_RT_FMT_LIST=%d%s)", rt_fmt_list ? "on" : "off",
-               rt_fmt_list, !rt_fmt_list && vk_caps.amd_sc && !cfg_get("TOTK_RT_FMT_LIST")
-                                ? "; default off on AMD's driver for RDNA 2 and older" : "");
+               rt_fmt_list, why);
     }
     VkFormat fmt_list[2] = {f.vk, VK_FORMAT_UNDEFINED};
     uint32_t nfmt_list = 1;
