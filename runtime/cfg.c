@@ -969,7 +969,7 @@ static const CfgMeta metas[] = {
     {"ADRENO_DRIVER_WARNING", "1", "0|1", RESTART},   // vk_device.c warn_adreno_driver
     {"FEEDBACK_BOUNDS", "1", "0|1|force|check|ab", RESTART},
     {"FEEDBACK_DEPTH_FIRST", "1", "0|1|ab", RESTART},
-    {"FEEDBACK_NARROW", "1", "0|1|ab", RESTART},
+    {"FEEDBACK_NARROW", "0", "0|1|ab", RESTART},
     {"FEEDBACK_SPLIT", "1", "0|1|ab", RESTART},
     {"FEEDBACK_SPLIT_EXACT", "1", "0|1|ab", RESTART},
     {"LIB_PREBUILD", "1", "0|1", RESTART},

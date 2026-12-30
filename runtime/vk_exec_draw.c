@@ -2739,13 +2739,13 @@ static uint32_t feedback_prepare(VkExec *ex, const GfxShader *fs) {
 }
 
 // By-region barrier inside the pass: earlier writes of the attachments in mask (bit 8 depth/stencil) become visible to
-// this draw's fragment shader reads. With TOTK_FEEDBACK_NARROW on (default), waits only for colour writes when only
+// this draw's fragment shader reads. With TOTK_FEEDBACK_NARROW on (off by default), waits only for colour writes when only
 // colour targets are requested, and for depth/stencil tests when bit 8 is requested.
 static void feedback_barrier(VkExec *ex, uint32_t mask) {
     if (!mask) return;
     static int narrow_mode = -1;
     if (narrow_mode < 0) {
-        narrow_mode = rt_knob("FEEDBACK_NARROW", "1");
+        narrow_mode = rt_knob("FEEDBACK_NARROW", "0");
         rt_log("vk_exec: feedback barriers: %s (TOTK_FEEDBACK_NARROW)",
                narrow_mode == 2 ? "narrow in the B blocks (TOTK_AB)" : narrow_mode ? "narrow" : "full");
     }
@@ -2978,7 +2978,7 @@ static int feedback_split_exact(void) {
 }
 
 // Records an indexed triangle-list draw whose fragment shader samples a colour target it writes with depth writes off
-// as DAG-layered sub-draws with narrow colour feedback barriers between layers. Returns 0 when left to the caller.
+// as DAG-layered sub-draws with in-pass feedback barriers between layers. Returns 0 when left to the caller.
 static int feedback_split(VkExec *ex, const p_draw_idx *d, const VkMemSpan *ib_sp, int restart, int ib_bound) {
     VkExecDraw *D = ex->draw;
     if (!D->fb_self || (D->B.st.ds.dt && D->B.st.ds.dw) || d->prim != NVN_DRAW_PRIMITIVE_TRIANGLES ||

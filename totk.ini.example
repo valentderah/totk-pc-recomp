@@ -155,9 +155,10 @@
 # Which pieces of those draws get a barrier between them: 1 only pieces whose surfaces lie on each other, 0 every pair
 # whose bounding boxes meet, which slows down the sky islands. Read at start.
 # feedback_split_exact = 1
-# In-pass feedback barriers wait only for colour writes on colour-only reads and for depth writes when depth is read.
-# 0 waits for both colour and depth on every feedback barrier. Read at start.
-# feedback_narrow = 1
+# 1 makes in-pass feedback barriers wait only for colour writes on colour-only reads and for depth writes when depth is
+# read. 0 (default) waits for both colour and depth on every feedback barrier because NVIDIA drivers stall heavily on
+# colour-only in-pass feedback barriers. Read at start.
+# feedback_narrow = 0
 # On Snapdragon X laptops (Adreno X1, Windows) warn at start when Qualcomm's graphics driver is older than 31.0.121.0,
 # which can show a wrong picture or freeze the screen. 0 starts without the message. Default: 1; others ignore it.
 # adreno_driver_warning = 1
