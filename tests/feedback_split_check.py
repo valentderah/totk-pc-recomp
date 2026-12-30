@@ -1,4 +1,5 @@
-"""Unit checks for runtime/vk_feedback_split.h (piece welding, DAG layering, spatial grid, index reordering, decode)."""
+"""Unit checks for runtime/vk_feedback_split.h (piece welding, DAG layering, spatial grid, surface overlap, index
+reordering, decode)."""
 import argparse
 import shutil
 import subprocess
@@ -79,7 +80,7 @@ static void test_single_and_disjoint(FbsScratch *sc) {
     set_box(sc->box[1], 5, 0, 5, 6, 0, 6);
     float all[6] = {0, 0, 0, 6, 0, 6};
     int mono = 0;
-    assert(fbs_layer_runs(sc, 2, all, 1e-3f, &mono) == 1);
+    assert(fbs_layer_runs(sc, 2, all, 1e-3f, NULL, &mono) == 1);
     assert(mono == 1);
 }
 
@@ -104,7 +105,7 @@ static void test_interleaved_pairs(FbsScratch *sc) {
     }
     float all[6] = {0, 0, 0, 100.0f, 0, 80.0f};
     int mono = 0;
-    uint32_t nlayers = fbs_layer_runs(sc, nruns, all, 0.05f, &mono);
+    uint32_t nlayers = fbs_layer_runs(sc, nruns, all, 0.05f, NULL, &mono);
     assert(nlayers == 2);
     assert(mono == 0);
     check_order(sc->run_comp, sc->box, sc->run_layer, nruns, 0.05f);
@@ -135,7 +136,7 @@ static void test_three_stack_and_same_comp(FbsScratch *sc) {
     set_box(sc->box[2], 0, 0, 0, 2, 0, 2);
     float all[6] = {0, 0, 0, 2, 0, 2};
     int mono = 0;
-    uint32_t nl = fbs_layer_runs(sc, nruns, all, 0.001f, &mono);
+    uint32_t nl = fbs_layer_runs(sc, nruns, all, 0.001f, NULL, &mono);
     assert(nl == 3 && mono == 1);
     assert(sc->run_layer[0] == 0 && sc->run_layer[1] == 1 && sc->run_layer[2] == 2);
 }
@@ -169,7 +170,7 @@ static void test_grid_matches_bruteforce(FbsScratch *sc) {
     float eps = 0.025f;
     brute_layers(sc->run_comp, sc->box, ref, nruns, eps);
     int mono = 0;
-    uint32_t nl = fbs_layer_runs(sc, nruns, all, eps, &mono);
+    uint32_t nl = fbs_layer_runs(sc, nruns, all, eps, NULL, &mono);
     assert(nl >= 3);
     for (uint32_t r = 0; r < nruns; r++) {
         assert(sc->run_layer[r] == ref[r]);
@@ -178,7 +179,7 @@ static void test_grid_matches_bruteforce(FbsScratch *sc) {
 
     // Also verify eps == 0 boundary touches match brute force exactly.
     brute_layers(sc->run_comp, sc->box, ref, nruns, 0.0f);
-    nl = fbs_layer_runs(sc, nruns, all, 0.0f, &mono);
+    nl = fbs_layer_runs(sc, nruns, all, 0.0f, NULL, &mono);
     assert(nl >= 1);
     for (uint32_t r = 0; r < nruns; r++) {
         assert(sc->run_layer[r] == ref[r]);
@@ -209,12 +210,203 @@ static void test_decode_pos3(void) {
     assert(!fbs_decode_pos3((const uint8_t *)inf_f, 0x22, out));
 }
 
+// Fills the runs, boxes, corners and normals of ntri separate triangles, one run and piece each.
+static void set_tris(FbsScratch *sc, float (*tri)[3][3], uint32_t ntri, float all[6]) {
+    assert(fbs_ensure_runs(sc, ntri) && fbs_ensure_tris(sc, ntri));
+    for (int c = 0; c < 3; c++) all[c] = 1e30f, all[3 + c] = -1e30f;
+    for (uint32_t t = 0; t < ntri; t++) {
+        memcpy(sc->tri_pos[t], tri[t], sizeof tri[t]);
+        fbs_normal((const float (*)[3])tri[t], sc->tri_nrm[t]);
+        sc->run_comp[t] = t, sc->run_end[t] = t + 1;
+        for (int c = 0; c < 3; c++) {
+            float lo = fminf(tri[t][0][c], fminf(tri[t][1][c], tri[t][2][c]));
+            float hi = fmaxf(tri[t][0][c], fmaxf(tri[t][1][c], tri[t][2][c]));
+            sc->box[t][c] = lo, sc->box[t][3 + c] = hi;
+            all[c] = fminf(all[c], lo), all[3 + c] = fmaxf(all[3 + c], hi);
+        }
+    }
+}
+
+static uint32_t tri_layers(FbsScratch *sc, uint32_t ntri, const float all[6], int exact, int both_sides) {
+    float ext = fmaxf(all[3] - all[0], fmaxf(all[4] - all[1], all[5] - all[2]));
+    FbsSurface sf = {.touch = ext / FBS_EPS_DIV, .gap = ext / FBS_NEAR_DIV, .both_sides = both_sides, .left = FBS_SURFACE_TESTS};
+    int mono = 0;
+    return fbs_layer_runs(sc, ntri, all, ext / FBS_EPS_DIV, exact ? &sf : NULL, &mono);
+}
+
+// A dome of separate triangles, as ground and rock are cut into patches: the boxes of neighbours meet, the surfaces
+// only touch. The same dome again a little above it is a real second layer over every triangle.
+static void test_patches_and_layers(FbsScratch *sc) {
+    enum { N = 12, TRIS = 2 * N * N };
+    static float tri[2 * TRIS][3][3];
+    uint32_t t = 0;
+    for (int copy = 0; copy < 2; copy++)
+        for (int z = 0; z < N; z++)
+            for (int x = 0; x < N; x++) {
+                float q[4][3];
+                for (int k = 0; k < 4; k++) {
+                    float px = (float)(x + (k & 1)) - N / 2.0f, pz = (float)(z + (k >> 1)) - N / 2.0f;
+                    q[k][0] = 0.8f * px - 0.6f * pz, q[k][2] = 0.6f * px + 0.8f * pz;   // not along the axes
+                    q[k][1] = 6.0f - 0.08f * (px * px + pz * pz) + 0.02f * (float)copy;
+                }
+                memcpy(tri[t][0], q[0], 12), memcpy(tri[t][1], q[2], 12), memcpy(tri[t++][2], q[1], 12);
+                memcpy(tri[t][0], q[1], 12), memcpy(tri[t][1], q[2], 12), memcpy(tri[t++][2], q[3], 12);
+            }
+    float all[6];
+    set_tris(sc, tri, TRIS, all);
+    assert(tri_layers(sc, TRIS, all, 0, 0) > 8);
+    assert(tri_layers(sc, TRIS, all, 1, 0) == 1);
+    set_tris(sc, tri, 2 * TRIS, all);
+    assert(tri_layers(sc, 2 * TRIS, all, 1, 0) == 2);
+    for (uint32_t i = 0; i < TRIS; i++) assert(sc->run_layer[TRIS + i] == 1);
+    // Out of tests the boxes decide, as without the surface test.
+    float ext = 12.0f;
+    FbsSurface none = {.touch = ext / FBS_EPS_DIV, .gap = ext / FBS_NEAR_DIV, .left = 0};
+    int mono = 0;
+    uint32_t boxes = tri_layers(sc, 2 * TRIS, all, 0, 0);
+    assert(fbs_layer_runs(sc, 2 * TRIS, all, ext / FBS_EPS_DIV, &none, &mono) >= boxes);
+    // Running out midway only adds order: a real layer still comes after the one below it.
+    none.left = 5000;
+    assert(fbs_layer_runs(sc, 2 * TRIS, all, ext / FBS_EPS_DIV, &none, &mono) >= 2 && !none.left);
+    for (uint32_t i = 0; i < TRIS; i++) assert(sc->run_layer[TRIS + i] > sc->run_layer[i]);
+}
+
+static void test_facing_and_distance(FbsScratch *sc) {
+    // The second triangle lies on the first, turned over: drawn together only without culling. The third is the first
+    // again, far above it; the box test alone keeps it apart.
+    float tri[3][3][3] = {{{0, 0, 0}, {0, 0, 4}, {4, 0.1f, 0}}, {{0, 0, 0}, {4, 0.1f, 0}, {0, 0, 4}}, {{0, 0.5f, 0}, {0, 0.5f, 4}, {4, 0.6f, 0}}};
+    float all[6];
+    set_tris(sc, tri, 2, all);
+    assert(tri_layers(sc, 2, all, 0, 0) == 2);
+    assert(tri_layers(sc, 2, all, 1, 0) == 1);
+    assert(tri_layers(sc, 2, all, 1, 1) == 2);
+    set_tris(sc, tri, 3, all);
+    assert(tri_layers(sc, 3, all, 1, 1) == 2);
+    // Without an area a triangle draws nothing and orders nothing.
+    float flat[2][3][3] = {{{0, 0, 0}, {0, 0, 4}, {4, 0.1f, 0}}, {{0, 0, 0}, {1, 0, 1}, {2, 0, 2}}};
+    set_tris(sc, flat, 2, all);
+    assert(tri_layers(sc, 2, all, 1, 1) == 1);
+}
+
+static void test_shared_face_and_thin(FbsScratch *sc) {
+    // Two boxes side by side, each with its wall at x = 1: the boxes share only that face, the walls lie on each other.
+    float tri[4][3][3] = {{{0, 0, 0}, {1, 0, 0}, {0, 0, 1}}, {{1, 0, 0}, {1, 1, 0}, {1, 0, 1}},
+                          {{1, 0, 0}, {2, 0, 0}, {1, 0, 1}}, {{1, 0, 0}, {1, 1, 0}, {1, 0, 1}}};
+    float all[6];
+    set_tris(sc, tri, 4, all);
+    for (int k = 0; k < 2; k++) {   // two runs of two triangles
+        sc->run_end[k] = 2 * k + 2;
+        for (int c = 0; c < 3; c++) sc->box[k][c] = c == 0 ? (float)k : 0.0f, sc->box[k][3 + c] = c == 0 ? (float)k + 1.0f : 1.0f;
+    }
+    assert(tri_layers(sc, 2, all, 1, 0) == 2);
+    // A sliver far narrower than the touch width, twice in the same place; then one that only shares its long edge.
+    float thin[2][3][3] = {{{0, 0, 0}, {100, 0, 0}, {0, 0, 0.04f}}, {{0, 0, 0}, {100, 0, 0}, {0, 0, 0.04f}}};
+    set_tris(sc, thin, 2, all);
+    assert(tri_layers(sc, 2, all, 1, 0) == 2);
+    float edge[2][3][3] = {{{0, 0, 0}, {100, 0, 0}, {0, 0, 0.04f}}, {{0, 0, 0}, {0, 0, -0.04f}, {100, 0, 0}}};
+    set_tris(sc, edge, 2, all);
+    assert(tri_layers(sc, 2, all, 1, 1) == 1);
+}
+
+static void test_tilt_and_gap(void) {
+    // b crosses a's plane at a slope: 45 degrees apart they share an area around the line, 63 degrees apart they do not.
+    float a[3][3] = {{0, 0, 0}, {4, 0, 0}, {0, 0, 4}}, na[3], nb[3];
+    assert(fbs_normal((const float (*)[3])a, na));
+    for (int steep = 0; steep < 2; steep++) {
+        float k = steep ? 2.0f : 1.0f;
+        float b[3][3] = {{0, -k, 0}, {4, 3 * k, 0}, {0, -k, 4}};
+        assert(fbs_normal((const float (*)[3])b, nb));
+        assert(fbs_tris_overlap((const float (*)[3])a, (const float (*)[3])b, na, nb, 0.002f, 0.05f, 0) == !steep);
+    }
+    // Parallel layers count up to gap apart, on either side.
+    for (int k = 0; k < 4; k++) {
+        float y = k & 1 ? 0.06f : 0.04f;
+        if (k & 2) y = -y;
+        float b[3][3] = {{0, y, 0}, {4, y, 0}, {0, y, 4}};
+        assert(fbs_tris_overlap((const float (*)[3])a, (const float (*)[3])b, na, na, 0.002f, 0.05f, 0) == !(k & 1));
+    }
+}
+
+// Random triangle pairs close to one plane against dense sampling: a pair that shares more than the touch width must be
+// found, and a pair found must share samples or be as narrow as the sampling.
+static void test_overlap_matches_sampling(void) {
+    uint32_t rng = 0x2468ace1u, found = 0, wides = 0;
+    for (int n = 0; n < 4000; n++) {
+        float t[2][3][3], nrm[2][3];
+        for (int i = 0; i < 6; i++) {
+            float x = (float)(lcg(&rng) >> 8 & 0xffff) / 65536.0f * 4.0f, z = (float)(lcg(&rng) >> 8 & 0xffff) / 65536.0f * 4.0f;
+            t[i / 3][i % 3][0] = x + (i >= 3 ? 1.5f : 0.0f), t[i / 3][i % 3][1] = 0.0f, t[i / 3][i % 3][2] = z;
+        }
+        if (!fbs_normal((const float (*)[3])t[0], nrm[0]) || !fbs_normal((const float (*)[3])t[1], nrm[1])) continue;
+        int in_both = 0;
+        for (int i = 0; i < 6400; i++) {
+            float x = (float)(i % 80) * 0.07f + 0.035f, z = (float)(i / 80) * 0.05f + 0.025f;
+            int in[2];
+            for (int k = 0; k < 2; k++) {
+                int pos = 0, neg = 0;
+                for (int e = 0; e < 3; e++) {
+                    const float *p = t[k][e], *q = t[k][(e + 1) % 3];
+                    float s = (q[0] - p[0]) * (z - p[2]) - (q[2] - p[2]) * (x - p[0]);
+                    pos += s > 0.02f, neg += s < -0.02f;
+                }
+                in[k] = pos == 3 || neg == 3;
+            }
+            in_both += in[0] && in[1];
+        }
+        int got = fbs_tris_overlap((const float (*)[3])t[0], (const float (*)[3])t[1], nrm[0], nrm[1], 0.002f, 0.05f, 1);
+        int wide = fbs_tris_overlap((const float (*)[3])t[0], (const float (*)[3])t[1], nrm[0], nrm[1], 0.5f, 0.05f, 1);
+        if (in_both) assert(got);
+        float height = 1e30f;   // the narrower triangle's least height: touch is a quarter of it at most
+        for (int k = 0; k < 2; k++) {
+            float area = 0, edge = 0;
+            for (int e = 0; e < 3; e++) {
+                const float *p = t[k][e], *q = t[k][(e + 1) % 3];
+                area += p[0] * q[2] - p[2] * q[0];
+                edge = fmaxf(edge, hypotf(q[0] - p[0], q[2] - p[2]));
+            }
+            height = fminf(height, fabsf(area) / edge);
+        }
+        if (wide && height > 1.0f) assert(in_both), wides++;
+        found += (uint32_t)got;
+    }
+    assert(found > 400 && found < 3900 && wides > 100);
+}
+
+static void test_degenerate_grid(FbsScratch *sc) {
+    enum { N = FBS_GRID_THRESHOLD + 64 };
+    static float tri[N][3][3];
+    float all[6];
+    // Zero-extent mesh: all triangles collapse to one point.
+    for (uint32_t i = 0; i < N; i++)
+        for (int v = 0; v < 3; v++)
+            tri[i][v][0] = 1.0f, tri[i][v][1] = 2.0f, tri[i][v][2] = 3.0f;
+    set_tris(sc, tri, N, all);
+    assert(tri_layers(sc, N, all, 0, 0) >= 1);
+    assert(tri_layers(sc, N, all, 1, 0) >= 1);
+    // Tiny-extent mesh (1e-9): well below cell floor.
+    for (uint32_t i = 0; i < N; i++) {
+        float d = (float)(i % 4) * 2.5e-10f;
+        tri[i][0][0] = 1.0f + d, tri[i][0][1] = 2.0f, tri[i][0][2] = 3.0f;
+        tri[i][1][0] = 1.0f + d + 1e-10f, tri[i][1][1] = 2.0f, tri[i][1][2] = 3.0f;
+        tri[i][2][0] = 1.0f + d, tri[i][2][1] = 2.0f, tri[i][2][2] = 3.0f + 1e-10f;
+    }
+    set_tris(sc, tri, N, all);
+    assert(tri_layers(sc, N, all, 0, 0) >= 1);
+    assert(tri_layers(sc, N, all, 1, 0) >= 1);
+}
+
 int main(void) {
     FbsScratch sc = {0};
     test_single_and_disjoint(&sc);
     test_interleaved_pairs(&sc);
     test_three_stack_and_same_comp(&sc);
     test_grid_matches_bruteforce(&sc);
+    test_patches_and_layers(&sc);
+    test_facing_and_distance(&sc);
+    test_shared_face_and_thin(&sc);
+    test_tilt_and_gap();
+    test_overlap_matches_sampling();
+    test_degenerate_grid(&sc);
     test_decode_pos3();
     fbs_scratch_free(&sc);
     printf("feedback_split_check passed\n");

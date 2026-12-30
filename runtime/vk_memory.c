@@ -40,6 +40,7 @@ typedef struct { uint64_t lo, hi; } FlushRange;
 #define MASK_SLOTS 4                   // change-mask slots of a mirrored pool (PoolRec.kbuf)
 
 typedef struct PoolRec {
+    uint64_t id;                       // unique nonzero id assigned at vk_pool_init
     const pool_t *key;
     int kind;
     uint32_t flags;
@@ -120,6 +121,7 @@ static PlatMutex pool_lock = PLAT_MUTEX_INIT;
 // Bumped under pool_lock (exclusive) by every change to the index or a page table: vk_mem_resolve's per-thread hits
 // stay valid while it is unchanged.
 static uint64_t pool_gen = 1;
+static uint64_t next_pool_id;
 // TOTK_DRAWPLAN_CHECK=1 (vk_exec_draw.c drawplan_check): counts of vk_mem_resolve over the run.
 static int rc_check_on(void) {
     static int on = -1;
@@ -469,6 +471,7 @@ int vk_pool_init(pool_t *p) {
     if (!p->size) return 1;
     PoolRec *r = calloc(1, sizeof *r);
     if (!r) rt_fatal("vk: out of memory for a pool record");
+    r->id = __atomic_add_fetch(&next_pool_id, 1, __ATOMIC_RELAXED);
     r->key = p;
     r->flags = p->flags;
     r->lo = (uintptr_t)p->mem;
@@ -934,10 +937,6 @@ static int resolve_locked(uint64_t addr, uint64_t size, VkMemSpan *out, int fill
 
 uint64_t vk_mem_gen(void) {
     return __atomic_load_n(&pool_gen, __ATOMIC_ACQUIRE) + __atomic_load_n(&mirror_gen, __ATOMIC_ACQUIRE);
-}
-
-uint64_t vk_mem_pool_gen(void) {
-    return __atomic_load_n(&pool_gen, __ATOMIC_ACQUIRE);
 }
 
 int vk_mem_class_of(uint64_t addr) {
@@ -3559,11 +3558,12 @@ uint32_t vk_mem_geometry_source(void *pool, VkBuffer buf, uint64_t off, uint64_t
 
 // Host-readable geometry source for feedback_split: allows POOL_IMPORT in mirror, import, and non-shadowed shadow modes,
 // while rejecting POOL_PHYS, POOL_VIRT, shadowed pools, and any pool written back or written by the GPU.
-int vk_mem_host_source(void *pool, uint64_t addr, uint64_t size) {
+// Returns the pool's unique nonzero id, or 0 if not eligible.
+uint64_t vk_mem_host_source(void *pool, uint64_t addr, uint64_t size) {
     const PoolRec *r = pool;
     return r && r->kind == POOL_IMPORT && !r->smap && !r->wb_sub &&
            !__atomic_load_n(&r->gpu_written, __ATOMIC_RELAXED) &&
-           addr >= r->import_lo && addr < r->import_hi && size <= r->import_hi - addr;
+           addr >= r->import_lo && addr < r->import_hi && size <= r->import_hi - addr ? r->id : 0;
 }
 
 void vk_mem_pick(VkMemSpan *sp, uint64_t n) {
@@ -4020,7 +4020,7 @@ static void gpu_writes(const PoolRec *r, uint64_t off, uint64_t size) {
 static void gpu_wrote(const VkMemSpan *sp, uint64_t size, int shader) {
     PoolRec *r = sp->pool;
     if (r && size) {
-        if (vk_ctx()->feedback_bounds) __atomic_store_n(&r->gpu_written, 1, __ATOMIC_RELAXED);
+        if (!__atomic_load_n(&r->gpu_written, __ATOMIC_RELAXED)) __atomic_store_n(&r->gpu_written, 1, __ATOMIC_RELAXED);
         gpu_writes(r, sp->offset, size);
     }
     if (!r || !size) return;

@@ -152,6 +152,9 @@
 # Split overlapping G-buffer floor decals (no depth writes) into non-overlapping DAG layers with barriers between them,
 # so tile, dirt and carpet decals do not flicker in 8x8-16x16 squares in Hyrule Castle. 0 draws them whole. Read at start.
 # feedback_split = 1
+# Which pieces of those draws get a barrier between them: 1 only pieces whose surfaces lie on each other, 0 every pair
+# whose bounding boxes meet, which slows down the sky islands. Read at start.
+# feedback_split_exact = 1
 # In-pass feedback barriers wait only for colour writes on colour-only reads and for depth writes when depth is read.
 # 0 waits for both colour and depth on every feedback barrier. Read at start.
 # feedback_narrow = 1
