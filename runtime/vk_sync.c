@@ -657,6 +657,7 @@ static VkCommandBuffer prologue(VkCtx *c, uint64_t fence, int direct, int *pair)
 // the recorder is made idle first, as the part pool allows one thread at a time, and the prologue is recorded, ended
 // and submitted here without taking the recorder's part away.
 #define SUBMIT_RETRY_MS 5000
+#define SUBMIT_RELEASE_MS 500
 
 int vk_submit_should_retry(VkResult r, int *waited_ms) {
     static volatile int32_t said;
@@ -666,6 +667,12 @@ int vk_submit_should_retry(VkResult r, int *waited_ms) {
         return 0;
     }
     if (*waited_ms >= SUBMIT_RETRY_MS) return 0;
+    // Each submit owns its elapsed wait. Request once after 500 ms, even if other submits retry
+    // concurrently. The next texture submit can reclaim memory when it runs outside this queue lock.
+    if (*waited_ms == SUBMIT_RELEASE_MS) {
+        rt_log("vk: the driver had no memory for a submission; asking for GPU memory back and retrying");
+        rt_oom_request();
+    }
     *waited_ms += 20;
     return 1;
 }
