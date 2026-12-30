@@ -816,9 +816,9 @@
 # Developer overlay: a folder with RomFS files and a manifest.tsv (tools/make_romfs_patches.py format). Players put
 # their mods into the mods folder instead ([mods]). Default: none.
 # romfs_mods =
-# Experimental on Windows. Learn the last eight map travel and shrine destinations in memory. On a repeat
-# visit, ask Windows to read up to 32 MiB of the previous visit's assets ahead. A wrong prediction can add
-# disk traffic. Restart to apply. Default 0.
+# Experimental on Windows. Keep up to eight map travel and shrine read plans in <profile>/romfs-prefetch.bin.
+# On a repeat match, ask Windows to read up to 32 MiB of the previous visit's assets ahead. A wrong prediction
+# can add disk traffic. Restart to apply. Default 0.
 # romfs_prefetch = 0
 # Folder with the Switch shared fonts (BFTTF files, tools/extract_fonts.py output), for Chinese and Korean text.
 # Default: shared-fonts next to totk.exe. TOTK_SHARED_FONTS overrides it.

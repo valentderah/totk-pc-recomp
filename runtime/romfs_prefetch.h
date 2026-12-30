@@ -2,7 +2,8 @@
 #include "platform/platform.h"
 
 #ifdef _WIN32
-int romfs_prefetch_init(PlatFile *image, const uint8_t *map);
-// Only successful reads from the original image. The name points into the immutable index, valid until exit.
-void romfs_prefetch_read(const char *name, uint64_t offset, uint64_t size);
+int romfs_prefetch_init(PlatFile *image, const uint8_t *map, const char *index_hash, uint64_t image_size);
+// A one-based index ID identifies an original file. Overlay reads never enter the predictor.
+void romfs_prefetch_read(uint32_t id, uint64_t offset, uint64_t size);
+const char *romfs_prefetch_entry(uint32_t id, uint64_t *base, uint64_t *size);
 #endif
