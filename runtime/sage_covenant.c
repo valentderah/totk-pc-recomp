@@ -21,16 +21,16 @@ enum { M_IDLE, M_SAGE, M_CLOSING };
 
 static int g_badge;
 static int g_show_prompt = 1;
-static int g_mode, g_prev_l, g_prev_d;
+static int g_mode;
+static uint64_t g_previous;
 static uint64_t g_wait_release;
-static int g_pending_dir;          // SAGE_DIR_* to cast once the native wheel has closed, 0 for B exit
-static int g_cast_dir;
+static int g_cast_dir;   // Dispatched only after the native wheel closes. B leaves it at SAGE_DIR_NONE.
 static uint64_t g_cast_at;
 static uint64_t g_closing_ms;
 
-static volatile int32_t g_ui_active;
-static volatile int32_t g_ui_dir;
-static volatile uint64_t g_ui_opened_ns;
+static int32_t g_ui_active;
+static int32_t g_ui_dir;
+static uint64_t g_ui_opened_ns;
 
 int sage_covenant_badge_visible(void) { return __atomic_load_n(&g_badge, __ATOMIC_RELAXED); }
 
@@ -42,18 +42,14 @@ static int dir_from_buttons(uint64_t b) {
     return SAGE_DIR_NONE;
 }
 
-static void set_ui(int active, int dir) {
-    if (active) {
-        if (!__atomic_load_n(&g_ui_active, __ATOMIC_RELAXED))
-            __atomic_store_n(&g_ui_opened_ns, plat_now_ns(), __ATOMIC_RELAXED);
-    } else {
-        __atomic_store_n(&g_ui_opened_ns, 0, __ATOMIC_RELAXED);
-    }
-    __atomic_store_n(&g_ui_dir, dir, __ATOMIC_RELAXED);
-    __atomic_store_n(&g_ui_active, active, __ATOMIC_RELAXED);
+static void set_picker_open(int open) {
+    g_mode = open ? M_SAGE : M_IDLE;
+    __atomic_store_n(&g_ui_opened_ns, open ? plat_now_ns() : 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_ui_dir, SAGE_DIR_NONE, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_ui_active, open, __ATOMIC_RELEASE);
 }
 
-int sage_covenant_ui_active(void) { return __atomic_load_n(&g_ui_active, __ATOMIC_RELAXED); }
+int sage_covenant_ui_active(void) { return __atomic_load_n(&g_ui_active, __ATOMIC_ACQUIRE); }
 int sage_covenant_ui_dir(void) { return __atomic_load_n(&g_ui_dir, __ATOMIC_RELAXED); }
 
 float sage_covenant_ui_seconds(void) {
@@ -112,115 +108,76 @@ static void wheel_input(uint64_t *buttons) {
         if (enabled != was_enabled || g_show_prompt != old_prompt)
             rt_log("sage: wheel %s, nearby prompts %s", enabled ? "on" : "off", g_show_prompt ? "on" : "off");
         seen = version;
-        if (!enabled) {
+        if (was_enabled && !enabled) {
             if (g_mode != M_IDLE) rt_log("sage: off, closing the sage screen");
-            g_mode = M_IDLE;
-            g_pending_dir = g_cast_dir = 0;
-            g_wait_release = 0;
-            g_prev_l = g_prev_d = 0;
+            set_picker_open(0);
+            g_cast_dir = SAGE_DIR_NONE;
+            g_wait_release = g_previous = 0;
             __atomic_store_n(&g_badge, 0, __ATOMIC_RELAXED);
-            set_ui(0, SAGE_DIR_NONE);
         }
     }
     sage_fire_input(buttons, enabled);
     if (!enabled) return;
 
-    uint64_t raw = *buttons;
-    int raw_l = (raw >> B_L) & 1;
-    uint64_t raw_d = raw & DPAD_BITS;
+    uint64_t raw = *buttons, previous = g_previous;
+    g_previous = raw;
+    g_wait_release &= raw;
     int cursor = -1, id = 0;
-    int wheel = (raw_l || g_prev_l || g_mode != M_IDLE) && menu_ui_wheel(&cursor, &id);
-    __atomic_store_n(&g_badge, wheel && raw_l && g_mode == M_IDLE ? 1 + (id == 1) : 0, __ATOMIC_RELAXED);
-    uint64_t b = raw;
-    // A gamepad/script/key press consumed at the end of the screen stays hidden until it is physically released.
-    if (g_wait_release) {
-        g_wait_release &= raw;
-        b &= ~g_wait_release;
+    int held = !!(raw & (1ull << B_L));
+    int was_held = !!(previous & (1ull << B_L));
+    if (!held && !was_held && g_mode == M_IDLE) {
+        *buttons &= ~g_wait_release;
+        return;
     }
+    int wheel = menu_ui_wheel(&cursor, &id);
+    __atomic_store_n(&g_badge, wheel && held && g_mode == M_IDLE ? 1 + (id == 1) : 0, __ATOMIC_RELAXED);
 
-    switch (g_mode) {
-    case M_IDLE:
-        // The native wheel closes on an L release. If the cursor is on Map (id 1), keep L for this poll so the game
-        // does not close the wheel; the screen is now ours until B or a D-pad cast closes it.
-        if (g_prev_l && !raw_l && wheel && id == 1) {
-            g_mode = M_SAGE;
-            g_pending_dir = 0;
-            g_cast_dir = 0;
+    if (g_mode == M_IDLE) {
+        // Take back the L release on Map and keep the native wheel open behind the picker.
+        if (was_held && !held && wheel && id == 1) {
+            g_cast_dir = SAGE_DIR_NONE;
             g_wait_release = 0;
-            b |= 1ull << B_L;
-            b &= ~DPAD_BITS;
-            set_ui(1, SAGE_DIR_NONE);
+            set_picker_open(1);
             rt_log("sage: Map wedge selected, opening the sage screen (cursor %d)", cursor);
         }
-        break;
-    case M_SAGE: {
-        if (!wheel) {
-            g_mode = M_IDLE;
-            set_ui(0, SAGE_DIR_NONE);
-            break;
+    } else if (!wheel) {
+        if (g_mode == M_CLOSING) {
+            // Let the close animation release the player. Hide held keys until release.
+            g_cast_at = plat_now_ms() + 80;
+            g_wait_release = raw & (DPAD_BITS | (1ull << B_B) | (1ull << B_L));
         }
-        b |= 1ull << B_L;      // keep the native wheel open behind the host screen
-        // B leaves without casting.
-        if (raw & (1ull << B_B)) {
-            g_mode = M_CLOSING;
-            g_pending_dir = 0;
-            g_closing_ms = plat_now_ms();
-            g_wait_release |= (raw & (1ull << B_B));
-            rt_log("sage: B, leaving the sage screen");
-            break;
+        set_picker_open(0);
+    } else if (g_mode == M_CLOSING) {
+        if (plat_now_ms() - g_closing_ms > GAME_CLOSE_MS) {
+            rt_log("sage: the native wheel did not close, resetting");
+            g_cast_dir = SAGE_DIR_NONE;
+            set_picker_open(0);
+        } else {
+            *buttons |= 1ull << B_B;   // Cancel instead of releasing onto Map.
         }
-        if (!raw_d) set_ui(1, SAGE_DIR_NONE);
-        // A fresh D-pad press picks and casts that direction's sage.
-        int dir = dir_from_buttons(raw_d & ~g_prev_d);
-        if (dir != SAGE_DIR_NONE) {
+    } else {
+        int cancel = !!(raw & (1ull << B_B));
+        int dir = cancel ? SAGE_DIR_NONE : dir_from_buttons(raw & ~previous);
+        if (!(raw & DPAD_BITS) || dir) __atomic_store_n(&g_ui_dir, dir, __ATOMIC_RELAXED);
+        if (dir) {
             SageSlotState slots[SAGE_COUNT];
             sage_covenant_slots(slots);
-            if (!slots[dir - 1].ready) {
-                set_ui(1, dir);
-                rt_log("sage: direction %d unavailable, summoned=%d cooldown=%.2f", dir,
-                       slots[dir - 1].summoned, slots[dir - 1].cooldown);
-                break;
+            SageSlotState *slot = &slots[dir - 1];
+            if (!slot->ready) {
+                rt_log("sage: direction %d unavailable, summoned=%d cooldown=%.2f", dir, slot->summoned, slot->cooldown);
+                return;
             }
-            g_pending_dir = dir;
-            g_mode = M_CLOSING;
-            g_closing_ms = plat_now_ms();
-            g_wait_release |= raw_d;    // a held direction must not become a quick menu after the wheel closes
-            set_ui(1, dir);
             static const char *const names[] = {"", "up", "right", "down", "left"};
             rt_log("sage: cast direction %s", names[dir]);
         }
-        break;
-    }
-    case M_CLOSING:
-        if (!wheel) {
-            // The native wheel closed through the injected B. Cast now that the game steps again.
-            // Allow the native close animation to release the player before sending the action.
-            g_cast_dir = g_pending_dir;
-            g_cast_at = plat_now_ms() + 80;
-            g_mode = M_IDLE;
-            g_pending_dir = 0;
-            g_wait_release |= raw & (DPAD_BITS | (1ull << B_B) | (1ull << B_L));
-            set_ui(0, SAGE_DIR_NONE);
-            break;
+        if (cancel || dir) {
+            if (cancel) rt_log("sage: B, leaving the sage screen");
+            g_cast_dir = dir;
+            g_mode = M_CLOSING;
+            g_closing_ms = plat_now_ms();
         }
-        if (plat_now_ms() - g_closing_ms > GAME_CLOSE_MS) {
-            rt_log("sage: the native wheel did not close, resetting");
-            g_mode = M_IDLE;
-            g_pending_dir = g_cast_dir = 0;
-            g_wait_release = 0;
-            set_ui(0, SAGE_DIR_NONE);
-            break;
-        }
-        b |= (1ull << B_L) | (1ull << B_B);   // B cancels the wheel, not a release onto Map
-        break;
-    default:
-        break;
     }
-
-    if (g_mode == M_IDLE) b &= ~g_wait_release;
-    g_prev_l = raw_l;
-    g_prev_d = (int)raw_d;
-    *buttons = b;
+    *buttons &= ~g_wait_release;
 }
 
 void sage_covenant_poll(void *cpu, int64_t sample, uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
@@ -241,11 +198,12 @@ void sage_covenant_poll(void *cpu, int64_t sample, uint64_t *buttons, int32_t *l
         suppress = raw & ~*buttons;
         force = *buttons & ~raw;
         // Hold Map's L until an advancing poll can handle the release.
-        if (g_mode != M_IDLE || sage_covenant_badge_visible() == 2) force |= 1ull << B_L;
+        if (sage_covenant_badge_visible() == 2) force |= 1ull << B_L;
     } else {
         *buttons = (*buttons & ~suppress) | force;
     }
     if (g_mode != M_IDLE) {
+        *buttons |= 1ull << B_L;
         *buttons &= ~(1ull << B_R | DPAD_BITS);
         *lx = *ly = *rx = *ry = 0;
     }
@@ -255,7 +213,7 @@ void sage_covenant_poll(void *cpu, int64_t sample, uint64_t *buttons, int32_t *l
     sage_prompt_update(g_show_prompt);
     sage_fire_poll(cpu);
     sage_cast_poll();
-    if (g_cast_dir && plat_now_ms() >= g_cast_at) {
+    if (g_mode == M_IDLE && g_cast_dir && plat_now_ms() >= g_cast_at) {
         int dir = g_cast_dir;
         g_cast_dir = 0;
         if (plat_now_ms() - g_cast_at < GAME_CLOSE_MS) sage_cast(cpu, dir);

@@ -68,10 +68,11 @@ void sage_fire_input(uint64_t *buttons, int enabled) {
 void sage_fire_poll(void *cpu) {
     if (phase == IDLE) return;
     uint64_t sender = 0;
-    if (sage_actor(SAGE_DIR_DOWN) != yunobo || LD32(yunobo + 0x10) != avatar_id ||
+    uint64_t awake = sage_client_from_manager(sage_manager(), SAGE_DIR_DOWN, &sender);
+    if (!awake || LD64(awake + 8) != yunobo || LD32(yunobo + 0x10) != avatar_id ||
         !mem_guest_readable(player_receiver, 0x198) || LD64(player_receiver) != MOD_MAIN_BASE + 0x366d3e0 ||
         LD64(player_receiver + 0x18) != player || LD64(player_receiver + 0x120) != player + 0x378 ||
-        !mem_guest_readable(player, 0x384) || LD32(player + 0x10) != player_id || !sage_client(SAGE_DIR_DOWN, &sender)) {
+        !mem_guest_readable(player, 0x384) || LD32(player + 0x10) != player_id) {
         phase = IDLE;
         return;
     }
@@ -112,8 +113,8 @@ void sage_fire_poll(void *cpu) {
     } else if (phase == CANCEL || (phase == WAITING && plat_now_ms() - started > 2500) ||
                (phase == FIRED && plat_now_ms() - started > 1000) ||
                (phase != WAITING && !charge)) {
-        shoot_mode(cpu, SHOOT_END);
-        rt_log("sage: Yunobo aim ended");
+        int sent = shoot_mode(cpu, SHOOT_END);
+        rt_log("sage: Yunobo aim %s", sent ? "ended" : "end rejected");
         phase = IDLE;
     }
 }

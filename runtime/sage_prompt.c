@@ -3,13 +3,11 @@
 #include "sage_prompt.h"
 #include "host.h"
 #include "sage_cast.h"
-#include "sage_covenant.h"
 
 // OneShotAttentionSenderChangeClientValidByName (1.4.3 main+0xf549fc) calls main+0xab56d8 to clear bit 0 of
 // client flags, or main+0xab5840 to set bits 0 and 2. The sender separately tracks blocked clients and actions.
 // Leave those masks to the game so a cooldown or a change of context takes precedence over the user's switch.
-int sage_client_available(uint64_t sender, uint64_t client) {
-    if (!sender || !client || rt_game_version != 143) return 0;
+static int client_available(uint64_t sender, uint64_t client) {
     uint64_t offset = client - LD64(sender + 0xa0);
     uint64_t index = offset / 0x88;
     if (offset % 0x88 || index >= 64 || index >= LD32(sender + 0x98)) return 0;
@@ -42,7 +40,7 @@ void sage_prompt_update(int show) {
         uint32_t actor_id = LD32(LD64(client + 8) + 0x10);
         if (hidden[i].client != client || hidden[i].actor_id != actor_id) hidden[i].client = 0;
         // A temporary sender mask can outlive the option change. Retry restoration once it clears.
-        if (!sage_client_available(sender, client)) continue;
+        if (!client_available(sender, client)) continue;
         uint16_t *flags = (uint16_t *)(uintptr_t)(client + 0x20);
         if (show) {
             if (hidden[i].client) __atomic_fetch_or(flags, 5, __ATOMIC_RELAXED);

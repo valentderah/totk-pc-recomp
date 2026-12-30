@@ -1,5 +1,6 @@
 // The Map-slot badge and expanded sage wheel share a four-column RGBA atlas, one column per D-pad direction.
 // Both views draw initials until the local or RomFS icons are ready.
+#include <initializer_list>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -7,6 +8,7 @@
 #include <string.h>
 
 #include "imgui.h"
+#include "imgui_internal.h"
 
 #include "ach_icon.h"
 #include "sage_wheel.h"
@@ -49,16 +51,15 @@ static const SageDef kSages[SAGE_COUNT] = {
     {UI_SAGE_YUNOBO, UI_ACH_S_SAGE_FIRE, {235, 70, 70}},
     {UI_SAGE_SIDON, UI_ACH_S_SAGE_WATER, {56, 170, 251}},
 };
-// Wedge centre angle in degrees in screen space (y down): up -90, right 0, down 90, left 180.
-static const float kDirAngle[SAGE_COUNT] = {-90.0f, 0.0f, 90.0f, 180.0f};
+static const ImVec2 kDirection[SAGE_COUNT] = {{0, -1}, {1, 0}, {0, 1}, {-1, 0}};
+static constexpr float kDeg = IM_PI / 180.0f;
 
 // The atlas has three rows. Only a ready avatar uses the luminous row.
 enum { SAGE_LOCKED = 0, SAGE_UNLOCKED = 1, SAGE_READY = 2 };
 
 // ---- small helpers
-static float clamp01(float v) { return v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v; }
 static float ease_out_cubic(float t) {
-    t = clamp01(t);
+    t = ImSaturate(t);
     float u = 1.0f - t;
     return 1.0f - u * u * u;
 }
@@ -67,45 +68,30 @@ static Rgb mix(Rgb a, Rgb b, float t) {
 }
 // A palette colour at alpha * fade. Everything drawn goes through this so the opening fade covers the whole wheel.
 static ImU32 col(Rgb c, float alpha, float fade) {
-    float a = alpha * fade;
-    if (a <= 0.0f) return 0;
-    if (a > 1.0f) a = 1.0f;
-    int r = (int)(c.r + 0.5f), g = (int)(c.g + 0.5f), b = (int)(c.b + 0.5f);
-    r = r < 0 ? 0 : r > 255 ? 255 : r;
-    g = g < 0 ? 0 : g > 255 ? 255 : g;
-    b = b < 0 ? 0 : b > 255 ? 255 : b;
-    return IM_COL32(r, g, b, (int)(a * 255.0f + 0.5f));
+    return ImGui::ColorConvertFloat4ToU32(ImVec4(c.r / 255, c.g / 255, c.b / 255, alpha * fade));
 }
 
-// ---- text: AddText has no letter spacing, so caps and Chinese lines are drawn glyph by glyph.
-static int utf8_len(const char *p) {
-    unsigned char c = (unsigned char)*p;
-    if (c < 0x80) return 1;
-    if ((c >> 5) == 0x6) return 2;
-    if ((c >> 4) == 0xE) return 3;
-    if ((c >> 3) == 0x1E) return 4;
-    return 1;
-}
+// Letter spacing is applied between Unicode characters, including translated labels.
 static float tracked_width(ImFont *font, float size, const char *s, float track) {
-    float w = 0.0f;
-    int n = 0;
-    for (const char *p = s; *p;) {
-        int len = utf8_len(p);
-        w += font->CalcTextSizeA(size, FLT_MAX, 0.0f, p, p + len).x;
-        if (n++) w += track;
-        p += len;
-    }
-    return w;
+    float width = font->CalcTextSizeA(size, FLT_MAX, 0, s).x;
+    return *s ? width + track * (ImTextCountCharsFromUtf8(s, nullptr) - 1) : 0;
 }
-static float tracked_draw(ImDrawList *dl, ImFont *font, float size, float x, float y, const char *s, ImU32 c, float track) {
-    for (const char *p = s; *p;) {
-        int len = utf8_len(p);
-        dl->AddText(font, size, ImVec2(x, y), c, p, p + len);
-        x += font->CalcTextSizeA(size, FLT_MAX, 0.0f, p, p + len).x + track;
-        p += len;
+
+static void tracked_draw(ImDrawList *dl, ImFont *font, float size, float x, float y, const char *s, ImU32 c, float track) {
+    if (!track) {
+        dl->AddText(font, size, ImVec2(x, y), c, s);
+        return;
     }
-    return x;
+    const float scale = size / font->FontSize;
+    while (*s) {
+        unsigned int glyph;
+        const char *next = s + ImTextCharFromUtf8(&glyph, s, nullptr);
+        dl->AddText(font, size, ImVec2(x, y), c, s, next);
+        x += font->GetCharAdvance((ImWchar)glyph) * scale + track;
+        s = next;
+    }
 }
+
 static void tracked_centered(ImDrawList *dl, ImFont *font, float size, float cx, float y, const char *s, ImU32 c,
                              float track, float max_width = FLT_MAX) {
     float w = tracked_width(font, size, s, track);
@@ -122,22 +108,16 @@ static void tracked_centered(ImDrawList *dl, ImFont *font, float size, float cx,
 
 // A filled triangle pointing along a D-pad direction (0 up, 1 right, 2 down, 3 left), centred at (x, y).
 static void add_arrow(ImDrawList *dl, float x, float y, int dir, float s, ImU32 c) {
-    ImVec2 a, b, d;
-    switch (dir) {
-    case 0: a = ImVec2(x, y - s); b = ImVec2(x - s * 0.86f, y + s * 0.68f); d = ImVec2(x + s * 0.86f, y + s * 0.68f); break;
-    case 1: a = ImVec2(x + s, y); b = ImVec2(x - s * 0.68f, y - s * 0.86f); d = ImVec2(x - s * 0.68f, y + s * 0.86f); break;
-    case 2: a = ImVec2(x, y + s); b = ImVec2(x - s * 0.86f, y - s * 0.68f); d = ImVec2(x + s * 0.86f, y - s * 0.68f); break;
-    default: a = ImVec2(x - s, y); b = ImVec2(x + s * 0.68f, y - s * 0.86f); d = ImVec2(x + s * 0.68f, y + s * 0.86f); break;
-    }
-    dl->AddTriangleFilled(a, b, d, c);
+    const ImVec2 axis = kDirection[dir];
+    const ImVec2 base(x - axis.x * s * 0.68f, y - axis.y * s * 0.68f);
+    const ImVec2 side(-axis.y * s * 0.86f, axis.x * s * 0.86f);
+    dl->AddTriangleFilled(ImVec2(x + axis.x * s, y + axis.y * s),
+                          ImVec2(base.x + side.x, base.y + side.y), ImVec2(base.x - side.x, base.y - side.y), c);
 }
 
-// The D-pad glyph of the bottom hint: four gold triangles around a small rounded square.
 static void add_dpad(ImDrawList *dl, float cx, float cy, float size, ImU32 fill, ImU32 ink) {
-    add_arrow(dl, cx, cy - size, 0, size * 0.62f, fill);
-    add_arrow(dl, cx + size, cy, 1, size * 0.62f, fill);
-    add_arrow(dl, cx, cy + size, 2, size * 0.62f, fill);
-    add_arrow(dl, cx - size, cy, 3, size * 0.62f, fill);
+    for (int i = 0; i < SAGE_COUNT; i++)
+        add_arrow(dl, cx + kDirection[i].x * size, cy + kDirection[i].y * size, i, size * 0.62f, fill);
     float r = size * 0.42f;
     dl->AddRectFilled(ImVec2(cx - r, cy - r), ImVec2(cx + r, cy + r), fill, r * 0.35f);
     dl->AddRect(ImVec2(cx - r, cy - r), ImVec2(cx + r, cy + r), ink, r * 0.35f, 0, fmaxf(1.0f, size * 0.09f));
@@ -152,10 +132,12 @@ static void add_b_badge(ImDrawList *dl, ImFont *font, float cx, float cy, float 
 }
 
 // ---- the icon atlas: CPU pixels and one Vulkan texture
-enum { SAGE_ATLAS_W = 768, SAGE_ATLAS_H = 576, SAGE_ATLAS_CELL = 192, SAGE_ATLAS_COLS = 4, SAGE_ATLAS_ROWS = 3 };
+enum {
+    SAGE_ATLAS_CELL = 192, SAGE_ATLAS_ROWS = SAGE_READY + 1,
+    SAGE_ATLAS_W = SAGE_ATLAS_CELL * SAGE_COUNT, SAGE_ATLAS_H = SAGE_ATLAS_CELL * SAGE_ATLAS_ROWS
+};
 static const uint32_t kAtlasBytes = (uint32_t)SAGE_ATLAS_W * SAGE_ATLAS_H * 4;
 
-static int g_atlas_bad_logged;
 static uint64_t g_atlas_retry_ns;
 static PlatThread *g_atlas_worker;
 static uint8_t *g_atlas_result;   // the render thread takes ownership only after joining the worker
@@ -165,7 +147,7 @@ static uint8_t *atlas_from_romfs(void) {
     static const char *const tribes[] = {"Rito", "Gerudo", "Goron", "Zora"};
     uint8_t *atlas = (uint8_t *)calloc(1, kAtlasBytes);
     if (!atlas) return nullptr;
-    for (int col = 0; col < SAGE_ATLAS_COLS; col++) {
+    for (int col = 0; col < SAGE_COUNT; col++) {
         for (int row = SAGE_UNLOCKED; row <= SAGE_READY; row++) {
             char path[80];
             snprintf(path, sizeof path, "UI/Tex/Icon/Obj_SageSoul%s_%s.bntx.zs", row == SAGE_READY ? "Plus" : "", tribes[col]);
@@ -212,18 +194,14 @@ static uint8_t *atlas_load_cpu(void) {
         }
     }
     const RtConfig *cfg = rt_config();
-    if (cfg && cfg->profile && cfg->profile[0] && n < 3)
+    if (cfg && cfg->profile && cfg->profile[0])
         snprintf(paths[n++], sizeof paths[0], "%s/sage_wheel/sage_icons_atlas.rgba", cfg->profile);
     for (int i = 0; i < n; i++) {
         uint64_t size = 0;
         uint8_t *data = plat_file_read(paths[i], &size);
         if (!data) continue;
         if (size != kAtlasBytes) {
-            if (!g_atlas_bad_logged) {
-                rt_log("sage: icon atlas %s is %llu bytes, expected %u (768x576 RGBA8); skipping", paths[i],
-                       (unsigned long long)size, kAtlasBytes);
-                g_atlas_bad_logged = 1;
-            }
+            rt_log("sage: icon atlas %s is %llu bytes, expected %u; skipping", paths[i], (unsigned long long)size, kAtlasBytes);
             free(data);
             continue;
         }
@@ -257,9 +235,7 @@ struct Ui {
     ImFont *font;
     float scale, cx, cy;
     float R, r, hub;
-    float screen_w, screen_h;
     bool cjk;
-    bool atlas;
     ImTextureID atlas_tex;
     int flash;                      // the sage whose direction was just pressed, -1 none
     SageSlotState slot[SAGE_COUNT];
@@ -268,7 +244,7 @@ static bool cooling(const SageSlotState &s) { return s.unlocked && s.summoned &&
 
 static int atlas_row(const SageSlotState &s) {
     if (!s.unlocked) return SAGE_LOCKED;
-    return s.summoned && s.ready && !cooling(s) ? SAGE_READY : SAGE_UNLOCKED;
+    return s.ready ? SAGE_READY : SAGE_UNLOCKED;
 }
 
 static const char *status_label(const SageSlotState &s) {
@@ -276,19 +252,6 @@ static const char *status_label(const SageSlotState &s) {
     if (!s.summoned) return menu_text(UI_SAGE_DISMISSED);
     if (cooling(s)) return menu_text(UI_SAGE_COOLDOWN);
     return menu_text(s.ready ? UI_SAGE_READY : UI_SAGE_UNAVAILABLE);
-}
-
-// Full-screen ink veil. The frozen native wheel sits around the screen centre (radius about 0.22 H at y == 0.39 H,
-// inside 1.1 R of the centre) and must not show through the gaps between our wedges or while the wheel fades in, so
-// the middle is darkened in steps until it is effectively opaque; the corners keep the game image faintly visible,
-// as in the mockup.
-static void draw_backdrop(const Ui &u, float veil) {
-    ImDrawList *dl = u.dl;
-    dl->AddRectFilled(ImVec2(0, 0), ImVec2(u.screen_w, u.screen_h), IM_COL32(3, 7, 10, (int)(206.0f * veil + 0.5f)));
-    for (int k = 0; k < 14; k++) {
-        float rr = u.R * (2.10f - 1.05f * (float)k / 13.0f);
-        dl->AddCircleFilled(ImVec2(u.cx, u.cy), rr, col(kInk, 0.14f * veil, 1.0f), 64);
-    }
 }
 
 // The ornament behind the wedges: a faint ring, 72 tick marks that leave the cardinals and diagonals clear, and a
@@ -300,16 +263,15 @@ static void draw_ornament(const Ui &u, float fade) {
     dl->AddCircle(ImVec2(u.cx, u.cy), u.r - 4.0f * sc, col(kGold, 0.12f, fade), 96, fmaxf(1.0f, 1.0f * sc));
     for (int k = 0; k < 72; k++) {
         float deg = (float)k * 5.0f;
-        float off = fabsf(fmodf(deg + 22.5f, 45.0f) - 22.5f);   // distance to the nearest multiple of 45 degrees
-        if (off < 14.0f) continue;
-        float a = deg * (3.14159265358979323846f / 180.0f);
+        if (k % 9 < 3 || k % 9 > 6) continue;   // skip the ticks within 14 degrees of each spoke
+        float a = deg * kDeg;
         float c = cosf(a), s = sinf(a);
         dl->AddLine(ImVec2(u.cx + c * (u.R + 6.0f * sc), u.cy + s * (u.R + 6.0f * sc)),
                     ImVec2(u.cx + c * (u.R + 11.0f * sc), u.cy + s * (u.R + 11.0f * sc)), col(kGold, 0.18f, fade),
                     fmaxf(1.0f, 1.1f * sc));
     }
     for (int k = 0; k < 4; k++) {
-        float a = (45.0f + 90.0f * (float)k) * (3.14159265358979323846f / 180.0f);
+        float a = (45.0f + 90.0f * (float)k) * kDeg;
         float x = u.cx + cosf(a) * (u.R + 6.0f * sc), y = u.cy + sinf(a) * (u.R + 6.0f * sc);
         float r = 4.8f * sc;
         dl->AddQuadFilled(ImVec2(x, y - r), ImVec2(x + r, y), ImVec2(x, y + r), ImVec2(x - r, y), col(kGold, 0.59f, fade));
@@ -341,58 +303,36 @@ static void add_wedge_fill(ImDrawList *dl, float cx, float cy, float r0, float r
     }
 }
 
+// Cover the native wheel immediately. Use a solid centre and two gradient rings with no overlap.
+static void draw_backdrop(const Ui &u) {
+    u.dl->AddRectFilled(ImVec2(0, 0), ImVec2(2 * u.cx, 2 * u.cy), IM_COL32(3, 7, 10, 206));
+    const ImU32 centre = col(kInk, 0.88f, 1), mid = col(kInk, 0.64f, 1);
+    add_wedge_fill(u.dl, u.cx, u.cy, 0, u.R, 0, 2 * IM_PI, centre, centre, 64);
+    add_wedge_fill(u.dl, u.cx, u.cy, u.R, 1.65f * u.R, 0, 2 * IM_PI, centre, mid, 64);
+    add_wedge_fill(u.dl, u.cx, u.cy, 1.65f * u.R, 2.1f * u.R, 0, 2 * IM_PI, mid, col(kInk, 0, 1), 64);
+}
+
 static void add_arc_stroke(ImDrawList *dl, float cx, float cy, float radius, float a0, float a1, ImU32 c, float thickness) {
     if ((c & IM_COL32_A_MASK) == 0) return;
     dl->PathArcTo(ImVec2(cx, cy), radius, a0, a1, 40);
     dl->PathStroke(c, 0, thickness);
 }
 
-// A soft glow around an arc: several strokes of decreasing width and increasing alpha, the cheap ImGui equivalent of
-// a blurred stroke. Drawn before the wedge body so only the part outside the rim shows.
-static void add_glow_arc(ImDrawList *dl, float cx, float cy, float radius, float a0, float a1, Rgb rgb, float strength,
-                         float fade, float width) {
-    static const float kW[5] = {3.6f, 2.8f, 2.1f, 1.5f, 1.0f};
-    static const float kA[5] = {0.07f, 0.11f, 0.17f, 0.26f, 0.40f};
-    for (int k = 0; k < 5; k++)
-        add_arc_stroke(dl, cx, cy, radius, a0, a1, col(rgb, kA[k] * strength, fade), width * kW[k]);
-}
-
-// Vector medallion used when the atlas is missing or failed to upload: an element-tinted disc with the sage's
-// initial, a rim and (for a ready sage) glow rings. Keeps the screen readable without any game-derived texture.
-static void add_fallback_emblem(const Ui &u, int i, int state, float x, float y, float cell, float fade, float pulse) {
-    ImDrawList *dl = u.dl;
+// Reuse the wedge halo and show a localized initial until the emblem is available.
+static void add_fallback_emblem(const Ui &u, int i, int state, float x, float y, float cell, float fade) {
+    const bool locked = state == SAGE_LOCKED;
     const Rgb colour = kSages[i].colour;
-    const float rad = cell * 0.30f;
-    const float ring_w = fmaxf(1.2f, cell * 0.016f);
-    if (state == SAGE_READY) {
-        float pa = 0.85f + 0.15f * pulse;
-        dl->AddCircleFilled(ImVec2(x, y), rad * 1.30f, col(mix(kGoldBright, colour, 0.30f), 0.10f * pa, fade), 48);
-        dl->AddCircleFilled(ImVec2(x, y), rad * 1.14f, col(mix(kGoldBright, colour, 0.30f), 0.18f * pa, fade), 48);
-    }
-    Rgb inner, rim;
-    if (state == SAGE_LOCKED) {
-        inner = kLockedOut;
-        rim = kSlateText;
-    } else if (state == SAGE_UNLOCKED) {
-        inner = mix(kInk, colour, 0.22f);
-        rim = mix(colour, kCream, 0.34f);
-    } else {
-        inner = mix(kInk, colour, 0.42f);
-        rim = kGoldBright;
-    }
-    dl->AddCircleFilled(ImVec2(x, y), rad, col(inner, 0.96f, fade), 48);
-    dl->AddCircle(ImVec2(x, y), rad, col(rim, state == SAGE_LOCKED ? 0.55f : 0.90f, fade), 48, ring_w);
-    dl->AddCircle(ImVec2(x, y), rad * 0.74f, col(rim, 0.30f, fade), 40, fmaxf(1.0f, cell * 0.008f));
-    if (state == SAGE_READY) {
-        float halo = 0.55f + 0.35f * pulse;
-        dl->AddCircle(ImVec2(x, y), rad * 1.18f, col(kGoldBright, halo, fade), 56, fmaxf(1.0f, cell * 0.011f));
-    }
+    const Rgb fill = locked ? kLockedOut : mix(kInk, colour, state == SAGE_READY ? 0.42f : 0.22f);
+    const Rgb rim = locked ? kSlateText : mix(colour, kCream, 0.34f);
+    const float radius = cell * 0.30f;
+    u.dl->AddCircleFilled(ImVec2(x, y), radius, col(fill, 0.96f, fade), 48);
+    u.dl->AddCircle(ImVec2(x, y), radius, col(rim, 0.9f, fade), 48, fmaxf(1.2f, cell * 0.016f));
     const char *txt = menu_text(kSages[i].name);
-    const char *end = txt + utf8_len(txt);
+    const char *end = txt + ImTextCountUtf8BytesFromChar(txt, nullptr);
     float fs = cell * 0.44f;
     ImVec2 sz = u.font->CalcTextSizeA(fs, FLT_MAX, 0.0f, txt, end);
     ImU32 tc = state == SAGE_LOCKED ? col(kSlateText, 0.95f, fade) : col(kCream, 0.96f, fade);
-    dl->AddText(u.font, fs, ImVec2(x - sz.x * 0.5f, y - sz.y * 0.5f), tc, txt, end);
+    u.dl->AddText(u.font, fs, ImVec2(x - sz.x * 0.5f, y - sz.y * 0.5f), tc, txt, end);
 }
 
 // One wedge: glow, radial fill, rims and ornament arcs, halo rings and the atlas cell (or the vector medallion).
@@ -403,51 +343,42 @@ static void draw_wedge(const Ui &u, int i, float fade, float pulse, bool compact
     const int state = atlas_row(slot);
     const bool on_cooldown = cooling(slot);
     const Rgb colour = kSages[i].colour;
-    const float mid = kDirAngle[i] * (3.14159265358979323846f / 180.0f);
-    const float half = 41.0f * (3.14159265358979323846f / 180.0f);   // 82 degree span, 4 degree gap each side
+    const float mid = (i - 1) * (IM_PI / 2);
+    const float half = 41.0f * kDeg;   // 82 degree span, 4 degree gap each side
     const float a0 = mid - half, a1 = mid + half;
 
-    Rgb c_in, c_out, rim;
-    float fill_a, rim_a, outer_w;
+    struct WedgeStyle {
+        Rgb inner, outer, rim;
+        float fill_alpha, rim_alpha;
+    };
+    WedgeStyle style;
     if (state == SAGE_LOCKED) {
-        c_in = kLockedIn;
-        c_out = kLockedOut;
-        fill_a = 0.91f;
-        rim = mix(kSlate, kDarkRim, 0.25f);
-        rim_a = 0.59f;
-        outer_w = 2.0f * sc;
+        style = {kLockedIn, kLockedOut, mix(kSlate, kDarkRim, 0.25f), 0.91f, 0.59f};
     } else if (state == SAGE_UNLOCKED) {
-        c_in = mix(kInk, colour, 0.08f);
-        c_out = mix(kInk, colour, 0.28f);
-        fill_a = 0.89f;
-        rim = mix(colour, kCream, 0.34f);
-        rim_a = 0.75f;
-        outer_w = 2.0f * sc;
+        style = {mix(kInk, colour, 0.08f), mix(kInk, colour, 0.28f), mix(colour, kCream, 0.34f), 0.89f, 0.75f};
     } else {
-        c_in = mix(kInk, colour, 0.36f);
-        c_out = mix(colour, kInk, 0.08f);
-        fill_a = 0.96f;
-        rim = kGoldBright;
-        rim_a = 0.80f + 0.20f * pulse;
-        outer_w = 3.2f * sc;
+        style = {mix(kInk, colour, 0.36f), mix(colour, kInk, 0.08f), kGoldBright, 0.96f, 0.80f + 0.20f * pulse};
     }
+    const float outer_w = (state == SAGE_READY ? 3.2f : 2.0f) * sc;
     const bool casting = u.flash == i && state == SAGE_READY;
 
     if (state == SAGE_READY) {
         Rgb glow = casting ? kGoldBright : mix(kGoldBright, colour, 0.30f);
         float strength = casting ? 1.0f : 0.85f + 0.15f * pulse;
-        add_glow_arc(dl, u.cx, u.cy, u.R + 2.0f * sc, a0, a1, glow, strength, fade, 9.0f * sc);
-        add_arc_stroke(dl, u.cx, u.cy, u.r + 3.0f * sc, a0 + 2.0f * (3.14159265358979323846f / 180.0f),
-                       a1 - 2.0f * (3.14159265358979323846f / 180.0f),
+        // Fade the halo outwards from the rim in one pass.
+        add_wedge_fill(dl, u.cx, u.cy, u.R, u.R + 18 * sc, a0, a1,
+                       col(glow, 0.75f * strength, fade), col(glow, 0, fade), 32);
+        add_arc_stroke(dl, u.cx, u.cy, u.r + 3.0f * sc, a0 + 2.0f * kDeg, a1 - 2.0f * kDeg,
                        col(mix(kGoldBright, colour, 0.30f), 0.59f * strength, fade), 4.0f * sc);
     }
 
-    add_wedge_fill(dl, u.cx, u.cy, u.r, u.R, a0, a1, col(c_in, fill_a, fade), col(c_out, fill_a, fade), 32);
+    add_wedge_fill(dl, u.cx, u.cy, u.r, u.R, a0, a1,
+                   col(style.inner, style.fill_alpha, fade), col(style.outer, style.fill_alpha, fade), 32);
     if (on_cooldown) {
         // The dark sector shrinks clockwise, revealing the element colour. Its outer arc is also visible
         // on the small Map-slot badge, where there is no room for a numeric timer.
-        const float edge = a1 - (a1 - a0) * clamp01(slot.remaining_fraction);
-        rim = mix(kCooldownOut, kCooldownEdge, 0.42f);
+        const float edge = a1 - (a1 - a0) * ImSaturate(slot.remaining_fraction);
+        style.rim = mix(kCooldownOut, kCooldownEdge, 0.42f);
         if (edge < a1) {
             add_wedge_fill(dl, u.cx, u.cy, u.r, u.R, edge, a1, col(kCooldownIn, 1, fade), col(kCooldownOut, 1, fade), 32);
             const float width = (compact ? 13.0f : 7.0f) * sc;
@@ -457,16 +388,18 @@ static void draw_wedge(const Ui &u, int i, float fade, float pulse, bool compact
     if (casting) {
         // A little gold lift over the fill so the cast direction reads brighter without leaving its state.
         add_wedge_fill(dl, u.cx, u.cy, u.r, u.R, a0, a1, col(kGoldBright, 0.05f, fade), col(kGoldBright, 0.08f, fade), 32);
-        rim_a = fmaxf(rim_a, 0.95f);
+        style.rim_alpha = fmaxf(style.rim_alpha, 0.95f);
     }
 
     // Rims: outer arc, the two radial edges, the inner arc, and the fine ornament arc just inside the outer one.
-    add_arc_stroke(dl, u.cx, u.cy, u.R, a0, a1, col(rim, rim_a, fade), outer_w);
-    dl->AddLine(ImVec2(u.cx + cosf(a0) * u.r, u.cy + sinf(a0) * u.r), ImVec2(u.cx + cosf(a0) * u.R, u.cy + sinf(a0) * u.R),
-                col(rim, rim_a, fade), outer_w);
-    dl->AddLine(ImVec2(u.cx + cosf(a1) * u.r, u.cy + sinf(a1) * u.r), ImVec2(u.cx + cosf(a1) * u.R, u.cy + sinf(a1) * u.R),
-                col(rim, rim_a, fade), outer_w);
-    add_arc_stroke(dl, u.cx, u.cy, u.r, a0, a1, col(rim, rim_a * 0.55f, fade), 1.6f * sc);
+    const ImU32 outline = col(style.rim, style.rim_alpha, fade);
+    add_arc_stroke(dl, u.cx, u.cy, u.R, a0, a1, outline, outer_w);
+    for (float angle : {a0, a1}) {
+        const float x = cosf(angle), y = sinf(angle);
+        dl->AddLine(ImVec2(u.cx + x * u.r, u.cy + y * u.r), ImVec2(u.cx + x * u.R, u.cy + y * u.R),
+                    outline, outer_w);
+    }
+    add_arc_stroke(dl, u.cx, u.cy, u.r, a0, a1, col(style.rim, style.rim_alpha * 0.55f, fade), 1.6f * sc);
     if (!on_cooldown)
         add_arc_stroke(dl, u.cx, u.cy, u.R - 7.0f * sc, a0, a1, col(state == SAGE_LOCKED ? kSlate : kGold,
                                                                    state == SAGE_READY ? 0.51f : 0.24f, fade),
@@ -475,8 +408,8 @@ static void draw_wedge(const Ui &u, int i, float fade, float pulse, bool compact
 
     // Halo rings and the icon cell at the middle of the wedge radius.
     const float icon_radius = compact ? u.R * 0.58f : (u.R + u.r) * 0.5f - 7.0f * sc;
-    const float ix = u.cx + cosf(mid) * icon_radius;
-    const float cy = u.cy + sinf(mid) * icon_radius;
+    const float ix = u.cx + kDirection[i].x * icon_radius;
+    const float cy = u.cy + kDirection[i].y * icon_radius;
     const bool timer = on_cooldown && !compact;
     const float iy = cy - (timer ? 22.0f * sc : 0.0f);
     float cell = (state == SAGE_READY ? 198.0f : 170.0f) * sc;
@@ -488,16 +421,16 @@ static void draw_wedge(const Ui &u, int i, float fade, float pulse, bool compact
         dl->AddCircle(ImVec2(ix, iy), hr + 6.0f * sc, col(colour, 0.35f, fade), 64, fmaxf(1.0f, 1.2f * sc));
         cell *= 1.0f + 0.02f * pulse;   // the emblem breathes 1.00 -> 1.02
     }
-    if (u.atlas && u.atlas_tex) {
-        const float u0 = (float)i / (float)SAGE_ATLAS_COLS;
+    if (u.atlas_tex) {
+        const float u0 = (float)i / (float)SAGE_COUNT;
         const float v0 = (float)state / (float)SAGE_ATLAS_ROWS;
         const ImVec2 uv_min(u0, v0);
-        const ImVec2 uv_max(u0 + 1.0f / (float)SAGE_ATLAS_COLS, v0 + 1.0f / (float)SAGE_ATLAS_ROWS);
+        const ImVec2 uv_max(u0 + 1.0f / (float)SAGE_COUNT, v0 + 1.0f / (float)SAGE_ATLAS_ROWS);
         const float half_cell = cell * 0.5f;
         dl->AddImage(u.atlas_tex, ImVec2(ix - half_cell, iy - half_cell), ImVec2(ix + half_cell, iy + half_cell), uv_min,
                      uv_max, IM_COL32(255, 255, 255, (int)(255.0f * fade + 0.5f)));
     } else {
-        add_fallback_emblem(u, i, state, ix, iy, cell, fade, pulse);
+        add_fallback_emblem(u, i, state, ix, iy, cell, fade);
     }
     if (timer) {
         char seconds[24];
@@ -518,47 +451,33 @@ static void draw_hub(const Ui &u, float fade) {
 
     const bool target = u.flash >= 0 && u.flash < SAGE_COUNT;
     const int state = target ? atlas_row(u.slot[u.flash]) : -1;
-    const bool locked = target && state == SAGE_LOCKED;
+    const bool locked = state == SAGE_LOCKED;
     const Rgb colour = target ? (locked ? kSlate : kSages[u.flash].colour) : kGold;
 
-    const char *tag, *name, *title;
-    float tag_fs, tag_tr, name_fs, name_tr, title_fs, title_tr;
-    Rgb name_rgb, title_rgb;
+    // Each size and spacing pair is in 1080p pixels. The longer localized titles shrink to the hub width.
+    struct TextStyle { float size, spacing; };
+    const TextStyle tag_style = u.cjk ? TextStyle{15, 2.4f} : TextStyle{12, 2.8f};
+    TextStyle name_style = u.cjk ? TextStyle{32, 3} : TextStyle{20, 0.4f};
+    TextStyle title_style = u.cjk ? TextStyle{17.4f, 2.64f} : TextStyle{13, 2.2f};
+    const char *tag = menu_text(UI_SAGE_TITLE);
+    UiTextId name = UI_SAGE_CHOOSE, title = UI_SAGE_HINT;
     if (target) {
         tag = state == SAGE_READY ? menu_text(UI_SAGE_SELECTED) : status_label(u.slot[u.flash]);
-        name = menu_text(kSages[u.flash].name);
-        if (locked) {
-            title = menu_text(UI_SAGE_NO_VOW);
-            title_fs = (u.cjk ? 13.5f : 13.0f) * sc;
-            title_tr = (u.cjk ? 0.8f : 0.4f) * sc;
-        } else {
-            title = menu_text(kSages[u.flash].title);
-            title_fs = (u.cjk ? 17.4f : 14.0f) * sc;
-            title_tr = (u.cjk ? 2.64f : 1.6f) * sc;
-        }
-        name_fs = (u.cjk ? 39.6f : 34.0f) * sc;
-        name_tr = (u.cjk ? 3.6f : 1.2f) * sc;
-        name_rgb = locked ? kSlateText : kCream;
-        title_rgb = locked ? kSlateText : mix(kGold, kCream, 0.45f);
-    } else {
-        tag = menu_text(UI_SAGE_TITLE);
-        name = menu_text(UI_SAGE_CHOOSE);
-        title = menu_text(UI_SAGE_HINT);
-        name_fs = (u.cjk ? 32.0f : 20.0f) * sc;
-        name_tr = (u.cjk ? 3.0f : 0.4f) * sc;
-        title_fs = (u.cjk ? 17.4f : 13.0f) * sc;
-        title_tr = (u.cjk ? 2.64f : 2.2f) * sc;
-        name_rgb = kCream;
-        title_rgb = mix(kGold, kCream, 0.45f);
+        name = kSages[u.flash].name;
+        title = locked ? UI_SAGE_NO_VOW : kSages[u.flash].title;
+        name_style = u.cjk ? TextStyle{39.6f, 3.6f} : TextStyle{34, 1.2f};
+        if (locked) title_style = u.cjk ? TextStyle{13.5f, 0.8f} : TextStyle{13, 0.4f};
+        else if (!u.cjk) title_style = {14, 1.6f};
     }
-    tag_fs = (u.cjk ? 15.0f : 12.0f) * sc;
-    tag_tr = (u.cjk ? 2.4f : 2.8f) * sc;
-
-    tracked_centered(dl, u.font, tag_fs, hx, hy - 69.6f * sc, tag, col(locked ? kSlateText : kGoldBright, 0.92f, fade), tag_tr, 144 * sc);
+    auto line = [&](const char *text, TextStyle style, float y, float width, Rgb rgb, float alpha) {
+        tracked_centered(dl, u.font, style.size * sc, hx, hy + y * sc, text,
+                         col(locked ? kSlateText : rgb, alpha, fade), style.spacing * sc, width * sc);
+    };
+    line(tag, tag_style, -69.6f, 144, kGoldBright, 0.92f);
     dl->AddLine(ImVec2(hx - 31.2f * sc, hy - 40.8f * sc), ImVec2(hx + 31.2f * sc, hy - 40.8f * sc),
                 col(colour, locked ? 0.5f : 0.75f, fade), fmaxf(1.0f, 1.68f * sc));
-    tracked_centered(dl, u.font, name_fs, hx, hy - 32.4f * sc, name, col(name_rgb, 1.0f, fade), name_tr, 186 * sc);
-    tracked_centered(dl, u.font, title_fs, hx, hy + 26.4f * sc, title, col(title_rgb, 0.92f, fade), title_tr, 166 * sc);
+    line(menu_text(name), name_style, -32.4f, 186, kCream, 1.0f);
+    line(menu_text(title), title_style, 26.4f, 166, mix(kGold, kCream, 0.45f), 0.92f);
     for (int i = 0; i < SAGE_COUNT; i++) {
         float x = hx + ((float)i - 1.5f) * 15.6f * sc;
         float r = 3.12f * sc;
@@ -573,16 +492,14 @@ static void draw_captions(const Ui &u, float fade) {
     const float sc = u.scale;
     const float sub_fs = (u.cjk ? 23.0f : 21.0f) * sc, sub_tr = (u.cjk ? 1.8f : 0.5f) * sc;
     const float arrow_s = 9.0f * sc, gap = 10.8f * sc;
-    const float deg = 3.14159265358979323846f / 180.0f;
     for (int i = 0; i < SAGE_COUNT; i++) {
         const SageSlotState &slot = u.slot[i];
         const bool locked = !slot.unlocked;
         const Rgb colour = kSages[i].colour;
         const char *name = menu_text(kSages[i].name);
         const char *status = status_label(slot);
-        const float a = kDirAngle[i] * deg;
         const float r_cap = u.R + ((i == 0 || i == 2) ? 55.0f : 91.0f) * sc;
-        const float cxp = u.cx + cosf(a) * r_cap, cyp = u.cy + sinf(a) * r_cap;
+        const float cxp = u.cx + kDirection[i].x * r_cap, cyp = u.cy + kDirection[i].y * r_cap;
         const float width = tracked_width(u.font, 34.8f * sc, name, 2.4f * sc);
         const float fit = fminf(1.0f, 138 * sc / width);
         const float name_fs = 34.8f * sc * fit, name_tr = 2.4f * sc * fit;
@@ -591,7 +508,7 @@ static void draw_captions(const Ui &u, float fade) {
         const ImU32 name_col = col(locked ? kSlateText : kTextBright, 1.0f, fade);
         Rgb status_colour = kSlateText;
         if (cooling(slot)) status_colour = kCooldownText;
-        if (atlas_row(slot) == SAGE_READY) status_colour = mix(colour, kCream, 0.48f);
+        if (slot.ready) status_colour = mix(colour, kCream, 0.48f);
         const ImU32 arrow_col = col(locked ? kSlate : colour, 0.94f, fade);
         const float x0 = cxp - total * 0.5f;
         add_arrow(dl, x0 + arrow_s, cyp - 17.0f * sc, i, arrow_s, arrow_col);
@@ -646,7 +563,7 @@ static void draw_prompts(const Ui &u, float scale, float fade) {
 
 // The 1.4.3 wheel sits 90 pixels above centre at 1080p. Selection moves the Map icon another seven pixels
 // towards the upper left. Match the game picture rectangle even in a letterboxed or high-DPI window.
-static void draw_badge(Ui u, const MenuTarget *t, bool selected) {
+static void draw_badge(Ui &u, const MenuTarget *t, bool selected) {
     int rect[4];
     gfx_fit_rect(t->image_w, t->image_h, t->width, t->height, rect);
     const float sy = rect[3] / 1080.0f;
@@ -676,7 +593,6 @@ extern "C" void sage_wheel_frame(const MenuTarget *t) {
     const bool expanded = sage_covenant_ui_active();
     const int badge = sage_covenant_badge_visible();
     if (!expanded && !badge) return;
-    const float scale = fminf(t->height / 1080.0f, t->width / 1100.0f);
 
     // File access and ASTC decoding run off the render thread. Missing icons fall back until a backend reset.
     const bool loaded = g_atlas_worker && plat_thread_join_ns(g_atlas_worker, 0);
@@ -687,46 +603,36 @@ extern "C" void sage_wheel_frame(const MenuTarget *t) {
         free(g_atlas_result);
         g_atlas_result = nullptr;
     } else if (!atlas && !g_atlas_worker && plat_now_ns() >= g_atlas_retry_ns) {
-        g_atlas_retry_ns = UINT64_MAX;
         g_atlas_worker = plat_thread_new(atlas_load_worker, nullptr, "sage icons");
+        g_atlas_retry_ns = g_atlas_worker ? UINT64_MAX : plat_now_ns() + 5000000000ull;
     }
-
-    // Opening: 120 ms ease-out scale 0.94 -> 1.0 and alpha 0 -> 1; the captions, hub, title and hints follow 40 ms
-    // later. The ink veil is at full strength from the first frame so the native wheel underneath never shows during
-    // the wheel's fade-in.
-    const float secs = sage_covenant_ui_seconds();
-    const float open = ease_out_cubic(secs / 0.12f);
-    const float cap = ease_out_cubic((secs - 0.04f) / 0.12f);
-    const float veil = 1.0f;
-    const float pulse = 0.5f + 0.5f * sinf(secs * (2.0f * 3.14159265358979323846f * 0.85f));   // ready pulse: 0.85 Hz
-    const float sc = scale * (0.94f + 0.06f * open);
 
     Ui u = {};
     u.dl = ImGui::GetForegroundDrawList();
     u.font = ImGui::GetFont();
-    u.scale = sc;
-    u.cx = (float)t->width * 0.5f;
-    u.cy = (float)t->height * 0.5f;
-    u.R = 330.0f * sc;
-    u.r = 138.0f * sc;
-    u.hub = 110.0f * sc;
-    u.screen_w = (float)t->width;
-    u.screen_h = (float)t->height;
+    u.cx = t->width * 0.5f;
+    u.cy = t->height * 0.5f;
+    u.atlas_tex = atlas;
     const char *lang = menu_text_lang();
     u.cjk = !strcmp(lang, "zh-Hans") || !strcmp(lang, "ja") || !strcmp(lang, "ko");
-    u.atlas = atlas != 0;
-    u.atlas_tex = atlas;
-    const int dir = sage_covenant_ui_dir();
-    u.flash = dir >= SAGE_DIR_UP && dir <= SAGE_DIR_LEFT ? dir - 1 : -1;
     sage_covenant_slots(u.slot);
-    // Smooth arcs and fills for the whole frame (the perf overlay and toasts drawn after share this list).
-    u.dl->Flags |= ImDrawListFlags_AntiAliasedLines | ImDrawListFlags_AntiAliasedFill;
     if (!expanded) {
         draw_badge(u, t, badge == 2);
         return;
     }
 
-    draw_backdrop(u, veil);
+    // The captions, hub, title and hints follow the opening by 40 ms.
+    const float secs = sage_covenant_ui_seconds();
+    const float open = ease_out_cubic(secs / 0.12f);
+    const float cap = ease_out_cubic((secs - 0.04f) / 0.12f);
+    const float pulse = 0.5f + 0.5f * sinf(secs * (2 * IM_PI * 0.85f));
+    const float scale = fminf(t->height / 1080.0f, t->width / 1100.0f);
+    u.scale = scale * (0.94f + 0.06f * open);
+    u.R = 330.0f * u.scale;
+    u.r = 138.0f * u.scale;
+    u.hub = 110.0f * u.scale;
+    u.flash = sage_covenant_ui_dir() - 1;   // SAGE_DIR_NONE maps to -1
+    draw_backdrop(u);
     draw_ornament(u, open);
     for (int i = 0; i < SAGE_COUNT; i++) draw_wedge(u, i, open, pulse, false);
     draw_hub(u, cap);

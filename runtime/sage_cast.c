@@ -54,10 +54,6 @@ static uint64_t manager_actor(uint64_t mgr, int dir) {
     return avatar(mgr + 0x168 + records[dir - 1] * 0x120, dir - 1);
 }
 
-uint64_t sage_actor(int dir) {
-    return manager_actor(sage_manager(), dir);
-}
-
 // Mirror main+0x634330 on the render thread, where calling the guest would be unsafe. The native recharge
 // meter (main+0x1f98838) divides remaining ticks by the original duration. Both are in 30 Hz game time.
 void sage_cast_status(SageSlotState slots[SAGE_COUNT]) {
@@ -82,10 +78,6 @@ void sage_cast_status(SageSlotState slots[SAGE_COUNT]) {
     }
 }
 
-uint64_t sage_client(int dir, uint64_t *sender) {
-    return sage_client_from_manager(sage_manager(), dir, sender);
-}
-
 uint64_t sage_client_from_manager(uint64_t manager, int dir, uint64_t *sender) {
     uint64_t actor = manager_actor(manager, dir);
     if (!actor) return 0;
@@ -99,7 +91,7 @@ uint64_t sage_client_from_manager(uint64_t manager, int dir, uint64_t *sender) {
         uint64_t client = clients + i * CLIENT_SIZE;
         if (LD64(client + 8) == actor && LD32(client + 0x34) == DO_SAGE_AWAKE &&
             named(LD64(client + 0x28), "SageSkillAwake")) {
-            if (sender) *sender = component;
+            *sender = component;
             return client;
         }
     }
@@ -151,22 +143,33 @@ int sage_send_action(void *cpu, uint64_t receiver, uint64_t target, unsigned act
     return sent;
 }
 
-// A queued message can still be declined by the avatar. Observe the native activation flag for up to two seconds.
+// A distant avatar can take several seconds to respond. Observe only, never resend the action.
 static const char *const names[] = {"", "Tulin", "Riju", "Yunobo", "Sidon"};
-static uint64_t pending_until[SAGE_COUNT + 1];
+static uint64_t requested_at[SAGE_COUNT + 1];
+static uint64_t next_wind_check;
 
 void sage_cast_poll(void) {
     for (int dir = 1; dir <= SAGE_COUNT; dir++) {
-        if (!pending_until[dir]) continue;
-        uint64_t mgr = scene_component(22);
-        int active = readable(mgr, 0x10d4) && (LD32(mgr + 0x10d0) & (1u << types[dir]));
+        if (!requested_at[dir]) continue;
+        uint64_t now = plat_now_ms();
+        uint64_t elapsed = now - requested_at[dir];
+        // Limit the extended Tulin check to one per 30 Hz game tick.
+        if (dir == SAGE_DIR_UP && elapsed >= 2000) {
+            if (now < next_wind_check) continue;
+            next_wind_check = now + 33;
+        }
+        int active;
         if (dir == SAGE_DIR_LEFT) {
             uint64_t receiver = player_receiver();
             active = receiver && sage_water_active(LD64(receiver + 0x18));
+        } else {
+            uint64_t mgr = sage_manager();
+            active = mgr && (LD32(mgr + 0x10d0) & (1u << types[dir]));
         }
-        if (!active && plat_now_ms() < pending_until[dir]) continue;
-        rt_log("sage: %s activation %s", names[dir], active ? "observed" : "not observed within 2 s");
-        pending_until[dir] = 0;
+        if (!active && elapsed < (dir == SAGE_DIR_UP ? 15000 : 2000)) continue;
+        rt_log("sage: %s activation %s after %llu ms", names[dir], active ? "observed" : "not observed",
+               (unsigned long long)elapsed);
+        requested_at[dir] = 0;
     }
 }
 
@@ -189,6 +192,6 @@ void sage_cast(void *cpu, int dir) {
     int sent = receiver && sage_send_action(cpu, receiver, target, DO_SAGE_AWAKE);
     if (sent && dir == SAGE_DIR_DOWN) sage_fire_begin(cpu, receiver, target);
     if (sent && dir == SAGE_DIR_LEFT) sage_water_request(LD64(receiver + 0x18));
-    if (sent) pending_until[dir] = plat_now_ms() + 2000;
+    if (sent) requested_at[dir] = plat_now_ms();
     rt_log("sage: %s SageSkillAwake message %s", names[dir], sent ? "queued" : "rejected");
 }
