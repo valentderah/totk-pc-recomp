@@ -124,8 +124,9 @@ void vk_crumbs_report(void);         // logs the two codes and what they name
 // VK_AMD_buffer_marker the GPU writes the number of the last mark it started (TOP_OF_PIPE, before vkCmdBeginRendering
 // or the dispatch) and of the last it finished (BOTTOM_OF_PIPE, after vkCmdEndRendering or the dispatch) into the
 // breadcrumb buffer; with VK_NV_device_diagnostic_checkpoints the same two points are checkpoints, read with
-// vkGetQueueCheckpointData(2)NV after the loss. TOTK_PASS_CRUMBS: unset, AMD buffer marks only; 1, also NVIDIA
-// checkpoints (the extension is enabled at device creation); 0, none.
+// vkGetQueueCheckpointData(2)NV after the loss. Without a marker on the driver the ring is filled host-side only and
+// the loss report names the last fully recorded pass. TOTK_PASS_CRUMBS: unset, AMD buffer marks, host-side recording
+// elsewhere; 1, also NVIDIA checkpoints (the extension is enabled at device creation); 0, none.
 #define VK_PASS_MARKS 4096   // power of two
 enum { VK_MARK_PASS = 1, VK_MARK_DISPATCH };
 typedef struct {
@@ -144,7 +145,8 @@ extern int vk_pass_marks_on;
 // vk_device.c create_device, before vkCreateDevice: 1 when TOTK_PASS_CRUMBS asks for NVIDIA checkpoints.
 int vk_pass_marks_want_nv(void);
 // The next mark: records its start into cb (through the recorder thread when it owns cb) and returns its ring record,
-// id, kind and fence set, for the caller to fill. NULL when pass marks are off. Replay thread only.
+// id, kind and fence set, for the caller to fill. NULL when pass marks are off. Without a GPU marker on the driver
+// the record is filled host-side only and cb gets no commands. Replay thread only.
 VkPassMark *vk_pass_mark_begin(VkCommandBuffer cb, int kind, uint64_t fence);
 void vk_pass_mark_end(VkCommandBuffer cb, const VkPassMark *m);   // records the end of mark m into cb
 // The recorder thread's side of both (vk_rec.c): the marker and checkpoint commands themselves.

@@ -112,6 +112,7 @@ TESTS = {
     'ach_icon_check':           ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the achievement icon BNTX bounds checks'),
     'msbt_names_check':         ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the MSBT name offset bounds checks'),
     'submit_oom_check':         ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the submit retry memory request'),
+    'pass_marks_host_check':    ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the host-side pass marks for drivers without a GPU marker'),
     'loadwin_pace':             ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the loading window into a harness'),
     'pgo_test':                 ('.venv', None, [], ''),
     'patches_v110_check':       ('.venv', 'cc', [], 'compiles synthetic patch contracts for comparison with Unicorn'),
