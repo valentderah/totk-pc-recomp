@@ -2799,7 +2799,11 @@ static uint32_t feedback_written(VkExec *ex, const VkPipeState *s, uint32_t fbl)
 // single-pass local copy of the index buffer, never re-reading live guest memory), and compute each run's overlap DAG
 // longest-path layer (vk_feedback_split.h). Non-overlapping interleaved pieces share a layer, so a mesh that needed
 // ~1,500 barriers in draw order typically drops to 2-8 layers with a single shared cache across replay workers.
-enum { FBS_SETS = 256, FBS_WAYS = 4, FBS_MAX_VRAM = 16u << 20, FBS_STACK_ENDS = 64 };
+// Boxes alone are far too coarse for ground and rock, which the same shaders draw: neighbouring patches share an edge
+// and their boxes meet, so every sky island paid for hundreds of layers without an overlap. TOTK_FEEDBACK_SPLIT_EXACT
+// asks whether the surfaces of two pieces with meeting boxes lie on each other (fbs_runs_overlap).
+enum { FBS_BATCHED = 1, FBS_EXACT = 2, FBS_BOTH_SIDES = 4 };   // FbsEnt.batched
+enum { FBS_SETS = 256, FBS_WAYS = 8, FBS_MAX_VRAM = 16u << 20, FBS_STACK_ENDS = 64 };
 
 typedef struct {
     uint64_t ibuf, vb_addr, vb_size, vb_lo, vb_len, pool_gen;
@@ -2896,9 +2900,10 @@ static int fbs_evict_vram_locked(size_t need, FbsDead *dead, int *ndead, int max
 
 // Computes per-run 3D AABBs strictly from the local index copy sc->ix[] (guaranteed within [min_v, max_v]).
 // Never re-reads live guest index memory. Returns 0 when attribute 0 cannot be safely read from a CPU-imported pool.
+// exact: also keeps the triangles' corners and normals for the surface test (sc->tri_pos, tri_nrm, grown by the caller).
 static int fbs_run_boxes_bv(const VkExec *ex, const VkExecDraw *D, FbsScratch *sc, uint32_t nruns, int32_t base_vertex,
-                            int64_t min_v, int64_t max_v, float all[6], float *ext, uint32_t ep, uint64_t *vb_lo,
-                            uint64_t *vb_len, uint32_t *vb_gen, int *vb_tracked) {
+                            int64_t min_v, int64_t max_v, int exact, float all[6], float *ext, uint32_t ep,
+                            uint64_t *vb_lo, uint64_t *vb_len, uint32_t *vb_gen, int *vb_tracked) {
     const VkPipeState *s = &D->B.st;
     va_st va;
     memcpy(&va, &s->vattr[0], sizeof va);
@@ -2934,6 +2939,7 @@ static int fbs_run_boxes_bv(const VkExec *ex, const VkExecDraw *D, FbsScratch *s
             int64_t vi = (int64_t)ix[i] + base_vertex;
             float p[3];
             if (!fbs_decode_pos3(base_ptr + (uint64_t)vi * stride, va.fmt, p)) return 0;
+            if (exact) memcpy(sc->tri_pos[i / 3][i % 3], p, sizeof p);
             for (int c = 0; c < 3; c++) {
                 if (p[c] < b[c]) b[c] = p[c];
                 if (p[c] > b[3 + c]) b[3 + c] = p[c];
@@ -2944,6 +2950,8 @@ static int fbs_run_boxes_bv(const VkExec *ex, const VkExecDraw *D, FbsScratch *s
             if (b[3 + c] > all[3 + c]) all[3 + c] = b[3 + c];
         }
     }
+    for (uint32_t t = 0; exact && t < ntri; t++)
+        fbs_normal((const float (*)[3])sc->tri_pos[t], sc->tri_nrm[t]);
     *ext = fmaxf(all[3] - all[0], fmaxf(all[4] - all[1], all[5] - all[2]));
     *vb_lo = lo, *vb_len = len, *vb_gen = gen, *vb_tracked = tracked;
     return 1;
@@ -2957,6 +2965,16 @@ static int feedback_split_mode(void) {
                mode == 2 ? "on in the B blocks (TOTK_AB)" : mode ? "on" : "off");
     }
     return mode;
+}
+
+static int feedback_split_exact(void) {
+    static int mode = -1;
+    if (mode < 0) {
+        mode = rt_knob("FEEDBACK_SPLIT_EXACT", "1");
+        rt_log("vk_exec: G-buffer decal split by %s (TOTK_FEEDBACK_SPLIT_EXACT)",
+               mode == 2 ? "surface in the B blocks (TOTK_AB)" : mode ? "surface" : "bounding box");
+    }
+    return RT_KNOB_ON(mode);
 }
 
 // Records an indexed triangle-list draw whose fragment shader samples a colour target it writes with depth writes off
@@ -2979,6 +2997,8 @@ static int feedback_split(VkExec *ex, const p_draw_idx *d, const VkMemSpan *ib_s
                        (df == NVN_DEPTH_FUNC_LESS || df == NVN_DEPTH_FUNC_EQUAL || df == NVN_DEPTH_FUNC_LEQUAL);
     va_st va;
     memcpy(&va, &D->B.st.vattr[0], sizeof va);
+    if (batched && fbs_pos_float(va.fmt) && feedback_split_exact())
+        batched |= FBS_EXACT | (D->B.st.poly.cull == NVN_FACE_NONE ? FBS_BOTH_SIDES : 0);
     uint32_t vb_stride = va.stream < 16 && !D->B.st.vstream[va.stream].divisor ? D->B.st.vstream[va.stream].stride : 0;
     uint64_t vb_addr = va.fmt && va.stream < 16 && vb_stride ? ex->vbuf[va.stream].address : 0;
     uint64_t vb_size = vb_addr ? (uint64_t)ex->vbuf[va.stream].size : 0;
@@ -3086,11 +3106,14 @@ static int feedback_split(VkExec *ex, const p_draw_idx *d, const VkMemSpan *ib_s
             nlayers = 1;
         } else if (batched) {
             float all[6], ext = 0.0f;
-            if (fbs_run_boxes_bv(ex, D, sc, nruns, d->base_vertex, min_v, max_v, all, &ext, ep, &vb_lo, &vb_len,
-                                 &vb_gen, &vb_tracked)) {
+            int exact = (batched & FBS_EXACT) && fbs_ensure_tris(sc, ntri);   // out of memory: the boxes decide
+            if (fbs_run_boxes_bv(ex, D, sc, nruns, d->base_vertex, min_v, max_v, exact, all, &ext, ep, &vb_lo,
+                                 &vb_len, &vb_gen, &vb_tracked)) {
                 float eps = ext > 0.0f ? ext / (float)FBS_EPS_DIV : 0.0f;
                 if (eps > 0.0f && eps < 1e-4f) eps = 1e-4f;
-                nlayers = fbs_layer_runs(sc, nruns, all, eps, &mono);
+                FbsSurface sf = {.touch = eps, .gap = ext / (float)FBS_NEAR_DIV,
+                                 .both_sides = (batched & FBS_BOTH_SIDES) != 0, .left = FBS_SURFACE_TESTS};
+                nlayers = fbs_layer_runs(sc, nruns, all, eps, exact ? &sf : NULL, &mono);
                 if (!nlayers) {
                     FBS.oom++;
                     plat_mutex_unlock(&fbs_lock);
