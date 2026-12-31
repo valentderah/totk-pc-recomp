@@ -73,7 +73,6 @@ static PlatMutex qs_lock = PLAT_MUTEX_INIT;          // the pad-reading thread t
 // The copy worker clears saving outside qs_lock once the slot and its note are published.
 static int save_state(void) { return __atomic_load_n(&saving, __ATOMIC_ACQUIRE); }
 
-// A profile restart must also wait for the quick save copy, which can outlive the game's commit.
 int quicksave_saving(void) {
     if (!plat_mutex_trylock(&qs_lock)) return 1;
     int pending = save_state() || __atomic_load_n(&g_request, __ATOMIC_RELAXED) == REQ_SAVE;

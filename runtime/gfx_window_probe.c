@@ -131,6 +131,16 @@ static int present_and_check(Source *s, int first, int i, int *w_out, int *h_out
 }
 
 int probe_window(void) {
+    int secondary = 0;
+    if (wsys_monitor_number(0, &secondary) != 2 || wsys_monitor_number(1, &secondary) != 1 ||
+        wsys_monitor_number(0, &secondary) != 3) return fail("startup monitor numbering");
+    int fit_w = 3840, fit_h = 2160;
+    wsys_fit_client(1024, 768, &fit_w, &fit_h);
+    if (fit_w != 1024 || fit_h != 576) return fail("startup fit by width");
+    wsys_fit_client(1024, 450, &fit_w, &fit_h);
+    if (fit_w != 800 || fit_h != 450) return fail("startup fit by height");
+    wsys_fit_client(1920, 1080, &fit_w, &fit_h);
+    if (fit_w != 800 || fit_h != 450) return fail("startup enlarged the client");
     vk_hdr_off();   // the checks read 8-bit swapchain pixels
     if (!menu_font_check()) return fail("the menu's font check takes a damaged font or refuses a good one");
     gfx_window_start();

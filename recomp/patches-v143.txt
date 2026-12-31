@@ -1290,6 +1290,19 @@ set report   TOTK_REPORT_GUARD   1
 site report  main a22d8 2a010571 2a010571 37f80341            # orr w17, w11, w1, lsl #1; tbnz w1, #31, 0xa2340
 site report  main a2310 531f7821 530f7c24 531f7821 35000184   # lsr w4, w1, #15; lsl w1, w1, #1; cbnz w4, 0xa2340
 
+# Destructible actor with every piece broken (issues #2056, #1586, #589; #589's save crashes the same way on a Switch).
+# The function at main+0x96b434 asks the actor's model group (x20, behind a chain of pointers it tests for null with a
+# jump to 0x96b504) for its first enabled variant through vtable+0x20 (main+0x2981e34, which returns 0 when no variant is
+# on) and reads the variant's type from the result at 0x96b4c4 without testing it. The destructible setup turns off the
+# variant of each broken piece, so a fully broken one (such as Well_0050 next to New Serenne Stable or Ren-iz Shrine) has
+# none and the game crashes reading address 0 during the load. With a null result the set jumps to 0x96b504, as the
+# function does for a null pointer earlier in the chain: the group's lock (0x96b4a0..0x96b4ac) is already released,
+# and the skipped block only writes the variant's type into the table at x22+0x118, which keeps the value it had.
+# x8 is loaded again at 0x96b504 before any read. The load moves one word on, in front of the sub at 0x96b4c8.
+set destruct TOTK_DESTRUCT_GUARD 1
+site destruct main 96b4c4 b9400008 b4000200            # ldr w8, [x0] -> cbz x0, 0x96b504
+site destruct main 96b4c8 51001d08 b9400008 51001d08   # sub w8, w8, #7 -> ldr w8, [x0]; sub w8, w8, #7
+
 # Depth query results one frame older (TOTK_SYNC_AHEAD). A compute pass at the start of each frame samples the scene
 # depth for the world queries and writes their results, with the frame number of the request, into a 23232-byte
 # CPU-cached buffer that main+0x6e1220 invalidates and reads two frames later. It takes the results as this frame's

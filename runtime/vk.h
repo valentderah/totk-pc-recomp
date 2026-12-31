@@ -50,6 +50,7 @@ typedef struct VkCtx {
     int feedback_bounds;                    // TOTK_FEEDBACK_BOUNDS after the device checks (vk_device.c), 0 off
     int has_external_memory_host;           // VK_EXT_external_memory_host; without it CPU-visible pools get shadow
                                             // storage (vk_memory.c mirror_mode), as under Wine
+    int has_sparse_queue;                   // gfx_family supports VK_QUEUE_SPARSE_BINDING_BIT
     uint32_t min_imported_host_alignment;   // VK_EXT_external_memory_host
     VkDeviceSize vma_block;                 // VMA's block size for heaps over 1 GiB (TOTK_VMA_BLOCK_MIB, vk_device.c)
     int device_index;                       // index in vkEnumeratePhysicalDevices
@@ -70,15 +71,17 @@ typedef struct {
     int amd_prop;                      // AMD's own driver (VK_DRIVER_ID_AMD_PROPRIETARY: Windows), any branch
     int mesa;                          // a Mesa driver the game runs on: RADV, ANV or NVK
     int anv_discrete;                  // Mesa's Intel driver (ANV, Linux) on a discrete GPU (Arc)
+    int anv_preempt_bug;               // Mesa ANV iGPU before 26.2.8 / 26.3.2 (Gfx11 3DPRIMITIVE preemption fix)
     int intel_igpu_win;                // Intel's Windows driver on an integrated GPU (UHD, Iris Xe, Core Ultra graphics)
     int qualcomm_win;                  // Qualcomm's proprietary Windows driver (Adreno)
     int demote;                        // shaderDemoteToHelperInvocation enabled: modules may use OpDemoteToHelperInvocation
     int null_attach;                   // TOTK_NULL_ATTACH=auto/0/1: empty colour slots get a dummy attachment (vk_exec.c null_attach_view)
     int maintenance5;                  // VK_KHR_maintenance5 advertised by the device
+    int sparse_buf;                    // sparseBinding + sparseResidencyBuffer + sparse queue
     VkDeviceSize fill_limit;           // nonzero: vkCmdFillBuffer writes only below this buffer offset (vk_cmd_fill)
 } VkCaps;
 extern VkCaps vk_caps;
-void vk_caps_driver(VkPhysicalDevice p);             // first, before choosing device extensions: vk_caps.amd, amd_sc, amd_prop, mesa, anv_discrete, intel_igpu_win, qualcomm_win, fill_limit
+void vk_caps_driver(VkPhysicalDevice p);             // first, before choosing device extensions: vk_caps.amd, amd_sc, amd_prop, mesa, anv_discrete, anv_preempt_bug, intel_igpu_win, qualcomm_win, fill_limit
 // vkCmdFillBuffer of [off, off + size) of b (size a multiple of 4, never VK_WHOLE_SIZE) that keeps to vk_caps.fill_limit:
 // the part at or past it is filled by copies from a buffer holding the value (vk_memory.c). Every runtime fill goes
 // through it; the FidelityFX SDK's own clears (vk_fsr3.cpp) are of its small resources.
@@ -121,8 +124,9 @@ void vk_crumbs_report(void);         // logs the two codes and what they name
 // VK_AMD_buffer_marker the GPU writes the number of the last mark it started (TOP_OF_PIPE, before vkCmdBeginRendering
 // or the dispatch) and of the last it finished (BOTTOM_OF_PIPE, after vkCmdEndRendering or the dispatch) into the
 // breadcrumb buffer; with VK_NV_device_diagnostic_checkpoints the same two points are checkpoints, read with
-// vkGetQueueCheckpointData(2)NV after the loss. TOTK_PASS_CRUMBS: unset, AMD buffer marks only; 1, also NVIDIA
-// checkpoints (the extension is enabled at device creation); 0, none.
+// vkGetQueueCheckpointData(2)NV after the loss. Without a marker on the driver the ring is filled host-side only and
+// the loss report names the last fully recorded pass. TOTK_PASS_CRUMBS: unset, AMD buffer marks, host-side recording
+// elsewhere; 1, also NVIDIA checkpoints (the extension is enabled at device creation); 0, none.
 #define VK_PASS_MARKS 4096   // power of two
 enum { VK_MARK_PASS = 1, VK_MARK_DISPATCH };
 typedef struct {
@@ -141,7 +145,8 @@ extern int vk_pass_marks_on;
 // vk_device.c create_device, before vkCreateDevice: 1 when TOTK_PASS_CRUMBS asks for NVIDIA checkpoints.
 int vk_pass_marks_want_nv(void);
 // The next mark: records its start into cb (through the recorder thread when it owns cb) and returns its ring record,
-// id, kind and fence set, for the caller to fill. NULL when pass marks are off. Replay thread only.
+// id, kind and fence set, for the caller to fill. NULL when pass marks are off. Without a GPU marker on the driver
+// the record is filled host-side only and cb gets no commands. Replay thread only.
 VkPassMark *vk_pass_mark_begin(VkCommandBuffer cb, int kind, uint64_t fence);
 void vk_pass_mark_end(VkCommandBuffer cb, const VkPassMark *m);   // records the end of mark m into cb
 // The recorder thread's side of both (vk_rec.c): the marker and checkpoint commands themselves.
@@ -212,6 +217,7 @@ void vk_hdr_support(float out[4]);
 // vk_contact.c: screen-space contact shadows on the game's composed scene colour (TOTK_CONTACT_SHADOWS)
 int vk_contact_strength(void);   // percent, 0 = off
 void vk_contact_release(void);   // before the device goes away
+void vk_reshade_release(void);   // the same, reshade_depth's image and pipeline (vk_reshade.c)
 void vk_present_flip(void);
 int vk_present_is_immediate(void);   // the swapchain's actual mode after any fallback
 // 1 when a present submission whose blit may still run reads img (its fence not yet waited for and the timeline short
@@ -444,6 +450,10 @@ int vk_mem_parts_on(void);   // the part being recorded is tracked: its writes c
 void vk_mem_mirror_seal(void);   // before vk_mem_shadow_sync: the copies the next vk_mem_mirror_prologue takes
 int vk_mem_mirror_pending(void);
 void vk_mem_mirror_prologue(VkCommandBuffer cb, uint64_t fence);   // fence: the value of the part it precedes
+int vk_mem_sparse_pending(void);
+int vk_mem_sparse_flush(VkSemaphore *out_sem, uint64_t *out_val);  // binds pending sparse pages; returns 1 with timeline signal to wait on
+void vk_mem_sparse_configure(void);  // enables TOTK_MIRROR_SPARSE after vk_caps.sparse_buf is probed
+void vk_mem_sparse_release(void);    // frees sparse mirror device-local slabs and semaphore before vkDestroyDevice
 // Shadow storage (vk_memory.c): vk_sync.c calls vk_mem_shadow_sync right before each submit; the replay notes every GPU
 // write into CPU-visible memory at record time (vk_mem_gpu_pending) and reports it at the fence with vk_gpu_written,
 // which copies the bytes back into guest memory before telling the texture cache (vk_guest_written). An
@@ -597,6 +607,9 @@ int vk_mem_span_live(const VkMemSpan *sp);
 // The mirror submission serial of a synced mirror over a CPU-written vertex or index range; 0 when its bytes cannot be
 // trusted (vk_memory.c vk_mem_geometry_source).
 uint32_t vk_mem_geometry_source(void *pool, VkBuffer buf, uint64_t off, uint64_t addr, uint64_t size);
+// Returns the pool's unique nonzero id when [addr, addr + size) lies in a CPU-imported pool without shadow storage,
+// write-back or recorded GPU writes, so host reads plus write-watch track the bytes the GPU sees (vk_memory.c vk_mem_host_source).
+uint64_t vk_mem_host_source(void *pool, uint64_t addr, uint64_t size);
 // vk_sync.c, when it starts recording the submission that will signal ctx->timeline with this value: objects destroyed
 // from then on are freed once the timeline reaches it.
 void vk_mem_note_fence(uint64_t timeline_value);
@@ -647,6 +660,8 @@ typedef struct {
     uint8_t scale;                 // 1, or TOTK_SHADOW_SCALE for a shadow map made larger than the game's (vk_texture.c
                                    // shadow_scale_of): width and height above are the larger ones, the game's regions
                                    // are multiplied by it
+    uint8_t fmt_list;              // created with VkImageFormatListCreateInfo (TOTK_RT_FMT_LIST)
+    VkFormat fmt_alt;              // second format in the list (UNORM/SRGB twin), or VK_FORMAT_UNDEFINED
     uint8_t gone;                  // the entry was dropped (vk_texture.c destroy_tex, under the texture lock): image and
                                    // record live until the submission being recorded is done, and nothing may be cached
                                    // by its image handle, which the driver can hand out again after that
@@ -662,6 +677,8 @@ void vk_hdr_image_gone(VkImage image);
 // name that format for them with writes masked off (vk_exec.c null_attach_view, vk_pipeline.c gkey_fill).
 #define VK_EXEC_NULL_ATTACH_FMT VK_FORMAT_R8_UNORM
 void vk_exec_null_attach_release(void);   // vk_device.c, before the device goes: frees the dummy attachments
+void vk_fbs_release(void);                // vk_device.c, before the allocator goes: frees cached split index buffers
+void vk_fbs_exit_log(void);               // vk_backend.c: logs decal split counts at exit
 // A render target remembered across frames. No texture pin or image pointer survives in this reference.
 typedef struct { uint64_t addr, use_seq; } VkTextureRef;
 VkTextureRef vk_texture_ref(const VkTexImage *img);
@@ -757,6 +774,9 @@ int vk_sync_feedback_bounds(void);          // TOTK_FEEDBACK_BOUNDS for the subm
 void vk_sync_feedback_draws(uint64_t n);    // feedback draws of the submission just recorded, for the timing decision
 void vk_sync_start(void);                  // vk_init (fatal without a device) and the completion thread; idempotent
 uint64_t vk_sync_submit(const uint64_t *handles, int n);   // records with vk_exec_record, submits; returns the value
+// Retries vkQueueSubmit / vkQueueSubmit2 on VK_ERROR_OUT_OF_DEVICE_MEMORY / VK_ERROR_OUT_OF_HOST_MEMORY up to 5 s.
+// Returns 1 when the caller should unlock the queue, sleep 20 ms, re-lock and retry.
+int vk_submit_should_retry(VkResult r, int *waited_ms);
 uint64_t vk_sync_reserve(void);            // asynchronous replay: the value the next queued submission signals
 int vk_sync_fence_wait(uint64_t value, uint64_t timeout_ns);   // 1 when done; 0 on timeout or a value never submitted
 uint64_t vk_sync_fence_done(void);         // highest done value

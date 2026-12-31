@@ -102,7 +102,7 @@ from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
 ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-ap.add_argument('--version', choices=('v110', 'v121', 'v143'), default='v121')
+ap.add_argument('--version', choices=('v110', 'v111', 'v121', 'v143'), default='v121')
 ap.add_argument('--romfs', type=Path, help='default build/extracted/<version>/romfs')
 ap.add_argument('--out', type=Path,
                 help='default build/<version>/romfs-patches[-<style>][-<w>x<h>][-hud<a>x<b>]')
@@ -430,7 +430,7 @@ def sarc_replace(data, new):
     return bytes(out)
 
 
-COMMON = {'v110': '110', 'v121': '110', 'v143': '140'}   # the version in the name of each game's Common archive
+COMMON = {'v110': '110', 'v111': '110', 'v121': '110', 'v143': '140'}   # the version in the name of each game's Common archive
 ARCHIVE = f'UI/LayoutArchive/Common.Product.{COMMON[args.version]}.Nin_NX_NVN.blarc.zs'
 MEMBERS = {
     'anim/ShortCutBG_00_In.bflan': ('C_CaptureBG_00', 'C_CaptureClearBG_00', 'P_CaptureClearBG_00'),
@@ -558,15 +558,33 @@ if args.prompts:
             (icons.playstation_icons(glyphs, advances, 'nintendo'), ()),
             (icons.playstation_icons(glyphs, advances, 'xbox'), ()),
             (icons.pc_icons(glyphs, advances, icons.pc_binds(None, text=True)), ()),
+            (icons.deck_icons(glyphs, advances), KEY_GLYPHS),
+            (icons.deck_icons(glyphs, advances), ()),
+            (icons.steam_controller_icons(glyphs, advances), KEY_GLYPHS),
+            (icons.steam_controller_icons(glyphs, advances), ()),
         ]
+        assert len(variants) == len(icons.LIVE_STYLES), 'one variant block per LIVE_STYLES entry'
         key_icons = icons.live_key_icons(glyphs, advances)
+        # The button guide's images, rasterized from the same drawings (runtime/prompts_hud.c), from the default font's
+        # External.bfotf as it is before the variant blocks; written next to the manifest, which does not list it
+        default = archives[icons.TEXT_ARCHIVE]
+        lo, hi = sarc_members(default)[icons.FONT]
+        hud_glyphs = icons.live_hud_glyphs(icons.bfotf_decode(default[lo:hi])[0], variants, key_icons,
+                                           108 if args.version == 'v143' else 72)
         fonts = {}
         for path, bfarc in archives.items():
             lo, hi = sarc_members(bfarc)[icons.FONT]
             otf, key = icons.bfotf_decode(bfarc[lo:hi])
             if otf not in fonts:
                 fonts[otf] = icons.add_live_glyphs(otf, variants, extra=key_icons)
-            outputs[path] = sarc_replace(bfarc, {icons.FONT: icons.bfotf_encode(fonts[otf], key, bfarc[lo:hi])})
+            replaced = {icons.FONT: icons.bfotf_encode(fonts[otf], key, bfarc[lo:hi])}
+            if path == icons.TEXT_ARCHIVE:   # the diamond's symbols, in the text fonts (button_icons.DIAMOND_GLYPHS)
+                for name in icons.TEXT_FONTS:
+                    tlo, thi = sarc_members(bfarc)[name]
+                    text_otf, text_key = icons.bfotf_decode(bfarc[tlo:thi])
+                    replaced[name] = icons.bfotf_encode(icons.redraw_text_glyphs(text_otf, icons.live_diamond_icons()),
+                                                        text_key, bfarc[tlo:thi])
+            outputs[path] = sarc_replace(bfarc, replaced)
         grown = {path: len(data) - sizes[path] for path, data in outputs.items() if len(data) > sizes[path]}
         if grown:
             outputs[RESTBL] = icons.grow_restbl(unpack(RESTBL), grown)
@@ -722,6 +740,8 @@ try:
         fields = [path, str(len(data)), hashlib.sha256(data).hexdigest(), hashlib.sha256(raw).hexdigest()]
         if path in ai_fixed: fields.append('ai_turn_fix')
         lines.append('\t'.join(fields))
+    if live:   # not a RomFS file: the runtime reads it from the folder itself (prompts_hud.c prompts_hud_load)
+        (part / icons.HUD_GLYPHS_FILE).write_bytes(hud_glyphs)
     (part / 'manifest.tsv').write_text('# path\tsize\tsha256\toriginal_sha256[\tsetting] (tools/make_romfs_patches.py)\n'
                                        + ''.join(line + '\n' for line in lines))
     published = publish(part, args.out, sizes, args.background)

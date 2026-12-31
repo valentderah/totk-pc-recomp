@@ -1128,7 +1128,14 @@ static FfxErrorCode fsr3upscalerDispatch(FfxFsr3UpscalerContext_Private* context
             discardJob.discardJobDescriptor.target = aliasableResources[i];
             context->contextDescription.backendInterface.fpScheduleGpuJob(&context->contextDescription.backendInterface, &discardJob);
         }
-        // SPD counter needs to be cleared
+        // SDK 1.1.4 copy-paste bug clears all of SPD_MIPS every frame under the atomic counter label.
+        // Skip unless TOTK_FSR3_SKIP_SPD_CLEAR=0.
+        static int skip_spd_clear = -1;
+        if (skip_spd_clear < 0) {
+            const char* ev = getenv("TOTK_FSR3_SKIP_SPD_CLEAR");
+            skip_spd_clear = (!ev || !*ev || strcmp(ev, "0") != 0) ? 1 : 0;
+        }
+        if (!skip_spd_clear)
         {
             FfxGpuJobDescription clearJob = { FFX_GPU_JOB_CLEAR_FLOAT };
             wcscpy_s(clearJob.jobLabel, L"Clear Spd Atomic Count");

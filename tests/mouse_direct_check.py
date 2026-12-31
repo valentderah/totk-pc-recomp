@@ -287,20 +287,50 @@ int main(void) {
     assert((int64_t)selector[0]*selector[0]+(int64_t)selector[1]*selector[1]<=32768ll*32768);
     // Quick lists must not latch a wheel direction or automatically drain a large flick after the mouse stops.
     InputMouseRow row={0}; uint64_t row_time=0;
-    input_direct_mouse_row(10000,1,row_time,&row,selector); assert(selector[0]==32767 && !selector[1]);
-    input_direct_mouse_row(0,1,row_time+10000000,&row,selector); assert(selector[0]==32767);
+    input_direct_mouse_row(10000,0,1,row_time,&row,selector); assert(selector[0]==32767 && !selector[1]);
+    input_direct_mouse_row(0,0,1,row_time+10000000,&row,selector); assert(selector[0]==32767 && !selector[1]);
     for(int i=1;i<=100;i++) {
-        input_direct_mouse_row(0,1,row_time+i*100000000ull,&row,selector); assert(!selector[0] && !selector[1]);
+        input_direct_mouse_row(0,0,1,row_time+i*100000000ull,&row,selector); assert(!selector[0] && !selector[1]);
     }
     // Repeated HID polls do not rearm a pulse; a frame that skips its deadline must still observe neutral first.
     row=(InputMouseRow){0};
-    for(int i=0;i<31;i++) { input_direct_mouse_row(1,1,0,&row,selector); assert(!selector[0]); }
-    input_direct_mouse_row(1,1,0,&row,selector); assert(selector[0]==32767);
-    input_direct_mouse_row(1000,1,100000000,&row,selector); assert(!selector[0]);
-    input_direct_mouse_row(1000,1,110000000,&row,selector); assert(!selector[0]);
-    input_direct_mouse_row(1000,1,140000000,&row,selector); assert(selector[0]==32767);
-    input_direct_mouse_row(-1000,1,141000000,&row,selector); assert(!selector[0]);
-    input_direct_mouse_row(-1,1,180000000,&row,selector); assert(selector[0]==-32767);
+    for(int i=0;i<31;i++) { input_direct_mouse_row(1,0,1,0,&row,selector); assert(!selector[0] && !selector[1]); }
+    input_direct_mouse_row(1,0,1,0,&row,selector); assert(selector[0]==32767 && !selector[1]);
+    input_direct_mouse_row(1000,0,1,100000000,&row,selector); assert(!selector[0] && !selector[1]);
+    input_direct_mouse_row(1000,0,1,110000000,&row,selector); assert(!selector[0] && !selector[1]);
+    input_direct_mouse_row(1000,0,1,140000000,&row,selector); assert(selector[0]==32767 && !selector[1]);
+    input_direct_mouse_row(-1000,0,1,141000000,&row,selector); assert(!selector[0] && !selector[1]);
+    input_direct_mouse_row(-1,0,1,180000000,&row,selector); assert(selector[0]==-32767 && !selector[1]);
+    // Vertical quick-list steps map -dy to Right Stick Y with the same pulse/neutral timing and dominant-axis locking.
+    row=(InputMouseRow){0};
+    for(int i=0;i<31;i++) { input_direct_mouse_row(0,-1,1,0,&row,selector); assert(!selector[0] && !selector[1]); }
+    input_direct_mouse_row(0,-1,1,0,&row,selector); assert(!selector[0] && selector[1]==32767);
+    input_direct_mouse_row(2,0,1,10000000,&row,selector); assert(!selector[0] && selector[1]==32767);   // minor X jitter keeps Y pulse
+    input_direct_mouse_row(0,1000,1,11000000,&row,selector); assert(!selector[0] && !selector[1]);       // Y reversal cuts pulse short
+    input_direct_mouse_row(0,1,1,45000000,&row,selector); assert(!selector[0] && selector[1]==-32767);
+    for(int i=1;i<=10;i++) {
+        input_direct_mouse_row(0,0,1,45000000+i*100000000ull,&row,selector); assert(!selector[0] && !selector[1]);
+    }
+    // Slight diagonal wobble while scrolling vertically must not accumulate into accidental horizontal column jumps.
+    row=(InputMouseRow){0}; uint64_t t2d=0; int y_steps=0;
+    for(int i=0;i<40;i++) {
+        t2d+=35000000ull;
+        input_direct_mouse_row(4,-12,1,t2d,&row,selector);
+        assert(!selector[0]);
+        if(selector[1]==32767) y_steps++;
+    }
+    assert(y_steps>=4);
+    // Fast diagonal flicks pick the dominant axis even when both axes exceed the clamp.
+    row=(InputMouseRow){0};
+    input_direct_mouse_row(100,-200,1,0,&row,selector); assert(!selector[0] && selector[1]==32767);
+    row=(InputMouseRow){0};
+    input_direct_mouse_row(200,-100,1,0,&row,selector); assert(selector[0]==32767 && !selector[1]);
+    // Switching cleanly from a clamped X drag during neutral to pure Y motion must step Y without deadlocking.
+    row=(InputMouseRow){0};
+    input_direct_mouse_row(100,0,1,0,&row,selector); assert(selector[0]==32767 && !selector[1]);
+    input_direct_mouse_row(100,0,1,40000000,&row,selector); assert(!selector[0] && !selector[1]);
+    input_direct_mouse_row(0,-32,1,80000000,&row,selector); assert(!selector[0] && selector[1]==32767);
+    input_direct_mouse_row(10,-10,0,90000000,&row,selector); assert(!selector[0] && !selector[1] && !row.direction);
     selecting=1; c.x[20]=(uintptr_t)target; raw_x=42; raw_y=0; before=takes; HOOK(&c);
     assert(takes==before && raw_x==42); selecting=0; raw_x=0;
     puts("direct mouse: register contract, routing, linearity, frame ratio and capture checks passed");
@@ -591,7 +621,13 @@ int main(void) {
     puts("direct mouse 1.2.1: aiming pitch store, horse turn, repeated stick reads, w8 yaw and dialogue loads passed");
 }
 #else
-// 1.1.0: the same hooks with that version's registers and stack slots (MouseLayout layout_110) and its load sites
+// 1.1.0 and 1.1.1: the same hooks with that version's registers and stack slots (MouseLayout layout_110, layout_111)
+// and its load sites; 1.1.1's are 1.1.0's, 0x55d0 lower
+#if TEST_GAME_VERSION == 111
+#define S(a) ((a)-0x55d0)
+#else
+#define S(a) (a)
+#endif
 int main(void) {
     assert(hook && activity_hook && begin_hook && angles_hook && hand_hook && load_hook && !state_hook);
     (void)takes;
@@ -622,11 +658,20 @@ int main(void) {
     assert(fabsf(guest_float((uintptr_t)frame+0x40)-(40-100*DEG_PER_COUNT))<0.0001f);
     assert(scalar(c.v[13])==guest_float((uintptr_t)frame+0x3c));
     assert(input_camera_context()==INPUT_CAM_FREE_ROAM);
-    // Ultrahand: x in s9, y in s15, the displaced str w9, [sp, #0x10]
+    // Ultrahand: x in s9, y in s15, the displaced str w9, [sp, #0x10] (1.1.1: ldrb w22, [x8, #0x23])
     c.x[20]=(uintptr_t)target; c.v[11]=c.v[10]=0; raw_x=20; raw_y=10; HOOK(&c);
-    c.x[19]=(uintptr_t)hand; c.x[9]=0x12345678; c.v[9]=0; c.v[15]=0; hand_hook(&c);
+    c.x[19]=(uintptr_t)hand; c.x[9]=0x12345678; c.v[9]=0; c.v[15]=0;
+#if TEST_GAME_VERSION == 111
+    unsigned char flags[0x40]; memset(flags,0,sizeof flags); flags[0x23]=0x5a; c.x[8]=(uintptr_t)flags; c.x[22]=~0ull;
+    uint64_t before[0x20]; memcpy(before,frame,sizeof before);
+#endif
+    hand_hook(&c);
     assert(fabsf(scalar(c.v[9])-20*HAND_PER_COUNT/ratio)<1e-5f && fabsf(scalar(c.v[15])+10*HAND_PER_COUNT/ratio)<1e-5f);
+#if TEST_GAME_VERSION == 111
+    assert(c.x[22]==0x5a && !memcmp(before,frame,sizeof before));
+#else
     uint32_t w9; memcpy(&w9,(unsigned char *)frame+0x10,4); assert(w9==0x12345678);
+#endif
     assert(input_camera_context()==INPUT_CAM_ULTRAHAND_OBJECT);
     patched=0;
     assert(input_camera_context()==INPUT_CAM_UNCLASSIFIED);
@@ -639,7 +684,7 @@ int main(void) {
     {
         unsigned char input[0x500]={0}, cam[0x200]={0}; uint64_t lsp[0x10]={0}, fp[0x20]={0};
         float pad_x=0.25f, pad_y=-0.5f;
-        #define LOAD(site,reg) (c.x[30]=MOD_MAIN_BASE+(site)+4, load_hook(&c), scalar(c.v[reg]))
+        #define LOAD(site,reg) (c.x[30]=MOD_MAIN_BASE+S(site)+4, load_hook(&c), scalar(c.v[reg]))
         #define SAMPLE(dx,dy) do { c.x[20]=(uintptr_t)input; c.x[21]=0; c.v[11]=0; c.v[10]=0; \
             memcpy(&c.v[11],&pad_x,4); memcpy(&c.v[10],&pad_y,4); raw_x=(dx); raw_y=(dy); HOOK(&c); \
             guest_float_store((uintptr_t)input+0x424,scalar(c.v[10])); } while(0)
@@ -648,10 +693,10 @@ int main(void) {
         SAMPLE(100,-50); c.x[22]=(uintptr_t)input;
         assert(LOAD(0x1d41658,1)==pad_y);
         float target_pitch=12; c.v[0]=0; memcpy(&c.v[0],&target_pitch,4);
-        c.x[30]=MOD_MAIN_BASE+0x1d41694+4; load_hook(&c);
+        c.x[30]=MOD_MAIN_BASE+S(0x1d41694)+4; load_hook(&c);
         assert(fabsf(scalar(c.v[0])-(12-50*DEG_PER_COUNT))<1e-5f && guest_float((uintptr_t)cam+0x154)==scalar(c.v[0]));
         // with no stick load before it the store is the game's, bit for bit
-        float neg_zero=-0.0f; memcpy(&c.v[0],&neg_zero,4); c.x[30]=MOD_MAIN_BASE+0x1d41694+4; load_hook(&c);
+        float neg_zero=-0.0f; memcpy(&c.v[0],&neg_zero,4); c.x[30]=MOD_MAIN_BASE+S(0x1d41694)+4; load_hook(&c);
         float got=guest_float((uintptr_t)cam+0x154); assert(!memcmp(&got,&neg_zero,4));
         assert(LOAD(0x1d418a4,1)==pad_x);
         guest_float_store((uintptr_t)(fp+0x10)-0x48,40);
@@ -757,7 +802,7 @@ int main(void) {
         // Waterfall climbing: the yaw is loaded into w8 as bits by ldr w8, [sp, #0x38]
         SAMPLE(100,-50); c.x[22]=(uintptr_t)input; guest_float_store((uintptr_t)lsp+0x38,11);
         assert(LOAD(0x1d5efd0,13)==pad_x);
-        c.x[30]=MOD_MAIN_BASE+0x1d5f178+4; c.x[8]=~0ull; load_hook(&c);
+        c.x[30]=MOD_MAIN_BASE+S(0x1d5f178)+4; c.x[8]=~0ull; load_hook(&c);
         float w; uint32_t wb=(uint32_t)c.x[8]; memcpy(&w,&wb,4);
         assert(c.x[8]>>32==0 && fabsf(w-(11-100*DEG_PER_COUNT))<1e-5f);
         assert(LOAD(0x1d5f108,9)==guest_float((uintptr_t)input+0x424));
@@ -781,10 +826,10 @@ int main(void) {
         #undef LOAD
         #undef SAMPLE
     }
-    puts("direct mouse 1.1.0: camera input in s11, activity, orbit angles at sp+0x3c/0x40, Ultrahand in s9 at sp+0x10 passed");
-    puts("direct mouse 1.1.0: aiming pitch store, CameraFinder x29-0x40, horse turn, repeated stick reads, w8 yaw and dialogue loads passed");
-    puts("direct mouse 1.1.0: scope, ability/Recall, lock-on and climbing motion, camera contexts, expiry and patch-off passed");
-    puts("direct mouse 1.1.0: horse pitch and lock-on, waterfall height, wakeboard pitch share and shield surfing passed");
+    printf("direct mouse %s: camera input in s11, activity, orbit angles at sp+0x3c/0x40, Ultrahand in s9 (displaced store or byte load) passed\n", TEST_GAME_VERSION == 111 ? "1.1.1" : "1.1.0");
+    printf("direct mouse %s: aiming pitch store, CameraFinder x29-0x40, horse turn, repeated stick reads, w8 yaw and dialogue loads passed\n", TEST_GAME_VERSION == 111 ? "1.1.1" : "1.1.0");
+    printf("direct mouse %s: scope, ability/Recall, lock-on and climbing motion, camera contexts, expiry and patch-off passed\n", TEST_GAME_VERSION == 111 ? "1.1.1" : "1.1.0");
+    printf("direct mouse %s: horse pitch and lock-on, waterfall height, wakeboard pitch share and shield surfing passed\n", TEST_GAME_VERSION == 111 ? "1.1.1" : "1.1.0");
 }
 #endif
 '''
@@ -808,9 +853,10 @@ void plat_cond_signal(PlatCond *c) { (void)c; abort(); }
 void rt_fatal(const char *fmt, ...) { (void)fmt; abort(); }
 void ikb_cursor_update(void) { abort(); }
 void ikb_menu_closed(void) { abort(); }
-static int item_key, item_mode, item_wheel;
+static int item_key, item_mode, item_wheel, strip_vertical;
 int input_camera_context(void) { return item_mode ? INPUT_CAM_MENU_WHEEL : INPUT_CAM_UNCLASSIFIED; }
 int cfg_bool(const char *key) {
+    if (!strcmp(key,"TOTK_MOUSE_STRIP_VERTICAL")) return strip_vertical;
     if (!strcmp(key,"TOTK_GAMEPLAY_ITEM_WHEEL")) return item_wheel;
     return item_mode && (!strcmp(key,"TOTK_GAMEPLAY_TWEAKS_ENABLED") || !strcmp(key,"TOTK_GAMEPLAY_ITEM_AD"));
 }
@@ -828,9 +874,11 @@ const char *input_action_name(int action) { (void)action;abort(); }
 void input_map_configure(void) { abort(); }
 int input_direct_mouse_active(void) { return 1; }
 int input_direct_mouse_enabled(void) { return 1; }
-static int row_calls, radial_calls, live_mouse;
-void input_direct_mouse_row(int32_t dx,float sensitivity,uint64_t now,InputMouseRow *row,int32_t out[2]) {
-    (void)dx;(void)sensitivity;(void)now; row_calls++; out[0]=123;out[1]=0;row->direction=1;
+static int row_calls, radial_calls, live_mouse, row_was_clear;
+static int32_t row_last_dx, row_last_dy, mock_dx, mock_dy;
+void input_direct_mouse_row(int32_t dx,int32_t dy,float sensitivity,uint64_t now,InputMouseRow *row,int32_t out[2]) {
+    (void)sensitivity;(void)now; row_calls++; row_was_clear=!row->direction; row_last_dx=dx; row_last_dy=dy;
+    out[0]=123; out[1]=dy ? -456 : 0; row->direction=1;
 }
 void input_direct_mouse_radial(int32_t dx,int32_t dy,float sensitivity,float cursor[2],int32_t out[2]) {
     (void)dx;(void)dy;(void)sensitivity;radial_calls++;cursor[0]=1;out[0]=456;out[1]=789;
@@ -928,7 +976,7 @@ const char *cfg_get(const char *key) {
     if (!strcmp(key,"TOTK_INPUT")) return capture_test ? "auto" : "none";
     return NULL;
 }
-unsigned cfg_version(void) { return item_mode + item_wheel; }
+unsigned cfg_version(void) { return item_mode + item_wheel + 4 * strip_vertical; }
 double cfg_double(const char *key) { return item_mode && !strcmp(key,"TOTK_MOUSE_SENS") ? 0 : 1; }
 uint64_t frame_step_ticks(void) { return test_tick; }
 int64_t frame_step_world_us(void) { return test_world; }
@@ -961,7 +1009,7 @@ int input_direct_mouse_shake(void) { return 0; }
 uint64_t input_map_buttons(const uint8_t d[KEY_COUNT]) { return d[KEY_MOUSE_L] ? 1ull<<B_Y : 0; }
 int input_map_held(const uint8_t d[KEY_COUNT],int a) { (void)d;(void)a;return 0; }
 void input_map_stick(const uint8_t d[KEY_COUNT],int stick,int32_t out[2]) { (void)d;(void)stick;out[0]=out[1]=0; }
-void ikb_mouse_take(int32_t *x,int32_t *y) { *x=*y=0; }
+void ikb_mouse_take(int32_t *x,int32_t *y) { *x=mock_dx; *y=mock_dy; mock_dx=mock_dy=0; }
 uint64_t plat_now_ns(void) { return 1000000000ull; }
 int main(int argc,char **argv) {
     assert(argc==2); script_path=argv[1];
@@ -984,9 +1032,16 @@ int main(int argc,char **argv) {
     live_mouse=1;
     mouse_camera(right,1); assert(radial_calls==1 && !row_calls && right[0]==456 && right[1]==789);
     assert(input_direct_mouse_selector_active());
-    mouse_camera(right,2); assert(row_calls==1 && radial_calls==1 && right[0]==123 && !right[1]);
+    mock_dx=10; mock_dy=-40;
+    mouse_camera(right,2); assert(row_calls==1 && radial_calls==1 && row_was_clear && row_last_dx==10 && !row_last_dy && right[0]==123 && !right[1]);
+    strip_vertical=1; mock_dx=10; mock_dy=-40;
+    mouse_camera(right,2); assert(row_calls==2 && row_was_clear && row_last_dx==10 && row_last_dy==-40 && right[0]==123 && right[1]==-456);
+    strip_vertical=0; mock_dx=5; mock_dy=-20;
+    mouse_camera(right,2); assert(row_calls==3 && row_was_clear && row_last_dx==5 && !row_last_dy && right[0]==123 && !right[1]);
     mouse_camera(right,0); assert(!input_direct_mouse_selector_active() && !right[0] && !right[1]);
-    mouse_camera(right,3); assert(row_calls==2 && right[0]==123 && !right[1]);
+    strip_vertical=1; mock_dx=0; mock_dy=30;
+    mouse_camera(right,3); assert(row_calls==4 && row_last_dy==30 && right[0]==123 && right[1]==-456);
+    strip_vertical=0;
     live_mouse=0; mouse_camera(right,3);
     assert(!input_direct_mouse_selector_active() && !right[0] && !right[1]);
     char record_name[2048]; snprintf(record_name,sizeof record_name,"%s.record",script_path);
@@ -1026,6 +1081,20 @@ int main(int argc,char **argv) {
     test_tick=52; test_world=20000; left[0]=0;
     script_apply(&buttons,left,right); assert(!left[0]);
     puts("input recording: held button and both sticks saved once at shutdown; late polls stay disabled");
+    // A small reversal must survive recording even when both samples fit inside the coalescing step.
+    rec_state=0; rec_last_w=-1; memset(rec_stick,0,sizeof rec_stick);
+    int32_t west[2]={-900,0},east[2]={900,0},north[2]={0,1000},south[2]={0,-1000};
+    int32_t drift[2]={-950,10};
+    test_world=100000; rec_apply(0,west,north);
+    test_world=110000; rec_apply(0,drift,north);
+    test_world=120000; rec_apply(0,east,south);
+    test_world=140000; rec_apply(0,neutral,neutral);
+    input_record_save();
+    free(script_ev); script_ev=NULL; script_n=script_state=script_mixed=0;
+    test_world=115000; script_apply(&buttons,left,right);
+    assert(script_n==4 && left[0]==-900 && right[1]==1000);
+    test_world=125000; script_apply(&buttons,left,right);
+    assert(left[0]==900 && right[1]==-1000);
     // A backend reports a new capture even if the foreground/capture loss fell between polls.
     state=2; capture_test=1; script_state=1; script_n=0; binds_ready=1; binds_seen=cfg_version();
     live_foreground=1; live_mouse=1; live_click=0;
@@ -1096,7 +1165,7 @@ def check_tables():
     """Each version's load-site table (runtime/mouse_direct.c) against its patch file: one bl to page +0xf80 a site, the
     same original word (a pre-indexed ldr s<t>, [x<n>, #imm]! is the plain ldr s<t>, [x<n>] after its patched mov)."""
     source = (ROOT / 'runtime' / 'mouse_direct.c').read_text()
-    for version, page in (('143', 0x3adf000), ('121', 0x472b000), ('110', 0x472d000)):
+    for version, page in (('143', 0x3adf000), ('121', 0x472b000), ('110', 0x472d000), ('111', 0x4735000)):
         block = re.search(r'load_sites_%s\[\] = \{(.*?)\n\};' % version, source, re.S)[1]
         table = {int(a, 16): int(w, 16) for a, w in re.findall(r'\{0x([0-9a-f]+), 0x([0-9a-f]+),', block)}
         assert len(table) == block.count('{0x'), f'v{version}: a site twice in the table'
@@ -1127,7 +1196,7 @@ def main():
         source.write_text(HARNESS)
         exe = folder / ('check.exe' if os.name == 'nt' else 'check')
         link = [] if os.name == 'nt' else ['-lm']
-        for version in (143, 121, 110):
+        for version in (143, 121, 110, 111):
             subprocess.run([args.cc, '-O2', '-Wall', '-Wextra', f'-DTEST_GAME_VERSION={version}', '-I', str(folder),
                             '-I', str(ROOT/'runtime'), str(source), *link, '-o', str(exe)], check=True)
             subprocess.run([str(exe)], check=True)

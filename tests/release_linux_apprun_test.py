@@ -37,6 +37,8 @@ with tempfile.TemporaryDirectory() as tmp:
     user_site = Path(subprocess.run(
         [sys.executable, '-c', 'import site; print(site.getusersitepackages())'],
         env=env, capture_output=True, text=True, check=True, cwd=tmp).stdout.strip())
+    if user_base.resolve() not in user_site.resolve().parents:
+        sys.exit('Python ignored PYTHONUSERBASE. Run the AppRun test with standalone Python.')
     shadow = user_site / 'installer'
     shadow.mkdir(parents=True)
     (shadow / '__init__.py').write_text('# stands in for the PyPI "installer" package: no gui submodule\n')
