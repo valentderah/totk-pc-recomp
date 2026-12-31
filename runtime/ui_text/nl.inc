@@ -468,7 +468,7 @@
     [UI_GAME_EXIT_CONFIRM_TITLE] = "Afsluiten naar het bureaublad?",
     [UI_GAME_EXIT_YES] = "Afsluiten",
     [UI_MENU_TRAVEL_FAST] = "Sneller reizen (experimenteel)",
-    [UI_MENU_TRAVEL_FAST_DESC] = "Versnelt het teleporteren via de kaart en slaat het lopen bij aankomst in een tempel over. Bij ondersteunde indelingen vervangt een kleurverloop de tips en de laadbalk, ook bij het laden van een opgeslagen spel. Het spel wacht nog steeds tot de scène klaar is.",
+    [UI_MENU_TRAVEL_FAST_DESC] = "Behoudt de oorspronkelijke animaties van Link bij het teleporteren via de kaart en bij het betreden en verlaten van tempels. Verkort de tijd dat laadschermen in beeld zijn. Op Windows laadt het spel gegevens voor het gebied rond de bestemming vooraf.",
     [UI_MENU_TRAVEL_FAST_V143] = "Alleen voor spelversie 1.4.3.",
     [UI_MENU_EXIT_BUTTONS] = "Naar bureaublad in de menu's van het spel",
     [UI_MENU_EXIT_BUTTONS_DESC] = "Toont 'Naar bureaublad' op het tabblad Systeem van het pauzemenu (boven de terugkeer naar "

@@ -98,9 +98,9 @@
 # free_cores = 0
 # Windows timer resolution of 1 ms for steadier frame pacing (0 = the Windows default).
 # timer_1ms = 1
-# Faster travel (experimental, game 1.4.3 only). Set to 1 to shorten map warps and skip the walk on arrival at a shrine.
-# If the UI hash matches a supported 16:9 or 3440x1440 layout, a gradient replaces loading tips and the progress bar,
-# including when loading a save. Mods take priority. The game still waits for the scene to be ready. Restart to apply.
+# Faster travel transition (experimental, game 1.4.3 only). Windows builds already prefetch nearby map and shrine
+# assets and touch their pages during every run. Set to 1 to enable the additional GPU transition and travel
+# event/layout edits that minimize visible loading time while keeping Link's original animations. Restart to apply.
 # travel_fast = 0
 
 # One frame ahead of the GPU.

@@ -728,7 +728,7 @@
     [UI_GAME_EXIT_CONFIRM_TITLE] = "要退出到桌面吗？",
     [UI_GAME_EXIT_YES] = "退出",
     [UI_MENU_TRAVEL_FAST] = "加快传送（实验性）",
-    [UI_MENU_TRAVEL_FAST_DESC] = "缩短地图传送时间，跳过抵达神庙后的步行动画。使用支持的界面布局时，加载提示和进度条会替换为渐变画面，读档时也一样。游戏仍会等场景就绪后再继续。",
+    [UI_MENU_TRAVEL_FAST_DESC] = "保留林克在地图传送和进出神庙时的原有动作，尽量缩短加载画面的显示时间。Windows 预读默认启用，此开关只启用实验性的过渡和事件修改。",
     [UI_MENU_TRAVEL_FAST_V143] = "仅限游戏版本 1.4.3。",
     [UI_MENU_EXIT_BUTTONS] = "在游戏菜单中退出到桌面",
     [UI_MENU_EXIT_BUTTONS_DESC] = "在暂停菜单“系统”页（“返回标题画面”上方）和标题菜单底部显示“退出到桌面”，即未购买升级包的 "

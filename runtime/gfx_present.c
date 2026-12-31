@@ -20,6 +20,7 @@
 #include "cfg.h"
 #include "flight.h"
 #include "fs.h"
+#include "travel_prefetch.h"
 #include "gfx.h"
 #include "gfx_wsys.h"
 #include "host.h"
@@ -709,9 +710,88 @@ static void free_capture(void) {
     g_cap_valid = 0;
 }
 
+// A single pre-overlay picture, owned by the swapchain and used only on the graphics queue.
+static struct {
+    VkImage image;
+    VmaAllocation memory;
+    VkImageView view;
+    VkSampler sampler;
+    uint64_t captured, start, reveal;
+    int tried;
+} travel;
+static int travel_loading;
+
+void gfx_travel_loading(int loading) {
+    __atomic_store_n(&travel_loading, loading, __ATOMIC_RELAXED);
+}
+
+static void travel_release(VkCtx *c) {
+    menu_travel_release();
+    if (travel.sampler) vkDestroySampler(c->device, travel.sampler, NULL);
+    if (travel.view) vkDestroyImageView(c->device, travel.view, NULL);
+    if (travel.image) vmaDestroyImage(c->vma, travel.image, travel.memory);
+    memset(&travel, 0, sizeof travel);
+}
+
+static int travel_allocate(VkCtx *c) {
+    if (travel.tried) return travel.sampler != VK_NULL_HANDLE;
+    travel.tried = 1;
+    VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
+        .format = g_sc_fmt, .extent = {g_sc_ext.width, g_sc_ext.height, 1}, .mipLevels = 1, .arrayLayers = 1,
+        .samples = VK_SAMPLE_COUNT_1_BIT, .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT};
+    VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+    if (vmaCreateImage(c->vma, &ci, &ai, &travel.image, &travel.memory, NULL) != VK_SUCCESS) {
+        travel.image = VK_NULL_HANDLE;
+        return 0;
+    }
+    VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = travel.image,
+        .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = g_sc_fmt, .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+    if (vkCreateImageView(c->device, &vi, NULL, &travel.view) != VK_SUCCESS) {
+        travel.view = VK_NULL_HANDLE;
+        return 0;
+    }
+    VkSamplerCreateInfo si = {.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+        .magFilter = VK_FILTER_LINEAR, .minFilter = VK_FILTER_LINEAR,
+        .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE};
+    if (vkCreateSampler(c->device, &si, NULL, &travel.sampler) != VK_SUCCESS) travel.sampler = VK_NULL_HANDLE;
+    return travel.sampler != VK_NULL_HANDLE;
+}
+
+// Only take a picture during a departure. Once loading starts, keep it until the destination
+// has replaced the loading layout, even when the prefetch window expires during a long load.
+static int travel_frame(VkCtx *c, MenuTarget *target) {
+    if (!romfs_travel_enabled() || (g_sc_fmt != VK_FORMAT_B8G8R8A8_UNORM && g_sc_fmt != VK_FORMAT_R8G8B8A8_UNORM)) return 0;
+    int loading = __atomic_load_n(&travel_loading, __ATOMIC_RELAXED);
+    int capture = 0;
+    uint64_t now = plat_now_ms();
+    if (!travel.start) {
+        if (!travel_prefetch_active()) return 0;
+        if (!loading) {
+            if (now - travel.captured < 60 || !travel_allocate(c)) return 0;
+            travel.captured = now;
+            capture = 1;
+        } else {
+            if (!travel.captured || now - travel.captured > 500) return 0;
+            travel.start = now;
+        }
+    }
+    if (loading) travel.reveal = 0;
+    else if (!travel.reveal && travel.start) travel.reveal = now;
+    if (travel.reveal && now >= travel.reveal + 40) {
+        travel.captured = travel.start = travel.reveal = 0;
+        return 0;
+    }
+    target->travel_view = travel.view;
+    target->travel_sampler = travel.sampler;
+    target->travel_time = travel.start ? (now - travel.start) * 0.001f : 0;
+    target->travel_opacity = travel.reveal && now > travel.reveal ? (travel.reveal + 40 - now) / 40.f : 1.f;
+    return capture;
+}
+
 // The queue is idle and g_pl and g_sc_life (exclusive) are held. A replacement create retires its oldSwapchain even on
 // failure (VkSwapchainCreateInfoKHR, oldSwapchain), so neither its images nor its handle can be acquired/reused afterwards.
 static void destroy_swapchain_locked(VkCtx *c) {
+    travel_release(c);
     for (uint32_t i = 0; i < g_sc_n; i++) {
         vkDestroySemaphore(c->device, g_render_done[i], NULL);
         if (g_sc_view[i]) vkDestroyImageView(c->device, g_sc_view[i], NULL);
@@ -1199,6 +1279,7 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
     MenuTarget mt = {c->instance, c->phys, c->device, c->gfx_family, c->gfx_queue,
                      g_sc_hdr ? VK_FORMAT_R8G8B8A8_UNORM : g_sc_fmt, g_sc_ext.width,
                      g_sc_ext.height, cw, ch, g_scaler};
+    int capture_travel = pair != 2 && g_sc_view[idx] && travel_frame(c, &mt);
     int overlay;
     if (pair == 2) {
         overlay = g_sc_view[idx] && g_overlay_on;
@@ -1266,6 +1347,22 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
     VkImageLayout last = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     VkPipelineStageFlags2 last_stage = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
     VkAccessFlags2 last_write = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    if (capture_travel) {
+        sync_barrier(cb, dst, last, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, last_stage, last_write,
+                     VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+        sync_barrier(cb, travel.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                     VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT, 0,
+                     VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        VkImageCopy copy = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                            .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                            .extent = {g_sc_ext.width, g_sc_ext.height, 1}};
+        vkCmdCopyImage(cb, dst, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, travel.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+        sync_barrier(cb, travel.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                     VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                     VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT);
+        last = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        last_write = VK_ACCESS_2_TRANSFER_READ_BIT;
+    }
     // HDR10: the menu goes into vk_hdr.c's RGBA8 image, which is then blended onto the swapchain image at the HUD's white
     VkImageView menu_view = overlay && g_sc_hdr ? vk_hdr_ui_target(cb, g_sc_ext.width, g_sc_ext.height) : VK_NULL_HANDLE;
     if (overlay && g_sc_hdr && !menu_view) overlay = 0;
@@ -1466,6 +1563,7 @@ void gfx_window_release_vk(void) {
             plat_yield();
             plat_rmutex_lock(&g_pl);
         }
+        travel_release(c);
         menu_vk_release();
         vk_fsr_release();
         vk_color_release();

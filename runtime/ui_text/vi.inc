@@ -367,7 +367,7 @@
     [UI_GAME_EXIT_CONFIRM_TITLE] = "Thoát ra màn hình nền?",
     [UI_GAME_EXIT_YES] = "Thoát",
     [UI_MENU_TRAVEL_FAST] = "Di chuyển nhanh hơn (thử nghiệm)",
-    [UI_MENU_TRAVEL_FAST_DESC] = "Rút ngắn thời gian dịch chuyển trên bản đồ và bỏ qua đoạn đi bộ khi đến đền. Với bố cục được hỗ trợ, nền chuyển màu thay cho mẹo và thanh tiến trình, kể cả khi tải bản lưu. Trò chơi vẫn đợi cảnh sẵn sàng mới tiếp tục.",
+    [UI_MENU_TRAVEL_FAST_DESC] = "Giữ nguyên hoạt ảnh của Link khi dịch chuyển qua bản đồ và khi ra vào đền, đồng thời giảm tối đa thời gian hiển thị màn hình tải. Trên Windows, trò chơi còn tải trước tài nguyên ở khu vực quanh điểm đến.",
     [UI_MENU_TRAVEL_FAST_V143] = "Chỉ dành cho phiên bản 1.4.3.",
     [UI_MENU_EXIT_BUTTONS] = "Thoát ra màn hình nền trong menu của game",
     [UI_MENU_EXIT_BUTTONS_DESC] = "Hiện mục Thoát ra màn hình nền trong thẻ Hệ thống của menu tạm dừng (trên "

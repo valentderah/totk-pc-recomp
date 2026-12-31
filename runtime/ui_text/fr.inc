@@ -484,7 +484,7 @@
     [UI_GAME_EXIT_CONFIRM_TITLE] = "Quitter vers le bureau ?",
     [UI_GAME_EXIT_YES] = "Quitter",
     [UI_MENU_TRAVEL_FAST] = "Voyage accéléré (expérimental)",
-    [UI_MENU_TRAVEL_FAST_DESC] = "Accélère les téléportations depuis la carte et passe la marche à l’arrivée dans un sanctuaire. Sur les interfaces compatibles, un dégradé remplace les astuces et la barre de progression, même au chargement d’une sauvegarde. Le jeu attend toujours que la scène soit prête.",
+    [UI_MENU_TRAVEL_FAST_DESC] = "Conserve les animations d’origine de Link lors des téléportations depuis la carte et à l’entrée et à la sortie des sanctuaires. Réduit la durée des écrans de chargement. Sous Windows, le jeu précharge les ressources des environs de la destination.",
     [UI_MENU_TRAVEL_FAST_V143] = "Version 1.4.3 du jeu uniquement.",
     [UI_MENU_EXIT_BUTTONS] = "Quitter vers le bureau dans les menus du jeu",
     [UI_MENU_EXIT_BUTTONS_DESC] = "Affiche « Quitter vers le bureau » dans l'onglet Système du menu pause (au-dessus du retour "
