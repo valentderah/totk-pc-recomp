@@ -16,8 +16,10 @@ typedef struct { uint32_t hash, size; } Hashed;
 
 struct Restbl {
     uint32_t version, name_len;
+    // Two sorted runs: the parsed entries, then the ones mods add. An insertion shifts only other additions,
+    // not the rest of the game's table. restbl_write merges the runs once.
     Hashed *hashed;
-    size_t nhashed, hashed_cap;
+    size_t original, nhashed, hashed_cap;
     uint8_t *named;            // named entries as in the file: key (name_len bytes, NUL padded) then u32 size
     size_t nnamed;
 };
@@ -50,7 +52,7 @@ Restbl *restbl_parse(const uint8_t *data, size_t n) {
         return NULL;
     }
     for (uint32_t i = 0; i < nh; i++) t->hashed[i] = (Hashed){rd32(data + 22 + i * 8), rd32(data + 26 + i * 8)};
-    t->nhashed = t->hashed_cap = nh;
+    t->original = t->nhashed = t->hashed_cap = nh;
     if (!t->hashed_cap) t->hashed_cap = 1;
     memcpy(t->named, data + 22 + (size_t)nh * 8, (size_t)nn * (name_len + 4));
     t->nnamed = nn;
@@ -84,15 +86,20 @@ static uint8_t *named_of(const Restbl *t, const char *key) {
     return NULL;
 }
 
-// The position of hash in the hashed entries, or where it would go.
-static size_t hashed_at(const Restbl *t, uint32_t hash) {
-    size_t lo = 0, hi = t->nhashed;
+static size_t lower_hash(const Restbl *t, uint32_t hash, size_t lo, size_t hi) {
     while (lo < hi) {
         size_t m = lo + (hi - lo) / 2;
         if (t->hashed[m].hash < hash) lo = m + 1;
         else hi = m;
     }
     return lo;
+}
+
+// The position of hash in either run, or where it would go among the additions.
+static size_t hashed_at(const Restbl *t, uint32_t hash) {
+    size_t i = lower_hash(t, hash, 0, t->original);
+    if (i < t->original && t->hashed[i].hash == hash) return i;
+    return lower_hash(t, hash, t->original, t->nhashed);
 }
 
 int restbl_get(const Restbl *t, const char *key, uint32_t *size) {
@@ -140,9 +147,12 @@ int restbl_raise(Restbl *t, const char *key, uint32_t size) {
 
 int restbl_merge(Restbl *t, const Restbl *base, const Restbl *shipped) {
     int raised = 0;
+    size_t k = 0;
     for (size_t i = 0; i < shipped->nhashed; i++) {
         Hashed s = shipped->hashed[i];
-        size_t k = hashed_at(base, s.hash);
+        // A mod can ship the whole table with just a few changes. Try the next base entry before searching again.
+        if (k < base->nhashed && base->hashed[k].hash < s.hash) k++;
+        if (k == base->nhashed || base->hashed[k].hash != s.hash) k = hashed_at(base, s.hash);
         if (k < base->nhashed && base->hashed[k].hash == s.hash && base->hashed[k].size >= s.size) continue;
         raised += raise_hash(t, s.hash, s.size);
     }
@@ -178,6 +188,14 @@ int restbl_take(Restbl *t, const Restbl *from, const char *const *keys, size_t n
     return raised;
 }
 
+static uint8_t *write_hashes(uint8_t *out, const Hashed *h, size_t count) {
+    for (size_t i = 0; i < count; i++) {
+        wr32(out + 8 * i, h[i].hash);
+        wr32(out + 8 * i + 4, h[i].size);
+    }
+    return out + 8 * count;
+}
+
 uint8_t *restbl_write(const Restbl *t, size_t *n) {
     size_t size = 22 + t->nhashed * 8 + t->nnamed * (t->name_len + 4);
     uint8_t *out = malloc(size);
@@ -187,11 +205,17 @@ uint8_t *restbl_write(const Restbl *t, size_t *n) {
     wr32(out + 10, t->name_len);
     wr32(out + 14, (uint32_t)t->nhashed);
     wr32(out + 18, (uint32_t)t->nnamed);
-    for (size_t i = 0; i < t->nhashed; i++) {
-        wr32(out + 22 + i * 8, t->hashed[i].hash);
-        wr32(out + 26 + i * 8, t->hashed[i].size);
+    // Write the original entries up to each addition in one batch. With no additions there is just one batch.
+    size_t first = 0;
+    uint8_t *p = out + 22;
+    for (size_t i = t->original; i < t->nhashed; i++) {
+        size_t end = lower_hash(t, t->hashed[i].hash, first, t->original);
+        p = write_hashes(p, t->hashed + first, end - first);
+        p = write_hashes(p, t->hashed + i, 1);
+        first = end;
     }
-    memcpy(out + 22 + t->nhashed * 8, t->named, t->nnamed * (t->name_len + 4));
+    p = write_hashes(p, t->hashed + first, t->original - first);
+    memcpy(p, t->named, t->nnamed * (t->name_len + 4));
     *n = size;
     return out;
 }

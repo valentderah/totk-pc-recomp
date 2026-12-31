@@ -193,6 +193,7 @@ static void once(volatile int32_t *flag, const char *fmt, uint32_t v) {
 // default 0.6). HD rumble is strong at low amplitude, an ERM motor hardly turns there, so weak values are lifted by the
 // curve (0.1 -> 0.25) and the strength scales the result (saturating at 65535; 0.66 and up reach full drive at 130 %).
 // Both are live settings (the menu): read again whenever cfg_version changes.
+static PlatMutex vib_lock = PLAT_MUTEX_INIT;
 static float rumble_strength = 1.3f, rumble_curve = 0.6f;
 static volatile int32_t rumble_cfg_logged;
 static unsigned rumble_cfg_seen = ~0u;
@@ -231,7 +232,9 @@ static void ov_vibration_handles(Cpu *c) {
     if (!out || max <= 0 || __builtin_popcount(style) != 1)
         rt_fatal("nn::hid::GetVibrationDeviceHandles: invalid arguments (count %d, styles %#x)", max, style);
     static volatile int32_t asked;
+    plat_mutex_lock(&vib_lock);
     rumble_cfg();
+    plat_mutex_unlock(&vib_lock);
     // strength 0 keeps the devices (silent), so the menu can turn rumble up again
     if (env_zero("TOTK_RUMBLE")) { once(&asked, "hid: no vibration devices (TOTK_RUMBLE=%u)", 0); ret_x(c, 0); return; }
     static const struct { uint8_t bit, n; uint32_t base; } t[] = {
@@ -287,7 +290,6 @@ static int vibration_side(const uint32_t *h, const char *fn) {
     return -1;
 }
 
-static PlatMutex vib_lock = PLAT_MUTEX_INIT;
 static VibrationValue vib_last[2] = {{0, 160, 0, 320}, {0, 160, 0, 320}};   // vib_lock
 static uint64_t vib_at[2], sent_at;                                          // vib_lock
 static uint16_t sent_low, sent_high;                                         // vib_lock

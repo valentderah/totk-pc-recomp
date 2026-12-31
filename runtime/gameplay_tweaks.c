@@ -143,7 +143,7 @@ int gameplay_tweaks_capture_needed(void) {
     plat_mutex_lock(&lock);
     refresh_locked();
     int active = options.available && (options.rotate || options.distance || options.wheel ||
-                                      options.keys || options.map_zoom || options.weapon_wheel);
+                                      options.map_zoom || options.weapon_wheel);
     plat_mutex_unlock(&lock);
     return active;
 }

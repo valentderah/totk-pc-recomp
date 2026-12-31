@@ -8,12 +8,17 @@
 
 #include "cfg.h"
 #include "host.h"
+#include "loadwin.h"
 #include "memx.h"
+#include "nvn_api.h"
+#include "ui_text.h"
 #include "vk.h"
+#include "vk_present_features.h"
 #include "platform/platform.h"
 #include "vk_dlaa.h"
 #include "vk_fg.h"
 #include "vk_ffx.h"
+#include "vk_xess.h"
 #include "vk_fsr3.h"
 
 static VkCtx g_vk;
@@ -134,14 +139,43 @@ static void mesa_cache_beside_exe(void) {
     plat_setenv("MESA_SHADER_CACHE_DIR", dir);
 }
 
+// The probes read the count after teardown. Keep any gap in coverage across the same device lifetimes.
+static const char *validation_gap;
+
+void vk_validation_summary(char out[64], long errors) {
+    if (!errors && validation_gap) snprintf(out, 64, "%s", validation_gap);
+    else snprintf(out, 64, "%ld validation errors", errors);
+}
+
+// vkBasalt can abort during first swapchain creation on Steam Deck / Linux when loaded globally through
+// ENABLE_VKBASALT=1 or an implicit layer config. The game has its own sharpening and anti-aliasing, so disable it for
+// this process unless TOTK_VKBASALT=1 keeps it (adapted from xc2-recomp runtime/vk_device.c vkbasalt_off, MIT).
+static void vkbasalt_off(void) {
+#ifndef _WIN32
+    char v[16];
+    if (plat_getenv("DISABLE_VKBASALT", v, sizeof v)) return;
+    const char *keep = cfg_get("TOTK_VKBASALT");
+    if (keep && *keep && strcmp(keep, "0")) {
+        rt_log("vk: vkBasalt layer kept (TOTK_VKBASALT=%s)", keep);
+        return;
+    }
+    plat_setenv("DISABLE_VKBASALT", "1");
+    if (plat_getenv("ENABLE_VKBASALT", v, sizeof v))
+        rt_log("vk: vkBasalt layer off for the game (ENABLE_VKBASALT is set; TOTK_VKBASALT=1 keeps it)");
+#endif
+}
+
 static int create_instance(void) {
     mesa_cache_beside_exe();
+    vkbasalt_off();
     const char *ext[12];
     uint32_t n_ext = (uint32_t)gfx_window_vk_extensions(ext, 7);
     const char *layers[] = {"VK_LAYER_KHRONOS_validation"};
     int validate = cfg_bool("TOTK_VK_VALIDATION");
+    if (!validate) validation_gap = "validation off (TOTK_VK_VALIDATION=1 to enable)";
     if (validate && !layer_present(layers[0])) {
-        rt_log("vk: TOTK_VK_VALIDATION set but %s is not installed; continuing without", layers[0]);
+        validation_gap = "validation layer unavailable";
+        rt_log("vk: TOTK_VK_VALIDATION set but %s is unavailable; continuing without", layers[0]);
         validate = 0;
     }
     ab_want = cfg_bool("TOTK_ADDR_REPORT") && instance_ext_present(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
@@ -170,7 +204,10 @@ static int create_instance(void) {
                                        VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT : 0) |
                            (ab_want ? VK_DEBUG_UTILS_MESSAGE_TYPE_DEVICE_ADDRESS_BINDING_BIT_EXT : 0),
             .pfnUserCallback = debug_cb};
-        if (!f || f(g_vk.instance, &mi, NULL, &g_vk.messenger) != VK_SUCCESS) ab_want = 0;
+        if (!f || f(g_vk.instance, &mi, NULL, &g_vk.messenger) != VK_SUCCESS) {
+            ab_want = 0;
+            if (validate) validation_gap = "validation callback unavailable";
+        }
     }
     return 1;
 }
@@ -204,6 +241,34 @@ static int name_has(const char *s, const char *sub) {
     for (size_t n = strlen(sub); *s; s++)
         if (!strncasecmp(s, sub, n)) return 1;
     return 0;
+}
+
+// The GPUs of Qualcomm's qcdx8380 Windows driver, the X1-85 and the X1-45: Vulkan's device ID is the hardware ID of the
+// driver's INF, ACPI\VEN_QCOM&DEV_0C36 and DEV_0D17, as text. 31.0.121.0 is the first of it that runs the game well:
+// 117.0 and older lose the depth write state across a pipeline bind, and 105.0 can hang the display. Vulkan reports a
+// number of its own that goes up with the Windows one (112.0: 0.827.0, 117.0: 0.834.0, 121.0: 0.840.0, 128.0: 0.843.0,
+// 133.1: 0.851.0, 178.0: 0.893.0). Before a device is made on an older one, the player gets a warning
+// (TOTK_ADRENO_DRIVER_WARNING=0 leaves only the log line).
+// 0.840.0 is the first Vulkan driverVersion that runs the game well. Compare only the major and minor fields: the
+// variant bits of driverVersion are driver-specific, so a raw comparison against one encoding warns on every driver
+// whose variant differs.
+static int adreno_driver_too_old(uint32_t driver_version) {
+    uint32_t major = VK_API_VERSION_MAJOR(driver_version), minor = VK_API_VERSION_MINOR(driver_version);
+    return major == 0 && minor < 840;
+}
+
+static void warn_adreno_driver(void) {
+    const VkPhysicalDeviceProperties *p = &g_vk.props;
+    if (p->vendorID != 0x5143 || (p->deviceID != 0x36334330u && p->deviceID != 0x37314430u) ||
+        !adreno_driver_too_old(p->driverVersion))
+        return;
+    VkPhysicalDeviceDriverProperties d = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+    VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &d};
+    vkGetPhysicalDeviceProperties2(g_vk.phys, &p2);
+    if (d.driverID != VK_DRIVER_ID_QUALCOMM_PROPRIETARY) return;   // Mesa's Turnip numbers its versions differently
+    rt_log("vk: warning: the driver of this %s (Vulkan driver 0.%u.%u) is older than 31.0.121.0 (0.840.0): wrong pictures "
+           "and display hangs are possible", p->deviceName, p->driverVersion >> 12 & 0x3ff, p->driverVersion & 0xfff);
+    if (cfg_bool("TOTK_ADRENO_DRIVER_WARNING")) lw_warn(menu_text(UI_LW_OLD_ADRENO_DRIVER));
 }
 
 // First discrete GPU with Vulkan 1.3, the required extensions and a graphics+present queue; TOTK_GPU_INDEX (index) or
@@ -250,12 +315,14 @@ static int pick_device(void) {
     g_vk.device_index = best;
     free(pd);
     vkGetPhysicalDeviceProperties(g_vk.phys, &g_vk.props);
+    warn_adreno_driver();   // before anything runs on it
     vkGetPhysicalDeviceMemoryProperties(g_vk.phys, &g_vk.mem_props);
     uint32_t nq = 0;
     vkGetPhysicalDeviceQueueFamilyProperties(g_vk.phys, &nq, NULL);
     VkQueueFamilyProperties *qp = calloc(nq ? nq : 1, sizeof *qp);
     vkGetPhysicalDeviceQueueFamilyProperties(g_vk.phys, &nq, qp);
     g_vk.gfx_family = find_gfx_family(g_vk.phys, qp, nq);
+    g_vk.has_sparse_queue = (qp[g_vk.gfx_family].queueFlags & VK_QUEUE_SPARSE_BINDING_BIT) != 0;
     g_vk.xfer_family = g_vk.gfx_family;
     for (uint32_t i = 0; i < nq; i++)   // a family that does transfer only (async DMA engine)
         if ((qp[i].queueFlags & VK_QUEUE_TRANSFER_BIT) && !(qp[i].queueFlags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT))) {
@@ -304,11 +371,21 @@ static int create_device(void) {
     const char *ext[52];
     uint32_t n_ext = 0;
     for (size_t i = 0; i < sizeof k_required_ext / sizeof *k_required_ext; i++) ext[n_ext++] = k_required_ext[i];
+    vk_caps_driver(g_vk.phys);
     // VK_EXT_external_memory_host is optional: without it (or with TOTK_VK_NO_HOST_IMPORT=1, which tests that path on
     // any GPU) CPU-visible pools get shadow storage (vk_memory.c mirror_mode).
+    // Adreno X1-85 (Windows 31.0.178.0) advertises host imports, but VirtualFree(MEM_DECOMMIT) fails with error 87
+    // on the imported pages even after vkFreeMemory. The guest can unmap them as soon as vk_memory.c pool_fini returns,
+    // before the next submission retires the import (retire_value), and a save load does: memory.c decommit stops the
+    // game (#1124). Qualcomm's Windows driver therefore gets shadow storage unless TOTK_VK_NO_HOST_IMPORT=0 asks for
+    // imports, to test whether another driver still has the bug (--probe-vkmem test_pool_unmap).
     const char *no_import = cfg_get("TOTK_VK_NO_HOST_IMPORT");
     g_vk.has_external_memory_host = has_ext(ep, ne, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME) &&
                                    !(no_import && *no_import && strcmp(no_import, "0"));
+    if (g_vk.has_external_memory_host && vk_caps.qualcomm_win && !(no_import && *no_import)) {
+        rt_log("vk: host import off on Qualcomm's Windows driver: imported pages refuse decommit (TOTK_VK_NO_HOST_IMPORT=0 keeps it)");
+        g_vk.has_external_memory_host = 0;
+    }
     if (g_vk.has_external_memory_host) ext[n_ext++] = VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME;
     vk_mem_class_log(&g_vk.props, &g_vk.mem_props, g_vk.has_external_memory_host);
 
@@ -427,13 +504,10 @@ static int create_device(void) {
         if (!vk_caps_gpl(&c->gpl, &gp)) { *gpl_link = NULL; n_ext -= 2; }
     }
     const VkPhysicalDeviceFeatures *h = &c->f2.features;
-    const char *miss = NULL;
+    const char *miss = vk_missing_present_feature(&c->f13);
     if (!c->f12.timelineSemaphore) miss = "timelineSemaphore";
-    else if (!c->f13.dynamicRendering) miss = "dynamicRendering";
-    else if (!c->f13.synchronization2) miss = "synchronization2";
     else if (!h->shaderStorageImageWriteWithoutFormat) miss = "shaderStorageImageWriteWithoutFormat";
     else if (!c->clip.depthClipControl) miss = "depthClipControl";
-    else if (!h->shaderInt64) miss = "shaderInt64";
     else if (!h->samplerAnisotropy) miss = "samplerAnisotropy";
     else if (!h->independentBlend) miss = "independentBlend";
     else if (!h->geometryShader) miss = "geometryShader";
@@ -443,6 +517,11 @@ static int create_device(void) {
     // Vulkan 1.3 requires the feature, and the chain goes to vkCreateDevice as the driver filled it, so it is enabled
     // wherever reported; vk_pipeline.c spirv_demote emits OpDemoteToHelperInvocation only when it is.
     vk_caps.demote = c->f13.shaderDemoteToHelperInvocation;
+    vk_caps.sparse_buf = g_vk.has_sparse_queue && c->f2.features.sparseBinding && c->f2.features.sparseResidencyBuffer;
+    rt_log("vk: sparse buffer mirrors: %s (queue %d, binding %d, residency %d)",
+           vk_caps.sparse_buf ? "available" : "unavailable", g_vk.has_sparse_queue,
+           (int)c->f2.features.sparseBinding, (int)c->f2.features.sparseResidencyBuffer);
+    vk_mem_sparse_configure();
     rt_log("vk: GPU address map for device faults: %s",
            has_abr && c->abr.reportAddressBinding ? "on (VK_EXT_device_address_binding_report, TOTK_ADDR_REPORT=1)"
            : !ab_want ? "off (TOTK_ADDR_REPORT=1 turns it on; it slows recording on some drivers)"
@@ -460,14 +539,36 @@ static int create_device(void) {
     if (g_vk.has_amd_antilag) rt_log("Anti-Lag: AMD Anti-Lag 2 on (VK_AMD_anti_lag)");
     g_vk.has_astc_ldr = h->textureCompressionASTC_LDR;
     {
+        // Intel GPUs (both integrated and discrete Arc) render glitches with attachment feedback loop layouts—such as
+        // flickering text, sky slivers, and orange triangle seams—so default them to pass restarts instead unless
+        // TOTK_FEEDBACK explicitly overrides it (SavageWindRecomp, runtime/nvn/vulkan/device.c, create_device).
         const char *e = cfg_get("TOTK_FEEDBACK");
+        int explicit = e && *e;
+        int want_off = explicit && !strcmp(e, "0");
+        int want_restart = explicit && !strcmp(e, "restart");
+        int intel_gpu = g_vk.props.vendorID == 0x8086;
         int layout_ok = has_fbl && has_lr && c->fbl.attachmentFeedbackLoopLayout && c->lr.dynamicRenderingLocalRead;
-        g_vk.feedback = e && !strcmp(e, "0") ? VK_FEEDBACK_OFF
-                      : layout_ok && !(e && !strcmp(e, "restart")) ? VK_FEEDBACK_LAYOUT : VK_FEEDBACK_RESTART;
+        g_vk.feedback = want_off ? VK_FEEDBACK_OFF
+                      : want_restart || (intel_gpu && !explicit) || !layout_ok ? VK_FEEDBACK_RESTART
+                      : VK_FEEDBACK_LAYOUT;
+        const char *mode = g_vk.feedback == VK_FEEDBACK_OFF ? "off (TOTK_FEEDBACK=0)"
+                         : g_vk.feedback == VK_FEEDBACK_LAYOUT ? "feedback layout + by-region barrier"
+                         : want_restart ? "pass restart + full barrier (TOTK_FEEDBACK=restart)"
+                         : !layout_ok ? "pass restart + full barrier (missing extension/feature)"
+                         : "pass restart + full barrier (default on Intel GPUs)";
+        // fb_model projects the bound vertex range and counts out-of-range fetches as the origin, which only
+        // robustBufferAccess2 guarantees, and it reads only mirrored imports (vk_memory.c vk_mem_geometry_source).
+        const char *fb_mode = cfg_get("TOTK_FEEDBACK_BOUNDS");
+        int bounds = fb_mode && !strcmp(fb_mode, "check") ? VK_BOUNDS_CHECK :
+                     fb_mode && !strcmp(fb_mode, "force") ? VK_BOUNDS_FORCE : rt_knob("FEEDBACK_BOUNDS", "1");
+        g_vk.feedback_bounds = g_vk.feedback == VK_FEEDBACK_LAYOUT && g_vk.has_robustness2 && c->rob2.robustBufferAccess2 &&
+                               vk_mirror_on && g_vk.has_external_memory_host && !vk_mem_shadow_on() &&
+                               !vk_caps.qualcomm_win ? bounds : 0;
+        if (bounds) rt_log("vk: bounded feedback barriers (TOTK_FEEDBACK_BOUNDS) %s",
+                           !g_vk.feedback_bounds ? "unavailable" : bounds == VK_BOUNDS_CHECK ? "check" :
+                           bounds == VK_BOUNDS_FORCE ? "forced" : bounds == 2 ? "adaptive in B blocks" : "adaptive");
         rt_log("vk: feedback loops: %s (attachmentFeedbackLoopLayout %d, dynamicRenderingLocalRead %d)",
-               g_vk.feedback == VK_FEEDBACK_LAYOUT ? "feedback layout + by-region barrier"
-               : g_vk.feedback == VK_FEEDBACK_RESTART ? "pass restart + full barrier" : "off (TOTK_FEEDBACK=0)",
-               has_fbl && c->fbl.attachmentFeedbackLoopLayout, has_lr && c->lr.dynamicRenderingLocalRead);
+               mode, has_fbl && c->fbl.attachmentFeedbackLoopLayout, has_lr && c->lr.dynamicRenderingLocalRead);
     }
 
     float prio = 1.0f;
@@ -480,7 +581,11 @@ static int create_device(void) {
                                           .queueFamilyIndex = g_vk.xfer_family, .queueCount = 1, .pQueuePriorities = &prio};
         nqi = 2;
     }
-    VkDeviceCreateInfo di = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &c->f2, .queueCreateInfoCount = nqi,
+    // XeSS's required features (vk_xess.c): the SDK patches the chain it is given and may hand back another head.
+    // A no-op unless scene_upscaler picked XeSS; never disable a feature the app asked for.
+    void *features = &c->f2;
+    vk_xess_device_features(&features);
+    VkDeviceCreateInfo di = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = features, .queueCreateInfoCount = nqi,
                              .pQueueCreateInfos = qi, .enabledExtensionCount = n_ext, .ppEnabledExtensionNames = ext};
     VkResult r = vkCreateDevice(g_vk.phys, &di, NULL, &g_vk.device);
     free(c);
@@ -501,6 +606,9 @@ static int create_device(void) {
     // after 10 minutes in the field one 256 MiB block held 53 MiB of them, and the headroom thread kept half a block of
     // each device-local type ahead (128 MiB each). Larger buffers than half a block get memory of their own.
     g_vk.vma_block = (VkDeviceSize)cfg_int("TOTK_VMA_BLOCK_MIB") << 20;
+    // Integrated GPUs share system memory: 64 MiB blocks (and the spare headroom block per type) avoid reserving over
+    // a gigabyte of unused memory compared to VMA's 256 MiB default (adapted from xc2-recomp runtime/vk_device.c, MIT).
+    if (!g_vk.vma_block && g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) g_vk.vma_block = 64ull << 20;
     if (!g_vk.vma_block) g_vk.vma_block = 256ull << 20;   // VMA_DEFAULT_LARGE_HEAP_BLOCK_SIZE
     VmaAllocatorCreateInfo ai = {.physicalDevice = g_vk.phys, .device = g_vk.device, .instance = g_vk.instance,
                                  .vulkanApiVersion = VK_API_VERSION_1_3, .preferredLargeHeapBlockSize = g_vk.vma_block,
@@ -528,11 +636,14 @@ static void destroy_all(void) {
     if (g_vk.device) vk_fg_release();
     if (g_vk.device) fsr3_release();
     if (g_vk.device) vk_ffx_release();
+    if (g_vk.device) vk_xess_release();
     if (g_vk.device) vk_astc_release();
     if (g_vk.device) vk_deswz_release();
     if (g_vk.device) vk_crumbs_release();
     if (g_vk.device) vk_exec_null_attach_release();
+    if (g_vk.device) vk_fbs_release();
     if (g_vk.timeline) vkDestroySemaphore(g_vk.device, g_vk.timeline, NULL);
+    vk_mem_sparse_release();
     vk_headroom_stop();
     if (g_vk.vma) vmaDestroyAllocator(g_vk.vma);
     if (g_vk.device) vkDestroyDevice(g_vk.device, NULL);
@@ -569,6 +680,8 @@ void vk_shutdown(void) {
 }
 
 VkCtx *vk_ctx(void) { return g_ready ? &g_vk : NULL; }
+VkInstance vk_instance(void) { return g_vk.instance; }
+VkPhysicalDevice vk_phys(void) { return g_vk.phys; }
 
 static const char *fault_address_type(VkDeviceFaultAddressTypeEXT t) {
     switch (t) {
@@ -610,12 +723,25 @@ void vk_device_fault_report(VkResult r) {
     }
     VkDeviceFaultCountsEXT n = {.sType = VK_STRUCTURE_TYPE_DEVICE_FAULT_COUNTS_EXT};
     VkResult q = get(c->device, &n, NULL);
-    VkDeviceFaultAddressInfoEXT *ai = calloc(n.addressInfoCount + 1, sizeof *ai);
-    VkDeviceFaultVendorInfoEXT *vi = calloc(n.vendorInfoCount + 1, sizeof *vi);
+    if (q != VK_SUCCESS) {
+        rt_log("vk: device lost; vkGetDeviceFaultInfoEXT counts failed (%d)", (int)q);
+        plat_mutex_unlock(&lock);
+        return;
+    }
+    VkDeviceFaultAddressInfoEXT *ai = calloc(n.addressInfoCount ? n.addressInfoCount : 1, sizeof *ai);
+    VkDeviceFaultVendorInfoEXT *vi = calloc(n.vendorInfoCount ? n.vendorInfoCount : 1, sizeof *vi);
+    if (!ai || !vi) {
+        rt_log("vk: device lost; cannot allocate fault report (%u address infos, %u vendor infos)",
+               n.addressInfoCount, n.vendorInfoCount);
+        free(ai);
+        free(vi);
+        plat_mutex_unlock(&lock);
+        return;
+    }
     VkDeviceFaultInfoEXT info = {.sType = VK_STRUCTURE_TYPE_DEVICE_FAULT_INFO_EXT, .pAddressInfos = ai, .pVendorInfos = vi};
     uint64_t binary = n.vendorBinarySize;
     n.vendorBinarySize = 0;   // the vendor binary is not fetched; its size alone is logged
-    if (q == VK_SUCCESS && ai && vi) q = get(c->device, &n, &info);
+    q = get(c->device, &n, &info);
     if (q != VK_SUCCESS && q != VK_INCOMPLETE) {
         rt_log("vk: device lost; vkGetDeviceFaultInfoEXT failed (%d)", (int)q);
     } else {
@@ -664,7 +790,12 @@ int vk_selftest(void) {
 int probe_vkdevice(void) {
     int rc = vk_selftest();
     VkCtx *c = vk_ctx();
-    if (rc || !c) { printf("probe-vkdevice: FAILED (selftest %d)\n", rc ? rc : 1); vk_shutdown(); return 1; }
+    if (rc || !c) {
+        printf("probe-vkdevice: FAILED (selftest %d)\n", rc ? rc : 1);
+        vk_mem_shutdown();
+        vk_shutdown();
+        return 1;
+    }
     uint32_t v = c->props.apiVersion;
     printf("probe-vkdevice: device %d \"%s\" api %u.%u.%u, gfx queue family %u, transfer family %u%s, host import alignment %#x\n",
            c->device_index, c->props.deviceName, VK_API_VERSION_MAJOR(v), VK_API_VERSION_MINOR(v), VK_API_VERSION_PATCH(v),
@@ -675,7 +806,10 @@ int probe_vkdevice(void) {
            c->has_conditional_rendering, c->has_transform_feedback, c->has_provoking_vertex, c->has_robustness2,
            c->has_device_fault, c->has_memory_budget, c->has_buffer_device_address, c->has_fragment_shader_interlock,
            c->has_buffer_marker, c->has_nv_checkpoints, c->validation);
+    vk_mem_shutdown();   // vk_init created upload pools that must go before the allocator
     vk_shutdown();
-    printf("probe-vkdevice: %s (validation errors %ld)\n", g_errors_total ? "FAILED" : "passed", g_errors_total);
+    char validation[64];
+    vk_validation_summary(validation, g_errors_total);
+    printf("probe-vkdevice: %s (%s)\n", g_errors_total ? "FAILED" : "passed", validation);
     return g_errors_total ? 1 : 0;
 }

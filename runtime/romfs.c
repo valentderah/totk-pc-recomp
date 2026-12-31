@@ -35,9 +35,11 @@
 #include "cfg.h"
 #include "fs.h"
 #include "host.h"
+#include "input.h"
 #include "input_map.h"
 #include "loadwin.h"
 #include "mods.h"
+#include "prompts_live.h"
 #include "romfs_config.h"
 #include "romfs_path.h"
 #include "audio_cat.h"
@@ -1066,17 +1068,125 @@ static int heapdef_overlay(void) {
 // The player camera's pack with its stick speeds multiplied by TOTK_STICK_SENS (camera_speed.c). The base is an
 // overlay that replaces the pack (a mod's camera stays), else the RomFS original; the dictionary is the RomFS's own.
 #define CAMPACK "Pack/Actor/PlayerCamera.pack.zs"
+// ---- SARC archives and the game's zstd dictionaries, for host code that reads game data (camera_speed.c, stats.c)
+static int sarc_u32(const uint8_t *p, size_t n, size_t off, uint32_t *v) {
+    if (off > n || n - off < 4) return 0;
+    memcpy(v, p + off, 4);
+    return 1;
+}
+
+int romfs_sarc_member(const void *archive, size_t n, const char *name, size_t *at, size_t *size) {
+    const uint8_t *p = archive;
+    uint32_t data;
+    uint16_t head, count, bom;
+    if (n < 0x14 || memcmp(p, "SARC", 4)) return 0;
+    memcpy(&head, p + 4, 2);
+    memcpy(&bom, p + 6, 2);
+    if (bom != 0xfeff || !sarc_u32(p, n, 12, &data) || head + 12u > n || memcmp(p + head, "SFAT", 4)) return 0;
+    memcpy(&count, p + head + 6, 2);
+    size_t names = head + 12 + (size_t)count * 16;
+    if (names + 8 > n || memcmp(p + names, "SFNT", 4)) return 0;
+    names += 8;
+    for (unsigned i = 0; i < count; i++) {
+        uint32_t attr, lo, hi;
+        size_t e = head + 12 + (size_t)i * 16;
+        if (!sarc_u32(p, n, e + 4, &attr) || !sarc_u32(p, n, e + 8, &lo) || !sarc_u32(p, n, e + 12, &hi)) return 0;
+        size_t s = names + (size_t)(attr & 0xffffff) * 4, len = strlen(name);
+        if (!(attr >> 24) || s + len + 1 > n || memcmp(p + s, name, len + 1)) continue;
+        if (lo > hi || data + (size_t)hi > n) return 0;
+        *at = data + lo;
+        *size = hi - lo;
+        return 1;
+    }
+    return 0;
+}
+
+// Pack/ZsDic.pack.zs as served (a SARC compressed without a dictionary) holds the dictionaries the game's .zs files
+// are compressed with. Read once, the first time a caller needs it while the RomFS is open, and kept for the run.
+#define ZSDIC_MAX_RAW (64u << 20)
+static const char *const kZsDicts[] = {"zs.zsdic", "pack.zsdic", "bcett.byml.zsdic"};
+enum { ZSDICTS = sizeof kZsDicts / sizeof *kZsDicts };
+static struct {
+    int done;
+    uint8_t *raw;
+    size_t at[ZSDICTS], n[ZSDICTS];
+    ZSTD_DDict *dd[ZSDICTS];
+    unsigned id[ZSDICTS];
+} zsdic;
+static PlatMutex zsdic_lock = PLAT_MUTEX_INIT;
+
+static void zsdic_load(void) {
+    plat_mutex_lock(&zsdic_lock);
+    if (!zsdic.done && file_count) {
+        zsdic.done = 1;
+        Overlay *base;
+        size_t n = 0;
+        uint8_t *pack = read_served("Pack/ZsDic.pack.zs", &base, &n, "files compressed with a dictionary are not read");
+        unsigned long long dn = pack ? ZSTD_getFrameContentSize(pack, n) : ZSTD_CONTENTSIZE_ERROR;
+        uint8_t *raw = dn != ZSTD_CONTENTSIZE_ERROR && dn != ZSTD_CONTENTSIZE_UNKNOWN && dn && dn <= ZSDIC_MAX_RAW
+                           ? malloc((size_t)dn) : NULL;
+        if (raw && ZSTD_decompress(raw, (size_t)dn, pack, n) == dn) {
+            for (int i = 0; i < ZSDICTS; i++)
+                if (romfs_sarc_member(raw, (size_t)dn, kZsDicts[i], &zsdic.at[i], &zsdic.n[i])) {
+                    zsdic.dd[i] = ZSTD_createDDict(raw + zsdic.at[i], zsdic.n[i]);
+                    zsdic.id[i] = ZSTD_getDictID_fromDict(raw + zsdic.at[i], zsdic.n[i]);
+                }
+            zsdic.raw = raw;
+        } else {
+            free(raw);
+            rt_log("RomFS: Pack/ZsDic.pack.zs is not a zstd frame with a size; files compressed with a dictionary are "
+                   "not read");
+        }
+        free(pack);
+    }
+    plat_mutex_unlock(&zsdic_lock);
+}
+
+int romfs_zsdic(const char *member, const void **p, size_t *n) {
+    zsdic_load();
+    for (int i = 0; i < ZSDICTS; i++)
+        if (zsdic.raw && zsdic.n[i] && !strcmp(kZsDicts[i], member)) {
+            *p = zsdic.raw + zsdic.at[i];
+            *n = zsdic.n[i];
+            return 1;
+        }
+    return 0;
+}
+
+void *romfs_zs_unpack(const void *in, size_t n, size_t max, size_t *out_n) {
+    unsigned long long size = ZSTD_getFrameContentSize(in, n);
+    if (size == ZSTD_CONTENTSIZE_ERROR || size == ZSTD_CONTENTSIZE_UNKNOWN || size > max) return NULL;
+    unsigned id = ZSTD_getDictID_fromFrame(in, n);
+    ZSTD_DDict *d = NULL;
+    if (id) {
+        zsdic_load();
+        for (int i = 0; i < ZSDICTS; i++)
+            if (zsdic.dd[i] && zsdic.id[i] == id) d = zsdic.dd[i];
+        if (!d) return NULL;
+    }
+    uint8_t *out = malloc(size ? (size_t)size : 1);
+    ZSTD_DCtx *ctx = ZSTD_createDCtx();
+    size_t got = out && ctx ? (d ? ZSTD_decompress_usingDDict(ctx, out, (size_t)size, in, n, d)
+                                 : ZSTD_decompressDCtx(ctx, out, (size_t)size, in, n))
+                            : 0;
+    ZSTD_freeDCtx(ctx);
+    if (!out || ZSTD_isError(got) || got != size) {
+        free(out);
+        return NULL;
+    }
+    *out_n = (size_t)size;
+    return out;
+}
+
 static void camera_overlay(void) {
     if (cam_speed_wanted() == 1.0f) return;
     static const char keeps[] = "the camera keeps its own speed";
-    Overlay *base, *dic_base;
-    size_t n, dn;
+    Overlay *base;
+    size_t n;
     void *in = read_served(CAMPACK, &base, &n, keeps), *out = NULL;
-    void *dic = in ? read_served("Pack/ZsDic.pack.zs", &dic_base, &dn, keeps) : NULL;
     size_t out_n = 0;
-    int ok = in && dic && cam_pack_build(in, n, dic, dn, &out, &out_n);
+    int ok = in && cam_pack_build(in, n, &out, &out_n);
     free(in);
-    free(dic);
     if (ok && serve_generated(CAMPACK, base, out, out_n, "camera", "camera speed", keeps)) cam_pack_served();
 }
 
@@ -1130,12 +1240,39 @@ static void draw_distance_overlay(int actor_grown) {
 // did not load (ROMFS_PROMPTS_*). The menu compares them with the settings in effect (ui/menu.cpp prompts_note).
 // Each folder keeps its name, but at a game resolution of another shape than 16:9 its files come from dir,
 // <name>-<w>x<h> (overlay_init), and ready is that one's.
-#define PROMPTS_FOLDERS 5   // the two Xbox folders, the two PlayStation ones, the PC one (overlay_init)
+#define PROMPTS_FOLDERS 6   // two Xbox, two PlayStation, PC, and live (overlay_init)
 static struct { const char *name; int ready; char dir[64]; } prompts_folders[PROMPTS_FOLDERS];
 static const char *prompts_wanted, *prompts_loaded;
 static int prompts_off;
+static int prompts_live_on;
+static char prompts_live_dir[2100];   // the folder romfs-patches-live was loaded from (a shape's one at another shape)
+static int auto_pick;
 
 const char *romfs_prompts(void) { return prompts_loaded; }
+int romfs_prompts_live_loaded(void) { return prompts_live_on; }
+
+static void auto_resolve(void *arg) {
+    (void)arg;
+    char name[128];
+    int kind = input_pad_kind_now(name, sizeof name);
+    int got = input_prompts_for_pad(kind);
+    const char *style = got == PROMPTS_PLAYSTATION ? "playstation"
+                        : got == PROMPTS_XBOX ? "xbox"
+                        : got == PROMPTS_PC ? "pc"
+                        : "nintendo";
+    if (kind == PAD_KIND_NONE) rt_log("input: prompts = auto: no gamepad, PC prompts");
+    else if (kind == PAD_KIND_DISABLED) rt_log("input: prompts = auto: input is off (TOTK_INPUT=none), Nintendo prompts");
+    else rt_log("input: prompts = auto: %s for \"%s\"", style, name);
+    auto_pick = got;
+}
+
+int romfs_prompts_pick(void) {
+    static PlatOnce once = PLAT_ONCE_INIT;
+    int pick = input_prompts_pick(cfg_get("TOTK_PROMPTS"), cfg_value("TOTK_PAD_LAYOUT"));
+    if (pick != PROMPTS_AUTO) return pick;
+    plat_once(&once, auto_resolve, NULL);
+    return auto_pick;
+}
 
 int romfs_prompts_ready(const char *folder) {
     for (int i = 0; i < PROMPTS_FOLDERS; i++)
@@ -1260,12 +1397,13 @@ static void overlay_init(void) {
                    "or tools/make_romfs_patches.py --aspect %ux%u)", name, shape[0], shape[1]);
         }
     }
-    // one of each Xbox and PlayStation folder, then the PC one
+    // one of each Xbox and PlayStation folder, then the PC one, then live
     static const char *const layouts[2] = {"nintendo", "xbox"};
     for (int i = 0; i < PROMPTS_FOLDERS; i++) {
         const char *name = i < 2 ? input_prompts_folder(PROMPTS_XBOX, layouts[i])
                           : i < 4 ? input_prompts_folder(PROMPTS_PLAYSTATION, layouts[i - 2])
-                                  : input_prompts_folder(PROMPTS_PC, 0);
+                          : i == 4 ? input_prompts_folder(PROMPTS_PC, 0)
+                                   : input_prompts_folder(PROMPTS_LIVE, 0);
         char *dir = prompts_folders[i].dir;
         prompts_folders[i].name = name;
         if (wide) {
@@ -1278,11 +1416,20 @@ static void overlay_init(void) {
             snprintf(path, sizeof path, "%s/%s/manifest.tsv", index_dir, dir) < (int)sizeof path && plat_file_exists(path);
     }
     const char *layout = cfg_value("TOTK_PAD_LAYOUT");
-    int pick = input_prompts_pick(cfg_get("TOTK_PROMPTS"), layout);
-    const char *style = pick == PROMPTS_PC            ? "keyboard and mouse"
+    int pick = romfs_prompts_pick();
+    const char *style = pick == PROMPTS_LIVE          ? "live"
+                        : pick == PROMPTS_PC          ? "keyboard and mouse"
                         : pick == PROMPTS_PLAYSTATION ? "PlayStation"
                                                       : "Xbox";
     prompts_wanted = input_prompts_folder(pick, layout);
+    // A pick whose own folder the install lacks is shown by the live folder when that is there: prompts_live.c keeps
+    // the style the settings name, and the menu changes it without a restart (ui/menu.cpp prompts_note).
+    const char *live_folder = input_prompts_folder(PROMPTS_LIVE, 0);
+    if (prompts_wanted && pick != PROMPTS_LIVE && input_prompts_live_ok() && !romfs_prompts_ready(prompts_wanted) &&
+        romfs_prompts_ready(live_folder)) {
+        rt_log("RomFS overlay: %s is not installed; the live prompts show that style", prompts_wanted);
+        prompts_wanted = live_folder;
+    }
     const char *wanted_dir = prompts_wanted;   // the folder its files come from
     for (int i = 0; i < PROMPTS_FOLDERS; i++)
         if (prompts_wanted && !strcmp(prompts_folders[i].name, prompts_wanted)) wanted_dir = prompts_folders[i].dir;
@@ -1301,6 +1448,7 @@ static void overlay_init(void) {
         snprintf(path, sizeof path, "%s/%s", index_dir, wanted_dir);
         if (overlay_load(path, 1, 0)) {
             prompts_loaded = prompts_wanted;
+            snprintf(prompts_live_dir, sizeof prompts_live_dir, "%s", path);
             rt_log("RomFS overlay: %s button prompts (%s)", style, path);
             if (wide) patches = NULL;   // in place of romfs-patches-<w>x<h>, whose UI layout it carries
         } else {
@@ -1317,7 +1465,9 @@ static void overlay_init(void) {
                                                 ? "TOTK_ROMFS_PATCHES is set"
                                                 : "their folder has no manifest.tsv (run the setup again)");
         rt_log("RomFS overlay: prompts = %s, but %s; Switch prompts stay",
-               pick == PROMPTS_PC ? "pc" : pick == PROMPTS_PLAYSTATION ? "playstation" : "xbox", why);
+               pick == PROMPTS_LIVE ? "live"
+               : pick == PROMPTS_PC ? "pc"
+               : pick == PROMPTS_PLAYSTATION ? "playstation" : "xbox", why);
     }
     // A folder the settings in effect ask for and the install lacks (an older setup, a failed setup step, a display
     // of another shape): its generator starts in the background for the next start when the setup's tools are next to
@@ -1347,6 +1497,10 @@ static void overlay_init(void) {
         prompts_off = ROMFS_PROMPTS_MODS;
         if (wide) overlay_load(def, 0, 0);
         else if (plain_ok) overlay_load(plain, 0, 0);
+    }
+    if (prompts_loaded && !strcmp(prompts_loaded, "romfs-patches-live")) {
+        prompts_live_on = 1;
+        prompts_live_loaded(prompts_live_dir);
     }
     restbl_collect();
     int port_layout = port_layout_loaded();
@@ -1795,6 +1949,23 @@ static int mount_of(const char *path, char name[32]) {
     return found;
 }
 
+// RomFS file rel as the game reads it (an overlay that replaces it, else the image), for host code that reads game
+// data of its own (stats.c, ach_sound.c): malloc'd, NULL when missing, unreadable or 16 MiB or more (logged with `why`).
+void *romfs_load(const char *rel, size_t *n, const char *why) {
+    Overlay *base;
+    return file_count ? read_served(rel, &base, n, why) : NULL;
+}
+
+// Calls cb for every RomFS image path that starts with prefix, in index order (sorted). Files a mod adds are not listed.
+void romfs_image_list(const char *prefix, void (*cb)(const char *rel, void *ctx), void *ctx) {
+    size_t n = strlen(prefix);
+    for (uint64_t i = lower(prefix); i < file_count; i++) {
+        const char *name = entry_name(entry(i));
+        if (strncmp(name, prefix, n)) break;
+        cb(name, ctx);
+    }
+}
+
 int romfs_owns(const char *path) {
     char name[32];
     return mount_of(path, name);
@@ -2001,12 +2172,15 @@ uint32_t romfs_size(int64_t *out, uint64_t h) {
 }
 
 void romfs_close(uint64_t h) {
-    PlatFile *f;
-    uint64_t base, size;
-    if (!handle_source(h, &f, &base, &size))
+    if (!romfs_handle(h))
         rt_fatal("RomFS: close of invalid file handle %#llx", (unsigned long long)h);
     uint64_t j = h - ROMFS_HANDLE_BASE;
+    // Validate and free under one lock so concurrent closes of the same handle cannot both pass.
     plat_mutex_lock(&lock);
+    if (!handles[j]) {
+        plat_mutex_unlock(&lock);
+        rt_fatal("RomFS: close of invalid file handle %#llx", (unsigned long long)h);
+    }
     PlatFile *of = handle_ovl[j] ? handle_file[j] : NULL;
     handles[j] = 0;
     handle_ovl[j] = 0;

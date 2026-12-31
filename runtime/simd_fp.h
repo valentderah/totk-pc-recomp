@@ -291,6 +291,18 @@ SI T FN(rd)(Cpu *c, int op, T a, T b, T d) {
 // and then the AND/OR keeps the sign ARM gives (+0 for max unless both are -0, -0 for min if either is) with only
 // denormal or zero magnitude bits, which the flush clears. A NaN operand goes to nan2 or, for FMAXNM/FMINNM with one
 // quiet NaN, returns the other raw operand, flushed here as ARM flushes it.
+// RT_FPNATIVE (on in tools/build_game.py builds, off with --no-fpnative): skips the NaN / smallest-normal result check
+// for standard IEEE ops (ADD, SUB, MUL, NMUL, DIV, ABD, SQRT, MADD), returning the host result directly. Safe because
+// MXCSR.FTZ|DAZ mirrors FPCR.FZ (cpu.h rt_fpcr_sync), the game stays in round-to-nearest (cpu.h RT_FPCR_NOTE /
+// main.c rt_fpcr_rmode logs if guest code ever sets a directed FPCR.RMode), and game logic does not depend on ARM
+// NaN payload/default-NaN bit patterns or pre-rounding tininess at +-MINN. FMINMAX, MULX, RECPS and RSQRTS stay on
+// the exact ARM paths.
+#ifndef FPNATIVE_OP
+#define FPNATIVE_OP(op)                                                                                            \
+    ((op) == FOP_ADD || (op) == FOP_SUB || (op) == FOP_MUL || (op) == FOP_NMUL || (op) == FOP_DIV ||               \
+     (op) == FOP_ABD || (op) == FOP_SQRT || (op) == FOP_MADD)
+#endif
+
 SI T FN(op)(Cpu *c, int op, T a, T b, T d) {
     if (FMINMAX(op)) {
 #ifdef RT_FPFORM
@@ -302,6 +314,9 @@ SI T FN(op)(Cpu *c, int op, T a, T b, T d) {
 #endif
     }
     T r = FCALC(op, a, b, d, K, FMA_S);
+#ifdef RT_FPNATIVE
+    if (FPNATIVE_OP(op)) return r;
+#endif
     if (__builtin_expect(op == FOP_RSQRTS ? FREDO(op, r) | simd_directed(c) : FBAD_TH(op, r, SIMD_CAT(simd_th, F)(c)), 0))
         r = FN(rd)(c, op, a, b, d);
     return r;
@@ -381,6 +396,9 @@ SI VT FN(vop)(Cpu *c, int op, VT a, VT b, VT d) {
         return r;
     }
     r = FCALC(op, a, b, d, VK, FMA_V);
+#ifdef RT_FPNATIVE
+    if (FPNATIVE_OP(op)) return r;
+#endif
     if (__builtin_expect(op == FOP_RSQRTS ? (__builtin_reduce_or(FREDO(op, r)) != 0) | simd_directed(c)
                                           : FBAD_THV(op, r, SIMD_CAT(simd_thv, F)(c)), 0)) {
         memcpy(&c->fp_arg[0], &a, sizeof a);

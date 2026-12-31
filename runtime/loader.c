@@ -76,14 +76,20 @@ static void hex32(const uint8_t d[32], char out[65]) {
     for (int i = 0; i < 32; i++) snprintf(out + 2 * i, 3, "%02x", d[i]);
 }
 
+// A NULL hint defers a failed early read to the normal loader, with the log and loading window open.
 static uint8_t *read_path_verified(const char *path, const char *want, size_t *len, const char *hint) {
     uint8_t *p = read_file(path, len);
+    if (!p && !hint) return NULL;
     if (!p) rt_fatal("loader: cannot read %s (%s)", path, hint);
     uint8_t d[32];
     char hex[65];
     rt_sha256(p, *len, d);
     hex32(d, hex);
-    if (strcmp(hex, want)) rt_fatal("loader: %s has SHA-256 %s, expected %s", path, hex, want);
+    if (strcmp(hex, want)) {
+        if (hint) rt_fatal("loader: %s has SHA-256 %s, expected %s", path, hex, want);
+        free(p);
+        return NULL;
+    }
     return p;
 }
 
@@ -121,14 +127,19 @@ static int plugin_file_ok(const RtLayoutEntry *lay) {
     return 1;
 }
 
-uint8_t *ldr_read_verified(const char *dir, const char *file, size_t *len) {
+static uint8_t *read_exefs(const char *dir, const char *file, size_t *len, int early) {
     const char *want = NULL;
     for (int i = 0; i < rt_exefs_sha256_count; i++)
         if (!strcmp(rt_exefs_sha256[i].file, file)) want = rt_exefs_sha256[i].sha256;
+    if (!want && early) return NULL;
     if (!want) rt_fatal("loader: no expected SHA-256 for %s in modules.c", file);
     char path[1024];
     snprintf(path, sizeof path, "%s/%s", dir, file);
-    return read_path_verified(path, want, len, "extract the game first: tools/extract.py");
+    return read_path_verified(path, want, len, early ? NULL : "extract the game first: tools/extract.py");
+}
+
+uint8_t *ldr_read_verified(const char *dir, const char *file, size_t *len) {
+    return read_exefs(dir, file, len, 0);
 }
 
 // ---- NSO
@@ -183,9 +194,10 @@ static void nso_segment(const uint8_t *raw, const Seg *s, uint8_t *dst, const ch
 
 // The plugin service run's stand-in for rtld (plugin_init.c): an ExeFS NSO's image, read and checked like a module but
 // neither relocated, linked nor sealed. Nothing runs it; exlaunch only reads it while it walks the address space.
-uint64_t ldr_nso_size(const char *dir, const char *file) {
+uint64_t ldr_nso_size(const char *dir, const char *file, int early) {
     size_t len;
-    uint8_t *raw = ldr_read_verified(dir, file, &len);
+    uint8_t *raw = read_exefs(dir, file, &len, early);
+    if (!raw) return 0;
     Seg seg[3];
     uint64_t size = nso_segments(raw, len, file, seg);
     free(raw);

@@ -13778,6 +13778,8 @@ static void ImGui::NavUpdateWindowing()
             g.NavWindowingTimer = g.NavWindowingHighlightAlpha = 0.0f;
             g.NavWindowingAccumDeltaPos = g.NavWindowingAccumDeltaSize = ImVec2(0.0f, 0.0f);
             g.NavWindowingToggleLayer = start_windowing_with_gamepad ? true : false; // Gamepad starts toggling layer
+            if (start_windowing_with_gamepad)
+                g.NavWindowingToggleKey = ImGuiKey_NavGamepadMenu; // upstream ocornut/imgui#8525 (1.92.0)
             g.NavInputSource = start_windowing_with_keyboard ? ImGuiInputSource_Keyboard : ImGuiInputSource_Gamepad;
             if (g.NavWindow == NULL)
                 just_started_windowing_from_null_focus = true;
@@ -13811,6 +13813,7 @@ static void ImGui::NavUpdateWindowing()
             else if (!g.NavWindowingToggleLayer)
                 apply_focus_window = g.NavWindowingTarget;
             g.NavWindowingTarget = NULL;
+            g.NavWindowingToggleLayer = false; // upstream ocornut/imgui#8525: avoid later keyboard read of ImGuiKey_None
         }
     }
 

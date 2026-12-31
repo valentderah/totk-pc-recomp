@@ -442,6 +442,18 @@ static int layout_plugins(void) {
     return plugins;
 }
 
+static void rtld_layout(int early) {
+    rtld_size = ldr_nso_size(rt_config()->exefs, "rtld", early);
+    rtld_base = rt_layout[0].base - align_up(rtld_size, RTLD_ALIGN);
+}
+
+// The service run needs rtld even before it has produced the plugin records in patches.h.
+void plugins_reserve_rtld(void) {
+    if ((!RT_PLUGIN_COUNT && !rt_config()->plugin_init) || !layout_plugins()) return;
+    rtld_layout(1);
+    if (rtld_size) mem_reserve_fixed(rtld_base, align_up(rtld_size, PAGE), "the plugin rtld window");
+}
+
 static void environment(void);
 
 // Before ldr_load: the import observer, the svc hooks, the pool and the stand-in for rtld.
@@ -460,14 +472,14 @@ static void environment(void) {
     rt_plugin_svc = plugin_svc;
 
     const RtGuestLayout *g = mem_layout();
-    uint64_t main_base = rt_layout[0].base;
-    rtld_size = ldr_nso_size(rt_config()->exefs, "rtld");
-    rtld_base = main_base - align_up(rtld_size, RTLD_ALIGN);
+    // On Windows a bad early read is retried here so the loading window can report the file error.
+    int reserved = rtld_size != 0;
+    if (!reserved) rtld_layout(0);
     for (uint64_t at = align_up(g->alias.base + g->alias.size, POOL_ALIGN); at + POOL_SIZE <= rtld_base && !pool_base;
          at += POOL_ALIGN)
         if (plat_mem_reserve(at, POOL_SIZE, 0)) pool_base = at;
     if (!pool_base) rt_fatal("plugin-init: no free %llu GiB below main for the alias pool", POOL_SIZE / GiB);
-    if (!plat_mem_reserve(rtld_base, align_up(rtld_size, PAGE), 0))
+    if (!reserved && !plat_mem_reserve(rtld_base, align_up(rtld_size, PAGE), 0))
         rt_fatal("plugin-init: %#llx below main is taken; rtld goes there", (unsigned long long)rtld_base);
     ldr_map_image(rt_config()->exefs, "rtld", rtld_base, &rtld_text_end, &rtld_data_off);
     mem_query_hook = query_hook;

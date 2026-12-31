@@ -59,6 +59,30 @@ static uint32_t get(const Restbl *t, const char *key) {
     return restbl_get(t, key, &v) ? v : 0;
 }
 
+// The first two keys are in the game's table. The others sort by hash before, between and after them.
+static void merge_entries(void) {
+    const char *keys[] = {"Model/f.bfres", "Model/a.bfres", "Model/c.bfres", "Model/e.bfres", "Model/b.bfres"};
+    const uint32_t sizes[] = {11, 22, 33, 44, 55};
+    Restbl *base = table(keys, (const uint32_t[]){10, 22}, 2), *mod = table(keys, sizes, 5);
+    size_t n = 0, m = 0;
+    uint8_t *raw = base ? restbl_write(base, &n) : NULL;
+    Restbl *t = raw ? restbl_parse(raw, n) : NULL;
+    CHECK(t && mod, "merge tables");
+    if (t && mod) {
+        CHECK(restbl_raise(t, keys[3], 40) && restbl_merge(t, base, mod) == 4, "raise old and new entries");
+        CHECK(restbl_merge(t, base, mod) == 0 && !restbl_raise(t, keys[3], 42), "keep the largest size");
+        for (int i = 0; i < 5; i++) CHECK(get(t, keys[i]) == sizes[i], "look up entries before writing");
+        uint8_t *merged = restbl_write(t, &n), *want = restbl_write(mod, &m);
+        CHECK(merged && want && n == m && !memcmp(merged, want, n), "write one sorted table without duplicates");
+        free(merged);
+        free(want);
+    }
+    restbl_free(t);
+    free(raw);
+    restbl_free(base);
+    restbl_free(mod);
+}
+
 static int visited;
 static void count(const char *name, const uint8_t *data, size_t size, void *ctx) {
     (void)name, (void)data, (void)size, (void)ctx;
@@ -73,6 +97,7 @@ static void note(const char *key, uint32_t was, uint32_t now, void *ctx) {
 
 int restbl_probe(void) {
     fails = 0;
+    merge_entries();
     static const char *const keys[] = {"AI/Grow.root.ainb", "AI/Same.root.ainb", "AI/Shrink.root.ainb",
                                        "Component/Shared.bgyml", "Model/Mesh.bfres", "AI/Zs.ainb", "AI/Zs2.ainb"};
     static const uint32_t sizes[] = {13512, 5000, 6000, 9000, 30000, 4400, 3500};

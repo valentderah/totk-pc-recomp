@@ -102,7 +102,7 @@ from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
 ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-ap.add_argument('--version', choices=('v110', 'v121', 'v143'), default='v121')
+ap.add_argument('--version', choices=('v110', 'v111', 'v121', 'v143'), default='v121')
 ap.add_argument('--romfs', type=Path, help='default build/extracted/<version>/romfs')
 ap.add_argument('--out', type=Path,
                 help='default build/<version>/romfs-patches[-<style>][-<w>x<h>][-hud<a>x<b>]')
@@ -110,11 +110,11 @@ ap.add_argument('--aspect', help='<w>x<h> of a game resolution of another shape 
 ap.add_argument('--hud', choices=('full', '21:9', '16:9'), default='full',
                 help='with --aspect on a wider screen: the HUD stays within the middle 21:9 or 16:9 (default full: the '
                      'screen\'s corners); the default --out gets a -hud21x9 or -hud16x9 suffix')
-ap.add_argument('--prompts', choices=('xbox', 'xbox-label', 'playstation', 'playstation-xbox', 'pc'),
+ap.add_argument('--prompts', choices=('xbox', 'xbox-label', 'playstation', 'playstation-xbox', 'pc', 'live'),
                 help='Xbox or PlayStation button icons in the prompts: xbox for pad_layout = nintendo (A shown as B, '
                      'X as Y), xbox-label for pad_layout = xbox or auto (the face buttons keep their letters), '
                      'playstation for the PlayStation shapes on the Nintendo layout and playstation-xbox for xbox and '
-                     'auto, pc for the keyboard and mouse')
+                     'auto, pc for the keyboard and mouse, live for runtime switching on 1.4.3')
 ap.add_argument('--binds', type=Path, help='--prompts pc: a totk.ini whose bind_ lines the key icons follow')
 ap.add_argument('--xbox-prompts', dest='prompts', action='store_const', const='xbox', help='the same as --prompts xbox')
 ap.add_argument('--ai-turn-fix', choices=('0', '1'), default='1',
@@ -430,7 +430,7 @@ def sarc_replace(data, new):
     return bytes(out)
 
 
-COMMON = {'v110': '110', 'v121': '110', 'v143': '140'}   # the version in the name of each game's Common archive
+COMMON = {'v110': '110', 'v111': '110', 'v121': '110', 'v143': '140'}   # the version in the name of each game's Common archive
 ARCHIVE = f'UI/LayoutArchive/Common.Product.{COMMON[args.version]}.Nin_NX_NVN.blarc.zs'
 MEMBERS = {
     'anim/ShortCutBG_00_In.bflan': ('C_CaptureBG_00', 'C_CaptureClearBG_00', 'P_CaptureClearBG_00'),
@@ -465,6 +465,7 @@ AI_FIXES = {'v121': [
 by_position = args.prompts == 'xbox'   # the face buttons' prompts swapped to the labels (pad_layout = nintendo)
 pc = args.prompts == 'pc'
 ps = args.prompts in ('playstation', 'playstation-xbox')
+live = args.prompts == 'live'
 ps_layout = 'nintendo' if args.prompts == 'playstation' else 'xbox'
 letter_panes = by_position or pc or ps      # the one-letter panes around the action prompt change
 if args.prompts:
@@ -488,7 +489,7 @@ with (args.romfs / 'romfs.bin').open('rb') as image:
     for name, (lo, hi) in sarc_members(pack).items():
         d = zstd.ZstdDict(pack[lo:hi])
         dictionaries[d.dict_id] = d
-    prompt_files = (FONTS + (MALS if letter_panes else []) + [RESTBL]) if args.prompts else []
+    prompt_files = (FONTS + (MALS if (letter_panes and not live) else []) + [RESTBL]) if args.prompts else []
     ai_packs = [pack for packs, *_ in AI_FIXES for pack in packs]
     originals = {path: read(path) for path in [ARCHIVE] + prompt_files + ai_packs}
 if args.archive:   # a mod's copy (runtime/romfs.c layout_overlay); its frame may carry no dictionary or content size
@@ -548,62 +549,103 @@ if args.prompts:
     assert not missing, f'no {", ".join(missing)} in {icons.TEXT_ARCHIVE}'
     glyphs = icons.text_glyphs(archives[icons.TEXT_ARCHIVE][slice(*text[name])] for name in icons.TEXT_FONTS)
     advances = icons.font_advances(archives[icons.TEXT_ARCHIVE][slice(*text[icons.FONT])])
-    if pc:
-        ini = args.binds.read_text(encoding='utf-8', errors='replace') if args.binds else None
-        binds = icons.pc_binds(ini)
-        drawn = icons.pc_icons(glyphs, advances, binds)
-        # The text prompts show Y as T (button_icons.PC_TEXT_KEYS); the button guide's images keep the left click
-        font_drawn = icons.pc_icons(glyphs, advances, icons.pc_binds(ini, text=True))
-        pane_letters = {letter: icons.pc_letter(binds[letter]) for letter in 'ABXY'}
-    elif ps:
-        drawn = icons.playstation_icons(glyphs, advances, ps_layout)
-        for shape in set(icons.PS_FACE[ps_layout].values()):
-            glyphs.outline(shape)   # the diamond's text needs the shape in the game's text fonts
-        font_drawn = drawn
-        pane_letters = icons.PS_FACE[ps_layout]
+    if live:
+        # Live mode leaves Common.Product.* and Mals/* untouched (zero UI-mod clash); only External.bfotf and RESTBL change.
+        variants = [
+            ({}, ()),
+            (icons.xbox_icons(glyphs, advances), KEY_GLYPHS),
+            (icons.xbox_icons(glyphs, advances), ()),
+            (icons.playstation_icons(glyphs, advances, 'nintendo'), ()),
+            (icons.playstation_icons(glyphs, advances, 'xbox'), ()),
+            (icons.pc_icons(glyphs, advances, icons.pc_binds(None, text=True)), ()),
+            (icons.deck_icons(glyphs, advances), KEY_GLYPHS),
+            (icons.deck_icons(glyphs, advances), ()),
+            (icons.steam_controller_icons(glyphs, advances), KEY_GLYPHS),
+            (icons.steam_controller_icons(glyphs, advances), ()),
+        ]
+        assert len(variants) == len(icons.LIVE_STYLES), 'one variant block per LIVE_STYLES entry'
+        key_icons = icons.live_key_icons(glyphs, advances)
+        # The button guide's images, rasterized from the same drawings (runtime/prompts_hud.c), from the default font's
+        # External.bfotf as it is before the variant blocks; written next to the manifest, which does not list it
+        default = archives[icons.TEXT_ARCHIVE]
+        lo, hi = sarc_members(default)[icons.FONT]
+        hud_glyphs = icons.live_hud_glyphs(icons.bfotf_decode(default[lo:hi])[0], variants, key_icons,
+                                           108 if args.version == 'v143' else 72)
+        fonts = {}
+        for path, bfarc in archives.items():
+            lo, hi = sarc_members(bfarc)[icons.FONT]
+            otf, key = icons.bfotf_decode(bfarc[lo:hi])
+            if otf not in fonts:
+                fonts[otf] = icons.add_live_glyphs(otf, variants, extra=key_icons)
+            replaced = {icons.FONT: icons.bfotf_encode(fonts[otf], key, bfarc[lo:hi])}
+            if path == icons.TEXT_ARCHIVE:   # the diamond's symbols, in the text fonts (button_icons.DIAMOND_GLYPHS)
+                for name in icons.TEXT_FONTS:
+                    tlo, thi = sarc_members(bfarc)[name]
+                    text_otf, text_key = icons.bfotf_decode(bfarc[tlo:thi])
+                    replaced[name] = icons.bfotf_encode(icons.redraw_text_glyphs(text_otf, icons.live_diamond_icons()),
+                                                        text_key, bfarc[tlo:thi])
+            outputs[path] = sarc_replace(bfarc, replaced)
+        grown = {path: len(data) - sizes[path] for path, data in outputs.items() if len(data) > sizes[path]}
+        if grown:
+            outputs[RESTBL] = icons.grow_restbl(unpack(RESTBL), grown)
+        prompts = dict(style='live', variants=list(icons.LIVE_STYLES), keys=len(key_icons), fonts=FONTS, grown=grown)
     else:
-        drawn = font_drawn = icons.xbox_icons(glyphs)
-        pane_letters = KEY_LETTERS
-    bntx = members['timg/__Combined.bntx'][0]
-    letters = {}
-    if by_position:
-        bntx_swap(blarc, bntx, KEY_TEXTURES)
-    diamond = []
-    if args.prompts in ('xbox-label', 'playstation-xbox'):
-        diamond = bflyt_xbox_diamond(blarc, *members['blyt/DoCommand_00.bflyt'])
-    if letter_panes:
-        for member, (lo, hi) in members.items():
-            if member.endswith('.bflyt'):
-                changed = bflyt_letters(blarc, lo, hi, pane_letters)
-                if changed:
-                    letters[member] = changed
-        assert 'blyt/DoCommand_00.bflyt' in letters, 'no letter panes in blyt/DoCommand_00.bflyt'
-    hud = icons.bntx_redraw(blarc, bntx, icons.PC_HUD_TEXTURES if pc else icons.PS_HUD_TEXTURES if ps else icons.HUD_TEXTURES,
-                            drawn)
-    outputs[ARCHIVE] = bytes(blarc)
-    fonts = {}   # each distinct font is drawn once (1.4.3's four archives hold the same one)
-    for path, bfarc in archives.items():
-        lo, hi = sarc_members(bfarc)[icons.FONT]
-        otf, key = icons.bfotf_decode(bfarc[lo:hi])
-        if otf not in fonts:
-            fonts[otf] = icons.redraw_font(otf, font_drawn, KEY_GLYPHS if by_position else ())
-        outputs[path] = sarc_replace(bfarc, {icons.FONT: icons.bfotf_encode(fonts[otf], key, bfarc[lo:hi])})
-    messages = {}
-    for path in MALS if letter_panes else []:
-        mals = bytearray(unpack(path))
-        lo, hi = sarc_members(mals)[LAYOUT_MSG]
-        msbt = bytearray(mals[lo:hi])
-        changed = msbt_letters(msbt, pane_letters)
-        assert len(changed) == sum(len(v) for v in letters.values()), (path, changed)
-        mals[lo:hi] = msbt
-        outputs[path] = bytes(mals)
-        messages[path] = len(changed)
-    # An archive that grew needs as much more room in the resource size table, or the game stops when it loads it.
-    grown = {path: len(data) - sizes[path] for path, data in outputs.items() if len(data) > sizes[path]}
-    if grown:
-        outputs[RESTBL] = icons.grow_restbl(unpack(RESTBL), grown)
-    prompts = dict(style=args.prompts, textures=KEY_TEXTURES if by_position else [], letters=letters,
-                   diamond=len(diamond), messages=messages, hud=hud, icons=len(drawn), fonts=FONTS, grown=grown)
+        if pc:
+            ini = args.binds.read_text(encoding='utf-8', errors='replace') if args.binds else None
+            binds = icons.pc_binds(ini)
+            drawn = icons.pc_icons(glyphs, advances, binds)
+            # The text prompts show Y as T (button_icons.PC_TEXT_KEYS); the button guide's images keep the left click
+            font_drawn = icons.pc_icons(glyphs, advances, icons.pc_binds(ini, text=True))
+            pane_letters = {letter: icons.pc_letter(binds[letter]) for letter in 'ABXY'}
+        elif ps:
+            drawn = icons.playstation_icons(glyphs, advances, ps_layout)
+            for shape in set(icons.PS_FACE[ps_layout].values()):
+                glyphs.outline(shape)   # the diamond's text needs the shape in the game's text fonts
+            font_drawn = drawn
+            pane_letters = icons.PS_FACE[ps_layout]
+        else:
+            drawn = font_drawn = icons.xbox_icons(glyphs)
+            pane_letters = KEY_LETTERS
+        bntx = members['timg/__Combined.bntx'][0]
+        letters = {}
+        if by_position:
+            bntx_swap(blarc, bntx, KEY_TEXTURES)
+        diamond = []
+        if args.prompts in ('xbox-label', 'playstation-xbox'):
+            diamond = bflyt_xbox_diamond(blarc, *members['blyt/DoCommand_00.bflyt'])
+        if letter_panes:
+            for member, (lo, hi) in members.items():
+                if member.endswith('.bflyt'):
+                    changed = bflyt_letters(blarc, lo, hi, pane_letters)
+                    if changed:
+                        letters[member] = changed
+            assert 'blyt/DoCommand_00.bflyt' in letters, 'no letter panes in blyt/DoCommand_00.bflyt'
+        hud = icons.bntx_redraw(blarc, bntx, icons.PC_HUD_TEXTURES if pc else icons.PS_HUD_TEXTURES if ps else icons.HUD_TEXTURES,
+                                drawn)
+        outputs[ARCHIVE] = bytes(blarc)
+        fonts = {}   # each distinct font is drawn once (1.4.3's four archives hold the same one)
+        for path, bfarc in archives.items():
+            lo, hi = sarc_members(bfarc)[icons.FONT]
+            otf, key = icons.bfotf_decode(bfarc[lo:hi])
+            if otf not in fonts:
+                fonts[otf] = icons.redraw_font(otf, font_drawn, KEY_GLYPHS if by_position else ())
+            outputs[path] = sarc_replace(bfarc, {icons.FONT: icons.bfotf_encode(fonts[otf], key, bfarc[lo:hi])})
+        messages = {}
+        for path in MALS if letter_panes else []:
+            mals = bytearray(unpack(path))
+            lo, hi = sarc_members(mals)[LAYOUT_MSG]
+            msbt = bytearray(mals[lo:hi])
+            changed = msbt_letters(msbt, pane_letters)
+            assert len(changed) == sum(len(v) for v in letters.values()), (path, changed)
+            mals[lo:hi] = msbt
+            outputs[path] = bytes(mals)
+            messages[path] = len(changed)
+        # An archive that grew needs as much more room in the resource size table, or the game stops when it loads it.
+        grown = {path: len(data) - sizes[path] for path, data in outputs.items() if len(data) > sizes[path]}
+        if grown:
+            outputs[RESTBL] = icons.grow_restbl(unpack(RESTBL), grown)
+        prompts = dict(style=args.prompts, textures=KEY_TEXTURES if by_position else [], letters=letters,
+                       diamond=len(diamond), messages=messages, hud=hud, icons=len(drawn), fonts=FONTS, grown=grown)
 ai_fixed = {}   # pack -> member edited (AI_FIXES)
 for packs, member, sha, edits in AI_FIXES:
     for path in packs:
@@ -698,6 +740,8 @@ try:
         fields = [path, str(len(data)), hashlib.sha256(data).hexdigest(), hashlib.sha256(raw).hexdigest()]
         if path in ai_fixed: fields.append('ai_turn_fix')
         lines.append('\t'.join(fields))
+    if live:   # not a RomFS file: the runtime reads it from the folder itself (prompts_hud.c prompts_hud_load)
+        (part / icons.HUD_GLYPHS_FILE).write_bytes(hud_glyphs)
     (part / 'manifest.tsv').write_text('# path\tsize\tsha256\toriginal_sha256[\tsetting] (tools/make_romfs_patches.py)\n'
                                        + ''.join(line + '\n' for line in lines))
     published = publish(part, args.out, sizes, args.background)

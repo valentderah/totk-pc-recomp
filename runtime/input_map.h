@@ -16,7 +16,8 @@ enum {
     ACTION_COUNT = 25
 };
 
-// Keys and mouse buttons. F1, F10, F11 and Esc belong to the menu and the window, F8 to the flight recorder: no ids.
+// Keys and mouse buttons. F11 belongs to the window, F8 to the flight recorder: no ids. F1, F10 and Esc are appended
+// after KEY_GRAVE so earlier key ids stay fixed (binds_page.cpp asserts the contiguous ranges).
 enum {
     KEY_NONE = 0,
     KEY_A, KEY_B, KEY_C, KEY_D, KEY_E, KEY_F, KEY_G, KEY_H, KEY_I, KEY_J, KEY_K, KEY_L, KEY_M,   // letters and digits are
@@ -32,6 +33,7 @@ enum {
     // the punctuation keys of a US keyboard, by position; the character on the key follows the keyboard layout
     KEY_MINUS, KEY_EQUALS, KEY_LBRACKET, KEY_RBRACKET, KEY_SEMICOLON, KEY_APOSTROPHE, KEY_COMMA, KEY_PERIOD, KEY_SLASH,
     KEY_BACKSLASH, KEY_GRAVE,
+    KEY_F1, KEY_F10, KEY_ESCAPE,
     KEY_COUNT
 };
 
@@ -52,8 +54,8 @@ enum {
 // north X. Xbox: south A, east B, west X, north Y, as an Xbox pad labels them (cross A, circle B on a PlayStation pad).
 enum { PAD_LAYOUT_NINTENDO, PAD_LAYOUT_XBOX, PAD_LAYOUT_COUNT };
 
-// A full action's 96 key and 48 pad entries serialize to less than 2401 bytes with the current names.
-enum { INPUT_BINDING_MAX = 96, INPUT_PAD_BINDING_MAX = 48, INPUT_BINDING_TEXT_MAX = 4096 };
+// A full action's key and 48 pad entries serialize to less than 2500 bytes with the current names.
+enum { INPUT_BINDING_MAX = 128, INPUT_PAD_BINDING_MAX = 48, INPUT_BINDING_TEXT_MAX = 4096 };
 
 typedef struct { uint8_t key; uint8_t action; } Binding;
 typedef struct { uint8_t pad; uint8_t action; } PadBinding;
@@ -98,14 +100,25 @@ int input_pad_layout_pick(const char *setting, int east_labelled_a);
 // open (#1462); elsewhere the gamepad keeps playing while another window has the focus (#971).
 int input_pad_background_pick(const char *setting, int under_steam);
 
+// The same pause done by the gamepad thread where SDL does not drop events for focus (input.c pad_main, Windows). While
+// paused, all n inputs of down are cleared. An input still down when the pause ends stays cleared until it has been
+// released once. held is the caller's memory of those, all 0 at the start.
+void input_pad_pause_gate(int paused, uint8_t *down, uint8_t *held, int n);
+
 // Button prompts (TOTK_PROMPTS): the controller whose buttons the game's prompts show. Nintendo: the game's own. Xbox:
 // LB RB LT RT, Menu, View and a d-pad cross for the other buttons, and the face buttons named by the label of the
 // button the pad layout presses (runtime/romfs.c overlay_init, tools/make_romfs_patches.py --prompts). PlayStation: the
 // face buttons as ○ × △ □, L1 R1 L2 R2, Options and Share, likewise on the button the pad layout presses. PC: the key or
 // mouse button the keyboard defaults press each button with, the mouse for the right stick.
-enum { PROMPTS_NINTENDO, PROMPTS_XBOX, PROMPTS_PLAYSTATION, PROMPTS_PC };
-// The prompts for a TOTK_PROMPTS value ("nintendo", "xbox", "playstation" or "pc", any case). Unset or empty: Xbox
-// while the pad layout setting is "xbox_prompts", else Nintendo.
+enum { PAD_KIND_DISABLED = -2, PAD_KIND_NONE = -1, PAD_KIND_NINTENDO, PAD_KIND_XBOX, PAD_KIND_PLAYSTATION, PAD_KIND_OTHER };
+enum { PROMPTS_NINTENDO, PROMPTS_XBOX, PROMPTS_PLAYSTATION, PROMPTS_PC, PROMPTS_AUTO, PROMPTS_LIVE };
+// 1 on game 1.4.3, the update live button prompts (prompts = live) target.
+int input_prompts_live_ok(void);
+// The static prompt style for a connected pad kind (PROMPTS_AUTO resolution).
+int input_prompts_for_pad(int kind);
+// The prompts for a TOTK_PROMPTS value ("nintendo", "xbox", "playstation", "pc", "auto" or "live", any case).
+// "live" falls back to PROMPTS_NINTENDO when !input_prompts_live_ok(). Unset or empty: Xbox while the pad layout
+// setting is "xbox_prompts", else Nintendo.
 int input_prompts_pick(const char *prompts, const char *pad_layout);
 // The folder next to romfs-index.bin that holds those prompts for a TOTK_PAD_LAYOUT value, NULL for the game's own. The
 // Nintendo layout plays an Xbox pad by position, so its folder names the face buttons the other way round
@@ -118,6 +131,10 @@ int input_prompts_pick(const char *prompts, const char *pad_layout);
 const char *input_prompts_folder(int prompts, const char *pad_layout);
 // down[pad] != 0 for the gamepad inputs held. Returns the Switch button bits (0..15) the layout's pad table presses.
 uint64_t input_map_pad_buttons(const uint8_t down[PAD_COUNT], int layout);
+
+// Keyboard and mouse only. Keep the physical edge while inactive so a held key cannot rearm the toggle.
+typedef struct { int held, latched; unsigned capture; } InputZlToggle;
+uint64_t input_toggle_zl(InputZlToggle *state, uint64_t keys, int active, unsigned capture);
 
 // down[key] != 0 for the keys held. Returns the Switch button bits (0..15) the table presses.
 uint64_t input_map_buttons(const uint8_t down[KEY_COUNT]);
