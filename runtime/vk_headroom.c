@@ -10,10 +10,11 @@
 // type (VmaBlockVector::Free, "we have another empty block"), so a spare block left empty lasted until the next
 // texture went. The previous anchor is freed then, which gives its half block to the render thread, so at most half
 // a block per memory type is held back.
-// Under VRAM pressure no headroom is kept: the spare block counts against the budget that decides whether a pool gets
-// its VRAM mirror (vk_memory.c), so while use plus two blocks passes 85% of the budget the anchor goes and nothing new
-// is allocated. The same holds when the system runs short of memory (room), and for HR_HOLD_MS after an allocation
-// failed anywhere (vk_headroom_release).
+// Under VRAM pressure no headroom is kept: a new spare block is allocated only while use plus two blocks stays under
+// 85% of the budget (vk_memory.c). The one already held counts in that use, so it stays until the use itself passes
+// 85%: judged by the same two blocks it was freed, deleted and made again every 500 ms (mkw-recomp 0fb62bc, MIT:
+// ~240 blocks of 256 MiB in ten minutes on a Steam Deck). The same holds when the system runs short of memory (room),
+// and for HR_HOLD_MS after an allocation failed anywhere (vk_headroom_release).
 // The texture pool (vk_memory.c vk_texture_image) is kept ahead the same way, with its own anchor of half its block.
 // TOTK_VRAM_HEADROOM=0 turns it off.
 
@@ -40,6 +41,7 @@ static struct {
     uint32_t pool_type;
     VkDeviceSize pool_block;
     VmaAllocation pool_anchor;
+    volatile int pool_dirty;  // set by vk_headroom_pool so headroom_main resumes checking the pool
     volatile uint64_t hold_until;   // plat_now_ms before which no spare block is kept (vk_headroom_release)
 } H;
 
@@ -62,18 +64,21 @@ const VmaDeviceMemoryCallbacks *vk_headroom_callbacks(void) {
 }
 
 static VkDeviceSize block_size(const VkCtx *c, uint32_t type) {
-    VkDeviceSize heap = c->mem_props.memoryHeaps[c->mem_props.memoryTypes[type].heapIndex].size;
-    return heap <= HR_SMALL_HEAP ? heap / 8 : c->vma_block;   // VMA's preferredLargeHeapBlockSize
+    const VkPhysicalDeviceMemoryProperties *mp;
+    vmaGetMemoryProperties(c->vma, &mp);
+    VkDeviceSize heap = mp->memoryHeaps[mp->memoryTypes[type].heapIndex].size;
+    return heap <= HR_SMALL_HEAP ? (heap / 8 + 31) & ~31ull : c->vma_block;   // VMA's preferredLargeHeapBlockSize
 }
 
 // The spare block is memory the game does not use yet; where device memory takes host memory it is kept only while the
 // system has four blocks to spare beyond the reserve (vk_mem_host_room). On the RX 9070 the spare blocks held 1.4 GB
-// of commit.
-static int room(const VkCtx *c, uint32_t type, VkDeviceSize block) {
+// of commit. `more` is the space asked on top of the heap's current use (2 * block to grow, 0 to keep an anchor).
+static int room(const VkCtx *c, uint32_t type, VkDeviceSize block, VkDeviceSize more) {
     VmaBudget b[VK_MAX_MEMORY_HEAPS];
     vmaGetHeapBudgets(c->vma, b);
     const VmaBudget *h = &b[c->mem_props.memoryTypes[type].heapIndex];
-    return h->budget && h->usage + 2 * block <= h->budget / 100 * 85 && vk_mem_host_room() >= 4 * block;
+    VkDeviceSize host_need = more ? 4 * block : 2 * block;
+    return h->budget && h->usage + more <= h->budget / 100 * 85 && vk_mem_host_room() >= host_need;
 }
 
 static void drop_anchor(const VkCtx *c, VmaAllocation *anchor) {
@@ -81,8 +86,9 @@ static void drop_anchor(const VkCtx *c, VmaAllocation *anchor) {
     *anchor = NULL;
 }
 
-// pool NULL: the default pool of the type
-static void top_up(const VkCtx *c, uint32_t type, VmaPool pool, VkDeviceSize block, VmaAllocation *anchor) {
+// pool NULL: the default pool of the type. Returns 0 when VMA returned dedicated memory (stop checking this type until
+// another thread allocates device memory of it).
+static int top_up(const VkCtx *c, uint32_t type, VmaPool pool, VkDeviceSize block, VmaAllocation *anchor) {
     // Device-local types only: textures and mirrors grow there. Host memory types are woken by the staging pool's own
     // blocks (vk_memory.c vk_staging), while their default pool held 4 MiB: on the RX 9070 the spare blocks of types 1
     // and 3 held 512 MiB of commit for nothing. Device-local types the host can map (resizable BAR: the uniform
@@ -92,26 +98,43 @@ static void top_up(const VkCtx *c, uint32_t type, VmaPool pool, VkDeviceSize blo
     // query count. Those types grow in arena steps, so a block allocated there on the render thread is rare.
     VkMemoryPropertyFlags f = c->mem_props.memoryTypes[type].propertyFlags;
     if (!(f & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) || (f & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) ||
-        plat_now_ms() < __atomic_load_n(&H.hold_until, __ATOMIC_RELAXED) || !room(c, type, block)) {
+        plat_now_ms() < __atomic_load_n(&H.hold_until, __ATOMIC_RELAXED)) {
         drop_anchor(c, anchor);
-        return;
+        return 1;
+    }
+    int grow = room(c, type, block, 2 * block);
+    if (!grow && (!*anchor || !room(c, type, block, 0))) {
+        drop_anchor(c, anchor);
+        return 1;
     }
     VkMemoryRequirements req = {.size = block / 2, .alignment = 256, .memoryTypeBits = 1u << type};
-    VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_UNKNOWN, .pool = pool};
+    VmaAllocationCreateInfo ai = {.flags = grow ? 0 : VMA_ALLOCATION_CREATE_NEVER_ALLOCATE_BIT,
+                                  .usage = VMA_MEMORY_USAGE_UNKNOWN, .pool = pool};
     VmaAllocation a;
     int64_t before = H.made;
-    if (vmaAllocateMemory(c->vma, &req, &ai, &a, NULL) != VK_SUCCESS) return;
+    if (vmaAllocateMemory(c->vma, &req, &ai, &a, NULL) != VK_SUCCESS) {
+        if (!grow) drop_anchor(c, anchor);   // the spare block is in use and no other may come: hand its room over
+        return 1;
+    }
     if (H.made == before) {   // there was room
         vmaFreeMemory(c->vma, a);
-        return;
+        return 1;
+    }
+    VmaAllocationInfo2 info;
+    vmaGetAllocationInfo2(c->vma, a, &info);
+    if (info.dedicatedMemory) {   // VMA could not make a block: this memory has room for nobody else
+        vmaFreeMemory(c->vma, a);
+        return 0;
     }
     drop_anchor(c, anchor);
     *anchor = a;
     static volatile int32_t logged;
-    if (plat_inc32(&logged) <= 32)
+    int32_t k = plat_inc32(&logged);
+    if (k <= 32 || !(k & (k - 1)))
         rt_log("vk: headroom: a %.0f MiB block of memory type %u%s allocated ahead (%lld so far; %lld allocations of "
-               "32 MiB or more on other threads)", (double)block / 1048576.0, type, pool ? " (texture pool)" : "",
-               (long long)H.made, (long long)H.other);
+               "32 MiB or more on other threads)", (double)info.blockSize / 1048576.0, type,
+               pool ? " (texture pool)" : "", (long long)H.made, (long long)H.other);
+    return 1;
 }
 
 static void headroom_main(void *arg) {
@@ -119,16 +142,22 @@ static void headroom_main(void *arg) {
     __atomic_store_n(&H.tid, plat_thread_id(), __ATOMIC_RELEASE);
     plat_thread_priority(PLAT_PRIO_BELOW_NORMAL);
     uint64_t watch = 0;   // memory types seen so far
+    int pool_watch = 1;
     for (;;) {
         if (watch) plat_event_wait_ns(&H.ev, (uint64_t)HR_PERIOD_MS * 1000000u);
         else plat_event_wait(&H.ev);
-        watch |= (uint64_t)plat_xchg64(&H.types, 0);
+        uint64_t newly = (uint64_t)plat_xchg64(&H.types, 0);
+        watch |= newly;
+        if (plat_xchg32(&H.pool_dirty, 0)) pool_watch = 1;
         plat_mutex_lock(&H.lock);
         const VkCtx *c = H.stop ? NULL : vk_ctx();
+        if (H.pool && H.pool_type < 64 && (newly >> H.pool_type & 1)) pool_watch = 1;
         for (uint32_t t = 0; c && t < c->mem_props.memoryTypeCount && t < 64; t++)
             if (watch >> t & 1) {
-                top_up(c, t, NULL, block_size(c, t), &H.anchor[t]);
-                if (H.pool && t == H.pool_type) top_up(c, t, H.pool, H.pool_block, &H.pool_anchor);
+                if (!top_up(c, t, NULL, block_size(c, t), &H.anchor[t])) watch &= ~(1ull << t);
+                if (pool_watch && H.pool && t == H.pool_type &&
+                    !top_up(c, t, H.pool, H.pool_block, &H.pool_anchor))
+                    pool_watch = 0;
             }
         int stop = H.stop;
         if (stop && (c = vk_ctx())) {
@@ -158,6 +187,7 @@ void vk_headroom_pool(VmaPool pool, uint32_t type, VkDeviceSize block) {
     const VkCtx *c = vk_ctx();
     if (c) drop_anchor(c, &H.pool_anchor);
     H.pool = pool, H.pool_type = type, H.pool_block = block;
+    plat_xchg32(&H.pool_dirty, 1);
     plat_mutex_unlock(&H.lock);
 }
 

@@ -11,12 +11,14 @@ Each run is a run_game.py --quiet launch at 1920x1080, immediate present, TOTK_T
 logical processors of --affinity (hex mask; FF = the first 4 cores with SMT on machine A).
 """
 import argparse
+import os
 import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PY = ROOT / '.venv' / 'Scripts' / 'python.exe'
+WIN = os.name == 'nt'
+PY = ROOT / '.venv' / ('Scripts/python.exe' if WIN else 'bin/python')
 BASE_ENV = ('TOTK_OUTPUT_RES=1920x1080', 'TOTK_FPS_LIMIT=240', 'TOTK_FULLSCREEN=0', 'TOTK_VK_PRESENT=immediate',
             'TOTK_TRACE=perf', 'TOTK_BACKGROUND_WINDOW=1', 'TOTK_ASSUME_FOCUS=1')
 
@@ -27,12 +29,17 @@ def run(a, tag, extra):
             '--seconds', str(a.seconds), '--quiet', '--tag', tag, '--log', str(log)]
     for kv in BASE_ENV + tuple(a.env) + tuple(extra):
         args += ['--env', kv]
-    # cmd's start sets the affinity before the process runs; run_game.py's children (totk.exe) inherit it.
-    # One command line: list2cmdline would escape the empty title as \"\", which cmd does not read.
-    cmd = f'cmd /c start "" /b /wait /affinity {a.affinity} ' + subprocess.list2cmdline(args)
+    # Set affinity before run_game.py starts so the game inherits the same mask.
+    if WIN:
+        # One command line: list2cmdline would escape the empty title as \"\", which cmd does not read.
+        cmd = f'cmd /c start "" /b /wait /affinity {a.affinity} ' + subprocess.list2cmdline(args)
+    else:
+        cmd = ['taskset', a.affinity] + args
     print(f'{tag}: start', flush=True)
     rc = subprocess.call(cmd, cwd=ROOT)
     print(f'{tag}: rc={rc}', flush=True)
+    if not WIN and rc:
+        sys.exit(rc)   # taskset can fail before run_game.py replaces an old log
     return log
 
 

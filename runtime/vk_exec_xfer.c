@@ -801,8 +801,9 @@ uint64_t vk_exec_xfer_written(const VkExec *ex, uint32_t op, const void *payload
     *addr = p->src;
     if (!bpb) return 0;
     uint32_t level = p->has_view && p->view.set_levels ? p->view.base_level : 0;
-    uint32_t lw = max1((uint32_t)t->d.width >> level), lh = max1((uint32_t)t->d.height >> level);
     const NVNcopyRegion *r = &p->r;
+    if (level >= 32 || r->xoffset < 0 || r->yoffset < 0) return 0;
+    uint32_t lw = max1((uint32_t)t->d.width >> level), lh = max1((uint32_t)t->d.height >> level);
     uint32_t w = r->width > 0 ? (uint32_t)r->width : r->xoffset < (int32_t)lw ? lw - (uint32_t)r->xoffset : 0;
     uint32_t h = r->height > 0 ? (uint32_t)r->height : r->yoffset < (int32_t)lh ? lh - (uint32_t)r->yoffset : 0;
     uint32_t nz = r->depth > 0 ? (uint32_t)r->depth : 1;

@@ -30,6 +30,7 @@ const char *vk_xess_version(void) { return ""; }
 #else
 #include <windows.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 // --- clean-room XeSS ABI (xess.h / xess_vk.h, SDK 3.0.2): only what the loader and the two calls need. No SDK header
@@ -88,11 +89,95 @@ static struct {
     PFN_xessVKGetRequiredDeviceExtensions req_devext;
     PFN_xessVKGetRequiredDeviceFeatures req_devfeat;
     xess_context_handle_t ctx;
-    int tried, available, initialized, unusable;
+    int load_tried, tried, available, initialized, unusable;
     uint32_t ow, oh;
     struct { VkImage image; VkImageView view; VkFormat format; } views[4];
+    VkPipelineCache pipe_cache;
+    char cache_path[PLAT_PATH_MAX * 2];
+    size_t cache_saved_size;
     char version[32];
 } X;
+
+static void xess_cache_load(VkCtx *c) {
+    if (!c || X.pipe_cache) return;
+    if (!X.cache_path[0]) {
+        char exe[PLAT_PATH_MAX * 2];
+        int n = plat_exe_path(exe, sizeof exe);
+        if (n > 0 && n < (int)sizeof exe) {
+            char *cut = plat_last_sep(exe);
+            if (cut) {
+                *cut = 0;
+                snprintf(X.cache_path, sizeof X.cache_path, "%s/xess-pipeline-cache.bin", exe);
+            }
+        }
+    }
+    void *data = NULL;
+    size_t size = 0;
+    FILE *f = X.cache_path[0] ? fopen(X.cache_path, "rb") : NULL;
+    if (f) {
+        fseek(f, 0, SEEK_END);
+        long len = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        if (len > (long)sizeof(VkPipelineCacheHeaderVersionOne) && (data = malloc((size_t)len)) &&
+            fread(data, 1, (size_t)len, f) == (size_t)len)
+            size = (size_t)len;
+        fclose(f);
+        if (size) {
+            VkPipelineCacheHeaderVersionOne h;
+            memcpy(&h, data, sizeof h);
+            if (h.headerVersion != VK_PIPELINE_CACHE_HEADER_VERSION_ONE || h.vendorID != c->props.vendorID ||
+                h.deviceID != c->props.deviceID ||
+                memcmp(h.pipelineCacheUUID, c->props.pipelineCacheUUID, VK_UUID_SIZE) != 0) {
+                rt_log("xess: %s was written by another device or driver; starting empty", X.cache_path);
+                size = 0;
+            }
+        }
+    }
+    if (size) rt_log("xess: pipeline cache read: %.1f KB", (double)size / 1024.0);
+    VkPipelineCacheCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
+                                    .initialDataSize = size,
+                                    .pInitialData = size ? data : NULL};
+    if (vkCreatePipelineCache(c->device, &ci, NULL, &X.pipe_cache) != VK_SUCCESS) {
+        ci.initialDataSize = 0;
+        ci.pInitialData = NULL;
+        if (vkCreatePipelineCache(c->device, &ci, NULL, &X.pipe_cache) != VK_SUCCESS) X.pipe_cache = VK_NULL_HANDLE;
+    }
+    free(data);
+    size_t now = 0;
+    if (X.pipe_cache && ci.initialDataSize &&
+        vkGetPipelineCacheData(c->device, X.pipe_cache, &now, NULL) == VK_SUCCESS)
+        X.cache_saved_size = now;
+}
+
+static void xess_cache_save(VkCtx *c) {
+    if (!c || !X.pipe_cache || !X.cache_path[0]) return;
+    size_t size = 0;
+    void *data = NULL;
+    int ok = 0;
+    for (int tries = 0; tries < 2; tries++) {
+        size_t need = 0;
+        if (vkGetPipelineCacheData(c->device, X.pipe_cache, &need, NULL) != VK_SUCCESS || !need) break;
+        if (!tries && need <= X.cache_saved_size) return;
+        size = need + need / 16;
+        free(data);
+        if (!(data = malloc(size))) break;
+        VkResult r = vkGetPipelineCacheData(c->device, X.pipe_cache, &size, data);
+        if (r == VK_SUCCESS) {
+            ok = 1;
+            break;
+        }
+        if (r != VK_INCOMPLETE) break;
+    }
+    if (ok) {
+        if (plat_file_write_atomic(X.cache_path, data, size)) {
+            X.cache_saved_size = size;
+            rt_log("xess: pipeline cache saved: %.1f KB", (double)size / 1024.0);
+        } else {
+            rt_log("xess: cannot write %s", X.cache_path);
+        }
+    }
+    free(data);
+}
 
 int vk_xess_wanted(void) {
     const char *v = cfg_scene_upscaler();
@@ -112,15 +197,17 @@ static int xess_listed(const char *const *list, uint32_t n, const char *s) {
 // libxess.dll, next to the executable (then the search path), loaded once: the queries before vkCreateDevice and
 // vk_xess_init all call it. 1 when the library and the four core entry points are there.
 static int xess_load(void) {
-    static int tried;
     if (X.lib) return X.create != NULL;
-    if (tried) return 0;
-    tried = 1;
+    if (X.load_tried) return 0;
+    X.load_tried = 1;
 
-    char exe[1024], path[1024 + 32];
-    if (plat_exe_path(exe, sizeof exe)) {
-        char *last = plat_last_sep(exe);
-        if (last) { snprintf(path, sizeof path, "%.*s/libxess.dll", (int)(last - exe), exe); X.lib = LoadLibraryA(path); }
+    wchar_t wpath[MAX_PATH + 64];
+    DWORD len = GetModuleFileNameW(NULL, wpath, MAX_PATH);
+    if (len && len < MAX_PATH) {
+        while (len && wpath[len - 1] != L'\\') len--;
+        wpath[len] = 0;
+        wcscat(wpath, L"libxess.dll");
+        X.lib = LoadLibraryExW(wpath, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
     }
     if (!X.lib) X.lib = LoadLibraryA("libxess.dll");
     if (!X.lib) { rt_log("xess: libxess.dll not found next to the executable; XeSS off"); return 0; }
@@ -134,6 +221,15 @@ static int xess_load(void) {
     X.req_devfeat = (PFN_xessVKGetRequiredDeviceFeatures)(void *)GetProcAddress(X.lib, "xessVKGetRequiredDeviceFeatures");
     if (!X.create || !X.init || !X.execute || !X.destroy) {
         rt_log("xess: libxess.dll missing xessVK entry points; XeSS off");
+        FreeLibrary(X.lib);
+        X.lib = NULL;
+        X.create = NULL;
+        X.init = NULL;
+        X.execute = NULL;
+        X.destroy = NULL;
+        X.req_inst = NULL;
+        X.req_devext = NULL;
+        X.req_devfeat = NULL;
         return 0;
     }
     return 1;
@@ -149,8 +245,15 @@ void vk_xess_instance_exts(const char **ext, uint32_t *n, uint32_t max) {
     if (!xess_ok(r) || (cnt && !req)) { rt_log("xess: xessVKGetRequiredInstanceExtensions failed (%d); XeSS off", (int)r); X.unusable = 1; return; }
     if (min_api > VK_API_VERSION_1_3)
         rt_log("xess: asks for Vulkan %u.%u; the app makes 1.3", VK_API_VERSION_MAJOR(min_api), VK_API_VERSION_MINOR(min_api));
-    for (uint32_t i = 0; i < cnt; i++)
-        if (!xess_listed(ext, *n, req[i]) && *n < max) ext[(*n)++] = req[i];
+    for (uint32_t i = 0; i < cnt; i++) {
+        if (xess_listed(ext, *n, req[i])) continue;
+        if (*n >= max) {
+            rt_log("xess: no room for required instance extension %s; XeSS off", req[i]);
+            X.unusable = 1;
+            return;
+        }
+        ext[(*n)++] = req[i];
+    }
 }
 
 // xessVKGetRequiredDeviceExtensions: the extensions the device must enable before xessVKCreateContext. A required
@@ -165,7 +268,10 @@ void vk_xess_device_exts(const VkExtensionProperties *have, uint32_t nhave, cons
         int ok = 0;
         for (uint32_t k = 0; k < nhave && !ok; k++) ok = !strcmp(have[k].extensionName, req[i]);
         if (!ok) { rt_log("xess: the device lacks %s, which XeSS asks for; XeSS off", req[i]); X.unusable = 1; }
-        else if (!xess_listed(ext, *n, req[i]) && *n < max) ext[(*n)++] = req[i];
+        else if (!xess_listed(ext, *n, req[i])) {
+            if (*n >= max) { rt_log("xess: no room for required device extension %s; XeSS off", req[i]); X.unusable = 1; }
+            else ext[(*n)++] = req[i];
+        }
     }
 }
 
@@ -270,13 +376,16 @@ int vk_xess_dispatch(VkCommandBuffer cb, const VkXessDispatch *d) {
         // FSR3 uses standard finite depth and render-resolution, unjittered pixel MVs:
         // no inverted-depth, high-resolution-MV or NDC-velocity flags are appropriate.
         // Pipeline building is left to init.
+        VkCtx *vc = vk_ctx();
+        xess_cache_load(vc);
         xess_vk_init_params_t ip = {.outputResolution = {d->out.width, d->out.height},
                                     .qualitySetting = quality_for(d->color.width, d->out.width),
-                                    .initFlags = 0, .pipelineCache = VK_NULL_HANDLE};
+                                    .initFlags = 0, .pipelineCache = X.pipe_cache};
         xess_result_t r = X.init(X.ctx, &ip);
         rt_log("xess: xessVKInit %ux%u (quality %d) returned %d", d->out.width, d->out.height,
                (int)ip.qualitySetting, (int)r);
         if (!xess_ok(r)) { X.available = 0; return 0; }
+        xess_cache_save(vc);
         X.initialized = 1;
         X.ow = d->out.width; X.oh = d->out.height;
     }
@@ -300,12 +409,22 @@ int vk_xess_dispatch(VkCommandBuffer cb, const VkXessDispatch *d) {
 }
 
 void vk_xess_release(void) {
-    retire_views();
+    VkCtx *vc = vk_ctx();
+    // vk_backend_shutdown() drains dead[] via vk_mem_shutdown() before vk_shutdown() calls us,
+    // so destroy cached views immediately before vkDestroyDevice().
+    for (int i = 0; i < 4; i++) {
+        if (vc && X.views[i].view) vkDestroyImageView(vc->device, X.views[i].view, NULL);
+        memset(&X.views[i], 0, sizeof X.views[i]);
+    }
     if (X.ctx && X.destroy) X.destroy(X.ctx);
     X.ctx = NULL;
+    if (vc && X.pipe_cache) {
+        xess_cache_save(vc);
+        vkDestroyPipelineCache(vc->device, X.pipe_cache, NULL);
+        X.pipe_cache = VK_NULL_HANDLE;
+    }
     if (X.lib) FreeLibrary(X.lib);
-    X.lib = NULL;
-    X.available = 0;
+    memset(&X, 0, sizeof X);
 }
 
 const char *vk_xess_version(void) { return X.version; }

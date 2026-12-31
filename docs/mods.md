@@ -6,8 +6,14 @@ packs, gameplay and text changes from GameBanana and similar sites, TKMM's merge
 
 ## Install a mod
 
-1. Open the settings menu (F1, Esc, or Minus and Plus together on a controller), go to the Mods tab and choose
-   **Open mods folder**. That is the `mods` folder next to `totk.exe`; the menu creates it when it is missing.
+1. Open the settings menu (`totk-config.exe` / `totk --config` before launch, or F1, Esc, or Minus and Plus together on a
+   controller in-game) and go to the Mods tab.
+   - Choose **+ From .zip** or **+ Folder** to install a mod directly into `mods`, or choose **Open mods folder** to
+     unpack it yourself.
+   - In `totk-config.exe`, the Mods tab can also refresh the list and delete mods, and it scans RomFS conflicts before
+     launch. For merging conflicting RomFS mods cleanly, TKMM is recommended; the top banner warns when RomFS overlaps
+     are detected.
+   - That folder is `mods` next to `totk.exe`; the menu creates it when it is missing.
 2. Make one folder per mod in it and unpack the mod's archive into that folder. The mod's own folders (`romfs`,
    `exefs`, `cheats`) must sit directly inside the mod's folder:
 
@@ -68,6 +74,22 @@ and raises the entries for files a mod made larger or added, the files inside a 
 included. A separate RESTBL mod is not needed. The table tells the game how much memory each file needs: a file that
 outgrew its entry crashes the game when it loads, which can be long after the start, when the game first needs it. The
 log line `RomFS: resource size table: ...` says how many entries were raised and names the first files inside packs.
+
+### Check a merged GameDataList
+
+If a mod changes which files the game saves, compare the final GameDataList from a working merge with the one
+that has the problem. The resource size table sets allocation sizes. It does not check the hashes in GameDataList.
+
+From the repository with Python 3.14, run this once per file, using your own paths and the mod's actual filename.
+
+```
+python tools/check_gamedata.py path/to/GameDataList.Product.110.byml.zs --romfs path/to/romfs
+```
+
+The tool reads the compression dictionary from the installed `romfs` folder when needed. For uncompressed BYML,
+omit `--romfs`. It lists row counts per `SaveFileIndex` and shows the first ten repeated hashes within a data type.
+Use `--all` for every repeat. Row numbers start at zero. A repeat is a reason to check the merge inputs. It does
+not prove why a save failed. The tool leaves the mod and saves untouched.
 
 ## Code patches (ExeFS)
 

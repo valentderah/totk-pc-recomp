@@ -40,6 +40,15 @@ enum { FS_DIR_DIRECTORIES = 1, FS_DIR_FILES = 2, FS_DIR_NO_FILE_SIZE = (int)0x80
 // Handles 0x1_0000_0000 + j; host storage uses 0x2_0000_0000 + j (files) and 0x3_0000_0000 + j (directories).
 #define ROMFS_HANDLE_BASE 0x100000000ull
 #define ROMFS_MOUNTS 8                                     // RomFS mount names at once (nn::fs::MountRom)
+void *romfs_load(const char *rel, size_t *n, const char *why);   // a RomFS file as the game reads it; malloc'd
+void romfs_image_list(const char *prefix, void (*cb)(const char *rel, void *ctx), void *ctx);   // image paths under prefix
+// SARC member name of archive[0..n): its start and size; 0 when it is not there.
+int romfs_sarc_member(const void *archive, size_t n, const char *name, size_t *at, size_t *size);
+// The dictionary member ("pack.zsdic") of Pack/ZsDic.pack.zs as served: bytes valid for the run; 0 when missing.
+int romfs_zsdic(const char *member, const void **p, size_t *n);
+// A zstd frame with its content size of at most max bytes, unpacked with the game's dictionary its id names (none for
+// a frame without one): malloc'd, NULL when it cannot be.
+void *romfs_zs_unpack(const void *in, size_t n, size_t max, size_t *out_n);
 int romfs_owns(const char *path);                          // path is on the mounted RomFS ("<mount>:...")
 int romfs_handle(uint64_t h);                              // h is a RomFS file handle
 // nn::fs::MountRom: name joins the RomFS mount names (ROMFS_MOUNTS of them); the same name again returns 0.
@@ -100,7 +109,9 @@ uint32_t fs_save_commits(char *slot, size_t cap);          // commits that chang
                                                            // (slot_00 ...) the last one wrote first
 // Nonblocking snapshot for a pad read. Returns 0 while busy and leaves both outputs untouched.
 int fs_save_try_commits(uint32_t *count, char *slot, size_t cap);
-int fs_save_copy_slot(const char *slot, const char *dst);  // a folder of the newest save copied to dst (replaced)
+// Quick save owns dst and the dst.new/dst.old siblings. 0 on success; recover before checking dst for quick load.
+int fs_save_recover_slot(const char *dst);                 // restores the previous complete copy after interruption
+int fs_save_copy_slot(const char *slot, const char *dst);  // copies and publishes a folder of the newest save
 void fs_save_read_from(const char *dir);                   // quick load: reads of save:/slot_NN/<file> open dir/<file>
                                                            // while dir is set; NULL ends it
 int fs_save_read_from_hits(void);                          // opens redirected since the last fs_save_read_from(dir)

@@ -36,6 +36,18 @@ void opt_disable_next_text(const char *note);   // note must outlive the frame
 // Page text that is not a row: a group heading in the accent colour, a wrapped paragraph (warn: the warning colour).
 void opt_group(UiTextId title);
 void opt_text(UiTextId text, bool warn = false);
+// Indent subsequent rows on this page (0 resets; reset automatically in opt_begin).
+void opt_indent(int level);
+// Search filter for rows on this page / global search. Deferred section & group headers appear only when a row matches.
+void opt_set_filter(const char *query);
+int opt_filter_active(void);
+int opt_text_matches_filter(const char *a, const char *b = nullptr, const char *c = nullptr);
+void opt_search_section(const char *title);
+// Dry-run counting mode for sidebar match badges (no ImGui widgets emitted).
+void opt_set_count_only(int on);
+int opt_count_only(void);
+int opt_take_match_count(void);
+int opt_drawn_count(void);
 
 // The return value of every row: true when it changed the setting this frame.
 // inverted: the row shows "on" while the key is 0 (a setting whose key names the opposite).
@@ -48,7 +60,7 @@ bool opt_choice(const char *key, UiTextId label, const UiTextId *names, int n, U
 // A choice over a list the caller builds (devices, window sizes): values[i] is written, names[i] shown; "" means the key
 // unset. cur: the index in effect, -1 to find cfg_value(key) in values (no match: the value shown as it is).
 bool opt_choice_list(const char *key, UiTextId label, const char *const *values, const char *const *names, int n,
-                     UiTextId desc, int cur = -1, const char *note = nullptr);
+                     UiTextId desc, int cur = -1, const char *note = nullptr, const char *desc_extra = nullptr);
 // A row that runs an action: true on A or a click. id: unique on the page and not a setting ("##copy_info"); value:
 // shown on the right ("" none).
 bool opt_button(const char *id, UiTextId label, UiTextId desc, const char *value = "");

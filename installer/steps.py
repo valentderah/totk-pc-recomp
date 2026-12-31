@@ -191,6 +191,15 @@ def parse_host(text):
     return host if isinstance(host, dict) and 'devices' in host else None
 
 
+def probe_found_device(result):
+    """A diagnostic retry must reach GPU enumeration before it can implicate a Vulkan layer.
+    The helper also exits zero to report a missing loader, failed instance or empty device list.
+    """
+    host = parse_host(result.stdout) if result.returncode == 0 else None
+    return (host is not None and host.get('loader') is True and host.get('instance') == 0
+            and isinstance(host['devices'], list) and bool(host['devices']))
+
+
 def exit_code(code):
     """A process exit code as Windows reports crashes (0xC0000005 for an access violation), else as a number."""
     if os.name == 'nt' and code is not None and (code < 0 or code >= 0xC0000000):
@@ -410,7 +419,7 @@ def expected_update(ctx):
 
 
 # Releases before 0.3.1 recorded the 0x20000 update as 1.1.1 (pull request #220); it is 1.1.0 (#371), with the same
-# files, hashes and patch sites under new names.
+# files, hashes and patch sites under new names. The real 1.1.1 (0x30000) records its own name.
 RENAMED_VERSIONS = {'1.1.1': '1.1.0'}
 
 
@@ -420,16 +429,19 @@ def migrate_state(ctx):
     files against the expected hashes.
 
     - A recorded update is read by its current name, and the extraction's record gets the key of the renamed
-      expected file.
+      expected file. An install whose main is not the renamed update's (a real 1.1.1 one) keeps its name.
     - An extraction recorded with the key over the expected file's raw bytes (before #1625) gets the LF key when the
       file it was recorded from is this one: an install from a CRLF copy keeps its extraction."""
     old = ctx.state.get('version')
     record = ctx.state['steps'].get('extract')
     if old in RENAMED_VERSIONS:
-        ctx.state['version'] = RENAMED_VERSIONS[old]
-        if record:
-            record['key'] = Extract().key(ctx)
-        ctx.reporter.log(f'state: the update recorded as {old} is {ctx.state["version"]}')
+        renamed = extract.load_expected()[RENAMED_VERSIONS[old]]
+        main = ctx.dest / 'exefs' / 'main'
+        if not main.is_file() or extract.sha256(main) == renamed['exefs_sha256']['main']:
+            ctx.state['version'] = RENAMED_VERSIONS[old]
+            if record:
+                record['key'] = Extract().key(ctx)
+            ctx.reporter.log(f'state: the update recorded as {old} is {ctx.state["version"]}')
     if record:   # an install made before 1.4.3 records no version and is 1.2.1 (game_version)
         step = Extract()
         key = step.key(ctx)
@@ -582,7 +594,12 @@ class Check(Step):
             raise InstallError('check.dest_not_folder', path=str(dest))
         # A temp folder inside the install folder (installer/cli.py) is ours. A totk.ini alone is the player's settings
         # (RecompLauncher writes its settings there before the first setup run): Cleanup's ini.write keeps its lines.
-        own = (ctx.temp, *ctx.temp.parents, dest / 'totk.ini')
+        # Installing into the release folder itself (#723, e.g. Quiver Launcher) is allowed when every other entry
+        # belongs to the release layout (layout.RELEASE_ITEMS), so stray user files still stop the install.
+        own = {ctx.temp, *ctx.temp.parents, dest / 'totk.ini'}
+        root = getattr(layout, 'root', None)
+        if root is not None and not getattr(layout, 'dev', True) and dest.resolve() == Path(root).resolve():
+            own.update(dest / name for name in layouts.RELEASE_ITEMS)
         if ctx.mode == 'install' and dest.is_dir() and any(p not in own for p in dest.iterdir()):
             raise InstallError('check.dest_not_empty', path=str(dest))
         lang = requested_lang(ctx)
@@ -709,7 +726,9 @@ class Check(Step):
         (runtime/vk_device.c create_instance), so going on would fail after lift and compile."""
         rep = ctx.reporter
         r = self.run_probe(exe)
-        host = parse_host(r.stdout)
+        # The JSON can be complete before vkDestroyInstance crashes. Only a successful exit proves this run passed,
+        # including the retries below that diagnose implicit layers.
+        host = parse_host(r.stdout) if r.returncode == 0 else None
         if host is not None:
             rep.log(f'host: {r.stdout.strip()}')
             return host
@@ -718,15 +737,18 @@ class Check(Step):
         if '"loader": true' not in r.stdout:
             raise InstallError('check.host_probe_failed', code=code)
         retry = self.run_probe(exe, dict(os.environ, VK_LOADER_LAYERS_DISABLE='~implicit~'))
-        if parse_host(retry.stdout) is None:
+        if not probe_found_device(retry):
             rep.log(f'host: without implicit Vulkan layers too: exit code {exit_code(retry.returncode)}, '
                     f'{retry.stdout.strip()!r}')
             raise InstallError('check.vulkan_crash', code=code)
         layers = implicit_vulkan_layers()
         rep.log(f'host: passes with the implicit Vulkan layers off; installed: '
                 f'{", ".join(f"{n} ({p})" for n, p in layers) or "none listed"}')
-        culprits = [(name, path) for name, path in layers[:self.LAYER_TRIES]
-                    if parse_host(self.run_probe(exe, dict(os.environ, VK_LOADER_LAYERS_DISABLE=name)).stdout)]
+        culprits = []
+        for name, path in layers[:self.LAYER_TRIES]:
+            candidate = self.run_probe(exe, dict(os.environ, VK_LOADER_LAYERS_DISABLE=name))
+            if probe_found_device(candidate):
+                culprits.append((name, path))
         if culprits:
             rep.log(f'host: passes without {", ".join(n for n, _ in culprits)}')
             raise InstallError('check.vulkan_layer_crash', code=code,
@@ -1619,6 +1641,13 @@ class Compile(Step):
             replace_file(exe, dest / exe.name)
         except PermissionError:
             raise InstallError('compile.exe_in_use', path=str(dest / exe.name)) from None
+        cfg_name = 'totk-config' + EXE
+        cfg_built = build / cfg_name
+        if cfg_built.is_file():
+            try:
+                replace_file(cfg_built, dest / cfg_name)
+            except PermissionError:
+                raise InstallError('compile.exe_in_use', path=str(dest / cfg_name)) from None
         replace_file(build / 'romfs-index.bin', dest / 'romfs-index.bin')
         for dll in layout.dlls:
             replace_file(dll, dest / dll.name)

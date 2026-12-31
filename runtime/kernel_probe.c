@@ -330,8 +330,8 @@ static void test_arbiter(Cpu *c) {
 }
 
 // ---- events
-// pre: a first wait on h0 with timeout t0 (result r0, index idx0) before the wait on h.
-typedef struct { uint32_t h, r, idx, h0, r0, idx0; int64_t timeout, t0; volatile int delay, go; int pre; } EvJob;
+// pre: a first wait on h0 with timeout t0 (result r0, index idx0) before the wait on h (or hs[0..nh-1], or count 0 when zero).
+typedef struct { uint32_t h, hs[3], nh, r, idx, h0, r0, idx0; int64_t timeout, t0; volatile int delay, go; int pre, zero; } EvJob;
 
 static void event_waiter(Cpu *c) {
     EvJob *j = arg_p(c, 0);
@@ -341,8 +341,14 @@ static void event_waiter(Cpu *c) {
         j->r0 = sv(c, 0x18, 0, ga(h0), 1, (uint64_t)j->t0);
         j->idx0 = (uint32_t)c->x[1];
     }
-    uint32_t hs[1] = {j->h};
-    j->r = sv(c, 0x18, 0, ga(hs), 1, (uint64_t)j->timeout);
+    if (j->zero) {
+        j->r = sv(c, 0x18, 0, 0, 0, (uint64_t)j->timeout);
+    } else if (j->nh > 0) {
+        j->r = sv(c, 0x18, 0, ga(j->hs), j->nh, (uint64_t)j->timeout);
+    } else {
+        uint32_t hs[1] = {j->h};
+        j->r = sv(c, 0x18, 0, ga(hs), 1, (uint64_t)j->timeout);
+    }
     j->idx = (uint32_t)c->x[1];
     exit_thread(c);
 }
@@ -411,9 +417,56 @@ static void test_events(Cpu *c) {
     CHECK(q.r0 == 0 && q.idx0 == 0, "wait on a signalled event with a cancel pending: %#x (want success)", q.r0);
     CHECK(q.r == KERN_R_CANCELLED, "blocking wait after the signalled wait: %#x (want cancelled)", q.r);
 
+    // Targeted wakeups (TOTK_SYNC_WAKE_TARGET=1): an unrelated signal must not wake WaitSynchronization waiters
+    // to re-block (which increments kern_sync_blocks()). The two kern_sync_blocks checks fail under =0 and pass under =1.
+    CHECK(sv(c, 0x12, hr, 0, 0, 0) == 0 && sv(c, 0x12, hr2, 0, 0, 0) == 0, "ClearEvent before targeted wake tests");
+    EvJob z = {.zero = 1, .timeout = 20000000};
+    t0 = kern_now_ns();
+    h = create(c, a_event_waiter, &z, 44, -2);
+    start(c, h);
+    wait_state(c, h, KERN_WAIT_SYNC);
+    uint64_t b0 = kern_sync_blocks();
+    CHECK(sv(c, 0x11, hw, 0, 0, 0) == 0, "SignalEvent unrelated during count-0 wait");
+    sleep_ms(c, 5);
+    CHECK(kern_sync_blocks() == b0, "unrelated SignalEvent woke count-0 waiter (blocks %llu -> %llu)",
+          (unsigned long long)b0, (unsigned long long)kern_sync_blocks());
+    join(c, h);
+    double zms = ms_since(t0);
+    CHECK(z.r == KERN_R_TIMEOUT && zms >= 20.0, "count-0 wait with a 20 ms timeout: %#x after %.2f ms", z.r, zms);
+
+    CHECK(sv(c, 0x12, hr, 0, 0, 0) == 0, "ClearEvent before single-event targeted wake test");
+    EvJob wb = {.h = hr2, .timeout = 500000000};
+    h = create(c, a_event_waiter, &wb, 44, -2);
+    start(c, h);
+    wait_state(c, h, KERN_WAIT_SYNC);
+    b0 = kern_sync_blocks();
+    CHECK(sv(c, 0x11, hw, 0, 0, 0) == 0, "SignalEvent unrelated during wait on second event");
+    sleep_ms(c, 5);
+    CHECK(kern_thread_state(h) == KERN_WAIT_SYNC, "waiter on second event left KERN_WAIT_SYNC after unrelated signal");
+    CHECK(kern_sync_blocks() == b0, "unrelated SignalEvent woke second-event waiter (blocks %llu -> %llu)",
+          (unsigned long long)b0, (unsigned long long)kern_sync_blocks());
+    CHECK(sv(c, 0x11, hw2, 0, 0, 0) == 0, "SignalEvent of second event");
+    join(c, h);
+    CHECK(wb.r == 0 && wb.idx == 0, "second-event waiter woken: %#x index %u", wb.r, wb.idx);
+
+    CHECK(sv(c, 0x12, hr, 0, 0, 0) == 0 && sv(c, 0x12, hr2, 0, 0, 0) == 0, "ClearEvent before multi-handle wait");
+    EvJob mh = {.hs = {KERN_H_CURRENT_THREAD, hr, hr2}, .nh = 3, .timeout = 500000000};
+    h = create(c, a_event_waiter, &mh, 44, -2);
+    start(c, h);
+    wait_state(c, h, KERN_WAIT_SYNC);
+    CHECK(sv(c, 0x11, hw2, 0, 0, 0) == 0, "SignalEvent of third handle in multi-handle wait");
+    join(c, h);
+    CHECK(mh.r == 0 && mh.idx == 2, "multi-handle blocking wait: %#x index %u (want 0, 2)", mh.r, mh.idx);
+
     uint32_t sw = kern_event_new(), sr = kern_event_readable(sw);
     CHECK(wait1(c, sr, 0) == KERN_R_TIMEOUT, "service event before the signal");
+    EvJob se = {.h = sr, .timeout = 500000000};
+    h = create(c, a_event_waiter, &se, 44, -2);
+    start(c, h);
+    wait_state(c, h, KERN_WAIT_SYNC);
     kern_event_signal(sw);
+    join(c, h);
+    CHECK(se.r == 0 && se.idx == 0, "blocking service event wait: %#x index %u", se.r, se.idx);
     CHECK(wait1(c, sr, 0) == 0, "service event after kern_event_signal");
     uint32_t handles[] = {sr, sw, hr2, hw2, hr, hw};
     for (unsigned i = 0; i < 6; i++) CHECK(sv(c, 0x16, handles[i], 0, 0, 0) == 0, "CloseHandle %#x", handles[i]);
@@ -807,6 +860,11 @@ static void test_crash_report(void) {
     CHECK(strstr(out, "guest stack sp+0x00:"), "crash report: no guest stack words");
     CHECK(report_line(out, "  memory commit: this process ", line, sizeof line) && !strstr(line, "process -1 MB"),
           "crash report: no memory commit line");
+    // the closing line is the last one, and on a guest thread it ends with the link register
+    const char *end = strstr(out, "\ncrash: access violation at totk+");
+    const char *after = end ? end + 1 + strcspn(end + 1, "\r\n") : NULL;
+    CHECK(end && strstr(end, ", reading address 0x10, lr ") && !after[strspn(after, "\r\n")],
+          "crash report: the last line does not repeat the fault (%s)", end ? end + 1 : "none");
     printf("crash report: exit code %d, host registers, code bytes, memory at rbx and x19, guest stack, commit %s\n", code,
            failures ? "checked with failures" : "present");
     if (rt_game_version != 121) return;

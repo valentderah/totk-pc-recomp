@@ -81,6 +81,9 @@ def main():
 
     out.mkdir(parents=True, exist_ok=True)
     copy(exe, out / f'totk{EXE}')
+    cfg = exe.with_name(f'totk-config{EXE}')
+    if cfg.is_file():
+        copy(cfg, out / cfg.name)
     for d in DLLS:
         copy(build / d, out / d)
     copy(a.xlate, out / f'totk_xlate{EXE}')

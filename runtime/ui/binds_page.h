@@ -16,6 +16,9 @@ bool binds_modal(void);
 // A key setting (TOTK_ name) as a row of one key cell, set by pressing the key as a binding's cell is; Delete sets it
 // to none. note (NULL none) follows the description.
 void binds_key_row(const char *setting, UiTextId label, UiTextId desc, const char *note);
+// A comma-separated key list setting (TOTK_ name) as a row with two key cells; Delete removes that slot (and sets
+// none when the list becomes empty). Additional keys beyond slot 1 in totk.ini are preserved.
+void binds_keys_row(const char *setting, UiTextId label, UiTextId desc, const char *note);
 // A gamepad input by position (PAD_*): the label the open pad has on a face button, else its place on the pad.
 const char *binds_pad_label(int pad);
 // The cfg.c setting keys of every action's bindings (BIND_<action>), in action order: keys[a] points into names[a].

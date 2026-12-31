@@ -303,6 +303,11 @@ int plat_dir_exists(const char *path);                    // 1 for a directory
 // path made absolute against the working directory (not resolved further); 0 when it does not fit cap.
 int plat_full_path(const char *path, char *out, size_t cap);
 void plat_file_mkdir_p(const char *path);                 // creates every missing directory of path, itself included
+// Creates dir if needed and exclusively locks its persistent .totk.lock file. Hold the returned OS handle until
+// process exit; it is not inherited by child processes. NULL on failure; *busy is 1 only for lock contention.
+// Never delete the file: its existence does not mean a process is running, and deleting it defeats exclusion.
+typedef struct PlatProfileLock PlatProfileLock;
+PlatProfileLock *plat_profile_lock(const char *dir, int *busy);
 // Whole file into a malloc'd buffer with a NUL after the last byte; NULL when missing, empty or over 1 GiB.
 uint8_t *plat_file_read(const char *path, uint64_t *size);
 int plat_file_write(const char *path, const void *data, size_t n);   // create or truncate; 1 when all n bytes landed
@@ -323,6 +328,7 @@ static inline int64_t plat_ftell64(FILE *f) { return (int64_t)ftello(f); }
 void plat_file_delete(const char *path);
 int plat_file_truncate(const char *path, uint64_t size);  // 1 on success
 int64_t plat_file_size(const char *path);                 // bytes of a file, -1 when missing or unreadable
+int64_t plat_file_mtime(const char *path);                // last write, Unix seconds; -1 when missing or unreadable
 int plat_file_set_readonly(const char *path, int on);     // sets or clears the read-only attribute; 1 on success
 // A file that only grows and other processes may read meanwhile: each write lands whole at its end, from any thread,
 // and reaches the file even if the process dies right after (no user-space buffer, no flush to the disk).
@@ -433,11 +439,14 @@ int plat_stderr_path(char *out, size_t cap);
 // ---- desktop: the in-game menu's "Copy system info" and "Open log folder"
 int plat_clipboard_set(const char *utf8);                 // replaces the clipboard's text; 1 on success
 int plat_open_folder(const char *path);                   // shows the folder in the file manager; 1 on success
+int plat_open_url(const char *url);                       // opens an https:// URL in the default browser; 1 on success
 
 // ---- dynamic libraries: a library some machines lack (a GPU vendor's), loaded at run time. A bare name is searched
 // in the system directories only. NULL when missing.
 void *plat_lib_open(const char *name);
 void *plat_lib_sym(void *lib, const char *name);
+// Prefetches the executable's mapped code pages on a background thread (cold-SSD load hitch reduction).
+void plat_code_read_ahead(void);
 // Why the calling thread's last plat_lib_open failed, for a log line (the OS error code on Windows, dlerror on Linux).
 void plat_lib_error(char *out, size_t cap);
 
@@ -494,6 +503,19 @@ PlatIpc *plat_ipc_connect(const char *name);   // NULL when nothing listens unde
 int plat_ipc_read(PlatIpc *p, void *buf, size_t n, uint32_t ms);
 int plat_ipc_write(PlatIpc *p, const void *buf, size_t n);   // 1 when all n bytes were written, 0 the connection broke
 void plat_ipc_close(PlatIpc *p);
+
+// ---- local TCP: a listener on 127.0.0.1 only, never another address (the control socket, control.c). Sockets of
+// one thread: the caller waits on all of them at once with plat_tcp_wait, then reads the ready ones.
+typedef struct PlatTcp PlatTcp;
+PlatTcp *plat_tcp_listen_local(uint16_t port);   // NULL when the port is taken or sockets are unavailable
+PlatTcp *plat_tcp_accept(PlatTcp *l);            // a connection that is waiting, NULL when there is none
+PlatTcp *plat_tcp_connect_local(uint16_t port);  // a client of 127.0.0.1:port (the probes), NULL when refused
+// Waits at most ms until one of s[0..n) can be read (for a listener: has a connection to accept); ready[i] gets 1 for
+// those, 0 for the rest. The number ready, 0 when the time ran out, -1 on an error. NULL entries are skipped.
+int plat_tcp_wait(PlatTcp *const *s, int n, int *ready, uint32_t ms);
+int plat_tcp_recv(PlatTcp *s, void *buf, size_t n);         // after wait: bytes read, -1 the peer closed or it broke
+int plat_tcp_send(PlatTcp *s, const void *buf, size_t n);   // 1 when all n bytes went (at most 1 s), 0 it broke
+void plat_tcp_close(PlatTcp *s);
 
 // ---- restart: this program again, in a new process that starts once this one is gone
 // Starts this executable again with the same command line, environment and working folder, and no handle of this

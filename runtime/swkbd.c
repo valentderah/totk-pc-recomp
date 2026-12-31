@@ -98,7 +98,7 @@ size_t swkbd_utf8_to_utf16(const char *s, uint16_t *out, size_t cap) {
     return n;
 }
 
-// Whether the applet would let this character through (single UTF-16 units; pairs are always allowed). Disabled-key
+// Whether the applet would let this character through (single UTF-16 units; clean handles pairs). Disabled-key
 // bits as the applet's: 1 space, 2 '@', 3 '%', 4 '/', 5 '\', 6 digits.
 int swkbd_allowed(uint16_t c, uint32_t disabled, int digits_only) {
     int digit = c >= '0' && c <= '9';
@@ -113,12 +113,17 @@ int swkbd_allowed(uint16_t c, uint32_t disabled, int digits_only) {
 static size_t clean(uint16_t *t, size_t n, size_t max, uint32_t disabled, int digits_only) {
     size_t o = 0;
     for (size_t i = 0; i < n; i++) {
-        int pair = t[i] >= 0xd800 && t[i] < 0xdc00 && i + 1 < n;
-        size_t k = pair ? 2 : 1;
-        if (!pair && !swkbd_allowed(t[i], disabled, digits_only)) continue;
-        if (o + k > max) break;
-        t[o++] = t[i];
-        if (pair) t[o++] = t[++i];
+        if (t[i] >= 0xd800 && t[i] < 0xe000) {
+            // Skip lone surrogates without consuming the next character. A pair never belongs on the number pad.
+            if (t[i] >= 0xdc00 || i + 1 == n || t[i + 1] < 0xdc00 || t[i + 1] >= 0xe000) continue;
+            if (digits_only) { i++; continue; }
+            if (o + 2 > max) break;
+            t[o++] = t[i];
+            t[o++] = t[++i];
+        } else if (swkbd_allowed(t[i], disabled, digits_only)) {
+            if (o == max) break;
+            t[o++] = t[i];
+        }
     }
     return o;
 }

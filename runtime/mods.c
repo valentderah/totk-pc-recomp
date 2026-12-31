@@ -282,6 +282,18 @@ static const char *stale_reason(const char *key, const char *content, char *out,
     return NULL;
 }
 
+// A built plugin and a code patch each take one set. A full table says nothing about what the build refused.
+static int add_set(ModInfo *m, const char *leaf, uint32_t key, const char *over) {
+    if (m->nsets >= MOD_MAX_SETS) {
+        rt_log("mods: %s: cannot add %s: more than %d patch sets in one mod", m->name, leaf, MOD_MAX_SETS);
+        return 0;
+    }
+    m->sets[m->nsets++] = key;
+    size_t at = strlen(m->overrides);
+    if (*over) snprintf(m->overrides + at, sizeof m->overrides - at, "%s%s", at ? "," : "", over);
+    return 1;
+}
+
 // One exefs/subsdk* file of m: a built plugin joins its patch sets, a refused one is code it cannot run, one the build
 // lacks (or whose start differed from the build) waits for the rebuild.
 static void plugin_file(ModInfo *m, const char *leaf) {
@@ -306,21 +318,23 @@ static void plugin_file(ModInfo *m, const char *leaf) {
         m->pending_key = (m->pending_key ^ fnv(content, 8)) * 0x01000193u;
         return;
     }
-    if (!strcmp(kind, "plugin") && m->nsets < (int)(sizeof m->sets / sizeof *m->sets) &&
-        m->nplugins < (int)(sizeof m->plugin_keys / sizeof *m->plugin_keys)) {
+    if (!strcmp(kind, "plugin")) {
         uint32_t k = (uint32_t)strtoul(key, NULL, 16);
-        m->sets[m->nsets++] = k;
+        if (!add_set(m, leaf, k, over)) {
+            code_unrun(m, leaf);
+            return;
+        }
         m->plugin_keys[m->nplugins] = k;
         m->plugin_contents[m->nplugins++] = (uint32_t)strtoul(content, NULL, 16);
         const char *hooks = strstr(note, ", ");
         m->plugin_hooks += hooks ? atoi(hooks + 2) : 0;
-        size_t at = strlen(m->overrides);
-        if (*over) snprintf(m->overrides + at, sizeof m->overrides - at, "%s%s", at ? "," : "", over);
     } else {
         code_unrun(m, leaf);
-        if (!m->plugin_note[0]) snprintf(m->plugin_note, sizeof m->plugin_note, "%s", note);
+        if (*note && !m->plugin_note[0]) {
+            snprintf(m->plugin_file, sizeof m->plugin_file, "%s", leaf);
+            snprintf(m->plugin_note, sizeof m->plugin_note, "%s", note);
+        }
     }
-    if (!m->plugin_file[0]) snprintf(m->plugin_file, sizeof m->plugin_file, "%s", leaf);
 }
 
 typedef struct {
@@ -350,10 +364,14 @@ static int exefs_file_cb(const char *leaf, int kind, uint64_t size, void *ctx) {
     if (ips) {
         for_main = same_build(leaf, strlen(leaf) - 4);
     } else {
-        char *id = NULL;   // after "@nsobid-" at the start of a line
-        for (char *p = data; !id && p && data + n - p > 8;) {
-            if (!memcmp(p, "@nsobid-", 8)) id = p + 8;
-            p = memchr(p, '\n', (size_t)(data + n - p));
+        // After "@nsobid-" at the start of a line. As in tools/exefs_patches.py parse_pchtxt, blanks may come before
+        // it, and before the first line the UTF-8 byte order mark some editors save.
+        char *id = NULL, *p = data, *end = data + n;
+        if (n >= 3 && !memcmp(p, "\xEF\xBB\xBF", 3)) p += 3;
+        while (!id && p) {
+            while (p < end && (*p == ' ' || *p == '\t')) p++;
+            if (end - p > 8 && !memcmp(p, "@nsobid-", 8)) id = p + 8;
+            p = memchr(p, '\n', (size_t)(end - p));
             if (p) p++;
         }
         size_t len = 0;
@@ -378,10 +396,13 @@ static int exefs_file_cb(const char *leaf, int kind, uint64_t size, void *ctx) {
         if (!m->unsupported) snprintf(m->note, sizeof m->note, "%s: %s", leaf, note);
         m->unsupported++;
         w->unsupported = 1;
-    } else if (!strcmp(kind_s, "code") && m->nsets < (int)(sizeof m->sets / sizeof *m->sets)) {
-        m->sets[m->nsets++] = (uint32_t)strtoul(key, NULL, 16);
-        size_t k = strlen(m->overrides);
-        if (*over) snprintf(m->overrides + k, sizeof m->overrides - k, "%s%s", k ? "," : "", over);
+    } else if (!strcmp(kind_s, "code")) {
+        if (!add_set(m, leaf, (uint32_t)strtoul(key, NULL, 16), over)) {
+            if (!m->unsupported) snprintf(m->note, sizeof m->note, "%s", leaf);
+            m->unsupported++;
+            w->unsupported = 1;
+            return 1;   // this file's data writes stay out with its code
+        }
     } else if (!strcmp(kind_s, "data") && m->ndata < (int)(sizeof m->data / sizeof *m->data)) {
         m->data[m->ndata++] = (uint32_t)strtoul(key, NULL, 16);
     } else if (!strcmp(kind_s, "other")) {
@@ -684,6 +705,120 @@ void mods_rescan(void) {
     nmods = 0;
     nconflicts = 0;
     scanned = 0;
+}
+
+// ---- RomFS conflict scan for --config (where romfs.c does not run)
+typedef struct {
+    char *path;
+    uint64_t hash;
+    int owner_id;
+} RfsEntry;
+
+typedef struct {
+    RfsEntry *slots;
+    size_t cap, count;
+} RfsTable;
+
+static uint64_t rfs_hash(const char *s) {
+    uint64_t h = 1469598103934665603ull;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        unsigned char c = *p;
+        if (c >= 'A' && c <= 'Z') c = (unsigned char)(c + 32);
+        else if (c == '\\') c = '/';
+        h ^= c;
+        h *= 1099511628211ull;
+    }
+    return h ? h : 1;
+}
+
+static int rfs_grow(RfsTable *t) {
+    size_t ncap = t->cap ? t->cap * 2 : 1024;
+    RfsEntry *ns = calloc(ncap, sizeof *ns);
+    if (!ns) return 0;
+    for (size_t i = 0; i < t->cap; i++) {
+        if (!t->slots[i].hash) continue;
+        size_t idx = (size_t)(t->slots[i].hash & (ncap - 1));
+        while (ns[idx].hash) idx = (idx + 1) & (ncap - 1);
+        ns[idx] = t->slots[i];
+    }
+    free(t->slots);
+    t->slots = ns;
+    t->cap = ncap;
+    return 1;
+}
+
+// Returns existing owner_id when already present, else inserts owner_id and returns -1.
+static int rfs_insert(RfsTable *t, const char *rel, int owner_id) {
+    if (t->count * 2 >= t->cap && !rfs_grow(t)) return -1;
+    uint64_t h = rfs_hash(rel);
+    size_t idx = (size_t)(h & (t->cap - 1));
+    while (t->slots[idx].hash) {
+        if (t->slots[idx].hash == h && !strcasecmp(t->slots[idx].path, rel))
+            return t->slots[idx].owner_id;
+        idx = (idx + 1) & (t->cap - 1);
+    }
+    t->slots[idx].path = strdup(rel);
+    t->slots[idx].hash = h;
+    t->slots[idx].owner_id = owner_id;
+    t->count++;
+    return -1;
+}
+
+typedef struct {
+    RfsTable *tbl;
+    ModInfo *mod;
+    const char *root;
+    const char *rel_prefix;
+} RfsWalk;
+
+static int rfs_walk_cb(const char *name, int kind, uint64_t size, void *ctx);
+static void rfs_walk_dir(RfsTable *tbl, ModInfo *m, const char *full, const char *rel) {
+    RfsWalk w = {tbl, m, full, rel};
+    plat_fs_list(full, rfs_walk_cb, &w);
+}
+
+static int rfs_walk_cb(const char *name, int kind, uint64_t size, void *ctx) {
+    (void)size;
+    RfsWalk *w = ctx;
+    if (!name || !name[0] || !strcmp(name, ".") || !strcmp(name, "..")) return 1;
+    char full[2400], rel[2048];
+    if (snprintf(full, sizeof full, "%s/%s", w->root, name) >= (int)sizeof full) return 1;
+    if (w->rel_prefix && w->rel_prefix[0]) {
+        if (snprintf(rel, sizeof rel, "%s/%s", w->rel_prefix, name) >= (int)sizeof rel) return 1;
+    } else {
+        if (snprintf(rel, sizeof rel, "%s", name) >= (int)sizeof rel) return 1;
+    }
+    if (kind == PLAT_FS_DIR) {
+        rfs_walk_dir(w->tbl, w->mod, full, rel);
+    } else if (kind == PLAT_FS_FILE) {
+        int owner = rfs_insert(w->tbl, rel, w->mod->id);
+        if (owner >= 0 && owner != w->mod->id) {
+            mods_conflict(owner, w->mod->id, MOD_PART_FILES, 1);
+            w->mod->overridden++;
+        } else {
+            w->mod->added++;
+        }
+    }
+    return 1;
+}
+
+void mods_scan_romfs_conflicts(void) {
+    int keep = 0;
+    for (int i = 0; i < nconflicts; i++)
+        if (conflicts[i].part != MOD_PART_FILES) conflicts[keep++] = conflicts[i];
+    nconflicts = keep;
+    for (int i = 0; i < nmods; i++) {
+        mods[i].replaced = 0;
+        mods[i].added = 0;
+        mods[i].overridden = 0;
+    }
+    RfsTable tbl = {0};
+    for (int i = 0; i < nmods; i++) {
+        if (!mods[i].enabled || mods[i].problem != MOD_OK || !mods[i].romfs[0]) continue;
+        rfs_walk_dir(&tbl, &mods[i], mods[i].romfs, "");
+    }
+    for (size_t i = 0; i < tbl.cap; i++) free(tbl.slots[i].path);
+    free(tbl.slots);
 }
 
 // ---- the conflict table
