@@ -37,6 +37,14 @@ int probe_cfg(void) {
         "no_such_setting = 1\r\n"
         "no equals sign\r\n"
         "last = no newline at the end";
+    // Inherited overrides win over the fixture, even for keys it deliberately leaves unset.
+    plat_setenv("TOTK_REALTIME", NULL);
+    plat_setenv("TOTK_GPU_NAME", NULL);
+    plat_setenv("TOTK_LANG", NULL);
+    plat_setenv("TOTK_TRACE", NULL);
+    plat_setenv("TOTK_CLOTH_REALTIME", NULL);
+    plat_setenv("TOTK_comment", NULL);
+    plat_setenv("TOTK_NO_SUCH_SETTING", NULL);
     plat_setenv("TOTK_LOCALE", NULL);
     plat_setenv("TOTK_FPS60", NULL);
     CHECK(plat_file_write(path, ini, sizeof ini - 1), "write the probe ini");
@@ -95,6 +103,7 @@ int probe_cfg(void) {
     plat_setenv("TOTK_MOTION", NULL);
     plat_setenv("TOTK_VOLUME", NULL);
     plat_setenv("TOTK_RUMBLE_STRENGTH", NULL);
+    plat_setenv("TOTK_ROMFS_MODS", NULL);
     CHECK(plat_file_write(path, before, sizeof before - 1), "write the save ini");
     CHECK(cfg_load(path) == 1, "load the save ini");
     unsigned v0 = cfg_version();
@@ -438,6 +447,7 @@ int probe_cfg(void) {
             plat_file_write(f, "#\n", 2);
         }
         snprintf(f, sizeof f, "%s/romfs-index.bin", dir);
+        plat_setenv("TOTK_ROMFS_PATCHES", NULL);
         plat_setenv("TOTK_ROMFS_INDEX", f);
         plat_setenv("TOTK_HUD_WIDTH", NULL);
         static const char *const capped[] = {"romfs-patches-2560x1080-hud16x9",
@@ -647,7 +657,7 @@ int probe_cfg(void) {
     cfg_set("TOTK_BIND_A", full_line);
     input_map_configure();
     int all_keys_count = input_map_keys_of(&input_map, B_A, after_keys, INPUT_BINDING_MAX);
-    CHECK(KEY_COUNT - KEY_A == 95 && all_keys_count == 95, "bind: all 95 explicit keys fit before unlined defaults");
+    CHECK(KEY_COUNT - KEY_A == 98 && all_keys_count == 98, "bind: all 98 explicit keys fit before unlined defaults");
     int all_keys_kept = all_keys_count == KEY_COUNT - KEY_A;
     for (int i = 0; i < all_keys_count; i++) all_keys_kept &= after_keys[i] == KEY_A + i;
     CHECK(all_keys_kept, "bind: default actions do not displace explicit keys");
@@ -664,7 +674,11 @@ int probe_cfg(void) {
     plat_setenv("TOTK_MOUSE_SENS", NULL);
     plat_setenv("TOTK_FREE_CORES", NULL);
     CHECK(cfg_bool("TOTK_FPS60") == 1, "default: unset FPS60 is on");
-    CHECK(EQ(cfg_value("TOTK_VK_PRESENT"), "mailbox") && cfg_int("TOTK_SPLIT_DRAWS") == 64, "default: text and integer");
+    plat_setenv("TOTK_VK_PRESENT", NULL);
+    plat_setenv("TOTK_SPLIT_DRAWS", NULL);
+    const char *present = !strcmp(cfg_device_profile(), "deck") ? "fifo" : "mailbox";
+    CHECK(EQ(cfg_value("TOTK_VK_PRESENT"), present), "default: present mode follows the device profile");
+    CHECK(cfg_int("TOTK_SPLIT_DRAWS") == 64, "default: split_draws is 64");
     plat_setenv("TOTK_MOUSE_SENS", "2.5");
     CHECK(cfg_double("TOTK_MOUSE_SENS") == 2.5, "double: the environment value");
     plat_setenv("TOTK_MOUSE_SENS", "fast");

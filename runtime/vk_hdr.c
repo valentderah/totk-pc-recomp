@@ -33,6 +33,7 @@
 #include "hdr_ui_spv.h"
 #include "host.h"
 #include "nvn_api.h"
+#include "ui/menu.h"
 #include "vk_exec.h"
 #include "platform/platform.h"
 
@@ -348,22 +349,35 @@ int vk_hdr_surface_format(const VkSurfaceFormatKHR *f, uint32_t n, VkSurfaceForm
     return 0;
 }
 
-// The display's peak and the picture's white for sc; again when the settings change (gfx_present.c calls it on every
-// present to an HDR10 swapchain, with new = 1 for a new swapchain).
+// gfx_present.c holds the present lock. Always initialise a new HDR10 swapchain, even with the menu open.
 void vk_hdr_metadata(VkSwapchainKHR sc, int new_sc) {
-    static unsigned sent = ~0u;
+    static unsigned seen = ~0u;
+    static int defer;
+    static float sent_peak, sent_game;
     VkCtx *c = vk_ctx();
-    if (!c->has_hdr_metadata || (!new_sc && cfg_version() == sent)) return;
-    sent = cfg_version();
+    if (!c->has_hdr_metadata) return;
+    unsigned version = cfg_version();
+    if (new_sc) {
+        // Environment-only opt-out for displays that need metadata on every edit.
+        char value[2];
+        defer = plat_getenv("TOTK_HDR_DEFER_METADATA", value, sizeof value) != 1 || value[0] != '0';
+    } else if (version == seen || (defer && menu_is_open())) {
+        // Leave edits pending until the menu closes. The shaders still read nits() for the live preview.
+        return;
+    }
+    seen = version;
+    Nits n = nits();
+    if (defer && !new_sc && n.peak == sent_peak && n.game == sent_game) return;
     PFN_vkSetHdrMetadataEXT set = (PFN_vkSetHdrMetadataEXT)vkGetDeviceProcAddr(c->device, "vkSetHdrMetadataEXT");
     if (!set) return;
-    Nits n = nits();
     VkHdrMetadataEXT m = {.sType = VK_STRUCTURE_TYPE_HDR_METADATA_EXT,
                           .displayPrimaryRed = {0.708f, 0.292f}, .displayPrimaryGreen = {0.170f, 0.797f},
                           .displayPrimaryBlue = {0.131f, 0.046f}, .whitePoint = {0.3127f, 0.3290f},
                           .maxLuminance = n.peak, .minLuminance = 0.0f, .maxContentLightLevel = n.peak,
                           .maxFrameAverageLightLevel = n.game};
     set(c->device, 1, &sc, &m);
+    sent_peak = n.peak;
+    sent_game = n.game;
 }
 
 // ---- 3. present passes

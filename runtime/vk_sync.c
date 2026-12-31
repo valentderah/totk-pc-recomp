@@ -656,22 +656,57 @@ static VkCommandBuffer prologue(VkCtx *c, uint64_t fence, int direct, int *pair)
 // recorder begins, records, ends and submits the parts it owns (vk_rec.c rec_end_cb), so the prologue stays off it:
 // the recorder is made idle first, as the part pool allows one thread at a time, and the prologue is recorded, ended
 // and submitted here without taking the recorder's part away.
+#define SUBMIT_RETRY_MS 5000
+#define SUBMIT_RELEASE_MS 500
+
+int vk_submit_should_retry(VkResult r, int *waited_ms) {
+    static volatile int32_t said;
+    if (r != VK_ERROR_OUT_OF_DEVICE_MEMORY && r != VK_ERROR_OUT_OF_HOST_MEMORY) {
+        if (*waited_ms && r == VK_SUCCESS && plat_inc32(&said) <= 16)
+            rt_log("vk: the driver had no memory for a submission for %d ms, then took it", *waited_ms);
+        return 0;
+    }
+    if (*waited_ms >= SUBMIT_RETRY_MS) return 0;
+    // Each submit owns its elapsed wait. Request once after 500 ms, even if other submits retry
+    // concurrently. The next texture submit can reclaim memory when it runs outside this queue lock.
+    if (*waited_ms == SUBMIT_RELEASE_MS) {
+        rt_log("vk: the driver had no memory for a submission; asking for GPU memory back and retrying");
+        rt_oom_request();
+    }
+    *waited_ms += 20;
+    return 1;
+}
+
 void vk_sync_part(VkCommandBuffer cb, int pair) {
     VkCtx *c = vk_ctx();
     vk_upload_flush(0);
     rec_drain();
+    VkSemaphore sp_sem = VK_NULL_HANDLE;
+    uint64_t sp_val = 0;
+    int has_sp = vk_mem_sparse_pending() ? vk_mem_sparse_flush(&sp_sem, &sp_val) : 0;
     int pre;
     VkCommandBuffer pro = prologue(c, cur_fence, 1, &pre);
     RecSubmitTimes times = ts_submit_times(pre, pair);
     VkCommandBufferSubmitInfo cbi[2] = {{.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = pro},
                                         {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = cb}};
+    VkSemaphoreSubmitInfo wait_sp = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = sp_sem,
+                                     .value = sp_val, .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
     VkLatencySubmissionPresentIdNV lsid = {.sType = VK_STRUCTURE_TYPE_LATENCY_SUBMISSION_PRESENT_ID_NV,
                                            .presentID = vk_reflex_submit_id()};   // every part carries its frame (vk_sync_split)
     VkSubmitInfo2 si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .pNext = c->has_nv_reflex ? &lsid : NULL,
+                        .waitSemaphoreInfoCount = has_sp ? 1u : 0u, .pWaitSemaphoreInfos = has_sp ? &wait_sp : NULL,
                         .commandBufferInfoCount = pro ? 2 : 1, .pCommandBufferInfos = pro ? cbi : cbi + 1};
+    VkResult r;
+    int ms = 0;
     vk_queue_lock();
     vk_sync_stamp_submit(&times);
-    VkResult r = vkQueueSubmit2(c->gfx_queue, 1, &si, VK_NULL_HANDLE);
+    for (;;) {
+        r = vkQueueSubmit2(c->gfx_queue, 1, &si, VK_NULL_HANDLE);
+        if (!vk_submit_should_retry(r, &ms)) break;
+        vk_queue_unlock();
+        plat_sleep_ms(20);
+        vk_queue_lock();
+    }
     vk_queue_unlock();
     if (r != VK_SUCCESS) {
         vk_device_fault_report(r);
@@ -685,9 +720,15 @@ VkCommandBuffer vk_sync_split(void) {
     int pre, pair = ts_end(cb);
     if (!rec_end_cb(cb, 0, 0)) vkEndCommandBuffer(cb);   // every command of the part is in cb, ended by its recorder
     vk_upload_flush(0);   // the uploads this part asked for precede it in queue order
+    VkSemaphore sp_sem = VK_NULL_HANDLE;
+    uint64_t sp_val = 0;
+    int has_sp = 0;
+    if (vk_mem_sparse_pending()) { rec_drain(); has_sp = vk_mem_sparse_flush(&sp_sem, &sp_val); }
     VkCommandBuffer pro = prologue(c, cur_fence, 0, &pre);
     VkCommandBufferSubmitInfo cbi[2] = {{.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = pro},
                                         {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = cb}};
+    VkSemaphoreSubmitInfo wait_sp = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = sp_sem,
+                                     .value = sp_val, .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
     VkSemaphoreSubmitInfo psig = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = part_sem,
                                   .value = part_seq + 1, .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
     // Every part carries its frame's present ID, as the submission's last part does (vk_sync_submit). With only the last
@@ -696,6 +737,7 @@ VkCommandBuffer vk_sync_split(void) {
     VkLatencySubmissionPresentIdNV lsid = {.sType = VK_STRUCTURE_TYPE_LATENCY_SUBMISSION_PRESENT_ID_NV,
                                            .presentID = vk_reflex_submit_id()};
     VkSubmitInfo2 si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .pNext = c->has_nv_reflex ? &lsid : NULL,
+                        .waitSemaphoreInfoCount = has_sp ? 1u : 0u, .pWaitSemaphoreInfos = has_sp ? &wait_sp : NULL,
                         .commandBufferInfoCount = pro ? 2 : 1,
                         .pCommandBufferInfos = pro ? cbi : cbi + 1, .signalSemaphoreInfoCount = part_sem ? 1 : 0,
                         .pSignalSemaphoreInfos = &psig};
@@ -784,10 +826,16 @@ uint64_t vk_sync_submit(const uint64_t *handles, int n) {
     if (time_bounds) bounds.replay += replay_ns;
     // After the recording: the uploads it asked for (and every earlier one) precede it in queue order.
     vk_upload_flush(0);
+    VkSemaphore sp_sem = VK_NULL_HANDLE;
+    uint64_t sp_val = 0;
+    int has_sp = 0;
+    if (vk_mem_sparse_pending()) { rec_drain(); has_sp = vk_mem_sparse_flush(&sp_sem, &sp_val); }
     VkCommandBuffer pro = prologue(c, fence, 0, &pre);
     s = &slots[cur_slot];
     VkCommandBufferSubmitInfo cbi[2] = {{.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = pro},
                                         {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = s->cb}};
+    VkSemaphoreSubmitInfo wait_sp = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = sp_sem,
+                                     .value = sp_val, .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
     VkSemaphoreSubmitInfo sig[2] = {{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = c->timeline,
                                      .value = fence, .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT},
                                     {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = part_sem,
@@ -799,6 +847,7 @@ uint64_t vk_sync_submit(const uint64_t *handles, int n) {
     };
     VkSubmitInfo2 si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
                         .pNext = (c->has_nv_reflex) ? &lsid : NULL,
+                        .waitSemaphoreInfoCount = has_sp ? 1u : 0u, .pWaitSemaphoreInfos = has_sp ? &wait_sp : NULL,
                         .commandBufferInfoCount = (pro ? 1u : 0u) + (recorded ? 1u : 0u),
                         .pCommandBufferInfos = pro ? cbi : cbi + 1, .signalSemaphoreInfoCount = part_sem ? 2 : 1,
                         .pSignalSemaphoreInfos = sig};
@@ -943,7 +992,17 @@ void vk_queue_marker_wait(void) {
                                  .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
     VkSubmitInfo2 si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .signalSemaphoreInfoCount = 1,
                         .pSignalSemaphoreInfos = &sig};
-    VkResult r = vkQueueSubmit2(c->gfx_queue, 1, &si, VK_NULL_HANDLE);
+    VkResult r;
+    int ms = 0;
+    for (;;) {
+        r = vkQueueSubmit2(c->gfx_queue, 1, &si, VK_NULL_HANDLE);
+        if (!vk_submit_should_retry(r, &ms)) break;
+        vk_queue_fini_hold(0);
+        vk_queue_unlock();
+        plat_sleep_ms(20);
+        vk_queue_lock();
+        vk_queue_fini_hold(1);
+    }
     vk_queue_fini_hold(0);
     vk_queue_unlock();
     if (r != VK_SUCCESS) {

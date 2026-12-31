@@ -58,7 +58,8 @@ static const char *const key_names[KEY_COUNT] = {   // each group starts at its 
     [KEY_NUM0] = "num0", "num1", "num2", "num3", "num4", "num5", "num6", "num7", "num8", "num9",
     [KEY_NUM_ADD] = "num_add", "num_sub", "num_mul", "num_div", "num_decimal",
     [KEY_MINUS] = "minus", "equals", "lbracket", "rbracket", "semicolon", "apostrophe", "comma", "period", "slash",
-    "backslash", "grave"};
+    "backslash", "grave",
+    [KEY_F1] = "f1", "f10", "escape"};
 
 const char *input_action_name(int action) { return action >= 0 && action < ACTION_COUNT ? action_names[action] : NULL; }
 const char *input_key_name(int key) { return key > KEY_NONE && key < KEY_COUNT ? key_names[key] : NULL; }
@@ -493,6 +494,26 @@ int input_menu_gate(int *held, int menu_open, uint64_t *buttons, int32_t sticks[
 // Game Mode). The same latch as the menu's above; the game sees neither click while it holds.
 int input_overlay_gate(int *held, uint64_t *buttons) {
     return chord(held, buttons, 1ull << B_STICK_L | 1ull << B_STICK_R);
+}
+
+int input_pad_combo_gate(uint32_t mask, int *held, uint32_t raw) {
+    if (!mask) {
+        *held = raw ? -1 : 0;
+        return 0;
+    }
+    if (*held > 0) {
+        *held = raw != 0;
+        return 0;
+    }
+    if (*held < 0) {
+        *held = raw != 0 ? -1 : 0;
+        return 0;
+    }
+    if (raw == mask) {
+        *held = 1;
+        return 1;
+    }
+    return 0;
 }
 
 int input_overlay_pad_gate(int enabled, int *held, uint64_t *buttons) {

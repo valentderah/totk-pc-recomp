@@ -419,7 +419,7 @@ def expected_update(ctx):
 
 
 # Releases before 0.3.1 recorded the 0x20000 update as 1.1.1 (pull request #220); it is 1.1.0 (#371), with the same
-# files, hashes and patch sites under new names.
+# files, hashes and patch sites under new names. The real 1.1.1 (0x30000) records its own name.
 RENAMED_VERSIONS = {'1.1.1': '1.1.0'}
 
 
@@ -429,16 +429,19 @@ def migrate_state(ctx):
     files against the expected hashes.
 
     - A recorded update is read by its current name, and the extraction's record gets the key of the renamed
-      expected file.
+      expected file. An install whose main is not the renamed update's (a real 1.1.1 one) keeps its name.
     - An extraction recorded with the key over the expected file's raw bytes (before #1625) gets the LF key when the
       file it was recorded from is this one: an install from a CRLF copy keeps its extraction."""
     old = ctx.state.get('version')
     record = ctx.state['steps'].get('extract')
     if old in RENAMED_VERSIONS:
-        ctx.state['version'] = RENAMED_VERSIONS[old]
-        if record:
-            record['key'] = Extract().key(ctx)
-        ctx.reporter.log(f'state: the update recorded as {old} is {ctx.state["version"]}')
+        renamed = extract.load_expected()[RENAMED_VERSIONS[old]]
+        main = ctx.dest / 'exefs' / 'main'
+        if not main.is_file() or extract.sha256(main) == renamed['exefs_sha256']['main']:
+            ctx.state['version'] = RENAMED_VERSIONS[old]
+            if record:
+                record['key'] = Extract().key(ctx)
+            ctx.reporter.log(f'state: the update recorded as {old} is {ctx.state["version"]}')
     if record:   # an install made before 1.4.3 records no version and is 1.2.1 (game_version)
         step = Extract()
         key = step.key(ctx)
@@ -591,7 +594,12 @@ class Check(Step):
             raise InstallError('check.dest_not_folder', path=str(dest))
         # A temp folder inside the install folder (installer/cli.py) is ours. A totk.ini alone is the player's settings
         # (RecompLauncher writes its settings there before the first setup run): Cleanup's ini.write keeps its lines.
-        own = (ctx.temp, *ctx.temp.parents, dest / 'totk.ini')
+        # Installing into the release folder itself (#723, e.g. Quiver Launcher) is allowed when every other entry
+        # belongs to the release layout (layout.RELEASE_ITEMS), so stray user files still stop the install.
+        own = {ctx.temp, *ctx.temp.parents, dest / 'totk.ini'}
+        root = getattr(layout, 'root', None)
+        if root is not None and not getattr(layout, 'dev', True) and dest.resolve() == Path(root).resolve():
+            own.update(dest / name for name in layouts.RELEASE_ITEMS)
         if ctx.mode == 'install' and dest.is_dir() and any(p not in own for p in dest.iterdir()):
             raise InstallError('check.dest_not_empty', path=str(dest))
         lang = requested_lang(ctx)

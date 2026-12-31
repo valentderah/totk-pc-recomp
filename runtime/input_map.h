@@ -16,7 +16,8 @@ enum {
     ACTION_COUNT = 25
 };
 
-// Keys and mouse buttons. F1, F10, F11 and Esc belong to the menu and the window, F8 to the flight recorder: no ids.
+// Keys and mouse buttons. F11 belongs to the window, F8 to the flight recorder: no ids. F1, F10 and Esc are appended
+// after KEY_GRAVE so earlier key ids stay fixed (binds_page.cpp asserts the contiguous ranges).
 enum {
     KEY_NONE = 0,
     KEY_A, KEY_B, KEY_C, KEY_D, KEY_E, KEY_F, KEY_G, KEY_H, KEY_I, KEY_J, KEY_K, KEY_L, KEY_M,   // letters and digits are
@@ -32,6 +33,7 @@ enum {
     // the punctuation keys of a US keyboard, by position; the character on the key follows the keyboard layout
     KEY_MINUS, KEY_EQUALS, KEY_LBRACKET, KEY_RBRACKET, KEY_SEMICOLON, KEY_APOSTROPHE, KEY_COMMA, KEY_PERIOD, KEY_SLASH,
     KEY_BACKSLASH, KEY_GRAVE,
+    KEY_F1, KEY_F10, KEY_ESCAPE,
     KEY_COUNT
 };
 
@@ -52,8 +54,8 @@ enum {
 // north X. Xbox: south A, east B, west X, north Y, as an Xbox pad labels them (cross A, circle B on a PlayStation pad).
 enum { PAD_LAYOUT_NINTENDO, PAD_LAYOUT_XBOX, PAD_LAYOUT_COUNT };
 
-// A full action's 96 key and 48 pad entries serialize to less than 2401 bytes with the current names.
-enum { INPUT_BINDING_MAX = 96, INPUT_PAD_BINDING_MAX = 48, INPUT_BINDING_TEXT_MAX = 4096 };
+// A full action's key and 48 pad entries serialize to less than 2500 bytes with the current names.
+enum { INPUT_BINDING_MAX = 128, INPUT_PAD_BINDING_MAX = 48, INPUT_BINDING_TEXT_MAX = 4096 };
 
 typedef struct { uint8_t key; uint8_t action; } Binding;
 typedef struct { uint8_t pad; uint8_t action; } PadBinding;

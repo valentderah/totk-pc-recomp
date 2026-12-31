@@ -144,7 +144,8 @@ def ui_language_for_locale(loc):
     English."""
     loc = loc.lower().replace('-', '_')
     parts = loc.split('.')[0].split('@')[0].split('_')
-    if parts[0] == 'pt':
+    lang = parts[0]
+    if lang == 'pt':
         region = ''
         for part in parts[1:]:
             if len(part) == 1:   # extensions/private use do not select the region
@@ -153,8 +154,6 @@ def ui_language_for_locale(loc):
                 region = part
                 break
         return 'pt-BR' if region == 'br' else 'en'
-    lang = loc.split('_')[0].split('.')[0]
-    parts = loc.split('.')[0].split('@')[0].split('_')
     if parts[0] == 'zh':
         script, region = '', ''
         for part in parts[1:]:

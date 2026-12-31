@@ -351,6 +351,17 @@ class RenamedVersionTest(unittest.TestCase):
         self.assertEqual(self.ctx.state['version'], '1.4.3')
         self.assertEqual(self.ctx.state['steps']['extract']['key'], 'recorded by 0.2.8')
 
+    def test_real_1_1_1_keeps_its_name(self):
+        """An install whose main is not the 1.1.0 one is the real 1.1.1 update (0x30000)."""
+        (self.ctx.dest / 'exefs').mkdir()
+        (self.ctx.dest / 'exefs' / 'main').write_bytes(b'not the 1.1.0 main')
+        steps.migrate_state(self.ctx)
+        self.assertEqual(steps.game_version(self.ctx), '1.1.1')
+        self.assertEqual(steps.version_tag(steps.game_version(self.ctx)), 'v111')
+        self.assertEqual(steps.expected_update(self.ctx)['version'], 0x30000)
+        self.assertTrue(self.ctx.layout.patches(steps.game_version(self.ctx)).is_file())
+        self.assertEqual(self.ctx.state['steps']['extract']['key'], 'recorded by 0.2.8')
+
 
 class ExtractCacheTest(unittest.TestCase):
     """An extraction copied to another OS stays (#1625): the key ignores CRLF in the expected file, and a RomFS whose
@@ -858,6 +869,34 @@ class IniTest(unittest.TestCase):
                     ini.write(folder, 'auto')
                     self.assertEqual(path.read_bytes(), original.replace(b'lang = ja' + ending, b''))
 
+    def test_a_file_that_is_not_utf8_keeps_its_bytes(self):
+        # An editor that saves as ANSI: cp1252 'ó' and 'ñ' are not valid UTF-8
+        original = '; comentario con acentuación\r\nlang = es\r\nmods_dir = D:\\Juegos\\Añadidos\r\n'.encode('cp1252')
+        with self.assertRaises(UnicodeDecodeError):
+            original.decode('utf-8')
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'totk.ini'
+            path.write_bytes(original)
+            self.assertEqual(ini.read_language(folder, automatic=True), 'es')
+            self.assertEqual(ini.installed_language(folder, {'lang': 'ja'}), 'es')
+            ini.write(folder, 'es')
+            self.assertEqual(path.read_bytes(), original)
+            ini.write(folder, 'de')
+            self.assertEqual(path.read_bytes(), original.replace(b'lang = es', b'lang = de'))
+            ini.write(folder, 'auto')
+            self.assertEqual(path.read_bytes(), original.replace(b'lang = es\r\n', b''))
+
+    def test_a_utf16_file_becomes_utf8(self):
+        text = '; Ключ\r\nlang = es\r\nvsync = 0\r\n'
+        for encoding, lang in (('utf-16-le', 'es'), ('utf-16-le', 'de'), ('utf-16-be', 'de'), ('utf-16-le', 'auto')):
+            with self.subTest(encoding=encoding, lang=lang), tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / 'totk.ini'
+                path.write_bytes(('\ufeff' + text).encode(encoding))
+                self.assertEqual(ini.read_language(folder, automatic=True), 'es')
+                ini.write(folder, lang)
+                want = text.replace('lang = es\r\n', '' if lang == 'auto' else f'lang = {lang}\r\n')
+                self.assertEqual(path.read_bytes(), want.encode('utf-8'))
+
     def test_language_insertions_and_unterminated_lines(self):
         self.assertEqual(ini.set_language('[language]\r\n# lang = ja\rvolume = 25', 'de'),
                          '[language]\r\nlang = de\rvolume = 25')
@@ -1098,10 +1137,12 @@ class CleanupTest(unittest.TestCase):
         self.ctx.state['lang'] = 'fr'
         self.ctx.options = SimpleNamespace(lang=None)
         path = self.dest / 'totk.ini'
-        for content in (None, b'lang = unknown', b'\xff'):
+        for content in (None, b'lang = unknown'):
             if content is not None:
                 path.write_bytes(content)
             self.assertEqual(steps.requested_lang(self.ctx), 'fr')
+        path.write_bytes(b'; \xff')   # saved as ANSI, without a language: the game reads it and picks its own
+        self.assertEqual(steps.requested_lang(self.ctx), 'auto')
         path.write_text('lang = zh-TW')
         self.assertEqual(steps.requested_lang(self.ctx), 'zh-Hant')
         self.ctx.options.lang = 'ja'
@@ -2525,6 +2566,63 @@ class FsrTest(unittest.TestCase):
         ctx.steps = [steps.Fsr()]
         ctx.plan()
         self.assertTrue(ctx.runs['fsr'])
+
+
+class InstallInSetupFolderTest(unittest.TestCase):
+    """Issue #723: installing into the release folder itself succeeds when it holds only release items."""
+
+    def run_check(self, dest, root, dev=False):
+        layout = SimpleNamespace(root=root, dev=dev, missing=lambda cpu: [])
+        ctx = SimpleNamespace(layout=layout, reporter=None, dest=dest,
+                              temp=dest / 'build-cache' / 'work', mode='install', state={},
+                              options=SimpleNamespace(lang='xx', firmware=None))
+        with self.assertRaises(steps.InstallError) as e:
+            steps.Check().run(ctx)
+        return e.exception.id
+
+    def test_release_folder_passes_empty_check(self):
+        with tempfile.TemporaryDirectory() as d:
+            dest = Path(d)
+            (dest / 'TotK-Setup.exe').write_bytes(b'exe')
+            (dest / 'VERSION').write_text('0.5.3\n', encoding='utf-8')
+            (dest / 'bin').mkdir()
+            (dest / 'recomplauncher.json').write_text('{}\n', encoding='utf-8')
+            self.assertEqual(self.run_check(dest, dest, dev=False), 'check.lang_unknown')
+
+    def test_stray_file_in_release_folder_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            dest = Path(d)
+            (dest / 'TotK-Setup.exe').write_bytes(b'exe')
+            (dest / 'unrelated.txt').write_text('x', encoding='utf-8')
+            self.assertEqual(self.run_check(dest, dest, dev=False), 'check.dest_not_empty')
+
+    def test_other_folder_with_release_names_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / 'setup'
+            dest = Path(d) / 'other'
+            root.mkdir()
+            dest.mkdir()
+            (dest / 'VERSION').write_text('0.5.3\n', encoding='utf-8')
+            self.assertEqual(self.run_check(dest, root, dev=False), 'check.dest_not_empty')
+
+    def test_dev_checkout_root_is_still_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            dest = Path(d)
+            (dest / 'VERSION').write_text('0.5.3\n', encoding='utf-8')
+            self.assertEqual(self.run_check(dest, dest, dev=True), 'check.dest_not_empty')
+
+    def test_kit_copies_into_build_kit_when_dest_is_release_root(self):
+        with tempfile.TemporaryDirectory() as d:
+            dest = Path(d)
+            (dest / 'VERSION').write_text('0.5.3\n', encoding='utf-8')
+            (dest / 'TotK-Setup.exe').write_bytes(b'exe')
+            layout = SimpleNamespace(root=dest, dev=False, release='0.5.3')
+            ctx = SimpleNamespace(layout=layout, dest=dest, reporter=Reporter(out=io.StringIO()))
+            with mock.patch.object(layouts, 'uses_kit', return_value=True), \
+                    mock.patch.object(layouts, 'KIT_ITEMS', ('VERSION',)):
+                steps.Kit().run(ctx)
+            self.assertEqual((dest / layouts.KIT / 'VERSION').read_text(encoding='utf-8'), '0.5.3\n')
+            self.assertFalse((dest / layouts.KIT / 'TotK-Setup.exe').exists())
 
 
 if __name__ == '__main__':

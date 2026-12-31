@@ -50,6 +50,26 @@ class ProfileTest(unittest.TestCase):
         self.assertEqual((target / 'marker').read_text(), 'original profile')
         self.assertFalse((target / 'stale').exists())
 
+    def test_explicit_save_does_not_replay_the_original_profiles_pending_commit(self):
+        user = Path('save') / 'uid'
+        (self.profile / user).mkdir(parents=True)
+        pending = Path('save-tx') / 'ready-0000000001' / 'progress'
+        (self.profile / pending).parent.mkdir(parents=True)
+        (self.profile / pending).write_text('pending')
+        backup = self.folder / 'backup'
+        backup.mkdir()
+        (backup / 'progress').write_text('requested')
+        target = self.folder / 'prof-test'
+
+        with patch.object(run, 'SAVES', self.folder):
+            run.profile_copy(target, 'backup')
+        self.assertEqual((target / user / 'progress').read_text(), 'requested')
+        self.assertFalse((target / 'save-tx').exists())
+        self.assertEqual((self.profile / pending).read_text(), 'pending')
+
+        run.profile_copy(target, None)
+        self.assertEqual((target / pending).read_text(), 'pending')
+
     def test_path_like_tags_are_rejected_before_files_or_locks_are_touched(self):
         for tag in ('../escape', '../../profile', '../../../profile', '..\\escape', 'nested/run', '/absolute'):
             with self.subTest(tag=tag), \
@@ -69,6 +89,39 @@ class ProfileTest(unittest.TestCase):
                 run.main()
             self.assertEqual(error.exception.code, 2)
         self.assertEqual((self.profile / 'marker').read_text(), 'original profile')
+
+    def test_parallel_run_cannot_replace_a_live_profile(self):
+        build = self.folder / 'build'
+        live = build / 'prof-run' / 'in-use'
+        log = build / 'logs' / 'run.log'
+        args = ['run_game.py', str(build), '--seconds', '1', '--show', '--load-timeout', '0']
+
+        def launch(*a, **kw):
+            child = unittest.mock.Mock()
+            child.poll.return_value = 0
+            child.wait.return_value = 0
+            if start.call_count == 1:
+                live.write_text('running')
+                with self.assertRaises(SystemExit) as busy:
+                    run.main()
+                self.assertTrue(live.is_file(), 'second run removed the live profile')
+                self.assertEqual(live.read_text(), 'running')
+                self.assertEqual(busy.exception.code, 2)
+                with patch.object(sys, 'argv', args + ['--tag', 'other']), self.assertRaises(SystemExit) as other:
+                    run.main()
+                self.assertEqual(other.exception.code, 0)
+                self.assertTrue(live.is_file())
+                self.assertNotIn('rc=', log.read_text())
+            return child
+
+        with patch.object(sys, 'argv', args), patch.object(run, 'take_slot', return_value=None), \
+             patch.object(run, 'count', return_value=0), patch.object(run.subprocess, 'Popen', side_effect=launch) as start, \
+             contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            for _ in range(2):   # the same tag is available again after the first run
+                with self.assertRaises(SystemExit) as done:
+                    run.main()
+                self.assertEqual(done.exception.code, 0)
+                self.assertFalse(live.parent.exists())
 
     @unittest.skipUnless(sys.platform == 'linux', 'Linux process names')
     def test_busy_counts_only_live_games_and_builds(self):

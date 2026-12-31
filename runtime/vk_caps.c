@@ -48,6 +48,13 @@ void vk_caps_driver(VkPhysicalDevice p) {
                    drv.driverID == VK_DRIVER_ID_MESA_NVK;
     vk_caps.anv_discrete = drv.driverID == VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA &&
                            p2.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+    // Mesa ANV before 26.2.8 / 26.3.2 drops whole 3DPRIMITIVE draws on Gfx11 under preemption; with depth_first drawing
+    // soft floor materials twice, a dropped second draw leaves black holes (#2146).
+    uint32_t dv = p2.properties.driverVersion;
+    vk_caps.anv_preempt_bug = drv.driverID == VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA &&
+                              p2.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU &&
+                              (dv < VK_MAKE_API_VERSION(0, 26, 2, 8) ||
+                               (dv >= VK_MAKE_API_VERSION(0, 26, 3, 0) && dv < VK_MAKE_API_VERSION(0, 26, 3, 2)));
     vk_caps.intel_igpu_win = drv.driverID == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS &&
                              p2.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
 #ifdef _WIN32

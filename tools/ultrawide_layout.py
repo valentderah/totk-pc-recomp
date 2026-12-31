@@ -222,9 +222,11 @@ def tall_edits(k):
             ('MessageLog_01', 'P_Capture_00', 'y', h),
             ('PaExtraStaminaGauge_00', 'N_BasePattern_00', 'y', h), ('PaExtraStaminaGauge_00', 'N_GaugeMainPattern_00', 'y', h),
             ('Pouch_00', 'N_Info_00', 'y', -h), ('Pouch_00', 'Pa_ExtraStamina_00', 'y', -h),
-            ('ShopMenu_00', 'A_AlignGuide_00', 'y', -(477 + h)),
+            ('ShopMenu_00', 'A_AlignGuide_00', 'y', -(477 + 2 * h)),
+            ('ShopMenu_00', 'N_BG_00', 'y', -h),
             *[(layout, 'N_SystemBG_00', 'y', -h) for layout in ('SystemActionGuide_00',) + SYSTEM_MENUS],
-            ('SystemLoadList_00', 'Pa_Guide_00', 'y', -(474 + h)), ('SystemOption_00', 'A_Guide_00', 'y', -(474 + h))]
+            ('SystemLoadList_00', 'Pa_Guide_00', 'y', -(474 + 2 * h)),
+            ('SystemOption_00', 'A_Guide_00', 'y', -(474 + 2 * h))]
     return out
 
 # BFLAN animation targets: FLPA (pane SRT) translate y, FLTS (texture SRT) scale y

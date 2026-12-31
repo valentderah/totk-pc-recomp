@@ -34,7 +34,8 @@ class ManifestTest(unittest.TestCase):
         apprun = (ROOT / 'tools' / 'make_release_linux.py').read_text(encoding='utf-8')
         release = (ROOT / 'tools' / 'make_release.py').read_text(encoding='utf-8')
         self.assertEqual(MANIFEST['start'], {'program': ['TotK-Setup.exe', 'TotK-Setup-x86_64.AppImage'],
-                                             'args': ['--play']})
+                                             'args': ['--play'],
+                                             'opens': 'game'})
         self.assertIn('L"--play"', launcher)
         self.assertIn(f'"$HERE/{rl.GAME_DIR}/totk"', apprun)
         self.assertIn('if [ "$1" = "--play" ]', apprun)
@@ -149,6 +150,21 @@ class LanguageTest(unittest.TestCase):
             (dest / 'totk.ini').write_text('[language]\nlocale = zh-TW\n')
             with mock.patch.object(rl, 'windows_ui_language', return_value='de'):
                 self.assertEqual(rl.game_language(dest), 'auto')
+
+    def test_update_uses_recorded_language_for_unknown_ini_code(self):
+        args = SimpleNamespace(base=None, update=None, keys=None, firmware=None, dlss=False, fsr=False)
+        with tempfile.TemporaryDirectory() as d:
+            dest = Path(d)
+            state = {'lang': 'fr'}
+            (dest / 'totk-install.json').write_text(json.dumps(state))
+            path = dest / 'totk.ini'
+            path.write_text('lang = pt_BR\n')
+            command = rl.setup_command(args, dest.parent, dest)
+            self.assertNotIn('--lang', command)
+            ctx = SimpleNamespace(mode='update', dest=dest, state=state, options=SimpleNamespace(lang=None))
+            self.assertEqual(steps.requested_lang(ctx), 'fr')
+            path.write_text('locale = fr-CA\n')
+            self.assertEqual(rl.game_language(dest), 'auto')
 
     def test_unpicked_files_stay_off_the_command(self):
         args = SimpleNamespace(base=None, update=None, keys='k', firmware=None, dlss=False, fsr=True)

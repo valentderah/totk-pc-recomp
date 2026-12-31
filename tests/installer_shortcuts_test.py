@@ -31,25 +31,67 @@ class Shortcuts(unittest.TestCase):
             self.assertEqual(errors, ['Programs: denied'])
             save.assert_called_once()
 
+    def link_script(self, link, script):
+        """The output lines of a script with $link, the shell's object for a link in a folder with any letters."""
+        script = """
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$folder = (New-Object -ComObject Shell.Application).NameSpace([IO.Path]::GetDirectoryName($env:TOTK_LINK))
+$link = $folder.ParseName([IO.Path]::GetFileName($env:TOTK_LINK)).GetLink
+""" + script
+        output = subprocess.check_output(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', script],
+                                         env=dict(os.environ, TOTK_LINK=str(link)), encoding='utf-8')
+        return output.splitlines()
+
     def test_real_link(self):
+        # No code page but UTF-8 holds Cyrillic, Japanese and Thai letters together, so the second pair fails where a
+        # path goes through the system's.
+        for game_name, folder_name in (("user's & game", 'links'), ('Игры ゲーム เกม', 'Стол デスク โต๊ะ')):
+            with self.subTest(game=game_name), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp).resolve()
+                game, folder = root / game_name, root / folder_name
+                game.mkdir(), folder.mkdir()
+                exe = game / 'totk.exe'
+                exe.touch()
+                with mock.patch.object(shortcuts, '_folder', return_value=folder):
+                    self.assertEqual(shortcuts.create_shortcuts(game, start_menu=True, desktop=False), [])
+                self.assertEqual([p.name for p in folder.iterdir()], ['TotK Recomp.lnk'])
+                self.assertEqual(self.link_script(folder / 'TotK Recomp.lnk', '$link.Path; $link.WorkingDirectory'),
+                                 [str(exe), str(game)])
+
+    def test_an_existing_link_keeps_what_the_player_set(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()
-            game = root / "user's & game"
-            game.mkdir()
-            exe = game / 'totk.exe'
-            exe.touch()
-            with mock.patch.object(shortcuts, '_folder', return_value=root):
-                self.assertEqual(shortcuts.create_shortcuts(game, start_menu=True, desktop=False), [])
-            link, = root.glob('*.lnk')
-            script = """
-[Console]::OutputEncoding = [Text.Encoding]::UTF8
-$link = (New-Object -ComObject WScript.Shell).CreateShortcut($env:TOTK_LINK)
-$link.TargetPath
-$link.WorkingDirectory
-"""
-            output = subprocess.check_output(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', script],
-                                             env=dict(os.environ, TOTK_LINK=str(link)), encoding='utf-8')
-            self.assertEqual(list(map(Path, output.splitlines())), [exe, game])
+            link, old, new = root / 'TotK Recomp.lnk', root / 'old.exe', root / 'totk.exe'
+            old.touch(), new.touch()
+            shortcuts._save(link, old)
+            # Ctrl+Alt+Z, maximized, a comment
+            self.link_script(link, "$link.Hotkey = 1626; $link.ShowCommand = 3; $link.Description = 'mine'; "
+                                   "$link.Arguments = '--old'; $link.Save()")
+            shortcuts._save(link, new)
+            self.assertEqual(self.link_script(link, '$link.Path; $link.Hotkey; $link.ShowCommand; $link.Description; '
+                                                    '"[$($link.Arguments)]"'), [str(new), '1626', '3', 'mine', '[]'])
+
+    def test_a_damaged_link_is_replaced(self):
+        for before in (b'', b'not a link'):
+            with self.subTest(before=before), tempfile.TemporaryDirectory() as temp:
+                link, exe = Path(temp).resolve() / 'TotK Recomp.lnk', Path(temp).resolve() / 'totk.exe'
+                link.write_bytes(before)
+                exe.touch()
+                shortcuts._save(link, exe)
+                self.assertEqual(self.link_script(link, '$link.Path'), [str(exe)])
+
+    def test_a_failed_run_leaves_no_empty_link(self):
+        with tempfile.TemporaryDirectory() as temp:
+            link = Path(temp) / 'TotK Recomp.lnk'
+
+            def run(*args, **kwargs):   # the script made the file and failed before it saved the link
+                link.touch()
+                return subprocess.CompletedProcess([], 1, '', 'denied')
+
+            with mock.patch.object(shortcuts.subprocess, 'run', side_effect=run), self.assertRaises(OSError):
+                shortcuts._save(link, Path(temp) / 'totk.exe')
+            self.assertFalse(link.exists())
 
 
 if __name__ == '__main__':
