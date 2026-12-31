@@ -210,7 +210,7 @@ site mouse_direct main 1d50728 bc5a83a1 94a79616   # SpecialPower: ldur s1, [x29
 site mouse_direct main 1d482fc bd442288 94a7b721   # Horse: ldr s8, [x20, #0x420] (stick x)
 site mouse_direct main 1d48330 bd401be0 94a7b714   # Horse: ldr s0, [sp, #0x18] (yaw turn, which a helper adds to +0x68)
 site mouse_direct main 1d484e8 bd4426a8 94a7b6a6   # Horse: ldr s8, [x21, #0x424] (stick y)
-site mouse_direct main 1d4859c bd406661 94a7b679   # Horse: ldr s1, [x19, #0x64] (pitch)
+site mouse_direct main 1d4851c bd400be0 94a7b699   # Horse: ldr s0, [sp, #0x8] (pitch turn, which a helper adds to +0x64)
 site mouse_direct main 1d508bc bd4422c9 94a795b1   # SpecialPower offset mode: ldr s9, [x22, #0x420] (stick x)
 site mouse_direct main 1d508e0 bd41da61 94a795a8   # SpecialPower offset mode: ldr s1, [x19, #0x1d8] (offset x)
 site mouse_direct main 1d508ec bd4426c9 94a795a5   # SpecialPower offset mode: ldr s9, [x22, #0x424] (stick y)
