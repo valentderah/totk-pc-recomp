@@ -83,6 +83,7 @@ static size_t encode_utf8(uint32_t cp, char out[4]) {
         out[1] = (char)(0x80 | (cp & 0x3F));
         return 2;
     }
+    if (cp >= 0xD800 && cp <= 0xDFFF) return 0;   // reject UTF-16 surrogates
     if (cp < 0x10000) {
         out[0] = (char)(0xE0 | (cp >> 12));
         out[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
@@ -174,7 +175,7 @@ void osk_draw(float scale) {
     bool cancel = g_cancel_req.exchange(false);
     if (!g_osk.open) return;
     if (cancel) {
-        if (ImGui::IsPopupOpen("##osk")) ImGui::CloseCurrentPopup();
+        if (ImGui::IsPopupOpen("##osk")) ImGui::ClosePopupToLevel(0, false);
         finish(-1);
         return;
     }

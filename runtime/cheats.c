@@ -645,7 +645,11 @@ void cheats_init(void) {
         char *t = (char *)malloc(tn);
         if (!t) rt_fatal("cheats: out of memory");
         t[0] = 0;
-        for (int k = 0; k < c->n; k++) tl += (size_t)snprintf(t + tl, tn - tl, k ? " %08X" : "%08X", c->words[k]);
+        for (int k = 0; k < c->n; k++) {
+            int w = snprintf(t + tl, tn - tl, k ? " %08X" : "%08X", c->words[k]);
+            if (w < 0 || (size_t)w >= tn - tl) { tl = tn - 1; break; }
+            tl += (size_t)w;
+        }
         c->content = fnv(t, tl);
         snprintf(content, sizeof content, "%08X", c->content);
         free(t);
@@ -718,6 +722,16 @@ int cheats_count(void) { return g_n; }
 const CheatInfo *cheats_info(int i) { return i >= 0 && i < g_n ? &g_cheats[i].info : NULL; }
 
 int cheats_on(int i) { return i >= 0 && i < g_n && __atomic_load_n(&g_cheats[i].on, __ATOMIC_RELAXED); }
+
+int cheats_any_active(void) {
+    for (int i = 0; i < g_n; i++) {
+        CheatKind k = g_cheats[i].info.kind;
+        if ((k == CHEAT_CODE || k == CHEAT_KEY || k == CHEAT_DATA) &&
+            __atomic_load_n(&g_cheats[i].on, __ATOMIC_RELAXED))
+            return 1;
+    }
+    return 0;
+}
 
 const char *cheats_file(void) { return g_file; }
 

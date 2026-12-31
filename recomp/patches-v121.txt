@@ -1198,6 +1198,13 @@ site ability main 1622bf4 b4000155 aa0903f5 b4000155   # cbz x21 -> mov x21, x9;
 set autobuild TOTK_AUTOBUILD_GUARD 1
 site autobuild main aefe50 f9401668 f9401668 b40003c8   # ldr x8, [x19, #0x28] -> the same load; cbz x8, 0xaefec8
 
+# Destructible actor with every piece broken (issues #705, #1187, #1586, #589): the same code as patches-v143.txt set
+# destruct, the function at main+0xe05644 (1.4.3 main+0x96b434). The unchecked read of the first enabled variant is at
+# 0xe056d4; with a null result the set jumps to the function's exit for a null pointer, 0xe05718.
+set destruct TOTK_DESTRUCT_GUARD 1
+site destruct main e056d4 b9400008 b4000220            # ldr w8, [x0] -> cbz x0, 0xe05718
+site destruct main e056d8 51001d08 b9400008 51001d08   # sub w8, w8, #7 -> ldr w8, [x0]; sub w8, w8, #7
+
 # Sound command lists above 200 updates a second (issue #337). The game thread hands its sound commands to the audio
 # thread in lists: 16 of them, of which 4 are always held (one being filled by the game thread, the others on the audio
 # thread's side), so at most 12 wait in the command ring. The game thread submits at most one list per update

@@ -22,13 +22,14 @@ def main():
         parser.error("--out must be a new directory")
     text = (source / "runtime/ui/menu.cpp").read_text(encoding="utf-8")
     start = text.index("enum { SETTLE_NS =")
-    end = text.index("// The retry under a row", start)
+    end = text.index("void menu_folders_retry(", start)
     scheduler = text[start:end]
-    start = text.index("static const char *prompts_note(bool *restart)")
-    end = text.index('// The confirmation of "Restart now"', start)
+    controls = (source / "runtime/ui/tab_controls.cpp").read_text(encoding="utf-8")
+    start = controls.index("static const char *prompts_note(bool *restart)")
+    end = controls.index("static void row_overlay_pad(", start)
     out.mkdir(parents=True)
     worker = "#define HAS_FOLDER_WORKER 1\n" if "folders_check_worker" in scheduler else "#define HAS_FOLDER_WORKER 0\n"
-    (out / "prompt_completion_body.h").write_text(worker + scheduler + text[start:end], encoding="utf-8")
+    (out / "prompt_completion_body.h").write_text(worker + scheduler + controls[start:end], encoding="utf-8")
     exe = out / "prompt_completion_test.exe"
     subprocess.run([
         args.cc, "-std=c++17", "-pthread", *(["-static"] if sys.platform == "win32" else []),

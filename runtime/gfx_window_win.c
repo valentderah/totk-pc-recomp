@@ -208,6 +208,42 @@ int gfx_window_monitor_size(int *w, int *h) {
     return gfx_window_monitor_cached(w, h);
 }
 
+typedef struct {
+    int count, secondary, wanted, found;
+    char *buf;
+    size_t cap;
+} MonitorList;
+
+static BOOL CALLBACK enum_monitor_list(HMONITOR mon, HDC dc, LPRECT rect, LPARAM data) {
+    (void)dc;
+    (void)rect;
+    MonitorList *l = (MonitorList *)data;
+    MONITORINFO mi = {.cbSize = sizeof mi};
+    if (!GetMonitorInfoW(mon, &mi)) return TRUE;
+    int number = wsys_monitor_number(mi.dwFlags & MONITORINFOF_PRIMARY, &l->secondary);
+    l->count++;
+    if (l->wanted > 0 && number == l->wanted && l->buf && l->cap) {
+        RECT r = mi.rcMonitor;
+        snprintf(l->buf, l->cap, "%d (%ldx%ld)", number, r.right - r.left, r.bottom - r.top);
+        l->found = 1;
+    }
+    return TRUE;
+}
+
+int gfx_window_monitor_count(void) {
+    MonitorList l = {0};
+    EnumDisplayMonitors(NULL, NULL, enum_monitor_list, (LPARAM)&l);
+    return l.count;
+}
+
+int gfx_window_monitor_label(int number, char *buf, size_t cap) {
+    if (number <= 0 || !buf || !cap) return 0;
+    buf[0] = '\0';
+    MonitorList l = {.wanted = number, .buf = buf, .cap = cap};
+    EnumDisplayMonitors(NULL, NULL, enum_monitor_list, (LPARAM)&l);
+    return l.found;
+}
+
 static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     LRESULT input_res;
     if (input_window_msg(h, m, w, l, &input_res)) return input_res;
@@ -305,6 +341,40 @@ static void raise_window(HWND h) {
     }
 }
 
+typedef struct {
+    int wanted, secondary, found;
+    RECT work;
+} StartupMonitor;
+
+static BOOL CALLBACK startup_monitor(HMONITOR mon, HDC dc, LPRECT rect, LPARAM data) {
+    (void)dc;
+    (void)rect;
+    StartupMonitor *m = (StartupMonitor *)data;
+    MONITORINFO mi = {.cbSize = sizeof mi};
+    if (GetMonitorInfoW(mon, &mi)) {
+        int number = wsys_monitor_number(mi.dwFlags & MONITORINFOF_PRIMARY, &m->secondary);
+        RECT r = mi.rcMonitor;
+        rt_log("gfx: monitor %d: %ldx%ld at %ld,%ld", number, r.right - r.left, r.bottom - r.top, r.left, r.top);
+        if (number == m->wanted) {
+            m->work = mi.rcWork;
+            m->found = 1;
+        }
+    }
+    return TRUE;
+}
+
+// An oversized window can overlap a neighbouring monitor more than the one we picked. Fullscreen
+// would then follow it there. Allow for the frame at both the system DPI and the final window DPI.
+static void place_startup(RECT work, int cw, int ch, int *ow, int *oh, int *x, int *y) {
+    int bw = *ow - cw, bh = *oh - ch;
+    int width = work.right - work.left, height = work.bottom - work.top;
+    wsys_fit_client(width - bw, height - bh, &cw, &ch);
+    *ow = cw + bw;
+    *oh = ch + bh;
+    *x = work.left + (width - *ow) / 2;
+    *y = work.top + (height - *oh) / 2;
+}
+
 static void window_main(void *arg) {
     (void)arg;
     HINSTANCE inst = GetModuleHandleW(NULL);
@@ -325,7 +395,15 @@ static void window_main(void *arg) {
     // button flashes, and TOTK_FULLSCREEN waits for the first activation.
     // TOTK_BACKGROUND_WINDOW=1 (test runs): no flashing, never fullscreen at start, and F11 keeps the window's place.
     int background = g_background = cfg_get("TOTK_BACKGROUND_WINDOW") && atoi(cfg_get("TOTK_BACKGROUND_WINDOW"));
-    g_hwnd = CreateWindowExW(0, wc.lpszClassName, L"TotK Recomp", WND_STYLE, CW_USEDEFAULT, CW_USEDEFAULT, ow, oh, NULL,
+    StartupMonitor m = {.wanted = cfg_int("TOTK_STARTUP_MONITOR")};
+    int x = CW_USEDEFAULT, y = CW_USEDEFAULT;
+    if (m.wanted > 0) {
+        EnumDisplayMonitors(NULL, NULL, startup_monitor, (LPARAM)&m);
+        if (m.found) {
+            place_startup(m.work, cw, ch, &ow, &oh, &x, &y);
+        } else rt_log("gfx: startup_monitor %d unavailable, using desktop placement", m.wanted);
+    }
+    g_hwnd = CreateWindowExW(0, wc.lpszClassName, L"TotK Recomp", WND_STYLE, x, y, ow, oh, NULL,
                              NULL, inst, NULL);
     if (!g_hwnd) {
         rt_log("gfx: CreateWindowEx failed (%lu)", GetLastError());
@@ -339,7 +417,11 @@ static void window_main(void *arg) {
         // The frame was measured at the system DPI; the window may have opened on a monitor at another scale.
         plat_xchg32(&g_dpi, (int32_t)GetDpiForWindow(g_hwnd));
         outer_size(g_hwnd, cw, ch, &ow, &oh);
-        SetWindowPos(g_hwnd, HWND_BOTTOM, 0, 0, ow, oh, SWP_NOMOVE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        if (m.found) {
+            place_startup(m.work, cw, ch, &ow, &oh, &x, &y);
+            rt_log("gfx: startup_monitor %d: opening at %d,%d", m.wanted, x, y);
+        }
+        SetWindowPos(g_hwnd, HWND_BOTTOM, x, y, ow, oh, (m.found ? 0 : SWP_NOMOVE) | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         if (!background) {
             // Pending before the raise: the activation it gets is the first WM_ACTIVATEAPP, which takes the fullscreen
             // setting; set after it, fullscreen waited for the next activation and the game started in a window

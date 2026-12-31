@@ -18,7 +18,7 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     source, out = args.source.resolve(), args.out.resolve()
-    if not any(out.is_relative_to(source / p) for p in ("build", "generated")):
+    if not any(out.is_relative_to((source / p).resolve()) for p in ("build", "generated")):
         parser.error("--out must be under the selected checkout's build/ or generated/")
     if out.exists():
         parser.error("--out must be a new directory")
