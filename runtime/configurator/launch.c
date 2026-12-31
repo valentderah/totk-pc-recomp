@@ -13,6 +13,7 @@ static void fail(const wchar_t *text) {
 }
 
 static const wchar_t *args_after_name(const wchar_t *c) {
+    while (*c == L' ' || *c == L'\t') c++;
     if (*c == L'"') {
         for (c++; *c && *c != L'"'; c++) {}
         if (*c) c++;
@@ -42,16 +43,21 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR command_line, i
         fail(L"The path to totk-config.exe is too long.");
         return 1;
     }
-    memcpy(dir, self, stem * sizeof(wchar_t));
-    dir[stem] = 0;
-    memcpy(exe, dir, (stem + 1) * sizeof(wchar_t));
-    wcscat(exe, L"\\totk.exe");
+    size_t dir_len = (stem == 2 && self[1] == L':') ? 3 : stem;
+    memcpy(dir, self, dir_len * sizeof(wchar_t));
+    dir[dir_len] = 0;
+    memcpy(exe, self, (stem + 1) * sizeof(wchar_t));
+    wcscat(exe, L"totk.exe");
     if (GetFileAttributesW(exe) == INVALID_FILE_ATTRIBUTES) {
         fail(L"totk.exe was not found next to totk-config.exe.");
         return 1;
     }
     const wchar_t *rest = args_after_name(GetCommandLineW());
     size_t cap = wcslen(exe) + wcslen(rest) + 32;
+    if (cap > 32767) {
+        fail(L"The command line for totk.exe is too long.");
+        return 1;
+    }
     wchar_t *command = HeapAlloc(GetProcessHeap(), 0, cap * sizeof(wchar_t));
     if (!command) {
         fail(L"Out of memory.");
@@ -78,7 +84,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR command_line, i
 int main(int argc, char **argv) {
     char self[PATH_MAX], exe[PATH_MAX];
     ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
-    if (n < 0) {
+    if (n < 0 || n >= (ssize_t)sizeof self - 1) {
         fprintf(stderr, "totk-config: cannot find this program\n");
         return 1;
     }
@@ -95,10 +101,16 @@ int main(int argc, char **argv) {
         fprintf(stderr, "totk-config: %s was not found next to totk-config\n", exe);
         return 1;
     }
-    exe[stem] = 0;
-    if (chdir(exe) != 0) fprintf(stderr, "totk-config: cannot use %s as the working folder\n", exe);
-    exe[stem] = '/';
-    char **nargv = calloc((size_t)argc + 2, sizeof(char *));
+    char cwd[PATH_MAX];
+    if (stem == 0) {
+        strcpy(cwd, "/");
+    } else {
+        memcpy(cwd, exe, stem);
+        cwd[stem] = 0;
+    }
+    if (chdir(cwd) != 0) fprintf(stderr, "totk-config: cannot use %s as the working folder\n", cwd);
+    size_t slots = (size_t)(argc > 0 ? argc : 1) + 2;
+    char **nargv = calloc(slots, sizeof(char *));
     if (!nargv) return 1;
     int k = 0;
     nargv[k++] = exe;

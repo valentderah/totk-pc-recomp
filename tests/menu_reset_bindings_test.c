@@ -7,6 +7,7 @@
 #include "input_map.h"
 #include "platform/platform.h"
 
+const int rt_game_version = 143;
 static int failures, checks, saves;
 static void check(int ok, const char *name) {
     checks++;
@@ -90,7 +91,7 @@ static void file_is(const char *path, const char *expected, const char *name) {
     free(data);
 }
 static const char keep[] = "# keep this comment\r\n[controls]\r\n; bind_a = key:default,pad:default\r\n";
-static const char unrelated[] = "custom_note = untouched\r\n";
+static const char unrelated[] = "custom_note = untouched\r\nprofile_dir = profile/player-2\r\n";
 static void seed(const char *path) {
     FILE *f = fopen(path, "wb");
     if (!f) exit(2);
@@ -103,6 +104,7 @@ static void seed(const char *path) {
 
 int main(void) {
     env("TOTK_DEVICE_PROFILE", "desktop");
+    env("TOTK_PROFILE_DIR", NULL);
     env("TOTK_BIND_A", NULL);
     env("TOTK_BIND_B", NULL);
     env("TOTK_VOLUME", NULL);
@@ -120,6 +122,8 @@ int main(void) {
     snprintf(expected, sizeof expected, "%s%s", keep, unrelated);
     file_is(path, expected, "disk removes overrides and preserves comment and unrelated bytes");
     check(cfg_load(path), "reload saved reset");
+    const char *profile = cfg_get("TOTK_PROFILE_DIR");
+    check(profile && !strcmp(profile, "profile/player-2"), "reset keeps the selected save profile");
     check(mapping(B_A, KEY_E, PAD_EAST, PAD_SOUTH) && cfg_int("TOTK_VOLUME") == 100,
           "defaults persist after reload");
     reset_all();

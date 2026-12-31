@@ -19,6 +19,7 @@ typedef struct {
     char start[PATH_MAX];                // absolute, or empty: the dialog's own default
     char filter_name[64];
     char filter_ext[64];
+    SDL_DialogFileFilter filter;         // must stay alive until the async dialog callback runs
     int pick_file;
     FolderPickDone done;
     void *ctx;
@@ -37,9 +38,9 @@ static void show(void *arg) {
     SDL_Window *win = gfx_window_sdl();
     if (!win) win = g_cfg_win;
     if (r->pick_file) {
-        SDL_DialogFileFilter f = {r->filter_name[0] ? r->filter_name : "Files",
-                                  r->filter_ext[0] ? r->filter_ext : "*"};
-        SDL_ShowOpenFileDialog(on_pick, r, win, r->filter_ext[0] ? &f : NULL, r->filter_ext[0] ? 1 : 0,
+        r->filter.name = r->filter_name[0] ? r->filter_name : "Files";
+        r->filter.pattern = r->filter_ext[0] ? r->filter_ext : "*";
+        SDL_ShowOpenFileDialog(on_pick, r, win, r->filter_ext[0] ? &r->filter : NULL, r->filter_ext[0] ? 1 : 0,
                                r->start[0] ? r->start : NULL, false);
     } else {
         SDL_ShowOpenFolderDialog(on_pick, r, win, r->start[0] ? r->start : NULL, false);

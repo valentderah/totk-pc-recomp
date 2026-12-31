@@ -40,7 +40,9 @@ static std::string utf8(const wchar_t *w) {
 // The dialog wants an absolute folder that exists; anything else leaves it at the shell's last folder.
 static void set_start(IFileOpenDialog *d, const std::string &start) {
     wchar_t full[MAX_PATH * 2];
-    if (start.empty() || !GetFullPathNameW(wide(start).c_str(), MAX_PATH * 2, full, NULL)) return;
+    if (start.empty()) return;
+    DWORD len = GetFullPathNameW(wide(start).c_str(), MAX_PATH * 2, full, NULL);
+    if (!len || len >= MAX_PATH * 2) return;
     IShellItem *item = NULL;
     if (SUCCEEDED(SHCreateItemFromParsingName(full, NULL, IID_PPV_ARGS(&item)))) {
         d->SetFolder(item);

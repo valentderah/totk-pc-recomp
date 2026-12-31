@@ -50,6 +50,17 @@ typedef struct {
     uint64_t fence, next_draw, clears;
 } FbBatch;
 
+// Software IEEE 754 binary16 -> float conversion. Avoids Clang lowering _Float16 to
+// __extendhfsf2 on x86-64-v2 targets without F16C, which is absent from older Linux libgcc.
+static inline float fb_half_to_float(uint16_t h) {
+    uint32_t s = (uint32_t)(h >> 15) << 31, e = (h >> 10) & 31, m = h & 1023;
+    if (e == 0) return m ? (s ? -1.0f : 1.0f) * (float)m * (1.0f / 16777216.0f) : 0.0f;
+    uint32_t u = e == 31 ? (s | (255u << 23) | (m << 13)) : (s | ((e + 112) << 23) | (m << 13));
+    float f;
+    memcpy(&f, &u, sizeof f);
+    return f;
+}
+
 // Attribute 0 is tightly packed XYZ. Include every component in the bound range, including a
 // partial last vertex, and zero for robustBufferAccess2 out-of-range fetches. W is unused.
 static inline int fb_mesh_bounds(FbBox *box, const void *data, uint32_t size, unsigned stride) {
@@ -60,9 +71,9 @@ static inline int fb_mesh_bounds(FbBox *box, const void *data, uint32_t size, un
         const uint8_t *p = (const uint8_t *)data + i;
         float v;
         if (step == 2) {
-            _Float16 h;
+            uint16_t h;
             memcpy(&h, p, sizeof h);
-            v = h;
+            v = fb_half_to_float(h);
         } else memcpy(&v, p, sizeof v);
         if (!(fabsf(v) < 1.e7f)) return 0;
         unsigned k = (i / step) % 3;

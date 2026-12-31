@@ -56,7 +56,8 @@ void prof_write(void) {
 
 // ---- TOTK_TRACE=perf: frame interval and the time the render thread spends waiting, logged every 60 presents. The
 // flight recorder (TOTK_FLIGHT=1, flight.c) takes the same numbers per frame.
-static uint64_t wait_ns[PERF_N], frame_ns[PERF_N], worst_ns[PERF_N];   // window totals, this frame, the slowest frame
+static uint64_t total_ns[PERF_N];   // cumulative waits on the render and replay threads
+static uint64_t frame_ns[PERF_N], worst_ns[PERF_N];   // render thread snapshots
 
 uint64_t perf_begin(void) { return kern_now_ns(); }
 
@@ -78,12 +79,10 @@ void perf_end(int kind, uint64_t t0) {
     if (tid != prof_render_tid && tid != prof_replay_tid) return;
     uint64_t d = kern_now_ns() - t0;
     if (tid == prof_render_tid && !prof_replay_tid) {   // one thread adds: no atomics on the synchronous path
-        wait_ns[kind] += d;
-        frame_ns[kind] += d;
+        total_ns[kind] += d;
         return;
     }
-    __atomic_fetch_add(&wait_ns[kind], d, __ATOMIC_RELAXED);
-    __atomic_fetch_add(&frame_ns[kind], d, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&total_ns[kind], d, __ATOMIC_RELAXED);
 }
 
 static volatile int64_t other_wait_ns;     // perf_gpu_wait on threads other than the render thread, over the window
@@ -116,7 +115,30 @@ void perf_count(int kind) {
 // ---- Frame-time summary, always on: every 60 s of play and at exit one line of frame count, mean fps, 1% low and the
 // frames over 25/50/100 ms, then the worst frames of the period with the render thread's waits in them. Per frame: a
 // histogram increment, the compare against the worst list, a memset of the wait array. No allocation.
-#define FT_BINS 1024              // 0.25 ms bins up to 256 ms; slower frames land in the last bin
+// Keep quarter-millisecond resolution below 256 ms. Above that, 128 bins per doubling
+// cover the rest of the minute without making a long stall look like a 256 ms frame.
+#define FT_FINE 1024
+#define FT_TAIL 128
+#define FT_BINS (FT_FINE + 8 * FT_TAIL)
+
+static unsigned ft_bin(uint64_t ns) {
+    uint64_t ticks = ns / 250000ull;
+    if (ticks < FT_FINE) return (unsigned)ticks;
+    unsigned base = FT_FINE;
+    while (ticks >= 2 * FT_FINE) {
+        ticks >>= 1;
+        base += FT_TAIL;
+        if (base >= FT_BINS) return FT_BINS - 1;
+    }
+    return base + (unsigned)(ticks - FT_FINE) / (FT_FINE / FT_TAIL);
+}
+
+static uint64_t ft_upper(unsigned bin) {
+    if (bin < FT_FINE) return (bin + 1) * 250000ull;
+    unsigned tail = bin - FT_FINE;
+    return (FT_TAIL + tail % FT_TAIL + 1) * (250000ull * (FT_FINE / FT_TAIL)) << (tail / FT_TAIL);
+}
+
 #define FT_WORST 5
 #define FT_PERIOD_NS 60000000000ull
 typedef struct { uint64_t frame, ns, wait[PERF_N], replay; } FtWorst;
@@ -133,7 +155,7 @@ static void ft_report(uint64_t now, const char *tag) {
         uint64_t cut = (ft.frames + 99) / 100, acc = 0, low = 0;   // the slowest 1% of frames
         for (int b = FT_BINS - 1; b >= 0; b--) {
             acc += ft.hist[b];
-            if (acc >= cut) { low = (uint64_t)(b + 1) * 250000ull; break; }   // upper edge of the bin
+            if (acc >= cut) { low = ft_upper(b); break; }   // upper edge of the bin
         }
         rt_log("frametime: %s: %llu frames in %.1f s, mean %.1f fps, 1%% low %.1f fps, over 25 ms %llu, 50 ms %llu, 100 ms %llu",
                tag, (unsigned long long)ft.frames, (now - ft.t0) / 1e9, ft.frames * 1e9 / ft.sum, low ? 1e9 / low : 0.0,
@@ -170,8 +192,7 @@ static uint64_t ft_frame(uint64_t frame, uint64_t now, uint64_t d) {
     }
     ft.frames++;
     ft.sum += d;
-    uint64_t b = d / 250000ull;
-    ft.hist[b < FT_BINS ? b : FT_BINS - 1]++;
+    ft.hist[ft_bin(d)]++;
     if (d > 25000000ull) ft.over25++;
     if (d > 50000000ull) ft.over50++;
     if (d > 100000000ull) ft.over100++;
@@ -295,6 +316,14 @@ void perf_present(uint64_t frame) {
     if (rt_trace & RT_TRACE_SCHED) kern_sched_report(frame);
     uint64_t now = kern_now_ns(), d = last ? now - last : 0;
     prof_sampler_frame(frame, now, last ? d : 0);
+    // Sample each counter once for all consumers. A replay wait completed during reporting belongs to
+    // the next frame and cannot be lost to a reset at the end of this frame or window.
+    static uint64_t prev_ns[PERF_N], wait_ns[PERF_N];
+    for (int i = 0; i < PERF_N; i++) {
+        uint64_t total = __atomic_load_n(&total_ns[i], __ATOMIC_RELAXED);
+        frame_ns[i] = total - prev_ns[i];
+        prev_ns[i] = total;
+    }
     uint64_t rep = ft_frame(frame, now, d);   // d is 0 on the first present: it only starts the period
     ab_b += rt_ab();
     cpu_placement();
@@ -303,7 +332,6 @@ void perf_present(uint64_t frame) {
     kern_core_diag_frame(frame, d);
     if (flight_on) flight_frame(frame, now, d, frame_ns, counts);
     if (!(rt_trace & RT_TRACE_PERF)) {
-        memset(frame_ns, 0, sizeof frame_ns);
         last = now;
         return;
     }
@@ -322,7 +350,7 @@ void perf_present(uint64_t frame) {
                    frame_ns[PERF_TEX] / 1e6, frame_ns[PERF_ASTC] / 1e6, frame_ns[PERF_FENCE] / 1e6,
                    frame_ns[PERF_PACE] / 1e6);
     }
-    memset(frame_ns, 0, sizeof frame_ns);
+    for (int i = 0; i < PERF_N; i++) wait_ns[i] += frame_ns[i];
     last = now;
     if (!win_start) win_start = now;
     // The replay's counts (vk_exec.c frame_add): vk_exec_frame only grows, unless TOTK_TRACE=gfx resets it after each

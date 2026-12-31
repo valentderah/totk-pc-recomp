@@ -8,9 +8,11 @@
 #include <SDL3/SDL.h>
 
 #include "imgui.h"
+#include "ui/binds_page.h"
 
 extern "C" {
 #include "input.h"
+#include "input_map.h"
 #include "input_sdl.h"
 #include "ui/menu.h"
 }
@@ -49,15 +51,17 @@ extern "C" void menu_sdl_event(const SDL_Event *e) {
     float d = (float)gfx_window_sdl_density();
     switch (e->type) {
     case SDL_EVENT_KEY_DOWN:
-        // Esc with the menu open (opened by F1 too) is not a toggle here: it goes to the menu, which closes itself
-        if (!e->key.repeat && (e->key.scancode == SDL_SCANCODE_F1 ||
-                               (e->key.scancode == SDL_SCANCODE_ESCAPE && !menu_is_open()))) {
-            menu_toggle();
-            return;
-        }
-        if (e->key.scancode == SDL_SCANCODE_F10) {
-            if (!e->key.repeat) menu_perf_cycle();
-            return;
+        // Esc with the menu open is not a toggle here: it goes to the menu, which closes itself.
+        if (!e->key.repeat && !binds_modal()) {
+            int k = ikb_key_from_sc((int)e->key.scancode);
+            if (input_menu_key_match(k) || (k == KEY_ESCAPE && !menu_is_open() && input_menu_esc_enabled())) {
+                menu_toggle();
+                return;
+            }
+            if (input_perf_overlay_key_match(k)) {
+                menu_perf_cycle();
+                return;
+            }
         }
         [[fallthrough]];
     case SDL_EVENT_KEY_UP:

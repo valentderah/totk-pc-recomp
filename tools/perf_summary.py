@@ -52,11 +52,16 @@ def dirty_summary(lines, frames):
               f'FlushMappedRange pool {avg("flush_pool_calls", i):.1f} calls {avg("flush_pool_mib", i):.3f} MiB, '
               f'buffer {avg("flush_buf_calls", i):.1f} calls {avg("flush_buf_mib", i):.3f} MiB per frame')
     tot = [sum(t) / 1024 for t in frames]
-    subs = avg('submits_per_frame', 0)
+    # vk_memory.c dirty_frame prints submissions/frame to two decimal places. With at most 60
+    # frames per window the error in the recovered count is at most 0.3, so rounding is exact.
+    submits = [round(f['submits_per_frame'][0] * f['frames'][0]) for _, f in lines]
+    total_submits = sum(submits)
+    mib = sum(f['avg_mib'][0] * count for (_, f), count in zip(lines, submits))
+    per_submit = mib / total_submits if total_submits else 0.0
     last = lines[-1][1]
     print(f'SUMMARY dirty all: eager MiB/frame avg {sum(avg("eager_mib", i) for i in range(3)):.3f} p95 {p95(tot):.3f} '
-          f'max {max(tot, default=0):.3f}; submits/frame {subs:.2f}; per submit avg '
-          f'{sum(f["avg_mib"][0] * f["frames"][0] for _, f in lines) / n:.3f} MiB max '
+          f'max {max(tot, default=0):.3f}; submits/frame {total_submits / n:.2f}; per submit avg '
+          f'{per_submit:.3f} MiB max '
           f'{max(f["max_mib"][0] for _, f in lines):.3f} MiB')
     mirror = ', '.join(f'{c} {int(last["live_pools"][i])} pools {last["live_mib"][i]:.1f} MiB (ever '
                        f'{int(last["ever_pools"][i])} / {last["ever_mib"][i]:.1f} MiB)' for i, c in enumerate(CLASSES))

@@ -495,6 +495,7 @@ def write_appimage(out, path):
 # The newest glibc any program or library in the folder may need: the official LLVM binaries and the cryptography
 # wheel are built against 2.34 (Ubuntu 22.04, Debian 12, SteamOS 3 have it); the game itself links the sysroot's 2.31.
 GLIBC_FLOOR = (2, 34)
+SYSROOT_GLIBC = (2, 31)   # Steam Runtime 3 sniper sysroot: binaries built by build_game.py must stay on or below this
 
 
 def check_glibc(out):
@@ -573,10 +574,17 @@ def prove(out, cpu='v3'):
     shutil.copy2(out / 'bin' / 'libSDL3.so.0', chk / 'libSDL3.so.0')
     needed = subprocess.run(['readelf', '-d', str(chk / 'totk')], capture_output=True, text=True).stdout
     print('prove: needs', ', '.join(re.findall(r'\[(lib[^\]]+)\]', needed)))
-    glibc = sorted(set(re.findall(r'GLIBC_(\d+\.\d+)', subprocess.run(['readelf', '-V', str(chk / 'totk')],
+    for name in ('totk', 'totk-config'):
+        exe = chk / name
+        if not exe.is_file():
+            sys.exit(f'prove: {exe} was not built')
+        glibc = sorted(set(re.findall(r'GLIBC_(\d+\.\d+)', subprocess.run(['readelf', '-V', str(exe)],
                                                                          capture_output=True, text=True).stdout)),
-                   key=lambda v: tuple(map(int, v.split('.'))))
-    print(f'prove: newest glibc symbol version {glibc[-1] if glibc else "none"}')
+                       key=lambda v: tuple(map(int, v.split('.'))))
+        newest = tuple(map(int, glibc[-1].split('.'))) if glibc else (0, 0)
+        print(f'prove: {name} newest glibc symbol version {glibc[-1] if glibc else "none"}')
+        if newest > SYSROOT_GLIBC:
+            sys.exit(f'prove: {name} needs glibc {glibc[-1]}, above {".".join(map(str, SYSROOT_GLIBC))}')
     failed = []
     for probe in ['--selftest', *mr.PROBES]:
         r = subprocess.run([str(chk / 'totk'), probe], cwd=chk, capture_output=True, text=True, timeout=900)

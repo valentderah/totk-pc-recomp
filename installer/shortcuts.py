@@ -17,27 +17,38 @@ def _folder(csidl: int) -> Path:
 
 
 def _save(link: Path, exe: Path) -> None:
-    # Windows Script Host is available through Windows PowerShell without bundling
-    # a Python COM package. Keep user paths out of the script text.
+    # The shell is available through Windows PowerShell without bundling a Python COM package. Keep user paths out of
+    # the script text. WScript.Shell converts paths to the system code page and fails on a folder with other letters,
+    # such as a Cyrillic or Japanese one on a Western Windows. Shell.Application takes them, but it only edits a link
+    # that exists: a new one, or one in place of a damaged file, starts as an empty file.
     script = """
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
-$shell = New-Object -ComObject WScript.Shell
-$shortcut = $shell.CreateShortcut($env:TOTK_LINK)
-$shortcut.TargetPath = $env:TOTK_EXE
+$folder = (New-Object -ComObject Shell.Application).NameSpace([IO.Path]::GetDirectoryName($env:TOTK_LINK))
+$name = [IO.Path]::GetFileName($env:TOTK_LINK)
+$shortcut = $folder.ParseName($name).GetLink
+if (-not $shortcut) {
+    [IO.File]::WriteAllBytes($env:TOTK_LINK, @())
+    $shortcut = $folder.ParseName($name).GetLink
+}
+$shortcut.Path = $env:TOTK_EXE
 $shortcut.Arguments = ''
 $shortcut.WorkingDirectory = [IO.Path]::GetDirectoryName($env:TOTK_EXE)
-$shortcut.IconLocation = $env:TOTK_EXE + ',0'
+$shortcut.SetIconLocation($env:TOTK_EXE, 0)
 $shortcut.Save()
 """
     powershell = Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
-    result = subprocess.run(
-        [str(powershell), '-NoProfile', '-NonInteractive', '-Command', script],
-        env=dict(os.environ, TOTK_LINK=str(link), TOTK_EXE=str(exe)),
-        creationflags=subprocess.CREATE_NO_WINDOW, capture_output=True, timeout=15,
-        encoding='utf-8', errors='replace')
-    if result.returncode or not link.is_file():
-        raise OSError(result.stderr.strip() or str(link))
+    try:
+        result = subprocess.run(
+            [str(powershell), '-NoProfile', '-NonInteractive', '-Command', script],
+            env=dict(os.environ, TOTK_LINK=str(link), TOTK_EXE=str(exe)),
+            creationflags=subprocess.CREATE_NO_WINDOW, capture_output=True, timeout=15,
+            encoding='utf-8', errors='replace')
+        if result.returncode or not link.is_file():
+            raise OSError(result.stderr.strip() or str(link))
+    finally:
+        if link.is_file() and not link.stat().st_size:
+            link.unlink()   # a failed run leaves no empty shortcut behind
 
 
 def _desktop_dir() -> Path:

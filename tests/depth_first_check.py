@@ -54,9 +54,12 @@ typedef struct {
 typedef struct { int32_t count, instances, base_vertex, base_instance; } p_draw_idx;
 
 static struct { int dyn_wmask; void *set_wmask; } P = {1, NULL};
+static struct { int anv_preempt_bug; } vk_caps;
 static int knob = 1, warned;
+static const char *knob_env;
+static const char *cfg_get(const char *name) { assert(!strcmp(name, "TOTK_FEEDBACK_DEPTH_FIRST")); return knob_env; }
 static int rt_knob(const char *name, const char *def) { assert(!strcmp(name, "FEEDBACK_DEPTH_FIRST") && !strcmp(def, "1")); return knob; }
-#define RT_KNOB_ON(m) (knob)
+#define RT_KNOB_ON(m) (knob_env ? knob : (m))
 #define rt_log(...) ((void)0)
 #define warn_once(...) ((void)warned++)
 static struct { int feedback; } ctx = {VK_FEEDBACK_LAYOUT};
@@ -130,11 +133,26 @@ static void run(VkExec *ex, VkExecDraw *D, float far) {
     assert(now.dw == D->B.st.ds.dw && now.df == compare_op(D->B.st.ds.df));
 }
 
-int main(void) {
+int main(int argc, char **argv) {
     VkExecDraw D0 = {.B.st = {.ds = {1, 1, NVN_DEPTH_FUNC_LEQUAL, 0}, .color = {0, NVN_LOGIC_OP_COPY},
                               .wmask = {0, 15, 0, 15, 0, 0, 0, 1}, .n = 8}};
     VkExec E0 = {.fb_reads = 0x8a, .pass_ncolor = 8, .oq_open = -1};
     for (int i = 0; i < 8; i++) E0.color[i].img = i == LINEAR ? &depth : &colour;
+    if (argc > 1 && !strcmp(argv[1], "anv-default")) {
+        vk_caps.anv_preempt_bug = 1, knob_env = NULL, knob = 1;
+        nfrag = 1, frag[0] = 0.5f;
+        run(&E0, &D0, 1.0f);
+        assert(draws == 1 && !E0.fr.fb_first);
+        return 0;
+    }
+    if (argc > 1 && !strcmp(argv[1], "anv-force")) {
+        vk_caps.anv_preempt_bug = 1, knob_env = "1", knob = 1;
+        nfrag = 1, frag[0] = 0.5f;
+        run(&E0, &D0, 1.0f);
+        assert(draws == 2 && E0.fr.fb_first == 1);
+        return 0;
+    }
+    knob_env = "1";
     static const float z[4] = {0.2f, 0.4f, 0.6f, 0.8f};
     static const int func[4] = {NVN_DEPTH_FUNC_LEQUAL, NVN_DEPTH_FUNC_GEQUAL, NVN_DEPTH_FUNC_LESS, NVN_DEPTH_FUNC_GREATER};
     int orders = 0, raced = 0;
@@ -270,6 +288,8 @@ def main():
         exe = Path(tmp) / "check.exe"
         subprocess.run([args.cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-O1", str(path), "-o", str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
+        subprocess.run([str(exe), "anv-default"], check=True)
+        subprocess.run([str(exe), "anv-force"], check=True)
 
 
 if __name__ == "__main__":
