@@ -57,6 +57,23 @@ int main(void) {
     for (uint32_t i = 0, f = 0xfffffffau; i < 12; i++, f++) draw(&h, f, i > 0);
     CHECK(!wrong && count[MVID_PAIR] == 10, "wrap: %llu wrong, %llu pairs", (unsigned long long)wrong, (unsigned long long)count[MVID_PAIR]);
 
+    // a missing pair in an earlier bank (bucket full -> turns 0) must not be overwritten by a later bank's turns
+    reset();
+    uint64_t mb_prev[3] = {0x10000, 0, 0x90000}, mb_cur[3] = {0x10c00, 0, 0x90100}, mb_st[3] = {0xc00, 0, S7}, mb_out[3] = {0};
+    mvid_note(&M, 50, 42, mb_prev);
+    mvid_note(&M, 51, 42, mb_cur);
+    // Fill bank 0's 8-entry probe window for mb_cur[0] with live entries
+    uint32_t b0 = (uint32_t)(mvid_mix(0, mb_cur[0] | 1u) >> 20);
+    for (uint32_t i = 0; i < MVID_PROBE; i++)
+        M.pair[(b0 + i) & (MVID_PAIRS - 1)] = (MvidPair){.addr = (0x50000 + (uint64_t)i * 0x100) | 1u,
+                                                         .partner = 0x60000 + (uint64_t)i * 0x100,
+                                                         .frame = 51, .turns = 5};
+    // Pre-populate bank 2 with a high turn count
+    MvidPair *p2 = mvid_pair(&M, 2, mb_cur[2], 50, 1);
+    *p2 = (MvidPair){.addr = mb_cur[2] | 3u, .partner = mb_prev[2], .frame = 50, .turns = 7};
+    CHECK(mvid_pick(&M, 51, 42, mb_cur, mb_st, mb_out, &turns) == MVID_ONLY && turns == 0,
+          "full bank 0 turns must stay 0, got %u", turns);
+
     // crowds: packed objects, few meshes, random spawns and despawns, drawn in a random order; with bones and without
     for (int bones = 0; bones < 2; bones++)
         for (int meshes = 1; meshes <= 16; meshes *= 4) {

@@ -9,8 +9,11 @@
 #include "input.h"
 #include "input_map.h"
 #include "layout.h"
+#include "pad_family.h"
 #include "platform/platform.h"
 #include "prompts_diamond.h"
+#include "prompts_clear.h"
+#include "prompts_hud.h"
 #include "prompts_live.h"
 
 static uint64_t screen_mgr_slot(void) { return rt_game_version == 143 ? 0x3acf960ull : 0x471ae40ull; }
@@ -21,20 +24,43 @@ static uint64_t mgr_vtable(void) { return rt_game_version == 143 ? 0x391c790ull 
 #define LIVE_BLOCK 0x40u
 #define LIVE_KEY_BASE 0xE900u
 
+static PlatMutex pl_lock = PLAT_MUTEX_INIT;
 static volatile int32_t pl_active;
-static volatile int32_t pl_variant = PL_VAR_NINTENDO;
-static volatile int32_t pl_style = PROMPTS_NINTENDO;
-static volatile int32_t pl_layout = PAD_LAYOUT_XBOX;
+static volatile uint32_t pl_packed;
+
+static uint32_t pl_pack(int v, int style, int layout) {
+    return ((uint32_t)(v & 0xFF) << 16) | ((uint32_t)(style & 0xFF) << 8) | (uint32_t)(layout & 0xFF);
+}
+
+static void pl_unpack(uint32_t p, int *v, int *style, int *layout) {
+    *v = (int)((p >> 16) & 0xFF);
+    *style = (int)((p >> 8) & 0xFF);
+    *layout = (int)(p & 0xFF);
+}
+
+// The variant blocks the live folder's font holds: PL_VAR_COUNT when its hud_glyphs.bin says so, else the six of the
+// setups before the Steam Deck's and the Steam Controller's (prompts_live_variant_usable)
+static volatile int32_t pl_variants = PL_VAR_DECK;
+
+int prompts_live_variant_usable(int v) {
+    if (v < __atomic_load_n(&pl_variants, __ATOMIC_RELAXED)) return v;
+    return v == PL_VAR_DECK || v == PL_VAR_STEAM ? PL_VAR_XBOX
+           : v == PL_VAR_DECK_LABEL || v == PL_VAR_STEAM_LABEL ? PL_VAR_XBOX_LABEL : PL_VAR_NINTENDO;
+}
 
 int prompts_live_active(void) { return __atomic_load_n(&pl_active, __ATOMIC_RELAXED); }
-int prompts_live_variant(void) { return __atomic_load_n(&pl_variant, __ATOMIC_RELAXED); }
+int prompts_live_variant(void) { return (int)((__atomic_load_n(&pl_packed, __ATOMIC_ACQUIRE) >> 16) & 0xFF); }
 
-int prompts_live_variant_for(int style, int layout) {
+int prompts_live_variant_for(int style, int layout, int family) {
+    int by_position = layout == PAD_LAYOUT_NINTENDO;
     if (style == PROMPTS_PC) return PL_VAR_PC;
     if (style == PROMPTS_PLAYSTATION)
-        return layout == PAD_LAYOUT_NINTENDO ? PL_VAR_PS : PL_VAR_PS_XBOX;
-    if (style == PROMPTS_XBOX)
-        return layout == PAD_LAYOUT_NINTENDO ? PL_VAR_XBOX : PL_VAR_XBOX_LABEL;
+        return by_position ? PL_VAR_PS : PL_VAR_PS_XBOX;
+    if (style == PROMPTS_XBOX) {
+        if (family == PAD_FAMILY_DECK) return by_position ? PL_VAR_DECK : PL_VAR_DECK_LABEL;
+        if (family == PAD_FAMILY_STEAM) return by_position ? PL_VAR_STEAM : PL_VAR_STEAM_LABEL;
+        return by_position ? PL_VAR_XBOX : PL_VAR_XBOX_LABEL;
+    }
     return PL_VAR_NINTENDO;
 }
 
@@ -64,7 +90,7 @@ static int action_for_cp(uint32_t cp) {
     }
 }
 
-static uint32_t cp_for_pad(int pad, int layout) {
+uint32_t prompts_live_cp_for_pad(int pad, int layout) {
     int nintendo = layout == PAD_LAYOUT_NINTENDO;
     switch (pad) {
     case PAD_SOUTH: return nintendo ? 0xE041u : 0xE040u;
@@ -112,9 +138,8 @@ static int first_pad_for_action(const InputMap *m, int action, int layout) {
 
 static uint32_t remap_cp(uint32_t cp) {
     if (cp < BUTTON_FIRST || cp > BUTTON_LAST) return cp;
-    int v = __atomic_load_n(&pl_variant, __ATOMIC_RELAXED);
-    int style = __atomic_load_n(&pl_style, __ATOMIC_RELAXED);
-    int layout = __atomic_load_n(&pl_layout, __ATOMIC_RELAXED);
+    int v, style, layout;
+    pl_unpack(__atomic_load_n(&pl_packed, __ATOMIC_ACQUIRE), &v, &style, &layout);
     int action = action_for_cp(cp);
     if (action >= 0) {
         InputMap snap;
@@ -124,7 +149,7 @@ static uint32_t remap_cp(uint32_t cp) {
             if (key > KEY_NONE && key < KEY_COUNT) return LIVE_KEY_BASE + (uint32_t)key;
         } else {
             int p = first_pad_for_action(&snap, action, layout);
-            uint32_t mapped = cp_for_pad(p, layout);
+            uint32_t mapped = prompts_live_cp_for_pad(p, layout);
             if (mapped >= BUTTON_FIRST && mapped <= BUTTON_LAST)
                 return LIVE_BASE + LIVE_BLOCK * (uint32_t)v + (mapped - BUTTON_FIRST);
         }
@@ -132,9 +157,22 @@ static uint32_t remap_cp(uint32_t cp) {
     return LIVE_BASE + LIVE_BLOCK * (uint32_t)v + (cp - BUTTON_FIRST);
 }
 
+// Glyph requests, for the second clear of a switch (prompts_clear.h): when the last one ended, whether one saw the
+// style change while it ran, and how many are currently inside obs_acquire.
+static uint64_t acq_end_ns;
+static int32_t acq_straddled;
+static int32_t acq_in_flight;
+
 static void obs_acquire(Cpu *c) {
-    if (prompts_live_active()) c->x[1] = remap_cp((uint32_t)c->x[1]);
+    if (!prompts_live_active()) { rt_original(c); return; }
+    __atomic_fetch_add(&acq_in_flight, 1, __ATOMIC_ACQ_REL);
+    uint32_t seen = __atomic_load_n(&pl_packed, __ATOMIC_ACQUIRE);
+    c->x[1] = remap_cp((uint32_t)c->x[1]);
     rt_original(c);
+    __atomic_store_n(&acq_end_ns, plat_now_ns(), __ATOMIC_RELEASE);
+    if (__atomic_load_n(&pl_packed, __ATOMIC_ACQUIRE) != seen)
+        __atomic_store_n(&acq_straddled, 1, __ATOMIC_RELEASE);
+    __atomic_fetch_sub(&acq_in_flight, 1, __ATOMIC_RELEASE);
 }
 static void obs_advance(Cpu *c) {
     if (prompts_live_active()) c->x[5] = remap_cp((uint32_t)c->x[5]);
@@ -170,7 +208,8 @@ static uint64_t find_manager(void) {
     return ok_at(name, sizeof want) && !memcmp((const void *)(uintptr_t)name, want, sizeof want) ? m : 0;
 }
 
-// Run the reset twice per switch (150 ms apart) so a glyph worker racing the first reset is cleared too.
+// Run the reset twice per switch (150 ms apart) so a glyph worker racing the first reset is cleared too, unless no glyph
+// request can have raced it (prompts_clear.h): the second one redraws the text again, and it flashes twice.
 enum { RESET_AGAIN_NS = 150000000ull };
 static int reset_wanted;
 static uint64_t reset_mgr, reset_ns, reset_again_ns;
@@ -178,6 +217,7 @@ static uint32_t reset_count;
 static int reset_waits;
 static int reset_phase = 3;
 static uint32_t seen_gen;
+static uint64_t switched_ns;   // when the last switch stored its style, 0 before the first (the start: clears twice)
 
 static int reset_request(void) {
     uint64_t m = find_manager();
@@ -195,8 +235,15 @@ static void reset_tick(void) {
     if (reset_waits && ok_at(reset_mgr, 0x40) && rd32(reset_mgr + 0x38) != reset_count) {
         reset_waits = 0;
         if (reset_phase == 0) {
-            reset_phase = 1;
-            reset_again_ns = now + RESET_AGAIN_NS;
+            if (prompts_clear_again(switched_ns, __atomic_load_n(&acq_end_ns, __ATOMIC_ACQUIRE),
+                                    __atomic_load_n(&acq_straddled, __ATOMIC_ACQUIRE) ||
+                                        __atomic_load_n(&acq_in_flight, __ATOMIC_ACQUIRE) > 0)) {
+                reset_phase = 1;
+                reset_again_ns = now + RESET_AGAIN_NS;
+            } else {
+                reset_phase = 3;
+                rt_log("prompts: live: no glyph request was in flight at the switch: cleared once");
+            }
         } else {
             reset_phase = 3;
         }
@@ -213,7 +260,23 @@ static void reset_tick(void) {
     }
 }
 
-void prompts_live_loaded(void) {
+// The Button prompts setting while the live folder is in use: live and auto follow the device, any other pick keeps
+// that style (a Steam Deck or Xbox pad's own names under xbox). Read again whenever the settings change.
+static unsigned pick_seen;
+static int env_forced;
+static void apply_pick(void) {
+    if (env_forced) return;
+    unsigned ver = cfg_version();
+    if (ver == pick_seen) return;
+    pick_seen = ver;
+    int pick = input_prompts_pick(cfg_get("TOTK_PROMPTS"), cfg_value("TOTK_PAD_LAYOUT"));
+    if (pick == PROMPTS_XBOX) input_prompts_force_style(PROMPTS_XBOX, PAD_FAMILY_XBOX);
+    else if (pick == PROMPTS_PLAYSTATION) input_prompts_force_style(PROMPTS_PLAYSTATION, PAD_FAMILY_PLAYSTATION);
+    else if (pick == PROMPTS_PC || pick == PROMPTS_NINTENDO) input_prompts_force_style(pick, -1);
+    else input_prompts_force_style(-1, -1);
+}
+
+void prompts_live_loaded(const char *dir) {
     if (rt_game_version != 143 && rt_game_version != 121) return;
     static const char *const stubs[] = {
         "_ZN2nn6fontll18ScalableFontEngine15AcquireGlyphmapEjt",
@@ -226,20 +289,27 @@ void prompts_live_loaded(void) {
             return;
         }
     }
+    // The button guide's images of the same drawings; their file also says how many variant blocks the font has
+    int have = prompts_hud_load(dir, rt_game_version == 143 ? 108 : 72);
+    if (have >= PL_VAR_COUNT) __atomic_store_n(&pl_variants, PL_VAR_COUNT, __ATOMIC_RELAXED);
+    else rt_log("prompts: live: the folder has no Steam Deck or Steam Controller glyphs (run the setup again); "
+                "those controllers show the Xbox prompts");
     const char *force = cfg_get("TOTK_PROMPTS_LIVE_FORCE");
+    if (!(force && *force)) pick_seen = cfg_version() - 1;   // the first poll applies the settings' pick
     if (force && *force) {
+        int deck = !strcasecmp(force, "deck") || !strcasecmp(force, "steamdeck");
+        int steam = !strcasecmp(force, "steam") || !strcasecmp(force, "steamcontroller");
         int s = !strcasecmp(force, "pc") ? PROMPTS_PC
-                : !strcasecmp(force, "xbox") ? PROMPTS_XBOX
+                : !strcasecmp(force, "xbox") || deck || steam ? PROMPTS_XBOX
                 : !strcasecmp(force, "playstation") || !strcasecmp(force, "ps") ? PROMPTS_PLAYSTATION
                 : !strcasecmp(force, "nintendo") ? PROMPTS_NINTENDO : -1;
-        if (s >= 0) input_prompts_force_style(s);
+        int f = deck ? PAD_FAMILY_DECK : steam ? PAD_FAMILY_STEAM : s == PROMPTS_XBOX ? PAD_FAMILY_XBOX : -1;
+        if (s >= 0) input_prompts_force_style(s, f), env_forced = 1;
     }
     int style = input_prompts_active_style();
     int layout = input_prompts_pad_layout();
-    int v = prompts_live_variant_for(style, layout);
-    __atomic_store_n(&pl_style, style, __ATOMIC_RELAXED);
-    __atomic_store_n(&pl_layout, layout, __ATOMIC_RELAXED);
-    __atomic_store_n(&pl_variant, v, __ATOMIC_RELAXED);
+    int v = prompts_live_variant_usable(prompts_live_variant_for(style, layout, input_prompts_pad_family()));
+    __atomic_store_n(&pl_packed, pl_pack(v, style, layout), __ATOMIC_RELEASE);
     seen_gen = input_prompts_generation();
     __atomic_store_n(&pl_active, 1, __ATOMIC_RELEASE);
     prompts_diamond_start();
@@ -250,19 +320,24 @@ void prompts_live_loaded(void) {
 
 void prompts_live_poll(void) {
     if (!prompts_live_active()) return;
+    plat_mutex_lock(&pl_lock);
+    apply_pick();
     uint32_t gen = input_prompts_generation();
     if (gen != seen_gen) {
         seen_gen = gen;
         int style = input_prompts_active_style();
         int layout = input_prompts_pad_layout();
-        int v = prompts_live_variant_for(style, layout);
-        __atomic_store_n(&pl_style, style, __ATOMIC_RELAXED);
-        __atomic_store_n(&pl_layout, layout, __ATOMIC_RELAXED);
-        __atomic_store_n(&pl_variant, v, __ATOMIC_RELAXED);
+        int v = prompts_live_variant_usable(prompts_live_variant_for(style, layout, input_prompts_pad_family()));
+        __atomic_store_n(&acq_straddled, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&pl_packed, pl_pack(v, style, layout), __ATOMIC_SEQ_CST);
+        switched_ns = plat_now_ns();
+        if (__atomic_load_n(&acq_in_flight, __ATOMIC_SEQ_CST) > 0)
+            __atomic_store_n(&acq_straddled, 1, __ATOMIC_RELEASE);
         prompts_diamond_want(v);
         if (!reset_request()) reset_wanted = 1;
-        else reset_phase = 0;
+        else { reset_wanted = 0; reset_phase = 0; }
         rt_log("prompts: live switched (style %d, layout %d, variant %d, gen %#x)", style, layout, v, gen);
     }
     reset_tick();
+    plat_mutex_unlock(&pl_lock);
 }

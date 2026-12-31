@@ -8,13 +8,16 @@
 // Pass marks (vk.h vk_pass_mark_begin) use words 2 and 3 of the same buffer: the replay marks the start and the end of
 // every render pass and dispatch, and a ring of records says what each mark was. The design follows Savage Wind
 // Recomp's GPU checkpoints (refs/SavageWindRecomp runtime/nvn/vulkan/exec.c ck_mark and vk_checkpoints_report: a mark
-// per pass and dispatch, numbers in a ring of 4096, text only at the device loss); the code is ours.
+// per pass and dispatch, numbers in a ring of 4096, text only at the device loss); the code is ours. Where the driver
+// has no marker extension (Intel, Adreno), the same ring is filled host-side only: no GPU writes, and a device-loss
+// report then names the last fully recorded pass instead of nothing.
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "cfg.h"
 #include "host.h"
+#include "platform/platform.h"
 #include "vk.h"
 
 static PFN_vkCmdWriteBufferMarkerAMD write_marker;
@@ -25,6 +28,9 @@ static volatile uint32_t *words;   // 0, 1: crumbs; 2, 3: pass marks
 // Pass marks (below)
 int vk_pass_marks_on;
 static int pm_amd;                          // marks into words 2 and 3
+static int pm_host;                         // host-side recording only: no GPU marker enabled
+static PlatMutex host_lock = PLAT_MUTEX_INIT;
+static VkPassMark host_last;   // last fully recorded mark, copied under host_lock
 static PFN_vkCmdSetCheckpointNV set_checkpoint;
 static void pass_marks_init(VkCtx *c);
 
@@ -55,7 +61,7 @@ void vk_crumbs_release(void) {
     VkCtx *c = vk_ctx();
     if (buf && c) vmaDestroyBuffer(c->vma, buf, alloc);
     buf = VK_NULL_HANDLE, alloc = NULL, words = NULL, write_marker = NULL;
-    vk_pass_marks_on = pm_amd = 0, set_checkpoint = NULL;
+    vk_pass_marks_on = pm_amd = pm_host = 0, host_last = (VkPassMark){0}, set_checkpoint = NULL;
 }
 
 void vk_crumb(VkCommandBuffer cb, int kind, uint64_t n) {
@@ -105,11 +111,17 @@ static void pass_marks_init(VkCtx *c) {
     set_checkpoint = c->has_nv_checkpoints
                          ? (PFN_vkCmdSetCheckpointNV)vkGetDeviceProcAddr(c->device, "vkCmdSetCheckpointNV") : NULL;
     pm_amd = !off && write_marker && words;
+    // Without a GPU marker the replay still records each pass into the host ring, so a device-loss report on a driver
+    // with no marker extension (Intel, Adreno) names the last fully recorded pass instead of nothing.
+    pm_host = !off && !pm_amd && !set_checkpoint;
     vk_pass_marks_on = pm_amd || set_checkpoint;
     if (vk_pass_marks_on)
         rt_log("vk: pass marks on (%s%s%s; TOTK_PASS_CRUMBS=0 turns them off%s)", pm_amd ? "VK_AMD_buffer_marker" : "",
                pm_amd && set_checkpoint ? " and " : "", set_checkpoint ? "VK_NV_device_diagnostic_checkpoints" : "",
                set_checkpoint ? "" : ", =1 adds NVIDIA checkpoints where the driver has them");
+    else if (pm_host)
+        rt_log("vk: pass marks: host-side recording on (no GPU marker enabled; a device-loss report names the "
+               "pass being recorded; TOTK_PASS_CRUMBS=0 turns them off)");
     else
         rt_log("vk: pass marks off (%s)", off ? "TOTK_PASS_CRUMBS=0"
                                               : "no VK_AMD_buffer_marker; TOTK_PASS_CRUMBS=1 asks for NVIDIA checkpoints");
@@ -123,17 +135,24 @@ void vk_pass_mark_cmd(VkCommandBuffer cb, uint32_t id, int end) {
 }
 
 VkPassMark *vk_pass_mark_begin(VkCommandBuffer cb, int kind, uint64_t fence) {
-    if (!vk_pass_marks_on || !cb) return NULL;
+    if ((!vk_pass_marks_on && !pm_host) || !cb) return NULL;
     uint32_t id = __atomic_add_fetch(&seq, 1, __ATOMIC_RELAXED);   // the recording threads of a chunked replay
     if (!id) id = __atomic_add_fetch(&seq, 1, __ATOMIC_RELAXED);   // 0 means no mark
     VkPassMark *m = &ring[id & (VK_PASS_MARKS - 1)];
     m->id = id, m->kind = (uint8_t)kind, m->fence = fence, m->draws = UINT32_MAX;
-    rec_pass_mark(cb, id, 0);
+    if (vk_pass_marks_on) rec_pass_mark(cb, id, 0);
     return m;
 }
 
 void vk_pass_mark_end(VkCommandBuffer cb, const VkPassMark *m) {
-    if (m && cb) rec_pass_mark(cb, m->id, 1);
+    if (!m || !cb) return;
+    if (vk_pass_marks_on) rec_pass_mark(cb, m->id, 1);
+    else if (pm_host) {
+        // A loss can be reported on another thread while the recorder fills the next ring slot.
+        plat_mutex_lock(&host_lock);
+        host_last = *m;
+        plat_mutex_unlock(&host_lock);
+    }
 }
 
 int vk_pass_marks_read(uint32_t *started, uint32_t *finished) {
@@ -254,7 +273,20 @@ static void nv_report(void) {
 }
 
 void vk_pass_marks_report(void) {
-    if (!vk_pass_marks_on) return;
+    if (!vk_pass_marks_on) {
+        if (pm_host) {
+            plat_mutex_lock(&host_lock);
+            VkPassMark m = host_last;
+            plat_mutex_unlock(&host_lock);
+            if (m.id)
+                rt_log("vk: pass marks: last host recording was mark %u (%s %u of submission %llu, %ux%ux%u). "
+                       "GPU progress unknown", m.id, m.kind == VK_MARK_DISPATCH ? "dispatch" : "pass", m.step,
+                       (unsigned long long)m.fence, m.w, m.h, m.d);
+            else
+                rt_log("vk: pass marks: no completed host recording yet");
+        }
+        return;
+    }
     uint32_t started, finished;
     char t[2048];
     if (vk_pass_marks_read(&started, &finished)) {

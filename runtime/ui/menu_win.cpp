@@ -9,9 +9,11 @@
 #include <windowsx.h>
 
 #include "imgui.h"
+#include "ui/binds_page.h"
 
 extern "C" {
 #include "input.h"
+#include "input_map.h"
 #include "input_win.h"
 #include "ui/menu.h"
 }
@@ -50,19 +52,28 @@ extern "C" int menu_window_msg(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *res)
     (void)h;
     switch (m) {
     case WM_KEYDOWN:
-    case WM_SYSKEYDOWN:
+    case WM_SYSKEYDOWN: {
         // bit 30: auto-repeat
-        // Esc with the menu open (opened by F1 too) is not a toggle here: it goes to the menu, which closes itself
-        if (!(l & (1 << 30)) && (w == VK_F1 || (w == VK_ESCAPE && !menu_is_open()))) {
-            menu_toggle();
+        // Keep F10 out of the Win32 window menu bar when F10 is an overlay key.
+        int k = ikb_key_from_vk((unsigned)w, (uintptr_t)l);
+        if (w == VK_F10 && input_perf_overlay_key_match(KEY_F10)) {
+            if (!(l & (1 << 30)) && !binds_modal()) menu_perf_cycle();
             *res = 0;
             return 1;
         }
-        if (w == VK_F10) {   // also keeps F10 from opening the window menu
-            if (!(l & (1 << 30))) menu_perf_cycle();
-            *res = 0;
-            return 1;
+        if (!(l & (1 << 30)) && !binds_modal()) {
+            if (input_menu_key_match(k) || (k == KEY_ESCAPE && !menu_is_open() && input_menu_esc_enabled())) {
+                menu_toggle();
+                *res = 0;
+                return 1;
+            }
+            if (input_perf_overlay_key_match(k)) {
+                menu_perf_cycle();
+                *res = 0;
+                return 1;
+            }
         }
+    }
         [[fallthrough]];
     case WM_KEYUP:
     case WM_SYSKEYUP:

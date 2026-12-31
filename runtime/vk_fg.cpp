@@ -14,8 +14,8 @@
 // is only ever used by one thread at a time):
 // 1. vk_fg_prepare at the scene's end: the SDK dilates the scene's depth and the camera motion vectors (made there by
 //    vk_dlaa.c mv_pass, at the scene's size), and reconstructs the previous frame's depth from them. With a scene
-//    upscaler (FSR 3.1, FSR 4; not beside DLSS yet, vk_dlaa_frame) it runs where the upscaler does, on the upscaler's
-//    depth and motion vectors, and the pictures of steps 2 and 3 are the upscaled ones.
+//    upscaler (DLSS, FSR 3.1, FSR 4) it runs where the upscaler does, on the upscaler's depth and motion vectors, and
+//    the pictures of steps 2 and 3 are the upscaled ones.
 // 2. vk_fg_hudless before the HUD's first draw: the game's float picture, drawn texel for texel into an
 //    R8G8B8A8_SRGB colour attachment (hudless_draw: the colour output encodes and rounds as the game's last draw into
 //    its sRGB window texture does) and copied byte for byte into an RGBA8 UNORM image, which the SDK reads. Its bytes
