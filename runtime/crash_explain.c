@@ -38,6 +38,17 @@ static int is_gpu_driver_module(const char *mod) {
     return 0;
 }
 
+static int msg_has_vk_code(const CrashInfo *info, const char *prefix) {
+    const char *s = info->fatal_msg;
+    if (!s || !s[0]) return 0;
+    size_t plen = strlen(prefix);
+    for (const char *p = s; (p = strstr(p, prefix)) != NULL; p += plen) {
+        unsigned char next = (unsigned char)p[plen];
+        if (next < '0' || next > '9') return 1;
+    }
+    return 0;
+}
+
 CrashKind crash_classify(const CrashInfo *info) {
     if (!info) return CRASH_INTERNAL;
 
@@ -70,17 +81,16 @@ CrashKind crash_classify(const CrashInfo *info) {
         return CRASH_MODS;
     }
 
-    if (msg_has(info, "device lost") || msg_has(info, "(-4")) return CRASH_DEVICE_LOST;
+    if (msg_has(info, "device lost") || msg_has_vk_code(info, "(-4")) return CRASH_DEVICE_LOST;
 
-    if (msg_has(info, "OUT_OF_DEVICE_MEMORY") || msg_has(info, "(-2") ||
-        msg_has(info, "failed (-2)")) {
+    if (msg_has(info, "OUT_OF_DEVICE_MEMORY") || msg_has_vk_code(info, "(-2")) {
         return CRASH_VRAM_OOM;
     }
 
     if (msg_has(info, "std::bad_alloc") || msg_has(info, "bad_alloc") ||
         msg_has(info, "out of memory") || msg_has(info, "cannot allocate") ||
         msg_has(info, "allocation") || msg_has(info, "OUT_OF_HOST_MEMORY") ||
-        msg_has(info, "failed (-1)") || msg_has(info, "(-1") ||
+        msg_has_vk_code(info, "(-1") ||
         (msg_has(info, "commit ") && msg_has(info, "failed")) ||
         (info->commit_limit_mb > 0.0 && info->commit_used_mb >= 0.95 * info->commit_limit_mb)) {
         return CRASH_RAM_OOM;

@@ -31,6 +31,7 @@ static int g_font_bad;
 #pragma clang diagnostic ignored "-Wunused-function"
 #include "imstb_truetype.h"
 #pragma clang diagnostic pop
+#include "ui/ach_icon.h"
 #include "ui/amiibo_page.h"
 #include "ui/binds_page.h"
 #include "ui/menu_tabs.h"
@@ -39,6 +40,7 @@ static int g_font_bad;
 #include "ui/updates.h"
 
 extern "C" {
+#include "ach_sound.h"
 #include "amiibo.h"
 #include "cheats.h"
 #include "cfg.h"
@@ -93,12 +95,15 @@ static bool g_open_restart_profiles;
 
 extern "C" void menu_set_mode(MenuMode mode) { g_mode = mode; }
 extern "C" MenuMode menu_mode(void) { return g_mode; }
+// The quick save copy can outlive the game's commit. Check both before a restart or an update closes the game.
+bool menu_save_busy(void) { return fs_save_busy() || quicksave_saving(); }
+
 bool menu_installing(void) { return g_installing.load(); }
 void menu_set_installing(bool on) { g_installing.store(on); }
 
 static bool tab_visible(int tab) {
     if (tab < 0 || tab >= TAB_COUNT) return false;
-    if (g_mode == MENU_CONFIG && (tab == TAB_CHEATS || tab == TAB_AMIIBO)) return false;
+    if (g_mode == MENU_CONFIG && (tab == TAB_CHEATS || tab == TAB_AMIIBO || tab == TAB_ACHIEVEMENTS)) return false;
     return true;
 }
 
@@ -125,6 +130,7 @@ extern "C" void menu_request_tab_name(const char *name) {
         {"controls", TAB_CONTROLS}, {"input", TAB_CONTROLS},
         {"game", TAB_GAME}, {"gameplay", TAB_GAME},
         {"mods", TAB_MODS}, {"cheats", TAB_CHEATS}, {"amiibo", TAB_AMIIBO},
+        {"achievements", TAB_ACHIEVEMENTS}, {"stats", TAB_ACHIEVEMENTS},
         {"advanced", TAB_ADVANCED},
     };
     for (const auto &e : map) {
@@ -371,6 +377,7 @@ static void make_context(void) {
 
 static void vk_down(void) {
     if (!g_vk_ok) return;
+    ach_icons_vk_down();
     ImGui_ImplVulkan_Shutdown();
     g_vk_ok = 0;
     g_font_scale = 0;
@@ -392,7 +399,7 @@ static int vk_up(const MenuTarget *t) {
     ii.Device = t->device;
     ii.QueueFamily = t->queue_family;
     ii.Queue = t->queue;
-    ii.DescriptorPoolSize = 16;
+    ii.DescriptorPoolSize = 128;
     ii.MinImageCount = 2;
     ii.ImageCount = 6;   // vertex buffers rotate per recorded frame: more than gfx_present.c's 4 frames in flight
     ii.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
@@ -402,6 +409,7 @@ static int vk_up(const MenuTarget *t) {
     ii.PipelineRenderingCreateInfo.colorAttachmentCount = 1;
     ii.PipelineRenderingCreateInfo.pColorAttachmentFormats = &g_vk_fmt;
     if (!ImGui_ImplVulkan_Init(&ii)) return 0;
+    ach_icons_vk_up(t->phys, t->device, t->queue_family, t->queue);
     g_vk_ok = 1;
     return 1;
 }
@@ -556,6 +564,7 @@ static int fonts_up(float scale) {
 }
 
 extern "C" void menu_vk_release(void) {
+    ach_sound_shutdown();
     if (g_ctx_ok) vk_down();
 }
 
@@ -821,14 +830,23 @@ static int key_action(const InputMap *m, int key) {
 
 int menu_key_taken_note(const char *setting, char *note, size_t size) {
     const char *cur = cfg_value(setting);
+    if (!cur || !*cur) return 0;
     InputMap m;
     input_map_snapshot(&m);
-    for (int k = KEY_A; k < KEY_COUNT; k++) {
-        if (!input_key_name(k) || strcasecmp(input_key_name(k), cur)) continue;
+    char buf[256];
+    snprintf(buf, sizeof buf, "%s", cur);
+    for (char *save = NULL, *tok = strtok_r(buf, ",", &save); tok; tok = strtok_r(NULL, ",", &save)) {
+        while (*tok == ' ' || *tok == '\t') tok++;
+        char *e = tok + strlen(tok);
+        while (e > tok && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r')) *--e = 0;
+        if (!*tok || !strcasecmp(tok, "none")) continue;
+        int k = input_key_id(tok);
+        if (k == KEY_NONE) continue;
         int a = key_action(&m, k);
-        if (a < 0 || !input_action_name(a)) return 0;
-        snprintf(note, size, menu_text(UI_MENU_WALK_KEY_TAKEN), input_action_name(a));
-        return 1;
+        if (a >= 0 && input_action_name(a)) {
+            snprintf(note, size, menu_text(UI_MENU_WALK_KEY_TAKEN), input_action_name(a));
+            return 1;
+        }
     }
     return 0;
 }
@@ -930,7 +948,7 @@ static void restart_confirm(bool footer = false, bool profiles = false) {
     }
     ImGui::TextUnformatted(menu_text(UI_MENU_RESTART_CONFIRM));
     if (profiles) ImGui::PopTextWrapPos();
-    bool saving = fs_save_busy() || (profiles && quicksave_saving());
+    bool saving = menu_save_busy();
     if (saving || !cfg_last_save_ok())
         ImGui::TextColored(ImVec4(0.95f, 0.45f, 0.35f, 1), "%s",
                            menu_text(saving ? UI_MENU_RESTART_SAVING : UI_MENU_SAVE_FAILED));
@@ -987,11 +1005,12 @@ static void reset_modal(const char *popup_id, UiTextId prompt_id, bool all) {
 }
 
 static const UiTextId kTabNames[TAB_COUNT] = {
-    UI_MENU_TAB_GAME,   UI_MENU_TAB_SCREEN, UI_MENU_TAB_SOUND,  UI_MENU_TAB_CONTROLS,
-    UI_MENU_TAB_MODS,   UI_MENU_TAB_CHEATS, UI_MENU_TAB_AMIIBO, UI_MENU_TAB_ADVANCED,
+    UI_MENU_TAB_GAME,     UI_MENU_TAB_ACHIEVEMENTS, UI_MENU_TAB_SCREEN, UI_MENU_TAB_SOUND,
+    UI_MENU_TAB_CONTROLS, UI_MENU_TAB_MODS,         UI_MENU_TAB_CHEATS, UI_MENU_TAB_AMIIBO,
+    UI_MENU_TAB_ADVANCED,
 };
 static const char *const kTabIds[TAB_COUNT] = {
-    "##game", "##screen", "##sound", "##controls", "##mods", "##cheats", "##amiibo", "##advanced",
+    "##game", "##achievements", "##screen", "##sound", "##controls", "##mods", "##cheats", "##amiibo", "##advanced",
 };
 
 static bool run_tab_rows(int tab, float scale, const updates::State &u) {
@@ -1195,6 +1214,11 @@ static void layout_menu(uint32_t w, uint32_t h, float scale, const updates::Stat
                 match_counts[k] = opt_text_matches_filter("Amiibo", "NFC", nullptr);
                 continue;
             }
+            if (k == TAB_ACHIEVEMENTS) {
+                match_counts[k] = opt_text_matches_filter(menu_text(UI_MENU_TAB_ACHIEVEMENTS),
+                                                          menu_text(UI_ACH_ENABLE), "Achievements");
+                continue;
+            }
             opt_set_count_only(1);
             run_tab_rows(k, scale, u);
             opt_set_count_only(0);
@@ -1291,6 +1315,17 @@ static void layout_menu(uint32_t w, uint32_t h, float scale, const updates::Stat
                 }
                 continue;
             }
+            if (k == TAB_ACHIEVEMENTS) {
+                if (match_counts[k] > 0) {
+                    opt_search_section(menu_text(kTabNames[k]));
+                    if (opt_button("##jump_ach", UI_ACH_ENABLE, UI_ACH_ENABLE_DESC)) {
+                        g_tab = TAB_ACHIEVEMENTS;
+                        g_search_all = false;
+                    }
+                    total_drawn++;
+                }
+                continue;
+            }
             opt_search_section(menu_text(kTabNames[k]));
             ImGui::PushID(k);
             if (run_tab_rows(k, scale, u)) menu_open_restart_popup(true);
@@ -1305,6 +1340,8 @@ static void layout_menu(uint32_t w, uint32_t h, float scale, const updates::Stat
         opt_end();
     } else if (g_tab == TAB_AMIIBO) {
         tab_amiibo(scale);
+    } else if (g_tab == TAB_ACHIEVEMENTS) {
+        tab_achievements(scale);
     } else {
         opt_begin(kTabIds[g_tab], scale);
         opt_set_filter(g_search);
@@ -1770,21 +1807,79 @@ static bool toast_live(void) {
            plat_now_ns() < g_toast_until.load(std::memory_order_relaxed);
 }
 
+// Achievement unlock toast card: neutral dark surface, gold border, real RomFS game icon, sound.
+static char g_ach_toast_title[256];
+static StatsAch g_ach_toast_ach;
+static float g_ach_toast_left = 0.0f;
+static constexpr float kAchToastDuration = 4.5f;
+
+static bool achievement_toast_live(void) {
+    if (g_ach_toast_left > 0.0f) return true;
+    StatsView s;
+    int i = stats_take_notice(&s);
+    if (i < 0 || i >= s.nach || !cfg_bool("TOTK_ACHIEVEMENTS")) return false;
+    uint64_t t0 = plat_now_ns();
+    g_ach_toast_ach = s.ach[i];
+    g_ach_toast_ach.unlocked = 1;   // show full-brightness icon even for TOTK_ACH_DEMO
+    ach_title_text(&s, &s.ach[i], g_ach_toast_title, sizeof g_ach_toast_title);
+    g_ach_toast_left = kAchToastDuration;
+    ach_sound_play(g_ach_toast_ach.is_major ? 1 : 0);
+    rt_log("ach: toast trigger %.3f ms (%s)", (plat_now_ns() - t0) / 1e6,
+           g_ach_toast_ach.id ? g_ach_toast_ach.id : "?");
+    return true;
+}
+
 static void toast_draw(const MenuTarget *t, float scale) {
     int id = g_toast_text.load(std::memory_order_acquire);
     uint64_t now = plat_now_ns(), until = g_toast_until.load(std::memory_order_relaxed);
-    if (id < 0 || id >= UI_TEXT_COUNT || now >= until) return;
-    double left_ms = (until - now) / 1e6;
-    float a = left_ms < 500 ? (float)(left_ms / 500) : 1.0f;
-    const char *text = ui_text((UiTextId)id);
+    if (id >= 0 && id < UI_TEXT_COUNT && now < until) {
+        double left_ms = (until - now) / 1e6;
+        float a = left_ms < 500 ? (float)(left_ms / 500) : 1.0f;
+        const char *text = ui_text((UiTextId)id);
+        ImDrawList *dl = ImGui::GetForegroundDrawList();
+        ImFont *font = ImGui::GetFont();
+        float size = ImGui::GetFontSize() * 1.25f, pad = 10 * scale;
+        ImVec2 sz = font->CalcTextSizeA(size, FLT_MAX, 0, text);
+        ImVec2 p((t->width - sz.x) / 2 - pad, 48 * scale);   // under the top edge, between the hearts and the corner
+        ImVec2 q(p.x + sz.x + 2 * pad, p.y + sz.y + 2 * pad);
+        dl->AddRectFilled(p, q, IM_COL32(0, 0, 0, (int)(160 * a)), 6 * scale);
+        dl->AddText(font, size, ImVec2(p.x + pad, p.y + pad), IM_COL32(255, 255, 255, (int)(240 * a)), text);
+        return;
+    }
+    if (g_ach_toast_left <= 0.0f || g_open.load(std::memory_order_relaxed)) return;
+    if (!cfg_bool("TOTK_ACHIEVEMENTS")) {
+        g_ach_toast_left = 0.0f;
+        return;
+    }
+    float elapsed = kAchToastDuration - g_ach_toast_left;
+    float a_in = elapsed < 0.25f ? elapsed / 0.25f : 1.0f;
+    float a_out = g_ach_toast_left < 0.6f ? g_ach_toast_left / 0.6f : 1.0f;
+    float a = fminf(a_in, a_out);
+    float slide = (1.0f - a_in) * -14.0f * scale;
+    g_ach_toast_left -= fminf(ImGui::GetIO().DeltaTime, 0.1f);
+
     ImDrawList *dl = ImGui::GetForegroundDrawList();
     ImFont *font = ImGui::GetFont();
-    float size = ImGui::GetFontSize() * 1.25f, pad = 10 * scale;
-    ImVec2 sz = font->CalcTextSizeA(size, FLT_MAX, 0, text);
-    ImVec2 p((t->width - sz.x) / 2 - pad, 48 * scale);   // under the top edge, between the hearts and the corner
-    ImVec2 q(p.x + sz.x + 2 * pad, p.y + sz.y + 2 * pad);
-    dl->AddRectFilled(p, q, IM_COL32(0, 0, 0, (int)(160 * a)), 6 * scale);
-    dl->AddText(font, size, ImVec2(p.x + pad, p.y + pad), IM_COL32(255, 255, 255, (int)(240 * a)), text);
+    float fs = ImGui::GetFontSize();
+    const char *hdr = menu_text(UI_ACH_UNLOCKED);
+    ImVec2 hsz = font->CalcTextSizeA(fs * 0.86f, FLT_MAX, 0, hdr);
+    ImVec2 tsz = font->CalcTextSizeA(fs * 1.12f, FLT_MAX, 0, g_ach_toast_title);
+    float icon_r = 21 * scale;
+    float pad_x = 16 * scale, pad_y = 12 * scale, gap = 14 * scale;
+    float text_w = fmaxf(hsz.x, tsz.x);
+    float w = pad_x + icon_r * 2 + gap + text_w + pad_x + 8 * scale;
+    float h = fmaxf(icon_r * 2 + pad_y * 2, hsz.y + tsz.y + 4 * scale + pad_y * 2);
+    ImVec2 p(((float)t->width - w) * 0.5f, 36 * scale + slide);
+    ImVec2 q(p.x + w, p.y + h);
+    dl->AddRectFilled(p, q, IM_COL32(18, 17, 16, (int)(242 * a)), 9 * scale);
+    dl->AddRect(p, q, IM_COL32(220, 184, 108, (int)((g_ach_toast_ach.is_major ? 245 : 205) * a)), 9 * scale, 0,
+                g_ach_toast_ach.is_major ? 1.8f : 1.3f);
+    ach_icon_draw(dl, ImVec2(p.x + pad_x + icon_r, p.y + h * 0.5f), icon_r, &g_ach_toast_ach, a);
+    float tx = p.x + pad_x + icon_r * 2 + gap;
+    float ty = p.y + (h - (hsz.y + tsz.y + 3 * scale)) * 0.5f;
+    dl->AddText(font, fs * 0.86f, ImVec2(tx, ty), IM_COL32(226, 192, 116, (int)(255 * a)), hdr);
+    dl->AddText(font, fs * 1.12f, ImVec2(tx, ty + hsz.y + 3 * scale), IM_COL32(246, 242, 232, (int)(255 * a)),
+                g_ach_toast_title);
 }
 
 // Only the first check can raise a notification. Read the free pointer without taking focus from the game.
@@ -1836,7 +1931,7 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
     if (open || u.phase != updates::Available) notice_left = 0;
     if (g_installing.load()) {
         if (u.phase == updates::Failed) g_installing.store(false);
-        if (u.phase == updates::Ready && !fs_save_busy()) gfx_window_request_close();
+        if (u.phase == updates::Ready && !menu_save_busy()) gfx_window_request_close();
     }
     if (g_test.at && !g_test.opened && frame >= g_test.at) {
         g_test.opened = frame;
@@ -1850,7 +1945,7 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
     if (!open) {
         // closed: the last change goes to totk.ini now, and the folders it needs start being made
         if (g_save_pending) g_save_pending = opt_save_tick(1) | folders_tick(true);
-        if (!g_perf_mode && !toast_live() && notice_left <= 0) {
+        if (!g_perf_mode && !toast_live() && !achievement_toast_live() && notice_left <= 0) {
             return 0;
         }
     }
@@ -1932,6 +2027,17 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
         } else {
             g_test.page = next;
             g_tab_request = g_test.page;
+        }
+    }
+    if (!*shot && g_ach_toast_left > 0.0f && (kAchToastDuration - g_ach_toast_left) >= 0.5f &&
+        cfg_bool("TOTK_ACH_DEMO")) {
+        static bool demo_shot_taken = false;
+        const char *dir = cfg_get("TOTK_MENU_TEST_DIR");
+        if (!demo_shot_taken && dir && *dir) {
+            static char demo_path[512];
+            snprintf(demo_path, sizeof demo_path, "%s/ach-toast-live.png", dir);
+            *shot = demo_path;
+            demo_shot_taken = true;
         }
     }
     return ImGui::GetDrawData()->TotalVtxCount > 0;

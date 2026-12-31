@@ -6,6 +6,7 @@ A new file starts from totk.ini.example, whose lines are all commented defaults.
 missing). Choosing auto removes every active language override and keeps the locale setting.
 Other lines, comments and line order stay as they are.
 """
+import codecs
 import os
 import re
 from io import StringIO
@@ -80,11 +81,24 @@ def get_language(text):
     return None
 
 
+def is_utf16(raw):
+    """Whether an editor saved the file as UTF-16 ("Unicode"). The game finds no setting in it; write() makes it UTF-8."""
+    return raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE))
+
+
+def decode(raw):
+    """The text of an INI file. The game reads bytes, so a comment or path that is not UTF-8 (a file saved as ANSI) hides
+    no setting from it: those bytes become surrogates here, and write() puts the same bytes back."""
+    if is_utf16(raw):
+        return raw.decode('utf-16', errors='replace')
+    return raw.decode('utf-8-sig', errors='surrogateescape')
+
+
 def read_language(dest, *, automatic=False):
     """Read an override, or auto when requested and a readable INI has no active override."""
     try:
-        text = (Path(dest) / 'totk.ini').read_text(encoding='utf-8-sig')
-    except (OSError, UnicodeDecodeError):
+        text = decode((Path(dest) / 'totk.ini').read_bytes())
+    except OSError:
         return None
     value = get_language(text)
     return "auto" if automatic and value is None else canonical_language(value)
@@ -107,10 +121,10 @@ def write(dest, lang, example=None):
     else:
         raw = b''
     bom = b'\xef\xbb\xbf' if raw.startswith(b'\xef\xbb\xbf') else b''
-    text = raw.decode('utf-8-sig')
-    if existing and lang != 'auto' and get_language(text) == canonical_language(lang):
+    text = decode(raw)
+    if existing and not is_utf16(raw) and lang != 'auto' and get_language(text) == canonical_language(lang):
         return path
-    new = bom + set_language(text, lang).encode('utf-8')
+    new = bom + set_language(text, lang).encode('utf-8', errors='surrogateescape')
     if existing and new == raw:
         return path
     # Stage beside the destination without claiming another writer's totk.ini.tmp.

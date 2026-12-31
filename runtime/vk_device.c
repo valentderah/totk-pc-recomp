@@ -8,8 +8,10 @@
 
 #include "cfg.h"
 #include "host.h"
+#include "loadwin.h"
 #include "memx.h"
 #include "nvn_api.h"
+#include "ui_text.h"
 #include "vk.h"
 #include "vk_present_features.h"
 #include "platform/platform.h"
@@ -240,6 +242,34 @@ static int name_has(const char *s, const char *sub) {
     return 0;
 }
 
+// The GPUs of Qualcomm's qcdx8380 Windows driver, the X1-85 and the X1-45: Vulkan's device ID is the hardware ID of the
+// driver's INF, ACPI\VEN_QCOM&DEV_0C36 and DEV_0D17, as text. 31.0.121.0 is the first of it that runs the game well:
+// 117.0 and older lose the depth write state across a pipeline bind, and 105.0 can hang the display. Vulkan reports a
+// number of its own that goes up with the Windows one (112.0: 0.827.0, 117.0: 0.834.0, 121.0: 0.840.0, 128.0: 0.843.0,
+// 133.1: 0.851.0, 178.0: 0.893.0). Before a device is made on an older one, the player gets a warning
+// (TOTK_ADRENO_DRIVER_WARNING=0 leaves only the log line).
+// 0.840.0 is the first Vulkan driverVersion that runs the game well. Compare only the major and minor fields: the
+// variant bits of driverVersion are driver-specific, so a raw comparison against one encoding warns on every driver
+// whose variant differs.
+static int adreno_driver_too_old(uint32_t driver_version) {
+    uint32_t major = VK_API_VERSION_MAJOR(driver_version), minor = VK_API_VERSION_MINOR(driver_version);
+    return major == 0 && minor < 840;
+}
+
+static void warn_adreno_driver(void) {
+    const VkPhysicalDeviceProperties *p = &g_vk.props;
+    if (p->vendorID != 0x5143 || (p->deviceID != 0x36334330u && p->deviceID != 0x37314430u) ||
+        !adreno_driver_too_old(p->driverVersion))
+        return;
+    VkPhysicalDeviceDriverProperties d = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+    VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &d};
+    vkGetPhysicalDeviceProperties2(g_vk.phys, &p2);
+    if (d.driverID != VK_DRIVER_ID_QUALCOMM_PROPRIETARY) return;   // Mesa's Turnip numbers its versions differently
+    rt_log("vk: warning: the driver of this %s (Vulkan driver 0.%u.%u) is older than 31.0.121.0 (0.840.0): wrong pictures "
+           "and display hangs are possible", p->deviceName, p->driverVersion >> 12 & 0x3ff, p->driverVersion & 0xfff);
+    if (cfg_bool("TOTK_ADRENO_DRIVER_WARNING")) lw_warn(menu_text(UI_LW_OLD_ADRENO_DRIVER));
+}
+
 // First discrete GPU with Vulkan 1.3, the required extensions and a graphics+present queue; TOTK_GPU_INDEX (index) or
 // TOTK_GPU_NAME (case-insensitive part of the name) overrides.
 static int pick_device(void) {
@@ -284,12 +314,14 @@ static int pick_device(void) {
     g_vk.device_index = best;
     free(pd);
     vkGetPhysicalDeviceProperties(g_vk.phys, &g_vk.props);
+    warn_adreno_driver();   // before anything runs on it
     vkGetPhysicalDeviceMemoryProperties(g_vk.phys, &g_vk.mem_props);
     uint32_t nq = 0;
     vkGetPhysicalDeviceQueueFamilyProperties(g_vk.phys, &nq, NULL);
     VkQueueFamilyProperties *qp = calloc(nq ? nq : 1, sizeof *qp);
     vkGetPhysicalDeviceQueueFamilyProperties(g_vk.phys, &nq, qp);
     g_vk.gfx_family = find_gfx_family(g_vk.phys, qp, nq);
+    g_vk.has_sparse_queue = (qp[g_vk.gfx_family].queueFlags & VK_QUEUE_SPARSE_BINDING_BIT) != 0;
     g_vk.xfer_family = g_vk.gfx_family;
     for (uint32_t i = 0; i < nq; i++)   // a family that does transfer only (async DMA engine)
         if ((qp[i].queueFlags & VK_QUEUE_TRANSFER_BIT) && !(qp[i].queueFlags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT))) {
@@ -479,6 +511,11 @@ static int create_device(void) {
     // Vulkan 1.3 requires the feature, and the chain goes to vkCreateDevice as the driver filled it, so it is enabled
     // wherever reported; vk_pipeline.c spirv_demote emits OpDemoteToHelperInvocation only when it is.
     vk_caps.demote = c->f13.shaderDemoteToHelperInvocation;
+    vk_caps.sparse_buf = g_vk.has_sparse_queue && c->f2.features.sparseBinding && c->f2.features.sparseResidencyBuffer;
+    rt_log("vk: sparse buffer mirrors: %s (queue %d, binding %d, residency %d)",
+           vk_caps.sparse_buf ? "available" : "unavailable", g_vk.has_sparse_queue,
+           (int)c->f2.features.sparseBinding, (int)c->f2.features.sparseResidencyBuffer);
+    vk_mem_sparse_configure();
     rt_log("vk: GPU address map for device faults: %s",
            has_abr && c->abr.reportAddressBinding ? "on (VK_EXT_device_address_binding_report, TOTK_ADDR_REPORT=1)"
            : !ab_want ? "off (TOTK_ADDR_REPORT=1 turns it on; it slows recording on some drivers)"
@@ -598,7 +635,9 @@ static void destroy_all(void) {
     if (g_vk.device) vk_deswz_release();
     if (g_vk.device) vk_crumbs_release();
     if (g_vk.device) vk_exec_null_attach_release();
+    if (g_vk.device) vk_fbs_release();
     if (g_vk.timeline) vkDestroySemaphore(g_vk.device, g_vk.timeline, NULL);
+    vk_mem_sparse_release();
     vk_headroom_stop();
     if (g_vk.vma) vmaDestroyAllocator(g_vk.vma);
     if (g_vk.device) vkDestroyDevice(g_vk.device, NULL);

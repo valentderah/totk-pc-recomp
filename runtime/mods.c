@@ -282,6 +282,18 @@ static const char *stale_reason(const char *key, const char *content, char *out,
     return NULL;
 }
 
+// A built plugin and a code patch each take one set. A full table says nothing about what the build refused.
+static int add_set(ModInfo *m, const char *leaf, uint32_t key, const char *over) {
+    if (m->nsets >= MOD_MAX_SETS) {
+        rt_log("mods: %s: cannot add %s: more than %d patch sets in one mod", m->name, leaf, MOD_MAX_SETS);
+        return 0;
+    }
+    m->sets[m->nsets++] = key;
+    size_t at = strlen(m->overrides);
+    if (*over) snprintf(m->overrides + at, sizeof m->overrides - at, "%s%s", at ? "," : "", over);
+    return 1;
+}
+
 // One exefs/subsdk* file of m: a built plugin joins its patch sets, a refused one is code it cannot run, one the build
 // lacks (or whose start differed from the build) waits for the rebuild.
 static void plugin_file(ModInfo *m, const char *leaf) {
@@ -306,21 +318,23 @@ static void plugin_file(ModInfo *m, const char *leaf) {
         m->pending_key = (m->pending_key ^ fnv(content, 8)) * 0x01000193u;
         return;
     }
-    if (!strcmp(kind, "plugin") && m->nsets < (int)(sizeof m->sets / sizeof *m->sets) &&
-        m->nplugins < (int)(sizeof m->plugin_keys / sizeof *m->plugin_keys)) {
+    if (!strcmp(kind, "plugin")) {
         uint32_t k = (uint32_t)strtoul(key, NULL, 16);
-        m->sets[m->nsets++] = k;
+        if (!add_set(m, leaf, k, over)) {
+            code_unrun(m, leaf);
+            return;
+        }
         m->plugin_keys[m->nplugins] = k;
         m->plugin_contents[m->nplugins++] = (uint32_t)strtoul(content, NULL, 16);
         const char *hooks = strstr(note, ", ");
         m->plugin_hooks += hooks ? atoi(hooks + 2) : 0;
-        size_t at = strlen(m->overrides);
-        if (*over) snprintf(m->overrides + at, sizeof m->overrides - at, "%s%s", at ? "," : "", over);
     } else {
         code_unrun(m, leaf);
-        if (!m->plugin_note[0]) snprintf(m->plugin_note, sizeof m->plugin_note, "%s", note);
+        if (*note && !m->plugin_note[0]) {
+            snprintf(m->plugin_file, sizeof m->plugin_file, "%s", leaf);
+            snprintf(m->plugin_note, sizeof m->plugin_note, "%s", note);
+        }
     }
-    if (!m->plugin_file[0]) snprintf(m->plugin_file, sizeof m->plugin_file, "%s", leaf);
 }
 
 typedef struct {
@@ -350,10 +364,14 @@ static int exefs_file_cb(const char *leaf, int kind, uint64_t size, void *ctx) {
     if (ips) {
         for_main = same_build(leaf, strlen(leaf) - 4);
     } else {
-        char *id = NULL;   // after "@nsobid-" at the start of a line
-        for (char *p = data; !id && p && data + n - p > 8;) {
-            if (!memcmp(p, "@nsobid-", 8)) id = p + 8;
-            p = memchr(p, '\n', (size_t)(data + n - p));
+        // After "@nsobid-" at the start of a line. As in tools/exefs_patches.py parse_pchtxt, blanks may come before
+        // it, and before the first line the UTF-8 byte order mark some editors save.
+        char *id = NULL, *p = data, *end = data + n;
+        if (n >= 3 && !memcmp(p, "\xEF\xBB\xBF", 3)) p += 3;
+        while (!id && p) {
+            while (p < end && (*p == ' ' || *p == '\t')) p++;
+            if (end - p > 8 && !memcmp(p, "@nsobid-", 8)) id = p + 8;
+            p = memchr(p, '\n', (size_t)(end - p));
             if (p) p++;
         }
         size_t len = 0;
@@ -378,10 +396,13 @@ static int exefs_file_cb(const char *leaf, int kind, uint64_t size, void *ctx) {
         if (!m->unsupported) snprintf(m->note, sizeof m->note, "%s: %s", leaf, note);
         m->unsupported++;
         w->unsupported = 1;
-    } else if (!strcmp(kind_s, "code") && m->nsets < (int)(sizeof m->sets / sizeof *m->sets)) {
-        m->sets[m->nsets++] = (uint32_t)strtoul(key, NULL, 16);
-        size_t k = strlen(m->overrides);
-        if (*over) snprintf(m->overrides + k, sizeof m->overrides - k, "%s%s", k ? "," : "", over);
+    } else if (!strcmp(kind_s, "code")) {
+        if (!add_set(m, leaf, (uint32_t)strtoul(key, NULL, 16), over)) {
+            if (!m->unsupported) snprintf(m->note, sizeof m->note, "%s", leaf);
+            m->unsupported++;
+            w->unsupported = 1;
+            return 1;   // this file's data writes stay out with its code
+        }
     } else if (!strcmp(kind_s, "data") && m->ndata < (int)(sizeof m->data / sizeof *m->data)) {
         m->data[m->ndata++] = (uint32_t)strtoul(key, NULL, 16);
     } else if (!strcmp(kind_s, "other")) {

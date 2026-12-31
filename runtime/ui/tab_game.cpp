@@ -1,7 +1,8 @@
 // Game tab: Language & System, Port Features (Quick Save, Exit to Desktop, Free Camera, Gameplay Tweaks),
-// Profiles & Updates.
+// Profiles & Updates, Companion apps.
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "imgui.h"
@@ -13,17 +14,17 @@
 
 extern "C" {
 #include "cfg.h"
-#include "fs.h"
 #include "input.h"
 #include "input_map.h"
 #include "save_profiles.h"
 #include "ui_text.h"
 extern const int rt_game_version;
 int playtime_get(uint64_t *total_s, uint64_t *session_s);
+int control_status(void);   // control.c
 }
 
 static const char *const kGameKeys[] = {
-    "LANG", "MENU_LANG", "OPERATION_MODE", "ASSUME_FOCUS", "DISCORD_RPC",
+    "LANG", "MENU_LANG", "OPERATION_MODE", "ASSUME_FOCUS", "DISCORD_RPC", "CONTROL",
     "QUICKSAVE", "QUICKSAVE_KEY", "QUICKLOAD_KEY", "EXIT_BUTTONS",
     "FREECAM_PATCH", "FREECAM_PAD", "FREECAM_KEY",
     "GAMEPLAY_TWEAKS_ENABLED", "GAMEPLAY_ULTRAHAND_ROTATE", "GAMEPLAY_ULTRAHAND_C_AXIS",
@@ -64,8 +65,9 @@ static void row_quicksave_keys(void) {
 }
 
 static void rows_freecam(void) {
-    UiTextId why = rt_game_version != 143 ? UI_MENU_FREECAM_PAD_V143 : UI_MENU_FREECAM_OFF_NOTE;
-    if (rt_game_version != 143) opt_disable_next(UI_MENU_FREECAM_PAD_V143);
+    const bool supported = rt_game_version == 110 || rt_game_version == 143;
+    UiTextId why = !supported ? UI_MENU_FREECAM_PAD_V143 : UI_MENU_FREECAM_OFF_NOTE;
+    if (!supported) opt_disable_next(UI_MENU_FREECAM_PAD_V143);
     opt_toggle("TOTK_FREECAM_PATCH", UI_MENU_FREECAM, UI_MENU_FREECAM_DESC);
     if (!cfg_bool("TOTK_FREECAM_PATCH") && !opt_filter_active() && !opt_count_only()) return;
     opt_indent(1);
@@ -81,10 +83,10 @@ static void rows_freecam(void) {
         names[i] = shown[i];
     }
     names[N - 1] = menu_text(UI_MENU_OFF);
-    if (!freecam_available() && menu_mode() == MENU_IN_GAME) opt_disable_next(why);
+    if (!supported || (!freecam_available() && menu_mode() == MENU_IN_GAME)) opt_disable_next(why);
     opt_choice_list("TOTK_FREECAM_PAD", UI_MENU_FREECAM_PAD, combos, names, N, UI_MENU_FREECAM_PAD_DESC);
     static char note[64];
-    const char *knote = (freecam_available() || menu_mode() == MENU_CONFIG)
+    const char *knote = (supported && (freecam_available() || menu_mode() == MENU_CONFIG))
                             ? (menu_key_taken_note("TOTK_FREECAM_KEY", note, sizeof note) ? note : nullptr)
                             : menu_text(why);
     binds_key_row("TOTK_FREECAM_KEY", UI_MENU_FREECAM_KEY, UI_MENU_FREECAM_KEY_DESC, knote);
@@ -131,7 +133,7 @@ static void update_card(const updates::State &u, float scale) {
     if (opt_filter_active() || opt_count_only() || u.phase == updates::Idle) return;
     bool available = u.phase == updates::Available;
     bool busy = u.phase == updates::Downloading || u.phase == updates::Ready;
-    bool saving = available && fs_save_busy();
+    bool saving = available && menu_save_busy();
     char details[5120];
     if (available)
         snprintf(details, sizeof details, "%s\n\n%s%s%s", menu_text(UI_MENU_UPDATE_WARNING),
@@ -197,6 +199,25 @@ static void update_card(const updates::State &u, float scale) {
     opt_custom_item("##updates", details);
 }
 
+// The control socket (control.c): Off, or On with its port (7777 when none is set). The change applies at once; the note
+// under the value says whether the socket thread got the port.
+static void row_control(void) {
+    const char *set = cfg_value("TOTK_CONTROL");
+    char *end;
+    long p = strtol(set, &end, 10);
+    bool on = *set && !*end && p >= 1 && p <= 65535;
+    static char port[8], on_name[64];
+    snprintf(port, sizeof port, "%ld", on ? p : 7777L);
+    snprintf(on_name, sizeof on_name, menu_text(UI_MENU_CONTROL_ON), port);
+    const char *vals[] = {"0", port}, *names[] = {menu_text(UI_MENU_OFF), on_name};
+    int st = control_status();
+    const char *note = !on ? nullptr
+                       : st == p ? menu_text(UI_MENU_CONTROL_LISTENING)
+                       : st == -p ? menu_text(UI_MENU_CONTROL_BUSY)
+                                  : nullptr;   // the socket thread has not looked yet
+    opt_choice_list("TOTK_CONTROL", UI_MENU_CONTROL, vals, names, 2, UI_MENU_CONTROL_DESC, on ? 1 : 0, note);
+}
+
 void tab_game_rows(float scale, const updates::State &u) {
     // 1. Language & System
     opt_group(UI_MENU_GROUP_SYSTEM);
@@ -241,4 +262,8 @@ void tab_game_rows(float scale, const updates::State &u) {
         if (has_playtime) row_play_time();
         if (has_update) update_card(u, scale);
     }
+
+    // 4. Companion apps
+    opt_group(UI_MENU_GROUP_COMPANION);
+    row_control();
 }

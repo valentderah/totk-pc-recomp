@@ -150,6 +150,56 @@ int gfx_window_monitor_size(int *w, int *h) {
     return 1;
 }
 
+enum { MAX_CACHED_MONITORS = 16 };
+static PlatMutex g_monitors_lock = PLAT_MUTEX_INIT;
+static int g_monitor_count;
+static char g_monitor_labels[MAX_CACHED_MONITORS][128];
+
+static void monitors_cache_update(void) {
+    int count = 0, secondary = 0, max_num = 0;
+    char labels[MAX_CACHED_MONITORS][128];
+    memset(labels, 0, sizeof labels);
+    SDL_DisplayID primary = SDL_GetPrimaryDisplay();
+    SDL_DisplayID *ids = SDL_GetDisplays(&count);
+    for (int i = 0; ids && i < count; i++) {
+        int number = wsys_monitor_number(ids[i] == primary, &secondary);
+        if (number <= 0) continue;
+        if (number > max_num) max_num = number;
+        if (number > MAX_CACHED_MONITORS) continue;
+        const char *name = SDL_GetDisplayName(ids[i]);
+        SDL_Rect b = {0};
+        if (name && *name) snprintf(labels[number - 1], sizeof labels[number - 1], "%d: %s", number, name);
+        else if (SDL_GetDisplayBounds(ids[i], &b))
+            snprintf(labels[number - 1], sizeof labels[number - 1], "%d (%dx%d)", number, b.w, b.h);
+        else snprintf(labels[number - 1], sizeof labels[number - 1], "%d", number);
+    }
+    SDL_free(ids);
+    plat_mutex_lock(&g_monitors_lock);
+    g_monitor_count = max_num;
+    memcpy(g_monitor_labels, labels, sizeof g_monitor_labels);
+    plat_mutex_unlock(&g_monitors_lock);
+}
+
+int gfx_window_monitor_count(void) {
+    plat_mutex_lock(&g_monitors_lock);
+    int n = g_monitor_count;
+    plat_mutex_unlock(&g_monitors_lock);
+    return n;
+}
+
+int gfx_window_monitor_label(int number, char *buf, size_t cap) {
+    if (number <= 0 || !buf || !cap) return 0;
+    buf[0] = '\0';
+    int found = 0;
+    plat_mutex_lock(&g_monitors_lock);
+    if (number <= g_monitor_count && number <= MAX_CACHED_MONITORS && g_monitor_labels[number - 1][0]) {
+        snprintf(buf, cap, "%s", g_monitor_labels[number - 1]);
+        found = 1;
+    }
+    plat_mutex_unlock(&g_monitors_lock);
+    return found;
+}
+
 static void density_update(void) {
     float d = SDL_GetWindowPixelDensity(g_win);
     __atomic_store_n(&g_density_milli, (int32_t)((d > 0 ? d : 1) * 1000 + 0.5f), __ATOMIC_RELAXED);
@@ -168,6 +218,11 @@ static void handle(const SDL_Event *e) {
         return;
     }
     if (e->type == g_ev_base + EV_CLOSE) gfx_window_closed();
+    if (e->type == SDL_EVENT_DISPLAY_ADDED || e->type == SDL_EVENT_DISPLAY_REMOVED ||
+        e->type == SDL_EVENT_DISPLAY_MOVED) {
+        monitors_cache_update();
+        return;
+    }
     if (!g_win) return;
     if (swkbd_sdl_event(e)) return;
     input_sdl_event(e);
@@ -190,6 +245,7 @@ static void handle(const SDL_Event *e) {
     case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
     case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
     case SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED:
+        monitors_cache_update();
         density_update();
         refresh_rate_update();
         gfx_window_mark_dirty();
@@ -221,6 +277,7 @@ static void window_main(void *arg) {
         g_ev_base = SDL_RegisterEvents(EV_COUNT);
         rt_log("gfx: SDL %d.%d.%d, video driver %s", SDL_VERSIONNUM_MAJOR(SDL_GetVersion()),
                SDL_VERSIONNUM_MINOR(SDL_GetVersion()), SDL_VERSIONNUM_MICRO(SDL_GetVersion()), SDL_GetCurrentVideoDriver());
+        monitors_cache_update();
     }
     plat_event_set(&g_video_ready);
     if (!g_video_ok) return;
@@ -272,19 +329,70 @@ int gfx_window_vk_presentable(VkInstance inst, VkPhysicalDevice pd, uint32_t fam
 // ---- gfx_wsys.h
 static int open_ok;
 
+static SDL_DisplayID startup_monitor(void) {
+    int wanted = cfg_int("TOTK_STARTUP_MONITOR"), count = 0, secondary = 0;
+    if (wanted <= 0) return 0;
+    SDL_DisplayID primary = SDL_GetPrimaryDisplay(), chosen = 0;
+    SDL_DisplayID *ids = SDL_GetDisplays(&count);
+    for (int i = 0; ids && i < count; i++) {
+        int number = wsys_monitor_number(ids[i] == primary, &secondary);
+        const char *name = SDL_GetDisplayName(ids[i]);
+        rt_log("gfx: monitor %d: %s", number, name ? name : "unknown");
+        if (number == wanted) chosen = ids[i];
+    }
+    SDL_free(ids);
+    if (!chosen) rt_log("gfx: startup_monitor %d unavailable, using desktop placement", wanted);
+    return chosen;
+}
+
 static void open_window(void *arg) {
     (void)arg;
     int w, h;
     gfx_cfg_window_size(&w, &h);
-    g_win = SDL_CreateWindow("TotK Recomp", w, h, SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    SDL_DisplayID display = startup_monitor();
+    SDL_WindowFlags flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+    if (display) {
+        SDL_Rect work;
+        int width = w, height = h;
+        if (SDL_GetDisplayUsableBounds(display, &work)) wsys_fit_client(work.w, work.h, &width, &height);
+        SDL_PropertiesID props = SDL_CreateProperties();
+        int pos = SDL_WINDOWPOS_CENTERED_DISPLAY(display);
+        if (props && SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, "TotK Recomp") &&
+            SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER, flags) &&
+            SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, width) &&
+            SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, height) &&
+            SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER, pos) &&
+            SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, pos))
+            g_win = SDL_CreateWindowWithProperties(props);
+        if (props) SDL_DestroyProperties(props);
+        if (!g_win) {
+            rt_log("gfx: monitor placement failed (%s), using desktop placement", SDL_GetError());
+            display = 0;
+        }
+    }
+    if (!g_win) g_win = SDL_CreateWindow("TotK Recomp", w, h, flags);
     if (!g_win) {
         rt_log("gfx: SDL_CreateWindow failed (%s)", SDL_GetError());
         return;
     }
-    set_pixel_size(w, h);   // w x h were window units; the setting is in pixels
+    SDL_Rect work;
+    if (display && SDL_GetDisplayUsableBounds(display, &work)) {
+        SDL_SyncWindow(g_win);
+        int top = 0, left = 0, bottom = 0, right = 0;
+        SDL_GetWindowBordersSize(g_win, &top, &left, &bottom, &right);
+        float scale = SDL_GetWindowDisplayScale(g_win);
+        if (!(scale > 0)) scale = 1;
+        int width = (int)(w / scale + 0.5f), height = (int)(h / scale + 0.5f);
+        wsys_fit_client(work.w - left - right, work.h - top - bottom, &width, &height);
+        SDL_SetWindowSize(g_win, width, height);
+        SDL_SetWindowPosition(g_win, work.x + left + (work.w - left - right - width) / 2,
+                             work.y + top + (work.h - top - bottom - height) / 2);
+        SDL_SyncWindow(g_win);
+    } else set_pixel_size(w, h);
     density_update();
     note_applied();
     refresh_rate_update();
+    monitors_cache_update();
     if (cfg_get("TOTK_BACKGROUND_WINDOW")) rt_log("gfx: TOTK_BACKGROUND_WINDOW has no effect with SDL windows");
     if (gfx_cfg_fullscreen()) SDL_SetWindowFullscreen(g_win, true);
     SDL_SyncWindow(g_win);

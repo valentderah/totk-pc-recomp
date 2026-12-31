@@ -172,6 +172,10 @@ Every guest thread is a host thread. TotK assumes Horizon's scheduler: three app
   that computes last frame's position from last frame's blocks (the game writes them into two copies that take turns;
   the uniform snapshot keeps both) and writes the difference into the motion image. `TOTK_MV_CHECK` measures the
   vectors against the picture, `TOTK_DLAA_TIMES` times the passes on the GPU. `fxaa` switches the game's own FXAA pass.
+  With a scene smaller than the output the game tonemaps into a scratch target of the scene's size, draws an FXAA from
+  it back into the light target, and then scales that to the output, which is where DLSS or FSR runs. The FXAA would
+  take the fine detail before the upscaler sees it, so on such a frame it is drawn with a copy shader
+  (`shaders/fxaa_copy.frag`) unless `upscaler_fxaa = 1`; `fxaa = 0` does the same with or without an upscaler.
 - AMD FSR (`scene_upscaler = fsr3` or `fsr4`). The same frame, jitter and motion vectors (with the per-object pass)
   go to AMD's FSR instead of DLSS: `vk_dlaa.c` `evaluate` calls `fsr_evaluate` where it would call NGX, and everything
   around it is shared, including the texture bias (AMD's log2(scene / output) - 1), `fsr_sharpness` (FSR's own RCAS in

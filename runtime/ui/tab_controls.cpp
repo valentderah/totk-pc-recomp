@@ -17,11 +17,13 @@ extern "C" {
 }
 
 static const char *const kControlKeys[] = {
-    "PAD_LAYOUT", "PROMPTS", "PERF_OVERLAY_PAD",
+    "PAD_LAYOUT", "PROMPTS",
+    "MENU_KEY", "MENU_ESC", "MENU_PAD", "PERF_OVERLAY_KEY", "PERF_OVERLAY_PAD",
     "MOTION", "GYRO_CALIBRATION", "GYRO_AUTO_BIAS",
+    "GYRO_BIAS_X", "GYRO_BIAS_Y", "GYRO_BIAS_Z", "GYRO_BIAS_PAD",
     "RUMBLE_STRENGTH", "RUMBLE_CURVE", "RUMBLE_TRIGGERS",
     "STICK_DEADZONE", "LSTICK_DEADZONE", "RSTICK_DEADZONE", "STICK_SENS",
-    "MOUSE_MODE", "MOUSE_SENS", "COLOR_PRESET_KEY", "MENU_CURSOR", "MAP_CLICK", "DIALOGUE_CLICK", "POINTER_IMAGE",
+    "MOUSE_MODE", "MOUSE_SENS", "MOUSE_AIM_SCALE", "MOUSE_STRIP_VERTICAL", "COLOR_PRESET_KEY", "MENU_CURSOR", "MAP_CLICK", "DIALOGUE_CLICK", "POINTER_IMAGE",
     "TOGGLE_ZL", "WALK_KEY", "WALK_SCALE",
 };
 
@@ -48,7 +50,7 @@ static const char *pad_layout_note(void) {
 
 static const char *prompts_note(bool *restart) {
     *restart = false;
-    if (menu_mode() == MENU_CONFIG) return nullptr;
+    if (menu_mode() == MENU_CONFIG || romfs_prompts_live_loaded()) return nullptr;
     const char *layout = cfg_value("TOTK_PAD_LAYOUT"), *used = romfs_prompts();
     int pick = input_prompts_pick(cfg_get("TOTK_PROMPTS"), layout);
     if (pick == PROMPTS_AUTO) pick = romfs_prompts_pick();
@@ -68,12 +70,51 @@ static const char *prompts_note(bool *restart) {
     }
 }
 
+static int combo_index(const char *val, const char *const *values, int n, const char *def_alias) {
+    if (!*val || !strcasecmp(val, "default") || (def_alias && !strcasecmp(val, def_alias))) return 0;
+    if (!strcasecmp(val, "home")) val = "guide";
+    for (int i = 1; i < n; i++)
+        if (!strcasecmp(val, values[i])) return i;
+    return -1;
+}
+
+static void row_menu_pad(void) {
+    static const char *const values[] = {"default", "guide", "default,guide", "lstick+rstick", "l+r+start", "none"};
+    static char def_lbl[96], both_lbl[144], sticks_lbl[96], lrs_lbl[128];
+    snprintf(def_lbl, sizeof def_lbl, "%s + %s", binds_pad_label(PAD_BACK), binds_pad_label(PAD_START));
+    snprintf(both_lbl, sizeof both_lbl, "%s, %s", def_lbl, menu_text(UI_MENU_PAD_GUIDE));
+    snprintf(sticks_lbl, sizeof sticks_lbl, "%s + %s", binds_pad_label(PAD_LSTICK), binds_pad_label(PAD_RSTICK));
+    snprintf(lrs_lbl, sizeof lrs_lbl, "%s + %s + %s", binds_pad_label(PAD_L), binds_pad_label(PAD_R),
+             binds_pad_label(PAD_START));
+    const char *names[] = {def_lbl, menu_text(UI_MENU_PAD_GUIDE), both_lbl, sticks_lbl, lrs_lbl,
+                           menu_text(UI_MENU_OFF)};
+    int cur = combo_index(cfg_value("TOTK_MENU_PAD"), values, 6, "back+start");
+    opt_choice_list("TOTK_MENU_PAD", UI_MENU_MENU_PAD, values, names, 6, UI_MENU_MENU_PAD_DESC, cur);
+}
+
 static void row_overlay_pad(void) {
-    static const char *const values[] = {"default", "none"};
-    const char *names[] = {menu_text(UI_MENU_PERF_OVERLAY_PAD_DEFAULT), menu_text(UI_MENU_OFF)};
-    int cur = cfg_perf_overlay_pad_enabled() ? 0 : 1;
-    opt_choice_list("TOTK_PERF_OVERLAY_PAD", UI_MENU_PERF_OVERLAY_PAD, values, names, 2,
+    static const char *const values[] = {"default", "back+start", "guide", "l+r+lstick", "none"};
+    static char def_lbl[96], menu_lbl[96], lrl_lbl[128];
+    snprintf(def_lbl, sizeof def_lbl, "%s + %s", binds_pad_label(PAD_LSTICK), binds_pad_label(PAD_RSTICK));
+    snprintf(menu_lbl, sizeof menu_lbl, "%s + %s", binds_pad_label(PAD_BACK), binds_pad_label(PAD_START));
+    snprintf(lrl_lbl, sizeof lrl_lbl, "%s + %s + %s", binds_pad_label(PAD_L), binds_pad_label(PAD_R),
+             binds_pad_label(PAD_LSTICK));
+    const char *names[] = {def_lbl, menu_lbl, menu_text(UI_MENU_PAD_GUIDE), lrl_lbl, menu_text(UI_MENU_OFF)};
+    int cur = combo_index(cfg_value("TOTK_PERF_OVERLAY_PAD"), values, 5, "lstick+rstick");
+    opt_choice_list("TOTK_PERF_OVERLAY_PAD", UI_MENU_PERF_OVERLAY_PAD, values, names, 5,
                     UI_MENU_PERF_OVERLAY_PAD_DESC, cur);
+}
+
+static void rows_shortcuts(void) {
+    static char note[2][64];
+    opt_group(UI_MENU_GROUP_SHORTCUTS);
+    binds_keys_row("TOTK_MENU_KEY", UI_MENU_MENU_KEY, UI_MENU_MENU_KEY_DESC,
+                   menu_key_taken_note("TOTK_MENU_KEY", note[0], sizeof note[0]) ? note[0] : nullptr);
+    opt_toggle("TOTK_MENU_ESC", UI_MENU_MENU_ESC, UI_MENU_MENU_ESC_DESC);
+    row_menu_pad();
+    binds_keys_row("TOTK_PERF_OVERLAY_KEY", UI_MENU_PERF_OVERLAY_KEY, UI_MENU_PERF_OVERLAY_KEY_DESC,
+                   menu_key_taken_note("TOTK_PERF_OVERLAY_KEY", note[1], sizeof note[1]) ? note[1] : nullptr);
+    row_overlay_pad();
 }
 
 static void row_walk_key(void) {
@@ -98,7 +139,6 @@ void tab_controls_rows(float scale) {
     menu_folders_retry("##prompts_prepare", ROMFS_NEED_PROMPTS | ROMFS_NEED_SHAPED_PROMPTS);
     if (restart && opt_button("##restart", UI_MENU_RESTART, UI_MENU_RESTART_DESC))
         menu_open_restart_popup(false);
-    row_overlay_pad();
     opt_toggle("TOTK_MOTION", UI_MENU_MOTION, UI_MENU_MOTION_DESC);
     if (cfg_bool("TOTK_MOTION") || opt_filter_active() || opt_count_only()) {
         opt_indent(1);
@@ -142,6 +182,8 @@ void tab_controls_rows(float scale) {
     static const UiTextId mouse_modes[] = {UI_MENU_MOUSE_STICK, UI_MENU_MOUSE_DIRECT};
     opt_choice("TOTK_MOUSE_MODE", UI_MENU_MOUSE_MODE, mouse_modes, 2, UI_MENU_MOUSE_MODE_DESC);
     opt_slider("TOTK_MOUSE_SENS", UI_MENU_MOUSE_SENS, 0, 10, UI_MENU_MOUSE_SENS_DESC, 0.1f, "%.1f");
+    opt_slider("TOTK_MOUSE_AIM_SCALE", UI_MENU_MOUSE_AIM_SCALE, 0.1f, 3.0f, UI_MENU_MOUSE_AIM_SCALE_DESC, 0.05f, "%.2f");
+    opt_toggle("TOTK_MOUSE_STRIP_VERTICAL", UI_MENU_MOUSE_STRIP_VERTICAL, UI_MENU_MOUSE_STRIP_VERTICAL_DESC);
     opt_toggle("TOTK_MENU_CURSOR", UI_MENU_MENU_CURSOR, UI_MENU_MENU_CURSOR_DESC);
     opt_toggle("TOTK_MAP_CLICK", UI_MENU_MAP_CLICK, UI_MENU_MAP_CLICK_DESC);
     opt_toggle("TOTK_DIALOGUE_CLICK", UI_MENU_DIALOGUE_CLICK, UI_MENU_DIALOGUE_CLICK_DESC);
@@ -155,6 +197,9 @@ void tab_controls_rows(float scale) {
     opt_slider("TOTK_WALK_SCALE", UI_MENU_WALK_SCALE, 0.2f, 0.9f, UI_MENU_WALK_SCALE_DESC, 0.01f, "%.2f");
     opt_indent(0);
 
-    // 3. Button Remapping
+    // 3. Shortcuts
+    rows_shortcuts();
+
+    // 4. Button Remapping
     binds_rows(scale);
 }

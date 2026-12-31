@@ -40,6 +40,7 @@ typedef struct { uint64_t lo, hi; } FlushRange;
 #define MASK_SLOTS 4                   // change-mask slots of a mirrored pool (PoolRec.kbuf)
 
 typedef struct PoolRec {
+    uint64_t id;                       // unique nonzero id assigned at vk_pool_init
     const pool_t *key;
     int kind;
     uint32_t flags;
@@ -80,6 +81,8 @@ typedef struct PoolRec {
     // submission of each granule's first use.
     uint64_t *gmap;
     uint32_t *gsub;
+    uint32_t *spages;                  // sparse mirror: 0 unbound, else ((slab_idx+1)<<16)|page_idx (64 KiB pages)
+    uint8_t sparse;                    // mbuf uses VK_BUFFER_CREATE_SPARSE_{BINDING,RESIDENCY}_BIT
     uint32_t ngran, gleft;
     uint64_t gbytes;
     FlushRange fl[FLUSH_RANGES + 1];   // flush_lock: nvnMemoryPoolFlushMappedRange pages not copied yet (flush_add)
@@ -118,6 +121,7 @@ static PlatMutex pool_lock = PLAT_MUTEX_INIT;
 // Bumped under pool_lock (exclusive) by every change to the index or a page table: vk_mem_resolve's per-thread hits
 // stay valid while it is unchanged.
 static uint64_t pool_gen = 1;
+static uint64_t next_pool_id;
 // TOTK_DRAWPLAN_CHECK=1 (vk_exec_draw.c drawplan_check): counts of vk_mem_resolve over the run.
 static int rc_check_on(void) {
     static int on = -1;
@@ -303,8 +307,145 @@ static PoolRec *phys_find(const pool_t *key) {
     return NULL;
 }
 
+static int mirror_sparse;
+static PlatMutex sparse_lock = PLAT_MUTEX_INIT;
+#define SPARSE_SLAB_PAGES 256u   // 256 * 64 KiB = 16 MiB per slab
+#define SPARSE_SLAB_BYTES ((VkDeviceSize)SPARSE_SLAB_PAGES << 16)
+static VkDeviceMemory *sp_slabs;
+static int sp_nslabs, sp_cslabs;
+static uint32_t sp_mem_type = UINT32_MAX;
+static uint32_t *sp_free;   // encoded ((slab_idx+1)<<16)|page_idx
+static int sp_nfree, sp_cfree;
+static int64_t sp_bound_pages, sp_virtual_bytes;
+typedef struct { VkBuffer buf; VkDeviceSize off, size; VkDeviceMemory mem; VkDeviceSize mem_off; } SparseBind;
+static SparseBind *sp_binds;
+static int sp_nbinds, sp_cbinds;
+static int sp_pending;
+static VkSemaphore sp_sem;
+static uint64_t sp_val;
+
+static void sp_drop_buf_and_free(VkBuffer buf, uint32_t *spages, uint32_t ngran) {
+    plat_mutex_lock(&sparse_lock);
+    int k = 0;
+    for (int i = 0; i < sp_nbinds; i++)
+        if (sp_binds[i].buf != buf) sp_binds[k++] = sp_binds[i];
+    sp_nbinds = k;
+    if (!sp_nbinds) __atomic_store_n(&sp_pending, 0, __ATOMIC_RELEASE);
+    for (uint32_t g = 0; spages && g < ngran; g++) {
+        uint32_t enc = spages[g];
+        if (!enc) continue;
+        if (sp_nfree == sp_cfree) {
+            sp_cfree = sp_cfree ? sp_cfree * 2 : 256;
+            sp_free = realloc(sp_free, (size_t)sp_cfree * sizeof *sp_free);
+        }
+        sp_free[sp_nfree++] = enc;
+        sp_bound_pages--;
+        spages[g] = 0;
+    }
+    plat_mutex_unlock(&sparse_lock);
+}
+
+int vk_mem_sparse_pending(void) { return __atomic_load_n(&sp_pending, __ATOMIC_ACQUIRE); }
+
+// mirror_touch appends binds in touch order, so one buffer's pages can be interleaved with another
+// buffer's. Sort by buffer (then offset) so the flush's consecutive-run grouping below emits one
+// VkSparseBufferMemoryBindInfo per buffer. Compare integer keys since handles can be opaque pointers.
+static int sp_bind_cmp(const void *a, const void *b) {
+    const SparseBind *x = a, *y = b;
+    if (x->buf != y->buf) return (uint64_t)x->buf < (uint64_t)y->buf ? -1 : 1;
+    if (x->off != y->off) return x->off < y->off ? -1 : 1;
+    return 0;
+}
+
+int vk_mem_sparse_flush(VkSemaphore *out_sem, uint64_t *out_val) {
+    if (!vk_mem_sparse_pending()) return 0;
+    VkCtx *c = vk_ctx();
+    plat_mutex_lock(&sparse_lock);
+    int n = sp_nbinds;
+    if (!n) {
+        __atomic_store_n(&sp_pending, 0, __ATOMIC_RELEASE);
+        plat_mutex_unlock(&sparse_lock);
+        return 0;
+    }
+    if (!sp_sem) {
+        VkSemaphoreTypeCreateInfo st = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
+                                        .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE, .initialValue = 0};
+        VkSemaphoreCreateInfo sci = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = &st};
+        if (vkCreateSemaphore(c->device, &sci, NULL, &sp_sem) != VK_SUCCESS)
+            rt_fatal("vk: cannot create sparse-bind timeline semaphore");
+    }
+    uint64_t sig_val = ++sp_val;
+    VkSemaphore sem = sp_sem;
+    SparseBind *list = malloc((size_t)n * sizeof *list);
+    if (!list) rt_fatal("vk: out of memory (sparse binds)");
+    memcpy(list, sp_binds, (size_t)n * sizeof *list);
+    sp_nbinds = 0;
+    __atomic_store_n(&sp_pending, 0, __ATOMIC_RELEASE);
+    plat_mutex_unlock(&sparse_lock);
+
+    if (n > 1) qsort(list, (size_t)n, sizeof *list, sp_bind_cmp);
+    VkSparseMemoryBind *mb = calloc((size_t)n, sizeof *mb);
+    VkSparseBufferMemoryBindInfo *bi = calloc((size_t)n, sizeof *bi);
+    if (!mb || !bi) rt_fatal("vk: out of memory (sparse bind info)");
+    int nbi = 0;
+    for (int i = 0; i < n; ) {
+        VkBuffer buf = list[i].buf;
+        int start = i;
+        while (i < n && list[i].buf == buf) {
+            mb[i] = (VkSparseMemoryBind){.resourceOffset = list[i].off, .size = list[i].size,
+                                         .memory = list[i].mem, .memoryOffset = list[i].mem_off};
+            i++;
+        }
+        bi[nbi++] = (VkSparseBufferMemoryBindInfo){.buffer = buf, .bindCount = (uint32_t)(i - start),
+                                                   .pBinds = &mb[start]};
+    }
+    // Signal sp_sem so the following vkQueueSubmit2 waits for sparse page bindings to finish on the GPU.
+    VkTimelineSemaphoreSubmitInfo tsi = {.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
+                                         .signalSemaphoreValueCount = 1, .pSignalSemaphoreValues = &sig_val};
+    VkBindSparseInfo bsi = {.sType = VK_STRUCTURE_TYPE_BIND_SPARSE_INFO, .pNext = &tsi,
+                            .bufferBindCount = (uint32_t)nbi, .pBufferBinds = bi,
+                            .signalSemaphoreCount = 1, .pSignalSemaphores = &sem};
+    vk_queue_lock();
+    VkResult r = vkQueueBindSparse(c->gfx_queue, 1, &bsi, VK_NULL_HANDLE);
+    vk_queue_unlock();
+    free(mb), free(bi), free(list);
+    if (r != VK_SUCCESS) {
+        vk_device_fault_report(r);
+        rt_fatal("vk: vkQueueBindSparse failed (%d)", (int)r);
+    }
+    *out_sem = sem;
+    *out_val = sig_val;
+    return 1;
+}
+
+void vk_mem_sparse_release(void) {
+    VkCtx *c = vk_ctx();
+    plat_mutex_lock(&sparse_lock);
+    if (c && sp_sem) vkDestroySemaphore(c->device, sp_sem, NULL);
+    sp_sem = VK_NULL_HANDLE;
+    sp_val = 0;
+    for (int i = 0; c && i < sp_nslabs; i++)
+        if (sp_slabs[i]) vkFreeMemory(c->device, sp_slabs[i], NULL);
+    free(sp_slabs), free(sp_free), free(sp_binds);
+    sp_slabs = NULL, sp_free = NULL, sp_binds = NULL;
+    sp_nslabs = sp_cslabs = sp_nfree = sp_cfree = sp_nbinds = sp_cbinds = 0;
+    sp_bound_pages = sp_virtual_bytes = 0;
+    sp_mem_type = UINT32_MAX;
+    __atomic_store_n(&sp_pending, 0, __ATOMIC_RELEASE);
+    plat_mutex_unlock(&sparse_lock);
+}
+
 static void destroy_rec(VkCtx *c, PoolRec *r) {
-    if (r->mbuf) vmaDestroyBuffer(c->vma, r->mbuf, r->malloc_);
+    if (r->sparse) {
+        sp_drop_buf_and_free(r->mbuf, r->spages, r->ngran);
+        if (r->mbuf) vkDestroyBuffer(c->device, r->mbuf, NULL);
+        free(r->spages), r->spages = NULL;
+        plat_mutex_lock(&sparse_lock);
+        sp_virtual_bytes -= (int64_t)(r->import_hi - r->import_lo);
+        plat_mutex_unlock(&sparse_lock);
+    } else if (r->mbuf) {
+        vmaDestroyBuffer(c->vma, r->mbuf, r->malloc_);
+    }
     if (r->kbuf) vmaDestroyBuffer(c->vma, r->kbuf, r->kalloc);
     if (r->salloc) vmaDestroyBuffer(c->vma, r->buf, r->salloc), r->buf = VK_NULL_HANDLE;
     if (r->buf) vkDestroyBuffer(c->device, r->buf, NULL);
@@ -330,6 +471,7 @@ int vk_pool_init(pool_t *p) {
     if (!p->size) return 1;
     PoolRec *r = calloc(1, sizeof *r);
     if (!r) rt_fatal("vk: out of memory for a pool record");
+    r->id = __atomic_add_fetch(&next_pool_id, 1, __ATOMIC_RELAXED);
     r->key = p;
     r->flags = p->flags;
     r->lo = (uintptr_t)p->mem;
@@ -2526,6 +2668,14 @@ int vk_mem_census_on;   // vk.h: the TOTK_TRACE=perf dirty census runs (mirror_m
 static int mirror_verify;
 static int mirror_lazy;                // TOTK_MIRROR_LAZY: 0 whole-range mirrors, 1 lazy granules, 2 count only
 static int mirror_poison;              // TOTK_MIRROR_LAZY=poison: lazy, new mirrors filled with MIRROR_POISON first
+
+void vk_mem_sparse_configure(void) {
+    mirror_sparse = vk_mirror_on && rt_knob("MIRROR_SPARSE", "0") && vk_caps.sparse_buf;
+    if (mirror_sparse) {
+        mirror_lazy = 1;
+        rt_log("mem: sparse VRAM mirrors on (TOTK_MIRROR_SPARSE=1, 64 KiB pages, 16 MiB slabs)");
+    }
+}
 static PoolRec **pois;                 // mirror_lock: new mirrors the next prologue fills (mirror_poison)
 static int npois, cpois, pois_seal;
 static volatile int64_t m_gran_live, m_gran_run, m_mirror_run, m_gran_missed;   // granule bytes kept: live, over the run;
@@ -2977,6 +3127,81 @@ static int mirror_fits(const VkCtx *c, const MirrorRoom *m, uint64_t n, uint64_t
 }
 
 // Replay thread, mirror_lock: the pool's mirror on its first buffer use, or from mirror_retry_pass.
+static int sp_alloc_page(uint32_t mem_bits, uint32_t *out_enc, VkDeviceMemory *out_mem, VkDeviceSize *out_off) {
+    VkCtx *c = vk_ctx();
+    plat_mutex_lock(&sparse_lock);
+    if (!sp_nfree) {
+        if (sp_mem_type == UINT32_MAX) {
+            uint32_t best = UINT32_MAX;
+            for (uint32_t i = 0; i < c->mem_props.memoryTypeCount; i++) {
+                if (!(mem_bits & (1u << i))) continue;
+                VkMemoryPropertyFlags f = c->mem_props.memoryTypes[i].propertyFlags;
+                if ((f & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) && !(f & VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD)) {
+                    best = i;
+                    break;
+                }
+            }
+            if (best == UINT32_MAX)
+                for (uint32_t i = 0; i < c->mem_props.memoryTypeCount; i++)
+                    if ((mem_bits & (1u << i)) &&
+                        (c->mem_props.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
+                        best = i;
+                        break;
+                    }
+            if (best == UINT32_MAX) {
+                plat_mutex_unlock(&sparse_lock);
+                return 0;
+            }
+            sp_mem_type = best;
+        }
+        uint32_t mt = sp_mem_type;
+        plat_mutex_unlock(&sparse_lock);
+        // Check VRAM/system budget before allocating a new 16 MiB slab; on budget miss disable sparse for new pools
+        // and still attempt one direct allocation so already-sparse pools can back touched granules.
+        MirrorRoom room;
+        mirror_room(&room, SPARSE_SLAB_BYTES);
+        if (!mirror_fits(c, &room, SPARSE_SLAB_BYTES, 0, 0, NULL, 0, NULL, NULL)) {
+            static int logged_budget;
+            if (!logged_budget) {
+                logged_budget = 1;
+                rt_log("mem: sparse VRAM mirror slab limit reached; disabling sparse mirrors for new pools");
+            }
+            __atomic_store_n(&mirror_sparse, 0, __ATOMIC_RELEASE);
+        }
+        VkDeviceMemory mem = VK_NULL_HANDLE;
+        VkMemoryAllocateInfo mai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+                                    .allocationSize = SPARSE_SLAB_BYTES, .memoryTypeIndex = mt};
+        if (vkAllocateMemory(c->device, &mai, NULL, &mem) != VK_SUCCESS)
+            return 0;
+        plat_mutex_lock(&sparse_lock);
+        if (sp_nfree) {
+            vkFreeMemory(c->device, mem, NULL);   // another thread added a slab meanwhile
+        } else {
+            if (sp_nslabs == sp_cslabs) {
+                sp_cslabs = sp_cslabs ? sp_cslabs * 2 : 8;
+                sp_slabs = realloc(sp_slabs, (size_t)sp_cslabs * sizeof *sp_slabs);
+            }
+            int si = sp_nslabs++;
+            sp_slabs[si] = mem;
+            if (sp_nfree + (int)SPARSE_SLAB_PAGES > sp_cfree) {
+                sp_cfree = sp_nfree + (int)SPARSE_SLAB_PAGES + 256;
+                sp_free = realloc(sp_free, (size_t)sp_cfree * sizeof *sp_free);
+            }
+            for (int p = (int)SPARSE_SLAB_PAGES - 1; p >= 0; p--)
+                sp_free[sp_nfree++] = ((uint32_t)(si + 1) << 16) | (uint32_t)p;
+        }
+    }
+    uint32_t enc = sp_free[--sp_nfree];
+    int si = (int)(enc >> 16) - 1;
+    uint32_t pi = enc & 0xffffu;
+    sp_bound_pages++;
+    *out_enc = enc;
+    *out_mem = sp_slabs[si];
+    *out_off = (VkDeviceSize)pi << 16;
+    plat_mutex_unlock(&sparse_lock);
+    return 1;
+}
+
 static void mirror_create(PoolRec *r) {
     VkCtx *c = vk_ctx();
     uint64_t n = r->import_hi - r->import_lo;
@@ -3003,7 +3228,16 @@ static void mirror_create(PoolRec *r) {
     char why[256];
     VkBuffer trial_b = VK_NULL_HANDLE;
     VmaAllocation trial_a = NULL;
-    if (!mirror_fits(c, &room, n, 0, 1, why, sizeof why, &trial_b, &trial_a)) return refuse(r, MR_BUDGET, why);
+    int try_sparse = __atomic_load_n(&mirror_sparse, __ATOMIC_ACQUIRE) && n >= (256u << 10);
+    if (try_sparse) {
+        plat_mutex_lock(&sparse_lock);
+        int need_slab = sp_nfree == 0;
+        plat_mutex_unlock(&sparse_lock);
+        if (need_slab && !mirror_fits(c, &room, SPARSE_SLAB_BYTES, 0, 0, why, sizeof why, NULL, NULL))
+            try_sparse = 0;
+    }
+    if (!try_sparse && !mirror_fits(c, &room, n, 0, 1, why, sizeof why, &trial_b, &trial_a))
+        return refuse(r, MR_BUDGET, why);
     gen_lock_x();
     mrep.sync_queries += snap_regions(r0, r1, mepoch);
     int untracked = 0;
@@ -3014,9 +3248,35 @@ static void mirror_create(PoolRec *r) {
         if (trial_b != VK_NULL_HANDLE) vmaDestroyBuffer(c->vma, trial_b, trial_a);
         return refuse(r, MR_UNTRACKED, "its range is not write-watched");
     }
-    if (trial_b != VK_NULL_HANDLE) {
+    if (try_sparse) {
+        VkDeviceSize gran = 1ull << GRAN_SHIFT;
+        VkDeviceSize ssize = (n + gran - 1) & ~(gran - 1);
+        VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+                                 .flags = VK_BUFFER_CREATE_SPARSE_BINDING_BIT | VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT,
+                                 .size = ssize, .usage = pool_usage(c), .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
+        VkBuffer sb = VK_NULL_HANDLE;
+        if (vkCreateBuffer(c->device, &bi, NULL, &sb) == VK_SUCCESS) {
+            VkMemoryRequirements req;
+            vkGetBufferMemoryRequirements(c->device, sb, &req);
+            if (req.alignment <= gran) {
+                r->mbuf = sb, r->malloc_ = NULL, r->sparse = 1;
+                r->ngran = (uint32_t)((n + gran - 1) >> GRAN_SHIFT);
+                r->spages = calloc(r->ngran, sizeof *r->spages);
+                if (!r->spages) rt_fatal("vk: out of memory (sparse mirror pages)");
+                plat_mutex_lock(&sparse_lock);
+                sp_virtual_bytes += (int64_t)n;
+                plat_mutex_unlock(&sparse_lock);
+            } else {
+                vkDestroyBuffer(c->device, sb, NULL);
+                try_sparse = 0;
+            }
+        } else {
+            try_sparse = 0;
+        }
+    }
+    if (!r->sparse && trial_b != VK_NULL_HANDLE) {
         r->mbuf = trial_b, r->malloc_ = trial_a;
-    } else {
+    } else if (!r->sparse) {
         VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = n, .usage = pool_usage(c),
                                  .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
         VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE,
@@ -3160,6 +3420,31 @@ static void mirror_touch(PoolRec *r, uint64_t off, uint64_t n) {
         uint64_t bit = 1ull << (g & 63);
         if (r->gmap[g >> 6] & bit) continue;
         uint64_t a = g << GRAN_SHIFT, b = a + (1ull << GRAN_SHIFT) < lim ? a + (1ull << GRAN_SHIFT) : lim;
+        if (r->sparse && !r->spages[g]) {
+            VkMemoryRequirements req;
+            vkGetBufferMemoryRequirements(vk_ctx()->device, r->mbuf, &req);
+            uint32_t enc = 0;
+            VkDeviceMemory smem = VK_NULL_HANDLE;
+            VkDeviceSize soff = 0;
+            if (!sp_alloc_page(req.memoryTypeBits, &enc, &smem, &soff)) {
+                static int logged_oom;
+                if (!logged_oom) {
+                    logged_oom = 1;
+                    rt_log("mem: out of memory allocating sparse mirror page; disabling sparse mirrors and leaving granule unbound");
+                }
+                __atomic_store_n(&mirror_sparse, 0, __ATOMIC_RELEASE);
+                continue;
+            }
+            r->spages[g] = enc;
+            plat_mutex_lock(&sparse_lock);
+            if (sp_nbinds == sp_cbinds) {
+                sp_cbinds = sp_cbinds ? sp_cbinds * 2 : 128;
+                sp_binds = realloc(sp_binds, (size_t)sp_cbinds * sizeof *sp_binds);
+            }
+            sp_binds[sp_nbinds++] = (SparseBind){r->mbuf, a, 1ull << GRAN_SHIFT, smem, soff};
+            __atomic_store_n(&sp_pending, 1, __ATOMIC_RELEASE);
+            plat_mutex_unlock(&sparse_lock);
+        }
         if (mirror_lazy == 1) range_add(&pend, &npend, &cpend, pend_seal, r, a, b - a), mrep.first_bytes += b - a;
         if (r->gsub) __atomic_store_n(&r->gsub[g], msub ? msub : 1, __ATOMIC_RELAXED);
         __atomic_store_n(&r->gmap[g >> 6], r->gmap[g >> 6] | bit, __ATOMIC_RELEASE);
@@ -3269,6 +3554,16 @@ uint32_t vk_mem_geometry_source(void *pool, VkBuffer buf, uint64_t off, uint64_t
         addr < r->import_lo || addr - r->import_lo != off || addr >= r->import_hi || size > r->import_hi - addr ||
         !gran_all(r, off, size)) return 0;
     return r->mk_sub;
+}
+
+// Host-readable geometry source for feedback_split: allows POOL_IMPORT in mirror, import, and non-shadowed shadow modes,
+// while rejecting POOL_PHYS, POOL_VIRT, shadowed pools, and any pool written back or written by the GPU.
+// Returns the pool's unique nonzero id, or 0 if not eligible.
+uint64_t vk_mem_host_source(void *pool, uint64_t addr, uint64_t size) {
+    const PoolRec *r = pool;
+    return r && r->kind == POOL_IMPORT && !r->smap && !r->wb_sub &&
+           !__atomic_load_n(&r->gpu_written, __ATOMIC_RELAXED) &&
+           addr >= r->import_lo && addr < r->import_hi && size <= r->import_hi - addr ? r->id : 0;
 }
 
 void vk_mem_pick(VkMemSpan *sp, uint64_t n) {
@@ -3725,7 +4020,7 @@ static void gpu_writes(const PoolRec *r, uint64_t off, uint64_t size) {
 static void gpu_wrote(const VkMemSpan *sp, uint64_t size, int shader) {
     PoolRec *r = sp->pool;
     if (r && size) {
-        if (vk_ctx()->feedback_bounds) __atomic_store_n(&r->gpu_written, 1, __ATOMIC_RELAXED);
+        if (!__atomic_load_n(&r->gpu_written, __ATOMIC_RELAXED)) __atomic_store_n(&r->gpu_written, 1, __ATOMIC_RELAXED);
         gpu_writes(r, sp->offset, size);
     }
     if (!r || !size) return;
@@ -4660,6 +4955,10 @@ static void mirror_log(uint64_t frame) {
     if (mirror_lazy)
         vn = snprintf(ver, sizeof ver, "; granules kept %.1f of %.1f MiB live, %.1f of %.1f MiB over the run",
                       m_gran_live / M, m_live_bytes / M, m_gran_run / M, m_mirror_run / M);
+    if (mirror_sparse || sp_nslabs)
+        vn += snprintf(ver + vn, sizeof ver - (size_t)vn,
+                       "; sparse: %d slabs (%.1f MiB alloc), bound %.1f of %.1f MiB virtual",
+                       sp_nslabs, sp_nslabs * 16.0, sp_bound_pages / 16.0, sp_virtual_bytes / M);
     if (mirror_verify)
         snprintf(ver + vn, sizeof ver - (size_t)vn,
                  "; verify: pages compared %lld, skipped %lld (written since, or a granule not kept yet), mismatches %lld",
@@ -4819,6 +5118,13 @@ static void free_staging(VkCtx *c, Batch *b) {
     b->nstg = 0;
 }
 
+static void upload_check(VkResult r, const char *operation) {
+    if (r != VK_SUCCESS) {
+        vk_device_fault_report(r);
+        rt_fatal("vk: upload %s failed (%d)", operation, (int)r);
+    }
+}
+
 // Batches complete in submission order (one queue): retire from the front while their fences are signalled.
 static void retire(VkCtx *c, int wait_all) {
     int k = 0;
@@ -4826,9 +5132,14 @@ static void retire(VkCtx *c, int wait_all) {
         Batch *b = &inflight[k];
         if (wait_all) {
             uint64_t p0 = perf_begin();
-            vkWaitForFences(c->device, 1, &b->fence, VK_TRUE, UINT64_MAX);
+            VkResult r = vkWaitForFences(c->device, 1, &b->fence, VK_TRUE, UINT64_MAX);
             perf_end(PERF_FENCE, p0);
-        } else if (vkGetFenceStatus(c->device, b->fence) != VK_SUCCESS) break;
+            upload_check(r, "fence wait");
+        } else {
+            VkResult r = vkGetFenceStatus(c->device, b->fence);
+            if (r == VK_NOT_READY) break;
+            upload_check(r, "fence status");
+        }
         free_staging(c, b);
         done_seq = b->seq;
         if (nspare == cap_spare) grow((void **)&spare, &cap_spare, sizeof *spare);
@@ -4857,7 +5168,7 @@ static void dead_destroy(VkCtx *c, const Dead *d, uint64_t tl) {
 static void collect_locked(VkCtx *c) {
     retire(c, 0);
     uint64_t tl = 0;
-    if (c->timeline) vkGetSemaphoreCounterValue(c->device, c->timeline, &tl);
+    if (c->timeline) upload_check(vkGetSemaphoreCounterValue(c->device, c->timeline, &tl), "timeline query");
     int k = 0;
     for (int i = 0; i < ndead; i++) {
         Dead *d = &dead[i];
@@ -4888,8 +5199,8 @@ VkCommandBuffer vk_upload_begin(void) {
     if (nspare) {
         Batch s = spare[--nspare];
         open_b.cb = s.cb, open_b.fence = s.fence, open_b.stg = s.stg, open_b.cap = s.cap;
-        vkResetCommandBuffer(open_b.cb, 0);
-        vkResetFences(c->device, 1, &open_b.fence);
+        upload_check(vkResetCommandBuffer(open_b.cb, 0), "command buffer reset");
+        upload_check(vkResetFences(c->device, 1, &open_b.fence), "fence reset");
     } else {
         VkCommandBufferAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = cmd_pool,
                                           .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1};
@@ -4900,7 +5211,7 @@ VkCommandBuffer vk_upload_begin(void) {
     }
     VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
                                    .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
-    vkBeginCommandBuffer(open_b.cb, &bi);
+    upload_check(vkBeginCommandBuffer(open_b.cb, &bi), "command buffer begin");
     open_b.seq = ++next_seq;
     vk_crumb(open_b.cb, VK_CRUMB_UPLOAD, open_b.seq);
     open_active = 1;
@@ -5194,17 +5505,23 @@ uint64_t vk_upload_flush(int wait) {
     uint64_t seq = next_seq;
     if (open_active) vk_texture_jobs_wait();
     if (c && open_active) {
-        for (int i = 0; i < open_b.nstg; i++) vmaFlushAllocation(c->vma, open_b.stg[i].alloc, 0, VK_WHOLE_SIZE);
+        for (int i = 0; i < open_b.nstg; i++)
+            upload_check(vmaFlushAllocation(c->vma, open_b.stg[i].alloc, 0, VK_WHOLE_SIZE), "staging flush");
         vk_crumb(open_b.cb, VK_CRUMB_UPLOAD_END, open_b.seq);
-        vkEndCommandBuffer(open_b.cb);
+        upload_check(vkEndCommandBuffer(open_b.cb), "command buffer end");
         VkSubmitInfo si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &open_b.cb};
+        VkResult r;
+        int ms = 0;
         vk_queue_lock();
-        VkResult r = vkQueueSubmit(c->gfx_queue, 1, &si, open_b.fence);
-        vk_queue_unlock();
-        if (r != VK_SUCCESS) {
-            vk_device_fault_report(r);
-            rt_fatal("vk: upload submit failed (%d)", (int)r);
+        for (;;) {
+            r = vkQueueSubmit(c->gfx_queue, 1, &si, open_b.fence);
+            if (!vk_submit_should_retry(r, &ms)) break;
+            vk_queue_unlock();
+            plat_sleep_ms(20);
+            vk_queue_lock();
         }
+        vk_queue_unlock();
+        upload_check(r, "submit");
         if (ninflight == cap_inflight) grow((void **)&inflight, &cap_inflight, sizeof *inflight);
         inflight[ninflight++] = open_b;
         upload_ring[upload_ring_n % UPLOAD_RING].seq = open_b.seq;
@@ -5378,7 +5695,7 @@ int vk_mem_reap(int max) {
     plat_rmutex_lock(&cmd_lock);
     retire(c, 0);
     uint64_t tl = 0;
-    if (c->timeline) vkGetSemaphoreCounterValue(c->device, c->timeline, &tl);
+    if (c->timeline) upload_check(vkGetSemaphoreCounterValue(c->device, c->timeline, &tl), "timeline query");
     if (reap_cap < max) {
         Dead *n = realloc(reap_buf, sizeof *n * (size_t)max);
         if (!n) rt_fatal("vk: out of memory (deferred frees)");
@@ -5428,8 +5745,9 @@ void vk_mem_shutdown(void) {
     if (!c) return;
     vk_upload_flush(1);
     vk_queue_lock();
-    vkDeviceWaitIdle(c->device);
+    VkResult idle = vkDeviceWaitIdle(c->device);
     vk_queue_unlock();
+    upload_check(idle, "shutdown wait");
     merge_release(c);
     vk_texture_shutdown();
     plat_mutex_lock(&reap_lock);   // no completion-thread destroy in flight from here on (vk_mem_reap)

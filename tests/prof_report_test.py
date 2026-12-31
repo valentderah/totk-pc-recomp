@@ -54,8 +54,8 @@ class ProfReportTest(unittest.TestCase):
         run = subprocess.run([sys.executable, str(ROOT / 'tools' / 'prof_report.py'),
                               str(profile), str(self.map)], capture_output=True, text=True)
         self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertIn('60.00%         6  sample_add(int)', run.stdout)
-        self.assertIn('40.00%         4  sample_pair(int, int)', run.stdout)
+        self.assertIn('60.00%           6  sample_add(int)', run.stdout)
+        self.assertIn('40.00%           4  sample_pair(int, int)', run.stdout)
         self.assertIn('100.00%        10  sample_pair(int, int)', run.stdout)
         self.assertNotIn('runtime_helper', run.stdout)
 
