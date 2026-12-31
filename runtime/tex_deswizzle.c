@@ -91,7 +91,7 @@ static int move(const nvn_texdesc *d, unsigned level, unsigned layer, uint8_t *b
 }
 
 int nvn_texels_box(const nvn_texdesc *d, unsigned level, unsigned layer, uint32_t x, uint32_t y, uint32_t z, uint32_t wb,
-                   uint32_t h, void *storage, void *rows, size_t pitch, int to_linear) {
+                   uint32_t h, void *storage, void *rows, size_t pitch, int to_linear, int fast_write) {
     uint8_t *st = storage, *ln = rows;
     if (nvn_tex_is_linear(d)) {
         if (level || layer || z || d->samples > 1 || (d->target != 0 && d->target != 1 && d->target != 7)) return -1;
@@ -109,6 +109,27 @@ int nvn_texels_box(const nvn_texdesc *d, unsigned level, unsigned layer, uint32_
     uint32_t row_bytes, nrows, slices, bpb; uint64_t base; unsigned th, td;
     if (nvn_deswizzle_geom(d, level, layer, &row_bytes, &nrows, &slices, &base, &th, &td, &bpb)) return -1;
     if (x + (uint64_t)wb > row_bytes || y + (uint64_t)h > nrows || z >= slices) return -1;
+    // Full GOBs in a write-back. Finish each 512-byte GOB before moving to the
+    // next block column, so the four stores to each cache line stay together.
+    if (fast_write && !to_linear && !x && !y && wb == row_bytes && !(wb % 64) && !(h % 8) && pitch >= wb) {
+        uint64_t block = 512ull << th << td;
+        for (uint32_t r = 0; r < h; r += 8) {
+            uint8_t *g = st + base + nvn_bl_offset(0, r, z, row_bytes, nrows, th, td);
+            for (uint32_t i = 0; i < wb; i += 64) {
+                for (unsigned half = 0; half < 2; half++) {
+                    for (unsigned j = 0; j < 8; j += 2) {
+                        const uint8_t *src = ln + (r + j) * pitch + i + half * 32;
+                        uint8_t *dst = g + (i / 64) * block + half * 256 + j * 32;
+                        memcpy(dst, src, 16);
+                        memcpy(dst + 16, src + pitch, 16);
+                        memcpy(dst + 32, src + 16, 16);
+                        memcpy(dst + 48, src + pitch + 16, 16);
+                    }
+                }
+            }
+        }
+        return 0;
+    }
     for (uint32_t r = 0; r < h; r++) {
         uint8_t *q = ln + r * pitch;
         for (uint32_t i = 0; i < wb;) {

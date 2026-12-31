@@ -42,7 +42,7 @@ from installer.steps import Fonts, all_steps  # noqa: E402
 from installer.guilogic import (DONE, FAILED, PENDING, RUNNING, SKIPPED, UI_LANGUAGE_LABELS,  # noqa: E402
                                 UI_LANGUAGES, Catalog, Form, Model, Process, amount, default_game_language,
                                 describe_event, fsr_default, parse_line, ui_language_for_langid,
-                                ui_language_for_locale, windows_ui_language)
+                                system_dark_mode, ui_language_for_locale, windows_ui_language)
 
 INSTALLED = ROOT / 'build' / 'install-test'
 FIXTURE = ROOT / 'build' / 'inst-gui' / 'e2e-install'
@@ -56,6 +56,33 @@ def fold(*events):
     for e in events:
         m.apply(e)
     return m
+
+
+class ThemeTest(unittest.TestCase):
+    @unittest.mock.patch.object(sys, 'platform', 'win32')
+    def test_windows_app_preference(self):
+        registry = unittest.mock.MagicMock(REG_DWORD=4)
+        with unittest.mock.patch.dict(sys.modules, winreg=registry):
+            for value, expected in ((0, True), (1, False)):
+                registry.QueryValueEx.return_value = (value, 4)
+                self.assertEqual(system_dark_mode(), expected)
+                self.assertEqual(registry.QueryValueEx.call_args.args[1], 'AppsUseLightTheme')
+            registry.OpenKey.side_effect = FileNotFoundError
+            self.assertFalse(system_dark_mode())
+
+    @unittest.mock.patch.object(sys, 'platform', 'linux')
+    @unittest.mock.patch.dict(os.environ, DBUS_SESSION_BUS_ADDRESS='test')
+    @unittest.mock.patch.object(subprocess, 'check_output')
+    def test_linux_desktop(self, read):
+        for reply, dark in ((b'(<<uint32 1>>,)\n', True), (b'(<uint32 2>,)', False), (b'(<<uint32 0>>,)', False)):
+            read.reset_mock()
+            read.return_value = reply
+            self.assertEqual(system_dark_mode(), dark)
+            self.assertEqual(read.call_count, 1)
+        read.side_effect = [FileNotFoundError, b"'prefer-dark'\n"]
+        self.assertTrue(system_dark_mode())
+        read.side_effect = subprocess.TimeoutExpired('theme', 0.25)
+        self.assertFalse(system_dark_mode())
 
 
 class ParseTest(unittest.TestCase):
@@ -368,6 +395,7 @@ class CatalogTest(unittest.TestCase):
         for loc, lang in (('ru_RU.UTF-8', 'ru'), ('pt_BR.UTF-8', 'pt-BR'), ('pt_PT.UTF-8', 'en'),
                           ('zh_CN.UTF-8', 'zh-Hans'), ('zh_TW.UTF-8', 'zh-Hans'), ('zh_HK', 'zh-Hans'),
                           ('de_AT.UTF-8', 'de'), ('fr_CA', 'fr'), ('ja_JP.UTF-8', 'ja'), ('ko_KR.UTF-8', 'ko'),
+                          ('fr@euro', 'fr'), ('de@euro', 'de'), ('zh@Hans', 'zh-Hans'), ('pt@BR', 'en'),
                           ('pt-Latn-BR', 'pt-BR'),
                           ('PT_latn_br', 'pt-BR'),
                           ('pt_BR.UTF-8', 'pt-BR'),
@@ -578,6 +606,49 @@ class RecentTest(unittest.TestCase):
 
 
 @unittest.skipIf(gui is None, 'no tkinter')
+class SelfUpdateTest(unittest.TestCase):
+    def test_wait_for_game_exit(self):
+        self.assertFalse(gui.game_exited(os.getpid(), 0))
+        with subprocess.Popen([sys.executable, '-c', 'pass']) as child:
+            self.assertTrue(gui.game_exited(child.pid))
+        self.assertTrue(gui.game_exited(child.pid))
+
+    @unittest.mock.patch('installer.gui.App.start_game')
+    @unittest.mock.patch('installer.gui.App.begin')
+    def test_update_target_retry_and_restart(self, begin, start_game):
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / 'Game folder'
+            dest.mkdir()
+            statefile.save(dest, statefile.empty('old'))
+            other = Path(tmp) / 'other'
+            other.mkdir()
+            statefile.save(other, statefile.empty('other'))
+            with unittest.mock.patch.dict(os.environ, {recent.ENV: str(Path(tmp) / 'recent.json')}):
+                recent.save(other, {'firmware': str(other)})
+                gui.fix_tcl_paths()
+                root = gui.tk.Tk()
+                self.addCleanup(root.destroy)
+                app = gui.App(root, 'en', layouts.dev_layout(ROOT), self_update=dest)
+                begin.assert_called_once()
+                command = begin.call_args.args[0]
+                self.assertEqual(command[command.index('--dest') + 1], str(dest))
+                self.assertNotIn('--firmware', command)
+                self.assertNotIn('--dlss', command)
+                self.assertNotIn('--fsr', command)
+                app.model.apply({'type': 'error', 'id': 'check.inputs_needed'})
+                app.process = SimpleNamespace(lines=queue.Queue(), poll=lambda: 1)
+                app.poll()
+                start_game.assert_not_called()
+                self.assertEqual(app.screen, 'form')
+                self.assertEqual(app.form_error.cget('text'), app.cat('check.inputs_needed'))
+                app.model = Model()
+                app.model.result = 'ok'
+                app.process = SimpleNamespace(lines=queue.Queue(), poll=lambda: 0)
+                app.poll()
+                start_game.assert_called_once()
+
+
+@unittest.skipIf(gui is None, 'no tkinter')
 class SmallScreenTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -596,10 +667,45 @@ class SmallScreenTest(unittest.TestCase):
         self.app = gui.App(self.root, 'en', layouts.dev_layout(ROOT))
         self.root.update()
 
+    def test_language_prefill_follows_destination_until_manually_selected(self):
+        app = self.app
+        installed = Path(self.tmp.name) / 'installed'
+        installed.mkdir()
+        statefile.save(installed, statefile.empty('old') | {'lang': 'de'})
+        fresh = Path(self.tmp.name) / 'fresh'
+        app.vars['dest'].set(str(installed))
+        self.assertEqual(app.selected_lang(), 'de')
+        app.vars['dest'].set(str(fresh))
+        self.assertEqual(app.selected_lang(), 'en-US')
+
+        app.lang_box.set(app.lang_label('pt-BR'))
+        app.lang_box.event_generate('<<ComboboxSelected>>')
+        app.vars['dest'].set(str(installed))
+        self.assertEqual(app.selected_lang(), 'pt-BR')
+        app.vars['dest'].set(str(fresh))
+        self.assertEqual(app.selected_lang(), 'pt-BR')
+
     def assert_start_visible(self):
         self.assertLessEqual(self.root.winfo_height(), 700)
         bottom = self.app.start_button.winfo_rooty() + self.app.start_button.winfo_height()
         self.assertLessEqual(bottom, self.root.winfo_rooty() + self.root.winfo_height())
+
+    @unittest.skipUnless(os.name == 'nt' or sys.platform == 'linux', 'Windows or Linux shortcuts')
+    @unittest.mock.patch('installer.shortcuts.create_shortcuts', return_value=[])
+    def test_shortcuts_after_install(self, create):
+        app = self.app
+        self.assertTrue(app.desktop_var.get())
+        for result, desktop in [('failed', True), ('cancelled', True), ('ok', False), ('ok', True)]:
+            create.reset_mock()
+            app.desktop_var.set(desktop)
+            app.model.dest = self.tmp.name
+            app.model.result = result
+            app.process = SimpleNamespace(lines=queue.Queue(), poll=lambda: 0 if result == 'ok' else 1)
+            app.poll()
+            if result == 'ok':
+                create.assert_called_once_with(Path(self.tmp.name), start_menu=True, desktop=desktop)
+            else:
+                create.assert_not_called()
 
     def test_form_fits_a_small_screen_with_large_fonts(self):
         self.assert_start_visible()
@@ -632,16 +738,36 @@ class SmallScreenTest(unittest.TestCase):
         self.app.toggle_details()
         self.root.update()
         canvas = self.app.scroll_areas['form'].canvas
-        for event, params in (('<MouseWheel>', {'delta': -120}), ('<Button-5>', {})):
-            with self.subTest(event=event):
-                canvas.yview_moveto(0)
-                if event == '<Button-5>' and not sys.platform.startswith('linux'):
-                    self.app.scroll_areas['form'].wheel(SimpleNamespace(widget=canvas, num=5, delta=0))
-                else:
-                    canvas.event_generate(event, **params)
-                self.root.update()
-                self.assertGreater(canvas.yview()[0], 0)
-                self.assert_start_visible()
+        canvas.yview_moveto(0)
+        canvas.event_generate('<MouseWheel>', delta=-120)
+        self.root.update()
+        self.assertGreater(canvas.yview()[0], 0)
+        canvas.event_generate('<MouseWheel>', delta=120)
+        self.root.update()
+        self.assertEqual(canvas.yview()[0], 0)
+        self.assert_start_visible()
+
+        if sys.platform.startswith('linux') and gui.tk.TkVersion >= 9:
+            # The old wheel bindings must leave side buttons available to later handlers.
+            seen = []
+            for button in ('<Button-4>', '<Button-5>'):
+                self.root.bind(button, lambda e: seen.append(e.num), add='+')
+                canvas.event_generate(button)
+            self.root.update()
+            self.assertEqual(len(seen), 2)
+            self.assertEqual(canvas.yview()[0], 0)
+        elif sys.platform.startswith('linux'):
+            canvas.event_generate('<Button-5>')
+            self.root.update()
+            self.assertGreater(canvas.yview()[0], 0)
+            canvas.event_generate('<Button-4>')
+            self.root.update()
+            self.assertEqual(canvas.yview()[0], 0)
+        else:
+            self.app.scroll_areas['form'].wheel(SimpleNamespace(widget=canvas, num=5, delta=0))
+            self.root.update()
+            self.assertGreater(canvas.yview()[0], 0)
+        self.assert_start_visible()
 
     def test_content_that_fits_needs_no_scrollbar(self):
         with unittest.mock.patch.object(self.root, 'winfo_screenheight', return_value=2000):
@@ -705,6 +831,14 @@ class PrefillTest(unittest.TestCase):
     def test_same_install_keeps(self):
         gui.App.match_prefill(self.app, self.state('totk-1.4.3.nsp', 10))
         self.assertEqual(self.shown(), {'base': str(self.base), 'update': str(self.update)})
+
+    def test_self_update_rejects_replaced_input(self):
+        self.app.self_update = self.tmp
+        state = self.state(self.update.name, 10)
+        state['inputs']['base']['mtime_ns'] = self.base.stat().st_mtime_ns
+        state['inputs']['update']['mtime_ns'] = self.update.stat().st_mtime_ns - 1
+        gui.App.match_prefill(self.app, state)
+        self.assertEqual(self.shown(), {'base': str(self.base), 'update': ''})
 
     def test_other_install_clears_and_restores(self):
         gui.App.match_prefill(self.app, self.state('totk-1.2.1.nsp', 10))

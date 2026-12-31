@@ -135,6 +135,14 @@ const char *hostfn_name(uint64_t addr) {
     return slots[i].name;
 }
 
+// The crash report's host frames: a frame in a registered host function names the guest call it serves. A linear scan,
+// run only there.
+const char *hostfn_name_of_code(uintptr_t fn) {
+    for (int i = 0; fn && i < nslots; i++)
+        if ((uintptr_t)slots[i].fn == fn) return slots[i].name;
+    return NULL;
+}
+
 __attribute__((noinline, noreturn, cold)) static void bad_entry(Cpu *c) {
     char lr[96];
     rt_fatal("host function call at %#llx: no host function registered there (lr %s)", (unsigned long long)c->pc,

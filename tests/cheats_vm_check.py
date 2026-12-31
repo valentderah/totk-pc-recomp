@@ -101,15 +101,18 @@ def check_python():
 
 HARNESS = r'''
 #include <assert.h>
+#include <stdarg.h>
 #include "cheats.c"
 
 // ---- the rest of the runtime, as far as cheats.c reaches it
 static uint8_t heap[0x1000] __attribute__((aligned(4096)));
 static uint8_t image[0x1000] __attribute__((aligned(4096)));
-const char *cfg_get(const char *name) { (void)name; return NULL; }
+const char *cfg_get(const char *name) {
+    return !strncmp(name, "TOTK_CHEAT_", 11) && strcmp(name, g_cheats[0].info.key) ? "1" : NULL;
+}
 const char *cfg_value(const char *name) { (void)name; return ""; }
 void cfg_set(const char *name, const char *value) { (void)name; (void)value; }
-const RtConfig *rt_config(void) { static RtConfig c; return &c; }
+const RtConfig *rt_config(void) { static RtConfig c = {.exefs = "exefs"}; return &c; }
 const RtGuestLayout *mem_layout(void) { static RtGuestLayout l; l.heap.base = (uintptr_t)heap; return &l; }
 uint32_t mem_query(uint64_t a, RtMemoryInfo *out) {
     memset(out, 0, sizeof *out);
@@ -118,28 +121,60 @@ uint32_t mem_query(uint64_t a, RtMemoryInfo *out) {
     return 0;
 }
 void rt_fatal(const char *fmt, ...) { (void)fmt; abort(); }
-void rt_log(const char *fmt, ...) { (void)fmt; }
+static char log_text[2048];
+void rt_log(const char *fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    size_t n = strlen(log_text);
+    vsnprintf(log_text + n, sizeof log_text - n, fmt, args);
+    va_end(args);
+}
 void prof_write(void) {}
-int ldr_count(void) { return 0; }
-const RtLoaded *ldr_module(int i) { (void)i; return NULL; }
-int rt_patch_set(const char *name) { (void)name; return -1; }
+int ldr_count(void) { return 1; }
+const RtLoaded *ldr_module(int i) { static RtLoaded m; (void)i; return &m; }
+static int nsets, switched[4];   // nsets < 0: the build holds no patch sets
+static char status_text[512];
+int rt_patch_set(const char *name) { (void)name; return status_text[0] ? nsets++ : -1; }
 int rt_patch_enabled(int set) { (void)set; return 0; }
-void rt_patch_switch(int set, int on) { (void)set; (void)on; }
+void rt_patch_switch(int set, int on) { if (set >= 0 && set < 4) switched[set] = on; }
 void input_poll(uint64_t *b, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) { *b = 0, *lx = *ly = *rx = *ry = 0; }
 void mods_scan(void) {}
-int mods_count(void) { return 0; }
-ModInfo *mods_at(int i) { (void)i; return NULL; }
+int mods_count(void) { return 1; }
+ModInfo *mods_at(int i) {
+    static ModInfo m = {.enabled = 1, .problem = MOD_OK, .name = "test", .cheats = "folder"};
+    (void)i;
+    return &m;
+}
 int mods_exefs_pending(uint32_t *key) { (void)key; return 0; }
 int ldr_plugins_gone(uint32_t *key) { (void)key; return 0; }
-int plat_exe_path(char *out, size_t cap) { (void)out; (void)cap; return 0; }
-PlatFile *plat_file_open(const char *path) { (void)path; return NULL; }
+int plat_exe_path(char *out, size_t cap) { snprintf(out, cap, "game/totk"); return 1; }
+PlatFile *plat_file_open(const char *path) { (void)path; return (PlatFile *)image; }
 void plat_file_close(PlatFile *f) { (void)f; }
-int64_t plat_file_pread(PlatFile *f, void *buf, uint32_t n, uint64_t off) { (void)f; (void)buf; (void)n; (void)off; return -1; }
-uint8_t *plat_file_read(const char *path, uint64_t *size) { (void)path; (void)size; return NULL; }
+int64_t plat_file_pread(PlatFile *f, void *buf, uint32_t n, uint64_t off) {
+    (void)f; (void)off;
+    assert(n >= 4);
+    memset(buf, 0, n);
+    memcpy(buf, "NSO0", 4);
+    return n;
+}
+uint8_t *plat_file_read(const char *path, uint64_t *size) {
+    if (strstr(path, "cheats.status") && status_text[0]) {
+        *size = strlen(status_text);
+        return (uint8_t *)strdup(status_text);
+    }
+    if (!strstr(path, g_file)) return NULL;
+    const char *text = "[Same]\n40000000 00000000 00000001\n[Same]\n40000000 00000000 00000002\n"
+                       "[Group]\n[Broken]\nFFFFFFFF\n{Master}\n40000000 00000000 00000003\n";
+    *size = strlen(text);
+    return (uint8_t *)strdup(text);
+}
 int plat_file_write(const char *path, const void *data, size_t n) { (void)path; (void)data; (void)n; return 0; }
 int plat_file_exists(const char *path) { (void)path; return 0; }
 int plat_fs_unlink(const char *path) { (void)path; return 0; }
-int plat_fs_list(const char *dir, int (*cb)(const char *, int, uint64_t, void *), void *ctx) { (void)dir; (void)cb; (void)ctx; return 0; }
+int plat_fs_list(const char *dir, int (*cb)(const char *, int, uint64_t, void *), void *ctx) {
+    (void)dir;
+    return cb(g_file, PLAT_FS_FILE, 0, ctx);
+}
 int plat_spawn(const char *const *argv, const char *cwd) { (void)argv; (void)cwd; return 0; }
 _Noreturn void plat_exit(int code) { exit(code); }
 int plat_mem_state(uint64_t addr, uint64_t limit, uint64_t *end) { (void)addr; *end = limit; return PLAT_PROT_RW; }
@@ -175,6 +210,17 @@ static void cond(const char *setup, const char *op, int want) {
 }
 
 int main(void) {
+    // A stale switch for an unsupported entry must not inflate the startup count.
+    cheats_init();
+    assert(g_n == 5 && !cheats_on(0) && cheats_on(1));
+    assert(g_cheats[3].info.kind == CHEAT_UNSUPPORTED && cheats_on(3));
+    assert(strstr(log_text, "5 cheats, 2 on"));
+    assert(strstr(log_text, "test/Same#2 on") && strstr(log_text, "test/Master on"));
+    assert(!strstr(log_text, "test/Same on") && !strstr(log_text, "test/Group") && !strstr(log_text, "test/Broken"));
+
+    cheats_set(1, 0);
+    assert(strstr(log_text, "test/Same#2 off"));
+
     g_main = (uintptr_t)image, g_main_size = sizeof image, g_code_end = g_main;   // no code: nothing is a code cheat
     for (int k = 0; k < (int)(sizeof cases / sizeof *cases); k++) {
         Cheat *c = load(cases[k].text);
@@ -268,6 +314,27 @@ int main(void) {
     memset(heap + 0x128, 0xFF, 8);
     run(&g_cheats[g_n - 1], 0);
     assert(u64(heap + 0x128) == 0);
+
+    int before = g_n;
+    load("[first]\rC1030A10\r\r[second]\r\nC2100C00");
+    assert(g_n == before + 2);
+    assert(!strcmp(g_cheats[before].info.name, "first") && g_cheats[before].n == 1);
+    assert(g_cheats[before].words[0] == 0xC1030A10);
+    assert(!strcmp(g_cheats[before + 1].info.name, "second") && g_cheats[before + 1].n == 1);
+    assert(g_cheats[before + 1].words[0] == 0xC2100C00);
+
+    // Built code cheats: rt_patches_init leaves their sets off, cheats_init switches on what the saved settings say.
+    // Same is saved off, Same#2 and Broken (a button cheat: on only while held) on, Master needs no switch.
+    static const struct { int i; const char *kind; } built[] = {{0, "code"}, {1, "code"}, {3, "key"}, {4, "master"}};
+    g_n = 0, g_files = 0;
+    cheats_init();
+    size_t n = 0;
+    for (int k = 0; k < 4; k++)
+        n += (size_t)snprintf(status_text + n, sizeof status_text - n, "%s\t%08X\t%s\t1\t\n",
+                              g_cheats[built[k].i].info.key + 11, g_cheats[built[k].i].content, built[k].kind);
+    g_n = 0, g_files = 0;
+    cheats_init();
+    assert(nsets == 4 && !switched[0] && switched[1] && !switched[2] && switched[3]);
 
     puts("cheats_vm_check: runtime/cheats.c ok");
     return 0;

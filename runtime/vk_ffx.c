@@ -53,11 +53,13 @@ static struct {
     PfnFfxQuery query;
     PfnFfxDispatch dispatch;
     int tried, loaded, available, failed;
+    uint32_t uncached_types;
+    int alloc_failed;
     VkDeviceContext dev;
     uint64_t version_id;
     char version[48];
     ffxContext ctx;               // the live context, made for ow x oh
-    uint32_t ow, oh;
+    uint32_t ow, oh, last_ow, last_oh;
     uint64_t ring[FFX_QUEUED], n, waits;   // the fences of the last dispatches (wait_ring)
 } F;
 
@@ -113,10 +115,124 @@ void vk_ffx_device_exts(const VkExtensionProperties *have, uint32_t nhave, const
 #endif
 }
 
+static PFN_vkGetImageMemoryRequirements real_img_reqs;
+static PFN_vkGetBufferMemoryRequirements real_buf_reqs;
+static PFN_vkGetImageMemoryRequirements2 real_img_reqs2;
+static PFN_vkGetBufferMemoryRequirements2 real_buf_reqs2;
+static PFN_vkGetDeviceImageMemoryRequirements real_dev_img_reqs;
+static PFN_vkGetDeviceBufferMemoryRequirements real_dev_buf_reqs;
+
+// AMD's FSR 4 backend does not check whether its vkAllocateMemory calls succeeded before returning a context.
+static VKAPI_ATTR VkResult VKAPI_CALL wrap_allocate_memory(VkDevice dev, const VkMemoryAllocateInfo *ai,
+                                                           const VkAllocationCallbacks *a, VkDeviceMemory *out) {
+    VkResult r = vkAllocateMemory(dev, ai, a, out);
+    if (r != VK_SUCCESS) {
+        if (__atomic_fetch_add(&F.alloc_failed, 1, __ATOMIC_RELAXED) < 8)
+            rt_log("fsr4: vkAllocateMemory failed (%d) for %llu bytes of type %u", (int)r,
+                   (unsigned long long)(ai ? ai->allocationSize : 0), ai ? ai->memoryTypeIndex : 0);
+    }
+    return r;
+}
+
+// Mask out AMD device-coherent (uncached) memory types when other types remain, avoiding slow GPU reads.
+static void cached_only(VkMemoryRequirements *r) {
+    uint32_t left = r->memoryTypeBits & ~F.uncached_types;
+    if (left != r->memoryTypeBits && left != 0) {
+        static volatile int32_t logged;
+        if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
+            rt_log("fsr4: masking uncached AMD device-coherent memory types (%#x of %#x)",
+                   r->memoryTypeBits & F.uncached_types, r->memoryTypeBits);
+        r->memoryTypeBits = left;
+    }
+}
+
+static VKAPI_ATTR void VKAPI_CALL wrap_img_reqs(VkDevice dev, VkImage img, VkMemoryRequirements *r) {
+    real_img_reqs(dev, img, r);
+    cached_only(r);
+}
+
+static VKAPI_ATTR void VKAPI_CALL wrap_buf_reqs(VkDevice dev, VkBuffer buf, VkMemoryRequirements *r) {
+    real_buf_reqs(dev, buf, r);
+    cached_only(r);
+}
+
+static VKAPI_ATTR void VKAPI_CALL wrap_img_reqs2(VkDevice dev, const VkImageMemoryRequirementsInfo2 *info,
+                                                 VkMemoryRequirements2 *r) {
+    real_img_reqs2(dev, info, r);
+    cached_only(&r->memoryRequirements);
+}
+
+static VKAPI_ATTR void VKAPI_CALL wrap_buf_reqs2(VkDevice dev, const VkBufferMemoryRequirementsInfo2 *info,
+                                                 VkMemoryRequirements2 *r) {
+    real_buf_reqs2(dev, info, r);
+    cached_only(&r->memoryRequirements);
+}
+
+static VKAPI_ATTR void VKAPI_CALL wrap_dev_img_reqs(VkDevice dev, const VkDeviceImageMemoryRequirements *info,
+                                                    VkMemoryRequirements2 *r) {
+    real_dev_img_reqs(dev, info, r);
+    cached_only(&r->memoryRequirements);
+}
+
+static VKAPI_ATTR void VKAPI_CALL wrap_dev_buf_reqs(VkDevice dev, const VkDeviceBufferMemoryRequirements *info,
+                                                    VkMemoryRequirements2 *r) {
+    real_dev_buf_reqs(dev, info, r);
+    cached_only(&r->memoryRequirements);
+}
+
+static PFN_vkVoidFunction memory_reqs(const char *name, PFN_vkVoidFunction f) {
+    if (!strcmp(name, "vkGetImageMemoryRequirements") || !strcmp(name, "vkGetImageMemoryRequirementsKHR")) {
+        real_img_reqs = (PFN_vkGetImageMemoryRequirements)f;
+        return (PFN_vkVoidFunction)wrap_img_reqs;
+    }
+    if (!strcmp(name, "vkGetBufferMemoryRequirements") || !strcmp(name, "vkGetBufferMemoryRequirementsKHR")) {
+        real_buf_reqs = (PFN_vkGetBufferMemoryRequirements)f;
+        return (PFN_vkVoidFunction)wrap_buf_reqs;
+    }
+    if (!strcmp(name, "vkGetImageMemoryRequirements2") || !strcmp(name, "vkGetImageMemoryRequirements2KHR")) {
+        real_img_reqs2 = (PFN_vkGetImageMemoryRequirements2)f;
+        return (PFN_vkVoidFunction)wrap_img_reqs2;
+    }
+    if (!strcmp(name, "vkGetBufferMemoryRequirements2") || !strcmp(name, "vkGetBufferMemoryRequirements2KHR")) {
+        real_buf_reqs2 = (PFN_vkGetBufferMemoryRequirements2)f;
+        return (PFN_vkVoidFunction)wrap_buf_reqs2;
+    }
+    if (!strcmp(name, "vkGetDeviceImageMemoryRequirements") || !strcmp(name, "vkGetDeviceImageMemoryRequirementsKHR")) {
+        real_dev_img_reqs = (PFN_vkGetDeviceImageMemoryRequirements)f;
+        return (PFN_vkVoidFunction)wrap_dev_img_reqs;
+    }
+    if (!strcmp(name, "vkGetDeviceBufferMemoryRequirements") || !strcmp(name, "vkGetDeviceBufferMemoryRequirementsKHR")) {
+        real_dev_buf_reqs = (PFN_vkGetDeviceBufferMemoryRequirements)f;
+        return (PFN_vkVoidFunction)wrap_dev_buf_reqs;
+    }
+    return f;
+}
+
+static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL device_proc(VkDevice dev, const char *name) {
+    PFN_vkVoidFunction f = vkGetDeviceProcAddr(dev, name);
+    if (f && !strcmp(name, "vkAllocateMemory")) return (PFN_vkVoidFunction)wrap_allocate_memory;
+    if (!f) {
+        size_t len = strlen(name);
+        if (len > 3 && len < 128 && !strcmp(name + len - 3, "KHR")) {
+            char core[128];
+            memcpy(core, name, len - 3);
+            core[len - 3] = '\0';
+            f = vkGetDeviceProcAddr(dev, core);
+        }
+    }
+    return f && F.uncached_types ? memory_reqs(name, f) : f;
+}
+
 void vk_ffx_init(void) {
     if (!vk_ffx_wanted() || !loader_load()) return;
     const VkCtx *c = vk_ctx();
-    F.dev = (VkDeviceContext){c->device, c->phys, vkGetDeviceProcAddr};
+    VkPhysicalDeviceMemoryProperties mp;
+    vkGetPhysicalDeviceMemoryProperties(c->phys, &mp);
+    F.uncached_types = 0;
+    for (uint32_t i = 0; i < mp.memoryTypeCount; i++)
+        if (mp.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD)
+            F.uncached_types |= 1u << i;
+    F.dev = (VkDeviceContext){c->device, c->phys, device_proc};
     uint64_t count = FFX_MAX_VERSIONS, ids[FFX_MAX_VERSIONS] = {0};
     const char *names[FFX_MAX_VERSIONS] = {0};
     struct ffxQueryDescGetVersions q = {.header = {FFX_API_QUERY_DESC_TYPE_GET_VERSIONS, NULL},
@@ -180,9 +296,17 @@ static int create(uint32_t ow, uint32_t oh) {
                                              .flags = flags, .maxRenderSize = {ow, oh}, .maxUpscaleSize = {ow, oh},
                                              .fpMessage = on_message};
     ffxContext ctx = NULL;
+    __atomic_store_n(&F.alloc_failed, 0, __ATOMIC_RELAXED);
     ffxReturnCode_t r = F.create(&ctx, &cd.header, NULL);
     if (r != FFX_API_RETURN_OK || !ctx) {
         rt_log("fsr4: context creation failed (%u) at %ux%u: FSR 4 off for this run", (unsigned)r, ow, oh);
+        return 0;
+    }
+    int failed = __atomic_load_n(&F.alloc_failed, __ATOMIC_RELAXED);
+    if (failed) {
+        rt_log("fsr4: context at %ux%u created with %d failed allocation(s): destroying and disabling FSR 4",
+               ow, oh, failed);
+        F.destroy(&ctx, NULL);
         return 0;
     }
     struct ffxQueryGetProviderVersion pv = {.header = {FFX_API_QUERY_DESC_TYPE_GET_PROVIDER_VERSION, NULL}};
@@ -197,6 +321,7 @@ static int create(uint32_t ow, uint32_t oh) {
 static void destroy(void) {
     if (F.ctx) F.destroy(&F.ctx, NULL);
     F.ctx = NULL;
+    F.last_ow = F.last_oh = 0;
 }
 
 static uint32_t surface_format(VkFormat f) {
@@ -246,7 +371,10 @@ static int wait_ring(uint64_t fence) {
 int vk_ffx_dispatch(VkCommandBuffer cb, const VkFfxDispatch *d) {
     if (!F.available || F.failed) return 0;
     uint32_t ow = d->out.width, oh = d->out.height;
-    if (!F.ctx || ow != F.ow || oh != F.oh) {
+    // Keep the context when output shrinks; grow to max when larger.
+    if (!F.ctx || ow > F.ow || oh > F.oh) {
+        uint32_t mow = F.ctx && F.ow > ow ? F.ow : ow;
+        uint32_t moh = F.ctx && F.oh > oh ? F.oh : oh;
         if (F.ctx) {
             // what the old context recorded is queued or submitted; the idle wait needs every queue's lock, since the
             // present thread and upload batches submit meanwhile
@@ -255,11 +383,14 @@ int vk_ffx_dispatch(VkCommandBuffer cb, const VkFfxDispatch *d) {
             vk_queue_unlock();
             destroy();
         }
-        if (!create(ow, oh)) return F.failed = 1, 0;
+        if (!create(mow, moh)) return F.failed = 1, 0;
     }
-    if (d->color.width > F.ow || d->color.height > F.oh) {
+    // Output dimension change invalidates upscaler history; DRS render-size changes keep it.
+    int resized = F.last_ow && (ow != F.last_ow || oh != F.last_oh);
+    F.last_ow = ow, F.last_oh = oh;
+    if (d->color.width > ow || d->color.height > oh) {
         rt_log("fsr4: a %ux%u scene is larger than the %ux%u output: FSR 4 off for this run", d->color.width,
-               d->color.height, F.ow, F.oh);
+               d->color.height, ow, oh);
         return F.failed = 1, 0;
     }
     if (!wait_ring(d->fence)) return F.failed = 1, 0;
@@ -280,7 +411,7 @@ int vk_ffx_dispatch(VkCommandBuffer cb, const VkFfxDispatch *d) {
     u.sharpness = d->sharpness > 1.0f ? 1.0f : d->sharpness;
     u.frameTimeDelta = d->dt_ms;
     u.preExposure = 1.0f;
-    u.reset = d->reset != 0;
+    u.reset = d->reset != 0 || resized;
     u.cameraNear = d->cam_near;
     u.cameraFar = d->cam_far;
     u.cameraFovAngleVertical = d->fov_y;

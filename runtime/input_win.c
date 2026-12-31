@@ -2,6 +2,7 @@
 // keys to the key ids of input_map.h, the mouse camera's raw motion (raw input, WM_INPUT) and the cursor capture.
 // Keys and their map: docs/controls.md.
 #include <windows.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -73,8 +74,25 @@ static int key_vk(int key) {
     case KEY_SLASH: return VK_OEM_2;
     case KEY_BACKSLASH: return VK_OEM_5;
     case KEY_GRAVE: return VK_OEM_3;
+    case KEY_F1: return VK_F1;
+    case KEY_F10: return VK_F10;
+    case KEY_ESCAPE: return VK_ESCAPE;
     }
     return 0;
+}
+
+int ikb_key_from_vk(unsigned vk, uintptr_t lparam) {
+    if (vk == VK_SHIFT) {
+        UINT ex = MapVirtualKeyW((UINT)((lparam >> 16) & 0xff), MAPVK_VSC_TO_VK_EX);
+        return ex == VK_RSHIFT ? KEY_RSHIFT : KEY_LSHIFT;
+    }
+    if (vk == VK_CONTROL) return (lparam & (1u << 24)) ? KEY_RCTRL : KEY_LCTRL;
+    if (vk == VK_MENU) return (lparam & (1u << 24)) ? KEY_NONE : KEY_LALT;
+    for (int k = KEY_A; k < KEY_COUNT; k++) {
+        if (k >= KEY_MOUSE_L && k <= KEY_MOUSE_X2) continue;
+        if ((unsigned)key_vk(k) == vk) return k;
+    }
+    return KEY_NONE;
 }
 
 uint32_t input_key_char(int key) {
@@ -183,8 +201,12 @@ int input_window_msg(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *res) {
     case WM_INPUT: {
         RAWINPUT ri;
         UINT sz = sizeof ri;
-        if (GetRawInputData((HRAWINPUT)l, RID_INPUT, &ri, &sz, sizeof(RAWINPUTHEADER)) != (UINT)-1 &&
-            ri.header.dwType == RIM_TYPEMOUSE && !(ri.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE)) {
+        // With a buffer given, GetRawInputData returns the bytes it copied ((UINT)-1 on failure) and leaves sz alone.
+        UINT got = GetRawInputData((HRAWINPUT)l, RID_INPUT, &ri, &sz, sizeof(RAWINPUTHEADER));
+        if (got == (UINT)-1 || got < offsetof(RAWINPUT, data.mouse) + sizeof ri.data.mouse ||
+            ri.header.dwType != RIM_TYPEMOUSE)
+            break;   // DefWindowProc must see WM_INPUT for cleanup
+        if (!(ri.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE)) {
             LONG x = ri.data.mouse.lLastX, y = ri.data.mouse.lLastY;
             InterlockedAdd(&mouse_travel, (x < 0 ? -x : x) + (y < 0 ? -y : y));
             if (cur_captured) {
@@ -196,8 +218,7 @@ int input_window_msg(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *res) {
         // cursor is captured, or released over the client area: a game menu with the pointer (menu_cursor.c) takes it
         // as steps of its focus. input.c drops the notches where nothing takes them.
         float px, py;
-        if (ri.header.dwType == RIM_TYPEMOUSE && (ri.data.mouse.usButtonFlags & RI_MOUSE_WHEEL) &&
-            (cur_captured || ikb_pointer(&px, &py)))
+        if ((ri.data.mouse.usButtonFlags & RI_MOUSE_WHEEL) && (cur_captured || ikb_pointer(&px, &py)))
             InterlockedAdd(&mouse_wheel, (SHORT)ri.data.mouse.usButtonData);
         break;   // DefWindowProc must see WM_INPUT for cleanup
     }
@@ -217,8 +238,11 @@ int input_window_msg(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *res) {
     case WM_SYSCOMMAND:   // Alt pressed alone would enter the window menu loop, which stalls the game: Alt is a game key
         if ((w & 0xFFF0) == SC_KEYMENU && l == 0) { *res = 0; return 1; }
         break;
-    case WM_KEYDOWN:   // Esc is unbound in the game layout: it releases the cursor and opens the menu (menu_window_msg)
-        if (w == VK_ESCAPE && !(cur_rel & CUR_REL)) { cur_rel_update(rel_esc); cursor_update(h); }
+    case WM_KEYDOWN:   // Esc releases the cursor and opens the menu (menu_window_msg) when menu_esc is on
+        if (w == VK_ESCAPE && cfg_bool("TOTK_MENU_ESC") && !(cur_rel & CUR_REL)) {
+            cur_rel_update(rel_esc);
+            cursor_update(h);
+        }
         break;
     case WM_LBUTTONDOWN: case WM_RBUTTONDOWN: case WM_MBUTTONDOWN:   // client area only; poll_merged drops the click
         if (cur_rel & CUR_REL) { cur_rel_update(rel_clear); cursor_update(h); }
@@ -256,15 +280,33 @@ int input_flight_key(void) {
 }
 
 // ---- input_wsys.h
+static HWND config_window;
+
+void input_config_window(HWND w) { __atomic_store_n(&config_window, w, __ATOMIC_RELEASE); }
+
+HWND input_config_window_get(void) { return __atomic_load_n(&config_window, __ATOMIC_ACQUIRE); }
+
 int ikb_foreground(void) {
     HWND w = gfx_window_handle();
+    if (!w) w = __atomic_load_n(&config_window, __ATOMIC_ACQUIRE);
     return w && w == GetForegroundWindow();
+}
+
+// Windows of our own do not count: the text entry (swkbd_win.c) takes the focus from the game window and reads the
+// gamepad itself. No window in front (while the focus moves) is not another program either.
+int ikb_other_program(void) {
+    HWND w = GetForegroundWindow();
+    DWORD pid = 0;
+    if (w) GetWindowThreadProcessId(w, &pid);
+    return pid && pid != GetCurrentProcessId();
 }
 
 int ikb_down(int key) {
     int vk = key_vk(key);
     return vk && key_down(vk);
 }
+
+int ikb_sample(int key, int taps) { (void)taps; return ikb_down(key); }
 
 int ikb_escape(void) { return key_down(VK_ESCAPE); }
 

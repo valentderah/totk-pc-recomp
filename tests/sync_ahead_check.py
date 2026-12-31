@@ -64,6 +64,12 @@ static int vk_mem_shadow_on(void) { return shadow; }
 static int vk_mem_mirror_on(void) { return mirror; }
 static uint64_t nvn_fence_last(void) { return last; }
 static void rt_log(const char *format, ...) { (void)format; }
+static const char *cfg_get(const char *name) { (void)name; return NULL; }
+static int rt_knob(const char *name, const char *def) { (void)name; return atoi(def); }
+static int rt_ab(void) { return 0; }
+#define RT_KNOB_ON(mode) ((mode) == 2 ? rt_ab() : (mode))
+static uint64_t kern_now_ns(void) { return 0; }
+static void plat_pause(void) {}
 // The patch table: set qstamp exists on 1.4.3 only and starts as TOTK_SYNC_AHEAD says (runtime/patches.c).
 static int qstamp_on;
 static int rt_patch_set(const char *name) { return !strcmp(name, "qstamp") && rt_game_version == 143 ? 20 : -1; }

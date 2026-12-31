@@ -18,6 +18,7 @@
 #include "gfx.h"
 #include "host.h"
 #include "input.h"
+#include "input_map.h"
 #include "kernel.h"
 #include "ov.h"
 #include "platform/platform.h"
@@ -30,6 +31,8 @@
 
 typedef struct { const char *key, *name; int fatal; uint64_t addr; int bound, calls; } Ov;
 static Ov ovs[] = {
+    // nvn_api_core.c: host memory fill
+    {"memset", "memset"},
     // ov_system.c: nn::oe
     {"oe.Initialize", "_ZN2nn2oe10InitializeEv"},
     {"oe.GetDesiredLanguage", "_ZN2nn2oe18GetDesiredLanguageEv"},
@@ -270,6 +273,9 @@ static void probe_oe(void) {
         {NULL, "en-GB-u-ca-gregory", "en-GB"}, {NULL, "fr-FR-u-ca-gregory", "fr"},
         {NULL, "es-ES-u-nu-latn", "es"}, {NULL, "zh-CN-x-tw", "zh-Hans"},
         {NULL, "zh-CN-x-hant", "zh-Hans"}, {"ja", "zh-Hans-TW", "ja"},
+        {NULL, "fr_CA.UTF-8", "fr-CA"}, {NULL, "en_GB.UTF-8", "en-GB"},
+        {NULL, "zh_TW.UTF-8", "zh-Hant"}, {NULL, "es_MX@latin", "es-419"},
+        {NULL, "de.UTF-8", "de"}, {NULL, "zh_Hans_TW.UTF-8", "zh-Hans"},
         {NULL, "pt-BR", br}, {NULL, "pt_BR.UTF-8", br}, {NULL, "pt-PT", br}, {NULL, "pt", br}, {"pt-BR", NULL, br}};
     int bad = 0;
     char *settings_code = guest_alloc(8);
@@ -363,22 +369,19 @@ static void probe_messages(void) {
            (unsigned long long)(waited / 1000000), late == 0x21 ? "ok" : "FAILED");
 }
 
-// A system event bound by an override: not signalled, then signalled through the kernel, then (auto-clear) cleared.
-static int event_works(uint64_t ev, int autoclear) {
+static int try_wait_event(uint64_t ev) {
     static uint64_t try_wait;
     if (!try_wait && !(try_wait = ldr_symbol(TRY_WAIT_SYSTEM_EVENT))) rt_fatal("probe-services: no %s", TRY_WAIT_SYSTEM_EVENT);
-    int before = (uint8_t)rt_call(gc, try_wait, 1, ev);
-    kern_signal_system_event(ev);
-    int after = (uint8_t)rt_call(gc, try_wait, 1, ev);
-    int again = (uint8_t)rt_call(gc, try_wait, 1, ev);
-    return !before && after && again == !autoclear;
+    return (uint8_t)rt_call(gc, try_wait, 1, ev);
 }
 
-// A manual-clear system event an override signalled when binding it: set, and still set on a second wait.
-static int event_set(uint64_t ev) {
-    static uint64_t try_wait;
-    if (!try_wait && !(try_wait = ldr_symbol(TRY_WAIT_SYSTEM_EVENT))) rt_fatal("probe-services: no %s", TRY_WAIT_SYSTEM_EVENT);
-    return (uint8_t)rt_call(gc, try_wait, 1, ev) && (uint8_t)rt_call(gc, try_wait, 1, ev);
+// A system event bound by an override: not signalled, then signalled through the kernel, then (auto-clear) cleared.
+static int event_works(uint64_t ev, int autoclear) {
+    int before = try_wait_event(ev);
+    kern_signal_system_event(ev);
+    int after = try_wait_event(ev);
+    int again = try_wait_event(ev);
+    return !before && after && again == !autoclear;
 }
 
 static void probe_applet(void) {
@@ -394,9 +397,9 @@ static void probe_applet(void) {
     CHECK((uint32_t)CALL("nfp.ListDevices", U(handles), U(&count), 4) == 0 && count == 1, "nfp ListDevices");
     uint64_t ev = U(guest_alloc(0x100));
     CHECK(CALL("nfp.AttachAvailabilityChangeEvent", ev) == 0, "AttachAvailabilityChangeEvent");
-    // The emulated reader is there from the start (amiibo.c), so the availability event is set when it is attached.
-    int nfp_event = event_set(ev);
-    CHECK(nfp_event, "the nfp availability event is not set for the emulated reader, or clears itself");
+    // The emulated reader is there from the start (amiibo.c), so the auto-clear availability event fires once when attached.
+    int nfp_event = try_wait_event(ev) && !try_wait_event(ev) && event_works(ev, 1);
+    CHECK(nfp_event, "the nfp availability event is not auto-clear signalled for the emulated reader");
     CHECK((uint32_t)CALL("nfp.GetDeviceState", U(handles)) == 0, "nfp device state");
     static const char *const none[] = {"nfp.Mount", "nfp.GetTagInfo", "nfp.GetModelInfo"};
     uint8_t out[0x100];
@@ -409,7 +412,7 @@ static void probe_applet(void) {
     uint64_t activate = U(guest_alloc(0x100)), deactivate = U(guest_alloc(0x100));
     CHECK(CALL("nfp.AttachActivateEvent", activate, U(handles)) == 0, "nfp AttachActivateEvent");
     CHECK(CALL("nfp.AttachDeactivateEvent", deactivate, U(handles)) == 0, "nfp AttachDeactivateEvent");
-    CHECK(event_works(activate, 0), "the nfp activate event is set without an amiibo on the reader");
+    CHECK(event_works(activate, 1), "the nfp activate event is set without an amiibo, or not auto-clear");
     CHECK((uint32_t)CALL("nfp.StartDetection", U(handles)) == 0, "nfp StartDetection");
     CHECK((uint32_t)CALL("nfp.StopDetection", U(handles)) == 0, "nfp StopDetection");
     // The game attaches again before each detection: DestroySystemEvent on the attached event, then Attach* on the
@@ -420,8 +423,8 @@ static void probe_applet(void) {
     rt_call(gc, destroy, 1, deactivate);
     CHECK(CALL("nfp.AttachActivateEvent", activate, U(handles)) == 0, "nfp AttachActivateEvent again");
     CHECK(CALL("nfp.AttachDeactivateEvent", deactivate, U(handles)) == 0, "nfp AttachDeactivateEvent again");
-    int reattached = event_works(activate, 0) && event_works(deactivate, 0);
-    CHECK(reattached, "the nfp events do not work after DestroySystemEvent and a second Attach");
+    int reattached = event_works(activate, 1) && event_works(deactivate, 1);
+    CHECK(reattached, "the nfp events do not work as auto-clear after DestroySystemEvent and a second Attach");
     CHECK((uint32_t)CALL("nfp.StartDetection", U(handles)) == 0, "nfp StartDetection again");
     // An amiibo's NTAG215 header: UID with its two check bytes, static lock 0F E0, capability container F1 10 FF EE.
     // The loader takes it and refuses the same file with a plain NDEF container (E1).
@@ -445,6 +448,28 @@ static void probe_applet(void) {
           ti[0], ti[1], ti[2], ti[3], ti[4], ti[5], ti[6]);
     CHECK(amiibo_ok && !memcmp(mi, want_model, 7), "amiibo ModelInfo %02x %02x %02x %02x %02x %02x %02x", mi[0], mi[1],
           mi[2], mi[3], mi[4], mi[5], mi[6]);
+    // Tag tap during detection signals activate once; removal signals deactivate once; tap before StartDetection fires on start.
+    CHECK(!try_wait_event(activate) && !try_wait_event(deactivate), "nfp tag events set before tap");
+    amiibo_tap_tag();
+    CHECK(try_wait_event(activate) && !try_wait_event(activate), "amiibo_tap_tag did not signal auto-clear activate once");
+    CHECK((uint32_t)CALL("nfp.Mount", U(handles), 1, 0) == 0, "nfp Mount after tap");
+    amiibo_remove_tag();
+    CHECK(try_wait_event(deactivate) && !try_wait_event(deactivate), "amiibo_remove_tag did not signal auto-clear deactivate once");
+    CHECK((uint32_t)CALL("nfp.StopDetection", U(handles)) == 0, "nfp StopDetection after remove");
+    amiibo_tap_tag();
+    CHECK(!try_wait_event(activate), "amiibo_tap_tag signalled activate while not detecting");
+    CHECK((uint32_t)CALL("nfp.StartDetection", U(handles)) == 0, "nfp StartDetection with waiting tag");
+    CHECK(try_wait_event(activate) && !try_wait_event(activate), "nfp StartDetection did not signal activate for waiting tag");
+    amiibo_remove_tag();
+    CHECK(try_wait_event(deactivate) && !try_wait_event(deactivate), "cleanup remove did not signal deactivate once");
+    // The game destroys the attached events before it attaches them again; a tap or removal from the menu in between
+    // drops its signal (kern_signal_bound_system_event) instead of signalling the closed handles.
+    rt_call(gc, destroy, 1, activate);
+    rt_call(gc, destroy, 1, deactivate);
+    amiibo_tap_tag();
+    amiibo_remove_tag();
+    CHECK(!kern_signal_bound_system_event(activate) && !kern_signal_bound_system_event(deactivate),
+          "a destroyed nfp event was signalled");
     dump[0x0C] = 0xE1;
     amiibo_ok = amiibo_ok && plat_file_write(dump_path, dump, sizeof dump) && !amiibo_load_file(dump_path);
     plat_fs_unlink(dump_path);
@@ -690,6 +715,16 @@ static void probe_feedback(uint32_t pid, uint32_t style) {
     CHECK(moved == MOTION_CALIB_MOVED && near3(ms[0].gyro, 0, 0, 0, 1e-4),
           "calibration of a moving controller: state %d, resting gyro %.5f %.5f %.5f rev/s", moved,
           (double)ms[0].gyro[0], (double)ms[0].gyro[1], (double)ms[0].gyro[2]);
+    // SDL can return zeroes for both sensors before the first report. Even a full calibration's worth must
+    // neither replace the previous bias nor keep the attempt alive past five seconds.
+    motion_calibrate_start(m, "probe pad", t);
+    for (int i = 0; i < 375; i++) motion_feed(m, still, still, t += 4000000);
+    CHECK(motion_calib_poll(m, t) == MOTION_CALIB_COLLECTING, "calibration finished on empty readings");
+    for (int i = 375; i <= 1250; i++) motion_feed(m, still, still, t += 4000000);
+    CHECK(motion_calib_poll(m, t) == MOTION_CALIB_DONE, "empty readings kept calibration alive");
+    motion_feed(m, down, bias, t += 4000000);
+    CHECK(motion_read(m, ms, 1, t) == 1 && near3(ms[0].gyro, 0, 0, 0, 1e-4),
+          "empty readings replaced the calibrated bias");
     motion_bias_reset(m);
     motion_calibrate_start(m, "probe pad", t);
     int waiting = motion_calib_poll(m, t + 1000000000ull), failed = motion_calib_poll(m, t + 6000000000ull);
@@ -699,6 +734,21 @@ static void probe_feedback(uint32_t pid, uint32_t style) {
           fabs(ms[0].gyro[2] - bias[2] / (2 * M_PI)) < 1e-6,
           "calibration without samples: state %d after 1 s, %d after 6 s; after a reset the raw gyro passes", waiting,
           failed);
+    // The menu times out from the last reading, even if a later poll of the sensors returned zeroes.
+    motion_calibrate_start(m, "probe pad", t);
+    motion_feed(m, down, bias, t += 4000000);
+    motion_feed(m, still, still, t + 4000000);
+    CHECK(motion_calib_poll(m, t + 5000000000ull) == MOTION_CALIB_COLLECTING &&
+          motion_calib_poll(m, t + 5000000001ull) == MOTION_CALIB_FAILED, "calibration timeout after one reading");
+    t += 5000000001ull;
+    // Only readings count toward settling and averaging. With gravity present, zero rotation is a valid bias.
+    motion_calibrate_start(m, "probe pad", t);
+    motion_feed(m, still, still, t += 4000000);
+    for (int i = 0; i < 374; i++) motion_feed(m, down, still, t += 4000000);
+    motion_feed(m, still, still, t += 4000000);
+    CHECK(motion_calib_poll(m, t) == MOTION_CALIB_COLLECTING, "calibration finished after 374 readings");
+    motion_feed(m, down, still, t += 4000000);
+    CHECK(motion_calib_poll(m, t) == MOTION_CALIB_DONE, "calibration missed a stationary reading");
     // A sensor just switched on reads zero: the frame starts at the first reading, here standing on the bottom edge
     // (controller y up). Then the down is wrong by a quarter turn (laid flat without turning): a second held still
     // levels it to within 8 degrees.
@@ -932,6 +982,8 @@ static void probe_swkbd(void) {
         {0, 2, 0, 0, 0, 1, 0, NULL, "\xe5\xb0\x8f\xe9\xa9\xac" "Ab", "\xe5\xb0\x8f\xe9\xa9\xac" "Ab", 0},   // UTF-8 out
         {0, 2, 3, 0, 0, 0, 0, NULL, "\xe5\xb0\x8f\xe9\xa9\xac\xf0\x9f\x90\xb4", "\xe5\xb0\x8f\xe9\xa9\xac", 0},   // no half pair
         {0, 1, 0, 0, 0, 0, 0, NULL, "a1b2c3", "123", 0},                       // number pad
+        {0, 1, 3, 0, 0, 0, 0, NULL, "1\xf0\x9f\x90\xb4" "23", "123", 0},    // a pair is not a digit
+        {0, 2, 3, 0, 0, 1, 0, NULL, "A\xf0\x9f\x90\xb4", "A\xf0\x9f\x90\xb4", 0},   // fits exactly
         {0, 2, 9, 3, 0, 0, 0, NULL, "ab", "", SWKBD_CANCELED},                  // shorter than the minimum
         {2, 8, 9, 0, 0x2c, 0, 1, NULL, "ok", def, 0},                          // the window, OK pressed
         {2, 8, 9, 0, 0x2c, 0, 1, NULL, "cancel", "", SWKBD_CANCELED},          // the window, Cancel pressed
@@ -1000,6 +1052,37 @@ static void probe_menu_gate(void) {
     int t5 = input_menu_gate(&held, 0, &b, st);
     CHECK(!t5 && b == (minus | a) && !held, "Minus after the release did not pass: buttons %#llx", (unsigned long long)b);
     printf("menu gate: Minus alone passes, Minus+Plus is consumed and toggles once per hold, an open menu gives a neutral pad\n");
+    CHECK(input_key_id("f1") == KEY_F1 && input_key_id("f10") == KEY_F10 && input_key_id("escape") == KEY_ESCAPE,
+          "shortcut key ids: f1=%d f10=%d escape=%d", input_key_id("f1"), input_key_id("f10"), input_key_id("escape"));
+    // Generic combo gate: single-button (guide), two-button (back+start), release-without-leak, held = -1 guard.
+    int ch = 0;
+    const uint32_t guide_mask = 1u << PAD_COUNT, bs_mask = (1u << PAD_BACK) | (1u << PAD_START);
+    CHECK(input_pad_combo_gate(guide_mask, &ch, guide_mask) == 1 && ch == 1, "guide edge did not fire");
+    CHECK(input_pad_combo_gate(guide_mask, &ch, guide_mask) == 0 && ch == 1, "guide re-fired while held");
+    CHECK(input_pad_combo_gate(guide_mask, &ch, 0) == 0 && ch == 0, "guide did not release");
+    ch = 0;
+    CHECK(input_pad_combo_gate(bs_mask, &ch, 1u << PAD_BACK) == 0 && ch == 0, "partial back+start fired");
+    CHECK(input_pad_combo_gate(bs_mask, &ch, bs_mask) == 1 && ch == 1, "back+start edge did not fire");
+    CHECK(input_pad_combo_gate(bs_mask, &ch, 1u << PAD_BACK) == 0 && ch == 1, "back+start released before both up");
+    CHECK(input_pad_combo_gate(bs_mask, &ch, 0) == 0 && ch == 0, "back+start did not release");
+    ch = -1;
+    CHECK(input_pad_combo_gate(guide_mask, &ch, guide_mask) == 0 && ch == -1, "held=-1 fired before release");
+    CHECK(input_pad_combo_gate(guide_mask, &ch, 0) == 0 && ch == 0, "held=-1 did not clear on release");
+    CHECK(input_pad_combo_gate(guide_mask, &ch, guide_mask) == 1 && ch == 1, "guide failed after held=-1 cleared");
+    CHECK(input_pad_combo_gate(0, &ch, guide_mask) == 0 && ch == -1, "mask=0 did not latch held button");
+    CHECK(input_pad_combo_gate(0, &ch, 0) == 0 && ch == 0, "mask=0 did not clear on release");
+    const char *rst_keys[2] = {"MENU_KEY", "PERF_OVERLAY_KEY"};
+    cfg_set("TOTK_MENU_KEY", "f1, f2");
+    CHECK(input_menu_key_match(KEY_F1) && input_menu_key_match(KEY_F2) && !input_menu_key_match(KEY_F3),
+          "TOTK_MENU_KEY comma list did not match f1 and f2 only");
+    cfg_set("TOTK_MENU_KEY", "none");
+    CHECK(!input_menu_key_match(KEY_F1) && !input_menu_key_match(KEY_F2), "TOTK_MENU_KEY=none matched a key");
+    cfg_set("TOTK_PERF_OVERLAY_KEY", "f9, f10");
+    CHECK(input_perf_overlay_key_match(KEY_F9) && input_perf_overlay_key_match(KEY_F10) &&
+              !input_perf_overlay_key_match(KEY_F12),
+          "TOTK_PERF_OVERLAY_KEY comma list did not match f9 and f10 only");
+    cfg_reset(rst_keys, 2);
+    printf("shortcut gate: key ids, comma key lists, and generic pad combo gate passed\n");
 }
 
 // ---- shared fonts: the extracted files when present (the missing case is a fatal child)
@@ -1098,6 +1181,16 @@ static void probe_menu_text(void) {
     // a Brazilian game language gets the Brazilian keyboard row, Portugal's Portuguese keeps its own
     CHECK(!strcmp(ui_text_lang("pt-BR"), "pt-BR") && !strcmp(ui_text_lang("pt"), "pt") &&
           strcmp(ui_text_in("pt-BR", UI_SWKBD_PROMPT), ui_text_in("pt", UI_SWKBD_PROMPT)), "pt-BR keyboard row not used");
+    // Latin Spanish has its own Exit to Desktop texts while keeping the Spanish F1 menu
+    CHECK(!strcmp(ui_text_lang("es-419"), "es-419") &&
+          !strcmp(ui_text_in("es-419", UI_GAME_EXIT_YES), "Al escritorio") &&
+          strstr(ui_text_in("es-419", UI_GAME_EXIT_CONFIRM), "avances"),
+          "es-419 Exit to Desktop texts not used");
+    // An environment value, even an empty one on Linux, takes precedence over the live menu setting.
+    const char *override = getenv("TOTK_MENU_LANG");
+    char *saved_env = override ? strdup(override) : NULL;
+    set_env("TOTK_MENU_LANG", NULL);
+    const char *saved_menu = cfg_get("TOTK_MENU_LANG");
     // menu_text follows the setting live
     cfg_set("TOTK_MENU_LANG", "ru");
     CHECK(menu_text(UI_MENU_CONTINUE) == ui_text_in("ru", UI_MENU_CONTINUE), "menu_text ignores MENU_LANG=ru");
@@ -1128,14 +1221,16 @@ static void probe_menu_text(void) {
     for (size_t i = 0; i < sizeof portuguese_locales / sizeof *portuguese_locales; i++) {
         const char *locale = portuguese_locales[i].locale, *want = portuguese_locales[i].want;
         CHECK(!strcmp(ui_text_lang(locale), want), "catalog for %s is not %s", locale, want);
-        set_live("TOTK_MENU_LANG", locale);
+        cfg_set("TOTK_MENU_LANG", locale);
         CHECK(!strcmp(menu_text(UI_MENU_TITLE), ui_text_in(want, UI_MENU_TITLE)),
               "menu text for MENU_LANG=%s is not %s", locale, want);
     }
-    set_live("TOTK_MENU_LANG", "");
     // Traditional Chinese (zh-TW, zh-HK) reads the Simplified Chinese menu
     cfg_set("TOTK_MENU_LANG", "zh-TW");
     CHECK(menu_text(UI_MENU_TITLE) == ui_text_in("zh-Hans", UI_MENU_TITLE), "zh-TW does not get the zh-Hans menu");
+    // Latin Spanish still reads the Spanish menu
+    cfg_set("TOTK_MENU_LANG", "es-419");
+    CHECK(menu_text(UI_MENU_TITLE) == ui_text_in("es", UI_MENU_TITLE), "es-419 does not get the es menu");
     cfg_set("TOTK_MENU_LANG", "");
     // the system language as ui_text.c resolve_menu_lang takes it: the tag, else its base language (ru-RU: ru), else
     // Simplified Chinese for any Chinese, else en
@@ -1148,10 +1243,25 @@ static void probe_menu_text(void) {
                             : !strncmp(sys_lang, "zh", 2)                           ? "zh-Hans"
                                                                                     : "en";
     CHECK(menu_text(UI_MENU_CONTINUE) == ui_text_in(auto_lang, UI_MENU_CONTINUE), "menu_text auto ignores the system language");
+    set_env("TOTK_MENU_LANG", saved_env);
+    cfg_set("TOTK_MENU_LANG", saved_menu ? saved_menu : "");
+    free(saved_env);
+}
+
+static void probe_memset(void) {
+    const uint8_t expected[] = {0, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0};
+    uint8_t *buf = guest_alloc(sizeof expected);
+    memset(buf, 0, sizeof expected);
+    uint64_t dst = U(buf + 1);
+    CHECK(CALL("memset", dst, 0x1ab, 6) == dst, "memset returned the wrong destination");
+    CHECK(!memcmp(buf, expected, sizeof expected), "memset fill byte or range");
+    CHECK(CALL("memset", dst, 0, 0) == dst, "zero-length memset returned the wrong destination");
+    CHECK(!memcmp(buf, expected, sizeof expected), "zero-length memset changed memory");
 }
 
 static void probe_main(Cpu *c) {
     gc = c;
+    probe_memset();
     probe_oe();
     probe_messages();
     probe_applet();

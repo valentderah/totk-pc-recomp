@@ -45,12 +45,19 @@ void lw_game_window(void);
 // game stopped and why (why: the fatal message, NULL for a crash), with the log, and the call returns when the player
 // closes it. Returns at once otherwise.
 void lw_fatal(const char *why);
+// Same as lw_fatal, with a human-readable headline and advice from crash_explain.c.
+void lw_fatal_explained(const char *head, const char *advice, const char *why);
+// While the panel is open in a player's run: shows text (UTF-8) in a message window and returns when the player closes
+// it. The panel's close button still ends the game meanwhile. Returns at once otherwise (test runs, console = 1).
+void lw_warn(const char *text);
 
 // ---- loadwin.c to loadwin_win.c
 typedef struct {
     int stage;                  // the stage the panel names, -1 before any
     int failed;                 // lw_fatal ran
-    char why[512];              // its message
+    char head[192];             // human-readable crash headline
+    char advice[640];           // human-readable player advice
+    char why[512];              // raw technical message
     double overall;             // 0..1, the share of the whole start done (the hearts), below 1 until the game
                                 // window opens; it never goes back
     uint64_t done, total;       // the named stage's counted work (total 0: none)
@@ -74,3 +81,4 @@ void lw_wsys_wait_closed(void);   // returns when the panel's thread has ended
 int lw_wsys_detach_console(void); // 1 when this process alone used its console and left it
 int lw_wsys_want_console(void);   // 1 when it made a console for a run that started without one (totk.manifest)
 int lw_wsys_on_panel_thread(void);
+void lw_wsys_warn(const char *text);   // a message window beside the panel; returns when the player closes it

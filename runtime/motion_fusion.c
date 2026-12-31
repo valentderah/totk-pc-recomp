@@ -29,7 +29,7 @@
 // A calibration skips CALIB_SETTLE samples (0.5 s at the sensor thread's 4 ms), then averages CALIB_SAMPLES (1 s).
 enum { MOTION_RING = 64, CALIB_SETTLE = 125, CALIB_SAMPLES = 250 };
 #define STALE_NS 200000000ull   // no sample for 200 ms: no motion
-#define CALIB_TIMEOUT_NS 5000000000ull   // 5 s without a sample: the attempt gives up
+#define CALIB_TIMEOUT_NS 5000000000ull   // 5 s without a reading: the attempt gives up
 // Largest per-axis standard deviation of the averaged samples (rad/s, about 2.3 deg/s) that still counts as holding
 // still. The spread, not the mean, tells a moved controller from a biased one: a factory bias shifts every sample
 // alike (0.14 rad/s on one Pro Controller's z axis) and passes, while the noise of a resting pad or a steady hand stays
@@ -73,7 +73,7 @@ struct MotionFusion {
     int calibrating;       // an attempt is collecting samples
     int calib_count;       // samples of the attempt so far, the skipped settle samples included
     double calib_sum[3], calib_sq[3];   // sum and sum of squares of the averaged samples, per axis
-    uint64_t calib_start_ns;            // when the attempt started (the timeout)
+    uint64_t calib_start_ns, calib_last_ns;   // attempt start and last reading (empty samples still advance last_ns)
     char calib_pad[128];   // the controller the attempt measures (input.c pad_identity), written with the bias
     int calib_result;      // MOTION_CALIB_NONE, _DONE, _FAILED or _MOVED: the outcome the row shows between attempts
     int persist;           // the gamepad's instance: a finished calibration is written to totk.ini
@@ -261,13 +261,13 @@ static void save_bias(const double bias[3], const char *pad, double spread) {
                bias[0], bias[1], bias[2]);
 }
 
-// The one timeout decision, for the sample path and the menu's poll alike: CALIB_TIMEOUT_NS without a sample since the
-// attempt started or since its last sample, so a slow sensor tick only lengthens the attempt. now may trail a sample
+// The one timeout decision, for the sample path and the menu's poll alike: CALIB_TIMEOUT_NS without a reading since the
+// attempt started or since its last reading, so a slow sensor tick only lengthens the attempt. now may trail a sample
 // the sensor thread stored meanwhile; that is no timeout. Called with m->lock held; the caller logs, with the lock
 // released. A bias that is already in effect stays in effect and the row keeps reporting it; a controller with no
 // bias shows the failure.
 static int calib_check_timeout(MotionFusion *m, uint64_t now) {
-    uint64_t since = m->last_ns > m->calib_start_ns ? m->last_ns : m->calib_start_ns;
+    uint64_t since = m->calib_last_ns;
     if (!m->calibrating || now <= since || now - since <= CALIB_TIMEOUT_NS) return 0;
     m->calibrating = 0;
     m->calib_result = m->bias_valid ? MOTION_CALIB_DONE : MOTION_CALIB_FAILED;
@@ -292,7 +292,8 @@ int motion_calibration_enabled(void) {
 // attempt shakes the controller. The next CALIB_SAMPLES are averaged per axis into the bias, unless their spread shows
 // the controller moved (CALIB_MAX_SPREAD). Returns 1 when the attempt ended with a new bias, -1 when it was rejected,
 // 0 while it goes on; *spread receives the largest per-axis standard deviation of a finished attempt.
-static int calib_sample(MotionFusion *m, const double g[3], double *spread) {
+static int calib_sample(MotionFusion *m, const double g[3], uint64_t now, double *spread) {
+    if (now > m->calib_last_ns) m->calib_last_ns = now;
     if (++m->calib_count <= CALIB_SETTLE) return 0;
     for (int i = 0; i < 3; i++) {
         m->calib_sum[i] += g[i];
@@ -334,6 +335,9 @@ void motion_feed(MotionFusion *m, const double acc[3], const double gyro_raw[3],
         m->rest_s = 0;
         m->win_n = m->win_i = 0;
     }
+    // A sensor just switched on can read zero until its first report. Only a reading counts toward calibration
+    // or rest, or starts a frame. With gravity present a zero gyro is a valid measurement.
+    const int reading = norm3(acc) >= 0.5;
     // Calibration: the player holds the controller still, so the raw gyro reads the bias. With the switch off an
     // attempt in progress is dropped.
     if (m->calibrating && !calib_on) {
@@ -345,19 +349,17 @@ void motion_feed(MotionFusion *m, const double acc[3], const double gyro_raw[3],
             timed_out = 1;
             samples = m->calib_count;
             started = m->calib_start_ns;
-        } else if ((ended = calib_sample(m, gyro_raw, &spread)) != 0) {
+        } else if (reading && (ended = calib_sample(m, gyro_raw, now, &spread)) != 0) {
             memcpy(saved, ended > 0 ? m->gyro_bias : m->calib_sum, sizeof saved);
             if (ended < 0)
                 for (int i = 0; i < 3; i++) saved[i] /= CALIB_SAMPLES;
             snprintf(saved_pad, sizeof saved_pad, "%s", m->calib_pad);
         }
     }
-    m->last_ns = now;   // after the timeout check, which measures the gap before this sample
+    m->last_ns = now;
     // The bias applies only while the switch is on; with no bias measured it is zero and the gyro passes unchanged.
     double gyro[3];
     for (int i = 0; i < 3; i++) gyro[i] = gyro_raw[i] - (calib_on ? m->gyro_bias[i] : 0);
-    // A sample without a reading (a sensor just switched on reads zero) neither starts a frame nor counts as rest.
-    const int reading = norm3(acc) >= 0.5;
     if (!auto_on) {
         if (m->drift_base >= 0) drift_clear(m);
     } else if (reading && (settled = drift_track(m, acc, gyro, calib_on, dt)))
@@ -388,7 +390,7 @@ unlock:
         rt_log("motion: gyro drift at rest learned: %.5f %.5f %.5f rad/s, taken off %s", drift[0], drift[1], drift[2],
                calib_on ? "on top of the calibrated bias" : "the raw gyro");
     if (timed_out)
-        rt_log("motion: gyro calibration timed out after %.1f s (%d samples): sensor data not arriving",
+        rt_log("motion: gyro calibration timed out after %.1f s (%d samples): no valid sensor readings",
                (now - started) / 1e9, samples);
     if (ended < 0)
         rt_log("motion: gyro calibration rejected, the controller moved: spread %.4f rad/s over the limit %.2f "
@@ -428,7 +430,7 @@ void motion_calibrate_start(MotionFusion *m, const char *pad, uint64_t now) {
     m->calib_count = 0;
     memset(m->calib_sum, 0, sizeof m->calib_sum);
     memset(m->calib_sq, 0, sizeof m->calib_sq);
-    m->calib_start_ns = now;
+    m->calib_start_ns = m->calib_last_ns = now;
     snprintf(m->calib_pad, sizeof m->calib_pad, "%s", pad ? pad : "");
     plat_mutex_unlock(&m->lock);
 }
@@ -471,7 +473,7 @@ void motion_bias_reset(MotionFusion *m) {
     plat_mutex_unlock(&m->lock);
 }
 
-// Also ends an attempt whose samples stopped (the sensor thread no longer calls motion_feed): without this the row
+// Also ends an attempt whose readings stopped (even if the sensor thread no longer calls motion_feed): otherwise the row
 // would read "Calibrating..." forever. Logs with the lock released: the menu thread calls this on every redraw.
 int motion_calib_poll(MotionFusion *m, uint64_t now) {
     plat_mutex_lock(&m->lock);
@@ -481,7 +483,7 @@ int motion_calib_poll(MotionFusion *m, uint64_t now) {
     int count = m->calib_count;
     plat_mutex_unlock(&m->lock);
     if (timed_out)
-        rt_log("motion: gyro calibration timed out after %.1f s (%d samples): the sensor thread stopped feeding it",
+        rt_log("motion: gyro calibration timed out after %.1f s (%d samples): no valid sensor readings",
                (now - start) / 1e9, count);
     return st;
 }

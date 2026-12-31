@@ -46,7 +46,7 @@ static AudioRenderer *renderer_new(const AudrenParameter *p) {
     need(r->voices && r->pools && r->mixes && r->sinks && r->effects && r->channels, "renderer tables");
     plat_mutex_init(&r->lock);
     r->event = kern_event_new();
-    r->state = 1;   // stopped
+    __atomic_store_n(&r->state, 1, __ATOMIC_RELAXED);   // stopped
     return r;
 }
 
@@ -232,9 +232,22 @@ static void request_update(AudioRenderer *r, const uint8_t *input, uint64_t in_s
     take(&in, h.render_info, "render info");
     need(in.p == in.end, "unconsumed update input");
 
-    for (uint32_t i = 0; i < h.voice_resources / sizeof(AudrenChannelIn); i++) {
-        need(chans[i].id < (uint32_t)vc * 6, "channel resource id");
-        r->channels[chans[i].id] = chans[i];
+    // Channel resources are positional: record i is resource i, the slot referenced by a voice's channel_ids. Unused
+    // records keep a stale id (often 0), so indexing by id overwrote resource 0 with an unused zero mix. Keep an unused
+    // resource's mix (MacNativeGames df1e321d, MIT; yuzu InfoUpdater::UpdateVoiceChannelResources).
+    const uint32_t nchans = h.voice_resources / sizeof(AudrenChannelIn);
+    need(nchans <= (uint32_t)vc * 6, "channel resource count");
+    for (uint32_t i = 0; i < nchans; i++) {
+        if (chans[i].in_use) r->channels[i] = chans[i];
+        else r->channels[i].in_use = 0;
+    }
+    // Voices: an in-use record names its voice by id; an unused record carries a stale id (often 0) and is skipped so
+    // it cannot reset a playing voice (InfoUpdater::UpdateVoices). Any voice that was in use before this update and is
+    // no longer named by an in-use record is stopped after all records are read.
+    uint8_t was_used[1024], named[1024];
+    for (int i = 0; i < vc; i++) {
+        was_used[i] = r->voices[i].in.in_use;
+        named[i] = 0;
     }
     for (int i = 0; i < vc; i++) {
         AudrenVoiceIn v;
@@ -253,10 +266,23 @@ static void request_update(AudioRenderer *r, const uint8_t *input, uint64_t in_s
             }
         } else
             memcpy(&v, voices + i * voice_stride, sizeof v);
+        if (!v.in_use) {
+            static unsigned stale;
+            if (v.id < (uint32_t)vc && (int)v.id != i && was_used[v.id] && stale < 3)
+                rt_log("audren: unused voice record %d names active voice %u (%u of 3; skipped)", i, v.id, ++stale);
+            continue;
+        }
         update_voice(r, &v);
+        named[v.id] = 1;
         ServerVoice *server = &r->voices[v.id];
         server->use_float_biquads = (uint8_t)float_voices;
         if (float_voices) memcpy(server->float_biquads, v2.biquads, sizeof v2.biquads);
+    }
+    for (int i = 0; i < vc; i++) {
+        if (was_used[i] && !named[i]) {
+            AudrenVoiceIn stop = {.id = (uint32_t)i};
+            update_voice(r, &stop);
+        }
     }
     for (int i = 0; i < ec; i++) r->effects[i] = effects[i];
     audio_mixer_update_effects(r);
@@ -386,7 +412,7 @@ static void render_thread(void *p) {
         }
         last = kern_now_ns();
         plat_mutex_lock(&r->lock);
-        if (r->state == 0) {
+        if (__atomic_load_n(&r->state, __ATOMIC_RELAXED) == 0) {
             voices_prepare(r);
             audio_mixer_render(r, frame);
             for (int i = 0; i < r->param.voice_count; i++) advance_voice(r, &r->voices[i]);
@@ -416,7 +442,7 @@ static void renderer_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *r
     case 0: { int32_t v = r->param.sample_rate; IPC_OUT(rs, v); return; }       // GetSampleRate
     case 1: { int32_t v = r->param.sample_count; IPC_OUT(rs, v); return; }      // GetSampleCount
     case 2: { int32_t v = r->param.mix_buffer_count; IPC_OUT(rs, v); return; }  // GetMixBufferCount
-    case 3: { uint32_t v = r->state; IPC_OUT(rs, v); return; }                  // GetState
+    case 3: { uint32_t v = __atomic_load_n(&r->state, __ATOMIC_RELAXED); IPC_OUT(rs, v); return; }                  // GetState
     case 4: case 10: {   // RequestUpdate(Auto): out(output), out(performance), in(input)
         IpcBuffer in = pick(rq->a, rq->na, rq->x, rq->nx, 0);
         IpcBuffer out = pick(rq->b, rq->nb, rq->c, rq->nc, 0), perf = pick(rq->b, rq->nb, rq->c, rq->nc, 1);
@@ -434,13 +460,13 @@ static void renderer_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *r
     }
     case 5:   // Start
         plat_mutex_lock(&r->lock);
-        r->state = 0;
+        __atomic_store_n(&r->state, 0, __ATOMIC_RELAXED);
         audio_mixer_set_running(r, 1);
         plat_mutex_unlock(&r->lock);
         return;
     case 6:   // Stop
         plat_mutex_lock(&r->lock);
-        r->state = 1;
+        __atomic_store_n(&r->state, 1, __ATOMIC_RELAXED);
         audio_mixer_set_running(r, 0);
         plat_mutex_unlock(&r->lock);
         return;

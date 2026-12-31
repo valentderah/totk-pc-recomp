@@ -58,12 +58,13 @@ int ov_handheld(void) {
 // The Switch language for a BCP 47 tag; en-US for a language the game does not ship.
 static const char *switch_language(const char *tag) {
     char lang[8] = "", region[4] = "", script[8] = "";
-    size_t n = strcspn(tag, "-_");
+    // A POSIX locale override can include a codeset or modifier, e.g. zh_TW.UTF-8 or es_MX@latin.
+    size_t n = strcspn(tag, "-_.@");
     if (n < sizeof lang)
         for (size_t i = 0; i < n; i++) lang[i] = (char)tolower((unsigned char)tag[i]);
-    for (const char *p = tag + n; *p;) {
+    for (const char *p = tag + n; *p && *p != '.' && *p != '@';) {
         p += strspn(p, "-_");
-        size_t k = strcspn(p, "-_");
+        size_t k = strcspn(p, "-_.@");
         // A singleton starts an extension or private-use sequence (BCP 47). Its subtags are not the language's
         // script or region: e.g. the calendar key in en-GB-u-ca-gregory must not replace GB with CA.
         if (k == 1) break;
@@ -294,8 +295,31 @@ static void ov_result_ok(Cpu *c) { ret_x(c, 0); }   // RequestImmediateTransmiss
 
 // nn::nfp: NFC reader & amiibo support
 static volatile int32_t nfp_state;
-static void ov_nfp_initialize(Cpu *c) { plat_xchg32(&nfp_state, 1); ret_x(c, 0); }
+static uint64_t nfp_activate_ev;
+static uint64_t nfp_deactivate_ev;
+
+// amiibo.c calls these from the menu thread, the frame's amiibo timer and StartDetection. The game destroys and
+// attaches these events again before a detection, so the kept pointer may name a destroyed event: the kernel drops
+// such a signal instead of signalling a closed handle.
+static void nfp_signal_activate(void) {
+    uint64_t ev = __atomic_load_n(&nfp_activate_ev, __ATOMIC_ACQUIRE);
+    if (ev) kern_signal_bound_system_event(ev);
+}
+
+static void nfp_signal_deactivate(void) {
+    uint64_t ev = __atomic_load_n(&nfp_deactivate_ev, __ATOMIC_ACQUIRE);
+    if (ev) kern_signal_bound_system_event(ev);
+}
+
+static void ov_nfp_initialize(Cpu *c) {
+    plat_xchg32(&nfp_state, 1);
+    amiibo_set_event_callbacks(nfp_signal_activate, nfp_signal_deactivate);
+    ret_x(c, 0);
+}
 static void ov_nfp_finalize(Cpu *c) {
+    __atomic_store_n(&nfp_activate_ev, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&nfp_deactivate_ev, 0, __ATOMIC_RELEASE);
+    amiibo_set_event_callbacks(NULL, NULL);
     plat_xchg32(&nfp_state, 0);
     amiibo_stop_detection();
     amiibo_unmount();
@@ -325,7 +349,11 @@ static void ov_nfp_list(Cpu *c) {
 static void ov_nfp_availability(Cpu *c) {
     uint64_t ev = arg_x(c, 0);
     if (!ev) rt_fatal("nn::nfp::AttachAvailabilityChangeEvent: null event");
-    kern_bind_system_event(c, ev, 0);
+    // The SDK's nn::nfp::Attach*Event attach the three nfp events with EventClearMode 1, auto clear. The game polls
+    // them with TryWaitSystemEvent on each pass of its reader state machine and imports no ClearSystemEvent: a manual-clear availability event
+    // stayed set and made each poll stop and start detection again, and a set activate event mounted the tag again
+    // on every poll.
+    kern_bind_system_event(c, ev, 1);
     kern_signal_system_event(ev);
     ret_x(c, 0);
 }
@@ -358,8 +386,12 @@ static void ov_nfp_get_npad_id(Cpu *c) {
 static void ov_nfp_attach_activate(Cpu *c) {
     uint64_t ev = arg_x(c, 0);
     if (ev) {
-        kern_bind_system_event(c, ev, 0);
+        kern_bind_system_event(c, ev, 1);
+        __atomic_store_n(&nfp_activate_ev, ev, __ATOMIC_RELEASE);
+        amiibo_set_event_callbacks(nfp_signal_activate, nfp_signal_deactivate);
         if (amiibo_has_tag()) kern_signal_system_event(ev);
+    } else {
+        __atomic_store_n(&nfp_activate_ev, 0, __ATOMIC_RELEASE);
     }
     ret_x(c, 0);
 }
@@ -368,7 +400,11 @@ static void ov_nfp_attach_activate(Cpu *c) {
 static void ov_nfp_attach_deactivate(Cpu *c) {
     uint64_t ev = arg_x(c, 0);
     if (ev) {
-        kern_bind_system_event(c, ev, 0);
+        kern_bind_system_event(c, ev, 1);
+        __atomic_store_n(&nfp_deactivate_ev, ev, __ATOMIC_RELEASE);
+        amiibo_set_event_callbacks(nfp_signal_activate, nfp_signal_deactivate);
+    } else {
+        __atomic_store_n(&nfp_deactivate_ev, 0, __ATOMIC_RELEASE);
     }
     ret_x(c, 0);
 }
@@ -408,8 +444,6 @@ static void ov_nfp_get_model_info(Cpu *c) {
     if (out) amiibo_get_model_info(out);
     ret_x(c, 0);
 }
-
-static void ov_nfp_no_device(Cpu *c) { ret_x(c, NFP_R_DEVICE_NOT_FOUND); }
 
 // void err::ShowError(Result): the game's error dialog, logged
 static void ov_show_error(Cpu *c) {

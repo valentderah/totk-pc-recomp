@@ -63,17 +63,11 @@ def wrong_input(error):
 def game_language(dest):
     """--lang for this run: the totk.ini choice, else None on an installed folder (the setup keeps the recorded one),
     else the system's."""
-    path = Path(dest) / 'totk.ini'
-    if path.is_file():
-        try:
-            lang = ini.get_language(path.read_text(encoding='utf-8-sig'))
-        except (OSError, UnicodeDecodeError):
-            lang = None
-        if lang:
-            return ini.canonical_language(lang)
-    if (Path(dest) / 'totk-install.json').is_file():
+    lang = ini.read_language(dest, automatic=True)
+    # An unsupported INI value must not become an explicit --lang on update. Let setup use its recorded fallback.
+    if lang not in ini.LANGUAGE_CHOICES and (Path(dest) / 'totk-install.json').is_file():
         return None
-    return default_game_language(windows_ui_language())
+    return lang or default_game_language(windows_ui_language())
 
 
 class Translator:

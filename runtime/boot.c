@@ -4,11 +4,11 @@
 // The boot driver: the guest main thread runs the game's own nn::init::Start
 // with three host callbacks, the second of which runs DT_INIT of main, subsdk0 and sdk; Start then calls nnMain.
 // --boot checks two checkpoints on the way and ends at the first nvnBootstrapLoader call, at the return address of
-// each in main (1.1.0, 1.2.1, 1.4.3):
-//   SetFocusHandlingMode   main+0xeb8c14 (1.2.1: +0xe7a954, 1.4.3: +0xbdb48c) in nnMain, every module's constructor
-//                          flag reads 2
-//   nvnBootstrapLoader     main+0xebcdec (1.2.1: +0xe7eb2c, 1.4.3: +0xbe0360) in the graphics bring-up; logs the
-//                          run statistics, exits 0
+// each in main (1.1.0, 1.1.1, 1.2.1, 1.4.3):
+//   SetFocusHandlingMode   main+0xeb8c14 (1.1.1: +0xecaf64, 1.2.1: +0xe7a954, 1.4.3: +0xbdb48c) in nnMain, every
+//                          module's constructor flag reads 2
+//   nvnBootstrapLoader     main+0xebcdec (1.1.1: +0xecf4b0, 1.2.1: +0xe7eb2c, 1.4.3: +0xbe0360) in the graphics
+//                          bring-up; logs the run statistics, exits 0
 // With --seconds S the run continues past that call; rt_frame_presented ends it once the world clock passed S.
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,23 +24,25 @@
 #include "nvn_api.h"
 #include "platform/platform.h"
 #include "vk.h"
+#include "vk_dlaa.h"
 #include "gameplay_tweaks.h"
 
 #define SYM_INIT_START "_ZN2nn4init5StartEmmPFvvES2_S2_"
-// main: return addresses of nnMain's SetFocusHandlingMode call (1.1.0 and 1.2.1 from this port's analysis of main;
-// 1.4.3 from MacNativeGames' scripts/verify_boot.py) and of the first nvnBootstrapLoader call, per game version.
-#define CHECKPOINT_RET (RT_V143 ? 0xbdb48cull : RT_V110 ? 0xeb8c14ull : 0xe7a954ull)
-#define NVN_RET (RT_V143 ? 0xbe0360ull : RT_V110 ? 0xebcdecull : 0xe7eb2cull)
+// main: return addresses of nnMain's SetFocusHandlingMode call (1.1.0, 1.1.1 and 1.2.1 from this port's analysis of
+// main; 1.4.3 from MacNativeGames' scripts/verify_boot.py) and of the first nvnBootstrapLoader call, per game version.
+#define CHECKPOINT_RET (RT_V143 ? 0xbdb48cull : RT_V111 ? 0xecaf64ull : RT_V110 ? 0xeb8c14ull : 0xe7a954ull)
+#define NVN_RET (RT_V143 ? 0xbe0360ull : RT_V111 ? 0xecf4b0ull : RT_V110 ? 0xebcdecull : 0xe7eb2cull)
 #define CTOR_DONE 2                      // a module's constructor flag after its DT_INIT ran the init_array
 #define CTOR_WAITING 1                   // after a DT_INIT that musl deferred (sdk's, called before main's)
 
-// The init_array sizes (1.1.0 and 1.2.1: counted in the modules; 1.4.3: DT_INIT_ARRAYSZ); MacNativeGames' boot check
-// expects the same. The three tables carry the same rows, so cb_module_inits walks them by the size of one.
+// The init_array sizes (1.1.0, 1.1.1 and 1.2.1: counted in the modules; 1.4.3: DT_INIT_ARRAYSZ); MacNativeGames' boot
+// check expects the same. 1.1.1 has 1.1.0's. The three tables carry the same rows, so cb_module_inits walks them by
+// the size of one.
 typedef struct { const char *name; uint64_t entries; } InitCount;
 static const InitCount inits_110[] = {{"main", 10668}, {"subsdk0", 45}, {"sdk", 116}};
 static const InitCount inits_121[] = {{"main", 10673}, {"subsdk0", 45}, {"sdk", 116}};
 static const InitCount inits_143[] = {{"main", 10717}, {"subsdk0", 45}, {"sdk", 83}};
-#define expected_inits (RT_V143 ? inits_143 : RT_V110 ? inits_110 : inits_121)
+#define expected_inits (RT_V143 ? inits_143 : RT_V110 || RT_V111 ? inits_110 : inits_121)
 
 static volatile int32_t inits_done, checkpoint_seen;
 static int sdk_first;   // a mod plugin ran: sdk's DT_INIT came first (cb_module_inits)
@@ -262,19 +264,29 @@ static void series_shot(const tex_t *t, uint64_t n) {
         full = cfg_get("TOTK_SHOTS_FULL") != NULL;
         const char *e = cfg_get("TOTK_SHOTS");
         double wl, wh, ws;
-        if (e && e[0] == 'w' && sscanf(e + 1, "%lf-%lf:%lf", &wl, &wh, &ws) == 3 && ws > 0)   // world-clock seconds
-            world = 1, lo = (unsigned long long)(wl * 1e6), hi = (unsigned long long)(wh * 1e6),
-            step = (unsigned long long)(ws * 1e6), next = lo;
-        else if (!e || sscanf(e, "%llu-%llu:%llu", &lo, &hi, &step) != 3 || !step) hi = 0;
+        if (e && e[0] == 'w') {
+            char extra;
+            // World time is in signed microseconds. A smaller step truncates to zero and never advances.
+            if (sscanf(e + 1, "%lf-%lf:%lf %c", &wl, &wh, &ws, &extra) == 3 &&
+                wl >= 0 && wl <= wh && wh * 1e6 < 0x1p63 && ws * 1e6 >= 1 && ws * 1e6 < 0x1p63) {
+                world = 1;
+                next = lo = (unsigned long long)(wl * 1e6);
+                hi = (unsigned long long)(wh * 1e6);
+                step = (unsigned long long)(ws * 1e6);
+            } else {
+                rt_log("boot: invalid TOTK_SHOTS world range or step (minimum 1 microsecond), shots disabled");
+            }
+        } else if (!e || sscanf(e, "%llu-%llu:%llu", &lo, &hi, &step) != 3 || !step) hi = 0;
         dir = cfg_get("TOTK_SHOTS_DIR") ? cfg_get("TOTK_SHOTS_DIR") : ".";
-        if (hi) plat_file_mkdir_p(dir);
+        if (world || hi) plat_file_mkdir_p(dir);
         parsed = 1;
     }
     if (world) {   // the first present at or after each step of the world clock
         int64_t w = frame_step_world_us();
         if (w < 0 || (unsigned long long)w < next || next > hi) return;
-        while (next <= (unsigned long long)w) next += step;
-    } else if (n < lo || n > hi || (n - lo) % step) {
+        // Skip missed ticks in one operation, keeping the schedule anchored to lo.
+        next = (unsigned long long)w + (step - ((unsigned long long)w - lo) % step);
+    } else if (!step || n < lo || n > hi || (n - lo) % step) {
         return;
     }
     int fmt = t->d.format;
@@ -380,6 +392,7 @@ void rt_boot_plugin_init(void) {
 
 void rt_boot(void) {
     check_npdm();
+    plat_code_read_ahead();
     if (!rt_config()->shot) vk_pipeline_async_enable();   // a --shot image must not depend on build timing
     // Shaders and pipelines recorded in earlier runs are made ready while the modules load; the guest waits for them.
     PlatThread *warm = plat_thread_new(prewarm_main, NULL, "prewarm");
@@ -399,6 +412,9 @@ void rt_boot(void) {
     uint64_t held = plat_now_ms();
     if (warm) plat_thread_join(warm);
     else vk_pipeline_prewarm();
+    // A screenshot run skips asynchronous prewarm, so the device may not exist yet.
+    const char *gpu = rt_config()->gpu;
+    if ((!gpu || strcmp(gpu, "null")) && vk_dlaa_wanted() && vk_init()) vk_dlss_start();
     held = plat_now_ms() - held;
     lw_begin(LW_GAME);   // to the game window (gfx_window_win.c window_main, lw_game_window)
     rt_log("boot: guest starts %llu ms after process start (%llu ms of it waiting for the prewarm)",

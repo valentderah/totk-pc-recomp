@@ -35,6 +35,7 @@
 // The code layout the translator sees (graphics: code[0x30..], compute: code[0..]; c1 = code[c1..length]
 // with c1 and length at control+0x700) follows tools/shader_census.py, itself MacNativeGames' totk shader tooling (MIT).
 #include <ctype.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -842,6 +843,129 @@ out:
     free(cc);
 }
 
+// In the deferred sun pass the second cascade takes the darker of its four-tap visibility and one
+// extra lookup in the first cascade. The two filters disagree most on foliage. Taking the minimum
+// biases the overlap dark and the bias ends in a line that follows the camera. Blend the two existing
+// samples for the first metre past the split. Fade out the near lookup at its map border too: beyond
+// that border the sampler returns full sun even on a surface in shadow.
+//
+// Match the translator's camera depth tests and the extra compare's PCSS/ordinary join. The
+// third cascade uses the same minimum with a different pair of maps and keeps it. Both
+// paths of translator patch 0010 already have all the samples. Only the in-memory module changes.
+static uint32_t *spirv_blend_cascades(const uint32_t *w, uint64_t n, uint32_t camera_binding, uint32_t sun_binding, uint64_t *words) {
+    enum { IMPORT = 11, EXT = 12, TYPE_INT = 21, TYPE_FLOAT = 22, CONSTANT = 43, LOAD = 61, ACCESS = 65,
+           DECORATE = 71, BINDING = 33, EXTRACT = 81, DREF = 90, ADD = 129, SUB = 131, MUL = 133,
+           SELECT = 169, GREATER = 186, PHI = 245, LABEL = 248, FMIN = 37, FMAX = 40, MIX = 46, SMOOTH = 49 };
+    if (n < 5 || w[3] > (1u << 20)) return NULL;
+    uint32_t camera = 0, sun = 0, glsl = 0, sint = 0, f = 0, row = 0, index[2] = {0};
+    uint32_t zero = 0, one = 0, margin = 0, depth = 0, split = 0, past_second = 0;
+    uint32_t image = 0, plain = 0, coord = 0, samples = 0, groups = 0;
+    uint32_t label = 0, plain_label = 0;
+    uint64_t at = 0;
+    for (uint64_t i = 5; i < n;) {
+        const uint32_t *p = w + i;
+        uint32_t len = p[0] >> 16, op = p[0] & 0xffff;
+        if (!len || len > n - i) return NULL;
+        if (op == IMPORT && len == 6 && !memcmp(p + 2, "GLSL.std.450", 13)) glsl = p[1];
+        if (op == DECORATE && len == 4 && p[2] == BINDING) {
+            if (p[3] == camera_binding) camera = p[1];
+            if (p[3] == sun_binding) sun = p[1];
+        }
+        if (op == TYPE_INT && len == 4 && p[2] == 32 && p[3] == 1) sint = p[1];
+        if (op == TYPE_FLOAT && len == 3 && p[2] == 32) f = p[1];
+        if (op == CONSTANT && len == 4 && p[1] == sint) {
+            if (p[3] == 58) row = p[2];
+            if (p[3] < 2) index[p[3]] = p[2];
+        }
+        if (op == CONSTANT && len == 4 && p[1] == f) {
+            if (p[3] == 0) zero = p[2];
+            if (p[3] == 0x3f800000) one = p[2];
+            if (p[3] == 0x3c23d70a) margin = p[2];   // 0.01 UV
+        }
+        // fp_c4[58].xy are the first two ends. Reuse the view depth and the second test from
+        // the cascade selection that precedes the shadow lookups.
+        if (op == ACCESS && len == 7 && p[3] == camera && p[4] == index[0] && p[5] == row &&
+            n - i >= 16 && p[7] == (4u << 16 | LOAD) && p[8] == f && p[10] == p[2] &&
+            p[11] == (5u << 16 | GREATER) && p[15] == p[9]) {
+            if (p[6] == index[0]) {
+                if (split || groups) return NULL;
+                depth = p[14], split = p[9];
+            } else if (p[6] == index[1]) {
+                if (!split || past_second || groups) return NULL;
+                past_second = p[13];
+            }
+        }
+        if (op == LOAD && len == 4 && p[3] == sun) {
+            if (!past_second || (groups && samples != 9)) return NULL;
+            image = p[2], samples = 0, groups++;
+        }
+        if (op == DREF && len == 8 && p[3] == image) {
+            // The plain sample must open its block so its coordinates are available on both paths.
+            if (samples == 0) {
+                if (!label) return NULL;
+                plain = p[2], coord = p[4], plain_label = label;
+            }
+            samples++;
+        }
+        label = op == LABEL && len == 2 ? p[1] : 0;
+        // OpPhi(pcss, plain) followed by FMin(primary, phi) on the fifth lookup.
+        if (groups == 5 && samples == 9 && op == PHI && len == 7 && p[1] == f && p[5] == plain && p[6] == plain_label &&
+            n - i >= 14 && p[7] == (7u << 16 | EXT) && p[8] == f && p[10] == glsl && p[11] == FMIN && p[13] == p[2])
+            at = i + 7;
+        i += len;
+    }
+    if (groups != 5 || samples != 9 || !at || !zero || !one || !margin || !coord || !depth || !glsl) return NULL;
+
+    const uint32_t *m = w + at;
+    uint32_t primary = m[5], near_sample = m[6], id = w[3];
+    // near weight = (1 - depth fade) * smoothstep(0, margin, min(u, v, 1-u, 1-v)).
+    const uint32_t code[] = {
+        5u << 16 | ADD, f, id, split, one,
+        8u << 16 | EXT, f, id+1, glsl, SMOOTH, split, id, depth,
+        5u << 16 | EXTRACT, f, id+2, coord, 0,
+        5u << 16 | EXTRACT, f, id+3, coord, 1,
+        7u << 16 | EXT, f, id+4, glsl, FMIN, id+2, id+3,
+        7u << 16 | EXT, f, id+5, glsl, FMAX, id+2, id+3,
+        5u << 16 | SUB, f, id+6, one, id+5,
+        7u << 16 | EXT, f, id+7, glsl, FMIN, id+4, id+6,
+        8u << 16 | EXT, f, id+8, glsl, SMOOTH, zero, margin, id+7,
+        5u << 16 | SUB, f, id+9, one, id+1,
+        5u << 16 | MUL, f, id+10, id+9, id+8,
+        8u << 16 | EXT, f, id+11, glsl, MIX, primary, near_sample, id+10,
+        7u << 16 | EXT, f, id+12, glsl, FMIN, primary, near_sample,
+        6u << 16 | SELECT, f, m[2], past_second, id+12, id+11,
+    };
+    uint32_t *out = malloc((n - 7) * sizeof *out + sizeof code);
+    if (!out) return NULL;
+    memcpy(out, w, at * sizeof *out);
+    memcpy(out + at, code, sizeof code);
+    memcpy(out + at + COUNT(code), m + 7, (n - at - 7) * sizeof *out);
+    out[3] = id + 13;
+    *words = n - 7 + COUNT(code);
+    return out;
+}
+
+static void patch_sun_cascades(GfxShader *s) {
+    if (s->stage != GFX_STAGE_FS) return;
+    int camera = -1, sun = -1;
+    for (int i = 0; i < s->nres[GFX_RES_TEX]; i++) {
+        const GfxShaderRes *r = &s->res[GFX_RES_TEX][i];
+        if (r->slot == 6 && r->type == 0x503) sun = r->binding;   // 2D array shadow
+    }
+    if (sun < 0) return;
+    for (int i = 0; i < s->nres[GFX_RES_UBO]; i++) {
+        const GfxShaderRes *r = &s->res[GFX_RES_UBO][i];
+        if (r->slot == 4) camera = r->binding;
+    }
+    if (camera < 0 || !cfg_bool("TOTK_SHADOW_CASCADE_BLEND")) return;
+    uint32_t *out = spirv_blend_cascades(s->spirv, s->words, camera, sun, &s->words);
+    if (!out) return;
+    free(s->spirv);
+    s->spirv = out;
+    static volatile int32_t logged;
+    if (plat_inc32(&logged) == 1) rt_log("gfx_shader: blending the first two sun shadow cascades");
+}
+
 static void reflect(GfxShader *s) {
     static const char *const kinds[GFX_RES_KINDS] = {"cbufs", "sbufs", "textures", "images"};
     const char *js = s->reflection;
@@ -856,6 +980,7 @@ static void reflect(GfxShader *s) {
     }
     reflect_spirv(s);
     patch_txd_transpose(s);
+    patch_sun_cascades(s);
 }
 
 // ---- use masks (see the cache key at the top)
@@ -963,18 +1088,31 @@ static void use_preload(void *arg) {
     (void)arg;
     plat_thread_priority(PLAT_PRIO_BELOW_NORMAL);
     uint64_t t0 = plat_now_ns();
-    int n = 0, bad = 0;
+    int n = 0, bad = 0, batched = 0;
+    uint32_t masks[256][5], first = 0, end = 0;
     for (uint32_t i = 0; i < pack_n; i++) {   // the packed masks; the loose files below add the masks found since
-        uint32_t u[5];
+        const PackEnt *e = &pack_ix[i];
         UseFile **slot, *x;
-        if (pack_ix[i].kind != PACK_USE) continue;
-        if (pack_ix[i].size != sizeof u || !pack_read_at(pack_ix[i].offset, u, sizeof u) || u[0] != USE_MAGIC ||
-            u[1] != USE_VERSION) {
+        if (e->kind != PACK_USE) continue;
+        if (e->size != sizeof masks[0]) {
             bad++;
             continue;
         }
-        if (!*(slot = use_file_slot(pack_ix[i].name)) && (x = malloc(sizeof *x))) {
-            memcpy(x->name, pack_ix[i].name, 32);
+        // The packer writes masks consecutively. Retry a short read one mask at a time to keep readable neighbours.
+        if (i >= end) {
+            first = i, end = i + 1;
+            while (end < pack_n && end - first < COUNT(masks) && pack_ix[end].kind == PACK_USE &&
+                   pack_ix[end].size == e->size && pack_ix[end].offset == e->offset + (end - first) * e->size)
+                end++;
+            batched = end - first > 1 && pack_read_at(e->offset, masks, (end - first) * e->size);
+        }
+        uint32_t *u = masks[i - first];
+        if ((!batched && !pack_read_at(e->offset, u, e->size)) || u[0] != USE_MAGIC || u[1] != USE_VERSION) {
+            bad++;
+            continue;
+        }
+        if (!*(slot = use_file_slot(e->name)) && (x = malloc(sizeof *x))) {
+            memcpy(x->name, e->name, 32);
             x->next = NULL, x->m.slots = u[2], x->m.attrs = u[3], x->m.fouts = u[4];
             *slot = x, n++;
         }
@@ -1784,18 +1922,19 @@ typedef struct { uint8_t *p; size_t n, cap; } Bytes;
 static struct {
     PlatMutex lock;
     volatile int32_t on;
+    int stopped;   // under RC.lock: no more appends until the next launch checks both tails
     char ans_path[PATH_CAP], prg_path[PATH_CAP];
     Set64 pairs, progs;                                    // input ids, code hashes seen (in the files or this run)
     Bytes ans, prg;                                        // pending
     uint64_t pairs_new;                                    // added this run
 } RC = {PLAT_MUTEX_INIT};
 
-static int set_add(Set64 *s, uint64_t h) {                 // 1 if new
+static int set_add(Set64 *s, uint64_t h) {   // 1 if new, 0 if present, -1 on allocation failure
     h = h ? h : 1;
     if ((s->n + 1) * 2 > s->cap) {
         uint32_t cap = s->cap ? s->cap * 2 : 4096;
         uint64_t *t = calloc(cap, sizeof *t);
-        if (!t) return 0;
+        if (!t) return -1;
         for (uint32_t i = 0; i < s->cap; i++)
             if (s->v[i]) {
                 uint32_t j = (uint32_t)s->v[i] & (cap - 1);
@@ -1842,27 +1981,35 @@ static void unpack_answers(const uint8_t *p, GfxShaderAnswers *a) {
     a->depth_minus_w = *p & 0x7f, a->mvprev = *p >> 7;
 }
 
-// Reads a record file's body (after its header) into *body; 0 when absent, and a file with another header is removed.
+// 1: loaded, 0: absent or cleared, -1: unavailable. A failed read says nothing about the file's format.
 static int rec_read(const char *path, const char *magic, uint32_t version, uint32_t rec_size, uint8_t **body, size_t *n) {
     *body = NULL, *n = 0;
     FILE *f = fopen(path, "rb");
-    if (!f) return 0;
+    if (!f && errno == ENOENT) return 0;
     RecHeader h;
-    fseek(f, 0, SEEK_END);
-    long len = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    int ok = len >= (long)sizeof h && fread(&h, sizeof h, 1, f) == 1 && !memcmp(h.magic, magic, 8) &&
-             h.version == version && h.rec_size == rec_size;
-    if (ok && len > (long)sizeof h) {
-        *n = (size_t)len - sizeof h;
-        ok = (*body = malloc(*n)) && fread(*body, 1, *n, f) == *n;
+    long len;
+    if (!f || fseek(f, 0, SEEK_END) || (len = ftell(f)) < 0 || fseek(f, 0, SEEK_SET)) goto failed;
+    if (len >= (long)sizeof h && fread(&h, sizeof h, 1, f) != 1) goto failed;
+    if (len < (long)sizeof h || memcmp(h.magic, magic, 8) || h.version != version || h.rec_size != rec_size) {
+        fclose(f);
+        if (!len) return 0;
+        if (remove(path)) {
+            rt_log("gfx_shader: cannot remove incompatible record file %s", path);
+            return -1;
+        }
+        rt_log("gfx_shader: %s has another format or version; it is rewritten", path);
+        return 0;
     }
+    *n = (size_t)len - sizeof h;
+    if (*n && (!(*body = malloc(*n)) || fread(*body, 1, *n, f) != *n)) goto failed;
     fclose(f);
-    if (!ok) {
-        free(*body), *body = NULL, *n = 0;
-        if (len > 0) rt_log("gfx_shader: %s has another format or version; it is rewritten", path), remove(path);
-    }
-    return ok;
+    return 1;
+
+failed:
+    if (f) fclose(f);
+    free(*body), *body = NULL, *n = 0;
+    rt_log("gfx_shader: cannot read %s; keeping the file", path);
+    return -1;
 }
 
 // Walks shader-programs.bin records; returns the byte length of the whole records. fn may be NULL.
@@ -1882,7 +2029,11 @@ static size_t prg_walk(const uint8_t *b, size_t n, void (*fn)(const uint8_t *rec
 static void prg_seen(const uint8_t *rec, void *ctx) { set_add(ctx, hash8(rec + 12)); }
 
 static void truncate_to(const char *path, size_t size) {
-    if (!plat_file_truncate(path, size)) return;
+    if (!plat_file_truncate(path, size)) {
+        rt_log("gfx_shader: cannot trim the torn tail of %s", path);
+        RC.stopped = 1;
+        return;
+    }
     rt_log("gfx_shader: %s had a torn tail; cut to %zu bytes", path, size);
 }
 
@@ -1896,17 +2047,22 @@ void gfx_shader_record_at(const char *keys_path) {
     snprintf(RC.prg_path, sizeof RC.prg_path, "%.*sshader-programs.bin", dir, keys_path);
     uint8_t *b;
     size_t n;
-    if (rec_read(RC.ans_path, "TOTKSANS", ANS_VERSION, ANS_REC, &b, &n)) {
+    int read_ok = rec_read(RC.ans_path, "TOTKSANS", ANS_VERSION, ANS_REC, &b, &n);
+    if (read_ok < 0) RC.stopped = 1;
+    if (read_ok > 0) {
         for (size_t o = 0; o + ANS_REC <= n; o += ANS_REC) set_add(&RC.pairs, hash8(b + o + 36));
         if (n % ANS_REC) truncate_to(RC.ans_path, sizeof(RecHeader) + n / ANS_REC * ANS_REC);
     }
     free(b);
-    if (rec_read(RC.prg_path, "TOTKSPRG", PRG_VERSION, 0, &b, &n)) {
+    read_ok = rec_read(RC.prg_path, "TOTKSPRG", PRG_VERSION, 0, &b, &n);
+    if (read_ok < 0) RC.stopped = 1;
+    if (read_ok > 0) {
         size_t whole = prg_walk(b, n, prg_seen, &RC.progs);
         if (whole != n) truncate_to(RC.prg_path, sizeof(RecHeader) + whole);
     }
     free(b);
-    rt_log("gfx_shader: recording answers met in play to %s (%u records, %u programs recorded before)", RC.ans_path,
+    if (RC.stopped) rt_log("gfx_shader: record files unavailable; recording disabled for this run");
+    else rt_log("gfx_shader: recording answers met in play to %s (%u records, %u programs recorded before)", RC.ans_path,
            RC.pairs.n, RC.progs.n);
     plat_xchg32(&RC.on, 1);
     plat_mutex_unlock(&RC.lock);
@@ -1919,18 +2075,23 @@ static void ans_note(const Req *r, int stage, const uint8_t *control, const uint
     if (!RC.on) return;
     uint32_t st = (uint32_t)stage;
     plat_mutex_lock(&RC.lock);
-    if (set_add(&RC.pairs, hash8(s->iid))) {
+    if (!RC.stopped && set_add(&RC.pairs, hash8(s->iid)) > 0) {
         uint8_t rec[ANS_REC] = {0};
         memcpy(rec, &st, 4), memcpy(rec + 4, r->code_hash, 32), memcpy(rec + 36, s->iid, 32);
         pack_answers(rec + 68, a);
-        if (set_add(&RC.progs, hash8(r->code_hash))) {
+        int program = set_add(&RC.progs, hash8(r->code_hash));
+        if (program < 0) RC.stopped = 1;
+        if (program > 0) {
             uint32_t head[3] = {st, r->length, r->c1_len};
-            bytes_put(&RC.prg, head, 12), bytes_put(&RC.prg, r->code_hash, 32);
-            bytes_put(&RC.prg, control, CONTROL_SIZE), bytes_put(&RC.prg, code, r->length);
-            bytes_put(&RC.prg, r->c1, r->c1_len);
+            if (!bytes_put(&RC.prg, head, 12) || !bytes_put(&RC.prg, r->code_hash, 32) ||
+                !bytes_put(&RC.prg, control, CONTROL_SIZE) || !bytes_put(&RC.prg, code, r->length) ||
+                !bytes_put(&RC.prg, r->c1, r->c1_len)) RC.stopped = 1;
         }
-        bytes_put(&RC.ans, rec, sizeof rec);
-        RC.pairs_new++;
+        if (!RC.stopped && bytes_put(&RC.ans, rec, sizeof rec)) RC.pairs_new++;
+        else {
+            RC.stopped = 1;
+            rt_log("gfx_shader: cannot buffer shader records; recording disabled for this run");
+        }
     }
     plat_mutex_unlock(&RC.lock);
 }
@@ -1938,9 +2099,9 @@ static void ans_note(const Req *r, int stage, const uint8_t *control, const uint
 static int rec_append(const char *path, const char *magic, uint32_t version, uint32_t rec_size, const Bytes *b) {
     FILE *f = fopen(path, "ab");
     if (!f) return 0;
-    fseek(f, 0, SEEK_END);
-    int ok = 1;
-    if (ftell(f) == 0) {
+    long len = fseek(f, 0, SEEK_END) ? -1 : ftell(f);
+    int ok = len >= 0;
+    if (len == 0) {
         RecHeader h = {{0}, version, rec_size};
         memcpy(h.magic, magic, 8);
         ok = fwrite(&h, sizeof h, 1, f) == 1;
@@ -1959,15 +2120,27 @@ void gfx_shader_record_flush(int force) {
     // The files are written outside RC.lock, which the render thread takes to record a new answer.
     plat_mutex_lock(&rec_io);
     plat_mutex_lock(&RC.lock);
+    int stopped = RC.stopped;
     Bytes ans = RC.ans, prg = RC.prg;
     RC.ans = (Bytes){0}, RC.prg = (Bytes){0};
     uint64_t total = RC.pairs.n, added = RC.pairs_new;
     plat_mutex_unlock(&RC.lock);
-    if (prg.n && !rec_append(RC.prg_path, "TOTKSPRG", PRG_VERSION, 0, &prg)) rt_log("gfx_shader: cannot write %s", RC.prg_path);
-    if (ans.n && !rec_append(RC.ans_path, "TOTKSANS", ANS_VERSION, ANS_REC, &ans)) rt_log("gfx_shader: cannot write %s", RC.ans_path);
+    // A short write may leave a partial record. Never append behind it or publish answers for missing programs.
+    const char *failed = NULL;
+    if (!stopped) {
+        if (prg.n && !rec_append(RC.prg_path, "TOTKSPRG", PRG_VERSION, 0, &prg)) failed = RC.prg_path;
+        else if (ans.n && !rec_append(RC.ans_path, "TOTKSANS", ANS_VERSION, ANS_REC, &ans)) failed = RC.ans_path;
+    }
+    if (failed) {
+        plat_mutex_lock(&RC.lock);
+        RC.stopped = 1;
+        plat_mutex_unlock(&RC.lock);
+        rt_log("gfx_shader: cannot write %s; recording disabled for this run", failed);
+    }
     plat_mutex_unlock(&rec_io);
-    if (ans.n) rt_log("gfx_shader: answers: %zu new records appended (%llu new this run, %llu recorded)", ans.n / ANS_REC,
-                      (unsigned long long)added, (unsigned long long)total);
+    if (!stopped && !failed && ans.n)
+        rt_log("gfx_shader: answers: %zu new records appended (%llu new this run, %llu recorded)", ans.n / ANS_REC,
+               (unsigned long long)added, (unsigned long long)total);
     free(ans.p), free(prg.p);
 }
 
@@ -2026,8 +2199,8 @@ static long long prepare_files(const char *ans_path, const char *prg_path, int t
     double t0 = (double)plat_now_ms();
     uint8_t *ab = NULL, *pb = NULL;
     size_t an = 0, pn = 0;
-    if (!rec_read(ans_path, "TOTKSANS", ANS_VERSION, ANS_REC, &ab, &an) ||
-        !rec_read(prg_path, "TOTKSPRG", PRG_VERSION, 0, &pb, &pn)) {
+    if (rec_read(ans_path, "TOTKSANS", ANS_VERSION, ANS_REC, &ab, &an) <= 0 ||
+        rec_read(prg_path, "TOTKSPRG", PRG_VERSION, 0, &pb, &pn) <= 0) {
         rt_log("gfx_shader: prepare: no %s (%s)", what, ans_path);
         free(ab), free(pb);
         return -1;
@@ -2089,7 +2262,7 @@ int gfx_shader_prepare_seed(const char *dir, int threads, int procs) {
     size_t u = 0, by[3] = {0}, stages[6] = {0};
     Set64 seen = {0};
     for (long long i = 0; recs && i < n; i++) {           // seed records come in priority order: the first id wins
-        if (!memcmp(iid[i], zero, 32) || !set_add(&seen, hash8(iid[i]))) continue;
+        if (!memcmp(iid[i], zero, 32) || set_add(&seen, hash8(iid[i])) <= 0) continue;
         uint8_t *r = recs + u * PRP_REC;
         const uint8_t *a = ab + (size_t)i * ANS_REC;
         r[0] = a[0] < 6 ? a[0] : 0, r[1] = a[ANS_REC - 1] > 2 ? 2 : a[ANS_REC - 1];
@@ -2135,12 +2308,12 @@ size_t gfx_shader_warm_list(GfxWarmEnt **out) {
     Set64 seen = {0};
     for (size_t i = 0; e && i < na; i++) {
         const uint8_t *r = ab + i * ANS_REC;
-        if (!set_add(&seen, hash8(r + 36))) continue;
+        if (set_add(&seen, hash8(r + 36)) <= 0) continue;
         memcpy(e[n].iid, r + 36, 32), e[n].stage = r[0], e[n].prio = 0, n++;
     }
     for (size_t i = 0; e && i < np; i++) {
         const uint8_t *r = pb + i * PRP_REC;
-        if (!set_add(&seen, hash8(r + 4))) continue;
+        if (set_add(&seen, hash8(r + 4)) <= 0) continue;
         memcpy(e[n].iid, r + 4, 32), e[n].stage = r[0], e[n].prio = (uint8_t)(1 + r[1]), n++;
     }
     free(seen.v), free(ab), free(pb);

@@ -32,8 +32,10 @@
 #include "vk_ffx.h"
 #include "vk_fg.h"
 #include "vk_fsr3.h"
+#include "vk_xess.h"
 #include "vk_rec.h"
 #include "dlaa_mv_spv.h"
+#include "fxaa_copy_spv.h"
 
 typedef int NgxResult;   // NVSDK_NGX_Result: 1 success, 0xBAD00000 | n failures
 #define NGX_OK(r) (((unsigned)(r) & 0xFFF00000u) != 0xBAD00000u)
@@ -118,10 +120,14 @@ int vk_upscaler_engine(void) {
     if (e < 0) {
         const char *v = cfg_scene_upscaler();
         e = !strcmp(v, "dlss") ? UPSCALER_DLSS : !strcmp(v, "fsr3") ? UPSCALER_FSR3
-          : !strcmp(v, "fsr4") ? UPSCALER_FSR4 : UPSCALER_OFF;
+          : !strcmp(v, "fsr4") ? UPSCALER_FSR4 : !strcmp(v, "xess") ? UPSCALER_XESS : UPSCALER_OFF;
 #ifndef _WIN32
         if (e == UPSCALER_FSR4) {
             rt_log("dlaa: scene_upscaler = fsr4 runs on Windows only (AMD's FSR SDK has no Linux libraries): off");
+            e = UPSCALER_OFF;
+        }
+        if (e == UPSCALER_XESS) {
+            rt_log("dlaa: scene_upscaler = xess runs on Windows only (Intel ships no native libxess.so yet, intel/xess#71): off");
             e = UPSCALER_OFF;
         }
 #endif
@@ -131,10 +137,12 @@ int vk_upscaler_engine(void) {
 
 // The setting's name of an engine, and the name the log gives it.
 static const char *engine_value(int e) {
-    return e == UPSCALER_DLSS ? "dlss" : e == UPSCALER_FSR3 ? "fsr3" : e == UPSCALER_FSR4 ? "fsr4" : "off";
+    return e == UPSCALER_DLSS ? "dlss" : e == UPSCALER_FSR3 ? "fsr3" : e == UPSCALER_FSR4 ? "fsr4"
+         : e == UPSCALER_XESS ? "xess" : "off";
 }
 static const char *engine_name(int e) {
-    return e == UPSCALER_DLSS ? "DLSS" : e == UPSCALER_FSR3 ? "FSR 3.1" : e == UPSCALER_FSR4 ? "FSR 4" : "none";
+    return e == UPSCALER_DLSS ? "DLSS" : e == UPSCALER_FSR3 ? "FSR 3.1" : e == UPSCALER_FSR4 ? "FSR 4"
+         : e == UPSCALER_XESS ? "XeSS" : "none";
 }
 
 // The engine picked at start while the settings still name it (the menu turns it off at once, as dlaa did). Read at
@@ -204,6 +212,7 @@ static int listed(const char *const *list, uint32_t n, const char *s) {
 void vk_dlaa_instance_exts(const char **ext, uint32_t *n, uint32_t max) {
     unsigned ni = 0, nd = 0;
     const char **ie = NULL, **de = NULL;
+    vk_xess_instance_exts(ext, n, max);   // XeSS's, when it is the engine
     if (!vk_dlaa_wanted() || !core_load() || !NGX_OK(N.req_ext(&ni, &ie, &nd, &de))) return;
     for (unsigned i = 0; i < ni; i++)
         if (!listed(ext, *n, ie[i]) && *n < max) ext[(*n)++] = ie[i];
@@ -214,6 +223,7 @@ void vk_dlaa_device_exts(const VkExtensionProperties *have, uint32_t nhave, cons
     unsigned ni = 0, nd = 0;
     const char **ie = NULL, **de = NULL;
     vk_ffx_device_exts(have, nhave, ext, n, max);   // FSR 4's, when it is the engine
+    vk_xess_device_exts(have, nhave, ext, n, max);  // XeSS's, when it is the engine
     if (!vk_dlaa_wanted() || !core_load() || !NGX_OK(N.req_ext(&ni, &ie, &nd, &de))) return;
     for (unsigned i = 0; i < nd; i++) {
         int ok = 0;
@@ -243,8 +253,8 @@ static int vtable_ok(void) {
 
 // The upscaler's half of the per-object motion's gate (vk_objmv_wanted, below the frame state): DLSS once NGX came up
 // with it (vk_dlaa_available), FSR 3.1 whenever it is the scene upscaler picked at start, FSR 4 once AMD's libraries
-// offered it for the device (vk_ffx_available). Latched in vk_dlaa_init, before the first frame: with no upscaler, or
-// one that did not come up, it stays 0.
+// offered it for the device (vk_ffx_available), XeSS once its DLL answered (vk_xess_available). Latched in
+// vk_dlaa_init, before the first frame: with no upscaler, or one that did not come up, it stays 0.
 static int objmv;
 
 void vk_dlaa_init(void) {
@@ -254,6 +264,16 @@ void vk_dlaa_init(void) {
         objmv = vk_ffx_available();
         return;
     }
+    if (vk_upscaler_engine() == UPSCALER_XESS) {
+        vk_xess_init();
+        objmv = vk_xess_available();
+        return;
+    }
+}
+
+// NGX starts workers that retain the Vulkan device. Tie its lifetime to the game renderer,
+// not the short-lived devices used for shader preparation and Vulkan diagnostics.
+void vk_dlss_start(void) {
     if (!vk_dlaa_wanted() || !core_load()) return;
     // The executable's folder, where NGX looks for the DLSS model library and writes its logs.
     wchar_t wdir[PLAT_PATH_MAX];
@@ -312,6 +332,8 @@ static struct {
     uint32_t gbuf_w;             // the widest G-buffer's width this frame
     VkImage nodepth;             // this frame: a G-buffer-size target drawn without depth while nothing was armed
     int ended, up;               // this frame: the scene is drawn (jitter over), DLSS wrote the scaled output
+    int fx_copy;                 // this frame: the FXAA at the scene size got a copy in its place (scene_fxaa_copy)
+    uint64_t fx_copies;          // the frames of those that were upscaled
     uint64_t end_fence;          // a chunked replay: the submission and op the scan ended the scene at (ended_at)
     uint32_t end_pos;
     struct Size {                // a DLSS feature and its work images per scene size (dynamic resolution flips it)
@@ -319,7 +341,7 @@ static struct {
         VkImage out, mv;
         VmaAllocation out_mem, mv_mem;
         VkImageView out_view, mv_view;
-        VkImage mask, chars[2];  // the bias mask DLSS reads, the character class mask of this and last frame (R8)
+        VkImage mask, chars[2];  // the mask DLSS or FSR 3.1 reads, the character class mask of this and last frame (R8)
         VmaAllocation mask_mem, chars_mem[2];
         VkImageView mask_view, chars_view[2];
         int chars_cur, chars_ok; // chars[chars_cur] is written next; chars_ok: the other holds last frame's
@@ -387,6 +409,7 @@ static struct {
     VkImage zc;
     VmaAllocation zc_mem;
     VkImageView zc_view;
+    uint32_t zc_gen;             // counts the copies made (atomic); 0 none yet
     uint32_t zc_w, zc_h;
     VkImage zc_src;              // the scene depth it was copied from this frame, VK_NULL_HANDLE: none this frame
 } D = {.mv_ok = -1, .cfg_seen = ~0u};
@@ -417,12 +440,26 @@ int vk_upscaler_missing(int engine) {
 #else
         if (!res_ffx_dlls()) return UPSCALER_MISSING_DLL;
         if (vk_ffx_tried()) return vk_ffx_available() ? 0 : UPSCALER_MISSING_GPU;
+        if (!vk_ctx()) return 0;   // settings window before the game device exists
         return vk_ctx()->props.vendorID == 0x1002 ? 0 : UPSCALER_MISSING_GPU;
+#endif
+    }
+    if (engine == UPSCALER_XESS) {
+#ifndef _WIN32
+        // Intel's XeSS SDK Vulkan API (xess_vk.h) is cross-platform, but no native libxess.so is published yet
+        // (intel/xess#71). The only Linux XMX-XeSS path today is Proton-prefix-only (igdext64.dll + a Vulkan layer),
+        // which a native Vulkan app cannot load. When Intel ships libxess.so, drop this branch and wire vk_xess.c.
+        return UPSCALER_MISSING_OS;
+#else
+        if (!res_xess_lib()) return UPSCALER_MISSING_DLL;
+        if (vk_xess_tried()) return vk_xess_available() ? 0 : UPSCALER_MISSING_GPU;
+        return 0; // XeSS runs on any recent GPU (Arc via XMX, others via DP4a); the SDK decides at init.
 #endif
     }
     if (engine != UPSCALER_DLSS) return 0;
     if (!res_dlss_dll()) return UPSCALER_MISSING_DLL;
     if (N.tried) return N.available ? 0 : UPSCALER_MISSING_GPU;
+    if (!vk_ctx()) return 0;   // settings window before the game device exists
     return vk_ctx()->props.vendorID == 0x10de ? 0 : UPSCALER_MISSING_GPU;
 }
 
@@ -448,6 +485,7 @@ int vk_objmv_wanted(void) { return objmv || vk_fg_objects_on(); }
 static void dl_fail(const char *what, NgxResult r) {
     rt_log("dlaa: %s failed (%08x): DLAA off for this run", what, (unsigned)r);
     D.failed = 1;
+    D.jit_ok = 0;   // frame generation may follow the scene on without the upscaler: nothing resolves the jitter then
 }
 
 static int image2d(uint32_t w, uint32_t h, VkFormat f, VkImageUsageFlags usage, VkImage *img, VmaAllocation *mem,
@@ -511,7 +549,28 @@ static void to_general(VkCommandBuffer cb, const VkImage *im, uint32_t n) {
     vkCmdPipelineBarrier2(cb, &di);
 }
 
+static VkFormat out_format(void) {
+    static VkFormat fmt = VK_FORMAT_UNDEFINED;
+    if (fmt == VK_FORMAT_UNDEFINED) {
+        int want = (D.fsr == UPSCALER_FSR3 || D.fsr == UPSCALER_FSR4) && !vk_hdr_wanted() &&
+                   rt_knob("FSR_R11G11B10", "1");
+        if (want) {
+            VkFormatProperties fp;
+            vkGetPhysicalDeviceFormatProperties(vk_ctx()->phys, VK_FORMAT_B10G11R11_UFLOAT_PACK32, &fp);
+            VkFormatFeatureFlags need = VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+                                        VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+            if ((fp.optimalTilingFeatures & need) == need) fmt = VK_FORMAT_B10G11R11_UFLOAT_PACK32;
+        }
+        if (fmt == VK_FORMAT_UNDEFINED) fmt = VK_FORMAT_R16G16B16A16_SFLOAT;
+        if (D.fsr == UPSCALER_FSR3 || D.fsr == UPSCALER_FSR4)
+            rt_log("fsr: output format %s (TOTK_FSR_R11G11B10)",
+                   fmt == VK_FORMAT_B10G11R11_UFLOAT_PACK32 ? "B10G11R11_UFLOAT_PACK32" : "R16G16B16A16_SFLOAT");
+    }
+    return fmt;
+}
+
 static struct Size *size_for(VkCommandBuffer cb, uint32_t w, uint32_t h, uint32_t ow, uint32_t oh, int out) {
+    VkFormat ofmt = out_format();
     VkImageUsageFlags u = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                           VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     VkImageUsageFlags u8 = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
@@ -520,7 +579,7 @@ static struct Size *size_for(VkCommandBuffer cb, uint32_t w, uint32_t h, uint32_
         struct Size *z = &D.sizes[i];
         if (z->mv && z->w == w && z->h == h && z->ow == ow && z->oh == oh) {
             if (out && !z->out) {
-                if (!image2d(ow, oh, VK_FORMAT_R16G16B16A16_SFLOAT, u, &z->out, &z->out_mem, &z->out_view)) return NULL;
+                if (!image2d(ow, oh, ofmt, u, &z->out, &z->out_mem, &z->out_view)) return NULL;
                 to_general(cb, &z->out, 1);
             }
             return z;
@@ -532,7 +591,7 @@ static struct Size *size_for(VkCommandBuffer cb, uint32_t w, uint32_t h, uint32_
         if (D.last == lru) D.last = NULL;
         free_size(e = lru);
     }
-    if ((out && !image2d(ow, oh, VK_FORMAT_R16G16B16A16_SFLOAT, u, &e->out, &e->out_mem, &e->out_view)) ||
+    if ((out && !image2d(ow, oh, ofmt, u, &e->out, &e->out_mem, &e->out_view)) ||
         !image2d(w, h, VK_FORMAT_R16G16_SFLOAT, u | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, &e->mv, &e->mv_mem, &e->mv_view) ||
         !image2d(w, h, VK_FORMAT_R8_UNORM, u8, &e->mask, &e->mask_mem, &e->mask_view) ||
         !image2d(w, h, VK_FORMAT_R8_UNORM, u8, &e->chars[0], &e->chars_mem[0], &e->chars_view[0]) ||
@@ -581,6 +640,8 @@ static struct {
     VkQueryPool pool;
     uint32_t slot;
     int used[TIMES_SLOTS];       // the slot holds a frame's timestamps (all T_N written)
+    // Only count CPU costs when this same slot returns a complete set of GPU timestamps.
+    struct { uint64_t drain, ngx, mv; } cpu[TIMES_SLOTS];
     double gpu[3];               // ms summed: camera motion, object motion, DLSS
     uint64_t frames, cpu_drain, cpu_ngx, cpu_mv;   // ns summed
 } T = {.on = -1};
@@ -610,6 +671,9 @@ static void times_begin(VkCommandBuffer cb) {
             double ns = vk_ctx()->props.limits.timestampPeriod / 1e6;   // ticks to ms
             T.gpu[0] += (double)(q[T_MV1] - q[T_MV0]) * ns, T.gpu[1] += (double)(q[T_OBJ] - q[T_MV1]) * ns;
             T.gpu[2] += (double)(q[T_DL1] - q[T_DL0]) * ns;
+            T.cpu_drain += T.cpu[T.slot].drain;
+            T.cpu_ngx += T.cpu[T.slot].ngx;
+            T.cpu_mv += T.cpu[T.slot].mv;
             if (++T.frames % TIMES_SUMMARY == 0) {
                 rt_log("dlaa times: gpu camera motion %.3f ms, object motion %.3f ms, DLSS %.3f ms (%llu frames timed); "
                        "cpu: recorder drain %.3f ms, NGX evaluate %.3f ms, motion pass recording %.3f ms",
@@ -724,6 +788,28 @@ static int inv4(const double m[16], double o[16]) {
     return 1;
 }
 
+// TOTK_MVOBJ_SURFACE: the per-object motion is checked against the solid scene's depth (vk_mvobj_execute).
+static int solid_check(void) {
+    static int on = -1;
+    if (on < 0) on = rt_knob("MVOBJ_SURFACE", "1");
+    return on;
+}
+
+// Outside a pass: the number of the copy of the scene depth for the motion draws' check, 0: there is none. It holds the
+// depth from this frame's arming; a frame that armed where no copy is taken (DLAA before the effects) gets one here.
+static uint32_t solid_gen(VkCommandBuffer cb) {
+    const VkExecTarget *z = &D.depth;
+    if (!solid_check() || !D.zc || !D.zc_view || D.zc_w != z->width || D.zc_h != z->height) return 0;
+    if (D.zc_src != z->image) {
+        if (z->format != VK_FORMAT_D32_SFLOAT || z->is3d) return 0;
+        VkImageCopy c = {.srcSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, z->level, z->base_layer, 1},
+                         .dstSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1}, .extent = {z->width, z->height, 1}};
+        vkCmdCopyImage(cb, z->image, VK_IMAGE_LAYOUT_GENERAL, D.zc, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+        full_barrier(cb);
+    }
+    return __atomic_load_n(&D.zc_gen, __ATOMIC_ACQUIRE);
+}
+
 // The pass, recorded through the recorder like the replay's own commands. 0: no camera this frame (the vectors stay
 // zero and DLSS starts a new history). objects: the per-object pass and the TOTK_MV_CHECK hooks after the camera's
 // (DLSS and FSR 3.1, and frame generation unless TOTK_FG_OBJECTS=0). bias > 0 with this frame's G-buffer classes (D.ids)
@@ -835,11 +921,10 @@ static int mv_pass(VkExec *ex, struct Size *e, VkImageView zv, float jx, float j
     // softness). The jittered rows go back for these draws and come off again after them.
     int rejit = cb_bytes && unj_rows(cb, cb_bytes, 0.0f, 0.0f, cam.buffer, cam.offset, 1);
     if (rejit) full_barrier(cb);
-    if (vk_mvobj_execute(ex, D.cam_addr, e->mv_view, zv, D.depth.format, w, h)) full_barrier(cb);
+    if (vk_mvobj_execute(ex, D.cam_addr, e->mv_view, zv, D.depth.format, w, h, solid_gen(cb))) full_barrier(cb);
     if (rejit && unj_put(cb, cb_bytes, osx, osy, cam.buffer, cam.offset)) full_barrier(cb);
-    if (T.on > 0) T.cpu_mv += kern_now_ns() - c0;
+    if (T.on > 0) T.cpu[T.slot].mv = kern_now_ns() - c0;
     times_mark(cb, T_OBJ);
-    if (T.on > 0) T.used[T.slot] = 1;   // the DLSS marks follow in evaluate
     vk_mvcheck_final(cb, ex->fence, e->mv, D.color.image, D.color.format, D.color.level, D.color.base_layer, w, h, jx, jy);
     D.mv_frames++;
     if (use) e->chars_cur ^= 1, e->chars_ok = 1, D.masked++;
@@ -998,14 +1083,13 @@ static void mask_snapshot(VkExec *ex, const VkExecTarget *t) {
 // Opaque geometry is drawn into the G-buffer before arming; what that pass draws is blended.
 // With frame generation off DLSS and FSR read the scene depth at the end of the scene, as before the copy: on DLSS in an
 // ordinary forest the copy moved the camera warp error from 0.0209 to 0.0229 (PR #1496 thread, RTX 4080 SUPER), so the
-// upscalers alone keep their inputs until the copy is judged for them.
+// upscalers alone keep their inputs until the copy is judged for them. The per-object motion alone reads it there too
+// (solid_check): what fades over the scene must not give its motion to what shows through it.
 static int zc_alloc(VkCommandBuffer cb, uint32_t w, uint32_t h) {
     if (D.zc && D.zc_w == w && D.zc_h == h) return 1;
     const VkCtx *c = vk_ctx();
-    if (D.zc) {
-        vkDeviceWaitIdle(c->device);   // another scene size: the old copy may still be read
-        vkDestroyImageView(c->device, D.zc_view, NULL);
-        vmaDestroyImage(c->vma, D.zc, D.zc_mem);
+    if (D.zc) {   // deferred: this frame's list of motion draws may still write descriptors with the old view
+        vk_defer_view(D.zc_view), vk_defer_image(D.zc, D.zc_mem);
         D.zc = VK_NULL_HANDLE, D.zc_view = VK_NULL_HANDLE;
     }
     VkImageCreateInfo ii = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
@@ -1035,18 +1119,20 @@ static int zc_alloc(VkCommandBuffer cb, uint32_t w, uint32_t h) {
                            .pImageMemoryBarriers = &ib};
     vkCmdPipelineBarrier2(cb, &di);
     D.zc_w = w, D.zc_h = h;
+    __atomic_add_fetch(&D.zc_gen, 1, __ATOMIC_RELEASE);
     return 1;
 }
 
-// At arming, outside any pass, with frame generation on: D.depth (just set by vk_dlaa_plan) into the copy.
-// TOTK_MV_DEPTH_COPY=0 takes no copy, and the motion, the upscaler and frame generation read the scene depth as it is at
-// the end of the scene.
+// At arming, outside any pass, with frame generation or the motion draws' check on: D.depth (just set by
+// vk_dlaa_plan) into the copy. TOTK_MV_DEPTH_COPY=0 takes no copy: no check, and the motion, the upscaler and frame
+// generation read the scene depth as it is at the end of the scene.
 static void depth_snapshot(VkExec *ex) {
     static int on = -1;
     if (on < 0) on = rt_knob("MV_DEPTH_COPY", "1");
     const VkExecTarget *z = &D.depth;
     D.zc_src = VK_NULL_HANDLE;
-    if (!on || !D.fg || !z->image || z->format != VK_FORMAT_D32_SFLOAT || z->is3d || !zc_alloc(ex->cb, z->width, z->height))
+    if (!on || !(D.fg || solid_check()) || !z->image || z->format != VK_FORMAT_D32_SFLOAT || z->is3d ||
+        !zc_alloc(ex->cb, z->width, z->height))
         return;
     vk_exec_barrier(ex);
     VkImageCopy c = {.srcSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, z->level, z->base_layer, 1},
@@ -1070,6 +1156,13 @@ static const VkExecTarget *motion_depth(VkExecTarget *tmp, VkImageView *zv) {
     *zv = vk_exec_target_view(z->img, z->format, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_DEPTH_BIT, z->level,
                               z->base_layer, 1, 0);
     return z;
+}
+
+uint32_t vk_dlaa_solid_depth(VkDescriptorImageInfo *out) {
+    uint32_t gen = __atomic_load_n(&D.zc_gen, __ATOMIC_ACQUIRE);   // before the view: a copy made meanwhile has another number
+    if (!gen || !solid_check() || !D.zc || !D.zc_view || !D.mv_samp) return 0;
+    *out = (VkDescriptorImageInfo){D.mv_samp, D.zc_view, VK_IMAGE_LAYOUT_GENERAL};
+    return gen;
 }
 
 // Before DLSS: the mask from the copy and the light target (view cv). NULL: none this frame.
@@ -1355,15 +1448,28 @@ static int cam_offset(uint64_t blk, float *sx, float *sy) {
 // the block's bytes as the snapshot holds them) into buf at off, the block's place there. keep: the rows as they are,
 // with the offset (rejit). 0: no room.
 static int unj_rows(VkCommandBuffer cb, const float *blk, float sx, float sy, VkBuffer buf, VkDeviceSize off, int keep) {
-    if (!CJ.unj) {
-        VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = UNJ_SLOTS * 64u,
-                                 .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
-        VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
-                                      .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
-                                               VMA_ALLOCATION_CREATE_MAPPED_BIT};
-        VmaAllocationInfo inf;
-        if (vmaCreateBuffer(vk_ctx()->vma, &bi, &ai, &CJ.unj, &CJ.unj_mem, &inf) != VK_SUCCESS) return CJ.unj = 0, 0;
-        CJ.unj_map = inf.pMappedData;
+    // Publish the mapping and allocation together, including on a retry after allocation failure.
+    static PlatMutex unj_lock = PLAT_MUTEX_INIT;
+    uint8_t *map = __atomic_load_n(&CJ.unj_map, __ATOMIC_ACQUIRE);
+    if (!map) {
+        plat_mutex_lock(&unj_lock);
+        map = CJ.unj_map;
+        if (!map) {
+            VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = UNJ_SLOTS * 64u,
+                                     .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
+            VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
+                                          .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
+                                                   VMA_ALLOCATION_CREATE_MAPPED_BIT};
+            VmaAllocationInfo inf;
+            if (vmaCreateBuffer(vk_ctx()->vma, &bi, &ai, &CJ.unj, &CJ.unj_mem, &inf) != VK_SUCCESS) {
+                CJ.unj = VK_NULL_HANDLE;
+                plat_mutex_unlock(&unj_lock);
+                return 0;
+            }
+            map = inf.pMappedData;
+            __atomic_store_n(&CJ.unj_map, map, __ATOMIC_RELEASE);
+        }
+        plat_mutex_unlock(&unj_lock);
     }
     uint32_t sl = __atomic_fetch_add(&CJ.unj_slot, 1, __ATOMIC_RELAXED) % UNJ_SLOTS;
     float v[16];
@@ -1371,7 +1477,7 @@ static int unj_rows(VkCommandBuffer cb, const float *blk, float sx, float sy, Vk
     memcpy(v + 8, blk + 28, 32);
     if (keep) memcpy(v, blk + 12, 32);
     else v[10] = 0.0f, v[14] = 0.0f;
-    memcpy(CJ.unj_map + (size_t)sl * 64, v, sizeof v);
+    memcpy(map + (size_t)sl * 64, v, sizeof v);
     vmaFlushAllocation(vk_ctx()->vma, CJ.unj_mem, (VkDeviceSize)sl * 64, 64);
     VkBufferCopy r[2] = {{(VkDeviceSize)sl * 64, off + 0x30, 32}, {(VkDeviceSize)sl * 64 + 32, off + 0x70, 32}};
     vkCmdCopyBuffer(cb, CJ.unj, buf, 2, r);
@@ -1434,8 +1540,10 @@ static int preset_value(void) {
 // skips), one that moves on its own drags a faint copy of itself through DLSS's history; the bias mask makes DLSS take
 // less of the history there, at the cost of some of its anti-aliasing on those pixels.
 static float char_bias(void) {
-    const char *v = cfg_get("TOTK_DLSS_CHAR_MASK");
-    long n = v && *v ? strtol(v, NULL, 10) : 65;
+    if (D.fsr && D.fsr != UPSCALER_FSR3) return 0.0f;
+    // FSR 3.1 takes the same image as a reactive mask. Its strength is independent of DLSS.
+    const char *v = cfg_get(D.fsr == UPSCALER_FSR3 ? "TOTK_FSR3_CHAR_MASK" : "TOTK_DLSS_CHAR_MASK");
+    long n = v && *v ? strtol(v, NULL, 10) : (D.fsr == UPSCALER_FSR3 ? 0 : 65);
     return n <= 0 ? 0.0f : n >= 100 ? 1.0f : (float)n / 100.0f;
 }
 
@@ -1463,7 +1571,7 @@ static int scene_shaped(const VkExecTarget *c) {
 // 0 when it failed (DLAA is then off for the run). cam: the camera evaluate read (FSR wants the near and far planes
 // and the vertical field of view for its depth tests).
 static int fsr_evaluate(VkExec *ex, struct Size *e, const VkExecTarget *t, const VkExecTarget *z, uint32_t ow,
-                        uint32_t oh, float jx, float jy, int timed, const VkFgScene *cam) {
+                        uint32_t oh, float jx, float jy, int timed, const VkFgScene *cam, int masked) {
     // the SDK takes whole images: the scene's targets are level 0, layer 0 of their own images
     if (t->level || t->base_layer || z->level || z->base_layer || z->format != VK_FORMAT_D32_SFLOAT)
         return dl_fail("FSR input (not level 0, layer 0 of a colour and a D32F depth image)", 0), 0;
@@ -1478,22 +1586,31 @@ static int fsr_evaluate(VkExec *ex, struct Size *e, const VkExecTarget *t, const
     float dt_ms = dt > 0 && dt < 100 ? (float)dt : 16.67f;
     uint64_t c0 = timed ? kern_now_ns() : 0;
     int ok;
-    if (D.fsr == UPSCALER_FSR4) {
+    if (D.fsr == UPSCALER_XESS) {
+        VkXessDispatch xd = {.color = {t->image, t->format, t->width, t->height},
+                             .depth = {z->image, z->format, t->width, t->height},
+                             .mv = {e->mv, VK_FORMAT_R16G16_SFLOAT, t->width, t->height},
+                             .out = {e->out, VK_FORMAT_R16G16B16A16_SFLOAT, ow, oh}, .jx = jx, .jy = jy,
+                             .sharpness = sharp / 100.0f, .reset = D.reset, .fence = ex->fence};
+        ok = vk_xess_dispatch(ex->cb, &xd);
+    } else if (D.fsr == UPSCALER_FSR4) {
         VkFfxDispatch fd = {.color = {t->image, t->format, t->width, t->height},
                             .depth = {z->image, z->format, t->width, t->height},
                             .mv = {e->mv, VK_FORMAT_R16G16_SFLOAT, t->width, t->height},
-                            .out = {e->out, VK_FORMAT_R16G16B16A16_SFLOAT, ow, oh}, .jx = jx, .jy = jy,
+                            .out = {e->out, out_format(), ow, oh}, .jx = jx, .jy = jy,
                             .dt_ms = dt_ms, .cam_near = cam->near_m, .cam_far = far_m, .fov_y = cam->fov_y,
                             .sharpness = sharp / 100.0f, .reset = D.reset, .fence = ex->fence};
         ok = vk_ffx_dispatch(ex->cb, &fd);
     } else {
-        Fsr3Frame fr = {.color = t->image, .color_format = t->format, .depth = z->image, .mv = e->mv, .out = e->out,
+        Fsr3Frame fr = {.reactive = masked ? e->mask : VK_NULL_HANDLE,
+                        .color = t->image, .color_format = t->format, .depth = z->image, .mv = e->mv, .out = e->out,
+                        .out_format = out_format(),
                         .w = t->width, .h = t->height, .ow = ow, .oh = oh, .jx = jx, .jy = jy, .near_m = cam->near_m,
                         .far_m = far_m, .fov_y = cam->fov_y, .dt_ms = dt_ms, .reset = D.reset,
                         .sharpness = sharp / 100.0f, .fence = ex->fence};
         ok = fsr3_dispatch(ex->cb, &fr);
     }
-    if (timed) T.cpu_ngx += kern_now_ns() - c0;
+    if (timed) T.cpu[T.slot].ngx = kern_now_ns() - c0;
     if (!ok) {
         // the SDK may have bound a pipeline or descriptor sets of its own before it failed: the next draw binds
         // everything again, and the game's own scaling and FXAA run from the next frame (DLAA off for the run)
@@ -1555,7 +1672,8 @@ static void evaluate(VkExec *ex, const VkExecTarget *dst) {
     if (no_mv < 0) no_mv = !rt_knob("DLAA_MV", "1");   // TOTK_DLAA_MV=0: zero motion (test)
     int masked = 0;
     if (D.fg) vk_fg_mark(cb, FG_T_MV0);
-    if (no_mv || !mv_pass(ex, e, zv, jx, jy, D.fsr ? 0.0f : char_bias(), &masked, 1)) {
+    int have_mv = !no_mv && mv_pass(ex, e, zv, jx, jy, char_bias(), &masked, 1);
+    if (!have_mv) {
         VkClearColorValue zero = {{0, 0, 0, 0}};
         VkImageSubresourceRange all = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         vkCmdClearColorImage(cb, e->mv, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &all);
@@ -1574,15 +1692,15 @@ static void evaluate(VkExec *ex, const VkExecTarget *dst) {
     if (cut && D.fsr) D.reset = 1, D.why[1]++;
     VkImageView cv = vk_exec_target_view(t->img, t->format, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, t->level,
                                          t->base_layer, 1, 0);
-    struct Snap *mk = !D.fsr && D.mv_samp ? mask_pass(cb, cv, w, h) : NULL;   // a bias mask is DLSS's only
+    struct Snap *mk = !D.fsr && D.mv_samp ? mask_pass(cb, cv, w, h) : NULL;   // the separate transparency pass is DLSS only
     if (D.fg) fg_prepare(ex, e, z, &cam, jx, jy, D.reset || cut || !rows);
-    int timed = T.on > 0 && T.used[T.slot];   // mv_pass began this frame's slot
+    int timed = have_mv && T.on > 0;   // mv_pass began this frame's slot
     if (timed) times_mark(cb, T_DL0);
     uint64_t c0 = timed ? kern_now_ns() : 0;
     rec_drain();   // NGX and FSR record into the command buffer themselves: the recorder thread must have made every call
-    if (timed) T.cpu_drain += kern_now_ns() - c0;
+    if (timed) T.cpu[T.slot].drain = kern_now_ns() - c0;
     if (D.fsr) {
-        if (!fsr_evaluate(ex, e, t, z, ow, oh, jx, jy, timed, &cam)) return;
+        if (!fsr_evaluate(ex, e, t, z, ow, oh, jx, jy, timed, &cam, masked)) return;
         goto engine_done;
     }
     if (!e->feat) {
@@ -1613,7 +1731,10 @@ static void evaluate(VkExec *ex, const VkExecTarget *dst) {
         p_setu(p, "DLSS.Hint.Render.Preset.Performance", (unsigned)pm);
         p_setu(p, "DLSS.Hint.Render.Preset.UltraPerformance", (unsigned)pl);
         NgxResult r = N.create(cb, NGX_FEATURE_SUPERSAMPLING, p, &e->feat);
-        if (!NGX_OK(r) || !e->feat) return dl_fail("DLSS feature creation", r);
+        if (!NGX_OK(r) || !e->feat) {
+            vk_exec_draw_new_cb(ex);   // as after a failed evaluation below
+            return dl_fail("DLSS feature creation", r);
+        }
         D.reset = 1;
         int q = perf_quality(w, ow), pr = q == 0 ? pm : q == 3 ? pl : pk;
         rt_log("dlaa: DLSS feature created at %ux%u -> %ux%u, quality value %d, preset %c (scene format %d, depth format "
@@ -1652,10 +1773,18 @@ static void evaluate(VkExec *ex, const VkExecTarget *dst) {
     p_setf(p, "FrameTimeDeltaInMsec", dt > 0 && dt < 100 ? (float)dt : 16.67f);
     c0 = timed ? kern_now_ns() : 0;
     NgxResult r = N.evaluate(cb, e->feat, p, NULL);
-    if (timed) T.cpu_ngx += kern_now_ns() - c0;
-    if (!NGX_OK(r)) return dl_fail("DLSS evaluation", r);
+    if (timed) T.cpu[T.slot].ngx = kern_now_ns() - c0;
+    if (!NGX_OK(r)) {
+        // the motion pass, frame generation's prepare and NGX may have bound pipelines and descriptor sets of their
+        // own: the next draw binds everything again, as after a DLSS frame
+        vk_exec_draw_new_cb(ex);
+        return dl_fail("DLSS evaluation", r);
+    }
 engine_done:
-    if (timed) times_mark(cb, T_DL1);   // through the recorder, after NGX's or FSR's own commands
+    if (timed) {
+        times_mark(cb, T_DL1);   // through the recorder, after NGX's or FSR's own commands
+        T.used[T.slot] = 1;
+    }
     D.reset = 0;
     D.last = e, e->used = D.evals + 1;
     full_barrier(cb);
@@ -1682,14 +1811,17 @@ engine_done:
     D.jdepth = D.depth.image;   // the scene's own depth, not the motion depth's copy
     next_jitter(w, ow);
     cam_unjitter(ex);
+    D.fx_copies += (uint64_t)__atomic_load_n(&D.fx_copy, __ATOMIC_RELAXED);
     if (++D.evals == 1 || D.evals == 300 || D.evals % 3600 == 0)   // 300: one early line with the frames counted
         rt_log("dlaa: %llu frames anti-aliased%s (scene %ux%u, output %ux%u; %llu before the effects, %llu frames without the "
                "DLAA point, %llu with camera motion, %llu with the characters' mask, %llu without a camera, %llu jitter "
-               "holds; resets: %llu size, %llu camera, %llu target; reactive mask %llu, without its copy %llu)",
-               (unsigned long long)D.evals, D.fsr == UPSCALER_FSR4 ? " by FSR 4" : D.fsr ? " by FSR 3.1" : "", w, h, ow, oh, (unsigned long long)D.fx_frames, (unsigned long long)D.frames_missed,
+               "holds; resets: %llu size, %llu camera, %llu target; reactive mask %llu, without its copy %llu; %llu without "
+               "the game's FXAA before the upscaler)",
+               (unsigned long long)D.evals, D.fsr == UPSCALER_FSR4 ? " by FSR 4" : D.fsr == UPSCALER_XESS ? " by XeSS" : D.fsr ? " by FSR 3.1" : "", w, h, ow, oh, (unsigned long long)D.fx_frames, (unsigned long long)D.frames_missed,
                (unsigned long long)D.mv_frames, (unsigned long long)D.masked, (unsigned long long)D.mv_none,
                (unsigned long long)D.holds, (unsigned long long)D.why[0], (unsigned long long)D.why[1],
-               (unsigned long long)D.why[2], (unsigned long long)R.made, (unsigned long long)R.missed);
+               (unsigned long long)D.why[2], (unsigned long long)R.made, (unsigned long long)R.missed,
+               (unsigned long long)D.fx_copies);
 }
 
 // More than half the scene size resolution.c set, on each side (the dynamic resolution tiers go down to 80 %). Around
@@ -2024,6 +2156,7 @@ static void hud_copy(VkExec *ex, const VkExecTarget *p) {
     vk_exec_barrier(ex);   // what drew the picture is done
     vk_fg_hudless(ex->cb, p->image, p->format, p->level, p->base_layer, p->width, p->height, D.fg_hdr);
     ex->recorded += 4;
+    vk_exec_draw_new_cb(ex);   // the copy's draw bound a pipeline, a descriptor and the viewport of its own
 }
 
 void vk_dlaa_hud(VkExec *ex) {
@@ -2109,13 +2242,16 @@ void vk_dlaa_pass(VkExec *ex) {
 }
 
 // TOTK_DLSS, read at each present (the menu switches it live): the scene size of the mode (resolution.c) and the
-// texture bias that goes with it while the upscaler runs. DLSS takes NVIDIA's log2(scene / output); FSR 3.1 and FSR 4
-// take AMD's log2(scene / output) - 1 (FidelityFX FSR 3 upscaler docs, "Mipmap biasing"), so -1 also in place. The
-// bias follows the mode and the upscaler going on or off; the engine is fixed for the run.
+// texture bias that goes with it while the upscaler runs. DLSS below native takes NVIDIA's log2(scene / output) - 1
+// (DLSS Programming Guide 310.6, 3.5), the -1 from TOTK_DLSS_LOD_BIAS (-1 to 0: the guide's range for scenes that
+// flicker); dlaa keeps the game's bias. FSR 3.1 and FSR 4 take AMD's log2(scene / output) - 1 (FidelityFX FSR 3
+// upscaler docs, "Mipmap biasing"), so -1 also in place. The bias follows the settings and the upscaler going on or
+// off; the engine is fixed for the run.
 static void dlss_mode(void) {
     static char mode[32];
     static unsigned seen;   // the cfg_version read, + 1 (0: never); the present thread alone
     static float bias;   // what the material samplers have (vk_texture.c starts at 0)
+    static float dlss_extra;   // TOTK_DLSS_LOD_BIAS
     unsigned v = cfg_version();
     if (seen != v + 1) {
         seen = v + 1;
@@ -2124,10 +2260,15 @@ static void dlss_mode(void) {
             snprintf(mode, sizeof mode, "%s", m);
             res_dlss_mode(m);
         }
+        dlss_extra = (float)fmin(0.0, fmax(-1.0, cfg_double("TOTK_DLSS_LOD_BIAS")));
     }
     float b = 0.0f;
     int e = vk_upscaler_engine();
-    if (dl_active()) b = res_dlss_lod_bias() - (e == UPSCALER_FSR3 || e == UPSCALER_FSR4 ? 1.0f : 0.0f);
+    if (dl_active()) {
+        b = res_dlss_lod_bias();
+        if (e == UPSCALER_FSR3 || e == UPSCALER_FSR4) b -= 1.0f;
+        else if (b < 0) b += dlss_extra;
+    }
     if (b != bias) bias = b, vk_sampler_dlss_bias(b);
 }
 
@@ -2157,22 +2298,19 @@ void vk_dlaa_frame(void) {
     // the engine is fixed for the run: D.fsr never changes while on. FSR 4 runs once AMD's libraries offered it for
     // the device (vk_ffx_init said why not otherwise, and the upscaler stays off)
     int e = vk_upscaler_engine();
-    int fsr = e == UPSCALER_FSR3 || e == UPSCALER_FSR4 ? e : 0;
-    int ready = e == UPSCALER_FSR3 || (e == UPSCALER_FSR4 ? vk_ffx_available() : N.available);
+    int fsr = e == UPSCALER_FSR3 || e == UPSCALER_FSR4 || e == UPSCALER_XESS ? e : 0;
+    int ready = e == UPSCALER_FSR3 ? 1
+              : e == UPSCALER_FSR4 ? vk_ffx_available()
+              : e == UPSCALER_XESS ? vk_xess_available()
+              : N.available;
     int on = ready && vk_upscaler_on();
     vk_fg_frame();
-    // DLSS beside frame generation is not tried on a GPU yet: off there until it is
-    int dlss = on && !fsr && !D.failed;
-    int fg = dlss ? 0 : vk_fg_wanted();
-    if (dlss && vk_fg_engine() == VK_FG_FSR3) {
-        static int said;
-        if (!said) said = 1, rt_log("fg: frame generation off while DLSS runs");
-    }
-    D.bloom = D.hud = D.hud_wait = D.fin = D.fin_scan = D.gen = D.fg_mv_ok = 0;
+    int fg = vk_fg_wanted();
+    D.bloom = D.hud = D.hud_wait = D.fin = D.fin_scan = D.gen = D.fg_mv_ok = D.fx_copy = 0;
     if (on != D.on || fg != D.fg) {
         if (on != D.on)
             rt_log("dlaa: %s%s%s", on ? "on" : "off", on && fsr ? " with " : "",
-                   on && fsr == UPSCALER_FSR4 ? vk_ffx_version() : on && fsr ? "FSR 3.1" : "");
+                   on && fsr == UPSCALER_FSR4 ? vk_ffx_version() : on && fsr == UPSCALER_XESS ? vk_xess_version() : on && fsr ? "FSR 3.1" : "");
         if (fg != D.fg)
             rt_log("dlaa: the scene is %s for frame generation%s%s", fg ? "followed" : "no longer followed",
                    fg && on && !D.failed ? ", beside " : "", fg && on && !D.failed ? engine_name(e) : "");
@@ -2210,7 +2348,8 @@ void vk_dlaa_frame(void) {
 // scratch target, the other draws the anti-aliased result back over the scene (found by diffing frame dumps with the
 // game's own switch, ModelSceneExtensionParam EnableFXAA, on and off). With fxaa = 0 the draws of that second pass's
 // fragment shader are skipped, so the scene reaches the HUD as it was. Shaders are known by the FNV-1a hash of their
-// SPIR-V, as vk_dump.c names them; a translator change gives new hashes and the switch then does nothing.
+// SPIR-V, as vk_dump.c names them (on a host without 64-bit floats module_hash gives another one, and the log prints
+// that); a translator change gives new hashes and the switch then does nothing.
 // With a scene smaller than the output (the game's own 5/6 render scale, or a DLSS mode) the same shader draws the
 // scaled picture into the output-sized target, in a pass without the depth attachment the in-place FXAA has: there it
 // is always drawn, whatever fxaa says (skipping it would leave the 3D picture out), unless DLSS already wrote that
@@ -2231,12 +2370,41 @@ void vk_dlaa_frame(void) {
 static const uint64_t FXAA_FS[] = {0xf450003ebeb3dc52ull, 0x0a12f4bc2a9a4fbeull, 0x5c43ae18948d52cbull,
                                    0xaad42238801d31d8ull, 0xde20aef90fea4ce6ull, 0x755964e8dce7f34dull,
                                    0xba11c29f17450462ull, 0xc3c02a4760bf4aeaull};
+// Below native the game also runs an FXAA at the scene size, before the scaling pass: the tonemap writes a scratch
+// target and this shader draws it smoothed back into the light target, without depth. An upscaler then reads a picture
+// that already lost its fine detail, so it gets a copy instead (scene_fxaa_copy). The hashes with patches 0010 to 0018,
+// then with zero_locals; the same on 1.2.1 and 1.4.3.
+static const uint64_t FXAA_SCENE_FS[] = {0x74315e0de33fa4ecull, 0x626b8ed8812e3f83ull};
 // The draw on the scene target with fragment shader a0fd34391f2af811 (9d065204aac9766b with patch 0017) samples the
 // scene target and writes it in place, which reads like the FXAA's first pass copying it onto itself, but on 1.4.3 it
 // is the game's tonemap: it adds the bloom (the 320x180 target) to the light target and compresses it with
 // 1 - exp(-x) and a saturation term. Skipped in FSR's frames, the picture showed the linear light clipped, brighter
 // and washed out (frame dumps with scene_upscaler = off and fsr3 at Lookout Landing: 12 % higher mean), so
 // vk_dlaa_skip_draw never skips it.
+
+static uint64_t fnv_word(uint64_t h, uint32_t v) {
+    for (int k = 0; k < 4; k++, v >>= 8) h = (h ^ (v & 0xff)) * 0x100000001b3ull;
+    return h;
+}
+
+// The FNV-1a hash of a module as the translator writes it for a host with 64-bit floats. There it declares Float64 in
+// every shader (Ryujinx SpirvGenerator.cs, right after SampledBuffer); for a host without shaderFloat64, such as an
+// Intel Iris Xe, it leaves that out. This alone gave the FXAA another hash than FXAA_FS lists, so the scaling draw was
+// not found and the picture was zoomed into its top left (#1521). The missing instruction is hashed at its place, so
+// one entry serves both kinds of host.
+static uint64_t module_hash(const uint32_t *w, uint64_t words) {
+    enum { OP_CAPABILITY = 2 << 16 | 17, CAP_FLOAT64 = 10, CAP_SAMPLED_BUFFER = 46 };
+    uint64_t h = 0xcbf29ce484222325ull, missing = 0;   // missing: the word Float64 would start at; 0: it is there
+    for (uint64_t i = 5; i + 1 < words && w[i] == OP_CAPABILITY; i += 2) {
+        if (w[i + 1] == CAP_FLOAT64) { missing = 0; break; }
+        if (w[i + 1] == CAP_SAMPLED_BUFFER) missing = i + 2;
+    }
+    for (uint64_t i = 0; i < words; i++) {
+        if (missing && i == missing) h = fnv_word(fnv_word(h, OP_CAPABILITY), CAP_FLOAT64);
+        h = fnv_word(h, w[i]);
+    }
+    return h;
+}
 
 // Chunks of one submission look shaders up side by side: an entry's hash is stored before its shader, and entries are
 // added under the lock.
@@ -2251,9 +2419,9 @@ static uint64_t spirv_hash(const GfxShader *s) {
         plat_mutex_lock(&lk);
         e = tab[j].s;
         if (!e) {
-            uint64_t words = 0, h = 0xcbf29ce484222325ull;
-            const uint8_t *b = (const uint8_t *)gfx_shader_spirv(s, &words);
-            for (uint64_t n = 0; b && n < words * 4; n++) h = (h ^ b[n]) * 0x100000001b3ull;
+            uint64_t words = 0;
+            const uint32_t *w = gfx_shader_spirv(s, &words);
+            uint64_t h = module_hash(w, w ? words : 0);
             tab[j].h = h;
             __atomic_store_n(&tab[j].s, s, __ATOMIC_RELEASE);
             plat_mutex_unlock(&lk);
@@ -2265,20 +2433,58 @@ static uint64_t spirv_hash(const GfxShader *s) {
     return 0;   // table full: no skip
 }
 
-int vk_dlaa_skip_draw(VkExec *ex, const GfxShader *fs) {
+// The copy in place of the FXAA at the scene size: handle 8 is fragment texture slot 0, which the FXAA reads. The shader
+// and the size check of its source come from EmperorRK's PR 321 (THIRD_PARTY_NOTICES.md).
+static const char FXAA_COPY_RES[] =
+    "{\"key\":\"fxaa_copy\",\"stage\":\"ps\",\"notes\":[],\"cbufs\":[],\"sbufs\":[],\"textures\":["
+    "{\"binding\":1,\"type\":3,\"format\":\"Unknown\",\"cbuf_slot\":-1,\"handle\":8,\"array\":1,\"separate\":false,"
+    "\"flags\":0}],\"images\":[]}";
+static const GfxShader *fxaa_copy;
+
+static void fxaa_copy_init(void *arg) {
+    (void)arg;
+    fxaa_copy = gfx_shader_own(fxaa_copy_spv, sizeof fxaa_copy_spv / 4, FXAA_COPY_RES);
+    if (!fxaa_copy) rt_log("dlaa: the copy in place of the game's FXAA is malformed: the FXAA stays below native");
+}
+
+// A pass the FXAA at the scene size may be drawn in. The pass is 2128 wide where the scene is set to 2133, and the
+// dynamic resolution goes down to 80 %, so its size is only bounded: over half the scene (scene_large), under the output.
+static int scene_fxaa_pass(const VkExec *ex, const unsigned o[2], const unsigned s[2]) {
+    return !ex->depth.image && ex->pass_ncolor == 1 && ex->color[0].image && scene_color(ex->color[0].format) &&
+           ex->pass_w < o[0] && ex->pass_w * 2 > s[0] && ex->pass_h * 2 > s[1];
+}
+
+// The copy, when the texture it reads pixel for pixel covers the pass. NULL: the game's FXAA stays.
+static const GfxShader *scene_fxaa_copy(const VkExec *ex) {
+    uint64_t h = ex->tex[1][0];   // 1: the fragment stage
+    if (!h) return NULL;
+    vk_texture_lock();
+    const VkTexImage *src = vk_texture_by_id_locked((int)(h & 0xfffff), NULL, NULL);
+    int fits = src && src->width >= ex->pass_w && src->height >= ex->pass_h;
+    vk_texture_unlock();
+    if (!fits) return NULL;
+    static PlatOnce once = PLAT_ONCE_INIT;
+    plat_once(&once, fxaa_copy_init, NULL);
+    return fxaa_copy;
+}
+
+int vk_dlaa_skip_draw(VkExec *ex, const GfxShader **fsp) {
+    const GfxShader *fs = *fsp;
     static uint64_t frame_read = ~0ull;
-    static int fxaa = 1;
+    static int fxaa = 1, up_fxaa;
+    static unsigned out[2], scene[2];
     // fxaa = 0 reports once whether it found the game's FXAA draw: the first skip, or a minute of frames (3600) with
     // none, which is what a translator change that moves FXAA_FS looks like on every GPU, with or without DLSS
     static uint64_t fx_off_frames;
     static int fx_found, fx_reported;
     uint64_t f = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
     if (f != frame_read) {   // once a frame: the menu switches it live
-        frame_read = f, fxaa = cfg_bool("TOTK_FXAA");
+        frame_read = f, fxaa = cfg_bool("TOTK_FXAA"), up_fxaa = cfg_bool("TOTK_UPSCALER_FXAA");
+        res_sizes(out, scene);
         if (!fxaa && !fx_found && !fx_reported && ++fx_off_frames == 3600) {
             fx_reported = 1;
-            rt_log("dlaa: fxaa = 0 found no draw of the game's FXAA in %llu frames (its fragment shader is not in "
-                   "FXAA_FS): the FXAA stays on", (unsigned long long)fx_off_frames);
+            rt_log("dlaa: fxaa = 0 found no draw of the game's FXAA in %llu frames (its fragment shader is in neither "
+                   "FXAA_FS nor FXAA_SCENE_FS): the FXAA stays on", (unsigned long long)fx_off_frames);
         }
     }
     // FSR 3.1 or FSR 4 in place (the scene as large as the output, so no scaling draw follows) goes without the game's
@@ -2289,6 +2495,25 @@ int vk_dlaa_skip_draw(VkExec *ex, const GfxShader *fs) {
     // res_dynres_live) and FSR sharpens its own output (fsr_sharpness, fsr_evaluate) in place of the FXAA's sharpening. Scaled frames (D.up) need nothing more: there
     // FSR's picture already replaces the scaling FXAA draw below.
     int fsr_in_place = D.done && !D.up && D.fsr;
+    // The FXAA at the scene size, before an upscaler that will scale this frame (armed, the scene ended) or with fxaa = 0.
+    // Not by D.done: a chunked replay's scan sets it when it plans the scaling pass, ahead of this draw.
+    int before_up = !up_fxaa && dl_active() && D.armed && !D.up;
+    if ((before_up || !fxaa) && fs && scene_fxaa_pass(ex, out, scene) && (!fxaa || ended_at(ex))) {
+        uint64_t h = spirv_hash(fs);
+        for (size_t i = 0; i < sizeof FXAA_SCENE_FS / sizeof FXAA_SCENE_FS[0]; i++) {
+            if (h != FXAA_SCENE_FS[i]) continue;
+            const GfxShader *c = scene_fxaa_copy(ex);
+            if (!c) return 0;
+            static int logged_scene;
+            if (!logged_scene)
+                logged_scene = 1, rt_log("dlaa: a copy in place of the game's FXAA at the scene size (fragment shader "
+                                         "%016llx, %s)", (unsigned long long)h, fxaa ? "upscaler_fxaa = 0" : "fxaa = 0");
+            __atomic_store_n(&D.fx_copy, 1, __ATOMIC_RELAXED);
+            if (!fxaa) fx_found = 1;
+            *fsp = c;
+            return 0;
+        }
+    }
     if (fxaa && !D.up && !fsr_in_place) return 0;   // nothing to skip: no shader lookup per draw at the defaults
     if (!fs) return 0;
     // 1.2.1 scales the light target to the output with an upscaler of its own (12 texelFetch taps around the source

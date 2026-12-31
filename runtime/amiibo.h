@@ -64,6 +64,9 @@ void amiibo_remove_tag(void);
 // Timer tick called during menu / frame updates
 void amiibo_tick(void);
 
+// Event callbacks invoked outside the internal lock when a tag activates or deactivates.
+void amiibo_set_event_callbacks(void (*on_activate)(void), void (*on_deactivate)(void));
+
 // Options
 void amiibo_set_auto_remove(bool enable);
 bool amiibo_get_auto_remove(void);

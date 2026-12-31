@@ -221,12 +221,7 @@ def runtime_lib(out, llvm, sysroot, pgo):
              '--version', version, '--gen', MAIN_ROOT / 'generated' / version, '--out', build,
              *(['--pgo', newest[0][1]] if newest else [])])
         shutil.copy2(build / 'libtotkrt.a', rt / name)
-    for p in sorted((ROOT / 'runtime').rglob('*')):
-        if p.suffix in mr.RUNTIME_SUFFIXES and p.is_file():
-            (rt / p.relative_to(ROOT / 'runtime')).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(p, rt / p.relative_to(ROOT / 'runtime'))
-    for name in build_game.INSTALL_SIDE:
-        shutil.copy2(ROOT / 'runtime' / name, rt / name)
+    mr.copy_runtime_sources(rt)
     from PIL import Image   # Tk loads no .ico off Windows: the window and the AppImage take a PNG
     with Image.open(ROOT / 'runtime' / 'totk.ico') as ico:
         ico.size = max(ico.ico.sizes())
@@ -247,6 +242,7 @@ def used_sysroot_files(out, llvm, sysroot, rtlib_build):
     cc = [llvm / 'bin' / 'clang', '--target=x86_64-linux-gnu', f'--sysroot={sysroot}', '-I', out / 'runtime',
           '-I', out / 'runtime' / 'deps' / 'include', '-I', CHECK / 'rtlib']
     for i, src in enumerate([*(out / 'runtime' / n for n in sorted(build_game.INSTALL_SIDE)),
+                             out / 'runtime' / build_game.CONFIG_SOURCE,
                              ROOT / 'installer' / 'hostcheck.c']):
         # romfs.c needs the per-install romfs_config.h: whatever it reads up to there still lands in the .d file
         subprocess.run([str(c) for c in [*cc, '-fsyntax-only', '-MD', '-MF', probe / f'{i}.d', src]],
@@ -437,6 +433,10 @@ export PYTHONDONTWRITEBYTECODE=1
 export PYTHONNOUSERSITE=1
 export TCL_LIBRARY="$HERE/python/lib/tcl9.0"
 export TK_LIBRARY="$HERE/python/lib/tk9.0"
+if [ "$1" = "--port-updates" ]; then
+    shift
+    exec "$HERE/python/bin/python3" -I -m installer.updates "$@"
+fi
 # The game makes missing RomFS patch folders and a mod's UI layout copy with the bundled generator: its
 # build-cache/rebuild.txt names this AppImage, so it starts it with --make-romfs-patches first (runtime/romfs.c
 # prepare_tools).
@@ -495,6 +495,7 @@ def write_appimage(out, path):
 # The newest glibc any program or library in the folder may need: the official LLVM binaries and the cryptography
 # wheel are built against 2.34 (Ubuntu 22.04, Debian 12, SteamOS 3 have it); the game itself links the sysroot's 2.31.
 GLIBC_FLOOR = (2, 34)
+SYSROOT_GLIBC = (2, 31)   # Steam Runtime 3 sniper sysroot: binaries built by build_game.py must stay on or below this
 
 
 def check_glibc(out):
@@ -573,10 +574,17 @@ def prove(out, cpu='v3'):
     shutil.copy2(out / 'bin' / 'libSDL3.so.0', chk / 'libSDL3.so.0')
     needed = subprocess.run(['readelf', '-d', str(chk / 'totk')], capture_output=True, text=True).stdout
     print('prove: needs', ', '.join(re.findall(r'\[(lib[^\]]+)\]', needed)))
-    glibc = sorted(set(re.findall(r'GLIBC_(\d+\.\d+)', subprocess.run(['readelf', '-V', str(chk / 'totk')],
+    for name in ('totk', 'totk-config'):
+        exe = chk / name
+        if not exe.is_file():
+            sys.exit(f'prove: {exe} was not built')
+        glibc = sorted(set(re.findall(r'GLIBC_(\d+\.\d+)', subprocess.run(['readelf', '-V', str(exe)],
                                                                          capture_output=True, text=True).stdout)),
-                   key=lambda v: tuple(map(int, v.split('.'))))
-    print(f'prove: newest glibc symbol version {glibc[-1] if glibc else "none"}')
+                       key=lambda v: tuple(map(int, v.split('.'))))
+        newest = tuple(map(int, glibc[-1].split('.'))) if glibc else (0, 0)
+        print(f'prove: {name} newest glibc symbol version {glibc[-1] if glibc else "none"}')
+        if newest > SYSROOT_GLIBC:
+            sys.exit(f'prove: {name} needs glibc {glibc[-1]}, above {".".join(map(str, SYSROOT_GLIBC))}')
     failed = []
     for probe in ['--selftest', *mr.PROBES]:
         r = subprocess.run([str(chk / 'totk'), probe], cwd=chk, capture_output=True, text=True, timeout=900)
