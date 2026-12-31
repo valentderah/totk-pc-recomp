@@ -27,7 +27,6 @@ int gfx_window_monitor_cached(int *w, int *h);             // the size last give
 void gfx_window_note_dpi(unsigned dpi);                    // the settings window's display scale, as a DPI
 void gfx_window_mark_user_close(void);                     // the player asked to close, even with no game window
 int gfx_window_user_close(void);
-void gfx_travel_loading(int loading);   // game thread publishes LoadingFade to the present thread
 int gfx_window_restart_pending(void);                      // gfx_window_request_restart was called
 int vk_present_is_immediate(void);                         // gfx_present.c: 1 when the swapchain's actual mode is immediate
 int gfx_window_focused(void);

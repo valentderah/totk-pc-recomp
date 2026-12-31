@@ -415,7 +415,7 @@ static void log_screen(const Focus *f, const char *nm, int n, float lw, float lh
 
 // Once per pad read on the game thread: the pointer's hover and clicks, as pad buttons (A, B) for this read
 void menu_cursor_poll(uint64_t *buttons) {
-    static int inited, pending_a, held_l, held_r, anchored;
+    static int inited, pending_a, held_l, held_r, anchored, held_map_a;
     static uint64_t pending_node, pending_until, hold_until, hold_bit, menu_seen;
     static uint64_t ptr_node, last_focus;   // the item the pointer last pointed at, the focus at the last read
     static float last_px = -1, last_py = -1, anchor_px, anchor_py;
@@ -434,6 +434,9 @@ void menu_cursor_poll(uint64_t *buttons) {
     static int map, map_logged, dialogue_logged, strip, camera;
     if ((cursor || talk || zoom || (settings() & MS_PREFETCH)) && (!map_at || now - map_at >= 100))
         map_at = now, map = map_open(&strip, &camera);
+    int map_a = map && (settings() & MS_PREFETCH) && ((*buttons & (1ull << B_A)) != 0);
+    if (map_a && !held_map_a) travel_prefetch_confirm();
+    held_map_a = map_a;
     if (!cursor && !talk && !zoom) {
         set_pointer(0);
         __atomic_store_n(&g_map, 0, __ATOMIC_RELAXED);

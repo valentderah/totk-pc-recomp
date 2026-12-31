@@ -9,6 +9,7 @@ void travel_prefetch_read(uint64_t index);
 int travel_prefetch_active(void);
 int travel_prefetch_available(void);
 void travel_prefetch_map(float x, float z, uint32_t layer);
+void travel_prefetch_confirm(void);
 void travel_prefetch_player(float x, float y, float z);
 
 // The immutable RomFS index, with overlays excluded from prefetch ranges.
@@ -22,6 +23,7 @@ static inline void travel_prefetch_map(float x, float z, uint32_t layer) {
     (void)z;
     (void)layer;
 }
+static inline void travel_prefetch_confirm(void) {}
 static inline void travel_prefetch_player(float x, float y, float z) {
     (void)x;
     (void)y;

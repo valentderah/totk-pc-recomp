@@ -377,7 +377,6 @@ static void make_context(void) {
 
 static void vk_down(void) {
     if (!g_vk_ok) return;
-    menu_travel_release();
     ach_icons_vk_down();
     ImGui_ImplVulkan_Shutdown();
     g_vk_ok = 0;
@@ -1910,28 +1909,75 @@ static void update_notice(const MenuTarget *t, float scale, const char *version)
     if (!hover || notice_left > 6.75f) notice_left -= ImGui::GetIO().DeltaTime;
 }
 
-static VkDescriptorSet travel_texture;
-extern "C" void menu_travel_release(void) {
-    if (travel_texture) ImGui_ImplVulkan_RemoveTexture(travel_texture);
-    travel_texture = VK_NULL_HANDLE;
+static std::atomic<bool> g_travel_screen;
+extern "C" void menu_travel_screen(int open) {
+    g_travel_screen.store(open != 0, std::memory_order_relaxed);
 }
 
-static void travel_draw(const MenuTarget *t) {
-    if (!travel_texture)
-        travel_texture = ImGui_ImplVulkan_AddTexture(t->travel_sampler, t->travel_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    if (!travel_texture) return;
-    // Continue toward the portal while the next scene is prepared. Bound the crop on slow loads.
-    float inset = 0.34f * t->travel_time / (t->travel_time + 3.4f);
-    int alpha = (int)(255 * t->travel_opacity);
-    ImGui::GetBackgroundDrawList()->AddImage((ImTextureID)(uintptr_t)travel_texture, ImVec2(0, 0),
-        ImVec2((float)t->width, (float)t->height), ImVec2(inset, inset), ImVec2(1 - inset, 1 - inset),
-        IM_COL32(255, 255, 255, alpha));
+// Follow the actual LoadingFade state, then dissolve the blue particles as the destination takes over.
+// This leaves the game's Link animation visible until its own loading screen begins.
+static float travel_time(float &opacity) {
+    static uint64_t start, fade_at;
+    static unsigned exit_frames;
+    bool loading = g_travel_screen.load(std::memory_order_relaxed);
+    if (!loading && !start) return -1;
+    uint64_t now = plat_now_ns();
+    if (loading) {
+        if (!start) start = now;
+        fade_at = 0;
+        exit_frames = 0;
+    } else {
+        // Cover a few destination presents, then reveal the native scene with a short dissolve.
+        if (!fade_at) fade_at = now + 75000000;
+        if (++exit_frames <= 6 && now > fade_at) fade_at = now;
+    }
+    float time = (float)((now - start) * 1e-9);
+    opacity = fminf(time * 6, 1);
+    if (fade_at && now > fade_at) {
+        opacity = 1 - (float)(now - fade_at) / 145000000;
+        if (opacity <= 0) {
+            start = 0;
+            return -1;
+        }
+    }
+    return time;
+}
+
+static void travel_draw(float t, float fade, float w, float h) {
+    ImDrawList *list = ImGui::GetBackgroundDrawList();
+    ImVec2 center(w * 0.5f, h * 0.5f);
+    float size = fminf(w, h);
+    int a = (int)(255 * fade);
+    ImU32 top = IM_COL32(12, 32, 47, a), bottom = IM_COL32(20, 98, 92, a);
+    list->AddRectFilledMultiColor(ImVec2(0, 0), ImVec2(w, h), top, top, bottom, bottom);
+    // A soft core and expanding wave fronts keep the transition animated while the load runs.
+    for (int i = 1; i <= 24; i++) {
+        float r = i / 24.0f;
+        list->AddCircleFilled(center, size * (0.022f + 0.26f * r * r),
+                              IM_COL32(135, 255, 226, (int)(fade * (1 - r) * 18)), 64);
+    }
+    for (int i = 0; i < 5; i++) {
+        float u = fmodf(t * 0.56f + i * 0.2f, 1.0f);
+        float r = size * (0.02f + 0.65f * u * u);
+        int alpha = (int)(fade * u * (1 - u) * 190);
+        list->AddCircle(center, r, IM_COL32(106, 250, 217, alpha), 128, size * 0.0012f);
+    }
+    for (int i = 0; i < 180; i++) {
+        float u = fmodf(t * (0.52f + 0.06f * (i % 7)) + i * 0.173f, 1.0f);
+        float angle = i * 2.399963f + t * 0.16f;
+        float x = cosf(angle) * size, y = sinf(angle) * size;
+        float r = 0.02f + u * u, tail = r - 0.055f * u * u;
+        int alpha = (int)(fade * u * (1 - u) * 810);
+        list->AddLine(ImVec2(center.x + x * tail, center.y + y * tail), ImVec2(center.x + x * r, center.y + y * r),
+                      IM_COL32(166, 255, 228, alpha), size * (0.0007f + 0.0012f * u));
+    }
 }
 
 extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const char **shot) {
     *shot = NULL;
     bool is_cfg = g_mode == MENU_CONFIG;
-    bool travel = !is_cfg && t->travel_view;
+    float opacity = 0;
+    float travel = is_cfg ? -1 : travel_time(opacity);
     if (!is_cfg) cheats_frame(frame);   // the data cheats and the buttons of the cheats that need them held
     if (!g_test.parsed) test_parse();
     if (g_test.next_set < g_test.n_sets && frame >= g_test.sets[g_test.next_set].frame) test_apply_sets(frame);
@@ -1964,7 +2010,7 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
     if (!open) {
         // closed: the last change goes to totk.ini now, and the folders it needs start being made
         if (g_save_pending) g_save_pending = opt_save_tick(1) | folders_tick(true);
-        if (!travel && !g_perf_mode && !toast_live() && !achievement_toast_live() && notice_left <= 0) {
+        if (travel < 0 && !g_perf_mode && !toast_live() && !achievement_toast_live() && notice_left <= 0) {
             return 0;
         }
     }
@@ -2019,7 +2065,7 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
     }
     ImGui_ImplVulkan_NewFrame();
     ImGui::NewFrame();
-    if (travel) travel_draw(t);
+    if (travel >= 0) travel_draw(travel, opacity, t->width, t->height);
     int folders_wait = open ? folders_tick(false) : 0;   // before the rows, whose notes it sets
     if (open) {
         layout_menu(t->width, t->height, scale, u);

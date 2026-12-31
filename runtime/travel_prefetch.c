@@ -108,7 +108,7 @@ static void warm(Request req) {
                 char path[96];
                 snprintf(path, sizeof path, "TexToGo/RBake_Scene_MainField_G_%d_%d_d0_t0.txtg", x + di, z + dj);
                 add_files(&batch, path);
-                snprintf(path, sizeof path, "VolumeStats/MainField/X%d_Z%d.vsts.zs", x / 4 + di, z / 4 + dj);
+                snprintf(path, sizeof path, "VolumeStats/MainField/X%d_Z%d.vsts.zs", (x + di) / 4, (z + dj) / 4);
                 add_files(&batch, path);
                 if (req.task == WARP) {
                     snprintf(path, sizeof path, "Bake/Scene/MainField_G_%d_%d", x + di, z + dj);
@@ -116,7 +116,7 @@ static void warm(Request req) {
                     snprintf(path, sizeof path, "Bake/Scene/MainField_U_%d_%d", x + di, z + dj);
                     add_files(&batch, path);
                     snprintf(path, sizeof path, "Phive/StitchedNavMesh/MainField/X%d_Z%d.Nin_NX_NVN.bphnm.zs",
-                             (x + di) / 2, (z + dj) / 2);
+                             x / 2 + di, z / 2 + dj);
                     add_files(&batch, path);
                 }
             }
@@ -157,6 +157,8 @@ static void worker(void *arg) {
         Request req = pending;
         pending.task = NONE;
         plat_mutex_unlock(&lock);
+        plat_thread_priority(req.task == WARP || req.task == ENTER || req.task == EXIT || req.task == DUNGEON ?
+                             PLAT_PRIO_NORMAL : PLAT_PRIO_BELOW_NORMAL);
         if (req.task != ANCHORS && req.task != DUNGEON) {
             warm(req);
             continue;
@@ -249,6 +251,21 @@ void travel_prefetch_map(float x, float z, uint32_t layer) {
     plat_mutex_unlock(&lock);
 }
 
+void travel_prefetch_confirm(void) {
+    if (!atomic_load(&enabled) || !plat_mutex_trylock(&lock)) return;
+    uint64_t now = plat_now_ms();
+    // A map A press is the last reliable point before the game's warp sound. Promote the
+    // latest selected cell immediately, even when the cursor moved less than 250 ms ago.
+    if (cursor.valid) {
+        map_candidate = cursor;
+        map_candidate_at = now;
+        map_commit_locked(cursor, now, 1);
+        rt_log("Travel prefetch: map confirmed cell %d,%d at %llu ms", cursor.x, cursor.z,
+               (unsigned long long)now);
+    }
+    plat_mutex_unlock(&lock);
+}
+
 int travel_prefetch_active(void) {
     uint64_t end = atomic_load_explicit(&active_until, memory_order_relaxed);
     return end && plat_now_ms() < end;
@@ -277,6 +294,10 @@ void travel_prefetch_read(uint64_t index) {
             }
         }
     } else if (dungeon) {
+        if (frame_step_world_us() < 0) {
+            plat_mutex_unlock(&lock);
+            return;
+        }
         int id;
         if (sscanf(romfs_entry(index, NULL, NULL), "Bake/Scene/Dungeon%3d", &id) == 1 && id != dungeon_id) {
             dungeon_id = id;

@@ -1377,7 +1377,7 @@ void vk_dlaa_game_present(void) {
             uint64_t now = plat_now_ms();
             if (now >= next) {
                 int loading = menu_ui_open("LoadingFade_00");
-                gfx_travel_loading(loading);
+                menu_travel_screen(loading);
                 next = now + (loading || travel_prefetch_active() ? 0 : 50);
             }
         }
@@ -1387,7 +1387,7 @@ void vk_dlaa_game_present(void) {
     static int last = -1;
     int m = 0;
     for (int i = 0; i < 3; i++) m |= menu_ui_open(ui[i]) << i;
-    if (travel) gfx_travel_loading((m & 2) != 0);
+    if (travel) menu_travel_screen((m & 2) != 0);
     if (m != last) rt_log("fg: screens open: %s%s%s%s", m & 1 ? "menu background (map, pause menu) " : "", m & 2 ? "loading fade " : "",
                           m & 4 ? "event fade" : "", m ? "" : "none (frame generation may run)");
     last = m;
