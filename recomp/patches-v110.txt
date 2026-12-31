@@ -205,7 +205,7 @@ site mouse_direct main 1d55cf8 bc5a83a1 94a760a2   # SpecialPower: ldur s1, [x29
 site mouse_direct main 1d4d8cc bd442288 94a781ad   # Horse: ldr s8, [x20, #0x420] (stick x)
 site mouse_direct main 1d4d900 bd401be0 94a781a0   # Horse: ldr s0, [sp, #0x18] (yaw turn, which a helper adds to +0x68)
 site mouse_direct main 1d4dab8 bd4426a8 94a78132   # Horse: ldr s8, [x21, #0x424] (stick y)
-site mouse_direct main 1d4db6c bd406661 94a78105   # Horse: ldr s1, [x19, #0x64] (pitch)
+site mouse_direct main 1d4daec bd400be0 94a78125   # Horse: ldr s0, [sp, #0x8] (pitch turn, which a helper adds to +0x64)
 site mouse_direct main 1d55e8c bd4422c9 94a7603d   # SpecialPower offset mode: ldr s9, [x22, #0x420] (stick x)
 site mouse_direct main 1d55eb0 bd41da61 94a76034   # SpecialPower offset mode: ldr s1, [x19, #0x1d8] (offset x)
 site mouse_direct main 1d55ebc bd4426c9 94a76031   # SpecialPower offset mode: ldr s9, [x22, #0x424] (stick y)
@@ -278,6 +278,15 @@ site mouse_direct main 1d53974 bd403bec 94a76983   # ShieldSurfing: ldr s12, [sp
 # unchanged.
 set optref   TOTK_OPTREF_GUARD   1
 site optref main 163159c b4000188 937ffd09 8a290108 b4000188   # cbz x8 -> asr x9, x8, #63; bic x8, x8, x9; cbz x8
+
+# Free camera (runtime/freecam.c freecam_hook, page +0xf50). The component update at main+0xcdb628
+# reaches this link load before every eye/target/up copy and one-shot override path. The layout matches 1.4.3:
+# eye +0xe8, target +0x110, up +0x128, one-shot eye/target +0x180/+0x198, additive up +0x200.
+# x19 is the component; the prologue saves x30 and the epilogue restores it. Off runs only the original load.
+# Append the set to preserve every existing set index. See docs/patches-v110.md for the local CFG proof.
+set freecam  TOTK_FREECAM_PATCH  0
+site freecam main cdb6cc f9400e68 94e94a21   # ldr x8, [x19, #0x18] -> bl page+0xf50
+
 # Thunderstorm lightning (issue #1287), as in patches-v143.txt: the same state machine update (main+0xbdd27c,
 # called once at main+0xbdcad4) and the same three chance draws. State 0 skips the draw; every other state
 # compares a random [0,1) with the distant-bolt chance (rodata 0.013333 at main+0x3816c5c, bit 0 of the +8 flags),

@@ -15,8 +15,8 @@ stub folds the guest state at the call into a digest and sets the caller-saved r
 whether the emitted code had every register in the Cpu at the call and reads them back after it. Callers of another
 picked function are dropped, as the C side would run that function instead of the stub.
 
-With --patches, the spin waits of the table (recomp/patches.py `spin`) are emitted with their gates, and functions
-that hold one come first (a quarter of the picks at most); a case whose loop does not leave runs into --steps.
+With --patches, the lift emits spin gates and loop polls from the table (recomp/patches.py). Functions with a spin
+wait come first (a quarter of the picks at most). A case whose loop does not leave runs into --steps.
 
 Usage: func.py [--exefs DIR] [--modules main,subsdk0,sdk] [--functions N] [--cases K] [--seed S] [--jobs J]
                [--patches FILE]
@@ -348,7 +348,7 @@ def main():
     ap.add_argument('--seed', type=int, default=1)
     ap.add_argument('--jobs', type=int, default=os.cpu_count() or 4)
     ap.add_argument('--show', type=int, default=20)
-    ap.add_argument('--patches', type=Path, help='patch table whose spin waits are emitted with their gates')
+    ap.add_argument('--patches', type=Path, help='patch table with spin waits and loop polls')
     ap.add_argument('--cflags', default='-march=x86-64-v3' if platform.machine().lower() in ('amd64', 'x86_64') else '')
     ap.add_argument('--v-locals', type=int, default=vlocals.LOCALS,
                     help='gen.py --v-locals: V registers per function in locals')
@@ -373,7 +373,8 @@ def main():
         img.write_bytes(mod.image)
         images.append((base, img, mod.image))
         picks, emitter = pick_functions(name, mod, args.functions, r, table.spins_for(name, base),
-                                        v_locals=args.v_locals, v_trust=args.v_trust)
+                                        polls=table.polls_for(name, base), v_locals=args.v_locals,
+                                        v_trust=args.v_trust)
         for entry, end, t in picks:
             emitted.append((name, entry, end, emitter))
             tags.append(t)

@@ -1,6 +1,6 @@
 # Controls
 
-Input comes from the first SDL3 gamepad, the keyboard and the mouse, merged into one Switch controller (`runtime/input_win.c`). Buttons are ORed; each stick takes the source with the larger deflection. Keys and mouse buttons count only while the game window is in the foreground. `TOTK_INPUT=none` disables both (automated runs). `TOTK_*` settings can also be set in `totk.ini` next to `totk.exe` (`input = none`, `motion = 0`, `rumble = 0`); the environment overrides the file. `TOTK_RUMBLE_STRENGTH` is the rumble strength in percent (0 to 300, default 130; 0 is the same as `rumble = 0`). `TOTK_RUMBLE_CURVE` is the exponent applied to the amplitude before the strength (0.2 to 1.5, default 0.6; lower makes weak pulses stronger, 1 is linear). `TOTK_RUMBLE_TRIGGERS=1` also drives the impulse triggers of an Xbox pad.
+Input comes from one SDL3 gamepad, the keyboard and the mouse, merged into one Switch controller (`runtime/input.c`). Buttons are ORed; each stick takes the source with the larger deflection. Keys and mouse buttons count only while the game window is in the foreground. `TOTK_INPUT=none` disables both (automated runs). `TOTK_*` settings can also be set in `totk.ini` next to `totk.exe` (`input = none`, `motion = 0`, `rumble = 0`); the environment overrides the file. `TOTK_RUMBLE_STRENGTH` is the rumble strength in percent (0 to 300, default 130; 0 is the same as `rumble = 0`). `TOTK_RUMBLE_CURVE` is the exponent applied to the amplitude before the strength (0.2 to 1.5, default 0.6; lower makes weak pulses stronger, 1 is linear). `TOTK_RUMBLE_TRIGGERS=1` also drives the impulse triggers of an Xbox pad.
 
 `TOTK_PAD_LAYOUT` (`pad_layout`, the *Button layout* row on the Controls tab, live) picks which face button is Switch A:
 
@@ -30,6 +30,16 @@ The log names the layout in effect (`input: gamepad layout ...`); the menu shows
 | Right stick shaken left and right | shake the right stick | G | detach a fused part from what Ultrahand holds |
 
 Esc is unbound in the game; it opens the settings menu and releases the mouse cursor (see Mouse camera). Z and X duplicate ZL and ZR so menu pages turn with two neighbouring keys; the menu tabs (L, R) are Q and R. T duplicates Y for the game's menus, where the left mouse button is A while the pointer is shown (sort the inventory with T). The mouse wheel zooms the Purah Pad's map and its camera, steps the game's menus and the d-pad strips (see Mouse in the game's menus), and is unbound elsewhere. The bindings are the tables of `input_map` in `runtime/input_map.c`: the keys (platform-neutral key ids) and one gamepad table per layout (gamepad inputs by position); `runtime/input_win.c` translates Win32 virtual keys and SDL buttons.
+
+## Live button prompts
+
+With `prompts = live` (the default on game 1.4.3 and 1.2.1; on 1.1.0 it is read as `nintendo`) the prompts show the device used last and change while the game runs, each button as it is bound. The game loads `romfs-patches-live` (`tools/make_romfs_patches.py --prompts live`): the button font gets one block of glyphs per variant (`tools/button_icons.py`, `LIVE_STYLES`: the game's own, Xbox by position and by label, PlayStation by position and by label, the keyboard, the Steam Deck by position and by label, the Steam Controller by position and by label) and a keycap for every key (U+E900 plus the key's id, `KEY_NAMES`). The PlayStation face buttons are discs with ○ × △ □ cut out, all four with the same stroke (`ps_shape`, `PS_STROKE`), in the text as in the button guide.
+
+- **Which device**: a gamepad button pressed, or a trigger or a stick pushed past half way picks the pad's prompts; a key (Alt aside) or 40 mouse counts within 250 ms pick the keyboard's. A change waits until 500 ms after the last one (`runtime/prompts_switch.h`). A gamepad already connected at start shows its own prompts from the first frame until a key or the mouse is used. The pad's prompts are PlayStation or Nintendo by the type SDL reports for it; Valve's own by their ids (`runtime/pad_family.h`, checked by `tests/pad_family_check.py`): the Steam Deck's controls (28de:1205), and the handhelds that present theirs as a Steam Deck (28de:12f0 to 12ff, #1720), or a Valve pad named Steam Deck, get the Steam Deck's prompts (L1 R1 L2 R2, View, Menu); the Steam Controllers (28de:1102 wired, 1142 by its dongle, 1106 over Bluetooth, 1302 the 2026 one), or a Valve pad named Steam Controller, get the Steam Controller's (the Deck's names, its broad round-ended d-pad); Steam's virtual gamepad itself, 28de:11ff (also what a controller streamed with Steam Link arrives as), is neither, whatever its name; every other pad gets Xbox's. Behind Steam Input the type is the one Steam's virtual pad reports now, looked at again every 250 ms (`pad_family_watch`); every other connected pad stays open, and the one pressed last becomes the one in use (`other_pads_check`). While the game's text entry is open (`runtime/swkbd.c`) the prompts do not change.
+- **Text prompts** (menus, dialogue log, HUD text): the runtime moves each button's code to the block of the variant in use as the font engine looks it up, a pad button to the glyph of the pad button its action is bound to, a keyboard button to the keycap of its first bound key (Y: its first key that is not a mouse button), and asks the game to rebuild its glyph cache (`runtime/prompts_live.c`).
+- **The button guide's images** (`Nt_KeyTex*`, 108 x 108 on 1.4.3, 72 x 72 on 1.2.1): the same drawings as the text, rasterized by the setup into `hud_glyphs.bin` next to the live folder's manifest (`button_icons.py`, `live_hud_glyphs`), read once at start and copied into the Vulkan image in place of the game's at its upload (`runtime/prompts_hud.c`, `upload_hud_glyph` in `runtime/vk_texture.c`): each image shows the button or key its action is bound to. The game's own image stays where the drawing would be the game's glyph of that very button (the Switch prompts as bound by default) and where there is no drawing (a pad's stick images, a paddle, a key label the fonts lack); guest memory is not written. A live folder from an older setup has no `hud_glyphs.bin`: the images are then drawn in Roboto as before, and the Steam Deck and the Steam Controller show the Xbox prompts (its font has no blocks for them) until the setup runs again.
+- **The action prompt's diamond** (`DoCommand_00`, `runtime/prompts_diamond.c`): each letter is the label, in the variant's family, of the face button its action is bound to; with the keyboard's prompts the letter of its key. For PlayStation prompts, the four hints use `button_icons.DIAMOND_GLYPHS` redrawn in both text fonts at the size of the symbol inside the selected disc. With a pad's prompts (not the game's own) each slot pair moves on its own: A and B trade places when A's first binding in the layout in effect is the bottom button and B's the right one, X and Y when X's is the left button and Y's the top one.
+- **Changing the setting**: while `romfs-patches-live` is in use, picking any value of `prompts` applies at once without restarting, and a static pick whose own folder is not installed falls back to the live folder (`runtime/romfs.c`, `runtime/prompts_live.c`).
 
 ## Xbox and PlayStation button prompts
 
@@ -133,9 +143,9 @@ bind_Y = pad:north, key:mouse_l
 
 ## Free camera
 
-On game 1.4.3, a chosen gamepad combo or a key steps the free camera through three stages: move, lock, and off again.
-It is off by default: turn on *Free camera* on the Controls tab (`freecam_patch = 1`) and restart. Then pick the
-combo or the key, neither set by default, with `freecam_pad` and `freecam_key` in `totk.ini` or on the Controls tab
+On games 1.1.0 and 1.4.3, a chosen gamepad combo or a key steps the free camera through three stages: move, lock, and off again.
+It is off by default: turn on *Free camera* on the Game tab (`freecam_patch = 1`) and restart. Then pick the
+combo or the key, neither set by default, with `freecam_pad` and `freecam_key` in `totk.ini` or on the Game tab
 (for example ZL+ZR+L3, LT+RT+L3 on an Xbox pad, and F2; `none` turns one off). An input script can press the combo as a
 gamepad would; the keys bound to its buttons do not. While the free camera moves, the world goes on but the game gets
 no input, so Link stands where he was.
@@ -164,10 +174,13 @@ the site keeps writing the overrides without moving them. The up
 vector is levelled through the component's up offset (+0x200), which is kept and put back. Of the three components a
 frame updates, the free camera drives the two that share the player camera's eye and leaves the one at the default pose
 (eye 0, 0, 10). After a load replaced the components it picks the new ones and keeps its position.
+The corresponding 1.1.0 update is main+0xcdb628, with its site at main+0xcdb6cc in `recomp/patches-v110.txt`;
+its field offsets are the same. The component-count observation above is from 1.4.3; 1.1.0 world-camera selection
+still needs gameplay acceptance. See [the 1.1.0 proof and tests](patches-v110.md#free-camera).
 
 ## Mouse camera
 
-`mouse_mode = direct` (the default) turns the camera by the raw mouse motion on games 1.1.0, 1.2.1 and 1.4.3, through hooks in the game's camera code (`runtime/mouse_direct.c`, the `mouse_direct` sites of `recomp/patches-v110.txt`, `recomp/patches-v121.txt` and `recomp/patches-v143.txt`). None of them changes a step of the gamepad alone. The free-orbit camera receives raw-count
+`mouse_mode = direct` (the default) turns the camera by the raw mouse motion on games 1.1.0, 1.1.1, 1.2.1 and 1.4.3, through hooks in the game's camera code (`runtime/mouse_direct.c`, the `mouse_direct` sites of `recomp/patches-v110.txt`, `recomp/patches-v121.txt` and `recomp/patches-v143.txt`). None of them changes a step of the gamepad alone. The free-orbit camera receives raw-count
 angular increments at its final spherical-angle output: 0.08 degrees per count on both axes at sensitivity 1 (about
 14.3 cm a turn at 800 DPI), with no time multiplier, curve or carry into later frames. The controller's persistent pitch/yaw move with
 the output. Mouse input is removed from its stick path first, so the camera's later vertical signed-square curve and
@@ -234,7 +247,10 @@ strip on screen (L soothes the horse, turns menu tabs) leaves the mouse on the c
 (`menu_cursor = 0`) the screens are not read and the buttons alone decide.
 The horizontal quick lists (D-pad up/left/right: materials, shields and weapons) use separate 32 ms right-stick steps,
 with at least 32 ms of neutral between them. At sensitivity 1, 32 horizontal counts request a step; a large flick
-cannot queue continued scrolling after the mouse stops. Vertical movement is ignored in these lists. Switching or
+cannot queue continued scrolling after the mouse stops. Vertical movement is ignored in these lists by default; turning
+on `mouse_strip_vertical = 1` (*Vertical mouse in quick lists* on the Controls tab, live) enables the same discrete
+up/down right-stick steps for 2D quick-select mods such as Material Columns, picking only the dominant axis per step
+and clearing the orthogonal remainder so slight diagonal motion does not jump across axes. Switching or
 releasing a selector resets its cursor/step state without sending the last movement to the camera. Selector input is
 not consumed by the direct camera or Ultrahand hooks. The scroll wheel steps these lists too: each notch is one step,
 away from you to the left, towards you to the right.
@@ -250,7 +266,7 @@ work too.
 A step of the gamepad alone, with no mouse motion and no pitch the mouse holds, reaches the camera exactly as without
 the hooks.
 The mapping below is still used when the camera-input hook is unavailable or the game disables camera input.
-On 1.1.0 and 1.2.1 `mouse_aim_scale` has no effect (the bow-in-hand state is not read there).
+On 1.1.0, 1.1.1 and 1.2.1 `mouse_aim_scale` has no effect (the bow-in-hand state is not read there).
 
 In stick-emulation mode, mouse motion (raw input) becomes right-stick deflection. Each presented frame takes the counts moved since the last frame, divides by the frame time and sets the deflection to `counts per second * TOTK_MOUSE_SENS / 3000` of full, held for that frame, so the turn rate does not depend on the frame rate. This is not mouselook: the game's stick curve and dead zone still apply, so very slow movements do nothing and a fast flick saturates. The mouse deflection competes with the gamepad and arrow keys by the larger-deflection rule.
 
@@ -258,7 +274,7 @@ In stick-emulation mode, mouse motion (raw input) becomes right-stick deflection
 
 `TOTK_STICK_DEADZONE` (0 to 50, default 8) is the gamepad stick dead zone in percent of full deflection, the same for both sticks. It is round: a stick inside the circle reads centred, and the rest of its travel is scaled to start at 0 at the edge, so full deflection still reaches full. Raise it for a stick that drifts. The game's own dead zone applies after it. `TOTK_LSTICK_DEADZONE` and `TOTK_RSTICK_DEADZONE` (the *Left/Right stick dead zone* rows under *Analog sticks* on the Controls tab) set one stick each and fall back to `TOTK_STICK_DEADZONE` while unset, so a worn stick can get a larger zone than the other. With a gamepad connected each row shows its stick's deflection now, before the dead zone (*stick now*): let go of the stick and set the row a few percent above the value it rests at.
 
-The stick direction bits (`StickLLeft` to `StickRDown`) are derived from the sticks at 50% deflection. A gamepad plugged in later is picked up within one second; with none connected the log says `input: no gamepad`.
+The stick direction bits (`StickLLeft` to `StickRDown`) are derived from the sticks at 50% deflection. A gamepad plugged in later is picked up within one second; with none connected the log says `input: no gamepad`. With several gamepads connected, the game starts with the first available one and watches up to eight others. To switch, let the other controller rest, then press a button or move a stick or trigger past about 73% of its range. Holding a button on the previous pad will not switch back until you release it and press again. Steam Input keeps control of the buttons on devices it hides. A hidden controller can still supply motion.
 
 ## Mouse in the game's menus
 
@@ -289,11 +305,13 @@ unless launched with `--profile`, `TOTK_PROFILE_DIR` or `--seconds`. A custom fo
 
 ## Quick save
 
-With `quicksave = 1` (off by default; the *Quick save and load* row of the Controls tab, live), on game 1.4.3, one key saves the game at once and another loads that save: F6 and F7 by default, the keys Half-Life has for them. No menu shows on the screen (`runtime/quicksave.c`). It is for the keyboard and the mouse only (a gamepad has no quick save button yet) and for game 1.4.3 only (the addresses below are 1.4.3's; on 1.2.1 the setting does nothing).
+With `quicksave = 1` (off by default; the *Quick save and load* row of the Game tab, live), on game 1.4.3, one key saves the game at once and another loads that save: F6 and F7 by default, the keys Half-Life has for them. No menu shows on the screen (`runtime/quicksave.c`). It is for the keyboard and the mouse only (a gamepad has no quick save button yet) and for game 1.4.3 only (the addresses below are 1.4.3's; on 1.2.1 the setting does nothing).
 
 Quick save asks the game for one of its own autosaves, the way its event graphs do: it calls the AutoSaveMgr's request with the kind the sequence node `OneShotAutoSaveMgrRequestAutoSave` uses, after the game's own check whether it would autosave now. That check also holds autosaves back for some ten minutes after the game's last one; quick save, being the player's own, skips that wait (it sets the AutoSaveMgr's timer to 0, and puts it back when the game says no for another reason), as Save in the System tab does. The game then saves as it does after a shrine or a story event, its autosave icon included, into one of its autosave slots: the oldest autosave is replaced, as by any autosave of the game. The commit of that save names the slot folder it wrote (`fs_save_commits` in `runtime/fs_host.c`), and quick save keeps a copy of it: `<profile>/quicksave/slot`, with the slot's name in `<profile>/quicksave/slot.txt`. *Game saved* shows at the top of the picture for a few seconds (`menu_toast`, `runtime/ui/menu.cpp`). The game can take the request and still hold the autosave back (seen once in a fight in the Depths); when no save commit comes within 5 s, quick save takes its request back, so the game does not save some time later on its own, and says it is not possible right now. The game's manual save is not touched.
 
 Quick load has no request in play to start from: the game starts a load only from its own load list (System tab) or its Game Over screen, and loads the slot that screen names. So quick load goes through the load list as a player with a controller would, but out of sight. *Loading the quick save* shows at the top of the picture, and from the next frames on the window keeps that picture (`gfx_present_hold` in `runtime/gfx_present.c`, as while the window is minimized) while quick load presses Plus, R until the System tab shows, Load, A on the list's first save and Load on the confirmation. From that confirmation on, every read the game makes of a file in a slot folder (`save:/slot_NN/<file>`) opens the quick save's file instead (`fs_save_read_from` in `runtime/fs_host.c`; the log names each one, `fs: quick load: ... read from ...`), so the game loads the quick save whichever slot the list offered first, and no slot of the save is written for it. The redirect ends with the load: once the game has read the quick save's files, its loading fade has closed and the HUD has been back for half a second (`quickload: slot reads go to the save again`); at once when a menu with the focus box opens, so a Load right after it lists and loads the slots as they are. The picture comes back with the game's loading fade, about 5 s after the key. When a step finds a screen it does not expect, or none within its time, the log names the step, B is pressed until no menu has the focus box, the picture comes back and the line says *Quick load failed*. The quick save stays in the profile, so F7 loads the same state again until F6 makes a new one.
+
+While a quick save or quick load is in progress, extra presses of either key are ignored. Wait for *Game saved* before pressing F7. After a quick load, wait until the HUD has been back for half a second before saving again.
 
 Both start only in play: a save loaded, the HUD (`PlayerStatus_00`) open, no menu with the focus box, no dialogue box and no loading fade. Anywhere else, and wherever the game itself would not autosave (a cutscene, an event, a fight), nothing happens but a line at the top of the picture (*Quick save is not possible right now*), and the log says why (`quicksave: not now: ...`). Without a quick save F7 says so. Quick save's calls into the game run on the game thread in its pad read, between two of its own calls; while quick load runs the game gets only its presses, not the player's input. While the setting is on its two keys reach no binding; with it off nothing changes and nothing is logged.
 
@@ -348,7 +366,10 @@ Steam overlay and Steam's menus (the Quick Access menu and the Steam menu in Ste
 they are open, and the presses meant for them must not reach the game too (#1462). Steam sets `SteamGameId` for its
 own games and for non-Steam shortcuts; the log then says `input: the gamepad pauses while the window has no focus`.
 `pad_background = 1` keeps the gamepad playing behind other windows under Steam too, `0` pauses it everywhere
-(`runtime/input.c`, `start`; read at start). On Windows the game window is not SDL's, and the gamepad always plays.
+(`runtime/input.c`, `sdl_start`; read at start). On Windows the game window is not SDL's, so there `auto` and `1` keep
+the gamepad playing, and with `0` the port itself clears buttons, triggers and sticks and stops feeding the gyro while
+another program's window is in front (`pad_main`); the game's own text entry window keeps the gamepad. The gamepad stays
+connected and rumble goes on. A button or trigger held when the game is back in front does nothing until it is released.
 
 ## Scripted input
 

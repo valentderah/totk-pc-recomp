@@ -202,7 +202,7 @@ site mouse_direct main 1d48b38 bc5a83a1 94a78d12   # SpecialPower: ldur s1, [x29
 site mouse_direct main 1d4070c bd442288 94a7ae1d   # Horse: ldr s8, [x20, #0x420] (stick x)
 site mouse_direct main 1d40740 bd401be0 94a7ae10   # Horse: ldr s0, [sp, #0x18] (yaw turn, which a helper adds to +0x68)
 site mouse_direct main 1d408f8 bd4426a8 94a7ada2   # Horse: ldr s8, [x21, #0x424] (stick y)
-site mouse_direct main 1d409ac bd406661 94a7ad75   # Horse: ldr s1, [x19, #0x64] (pitch)
+site mouse_direct main 1d4092c bd400be0 94a7ad95   # Horse: ldr s0, [sp, #0x8] (pitch turn, which a helper adds to +0x64)
 site mouse_direct main 1d48ccc bd4422c9 94a78cad   # SpecialPower offset mode: ldr s9, [x22, #0x420] (stick x)
 site mouse_direct main 1d48cf0 bd41da61 94a78ca4   # SpecialPower offset mode: ldr s1, [x19, #0x1d8] (offset x)
 site mouse_direct main 1d48cfc bd4426c9 94a78ca1   # SpecialPower offset mode: ldr s9, [x22, #0x424] (stick y)
@@ -268,6 +268,14 @@ site mouse_direct main 1d4613c bd4422e1 94a79791   # ShieldSurfing: ldr s1, [x23
 site mouse_direct main 1d46788 bd40de60 94a795fe   # ShieldSurfing: ldr s0, [x19, #0xdc] (pitch)
 site mouse_direct main 1d46910 bd401fa0 94a7959c   # ShieldSurfing: ldr s0, [x29, #0x1c] (pitch turn, cut to the pad)
 site mouse_direct main 1d467b4 bd403bec 94a795f3   # ShieldSurfing: ldr s12, [sp, #0x38] (yaw)
+
+# The background worker can keep a virtual core between indirect calls for several milliseconds.
+# These five compute loops match the 1.4.3 poll sites (patches-v143.txt).
+poll main 8c4f44 8c500c
+poll main 1410d90 1410dc8
+poll main c1bdd4 c1be14
+poll main 12d5268 12d52a4
+poll main 12d562c 12d5664
 
 # Spin waits, from tools/spin_waits.py --exefs build/extracted/v121/exefs --patches recomp/patches-v121.txt: loops that only
 # another thread can end; their back-edges pass rt_spin_gate (runtime/kernel.c), TOTK_SPIN=0 keeps the core.
@@ -1189,6 +1197,13 @@ site ability main 1622bf4 b4000155 aa0903f5 b4000155   # cbz x21 -> mov x21, x9;
 # x8 is dead there: every path from 0xaefec8 loads it again or leaves the function.
 set autobuild TOTK_AUTOBUILD_GUARD 1
 site autobuild main aefe50 f9401668 f9401668 b40003c8   # ldr x8, [x19, #0x28] -> the same load; cbz x8, 0xaefec8
+
+# Destructible actor with every piece broken (issues #705, #1187, #1586, #589): the same code as patches-v143.txt set
+# destruct, the function at main+0xe05644 (1.4.3 main+0x96b434). The unchecked read of the first enabled variant is at
+# 0xe056d4; with a null result the set jumps to the function's exit for a null pointer, 0xe05718.
+set destruct TOTK_DESTRUCT_GUARD 1
+site destruct main e056d4 b9400008 b4000220            # ldr w8, [x0] -> cbz x0, 0xe05718
+site destruct main e056d8 51001d08 b9400008 51001d08   # sub w8, w8, #7 -> ldr w8, [x0]; sub w8, w8, #7
 
 # Sound command lists above 200 updates a second (issue #337). The game thread hands its sound commands to the audio
 # thread in lists: 16 of them, of which 4 are always held (one being filled by the game thread, the others on the audio

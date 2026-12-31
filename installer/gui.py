@@ -112,7 +112,7 @@ def use_sun_valley(root, ui_font, dark=True):
                         selectbackground=c['selbg'], selectforeground=c['selfg'])
         style.map('TCombobox', fieldbackground=[('readonly', field), ('disabled', field)])
         style.configure('TCheckbutton', background=c['bg'], foreground=c['fg'])
-        style.configure('TProgressbar', background='#3b82f6' if dark else '#0078d4', troughcolor=field)
+        style.configure('TProgressbar', background=c['bg'])
         root.configure(background=c['bg'])
         for cls in ('TEntry', 'TCombobox'):
             root.option_add(f'*{cls}.font', 'SunValleyBodyFont')
@@ -150,8 +150,11 @@ class ScrollArea(ttk.Frame):
         self.canvas.bind('<Configure>', lambda e: self.canvas.itemconfigure(self.window, width=e.width))
         root = self.winfo_toplevel()
         root.bind('<FocusIn>', self.reveal_focus, add='+')
-        for sequence in ('<MouseWheel>',) + (('<Button-4>', '<Button-5>') if sys.platform.startswith('linux') else ()):
-            root.bind(sequence, self.wheel, add='+')
+        root.bind('<MouseWheel>', self.wheel, add='+')
+        # Tk 9 on X11 delivers the wheel as MouseWheel and maps Button-4/5 to side buttons.
+        if sys.platform.startswith('linux') and tk.TkVersion < 9:
+            for sequence in ('<Button-4>', '<Button-5>'):
+                root.bind(sequence, self.wheel, add='+')
 
     def contains(self, widget):
         return widget is self.canvas or str(widget).startswith(str(self.content) + '.') or widget is self.content
@@ -553,7 +556,8 @@ class App:
         fsr.pack(anchor='w', pady=(dpi.px(4), 0))
         self.renhdrum_var = tk.BooleanVar(value=True)
         renhdrum = ttk.Checkbutton(content, variable=self.renhdrum_var)
-        self.bind_text(renhdrum, 'text', 'ui.renhdrum')
+        self.bind_text(renhdrum, 'text', 'ui.renhdrum',
+                       file='renhdrum.dll' if os.name == 'nt' else 'librenhdrum-linux-x64.so')
         renhdrum.pack(anchor='w', pady=(dpi.px(4), 0))
         if os.name == 'nt' or sys.platform == 'linux':
             self.desktop_var = tk.BooleanVar(value=True)
@@ -686,13 +690,11 @@ class App:
         form = self.form()
         state = form.installed_state()
         self.match_prefill(state)
-        if state is not None:
-            self.update_hint.configure(text=self.cat('ui.update_mode'))
-            recorded = ini.installed_language(form.dest.strip(), state)
-            if recorded in ini.LANGUAGE_CHOICES and not self.lang_touched:
-                self.vars['lang'].set(self.lang_label(recorded))
-        else:
-            self.update_hint.configure(text='')
+        self.update_hint.configure(text=self.cat('ui.update_mode') if state is not None else '')
+        if not self.lang_touched:
+            recorded = ini.installed_language(form.dest.strip(), state) if state is not None else None
+            code = recorded if recorded in ini.LANGUAGE_CHOICES else self.lang_code
+            self.vars['lang'].set(self.lang_label(code))
         self.fit()
 
     def pick_file(self, name, pick_id):

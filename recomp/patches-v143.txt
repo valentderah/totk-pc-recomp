@@ -13,6 +13,7 @@ set scene    TOTK_PATCH_SCENE    0
 set shadow   TOTK_PATCH_SHADOW   0
 set cascade  TOTK_PATCH_CASCADE  0
 set grass    TOTK_PATCH_GRASS    0
+set grassfade TOTK_PATCH_GRASSFADE 0
 # Load-dependent quality (patches-v121.txt, set steady). The graphics settings setup (main+0x5868c4) inlines the
 # three getters 1.2.1 calls: the value 1.2.1 reads at
 # main+0xc7eb24 is the ldr w10, [x10, #0x38] at main+0x58692c, and the getters' slow paths (main+0x586bc8, 0x586c18,
@@ -275,6 +276,14 @@ site zstd   main 27ce4dc 9761af45 944c46c5  # bl ZSTD_decompressMultiFrame -> pa
 site zstd   main 5f574c 97e912a5 94d3aa25   # bl ZSTD_decompress_usingDDict -> page+0xfe0
 site zstd   main bdc910 97d17634 94bc0db4   # bl ZSTD_decompress_usingDDict -> page+0xfe0
 site zstd   main 1852314 979f9fb3 948a3733  # bl ZSTD_decompress_usingDDict -> page+0xfe0
+
+# The background worker can keep a virtual core between indirect calls for several milliseconds.
+# These compute loops accounted for most pending preemptions in the prologue platform trace.
+poll main 59b694 59b754
+poll main 59f7d0 59f808
+poll main 5a0df4 5a0e34
+poll main 5ab274 5ab2d8
+poll main 5ab614 5ab64c
 
 # Spin waits, from tools/spin_waits.py --exefs build/extracted/v143/exefs --patches recomp/patches-v143.txt: loops that only
 # another thread can end; their back-edges pass rt_spin_gate (runtime/kernel.c), TOTK_SPIN=0 keeps the core.
@@ -1228,6 +1237,20 @@ site grass  main 1f08cb0 bd404d05 f81f0fea 3c9f0ff0 bd404d05 @page:x10 bd40a950 
 # and ring 1 keeps sqrt. The fade-in stays, so no gap opens between the blades and ring 0.
 site grass  main e772a0 2d468101 f81f0fea 3c9f0ff0 2d468101 @page:x10 9102b14a bc767950 1e300821 1e300800 3cc107f0 f84107ea
 
+# Near grass fade-in (runtime/frame_rate.c grass_fade_live, grass_fade_word). A cell of near grass at distance v draws
+# the share 1 - clamp(c - b * K / v) of its plants, K the float at [model+0x10]+0x1a0. Each site multiplies K by page
+# +200 where a draw function loads it, so a cell gets its plants from that much further out and the runtime can fade
+# them in. push x17 and q16; the original ldr; ldr s16, [page+200]; fmul; pop. The families without a fade are left out:
+# Grass cross and Turf cross, the fallen leaves, and Grass cover, a mesh without a share.
+site grassfade main e73ff4 bd41a122 bd41a122 f81f0ff1 3c9f0ff0 @page:x17 bd40ca30 1e300842 3cc107f0 f84107f1   # blade
+site grassfade main e741a8 bd41a161 bd41a161 f81f0ff1 3c9f0ff0 @page:x17 bd40ca30 1e300821 3cc107f0 f84107f1   # blade
+site grassfade main e6a51c bd41a1c1 bd41a1c1 f81f0ff1 3c9f0ff0 @page:x17 bd40ca30 1e300821 3cc107f0 f84107f1   # stone
+site grassfade main e6c768 bd41a1c1 bd41a1c1 f81f0ff1 3c9f0ff0 @page:x17 bd40ca30 1e300821 3cc107f0 f84107f1   # flower long
+site grassfade main e6c9b4 bd41a123 bd41a123 f81f0ff1 3c9f0ff0 @page:x17 bd40ca30 1e300863 3cc107f0 f84107f1   # flower long
+site grassfade main e713bc bd41a1c1 bd41a1c1 f81f0ff1 3c9f0ff0 @page:x17 bd40ca30 1e300821 3cc107f0 f84107f1   # petal
+site grassfade main e6edac bd41a1c1 bd41a1c1 f81f0ff1 3c9f0ff0 @page:x17 bd40ca30 1e300821 3cc107f0 f84107f1   # flower normal
+site grassfade main 5f6b90 bd41a1c1 bd41a1c1 f81f0ff1 3c9f0ff0 @page:x17 bd40ca30 1e300821 3cc107f0 f84107f1   # turf
+
 
 # Optional reference with an invalid value (#1005). main+0x1bd0138 reads an optional reference at object +0x6b0 (null or
 # a holder whose first word is the target, bit 0 a tag) and checks it only for null: ldr x8, [x19, #0x6b0]; cbz x8;
@@ -1266,6 +1289,19 @@ site ability main 1bd01c8 b4000155 aa0903f5 b4000155   # cbz x21 -> mov x21, x9;
 set report   TOTK_REPORT_GUARD   1
 site report  main a22d8 2a010571 2a010571 37f80341            # orr w17, w11, w1, lsl #1; tbnz w1, #31, 0xa2340
 site report  main a2310 531f7821 530f7c24 531f7821 35000184   # lsr w4, w1, #15; lsl w1, w1, #1; cbnz w4, 0xa2340
+
+# Destructible actor with every piece broken (issues #2056, #1586, #589; #589's save crashes the same way on a Switch).
+# The function at main+0x96b434 asks the actor's model group (x20, behind a chain of pointers it tests for null with a
+# jump to 0x96b504) for its first enabled variant through vtable+0x20 (main+0x2981e34, which returns 0 when no variant is
+# on) and reads the variant's type from the result at 0x96b4c4 without testing it. The destructible setup turns off the
+# variant of each broken piece, so a fully broken one (such as Well_0050 next to New Serenne Stable or Ren-iz Shrine) has
+# none and the game crashes reading address 0 during the load. With a null result the set jumps to 0x96b504, as the
+# function does for a null pointer earlier in the chain: the group's lock (0x96b4a0..0x96b4ac) is already released,
+# and the skipped block only writes the variant's type into the table at x22+0x118, which keeps the value it had.
+# x8 is loaded again at 0x96b504 before any read. The load moves one word on, in front of the sub at 0x96b4c8.
+set destruct TOTK_DESTRUCT_GUARD 1
+site destruct main 96b4c4 b9400008 b4000200            # ldr w8, [x0] -> cbz x0, 0x96b504
+site destruct main 96b4c8 51001d08 b9400008 51001d08   # sub w8, w8, #7 -> ldr w8, [x0]; sub w8, w8, #7
 
 # Depth query results one frame older (TOTK_SYNC_AHEAD). A compute pass at the start of each frame samples the scene
 # depth for the world queries and writes their results, with the frame number of the request, into a 23232-byte

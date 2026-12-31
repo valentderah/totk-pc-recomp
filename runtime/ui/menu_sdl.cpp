@@ -8,9 +8,11 @@
 #include <SDL3/SDL.h>
 
 #include "imgui.h"
+#include "ui/binds_page.h"
 
 extern "C" {
 #include "input.h"
+#include "input_map.h"
 #include "input_sdl.h"
 #include "ui/menu.h"
 }
@@ -33,8 +35,14 @@ static ImGuiKey key_of(SDL_Scancode sc) {
     case SDL_SCANCODE_PAGEDOWN: return ImGuiKey_PageDown;
     case SDL_SCANCODE_LSHIFT: case SDL_SCANCODE_RSHIFT: return ImGuiKey_LeftShift;
     case SDL_SCANCODE_LCTRL: case SDL_SCANCODE_RCTRL: return ImGuiKey_LeftCtrl;
+    case SDL_SCANCODE_A: return ImGuiKey_A;
+    case SDL_SCANCODE_C: return ImGuiKey_C;
+    case SDL_SCANCODE_F: return ImGuiKey_F;
     case SDL_SCANCODE_Q: return ImGuiKey_Q;   // previous tab
     case SDL_SCANCODE_E: return ImGuiKey_E;   // next tab
+    case SDL_SCANCODE_V: return ImGuiKey_V;
+    case SDL_SCANCODE_X: return ImGuiKey_X;
+    case SDL_SCANCODE_Z: return ImGuiKey_Z;
     default: return ImGuiKey_None;
     }
 }
@@ -43,20 +51,25 @@ extern "C" void menu_sdl_event(const SDL_Event *e) {
     float d = (float)gfx_window_sdl_density();
     switch (e->type) {
     case SDL_EVENT_KEY_DOWN:
-        // Esc with the menu open (opened by F1 too) is not a toggle here: it goes to the menu, which closes itself
-        if (!e->key.repeat && (e->key.scancode == SDL_SCANCODE_F1 ||
-                               (e->key.scancode == SDL_SCANCODE_ESCAPE && !menu_is_open()))) {
-            menu_toggle();
-            return;
-        }
-        if (e->key.scancode == SDL_SCANCODE_F10) {
-            if (!e->key.repeat) menu_perf_cycle();
-            return;
+        // Esc with the menu open is not a toggle here: it goes to the menu, which closes itself.
+        if (!e->key.repeat && !binds_modal()) {
+            int k = ikb_key_from_sc((int)e->key.scancode);
+            if (input_menu_key_match(k) || (k == KEY_ESCAPE && !menu_is_open() && input_menu_esc_enabled())) {
+                menu_toggle();
+                return;
+            }
+            if (input_perf_overlay_key_match(k)) {
+                menu_perf_cycle();
+                return;
+            }
         }
         [[fallthrough]];
     case SDL_EVENT_KEY_UP:
         if (!menu_is_open()) return;
         if (ImGuiKey k = key_of(e->key.scancode)) menu_event_key(k, e->type == SDL_EVENT_KEY_DOWN);
+        return;
+    case SDL_EVENT_TEXT_INPUT:
+        if (menu_is_open() && e->text.text) menu_event_text(e->text.text);
         return;
     case SDL_EVENT_MOUSE_MOTION:
         if (menu_is_open()) menu_event_mouse_pos(e->motion.x * d, e->motion.y * d);

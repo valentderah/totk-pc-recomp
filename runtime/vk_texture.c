@@ -155,6 +155,10 @@ static uint32_t agen_idx(uint64_t addr) { return (uint32_t)(addr * 0x9E3779B97F4
 // submissions too. Callers hold tex_lock, the only writer.
 static void slots_gen_publish(void) { __atomic_store_n(&slots_gen, slots_gen + 1, __ATOMIC_RELEASE); }
 
+// Publish samp_gen after sampler slot/bias updates so lock-free acquire readers observe the matching metadata
+// (adapted from xcx-recomp runtime/vk_texture.c samp_gen_bump, MIT).
+static inline void samp_gen_bump(void) { __atomic_add_fetch(&samp_gen, 1, __ATOMIC_RELEASE); }
+
 // TOTK_BIND_INC=check (vk_texture_note_registers): the last registrations, so a check-mode mismatch on a slot that moved
 // during the draw can name the thread that registered it (vk_texture_registers). Off in every other mode: the register
 // path then tests one flag. Texture lock held for both writes and reads.
@@ -517,6 +521,48 @@ static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init) {
     int fb_usage = c->feedback == VK_FEEDBACK_LAYOUT && !block_views &&
                    (usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT));
     if (fb_usage) ci.usage = usage |= VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT;
+    // Narrow MUTABLE_FORMAT to the image's own format (and its UNORM/SRGB twin) so RADV/iGPUs keep DCC compression.
+    // Default it off on AMD's Windows driver branch for RDNA 2 and older (vk_caps.amd_sc), where pool-aliased colour
+    // targets such as the minimap show tiled colour noise (#2187), and whenever attachment feedback loops do not use
+    // VK_FEEDBACK_LAYOUT (all Intel GPUs and drivers lacking the feedback-loop extensions): those colour targets do
+    // not carry VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT, and enabling CCS_E via a bounded format list on Mesa
+    // ANV produces black 4x4/8x8 tiles on soft-blended cave walls and ground in G-buffer feedback draws (#2189).
+    static int rt_fmt_list = -1;
+    if (rt_fmt_list < 0) {
+        int def_off = vk_caps.amd_sc || c->feedback != VK_FEEDBACK_LAYOUT;
+        rt_fmt_list = rt_knob("RT_FMT_LIST", def_off ? "0" : "1");
+        const char *env = cfg_get("TOTK_RT_FMT_LIST");
+        const char *why = "";
+        if (!rt_fmt_list && def_off && (!env || !*env))
+            why = vk_caps.amd_sc ? "; default off on AMD's driver for RDNA 2 and older"
+                                 : "; default off without attachment feedback loop layout";
+        rt_log("vk: colour render target format lists %s (TOTK_RT_FMT_LIST=%d%s)", rt_fmt_list ? "on" : "off",
+               rt_fmt_list, why);
+    }
+    VkFormat fmt_list[2] = {f.vk, VK_FORMAT_UNDEFINED};
+    uint32_t nfmt_list = 1;
+    VkImageFormatListCreateInfo fli = {.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO,
+                                       .viewFormatCount = 0, .pViewFormats = fmt_list};
+    int use_fmt_list = 0;
+    if (rt_fmt_list && !ds && !block_views && f.vk == f.ideal && (usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) &&
+        (flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT)) {
+        int cbw = 0, cbh = 0;
+        if (nvn_fmt_bpb(d->format, &cbw, &cbh) && cbw == 1 && cbh == 1) {
+            VkFormat alt = VK_FORMAT_UNDEFINED;
+            switch (f.vk) {
+            case VK_FORMAT_R8G8B8A8_UNORM: alt = VK_FORMAT_R8G8B8A8_SRGB; break;
+            case VK_FORMAT_R8G8B8A8_SRGB: alt = VK_FORMAT_R8G8B8A8_UNORM; break;
+            case VK_FORMAT_B8G8R8A8_UNORM: alt = VK_FORMAT_B8G8R8A8_SRGB; break;
+            case VK_FORMAT_B8G8R8A8_SRGB: alt = VK_FORMAT_B8G8R8A8_UNORM; break;
+            default: break;
+            }
+            if (alt != VK_FORMAT_UNDEFINED) fmt_list[nfmt_list++] = alt;
+            fli.viewFormatCount = nfmt_list;
+            fli.pNext = ci.pNext;
+            ci.pNext = &fli;
+            use_fmt_list = 1;
+        }
+    }
     Tex *e = calloc(1, sizeof *e);
     if (!e) rt_fatal("vk: out of memory for a texture");
     e->key = *k;
@@ -589,6 +635,8 @@ static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init) {
     p->block_views = (uint8_t)block_views;
     p->fb_usage = (uint8_t)fb_usage;
     p->scale = (uint8_t)scale;
+    p->fmt_list = (uint8_t)use_fmt_list;
+    p->fmt_alt = nfmt_list > 1 ? fmt_list[1] : VK_FORMAT_UNDEFINED;
 
     if (!defer_init) init_new(e);
     return e;
@@ -723,7 +771,8 @@ static void destroy_tex(Tex *e) {
     uint64_t pf;
     if (vk_present_reads(e->pub.image, &pf)) {
         static uint64_t n;   // (under the texture lock) logged the 1st, 2nd, 4th, 8th... time
-        if (!(++n & (n - 1)))
+        n++;
+        if (!(n & (n - 1)))
             rt_log("vk: texture %#llx freed while the present of frame %llu may still read its image (%llu times)",
                    (unsigned long long)e->key.addr, (unsigned long long)pf, (unsigned long long)n);
     }
@@ -773,6 +822,7 @@ static void sweep_released(void) {
 // cap the same route ended with 216 MiB of them, 1.1 GB less process commit and 1 GB less in VMA blocks; 15 dropped
 // textures were created again, and the slow frames stayed the same.
 #define PRESSURE_STEP 32
+#define PRESSURE_MIN_NEED (64ull << 20)   // hysteresis: skip tex_lock + addr_index qsort for tiny overshoots (mkw c7a0a56)
 #define CLEAN_AGE_MS 5000u
 #define DEAD_AGE_MS 30000u
 #define DEAD_QUIET_SUBMITS 600u
@@ -898,7 +948,7 @@ static void sweep_pressure(void) {   // tex_lock held
     int exact;
     if (vram_pressure && vk_mem_vram(&used, &budget, &exact)) {
         uint64_t line = budget / 100 * (uint64_t)vram_pressure;
-        if (used > line && used - line > need) need = used - line;
+        if (used > line + PRESSURE_MIN_NEED && used - line > need) need = used - line;
     }
     if (!need) return;
     int dropped = 0;
@@ -1481,12 +1531,19 @@ static int upload_hud_glyph(Tex *e) {
                    e->glyph_id, d->width, d->height, (unsigned long long)e->pub.addr);
     }
     if (!e->glyph_id) return 0;
+    // The generation the image is drawn for, read first: a switch while it is drawn uploads it again
+    uint32_t gen = input_prompts_generation();
     size_t sz = (size_t)d->width * d->height;
+    uint8_t img[108 * 108];
+    if (!prompts_hud_draw(e->glyph_id, d->width, d->height, img)) {
+        e->glyph_gen = gen;   // the game's own image for this generation: the plain upload below
+        return 0;
+    }
     VkBuffer sb;
     VmaAllocation sa;
     uint8_t *stg = vk_staging(sz, &sb, &sa);
     if (!stg) return 0;
-    prompts_hud_draw(e->glyph_id, d->width, d->height, stg);
+    memcpy(stg, img, sz);
     vmaFlushAllocation(vk_ctx()->vma, sa, 0, sz);
     VkCommandBuffer cb = vk_upload_begin();
     VkBufferImageCopy rg = {.imageSubresource = {e->pub.aspect, 0, 0, 1}, .imageExtent = {d->width, d->height, 1}};
@@ -1496,7 +1553,7 @@ static int upload_hud_glyph(Tex *e) {
     vk_defer_buffer(sb, sa);
     vk_upload_end();
     if (vk_upload_held() > UPLOAD_HELD_MAX) vk_upload_flush(0);
-    e->glyph_gen = input_prompts_generation();
+    e->glyph_gen = gen;
     up_why = UP_MODE;
     return 1;
 }
@@ -2014,7 +2071,9 @@ void vk_texture_release(const tex_t *t) {
     make_key(t, &k);
     lock_counted();
     Tex *e = nvn_hm_get(&by_key, &k);
-    if (e && !e->released) {
+    // Do not let a delayed finalize of an older initialization release a newer texture that shares the key
+    // (adapted from xcx-recomp runtime/vk_texture.c vk_texture_release, MIT).
+    if (e && !e->released && !(t->serial && e->t.serial && t->serial < e->t.serial)) {
         e->released = 1;
         eager_forget(e);   // a released target is not written back at fence waits: its staging goes
         e->rel_ms = coarse_ms;
@@ -2064,11 +2123,11 @@ void vk_texture_register(int id, const tex_t *t, const view_t *v) {
     s->t = *t;
     s->used = 1;
     s->ce = NULL;
-    if (!++reg_serial) reg_serial = 1;
-    __atomic_store_n(&sinfo[id], (uint64_t)reg_serial << 16 | agen_idx((uintptr_t)t->mem), __ATOMIC_RELEASE);
     s->has_view = v != NULL;
     if (v) s->v = *v;
     else memset(&s->v, 0, sizeof s->v);
+    if (!++reg_serial) reg_serial = 1;
+    __atomic_store_n(&sinfo[id], (uint64_t)reg_serial << 16 | agen_idx((uintptr_t)t->mem), __ATOMIC_RELEASE);
     slots_gen_publish();   // after the slot's token (sinfo): see slots_gen_publish
     vk_bind_epoch_bump();   // after the generation it covers (TOTK_BIND_FAST, bi_gens)
     if (reg_ring_on) {
@@ -2104,6 +2163,8 @@ static Tex *slot_resolve(TexSlot *s, view_t *view, int *has_view, uint32_t pos) 
             if (same_but_swizzle(&p->key, &k)) { e = p; break; }
         }
         if (!e) e = any ? any : own;
+    } else if (s->t.serial && (!e->t.serial || s->t.serial > e->t.serial)) {
+        e->t.serial = s->t.serial;
     }
     TexSlot copy;   // entry_of may release the lock (a chunk's wait), and a registration then moves tslots
     if (!e && s->t.mem) copy = *s, s = &copy, e = entry_of(&s->t);
@@ -2151,7 +2212,7 @@ uint64_t vk_texture_slot_token(int id) {
     uint64_t v = __atomic_load_n(&si[id], __ATOMIC_ACQUIRE);
     return v ? (v >> 16) << 32 | __atomic_load_n(&agen[v & 0xffff], __ATOMIC_ACQUIRE) : 0;
 }
-uint32_t vk_sampler_gen(void) { return __atomic_load_n(&samp_gen, __ATOMIC_RELAXED); }
+uint32_t vk_sampler_gen(void) { return __atomic_load_n(&samp_gen, __ATOMIC_ACQUIRE); }
 
 const VkTexImage *vk_texture_by_id(int id, view_t *view, int *has_view) {
     lock();
@@ -3017,20 +3078,40 @@ uint64_t vk_texture_dirty_fence(uint64_t addr, uint64_t size) {
 }
 
 // TOTK_SYNC_AHEAD=1 in place: the small targets written back lately, with the frame of the write-back. A target not in
-// the table within ONEOFF_FRAMES is a one-off read (a photo, a pick), which the frame wait waits for up to the value
-// that rendered it (vk_texture_oneshot); a target read back every frame or in turns gets the frame before. Adapted from
-// Savage Wind Recomp runtime/nvn/vulkan/exec.c readback_schedule (https://github.com/Revivedx/SavageWindRecomp @
-// bf6146c14c37fee8781a601e5a544b93dff6d75e, MIT, Copyright (c) 2026 Revivedx and the Savage Wind Recomp contributors,
-// Copyright (c) 2026 Peiikai). tex_lock.
-#define ONEOFF_N 64
+// the table within ONEOFF_FRAMES (or ONEOFF_STREAM_FRAMES once it has already repeated at the same address) is a
+// one-off read (a photo, a pick), which the frame wait waits for up to the value that rendered it (vk_texture_oneshot);
+// a target read back every frame or periodically gets the frame before. LRU eviction avoids slot thrashing once more
+// than ONEOFF_N targets stream through the table. Adapted from Savage Wind Recomp runtime/nvn/vulkan/exec.c
+// readback_schedule (https://github.com/Revivedx/SavageWindRecomp @ bf6146c14c37fee8781a601e5a544b93dff6d75e, MIT,
+// Copyright (c) 2026 Revivedx and the Savage Wind Recomp contributors, Copyright (c) 2026 Peiikai). tex_lock.
+#define ONEOFF_N 128
 #define ONEOFF_FRAMES 16
-static struct { uint64_t addr, frame; } oneoff_last[ONEOFF_N];
+#define ONEOFF_STREAM_FRAMES 64
+static struct { uint64_t addr, frame; uint8_t hits; } oneoff_last[ONEOFF_N];
+
+static int oneoff_slot(uint64_t addr) {
+    int empty = -1, oldest = 0;
+    for (int k = 0; k < ONEOFF_N; k++) {
+        if (oneoff_last[k].addr == addr) return k;
+        if (empty < 0 && !oneoff_last[k].addr) empty = k;
+        if (oneoff_last[k].frame < oneoff_last[oldest].frame) oldest = k;
+    }
+    return empty >= 0 ? empty : oldest;
+}
 
 static int oneoff_streaming(uint64_t addr, uint64_t fr, int note) {
-    int k = 0;
-    while (k < ONEOFF_N - 1 && oneoff_last[k].addr && oneoff_last[k].addr != addr) k++;
-    int streaming = oneoff_last[k].addr == addr && oneoff_last[k].frame + ONEOFF_FRAMES >= fr;
-    if (note) oneoff_last[k].addr = addr, oneoff_last[k].frame = fr;
+    int k = oneoff_slot(addr);
+    int found = oneoff_last[k].addr == addr;
+    uint64_t win = found && oneoff_last[k].hits >= 2 ? ONEOFF_STREAM_FRAMES : ONEOFF_FRAMES;
+    int streaming = found && oneoff_last[k].frame + win >= fr;
+    if (note) {
+        if (found && oneoff_last[k].frame + ONEOFF_STREAM_FRAMES >= fr) {
+            if (oneoff_last[k].hits < 255) oneoff_last[k].hits++;
+        } else {
+            oneoff_last[k].hits = 1;
+        }
+        oneoff_last[k].addr = addr, oneoff_last[k].frame = fr;
+    }
     return streaming;
 }
 
@@ -3323,7 +3404,7 @@ void vk_sampler_register(int id, const samp_par *s) {
     sslots[id].p = *s;
     sslots[id].s = sslots[id].sp = VK_NULL_HANDLE;
     sslots[id].used = 1;
-    samp_gen++;
+    samp_gen_bump();
     vk_bind_epoch_bump();
     unlock();
 }
@@ -3343,7 +3424,7 @@ void vk_sampler_dlss_bias(float b) {
     if (b != dlss_bias) {
         dlss_bias = b;
         for (int i = 0; i < nsslots; i++) sslots[i].s = sslots[i].sp = VK_NULL_HANDLE;   // looked up again (the key moves)
-        samp_gen++;
+        samp_gen_bump();
         vk_bind_epoch_bump();
     }
     unlock();

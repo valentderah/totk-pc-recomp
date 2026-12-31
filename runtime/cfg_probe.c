@@ -37,6 +37,14 @@ int probe_cfg(void) {
         "no_such_setting = 1\r\n"
         "no equals sign\r\n"
         "last = no newline at the end";
+    // Inherited overrides win over the fixture, even for keys it deliberately leaves unset.
+    plat_setenv("TOTK_REALTIME", NULL);
+    plat_setenv("TOTK_GPU_NAME", NULL);
+    plat_setenv("TOTK_LANG", NULL);
+    plat_setenv("TOTK_TRACE", NULL);
+    plat_setenv("TOTK_CLOTH_REALTIME", NULL);
+    plat_setenv("TOTK_comment", NULL);
+    plat_setenv("TOTK_NO_SUCH_SETTING", NULL);
     plat_setenv("TOTK_LOCALE", NULL);
     plat_setenv("TOTK_FPS60", NULL);
     CHECK(plat_file_write(path, ini, sizeof ini - 1), "write the probe ini");
@@ -95,6 +103,7 @@ int probe_cfg(void) {
     plat_setenv("TOTK_MOTION", NULL);
     plat_setenv("TOTK_VOLUME", NULL);
     plat_setenv("TOTK_RUMBLE_STRENGTH", NULL);
+    plat_setenv("TOTK_ROMFS_MODS", NULL);
     CHECK(plat_file_write(path, before, sizeof before - 1), "write the save ini");
     CHECK(cfg_load(path) == 1, "load the save ini");
     unsigned v0 = cfg_version();
@@ -155,6 +164,33 @@ int probe_cfg(void) {
     static const char rbase[] = "[audio]\n# volume = 100\n[input]\nmotion = 0\n";
     static const char *const vol[] = {"VOLUME"};
     plat_setenv("TOTK_VOLUME", NULL);
+    // The setup also reads CR-only files. A change to the first key must not replace the whole file.
+    static const char cr[] = "volume = 10\r# keep\r[input]\rmotion = 1\r# rumble_strength = 50\r";
+    static const char cr_saved[] = "volume = 25\r# keep\r[input]\rmotion = 1\r# rumble_strength = 50\rrumble_strength = 60\r";
+    CHECK(plat_file_write(path, cr, sizeof cr - 1) && cfg_load(path), "load CR-only settings");
+    CHECK(EQ(cfg_get("TOTK_VOLUME"), "10") && EQ(cfg_get("TOTK_MOTION"), "1"), "CR separates keys");
+    cfg_set("TOTK_VOLUME", "25");
+    cfg_set("TOTK_RUMBLE_STRENGTH", "60");
+    CHECK(cfg_save_to(path), "save CR-only settings");
+    got = plat_file_read(path, &got_n);
+    CHECK(got && got_n == sizeof cr_saved - 1 && !memcmp(got, cr_saved, got_n),
+          "CR-only replacement and insertion preserve other lines");
+    free(got);
+
+    static const char mixed[] = "\xEF\xBB\xBFvolume = 10\r\n[input]\nmotion = 1\rvolume = 20\n# keep\r\ntrace = b";
+    static const char reset[] = "\xEF\xBB\xBF[input]\nmotion = 0\r# keep\r\ntrace = b";
+    CHECK(plat_file_write(path, mixed, sizeof mixed - 1) && cfg_load(path), "load mixed line endings");
+    CHECK(EQ(cfg_get("TOTK_VOLUME"), "20"), "last duplicate after CR wins");
+    CHECK(cfg_reset(vol, 1) == 1, "reset duplicate keys across mixed endings");
+    cfg_set("TOTK_MOTION", "0");
+    CHECK(cfg_save_to(path), "save mixed line endings");
+    got = plat_file_read(path, &got_n);
+    CHECK(got && got_n == sizeof reset - 1 && !memcmp(got, reset, got_n),
+          "reset keeps BOM, each line ending and unterminated last line");
+    free(got);
+    CHECK(cfg_load(path) && !cfg_get("TOTK_VOLUME") && EQ(cfg_get("TOTK_MOTION"), "0") &&
+          EQ(cfg_get("TOTK_TRACE"), "b"), "reload after a mixed-ending reset");
+
     CHECK(plat_file_write(path, rbase, sizeof rbase - 1), "write the reset ini");
     CHECK(cfg_load(path) == 1, "load the reset ini");
     cfg_set("TOTK_VOLUME", "40");
@@ -323,6 +359,20 @@ int probe_cfg(void) {
           "pad background: automatic is on, off when Steam started the game (its overlay takes the gamepad, #1462)");
     CHECK(input_pad_background_pick("1", 1) && !input_pad_background_pick("0", 0),
           "pad background: 1 and 0 win over the Steam check");
+    // The pause the gamepad thread does itself (input_map.c, input.c pad_main)
+    uint8_t down[2] = {1, 0}, kept[2] = {0};
+    input_pad_pause_gate(0, down, kept, 2);
+    CHECK(down[0], "pad pause: a button counts while the game is in front");
+    input_pad_pause_gate(1, down, kept, 2);
+    CHECK(!down[0] && !down[1], "pad pause: nothing is pressed behind another program");
+    down[0] = down[1] = 1;
+    input_pad_pause_gate(0, down, kept, 2);
+    CHECK(!down[0] && down[1], "pad pause: a button held through its end does nothing, a new press counts");
+    down[0] = 0;
+    input_pad_pause_gate(0, down, kept, 2);
+    down[0] = 1;
+    input_pad_pause_gate(0, down, kept, 2);
+    CHECK(down[0], "pad pause: a held button counts again after it was released");
     // Button prompts (input_map.c)
     int def_prompts = input_prompts_live_ok() ? PROMPTS_LIVE : PROMPTS_NINTENDO;
     CHECK(input_prompts_pick(NULL, "auto") == def_prompts && input_prompts_pick("", "xbox") == def_prompts &&
@@ -397,6 +447,7 @@ int probe_cfg(void) {
             plat_file_write(f, "#\n", 2);
         }
         snprintf(f, sizeof f, "%s/romfs-index.bin", dir);
+        plat_setenv("TOTK_ROMFS_PATCHES", NULL);
         plat_setenv("TOTK_ROMFS_INDEX", f);
         plat_setenv("TOTK_HUD_WIDTH", NULL);
         static const char *const capped[] = {"romfs-patches-2560x1080-hud16x9",
@@ -606,7 +657,7 @@ int probe_cfg(void) {
     cfg_set("TOTK_BIND_A", full_line);
     input_map_configure();
     int all_keys_count = input_map_keys_of(&input_map, B_A, after_keys, INPUT_BINDING_MAX);
-    CHECK(KEY_COUNT - KEY_A == 95 && all_keys_count == 95, "bind: all 95 explicit keys fit before unlined defaults");
+    CHECK(KEY_COUNT - KEY_A == 98 && all_keys_count == 98, "bind: all 98 explicit keys fit before unlined defaults");
     int all_keys_kept = all_keys_count == KEY_COUNT - KEY_A;
     for (int i = 0; i < all_keys_count; i++) all_keys_kept &= after_keys[i] == KEY_A + i;
     CHECK(all_keys_kept, "bind: default actions do not displace explicit keys");
@@ -623,12 +674,33 @@ int probe_cfg(void) {
     plat_setenv("TOTK_MOUSE_SENS", NULL);
     plat_setenv("TOTK_FREE_CORES", NULL);
     CHECK(cfg_bool("TOTK_FPS60") == 1, "default: unset FPS60 is on");
-    CHECK(EQ(cfg_value("TOTK_VK_PRESENT"), "mailbox") && cfg_int("TOTK_SPLIT_DRAWS") == 64, "default: text and integer");
+    plat_setenv("TOTK_VK_PRESENT", NULL);
+    plat_setenv("TOTK_SPLIT_DRAWS", NULL);
+    const char *present = !strcmp(cfg_device_profile(), "deck") ? "fifo" : "mailbox";
+    CHECK(EQ(cfg_value("TOTK_VK_PRESENT"), present), "default: present mode follows the device profile");
+    CHECK(cfg_int("TOTK_SPLIT_DRAWS") == 64, "default: split_draws is 64");
     plat_setenv("TOTK_MOUSE_SENS", "2.5");
     CHECK(cfg_double("TOTK_MOUSE_SENS") == 2.5, "double: the environment value");
     plat_setenv("TOTK_MOUSE_SENS", "fast");
     CHECK(cfg_double("TOTK_MOUSE_SENS") == 1.0, "double: a value that does not parse gives the default");
     plat_setenv("TOTK_MOUSE_SENS", NULL);
+    static const struct { const char *text; unsigned w, h; } size_cases[] = {
+        {"640x360", 640, 360}, {"1365x767", 1365, 767}, {"7680x4320", 7680, 4320},
+        {"639x360", 0, 0}, {"1280x359", 0, 0}, {"7681x4320", 0, 0}, {"7680x4321", 0, 0},
+        {"800x450px", 0, 0}, {"1280x720x2", 0, 0}, {"4294968576x720", 0, 0},
+        {"1280x4294968016", 0, 0}, {"999999999999999999999999999x720", 0, 0}, {"1280x", 0, 0}
+    };
+    for (int window = 0; window <= 1; window++) {
+        const char *key = window ? "TOTK_WINDOW_SIZE" : "TOTK_OUTPUT_RES";
+        for (size_t i = 0; i < sizeof size_cases / sizeof *size_cases; i++) {
+            unsigned dims[2] = {0};
+            int valid = size_cases[i].w && (window || (size_cases[i].w >= 1280 && size_cases[i].h >= 720));
+            plat_setenv(key, size_cases[i].text);
+            CHECK(cfg_display_size(key, dims) == valid && dims[0] == (valid ? size_cases[i].w : 1920) &&
+                  dims[1] == (valid ? size_cases[i].h : 1080), "display size: full dimensions or default");
+        }
+        plat_setenv(key, NULL);
+    }
     static const struct { const char *text; int want; } integer_cases[] = {
         {"2147483647", 2147483647}, {"-2147483648", -2147483647 - 1},
         {"2147483648", 0}, {"-2147483649", 0}, {"4294967296", 0},

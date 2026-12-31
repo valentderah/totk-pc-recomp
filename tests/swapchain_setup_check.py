@@ -18,12 +18,16 @@ HARNESS = r"""
 #define VK_IMAGE_VIEW_TYPE_2D 3
 #define VK_IMAGE_ASPECT_COLOR_BIT 1
 #define rt_log(...) ((void)0)
-typedef int VkResult, VkFormat, VkSemaphore;
+typedef int VkResult, VkFormat, VkSemaphore, VkSwapchainKHR, VkImage, VkImageView;
 typedef struct { int device; } VkCtx;
 typedef struct { int sType; } VkSemaphoreCreateInfo;
 typedef struct { int sType, image, viewType, format, subresourceRange[5]; } VkImageViewCreateInfo;
-static int g_sc, g_sc_img[MAX_IMAGES], g_sc_view[MAX_IMAGES], g_render_done[MAX_IMAGES];
-static uint32_t g_sc_n;
+static VkSwapchainKHR g_sc;
+static VkImage g_sc_img[MAX_IMAGES];
+static VkImageView g_sc_view[MAX_IMAGES];
+static VkSemaphore g_render_done[MAX_IMAGES];
+static uint32_t g_sc_n, g_sc_min;
+static int g_reflex_mode, g_present_imm;
 static const char *g_present_got;
 static int result, length, fail_at, calls, sems, views, destroyed;
 
@@ -61,7 +65,7 @@ static void check(int status, int count, int fail, int prefix) {
     assert(g_sc_n == (uint32_t)prefix && sems == prefix && views == prefix);
     assert(calls == prefix + !!fail);
     destroy_swapchain_locked(&ctx);
-    assert(!g_sc && !g_sc_n && !sems && !views && destroyed == 1);
+    assert(!g_sc && !g_sc_n && !g_sc_min && !sems && !views && destroyed == 1);
 }
 int main(void) {
     check(5, MAX_IMAGES, 0, 0);  // VK_INCOMPLETE

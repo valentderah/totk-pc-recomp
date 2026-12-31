@@ -38,7 +38,7 @@ the input; a chunk whose text did not change is not rewritten and keeps its mtim
 
 A chunk is not lifted again when its inputs did not change. Its text depends only on the generator (recomp/*.py,
 GENERATED_MARKER, the Emitter options), the module (its file, its base, and the function starts discovered from it),
-the chunk's number and functions, and the patch sites, spin waits and function hooks inside the chunk's address
+the chunk's number and functions, and the patch sites, loop gates and function hooks inside the chunk's address
 range (and whether the patch table has hooks at all): the per-module caches of recomp/jumptables.py are derived from
 the module's bytes and base, and its per-function state is reset for each function. The SHA-256 of all of these is the chunk's key. <mod>/lift_cache.json records the key of each chunk
 with the SHA-256, size and mtime of the file it wrote and the results the manifest and folded.txt need, under a
@@ -382,7 +382,7 @@ class Emitter:
 
     def __init__(self, mod, starts, patched=None, reg_locals=regs.LOCALS, callee_saved=True, spins=None,
                  v_locals=vlocals.LOCALS, v_trust=False, hooks=None, fn_enter_all=False, picks=None, origs=None,
-                 codes=None, plt_direct=False, plt=None):
+                 codes=None, plt_direct=False, plt=None, polls=None):
         self.mod = mod
         # gen.py --plt-direct: {PLT stub start: the function its JUMP_SLOT resolves to} (plt_bindings); the option
         # itself only keys the lift (generator_key)
@@ -391,6 +391,7 @@ class Emitter:
         self.starts = starts
         self.patched = patched or {}   # {address: [(set index, [replacement words])]} (recomp/patches.py)
         self.picks = picks or {}       # {contested site: (pick index, {ordered set: value})} (recomp/patches.py)
+        self.polls = polls or {}       # compute loop back-edge to head (recomp/patches.py `poll`)
         self.spins = spins or {}       # {spin wait back-edge: its head} (recomp/patches.py `spin`)
         self.origs = origs or set()    # functions also emitted unpatched, as orig_name() (recomp/patches.py `orig`)
         # recomp/patches.py `code`: {address: [(set index, new word)]} and the copies they make ({function start: [set
@@ -796,6 +797,9 @@ class Emitter:
                 if self.spins.get(a) == ins.target and entry <= ins.target < end:
                     j = f'rt_spin_gate(c, {hx(ins.target)}); {j}'   # a pass of a spin wait
                     self.stats['spin_gates'] += 1
+                elif self.polls.get(a) == ins.target and entry <= ins.target < end:
+                    j = f'rt_loop_poll(c->thread); {j}'
+                    self.stats['loop_polls'] += 1
                 emit(i, '    ' + j if k == 'b' else f'    if ({fx(i, fcmp_cond(i, a) or ins.cond)}) {{ {j} }}')
             elif k == 'bl':
                 emit(i, '    ' + call(ins.target, a, i))
@@ -950,6 +954,7 @@ def _emitter(name):
         e = _W['emitters'][name] = Emitter(mod, set(_W['starts'][name].tolist()),
                                            _W['patches'].for_module(name, base),
                                            spins=_W['patches'].spins_for(name, base),
+                                           polls=_W['patches'].polls_for(name, base),
                                            hooks=_W['patches'].hooks_for(name, base),
                                            picks=_W['patches'].picks_for(name, base),
                                            origs=_W['patches'].origs_for(name, base),
@@ -1098,10 +1103,10 @@ def code_copies(codes, starts):
 
 
 def chunk_key(mod_key, number, fns, patched, site_addrs, spins, spin_addrs, hook_addrs, picks=None, origs=None,
-              codes=None, plt=None):
+              codes=None, plt=None, *, polls=None):
     """Key of one chunk: its module, number (in its header) and functions, and the patch sites (set index and
     replacement words, @page resolved, so the patch page is in them), the pick index and values of its contested
-    sites, spin waits and hooked functions inside its address range; hook_addrs None (FN_ENTER in every function) keys
+    sites, loop gates and hooked functions inside its address range; hook_addrs None (FN_ENTER in every function) keys
     apart from an empty list. Every input of the chunk text that is not in generator_key or module_key must be added
     here, with a case in tests/lift_cache_test.py."""
     lo, hi = fns[0][0], fns[-1][1]
@@ -1111,6 +1116,9 @@ def chunk_key(mod_key, number, fns, patched, site_addrs, spins, spin_addrs, hook
     hooks = None if hook_addrs is None else in_span(hook_addrs, lo, hi)
     contested = [[a, picks[a][0], sorted(picks[a][1].items())] for a in in_chunk if a in (picks or {})]
     parts = [mod_key, number, fns, sites, [[b, spins[b]] for b in in_span(spin_addrs, lo, hi)], hooks, contested]
+    checks = [[b, polls[b]] for b in in_span(sorted(polls or ()), lo, hi)]
+    if checks:
+        parts.append(['poll', checks])
     copies = [e for e, _ in fns if e in (origs or ())]
     if copies:   # none: the key it had before plugins
         parts.append(copies)
@@ -1349,7 +1357,8 @@ def main():
             info[name]['plt_pairs'] = [(g, plt[name][s]) for s, g in stubs[name] if s in plt[name]]
             print(f'{name}: {len(plt[name])} of {len(stubs[name])} PLT stubs bound', file=sys.stderr, flush=True)
     for est_sum, name, number, path, fns, kargs in pending_keys:
-        tasks.append((est_sum, (name, number, path, fns, chunk_key(*kargs, plt=plt.get(name)))))
+        key = chunk_key(*kargs, plt=plt.get(name), polls=table.polls_for(name, paths[name][1]))
+        tasks.append((est_sum, (name, number, path, fns, key)))
 
     # Largest chunks first, so the pool does not end on a long tail.
     tasks.sort(key=lambda t: -t[0])
@@ -1442,6 +1451,7 @@ def main():
                 'flag_publishing_exits': stats['flag_publishing_exits'],
                 'fcmp_bcond_direct': stats['fcmp_bcond_direct'],
                 'spin_gates': stats['spin_gates'],
+                'loop_polls': stats['loop_polls'],
                 'unsupported': stats['unsupported'],
                 'external_branches': stats['external_branches'],
                 'external_calls': stats['external_calls'],

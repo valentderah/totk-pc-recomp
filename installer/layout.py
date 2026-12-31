@@ -47,12 +47,15 @@ from pathlib import Path
 WIN = os.name == 'nt'
 EXE = '.exe' if WIN else ''
 UCRT = Path(r'C:\msys64\ucrt64\bin')
-SUPPORTED = ('1.2.1', '1.4.3', '1.1.0')   # updates the installer builds; the check identifies the player's by hash
+SUPPORTED = ('1.2.1', '1.4.3', '1.1.0', '1.1.1')   # updates the installer builds; the check identifies the player's by hash
 KIT = 'build-kit'   # the build kit's folder in the install folder
 # What the build kit holds of a release folder (tools/make_release.py writes them): all but TotK-Setup.exe. licenses/
 # and THIRD_PARTY_NOTICES.md go along with the binaries they cover.
 KIT_ITEMS = ('python', 'llvm', 'runtime', 'bin', 'recomp', 'tools', 'data', 'installer', 'licenses',
              'THIRD_PARTY_NOTICES.md', 'totk.ini.example', 'VERSION')
+# Top-level entries that ship in a Windows release folder (tools/make_release.py): the build kit items plus the setup
+# launcher and RecompLauncher files. Check.run accepts these when installing into the release folder itself (#723).
+RELEASE_ITEMS = KIT_ITEMS + ('TotK-Setup.exe', 'recomplauncher.json', 'recomplauncher.cmd')
 # The temp folder inside the install folder, for a layout that names none (every release); the check step does not
 # count it when it requires an empty install folder. Linux keeps the name its installs already use.
 TEMP_IN_DEST = Path('build-cache', 'work') if WIN else Path('.setup-temp')

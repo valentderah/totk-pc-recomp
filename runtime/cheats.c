@@ -426,7 +426,7 @@ static void add_word(Cheat *c, uint32_t v, int *cap) {
 static void parse(char *s, const char *mod) {
     int first = g_n, wcap = 0;
     for (char *line = s; line && *line;) {
-        char *end = strchr(line, '\n'), *next = end ? end + 1 : NULL;
+        char *end = strpbrk(line, "\r\n"), *next = end ? end + 1 : NULL;
         if (end) *end = 0;
         while (*line == ' ' || *line == '\t') line++;
         size_t len = strlen(line);
@@ -445,6 +445,7 @@ static void parse(char *s, const char *mod) {
             size_t k = strlen(name);
             while (k && (name[k - 1] == ' ' || name[k - 1] == '\t')) name[--k] = 0;
             c->info.name = strdup(name);
+            if (!c->info.name) rt_fatal("cheats: cannot copy cheat name");
             c->info.mod = mod;
             c->info.kind = line[0] == '{' ? CHEAT_MASTER : CHEAT_HEADING;
             c->set = -1;
@@ -620,7 +621,9 @@ void cheats_init(void) {
             rt_log("cheats: %s: cannot read %s", mod->name, path);
             continue;
         }
-        parse(text, strdup(mod->name));
+        char *source_name = strdup(mod->name);
+        if (!source_name) rt_fatal("cheats: cannot copy mod name");
+        parse(text, source_name);
         free(text);
         g_files++;
     }
@@ -643,7 +646,11 @@ void cheats_init(void) {
         char *t = (char *)malloc(tn);
         if (!t) rt_fatal("cheats: out of memory");
         t[0] = 0;
-        for (int k = 0; k < c->n; k++) tl += (size_t)snprintf(t + tl, tn - tl, k ? " %08X" : "%08X", c->words[k]);
+        for (int k = 0; k < c->n; k++) {
+            int w = snprintf(t + tl, tn - tl, k ? " %08X" : "%08X", c->words[k]);
+            if (w < 0 || (size_t)w >= tn - tl) { tl = tn - 1; break; }
+            tl += (size_t)w;
+        }
         c->content = fnv(t, tl);
         snprintf(content, sizeof content, "%08X", c->content);
         free(t);
@@ -672,7 +679,7 @@ void cheats_init(void) {
         c->info.note = c->note;
         const char *v = cfg_get(c->info.key);
         c->on = kind == CHEAT_MASTER || (v && *v && strcmp(v, "0") != 0);
-        if (kind == CHEAT_KEY && c->set >= 0) rt_patch_switch(c->set, 0);   // on while the buttons are held
+        if (kind != CHEAT_KEY) rt_patch_switch(c->set, c->on);   // CHEAT_KEY: on while the buttons are held
         if (kind == CHEAT_KEY || kind == CHEAT_DATA || (kind == CHEAT_MASTER && c->set < 0)) g_vm = 1;
         counts[kind]++;
     }
@@ -715,7 +722,17 @@ int cheats_count(void) { return g_n; }
 
 const CheatInfo *cheats_info(int i) { return i >= 0 && i < g_n ? &g_cheats[i].info : NULL; }
 
-int cheats_on(int i) { return i >= 0 && i < g_n && g_cheats[i].on; }
+int cheats_on(int i) { return i >= 0 && i < g_n && __atomic_load_n(&g_cheats[i].on, __ATOMIC_RELAXED); }
+
+int cheats_any_active(void) {
+    for (int i = 0; i < g_n; i++) {
+        CheatKind k = g_cheats[i].info.kind;
+        if ((k == CHEAT_CODE || k == CHEAT_KEY || k == CHEAT_DATA) &&
+            __atomic_load_n(&g_cheats[i].on, __ATOMIC_RELAXED))
+            return 1;
+    }
+    return 0;
+}
 
 const char *cheats_file(void) { return g_file; }
 
@@ -739,12 +756,12 @@ void cheats_frame(uint64_t frame) {
         switch (c->info.kind) {
         case CHEAT_KEY:
             if (c->set >= 0) {
-                int want = c->on && (keys & c->info.buttons) == c->info.buttons;
+                int want = __atomic_load_n(&c->on, __ATOMIC_RELAXED) && (keys & c->info.buttons) == c->info.buttons;
                 if (rt_patch_enabled(c->set) != want) rt_patch_switch(c->set, want);
             }
             break;
         case CHEAT_DATA:
-            if (c->on) run(c, keys);
+            if (__atomic_load_n(&c->on, __ATOMIC_RELAXED)) run(c, keys);
             break;
         case CHEAT_MASTER:
             if (c->set < 0) run(c, keys);
@@ -761,8 +778,13 @@ const char *cheats_buttons(uint32_t mask, char *buf, int n) {
                                         "Left stick left", "Left stick up", "Left stick right", "Left stick down",
                                         "Right stick left", "Right stick up", "Right stick right", "Right stick down"};
     int k = 0;
+    if (n <= 0) return "";
     buf[0] = 0;
-    for (int b = 0; b < 24; b++)
-        if (mask & (1u << b)) k += snprintf(buf + k, (size_t)(n > k ? n - k : 0), "%s%s", k ? " + " : "", names[b]);
+    for (int b = 0; b < 24; b++) {
+        if (!(mask & (1u << b))) continue;
+        int len = snprintf(buf + k, (size_t)(n - k), "%s%s", k ? " + " : "", names[b]);
+        if (len < 0 || len >= n - k) break;
+        k += len;
+    }
     return buf;
 }

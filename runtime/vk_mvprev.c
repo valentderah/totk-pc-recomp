@@ -210,8 +210,7 @@ void vk_mvprev_frame(void) {
             P.timed = rt_knob("MVOBJ_TIMES", "0");
         }
     }
-    // the upscaler while it runs, or frame generation while it follows the scene with its objects (it is off with
-    // either upscaler)
+    // the upscaler while it runs, or frame generation while it follows the scene with its objects
     int on = P.knob && (vk_upscaler_on() || vk_fg_objects_on());
     if (on != (P.on > 0)) {
         P.on = on ? 1 : -1;

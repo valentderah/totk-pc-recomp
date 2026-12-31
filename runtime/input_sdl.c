@@ -120,6 +120,9 @@ static SDL_Scancode key_sc(int key) {
     case KEY_SLASH: return SDL_SCANCODE_SLASH;
     case KEY_BACKSLASH: return SDL_SCANCODE_BACKSLASH;
     case KEY_GRAVE: return SDL_SCANCODE_GRAVE;
+    case KEY_F1: return SDL_SCANCODE_F1;
+    case KEY_F10: return SDL_SCANCODE_F10;
+    case KEY_ESCAPE: return SDL_SCANCODE_ESCAPE;
     }
     return SDL_SCANCODE_UNKNOWN;
 }
@@ -137,6 +140,8 @@ static int key_of_sc(SDL_Scancode sc) {
     }
     return sc > 0 && sc < SDL_SCANCODE_COUNT ? map[sc] : 0;
 }
+
+int ikb_key_from_sc(int scancode) { return key_of_sc((SDL_Scancode)scancode); }
 
 // Focus loss clears every key, and a repeat is not a new press. A key still held when the
 // window comes back has no fresh down event, so restore the held bits from what SDL sees.
@@ -298,8 +303,9 @@ void input_sdl_event(const SDL_Event *e) {
         int down = e->type == SDL_EVENT_KEY_DOWN;
         if (e->key.scancode == SDL_SCANCODE_ESCAPE) {
             plat_xchg32(&esc_held, down);
-            // Esc is unbound in the game layout: it releases the cursor and opens the menu (ui/menu_sdl.cpp)
-            if (down && !e->key.repeat && !(cur_rel & CUR_REL)) plat_xchg32(&cur_rel, CUR_REL | CUR_ESC);
+            // Esc releases the cursor and opens the menu (ui/menu_sdl.cpp) when menu_esc is on
+            if (down && !e->key.repeat && cfg_bool("TOTK_MENU_ESC") && !(cur_rel & CUR_REL))
+                plat_xchg32(&cur_rel, CUR_REL | CUR_ESC);
         }
         if (e->key.scancode == SDL_SCANCODE_F8) plat_xchg32(&f8_held, down);
         if (focused) key_event(key_of_sc(e->key.scancode), down, e->key.repeat);
@@ -373,6 +379,7 @@ void input_sdl_event(const SDL_Event *e) {
 
 // ---- input_wsys.h
 int ikb_foreground(void) { return focused != 0; }
+int ikb_other_program(void) { return 0; }   // SDL drops the gamepad's events itself (input.c sdl_start)
 int ikb_escape(void) { return esc_held != 0; }
 int ikb_captured(void) { return __atomic_load_n(&captured, __ATOMIC_ACQUIRE) != 0; }
 unsigned ikb_capture_generation(void) { return __atomic_load_n(&capture_generation, __ATOMIC_ACQUIRE); }

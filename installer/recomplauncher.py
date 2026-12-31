@@ -64,11 +64,10 @@ def game_language(dest):
     """--lang for this run: the totk.ini choice, else None on an installed folder (the setup keeps the recorded one),
     else the system's."""
     lang = ini.read_language(dest, automatic=True)
-    if lang:
-        return lang
-    if (Path(dest) / 'totk-install.json').is_file():
+    # An unsupported INI value must not become an explicit --lang on update. Let setup use its recorded fallback.
+    if lang not in ini.LANGUAGE_CHOICES and (Path(dest) / 'totk-install.json').is_file():
         return None
-    return default_game_language(windows_ui_language())
+    return lang or default_game_language(windows_ui_language())
 
 
 class Translator:
@@ -196,7 +195,7 @@ def main(argv=None):
     ap.add_argument('--firmware', help='Switch firmware folder, for Chinese and Korean text')
     ap.add_argument('--dlss', action='store_true', help="download NVIDIA's DLSS library")
     ap.add_argument('--fsr', action='store_true', help="download AMD's FSR 4 libraries")
-    ap.add_argument('--renhdrum', action='store_true', help='download RenHDrum 0.8.1 HD Rumble library')
+    ap.add_argument('--renhdrum', action='store_true', help='download RenHDrum 0.9.1 HD Rumble library')
     args = ap.parse_args(argv)
     sys.stdout.reconfigure(encoding='utf-8')   # the launcher reads UTF-8; a Windows console code page would not be
     return prepare(args)

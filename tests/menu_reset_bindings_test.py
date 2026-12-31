@@ -18,14 +18,14 @@ def main():
     args = parser.parse_args()
     source = args.source.resolve()
     out = args.out.resolve()
-    if not any(out.is_relative_to(source / folder) for folder in ("build", "generated")):
+    if not any(out.is_relative_to((source / folder).resolve()) for folder in ("build", "generated")):
         parser.error("--out must be under the selected source's build/ or generated/")
     if out.exists():
         parser.error("--out must be a new directory")
 
     menu = (source / "runtime/ui/menu.cpp").read_text(encoding="utf-8")
     start = menu.index("static void reset_all(void) {")
-    end = menu.index("// A button's result", start)
+    end = menu.index("\n}\n", start) + 2
     body = menu[start:end].strip()
     if not body.endswith("}"):
         raise RuntimeError("could not isolate menu reset_all")

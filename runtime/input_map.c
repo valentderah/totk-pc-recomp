@@ -58,7 +58,8 @@ static const char *const key_names[KEY_COUNT] = {   // each group starts at its 
     [KEY_NUM0] = "num0", "num1", "num2", "num3", "num4", "num5", "num6", "num7", "num8", "num9",
     [KEY_NUM_ADD] = "num_add", "num_sub", "num_mul", "num_div", "num_decimal",
     [KEY_MINUS] = "minus", "equals", "lbracket", "rbracket", "semicolon", "apostrophe", "comma", "period", "slash",
-    "backslash", "grave"};
+    "backslash", "grave",
+    [KEY_F1] = "f1", "f10", "escape"};
 
 const char *input_action_name(int action) { return action >= 0 && action < ACTION_COUNT ? action_names[action] : NULL; }
 const char *input_key_name(int key) { return key > KEY_NONE && key < KEY_COUNT ? key_names[key] : NULL; }
@@ -245,16 +246,29 @@ static int pads_at_defaults(const InputMap *m, int layout) {
 int input_map_set_pad(InputMap *m, int action, int layout, int pad) {
     uint8_t mine[INPUT_PAD_BINDING_MAX];
     int n = input_map_pads_of(m, action, layout, mine, INPUT_PAD_BINDING_MAX), other = -1;
-    if (pad != PAD_NONE)
-        for (int i = 0; i < m->npads[layout]; i++)
-            if (m->pads[layout][i].pad == pad && m->pads[layout][i].action != action) other = m->pads[layout][i].action;
-    if (other >= 0) {   // the other action gives up pad and takes this action's old button
-        uint8_t list[INPUT_PAD_BINDING_MAX];
-        int c = 0;
-        for (int i = 0; i < m->npads[layout]; i++)
-            if (m->pads[layout][i].action == other && m->pads[layout][i].pad != pad) list[c++] = m->pads[layout][i].pad;
-        if (n && mine[0] != pad && c < INPUT_PAD_BINDING_MAX) list[c++] = mine[0];
-        pads_put(m, layout, other, list, c);
+    uint32_t changed = (1u << B_A) | (1u << B_B) | (1u << B_X) | (1u << B_Y) | (1u << action);
+    if (pad != PAD_NONE) {
+        // Explicit lines can share a physical button. Every previous action swaps it for this action's old
+        // button; leaving any of them in place would make the newly assigned button press them too.
+        for (int a = 0; a < B_SL_LEFT; a++) {
+            if (a == action) continue;
+            uint8_t list[INPUT_PAD_BINDING_MAX];
+            int c = 0, found = 0, have_old = 0;
+            for (int i = 0; i < m->npads[layout]; i++) {
+                if (m->pads[layout][i].action != a) continue;
+                int p = m->pads[layout][i].pad;
+                if (p == pad) found = 1;
+                else {
+                    list[c++] = (uint8_t)p;
+                    if (n && p == mine[0]) have_old = 1;
+                }
+            }
+            if (!found) continue;
+            if (n && mine[0] != pad && !have_old && c < INPUT_PAD_BINDING_MAX) list[c++] = mine[0];
+            pads_put(m, layout, a, list, c);
+            other = a;
+            changed |= 1u << a;
+        }
     }
     uint8_t p = (uint8_t)pad;
     pads_put(m, layout, action, &p, pad != PAD_NONE);
@@ -263,12 +277,20 @@ int input_map_set_pad(InputMap *m, int action, int layout, int pad) {
         memcpy(m->npads, defaults.npads, sizeof m->npads);
         return other;
     }
-    int pin[6] = {B_A, B_B, B_X, B_Y, action, other}, npin = other >= 0 ? 6 : 5;
-    for (int i = 0; i < npin; i++) {
-        uint8_t list[INPUT_PAD_BINDING_MAX];
-        int c = input_map_pads_of(m, pin[i], layout, list, INPUT_PAD_BINDING_MAX);
-        for (int l = 0; l < PAD_LAYOUT_COUNT; l++)
-            if (l != layout) pads_put(m, l, pin[i], list, c);
+    for (int l = 0; l < PAD_LAYOUT_COUNT; l++) {
+        if (l == layout) continue;
+        // Free the changed rows before adding their replacements: a full table must not drop a growing row
+        // while the row that gives up its button is still waiting to shrink.
+        int keep = 0;
+        for (int i = 0; i < m->npads[l]; i++)
+            if (!(changed & (1u << m->pads[l][i].action))) m->pads[l][keep++] = m->pads[l][i];
+        m->npads[l] = keep;
+        for (int a = 0; a < B_SL_LEFT; a++) {
+            if (!(changed & (1u << a))) continue;
+            uint8_t list[INPUT_PAD_BINDING_MAX];
+            int c = input_map_pads_of(m, a, layout, list, INPUT_PAD_BINDING_MAX);
+            pads_put(m, l, a, list, c);
+        }
     }
     return other;
 }
@@ -326,6 +348,14 @@ int input_pad_background_pick(const char *setting, int under_steam) {
     if (setting && !strcmp(setting, "1")) return 1;
     if (setting && !strcmp(setting, "0")) return 0;
     return !under_steam;
+}
+
+void input_pad_pause_gate(int paused, uint8_t *down, uint8_t *held, int n) {
+    for (int i = 0; i < n; i++) {
+        if (paused) held[i] = down[i] != 0, down[i] = 0;
+        else if (!down[i]) held[i] = 0;
+        else if (held[i]) down[i] = 0;
+    }
 }
 
 int input_prompts_live_ok(void) { return rt_game_version == 143 || rt_game_version == 121; }
@@ -464,6 +494,26 @@ int input_menu_gate(int *held, int menu_open, uint64_t *buttons, int32_t sticks[
 // Game Mode). The same latch as the menu's above; the game sees neither click while it holds.
 int input_overlay_gate(int *held, uint64_t *buttons) {
     return chord(held, buttons, 1ull << B_STICK_L | 1ull << B_STICK_R);
+}
+
+int input_pad_combo_gate(uint32_t mask, int *held, uint32_t raw) {
+    if (!mask) {
+        *held = raw ? -1 : 0;
+        return 0;
+    }
+    if (*held > 0) {
+        *held = raw != 0;
+        return 0;
+    }
+    if (*held < 0) {
+        *held = raw != 0 ? -1 : 0;
+        return 0;
+    }
+    if (raw == mask) {
+        *held = 1;
+        return 1;
+    }
+    return 0;
 }
 
 int input_overlay_pad_gate(int enabled, int *held, uint64_t *buttons) {

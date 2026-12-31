@@ -22,6 +22,12 @@ void gfx_vsync_bind(uint64_t system_event);                // nn::vi vsync event
 uint64_t gfx_vsync_ticks(void);                            // ticks since start
 uint64_t gfx_vsync_time_ns(uint64_t tick);                 // kern_now_ns() time of a tick (pacing)
 double gfx_window_refresh_hz(void);                        // refresh rate of the window's monitor; 0 unknown
+void gfx_window_set_monitor(int w, int h);                 // pixels; the settings window has no game window
+int gfx_window_monitor_cached(int *w, int *h);             // the size last given to gfx_window_set_monitor
+void gfx_window_note_dpi(unsigned dpi);                    // the settings window's display scale, as a DPI
+void gfx_window_mark_user_close(void);                     // the player asked to close, even with no game window
+int gfx_window_user_close(void);
+int gfx_window_restart_pending(void);                      // gfx_window_request_restart was called
 int vk_present_is_immediate(void);                         // gfx_present.c: 1 when the swapchain's actual mode is immediate
 int gfx_window_focused(void);
 uint64_t gfx_presents_shown(void);   // gfx_present.c: presents queued since the start (two a frame with frame generation)
