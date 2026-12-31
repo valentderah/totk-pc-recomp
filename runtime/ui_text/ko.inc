@@ -273,7 +273,7 @@
     [UI_MENU_MODS_QUICKMENU] = "빠른 메뉴 수정",
     [UI_MENU_MODS_QUICKMENU_DESC] = "60 FPS에서 무기, 방패, 소재 메뉴의 배경이 검게 되는 문제에 대한 포트의 수정입니다.",
     [UI_MENU_VOLUME] = "음량",
-    [UI_MENU_VOLUME_DESC] = "게임 전체 음량입니다.",
+    [UI_MENU_VOLUME_DESC] = "게임 전체 음량입니다. 100%를 넘으면 큰 소리가 왜곡될 수 있습니다.",
     [UI_MENU_VOLUME_MUSIC] = "음악 음량",
     [UI_MENU_VOLUME_MUSIC_DESC] = "배경 음악의 음량입니다.",
     [UI_MENU_VOLUME_SFX] = "효과음 음량",

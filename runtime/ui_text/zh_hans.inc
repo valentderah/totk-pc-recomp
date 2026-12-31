@@ -182,7 +182,7 @@
                                   "窗口失去焦点即暂停，如同在 Switch 上按 Home 键；"
                                   "这样被打断的读取可能会永久卡住。",
     [UI_MENU_VOLUME] = "音量",
-    [UI_MENU_VOLUME_DESC] = "游戏的主音量。",
+    [UI_MENU_VOLUME_DESC] = "游戏的主音量。超过 100% 时，较响的声音可能会失真。",
     [UI_MENU_VOLUME_MUSIC] = "音乐音量",
     [UI_MENU_VOLUME_MUSIC_DESC] = "背景音乐的音量。",
     [UI_MENU_VOLUME_SFX] = "音效音量",

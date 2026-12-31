@@ -270,7 +270,7 @@
     [UI_MENU_MODS_QUICKMENU] = "クイックメニューの修正",
     [UI_MENU_MODS_QUICKMENU_DESC] = "60 FPS で武器、盾、素材のメニューの背景が黒くなる問題に対する移植版の修正です。",
     [UI_MENU_VOLUME] = "音量",
-    [UI_MENU_VOLUME_DESC] = "ゲーム全体の音量です。",
+    [UI_MENU_VOLUME_DESC] = "ゲーム全体の音量です。100% を超えると大きな音がひずむことがあります。",
     [UI_MENU_VOLUME_MUSIC] = "音楽の音量",
     [UI_MENU_VOLUME_MUSIC_DESC] = "BGM の音量です。",
     [UI_MENU_VOLUME_SFX] = "効果音の音量",

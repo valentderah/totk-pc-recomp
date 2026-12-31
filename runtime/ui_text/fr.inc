@@ -340,7 +340,7 @@
     [UI_MENU_MODS_QUICKMENU_DESC] = "La correction du portage pour le fond noir des menus d'armes, de boucliers et de "
                                     "matériaux à 60 IPS.",
     [UI_MENU_VOLUME] = "Volume",
-    [UI_MENU_VOLUME_DESC] = "Volume général du jeu.",
+    [UI_MENU_VOLUME_DESC] = "Volume général du jeu. Au-delà de 100 %, les sons forts peuvent être déformés.",
     [UI_MENU_VOLUME_MUSIC] = "Volume de la musique",
     [UI_MENU_VOLUME_MUSIC_DESC] = "Volume de la musique de fond.",
     [UI_MENU_VOLUME_SFX] = "Volume des effets",

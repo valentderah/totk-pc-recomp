@@ -334,7 +334,7 @@
     [UI_MENU_MODS_QUICKMENU_DESC] = "La correzione del port per lo sfondo nero dei menu di armi, scudi e materiali a "
                                     "60 FPS.",
     [UI_MENU_VOLUME] = "Volume",
-    [UI_MENU_VOLUME_DESC] = "Volume generale del gioco.",
+    [UI_MENU_VOLUME_DESC] = "Volume generale del gioco. Oltre il 100%, i suoni forti potrebbero risultare distorti.",
     [UI_MENU_VOLUME_MUSIC] = "Volume musica",
     [UI_MENU_VOLUME_MUSIC_DESC] = "Volume della musica di sottofondo.",
     [UI_MENU_VOLUME_SFX] = "Volume effetti",

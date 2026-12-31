@@ -331,7 +331,7 @@
     [UI_MENU_MODS_QUICKMENU_DESC] = "De correctie van de port voor de zwarte achtergrond van de wapen-, schild- en "
                                     "materiaalmenu's bij 60 FPS.",
     [UI_MENU_VOLUME] = "Volume",
-    [UI_MENU_VOLUME_DESC] = "Hoofdvolume van het spel.",
+    [UI_MENU_VOLUME_DESC] = "Hoofdvolume van het spel. Boven 100% kunnen harde geluiden vervormen.",
     [UI_MENU_VOLUME_MUSIC] = "Muziekvolume",
     [UI_MENU_VOLUME_MUSIC_DESC] = "Volume van de achtergrondmuziek.",
     [UI_MENU_VOLUME_SFX] = "Effectenvolume",

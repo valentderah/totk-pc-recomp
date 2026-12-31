@@ -337,7 +337,7 @@
     [UI_MENU_MODS_QUICKMENU_DESC] = "Die Korrektur des Ports für den schwarzen Hintergrund der Waffen-, Schild- und "
                                     "Materialmenüs bei 60 FPS.",
     [UI_MENU_VOLUME] = "Lautstärke",
-    [UI_MENU_VOLUME_DESC] = "Gesamtlautstärke des Spiels.",
+    [UI_MENU_VOLUME_DESC] = "Gesamtlautstärke des Spiels. Über 100 % können laute Töne verzerren.",
     [UI_MENU_VOLUME_MUSIC] = "Musiklautstärke",
     [UI_MENU_VOLUME_MUSIC_DESC] = "Lautstärke der Hintergrundmusik.",
     [UI_MENU_VOLUME_SFX] = "Effektlautstärke",
