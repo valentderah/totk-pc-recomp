@@ -542,6 +542,12 @@ int probe_cfg(void) {
               input_map_pad_buttons((uint8_t[PAD_COUNT]){[PAD_BACK] = 1}, PAD_LAYOUT_XBOX) == 1ull << B_MINUS,
           "bind: pad:touchpad adds the touchpad click, pad:default keeps the button");
     input_map_reset();
+    CHECK(input_map_bind("MINUS", "pad:default, pad:touchpad_left") &&
+              input_map_pad_buttons((uint8_t[PAD_COUNT]){[PAD_TOUCHPAD_LEFT] = 1}, PAD_LAYOUT_XBOX) == 1ull << B_MINUS &&
+              input_map_pad_buttons((uint8_t[PAD_COUNT]){[PAD_TOUCHPAD_RIGHT] = 1}, PAD_LAYOUT_XBOX) == 0 &&
+              input_map_pad_buttons((uint8_t[PAD_COUNT]){[PAD_TOUCHPAD] = 1}, PAD_LAYOUT_XBOX) == 0,
+          "bind: pad:touchpad_left binds the left half of the click only");
+    input_map_reset();
     // Bind lines for stick directions and default parts; the remapping rows' edits (input_map.c)
     memset(dn, 0, sizeof dn);
     dn[KEY_I] = 1;

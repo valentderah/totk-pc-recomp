@@ -701,6 +701,8 @@
     [UI_PAD_LPADDLE2] = "Palette arrière gauche 2",
     [UI_PAD_RPADDLE2] = "Palette arrière droite 2",
     [UI_PAD_TOUCHPAD] = "Clic du pavé tactile",
+    [UI_PAD_TOUCHPAD_LEFT] = "Pavé tactile G",
+    [UI_PAD_TOUCHPAD_RIGHT] = "Pavé tactile D",
     [UI_PAD_CROSS] = "Croix",
     [UI_PAD_CIRCLE] = "Rond",
     [UI_PAD_SQUARE] = "Carré",

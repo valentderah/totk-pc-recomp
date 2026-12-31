@@ -441,6 +441,8 @@
     [UI_PAD_LPADDLE2] = "左背键 2",
     [UI_PAD_RPADDLE2] = "右背键 2",
     [UI_PAD_TOUCHPAD] = "触摸板按下",
+    [UI_PAD_TOUCHPAD_LEFT] = "左触摸板",
+    [UI_PAD_TOUCHPAD_RIGHT] = "右触摸板",
     [UI_PAD_CROSS] = "叉键",
     [UI_PAD_CIRCLE] = "圆圈键",
     [UI_PAD_SQUARE] = "方块键",

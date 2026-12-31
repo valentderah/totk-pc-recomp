@@ -591,6 +591,8 @@ int prompts_hud_draw(int glyph_id, uint32_t w, uint32_t h, uint8_t *dst) {
                             : p == PAD_LPADDLE2   ? "P3"
                             : p == PAD_RPADDLE2   ? "P4"
                             : p == PAD_TOUCHPAD   ? "TP"
+                            : p == PAD_TOUCHPAD_LEFT  ? "TL"
+                            : p == PAD_TOUCHPAD_RIGHT ? "TR"
                                                   : "?";
             draw_pill_label(buf, w, h, lbl, 0);
         }

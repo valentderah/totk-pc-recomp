@@ -602,6 +602,8 @@
     [UI_PAD_LPADDLE1] = "Левая задняя кнопка", [UI_PAD_RPADDLE1] = "Правая задняя кнопка",
     [UI_PAD_LPADDLE2] = "Левая задняя кнопка 2", [UI_PAD_RPADDLE2] = "Правая задняя кнопка 2",
     [UI_PAD_TOUCHPAD] = "Нажатие на тачпад",
+    [UI_PAD_TOUCHPAD_LEFT] = "Левый тачпад",
+    [UI_PAD_TOUCHPAD_RIGHT] = "Правый тачпад",
     [UI_PAD_CROSS] = "Крест", [UI_PAD_CIRCLE] = "Круг", [UI_PAD_SQUARE] = "Квадрат", [UI_PAD_TRIANGLE] = "Треугольник",
 
     [UI_MENU_AMIIBO_DIR] = "Папка amiibo",

@@ -597,6 +597,8 @@
     [UI_PAD_LPADDLE1] = "Left back button", [UI_PAD_RPADDLE1] = "Right back button",
     [UI_PAD_LPADDLE2] = "Left back button 2", [UI_PAD_RPADDLE2] = "Right back button 2",
     [UI_PAD_TOUCHPAD] = "Touchpad click",
+    [UI_PAD_TOUCHPAD_LEFT] = "Left touch pad",
+    [UI_PAD_TOUCHPAD_RIGHT] = "Right touch pad",
     [UI_PAD_CROSS] = "Cross", [UI_PAD_CIRCLE] = "Circle", [UI_PAD_SQUARE] = "Square", [UI_PAD_TRIANGLE] = "Triangle",
 
     [UI_MENU_AMIIBO_DIR] = "Amiibo folder",

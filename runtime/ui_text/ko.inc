@@ -566,6 +566,8 @@
     [UI_PAD_LPADDLE2] = "왼쪽 후면 버튼 2",
     [UI_PAD_RPADDLE2] = "오른쪽 후면 버튼 2",
     [UI_PAD_TOUCHPAD] = "터치패드 클릭",
+    [UI_PAD_TOUCHPAD_LEFT] = "터치패드 왼쪽",
+    [UI_PAD_TOUCHPAD_RIGHT] = "터치패드 오른쪽",
     [UI_PAD_CROSS] = "× 버튼",
     [UI_PAD_CIRCLE] = "○ 버튼",
     [UI_PAD_SQUARE] = "□ 버튼",

@@ -675,6 +675,8 @@
     [UI_PAD_LPADDLE2] = "Linker achterknop 2",
     [UI_PAD_RPADDLE2] = "Rechter achterknop 2",
     [UI_PAD_TOUCHPAD] = "Touchpadklik",
+    [UI_PAD_TOUCHPAD_LEFT] = "Touchpad links",
+    [UI_PAD_TOUCHPAD_RIGHT] = "Touchpad rechts",
     [UI_PAD_CROSS] = "Kruis",
     [UI_PAD_CIRCLE] = "Cirkel",
     [UI_PAD_SQUARE] = "Vierkant",

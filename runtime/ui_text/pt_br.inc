@@ -360,6 +360,8 @@
     [UI_PAD_LPADDLE1] = "Botão traseiro esquerdo", [UI_PAD_RPADDLE1] = "Botão traseiro direito",
     [UI_PAD_LPADDLE2] = "Botão traseiro esquerdo 2", [UI_PAD_RPADDLE2] = "Botão traseiro direito 2",
     [UI_PAD_TOUCHPAD] = "Clique do touchpad",
+    [UI_PAD_TOUCHPAD_LEFT] = "Touchpad esquerdo",
+    [UI_PAD_TOUCHPAD_RIGHT] = "Touchpad direito",
     [UI_PAD_CROSS] = "Cruz", [UI_PAD_CIRCLE] = "Círculo", [UI_PAD_SQUARE] = "Quadrado", [UI_PAD_TRIANGLE] = "Triângulo",
 
     [UI_MENU_AMIIBO_DIR] = "Pasta de amiibo",
