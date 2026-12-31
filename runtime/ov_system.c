@@ -58,12 +58,13 @@ int ov_handheld(void) {
 // The Switch language for a BCP 47 tag; en-US for a language the game does not ship.
 static const char *switch_language(const char *tag) {
     char lang[8] = "", region[4] = "", script[8] = "";
-    size_t n = strcspn(tag, "-_");
+    // A POSIX locale override can include a codeset or modifier, e.g. zh_TW.UTF-8 or es_MX@latin.
+    size_t n = strcspn(tag, "-_.@");
     if (n < sizeof lang)
         for (size_t i = 0; i < n; i++) lang[i] = (char)tolower((unsigned char)tag[i]);
-    for (const char *p = tag + n; *p;) {
+    for (const char *p = tag + n; *p && *p != '.' && *p != '@';) {
         p += strspn(p, "-_");
-        size_t k = strcspn(p, "-_");
+        size_t k = strcspn(p, "-_.@");
         // A singleton starts an extension or private-use sequence (BCP 47). Its subtags are not the language's
         // script or region: e.g. the calendar key in en-GB-u-ca-gregory must not replace GB with CA.
         if (k == 1) break;

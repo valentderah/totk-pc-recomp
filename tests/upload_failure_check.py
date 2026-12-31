@@ -12,7 +12,7 @@ STUBS = r"""
 #include <string.h>
 #include <setjmp.h>
 typedef int VkCommandBuffer, VkResult;
-typedef struct { int device, gfx_family, gfx_queue, vma; } VkCtx;
+typedef struct { int device, gfx_family, gfx_queue, vma, timeline; } VkCtx;
 typedef struct { int sType, flags, queueFamilyIndex, commandPool, level, commandBufferCount;
                  int *pCommandBuffers; } Info;
 typedef Info VkCommandPoolCreateInfo, VkCommandBufferAllocateInfo, VkFenceCreateInfo,
@@ -38,7 +38,16 @@ enum { VK_SUCCESS, VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, VK_COMMAND_POOL_C
 #define vk_ctx() (&ctx)
 #define rt_fatal(...) longjmp(trap,1)
 #define vkCreateCommandPool(...) 0
-#define retire(...) ((void)0)
+#define vk_submit_should_retry(r,ms) 0
+#define plat_sleep_ms(ms) abort()
+#define VK_NOT_READY 1
+static int cap_spare=1, freed, destroyed, ndead;
+typedef struct { uint64_t seq, tl; } Dead;
+static Dead dead[1];
+static void dead_destroy(VkCtx *c, Dead *d, uint64_t tl) { destroyed++; }
+static void free_staging(VkCtx *c, Batch *b) { freed++; }
+#define vkGetFenceStatus(...) (fail==7?-4:fail==8?0:VK_NOT_READY)
+#define vkGetSemaphoreCounterValue(device,sem,out) (*(out)=99, fail==10?-4:0)
 #define vkResetCommandBuffer(...) (fail==1?-1:0)
 #define vkResetFences(...) (fail==2?-1:0)
 #define vkAllocateCommandBuffers(...) 0
@@ -51,13 +60,12 @@ enum { VK_SUCCESS, VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, VK_COMMAND_POOL_C
 #define vk_queue_lock() ((void)0)
 #define vk_queue_unlock() ((void)0)
 #define vkQueueSubmit(...) (++submits,fail==6?-4:0)
-#define vk_device_fault_report(r) do { assert((r)==(fail==6?-4:-1)); faults++; } while(0)
+#define vk_device_fault_report(r) do { assert((r)==(fail>=6?-4:-1)); faults++; } while(0)
 #define grow(...) abort()
 #define PERF_FENCE 0
 #define perf_begin() 0ull
 #define perf_end(...) ((void)0)
-#define vkWaitForFences(...) 0
-#define collect_locked(...) ((void)0)
+#define vkWaitForFences(...) (fail==9?-4:0)
 """
 
 CHECK = r"""
@@ -82,6 +90,41 @@ int main(void) {
             if (fail<=2) assert(!begins);
         }
     }
+    // Polling a pending fence keeps the batch alive. A failed poll or blocking wait must
+    // surface the error before the batch is recycled. Only success releases staging.
+    for (fail=7; fail<=9; fail++) {
+        nspare=freed=faults=0;
+        ninflight=1;
+        inflight[0].seq=1;
+        done_seq=0;
+        if (!setjmp(trap)) {
+            if (fail==8) {
+                fail=0;
+                retire(&ctx,0);
+                assert(ninflight && !freed && !done_seq && !nspare);
+                fail=8;
+            }
+            retire(&ctx,fail==9);
+            if (fail!=8) { printf("fence error %d ignored\n",fail); errors++; }
+            else assert(!ninflight && freed==1 && done_seq==1 && nspare==1);
+        } else assert(fail!=8 && faults==1 && ninflight && !freed && !done_seq && !nspare);
+    }
+    // Do not trust an output value written by a failed timeline query.
+    fail=10;
+    ctx.timeline=1;
+    ninflight=faults=0;
+    ndead=1;
+    dead[0]=(Dead){0,42};
+    if (!setjmp(trap)) {
+        collect_locked(&ctx);
+        puts("timeline error ignored");
+        errors++;
+    } else {
+        assert(faults==1 && ndead==1 && !destroyed);
+        fail=0;
+        collect_locked(&ctx);
+        assert(!ndead && destroyed==1);
+    }
     return errors;
 }
 """
@@ -92,10 +135,12 @@ def main():
     parser.add_argument('--cc', default='clang')
     args = parser.parse_args()
     src = (Path(__file__).resolve().parents[1] / 'runtime/vk_memory.c').read_text()
-    start = src.find('static void upload_check(')
-    if start < 0:
-        start = src.index('VkCommandBuffer vk_upload_begin(void)')
-    begin = src[start:src.index('void vk_upload_end(void)')]
+    def function(signature):
+        start = src.index(signature)
+        return src[start:src.index("\n}\n", start) + 3]
+
+    begin = (function('static void upload_check(') + function('static void retire(')
+             + function('static void collect_locked(') + function('VkCommandBuffer vk_upload_begin(void)'))
     flush = src[src.index('uint64_t vk_upload_flush(int wait)'):src.index('static void defer(int kind')]
     with tempfile.TemporaryDirectory() as tmp:
         c = Path(tmp) / 'upload.c'
@@ -103,7 +148,7 @@ def main():
         c.write_text(STUBS + begin + flush + CHECK)
         subprocess.run([args.cc, '-O2', str(c), '-o', str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
-    print('upload batch reuse and six failure paths passed')
+    print('upload reuse, recording, submission and retirement checks passed')
 
 
 if __name__ == '__main__':

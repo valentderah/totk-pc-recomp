@@ -205,9 +205,14 @@ Grep-level look on 2026-10-22, statuses updated 2026-10-26; "saw" is what the gr
     blending off and depth writes off; overlapping pieces inside one indexed draw race across GPU tiles and swap tiles,
     dirt and carpet in 8x8–16x16 px squares. `vk_exec_draw.c` `feedback_split` (core algorithm in
     `vk_feedback_split.h`) copies the indices once, welds connected pieces, computes per-piece 3D AABBs, assigns each
-    run an overlap-DAG layer via a 32x32 spatial grid, and draws non-overlapping layers with narrow colour-only
-    feedback barriers (`TOTK_FEEDBACK_SPLIT`, `TOTK_FEEDBACK_NARROW`) using a shared 16 MiB-capped cache of reordered
+    run an overlap-DAG layer via a spatial grid, and draws non-overlapping layers with in-pass
+    feedback barriers (`TOTK_FEEDBACK_SPLIT`; `TOTK_FEEDBACK_NARROW` is off by default because colour-only in-pass
+    barriers stall NVIDIA drivers) using a shared 16 MiB-capped cache of reordered
     index buffers. In the dining hall, up to 12,298 runs collapse to at most 32 layers (avg 4.1). **Fixed.**
+    The terrain and rock of the sky islands and the Depths use the same shaders and state. Their meshes are cut into
+    patches that share edges, so nearly all boxes meet: 1,100 to 1,400 barriers a frame with hardly an overlap, about
+    half of the frame's GPU time on an RTX 3090 Ti at 4K. `fbs_runs_overlap` therefore asks of two pieces with meeting boxes whether two of
+    their triangles cover a common area (`TOTK_FEEDBACK_SPLIT_EXACT`); about a tenth to a sixth of the barriers remain.
 11. **Border colours.** `vk_texture.c` `make_sampler`: custom colour only with `customBorderColorWithoutFormat`, else transparent
     black; integer formats use the float path. Confirm the RX 9070 reports the feature (grass map needs 0.5).
     **OK if supported.**

@@ -311,7 +311,7 @@ void movie_tick(Cpu *c);                                   // at every present, 
 // ---- camera speed (camera_speed.c): TOTK_STICK_SENS
 float cam_speed_wanted(void);                              // the factor TOTK_STICK_SENS asks for, 0.1 to 3
 float cam_speed_applied(void);                             // the factor in effect: 1 until romfs.c serves the pack
-int cam_pack_build(const void *in, size_t n, const void *zsdic, size_t zsdic_n, void **out, size_t *out_n);
+int cam_pack_build(const void *in, size_t n, void **out, size_t *out_n);
                                                            // Pack/Actor/PlayerCamera.pack.zs with the camera speeds
                                                            // multiplied, malloc'd; 0 = factor 1 or cannot (logged)
 void cam_pack_served(void);                                // romfs.c serves the multiplied pack
@@ -400,6 +400,9 @@ int frame_step_realtime(void);                             // the real-time step
 uint64_t frame_step_cap_ns(void);                          // with the real-time step: the shortest frame in ns
 double frame_step_limit_hz(void);                         // the frame rate the limit gives (overlay); 0 unknown
 double frame_step_pace_hz(void);                          // the pacer's effective rate (Reflex/Anti-Lag); 0 unknown
+uint64_t frame_step_player_actor(void);                     // the guest address of the Player actor, 0 when none
+int frame_step_player_pos(float xyz[3]);                   // the Player actor's world position (y up); 0 when
+                                                           // there is none (title screen, loading)
 int64_t frame_step_world_us(void);                         // game time since the loaded save's first frame, -1 before
                                                            // (TOTK_FPS_LIMIT, live)
 double frame_step_now_s(void);                             // the step the game reads now (s): the one the frame being presented ran with
@@ -448,13 +451,18 @@ int plugins_start(Cpu *c, const RtLoaded *sdk);            // plugin_init.c: fro
 int probe_cfg(void);                                       // cfg_probe.c
 int probe_dpi(void);                                       // dpi_probe_win.c (Windows only)
 int probe_mods(void);                                      // mods_probe.c
+void control_init(void);                                   // control.c: the local control socket (TOTK_CONTROL), game runs only
+void control_frame(uint64_t display_ns);                   // control.c: once per present, runs the queued commands
+int control_status(void);                                  // control.c: the port it listens on, -port when that failed, 0 off
 void discord_init(void);                                   // discord_rpc.c: the Rich Presence thread, game runs only
 void playtime_init(void);                                  // playtime.c: the play time thread, game runs only
 void playtime_save(void);                                  // playtime.c: writes <profile>/playtime.txt; at exit
 int playtime_get(uint64_t *total_s, uint64_t *session_s); // playtime.c: all runs and this one; 0 without a profile
 int playtime_preview(const char *file, uint64_t *seconds); // read an inactive player's counter without changing it
 int probe_playtime(void);                                  // playtime.c: the file, the ticks and the save
+int probe_stats(void);                                     // stats.c: the save readers, goals.ini, unlock rule, stories
 int probe_discord(void);                                   // discord_rpc.c
+int probe_control(void);                                   // control.c
 int probe_loader(void), probe_kernel(void), probe_ipc(void), probe_services(void), probe_fs(void);
 int probe_gfx_abi(void);                                   // gfx_abi_probe.c
 int probe_vkdevice(void);                                 // vk_device.c

@@ -657,7 +657,7 @@ int probe_cfg(void) {
     cfg_set("TOTK_BIND_A", full_line);
     input_map_configure();
     int all_keys_count = input_map_keys_of(&input_map, B_A, after_keys, INPUT_BINDING_MAX);
-    CHECK(KEY_COUNT - KEY_A == 95 && all_keys_count == 95, "bind: all 95 explicit keys fit before unlined defaults");
+    CHECK(KEY_COUNT - KEY_A == 98 && all_keys_count == 98, "bind: all 98 explicit keys fit before unlined defaults");
     int all_keys_kept = all_keys_count == KEY_COUNT - KEY_A;
     for (int i = 0; i < all_keys_count; i++) all_keys_kept &= after_keys[i] == KEY_A + i;
     CHECK(all_keys_kept, "bind: default actions do not displace explicit keys");

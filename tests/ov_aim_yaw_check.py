@@ -101,7 +101,7 @@ static void make_dir(float r, float yaw_d, float dir[3]) {
 
 int main(void) {
 #if TEST_GAME_VERSION != 143
-    assert(!set_at_hook && !arg_hook);
+    assert(!set_at_hook && !arg_hook && !logged_count);
     return 0;
 #else
     assert(set_at_hook && arg_hook);

@@ -522,10 +522,22 @@ static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init) {
                    (usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT));
     if (fb_usage) ci.usage = usage |= VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT;
     // Narrow MUTABLE_FORMAT to the image's own format (and its UNORM/SRGB twin) so RADV/iGPUs keep DCC compression.
+    // Default it off on AMD's Windows driver branch for RDNA 2 and older (vk_caps.amd_sc), where pool-aliased colour
+    // targets such as the minimap show tiled colour noise (#2187), and whenever attachment feedback loops do not use
+    // VK_FEEDBACK_LAYOUT (all Intel GPUs and drivers lacking the feedback-loop extensions): those colour targets do
+    // not carry VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT, and enabling CCS_E via a bounded format list on Mesa
+    // ANV produces black 4x4/8x8 tiles on soft-blended cave walls and ground in G-buffer feedback draws (#2189).
     static int rt_fmt_list = -1;
     if (rt_fmt_list < 0) {
-        rt_fmt_list = rt_knob("RT_FMT_LIST", "1");
-        rt_log("vk: colour render target format lists %s (TOTK_RT_FMT_LIST=%d)", rt_fmt_list ? "on" : "off", rt_fmt_list);
+        int def_off = vk_caps.amd_sc || c->feedback != VK_FEEDBACK_LAYOUT;
+        rt_fmt_list = rt_knob("RT_FMT_LIST", def_off ? "0" : "1");
+        const char *env = cfg_get("TOTK_RT_FMT_LIST");
+        const char *why = "";
+        if (!rt_fmt_list && def_off && (!env || !*env))
+            why = vk_caps.amd_sc ? "; default off on AMD's driver for RDNA 2 and older"
+                                 : "; default off without attachment feedback loop layout";
+        rt_log("vk: colour render target format lists %s (TOTK_RT_FMT_LIST=%d%s)", rt_fmt_list ? "on" : "off",
+               rt_fmt_list, why);
     }
     VkFormat fmt_list[2] = {f.vk, VK_FORMAT_UNDEFINED};
     uint32_t nfmt_list = 1;
@@ -1519,12 +1531,19 @@ static int upload_hud_glyph(Tex *e) {
                    e->glyph_id, d->width, d->height, (unsigned long long)e->pub.addr);
     }
     if (!e->glyph_id) return 0;
+    // The generation the image is drawn for, read first: a switch while it is drawn uploads it again
+    uint32_t gen = input_prompts_generation();
     size_t sz = (size_t)d->width * d->height;
+    uint8_t img[108 * 108];
+    if (!prompts_hud_draw(e->glyph_id, d->width, d->height, img)) {
+        e->glyph_gen = gen;   // the game's own image for this generation: the plain upload below
+        return 0;
+    }
     VkBuffer sb;
     VmaAllocation sa;
     uint8_t *stg = vk_staging(sz, &sb, &sa);
     if (!stg) return 0;
-    prompts_hud_draw(e->glyph_id, d->width, d->height, stg);
+    memcpy(stg, img, sz);
     vmaFlushAllocation(vk_ctx()->vma, sa, 0, sz);
     VkCommandBuffer cb = vk_upload_begin();
     VkBufferImageCopy rg = {.imageSubresource = {e->pub.aspect, 0, 0, 1}, .imageExtent = {d->width, d->height, 1}};
@@ -1534,7 +1553,7 @@ static int upload_hud_glyph(Tex *e) {
     vk_defer_buffer(sb, sa);
     vk_upload_end();
     if (vk_upload_held() > UPLOAD_HELD_MAX) vk_upload_flush(0);
-    e->glyph_gen = input_prompts_generation();
+    e->glyph_gen = gen;
     up_why = UP_MODE;
     return 1;
 }

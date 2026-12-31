@@ -24,9 +24,9 @@
 # frame_queue = 0
 # Frame generation: off, or fsr3 (AMD FSR 3 frame interpolation). A generated picture goes on screen between each two
 # the game draws: twice the pictures, the game at half of fps_limit (the limit counts the pictures shown), the controls
-# about half a frame later. For displays of 120 Hz and more; off with DLSS or HDR output (hdr = 1; HDR until it is
-# tested on an HDR display), and in menus and fades. Works with FSR 3.1 and FSR 4 (scene_upscaler) and with
-# replay_workers. Applies at once.
+# about half a frame later. For displays of 120 Hz and more; off with HDR output (hdr = 1, until it is tested on an HDR
+# display), and in menus and fades. Works with DLSS, FSR 3.1 and FSR 4 (scene_upscaler) and with replay_workers.
+# Applies at once.
 # frame_gen = off
 # Real-time frame step: game speed follows the clock instead of the frame count.
 # realtime = 1
@@ -152,9 +152,16 @@
 # Split overlapping G-buffer floor decals (no depth writes) into non-overlapping DAG layers with barriers between them,
 # so tile, dirt and carpet decals do not flicker in 8x8-16x16 squares in Hyrule Castle. 0 draws them whole. Read at start.
 # feedback_split = 1
-# In-pass feedback barriers wait only for colour writes on colour-only reads and for depth writes when depth is read.
-# 0 waits for both colour and depth on every feedback barrier. Read at start.
-# feedback_narrow = 1
+# Which pieces of those draws get a barrier between them: 1 only pieces whose surfaces lie on each other, 0 every pair
+# whose bounding boxes meet, which slows down the sky islands. Read at start.
+# feedback_split_exact = 1
+# 1 makes in-pass feedback barriers wait only for colour writes on colour-only reads and for depth writes when depth is
+# read. 0 (default) waits for both colour and depth on every feedback barrier because NVIDIA drivers stall heavily on
+# colour-only in-pass feedback barriers. Read at start.
+# feedback_narrow = 0
+# On Snapdragon X laptops (Adreno X1, Windows) warn at start when Qualcomm's graphics driver is older than 31.0.121.0,
+# which can show a wrong picture or freeze the screen. 0 starts without the message. Default: 1; others ignore it.
+# adreno_driver_warning = 1
 # Build known pipelines ahead of time.
 # pipe_prebuild = 1
 # Threads that translate known shaders at start (1 to 64; default: half the CPU threads, at most 16).
@@ -301,6 +308,8 @@
 # Window client area in screen pixels (640x360 to 7680x4320), and borderless fullscreen. Windows display scaling does
 # not apply: at 150% scale, 1920x1080 covers the area 1280x720 covers at 100%. F11 switches fullscreen and saves it
 # here. Changes while the game runs take effect at once.
+# F1 offers the current monitor size in Window size and, for supported even dimensions, Game resolution.
+# Window size affects windowed play. Select Game resolution to change the picture drawn in fullscreen.
 # window_size = 1920x1080
 # fullscreen = 0
 
@@ -451,8 +460,8 @@
 # quality and down) pays where the GPU limits the frame rate: integrated GPUs, weak cards, 4K output; where the CPU
 # limits it, its own GPU and CPU time make the game slower. An engine that cannot run here leaves the game's own scaling
 # in place. The HUD is drawn after it, at the output size, and is not touched. The present's upscaler and sharpness
-# below still scale the game image to the window. Frame generation (frame_gen) interpolates the upscaled picture with
-# fsr3 and fsr4 and stays off with dlss. Read at start. Without this line, dlaa = 1 (the older switch) means dlss.
+# below still scale the game image to the window. Frame generation (frame_gen) interpolates the upscaled picture. Read at
+# start. Without this line, dlaa = 1 (the older switch) means dlss.
 # scene_upscaler = off
 # The older DLSS switch, read only when scene_upscaler is not set: 1 is scene_upscaler = dlss.
 # dlaa = 0
@@ -539,6 +548,15 @@
 # Windows display language (Simplified Chinese for any Chinese), English if it is none of them.
 # menu_lang = en
 
+[achievements]
+# Achievements and save statistics (the Achievements tab in the F1 menu). 1 turns on background tracking of
+# progress.sav, footprint.sav and live GameData flags under <profile>/achievements/. 0 starts no thread and writes
+# nothing. Tracking pauses automatically while any cheat is switched on.
+# achievements = 1
+# Sound played when an achievement toast appears (Korok "Yahaha!" or quest chime from the player's RomFS, else
+# <profile>/achievements/achievement.wav, else a short synthesized jingle). Follows the master volume.
+# ach_sound = 1
+
 [discord]
 # Rich Presence: "Playing TotK Recomp" with the play time in your Discord status while the game runs, through the
 # local IPC of a running Discord client. 1 = on; the Game tab of the settings menu (F1) switches it too, and the
@@ -550,6 +568,16 @@
 # discord_app_id = 1567232599846293504
 # The key of the application's uploaded art asset shown as the status's large image.
 # discord_image = totk_512x512
+
+[companion apps]
+# Control socket: a port number opens a local text endpoint a companion app on this PC (such as a progress map) reads
+# live game state from, such as where Link is and which way he faces, the way Savage Wind's control endpoint works.
+# Off (0) by default. It listens on 127.0.0.1 only, so other machines cannot reach it, and it closes a connection that
+# looks like a web page's request. Read only: its commands (help, pos, state) never change the game. The environment
+# variable TOTK_CONTROL=<port> overrides this line. The F1 menu switches it on the Game tab ("Connection for map
+# apps", port 7777 unless this line names another) and it takes effect at once: turning it off closes the port and
+# every connection. Protocol: docs/control.md.
+# control = 0
 
 [audio]
 # none mixes without opening an audio device.
@@ -576,7 +604,17 @@
 # Preserve small horizontal aiming inputs far from the world origin (1.4.3 only). Restart to apply.
 # aim_yaw_fix = 1
 
-# Set to none to pass both stick clicks through to the game. F10 still cycles the performance overlay.
+# Keyboard key(s) that open and close the settings menu (comma-separated key names from the bind_ lines, or none).
+# menu_key = f1
+# Whether Esc opens the settings menu and releases the cursor during play (0 = off; Esc still closes an open menu).
+# menu_esc = 1
+# Gamepad button or combination(s) that open and close the settings menu (comma-separated alternatives; default =
+# back+start, guide / home, none, or any '+'-separated pad button combination).
+# menu_pad = default
+# Keyboard key(s) that cycle the performance overlay (off, fps, full), comma-separated, or none to disable.
+# perf_overlay_key = f10
+# Gamepad button or combination(s) that cycle the performance overlay (comma-separated alternatives; default =
+# lstick+rstick, none, or any '+'-separated pad button combination).
 # perf_overlay_pad = default
 # Gamepad motion controls (0 = off) and vibration (0 = off).
 # motion = 1
@@ -705,7 +743,7 @@
 # ZL and again to release it. This also affects shielding and targeting. Switching to a gamepad,
 # opening settings or leaving the game window clears the hold. Gamepad triggers keep their usual behavior.
 # toggle_zl = 0
-# Free camera (game 1.4.3): 1 puts its hook in the game's camera update; 0, the default, runs the game's camera code
+# Free camera (games 1.1.0 and 1.4.3): 1 puts its hook in the game's camera update; 0, the default, runs the game's camera code
 # as shipped and the combo and key below do nothing. Read at start.
 # freecam_patch = 0
 # The gamepad combo that steps it through move, lock and off, buttons by position joined with +, the pad: names of the

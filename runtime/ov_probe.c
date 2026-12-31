@@ -18,6 +18,7 @@
 #include "gfx.h"
 #include "host.h"
 #include "input.h"
+#include "input_map.h"
 #include "kernel.h"
 #include "ov.h"
 #include "platform/platform.h"
@@ -30,6 +31,8 @@
 
 typedef struct { const char *key, *name; int fatal; uint64_t addr; int bound, calls; } Ov;
 static Ov ovs[] = {
+    // nvn_api_core.c: host memory fill
+    {"memset", "memset"},
     // ov_system.c: nn::oe
     {"oe.Initialize", "_ZN2nn2oe10InitializeEv"},
     {"oe.GetDesiredLanguage", "_ZN2nn2oe18GetDesiredLanguageEv"},
@@ -270,6 +273,9 @@ static void probe_oe(void) {
         {NULL, "en-GB-u-ca-gregory", "en-GB"}, {NULL, "fr-FR-u-ca-gregory", "fr"},
         {NULL, "es-ES-u-nu-latn", "es"}, {NULL, "zh-CN-x-tw", "zh-Hans"},
         {NULL, "zh-CN-x-hant", "zh-Hans"}, {"ja", "zh-Hans-TW", "ja"},
+        {NULL, "fr_CA.UTF-8", "fr-CA"}, {NULL, "en_GB.UTF-8", "en-GB"},
+        {NULL, "zh_TW.UTF-8", "zh-Hant"}, {NULL, "es_MX@latin", "es-419"},
+        {NULL, "de.UTF-8", "de"}, {NULL, "zh_Hans_TW.UTF-8", "zh-Hans"},
         {NULL, "pt-BR", br}, {NULL, "pt_BR.UTF-8", br}, {NULL, "pt-PT", br}, {NULL, "pt", br}, {"pt-BR", NULL, br}};
     int bad = 0;
     char *settings_code = guest_alloc(8);
@@ -709,6 +715,16 @@ static void probe_feedback(uint32_t pid, uint32_t style) {
     CHECK(moved == MOTION_CALIB_MOVED && near3(ms[0].gyro, 0, 0, 0, 1e-4),
           "calibration of a moving controller: state %d, resting gyro %.5f %.5f %.5f rev/s", moved,
           (double)ms[0].gyro[0], (double)ms[0].gyro[1], (double)ms[0].gyro[2]);
+    // SDL can return zeroes for both sensors before the first report. Even a full calibration's worth must
+    // neither replace the previous bias nor keep the attempt alive past five seconds.
+    motion_calibrate_start(m, "probe pad", t);
+    for (int i = 0; i < 375; i++) motion_feed(m, still, still, t += 4000000);
+    CHECK(motion_calib_poll(m, t) == MOTION_CALIB_COLLECTING, "calibration finished on empty readings");
+    for (int i = 375; i <= 1250; i++) motion_feed(m, still, still, t += 4000000);
+    CHECK(motion_calib_poll(m, t) == MOTION_CALIB_DONE, "empty readings kept calibration alive");
+    motion_feed(m, down, bias, t += 4000000);
+    CHECK(motion_read(m, ms, 1, t) == 1 && near3(ms[0].gyro, 0, 0, 0, 1e-4),
+          "empty readings replaced the calibrated bias");
     motion_bias_reset(m);
     motion_calibrate_start(m, "probe pad", t);
     int waiting = motion_calib_poll(m, t + 1000000000ull), failed = motion_calib_poll(m, t + 6000000000ull);
@@ -718,6 +734,21 @@ static void probe_feedback(uint32_t pid, uint32_t style) {
           fabs(ms[0].gyro[2] - bias[2] / (2 * M_PI)) < 1e-6,
           "calibration without samples: state %d after 1 s, %d after 6 s; after a reset the raw gyro passes", waiting,
           failed);
+    // The menu times out from the last reading, even if a later poll of the sensors returned zeroes.
+    motion_calibrate_start(m, "probe pad", t);
+    motion_feed(m, down, bias, t += 4000000);
+    motion_feed(m, still, still, t + 4000000);
+    CHECK(motion_calib_poll(m, t + 5000000000ull) == MOTION_CALIB_COLLECTING &&
+          motion_calib_poll(m, t + 5000000001ull) == MOTION_CALIB_FAILED, "calibration timeout after one reading");
+    t += 5000000001ull;
+    // Only readings count toward settling and averaging. With gravity present, zero rotation is a valid bias.
+    motion_calibrate_start(m, "probe pad", t);
+    motion_feed(m, still, still, t += 4000000);
+    for (int i = 0; i < 374; i++) motion_feed(m, down, still, t += 4000000);
+    motion_feed(m, still, still, t += 4000000);
+    CHECK(motion_calib_poll(m, t) == MOTION_CALIB_COLLECTING, "calibration finished after 374 readings");
+    motion_feed(m, down, still, t += 4000000);
+    CHECK(motion_calib_poll(m, t) == MOTION_CALIB_DONE, "calibration missed a stationary reading");
     // A sensor just switched on reads zero: the frame starts at the first reading, here standing on the bottom edge
     // (controller y up). Then the down is wrong by a quarter turn (laid flat without turning): a second held still
     // levels it to within 8 degrees.
@@ -1021,6 +1052,37 @@ static void probe_menu_gate(void) {
     int t5 = input_menu_gate(&held, 0, &b, st);
     CHECK(!t5 && b == (minus | a) && !held, "Minus after the release did not pass: buttons %#llx", (unsigned long long)b);
     printf("menu gate: Minus alone passes, Minus+Plus is consumed and toggles once per hold, an open menu gives a neutral pad\n");
+    CHECK(input_key_id("f1") == KEY_F1 && input_key_id("f10") == KEY_F10 && input_key_id("escape") == KEY_ESCAPE,
+          "shortcut key ids: f1=%d f10=%d escape=%d", input_key_id("f1"), input_key_id("f10"), input_key_id("escape"));
+    // Generic combo gate: single-button (guide), two-button (back+start), release-without-leak, held = -1 guard.
+    int ch = 0;
+    const uint32_t guide_mask = 1u << PAD_COUNT, bs_mask = (1u << PAD_BACK) | (1u << PAD_START);
+    CHECK(input_pad_combo_gate(guide_mask, &ch, guide_mask) == 1 && ch == 1, "guide edge did not fire");
+    CHECK(input_pad_combo_gate(guide_mask, &ch, guide_mask) == 0 && ch == 1, "guide re-fired while held");
+    CHECK(input_pad_combo_gate(guide_mask, &ch, 0) == 0 && ch == 0, "guide did not release");
+    ch = 0;
+    CHECK(input_pad_combo_gate(bs_mask, &ch, 1u << PAD_BACK) == 0 && ch == 0, "partial back+start fired");
+    CHECK(input_pad_combo_gate(bs_mask, &ch, bs_mask) == 1 && ch == 1, "back+start edge did not fire");
+    CHECK(input_pad_combo_gate(bs_mask, &ch, 1u << PAD_BACK) == 0 && ch == 1, "back+start released before both up");
+    CHECK(input_pad_combo_gate(bs_mask, &ch, 0) == 0 && ch == 0, "back+start did not release");
+    ch = -1;
+    CHECK(input_pad_combo_gate(guide_mask, &ch, guide_mask) == 0 && ch == -1, "held=-1 fired before release");
+    CHECK(input_pad_combo_gate(guide_mask, &ch, 0) == 0 && ch == 0, "held=-1 did not clear on release");
+    CHECK(input_pad_combo_gate(guide_mask, &ch, guide_mask) == 1 && ch == 1, "guide failed after held=-1 cleared");
+    CHECK(input_pad_combo_gate(0, &ch, guide_mask) == 0 && ch == -1, "mask=0 did not latch held button");
+    CHECK(input_pad_combo_gate(0, &ch, 0) == 0 && ch == 0, "mask=0 did not clear on release");
+    const char *rst_keys[2] = {"MENU_KEY", "PERF_OVERLAY_KEY"};
+    cfg_set("TOTK_MENU_KEY", "f1, f2");
+    CHECK(input_menu_key_match(KEY_F1) && input_menu_key_match(KEY_F2) && !input_menu_key_match(KEY_F3),
+          "TOTK_MENU_KEY comma list did not match f1 and f2 only");
+    cfg_set("TOTK_MENU_KEY", "none");
+    CHECK(!input_menu_key_match(KEY_F1) && !input_menu_key_match(KEY_F2), "TOTK_MENU_KEY=none matched a key");
+    cfg_set("TOTK_PERF_OVERLAY_KEY", "f9, f10");
+    CHECK(input_perf_overlay_key_match(KEY_F9) && input_perf_overlay_key_match(KEY_F10) &&
+              !input_perf_overlay_key_match(KEY_F12),
+          "TOTK_PERF_OVERLAY_KEY comma list did not match f9 and f10 only");
+    cfg_reset(rst_keys, 2);
+    printf("shortcut gate: key ids, comma key lists, and generic pad combo gate passed\n");
 }
 
 // ---- shared fonts: the extracted files when present (the missing case is a fatal child)
@@ -1119,6 +1181,11 @@ static void probe_menu_text(void) {
     // a Brazilian game language gets the Brazilian keyboard row, Portugal's Portuguese keeps its own
     CHECK(!strcmp(ui_text_lang("pt-BR"), "pt-BR") && !strcmp(ui_text_lang("pt"), "pt") &&
           strcmp(ui_text_in("pt-BR", UI_SWKBD_PROMPT), ui_text_in("pt", UI_SWKBD_PROMPT)), "pt-BR keyboard row not used");
+    // Latin Spanish has its own Exit to Desktop texts while keeping the Spanish F1 menu
+    CHECK(!strcmp(ui_text_lang("es-419"), "es-419") &&
+          !strcmp(ui_text_in("es-419", UI_GAME_EXIT_YES), "Al escritorio") &&
+          strstr(ui_text_in("es-419", UI_GAME_EXIT_CONFIRM), "avances"),
+          "es-419 Exit to Desktop texts not used");
     // An environment value, even an empty one on Linux, takes precedence over the live menu setting.
     const char *override = getenv("TOTK_MENU_LANG");
     char *saved_env = override ? strdup(override) : NULL;
@@ -1161,6 +1228,9 @@ static void probe_menu_text(void) {
     // Traditional Chinese (zh-TW, zh-HK) reads the Simplified Chinese menu
     cfg_set("TOTK_MENU_LANG", "zh-TW");
     CHECK(menu_text(UI_MENU_TITLE) == ui_text_in("zh-Hans", UI_MENU_TITLE), "zh-TW does not get the zh-Hans menu");
+    // Latin Spanish still reads the Spanish menu
+    cfg_set("TOTK_MENU_LANG", "es-419");
+    CHECK(menu_text(UI_MENU_TITLE) == ui_text_in("es", UI_MENU_TITLE), "es-419 does not get the es menu");
     cfg_set("TOTK_MENU_LANG", "");
     // the system language as ui_text.c resolve_menu_lang takes it: the tag, else its base language (ru-RU: ru), else
     // Simplified Chinese for any Chinese, else en
@@ -1178,8 +1248,20 @@ static void probe_menu_text(void) {
     free(saved_env);
 }
 
+static void probe_memset(void) {
+    const uint8_t expected[] = {0, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0};
+    uint8_t *buf = guest_alloc(sizeof expected);
+    memset(buf, 0, sizeof expected);
+    uint64_t dst = U(buf + 1);
+    CHECK(CALL("memset", dst, 0x1ab, 6) == dst, "memset returned the wrong destination");
+    CHECK(!memcmp(buf, expected, sizeof expected), "memset fill byte or range");
+    CHECK(CALL("memset", dst, 0, 0) == dst, "zero-length memset returned the wrong destination");
+    CHECK(!memcmp(buf, expected, sizeof expected), "zero-length memset changed memory");
+}
+
 static void probe_main(Cpu *c) {
     gc = c;
+    probe_memset();
     probe_oe();
     probe_messages();
     probe_applet();

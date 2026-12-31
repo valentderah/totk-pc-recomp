@@ -230,23 +230,26 @@ static void probe_plugins(const char *root) {
     static const char *const table[] = {"fps60", names[1], names[2], names[3]};
     set_name(names[1], sizeof names[1], "P/exefs/subsdk9");
     set_name(names[2], sizeof names[2], q);
-    set_name(names[3], sizeof names[3], "T/exefs/subsdk9");
     char status[256], plugins[512];
     snprintf(status, sizeof status, "%08X\t%08X\tcode\t-\t\n", fnv(q, strlen(q)), fnv("probe", 5));
-    snprintf(plugins, sizeof plugins, "%08X\t%08X\tplugin\tfps60\tplugin0, 7 hooks\n"
-             "%08X\t%08X\tunsupported\t-\tthe code its hooks reach has svc 0x40\n"
-             "%08X\t%08X\tplugin\t-\tplugin1, 2 hooks\n"
-             "%08X\t%08X\tunsupported\t-\tthe run was refused: svc 0x1 at plugin2+0x50a0\n", fnv("P/exefs/subsdk9", 15),
-             fnv("probe", 5), fnv("S/exefs/subsdk9", 15), fnv("probe", 5), fnv("T/exefs/subsdk9", 15), fnv("probe", 5),
-             fnv("T/exefs/subsdk8", 15), fnv("probe", 5));
     static const int16_t s0[] = {1, 2};
     static const RtPatchPick picks[] = {{"main", 0x100, s0, 2}};
     mods_probe_cache(status, "");
-    mods_probe_plugins(plugins, "");
     cfg_set("TOTK_MODS_DIR", root);
     cfg_set("TOTK_MODS_DISABLED", "");
     cfg_set("TOTK_MODS_NO_CODE", "");
     for (int round = 0; round < 2; round++) {
+        // Swap which file was refused so the check does not depend on directory order.
+        const char *built = round ? "T/exefs/subsdk9" : "T/exefs/subsdk8";
+        const char *refused = round ? "T/exefs/subsdk8" : "T/exefs/subsdk9";
+        set_name(names[3], sizeof names[3], built);
+        snprintf(plugins, sizeof plugins, "%08X\t%08X\tplugin\tfps60\tplugin0, 7 hooks\n"
+                 "%08X\t%08X\tunsupported\t-\tthe code its hooks reach has svc 0x40\n"
+                 "%08X\t%08X\tplugin\t-\tplugin1, 2 hooks\n"
+                 "%08X\t%08X\tunsupported\t-\tthe run was refused: svc 0x1 at plugin2+0x50a0\n", fnv("P/exefs/subsdk9", 15),
+                 fnv("probe", 5), fnv("S/exefs/subsdk9", 15), fnv("probe", 5), fnv(built, strlen(built)), fnv("probe", 5),
+                 fnv(refused, strlen(refused)), fnv("probe", 5));
+        mods_probe_plugins(plugins, "");
         cfg_set("TOTK_MODS_ORDER", round ? "Q|P" : "P|Q");
         mods_rescan();
         mods_scan();
@@ -259,6 +262,7 @@ static void probe_plugins(const char *root) {
         if (!pm || !qm || !rm || !sm || !tm) break;
         CHECK(pm->problem == MOD_OK && pm->nsets == 1 && pm->nplugins == 1 && pm->plugin_hooks == 7 && !pm->code[0] &&
                   EQ(pm->overrides, "fps60"), "a built plugin: its set, its hooks, the built-in set it replaces");
+        CHECK(!pm->plugin_file[0] && !pm->plugin_note[0], "a built plugin supplies no refusal name or reason");
         CHECK(rt_patch_enabled(1) && !rt_patch_enabled(0), "the plugin's set on, the built-in set it replaces off");
         CHECK(rt_patch_pick_winner(0) == (round ? 1 : 0), round ? "Q above P: Q's patch runs at their site"
                                                                 : "P above Q: P's plugin hook runs at their site");
@@ -266,11 +270,14 @@ static void probe_plugins(const char *root) {
                   mods_conflict_at(0)->winner == (round ? qm : pm)->id,
               "the conflict table: a plugin site against a patch file goes by the order");
         CHECK(rm->problem == MOD_EXEFS_LATER && rm->pending == 1, "a plugin the build lacks waits for the rebuild");
-        CHECK(sm->problem == MOD_PLUGIN && EQ(sm->code, "subsdk9") && strstr(sm->plugin_note, "svc 0x40"),
+        CHECK(sm->problem == MOD_PLUGIN && EQ(sm->code, "subsdk9") && EQ(sm->plugin_file, "subsdk9") &&
+                  strstr(sm->plugin_note, "svc 0x40"),
               "a refused plugin keeps its mod off and says why");
-        CHECK(tm->problem == MOD_PLUGIN && tm->nplugins == 1 && tm->plugin_hooks == 2 && EQ(tm->code, "subsdk8") &&
-                  strstr(tm->plugin_note, "svc 0x1") && !rt_patch_enabled(3),
-              "a built plugin beside a refused one: the mod off, the refused one's reason on its row");
+        CHECK(tm->problem == MOD_PLUGIN && tm->nplugins == 1 && tm->plugin_hooks == 2 &&
+                  EQ(tm->code, round ? "subsdk8" : "subsdk9") && !rt_patch_enabled(3),
+              "a built plugin beside a refused one: the mod stays off");
+        CHECK(EQ(tm->plugin_file, tm->code) && strstr(tm->plugin_note, "svc 0x1"),
+              "the Mods tab pairs the refused plugin's file name with its reason");
     }
     // P above Q, then P's start differs from the build
     cfg_set("TOTK_MODS_ORDER", "P|Q");
@@ -299,6 +306,92 @@ static void probe_plugins(const char *root) {
     cfg_set("TOTK_MODS_ORDER", "");
     mods_probe_cache(NULL, NULL);
     mods_probe_plugins(refused_plugins(), "");
+    remove_tree(root);
+}
+
+// One mod's plugins and code patches share its 16 sets. Give each plugin different contents and a different hook
+// count so a stale line for the wrong file or content cannot pass. Swap the refused file around the built ones.
+static void probe_plugin_capacity(const char *root) {
+    static const struct { int built, patches, refused; ModProblem problem; } cases[] = {
+        {4, 0, 0, MOD_OK}, {5, 0, 0, MOD_OK}, {4, 1, 0, MOD_OK}, {5, 1, 0, MOD_OK},
+        {5, 1, 1, MOD_PLUGIN}, {5, 1, 6, MOD_PLUGIN},
+        {5, 11, 0, MOD_OK}, {5, 12, 0, MOD_EXEFS_UNSUPPORTED}, {16, 0, 0, MOD_OK}, {17, 0, 0, MOD_PLUGIN},
+    };
+    const char *bid = *mods_main_build_id() ? mods_main_build_id() : "0";
+    cfg_set("TOTK_MODS_DIR", root);
+    cfg_set("TOTK_MODS_DISABLED", "");
+    cfg_set("TOTK_MODS_NO_CODE", "");
+    for (size_t t = 0; t < sizeof cases / sizeof *cases; t++) {
+        remove_tree(root);
+        int n = cases[t].built, total = n + cases[t].patches, built = 0;
+        char plugins[1024] = "", patches[512] = "", data[512] = "", names[17][16], refused[32] = "";
+        const char *table[17];
+        put(root, "Bundle/exefs/");
+        for (int i = 1; i <= n + (cases[t].refused != 0); i++) {
+            char leaf[32], rel[64], path[2048];
+            snprintf(leaf, sizeof leaf, "subsdk%d", i);
+            snprintf(rel, sizeof rel, "Bundle/exefs/%s", leaf);
+            snprintf(path, sizeof path, "%s/%s", root, rel);
+            plat_file_write(path, leaf, strlen(leaf));
+            size_t at = strlen(plugins);
+            uint32_t key = fnv(rel, strlen(rel)), content = fnv(leaf, strlen(leaf));
+            if (i == cases[t].refused) {
+                snprintf(refused, sizeof refused, "%s", leaf);
+                snprintf(plugins + at, sizeof plugins - at, "%08X\t%08X\tunsupported\t-\tinit refused\n", key, content);
+            } else {
+                set_name(names[built], sizeof names[built], rel);
+                snprintf(plugins + at, sizeof plugins - at, "%08X\t%08X\tplugin\t-\tplugin%d, %d hooks\n",
+                         key, content, i - 1, built + 1);
+                built++;
+            }
+        }
+        for (int i = n; i < total; i++) {
+            char rel[160];
+            snprintf(rel, sizeof rel, "Bundle/atmosphere/exefs_patches/%d/%s.ips", i, bid);
+            put(root, rel);
+            set_name(names[i], sizeof names[i], rel);
+            uint32_t key = fnv(rel, strlen(rel)), content = fnv("probe", 5);
+            size_t at = strlen(patches);
+            snprintf(patches + at, sizeof patches - at, "%08X\t%08X\tcode\t-\tdata 1\n", key, content);
+            at = strlen(data);
+            snprintf(data + at, sizeof data - at, "%08X\t%08X\t%X\tAA\n", key, content, 16u + (unsigned)i);
+        }
+        for (int i = 0; i < total; i++) table[i] = names[i];
+        mods_probe_cache(patches, data);
+        mods_probe_plugins(plugins, "");
+        mods_rescan();
+        mods_scan();
+        const ModInfo *m = by_name("Bundle");
+        CHECK(m && m->problem == cases[t].problem, "a plugin bundle stays usable up to the shared set limit");
+        if (!m) break;
+        rt_patch_probe_table(table, total, NULL, 0);
+        uint8_t img[64] = {0};
+        mods_exefs_apply((uint64_t)(uintptr_t)img, sizeof img, 16, store_buffer);
+        CHECK(m->nsets == (total > 16 ? 16 : total) && m->nplugins == (n > 16 ? 16 : n),
+              "each built plugin takes one set, alongside the code patches");
+        CHECK(m->data_bytes == (uint32_t)(m->nsets - m->nplugins), "only the code patches that fit count data bytes");
+        CHECK(n > 16 || m->plugin_hooks == n * (n + 1) / 2, "all built plugins contribute their hooks");
+        CHECK(EQ(m->plugin_file, refused) && EQ(m->plugin_note, *refused ? "init refused" : ""),
+              "only a refusal supplies a plugin name and reason, even at the set limit");
+        int on = 0, stored = 0;
+        for (int i = 0; i < total; i++) on += rt_patch_enabled(i);
+        for (int i = n; i < total; i++) stored += img[16 + i] == 0xAA;
+        CHECK(on == (cases[t].problem == MOD_OK ? total : 0), "a bundle's sets switch on together or stay off");
+        CHECK(stored == (cases[t].problem == MOD_OK ? cases[t].patches : 0), "the data writes follow their sets");
+        if (n == 5 && total == 6 && !*refused) {
+            mods_plugin_off(4, "probe: fifth plugin changed");
+            CHECK(!rt_patch_enabled(4) && rt_patch_enabled(3) && rt_patch_enabled(5) &&
+                      EQ(m->plugin_off, "probe: fifth plugin changed"),
+                  "only the fifth plugin's set goes off");
+            mods_rescan();
+            mods_scan();
+            m = by_name("Bundle");
+            CHECK(m && m->problem == MOD_EXEFS_LATER && m->pending == 1 && m->nplugins == 4 && m->plugin_hooks == 10,
+                  "the fifth plugin's stale line identifies its file and content on the next scan");
+        }
+        rt_patch_probe_table(NULL, 0, NULL, 0);
+    }
+    mods_probe_cache(NULL, NULL);
     remove_tree(root);
 }
 
@@ -373,6 +466,47 @@ static void probe_without_code(const char *root) {
     CHECK(h && h->problem == MOD_PLUGIN && !h->without_code, "without mods_without_code a mod with a code module stays "
                                                               "off");
     cfg_set("TOTK_MODS_WITHOUT_CODE", "");
+    mods_probe_cache(NULL, NULL);
+    remove_tree(root);
+}
+
+// Where a .pchtxt file names its build (mods.c exefs_file_cb): at the start of a line, also behind a UTF-8 byte order
+// mark and blanks. tests/exefs_patches_test.py checks the setup's reader on the same forms.
+static void probe_pchtxt(const char *root) {
+    static const struct { const char *head, *what; int found; } T[] = {
+        {"@nsobid-", "a .pchtxt file's build id at the start of the file", 1},
+        {"\xEF\xBB\xBF@nsobid-", "a .pchtxt file's build id behind a byte order mark", 1},
+        {" \t@nsobid-", "a .pchtxt file's build id behind blanks", 1},
+        {"\xEF\xBB\xBF# title\r\n@nsobid-", "a .pchtxt file's build id on the line after a title", 1},
+        {"title @nsobid-", "@nsobid- inside a line of text is no build id", 0}};
+    enum { N = sizeof T / sizeof *T };
+    remove_tree(root);
+    plat_file_mkdir_p(root);
+    char status[512] = "";
+    for (int i = 0; i < N; i++) {
+        char rel[32], path[2048], text[256];
+        snprintf(rel, sizeof rel, "%c/exefs/x.pchtxt", 'A' + i);
+        put(root, rel);
+        snprintf(path, sizeof path, "%s/%s", root, rel);
+        int len = snprintf(text, sizeof text, "%s%s\r\n@enabled\r\n00001100 1F2003D5\r\n", T[i].head,
+                           *mods_main_build_id() ? mods_main_build_id() : "0");
+        plat_file_write(path, text, (uint64_t)len);
+        size_t at = strlen(status);
+        snprintf(status + at, sizeof status - at, "%08X\t%08X\tcode\t-\t\n", fnv(rel, strlen(rel)),
+                 fnv(text, (size_t)len));
+    }
+    mods_probe_cache(status, "");
+    cfg_set("TOTK_MODS_DIR", root);
+    cfg_set("TOTK_MODS_ORDER", "");
+    cfg_set("TOTK_MODS_DISABLED", "");
+    mods_rescan();
+    mods_scan();
+    for (int i = 0; i < N; i++) {
+        const char name[2] = {(char)('A' + i), 0};
+        const ModInfo *m = by_name(name);
+        CHECK(m && m->nsets == T[i].found && m->other_version == !T[i].found &&
+                  m->problem == (T[i].found ? MOD_OK : MOD_EXEFS_OTHER), T[i].what);
+    }
     mods_probe_cache(NULL, NULL);
     remove_tree(root);
 }
@@ -468,7 +602,9 @@ int probe_mods(void) {
     probe_data(root);
     probe_without_code(root);
     probe_code(root);
+    probe_pchtxt(root);
     probe_plugins(root);
+    probe_plugin_capacity(root);
     mods_probe_plugins(NULL, NULL);
     printf("mods: %s\n", fails ? "FAIL" : "ok");
     int table = restbl_probe();

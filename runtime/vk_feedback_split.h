@@ -13,10 +13,11 @@ enum {
     FBS_MAX_TRIS = 1 << 16,
     FBS_UNWATCHED_TRIS = 1 << 12,
     FBS_EPS_DIV = 2048,
-    FBS_GRID_DIM = 32,
-    FBS_GRID_CELLS = FBS_GRID_DIM * FBS_GRID_DIM,
+    FBS_GRID_CELLS = 1 << 15,
     FBS_GRID_THRESHOLD = 256,
-    FBS_OVERFLOW_CELLS = 16
+    FBS_OVERFLOW_CELLS = 27,
+    FBS_NEAR_DIV = 256,              // surfaces further apart than extent / 256 are not layers of one surface
+    FBS_SURFACE_TESTS = 1 << 20      // triangle box tests of one mesh before the piece boxes decide alone
 };
 
 // Reusable scratch storage owned by the shared feedback_split mutex (never used concurrently).
@@ -30,8 +31,12 @@ typedef struct {
     uint32_t *run_end, *run_comp, *run_layer, *run_stamp;   // per-run arrays (size >= run_cap)
     float (*box)[6];
     uint32_t run_cap;
+    float (*tri_pos)[3][3], (*tri_nrm)[3];   // each triangle's corners and unit normal, 0 without an area
+    uint32_t tri_cap;
     uint32_t *g_run, *g_next;   // spatial grid linked-list nodes (size >= gnode_cap)
     uint32_t gnode_cap;
+    uint32_t *g_head;        // first node of each grid cell (size >= ghead_cap)
+    uint32_t ghead_cap;
     uint32_t *layer_cnt, *layer_cur;   // counting sort arrays (size >= FBS_MAX_LAYERS)
     void *reord;             // temporary host buffer for reordered indices (bytes >= reord_cap)
     size_t reord_cap;
@@ -63,6 +68,19 @@ static inline int fbs_ensure_runs(FbsScratch *sc, uint32_t ntri) {
     if (bx) sc->box = bx;
     if (!re || !rc || !rl || !rs || !bx) return 0;
     sc->run_cap = nc;
+    return 1;
+}
+
+static inline int fbs_ensure_tris(FbsScratch *sc, uint32_t ntri) {
+    if (ntri <= sc->tri_cap) return 1;
+    uint32_t nc = sc->tri_cap ? sc->tri_cap : 256;
+    while (nc < ntri) nc *= 2;
+    void *p = realloc(sc->tri_pos, sizeof *sc->tri_pos * nc);
+    if (p) sc->tri_pos = p;
+    void *n = realloc(sc->tri_nrm, sizeof *sc->tri_nrm * nc);
+    if (n) sc->tri_nrm = n;
+    if (!p || !n) return 0;
+    sc->tri_cap = nc;
     return 1;
 }
 
@@ -100,8 +118,11 @@ static inline void fbs_scratch_free(FbsScratch *sc) {
     free(sc->run_layer);
     free(sc->run_stamp);
     free(sc->box);
+    free(sc->tri_pos);
+    free(sc->tri_nrm);
     free(sc->g_run);
     free(sc->g_next);
+    free(sc->g_head);
     free(sc->layer_cnt);
     free(sc->layer_cur);
     free(sc->reord);
@@ -237,6 +258,10 @@ static inline uint32_t fbs_pos_attr_bytes(uint32_t fmt) {
     }
 }
 
+// Whether a format fbs_decode_pos3 reads holds real distances. Integer positions come out raw, and a shader may scale
+// each axis differently, which bends the angles and distances the surface test measures.
+static inline int fbs_pos_float(uint32_t fmt) { return fmt == 0x22 || fmt == 0x2e || fmt == 0x1d || fmt == 0x29; }
+
 static inline int fbs_decode_pos3(const uint8_t *p, uint32_t fmt, float out[3]) {
     switch (fmt) {
     case 0x22: case 0x2e:
@@ -282,12 +307,164 @@ static inline int fbs_boxes_meet(const float *a, const float *b, float eps) {
     return 1;
 }
 
-// Computes the overlap DAG longest-path layer for each run in draw order: for every q < r with comp[q] != comp[r] and
-// boxes_meet(box[r], box[q], eps), layer[r] >= layer[q] + 1.
-// Uses a 32x32 uniform spatial grid over the two widest axes when nruns > FBS_GRID_THRESHOLD.
-// Returns the number of layers (1 + max layer), sets *out_monotonic to 1 if layer[] is non-decreasing, or returns 0 on OOM.
-static inline uint32_t fbs_layer_runs(FbsScratch *sc, uint32_t nruns, const float all[6], float eps, int *out_monotonic) {
-    const uint32_t *comp = sc->run_comp;
+static inline float fbs_dot(const float *a, const float *b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+
+// Unit normal of (b - a) x (c - a); 0 without an area.
+static inline int fbs_normal(const float t[3][3], float n[3]) {
+    float u[3], v[3];
+    for (int c = 0; c < 3; c++) u[c] = t[1][c] - t[0][c], v[c] = t[2][c] - t[0][c];
+    n[0] = u[1] * v[2] - u[2] * v[1], n[1] = u[2] * v[0] - u[0] * v[2], n[2] = u[0] * v[1] - u[1] * v[0];
+    float l = sqrtf(fbs_dot(n, n));
+    if (!(l > 0.0f) || !(l < 1e30f)) return n[0] = n[1] = n[2] = 0.0f, 0;
+    for (int c = 0; c < 3; c++) n[c] /= l;
+    return 1;
+}
+
+static inline int fbs_tri_box_meets(const float t[3][3], const float *b, float pad) {
+    for (int c = 0; c < 3; c++) {
+        if (t[0][c] > b[3 + c] + pad && t[1][c] > b[3 + c] + pad && t[2][c] > b[3 + c] + pad) return 0;
+        if (t[0][c] < b[c] - pad && t[1][c] < b[c] - pad && t[2][c] < b[c] - pad) return 0;
+    }
+    return 1;
+}
+
+// Height of triangle t (corners in the plane frame: x, y, height) above the point (x, y) of the plane.
+static inline float fbs_height(const float t[3][3], float x, float y) {
+    float ax = t[1][0] - t[0][0], ay = t[1][1] - t[0][1], bx = t[2][0] - t[0][0], by = t[2][1] - t[0][1];
+    float d = ax * by - ay * bx, px = x - t[0][0], py = y - t[0][1];
+    return t[0][2] + ((px * by - py * bx) * (t[1][2] - t[0][2]) + (ax * py - ay * px) * (t[2][2] - t[0][2])) / d;
+}
+
+// Whether triangles a and b (unit normals na and nb) cover a common area of one surface. Seen along their mean normal
+// they must share an area wider than touch, or than a quarter of the narrower triangle when that is less (neighbours
+// that share an edge do not), and come within gap of each other somewhere in it. Triangles more than 60 degrees apart
+// are taken to cross along a line at most. With both_sides clear the draw culls
+// one side, so triangles that face away from each other are never drawn at one pixel.
+static inline int fbs_tris_overlap(const float a[3][3], const float b[3][3], const float *na, const float *nb,
+                                   float touch, float gap, int both_sides) {
+    float facing = fbs_dot(na, nb), s = 1.0f;
+    if (both_sides && facing < 0.0f) facing = -facing, s = -1.0f;
+    if (!(facing >= 0.5f)) return 0;
+    float n[3] = {na[0] + s * nb[0], na[1] + s * nb[1], na[2] + s * nb[2]}, u[3], v[3];
+    float l = sqrtf(fbs_dot(n, n));   // at least sqrt(3): the normals are at most 60 degrees apart
+    for (int c = 0; c < 3; c++) n[c] /= l;
+    int k = fabsf(n[0]) <= fabsf(n[1]) && fabsf(n[0]) <= fabsf(n[2]) ? 0 : fabsf(n[1]) <= fabsf(n[2]) ? 1 : 2;
+    int i1 = (k + 1) % 3, i2 = (k + 2) % 3;
+    l = sqrtf(n[i1] * n[i1] + n[i2] * n[i2]);
+    u[k] = 0.0f, u[i1] = -n[i2] / l, u[i2] = n[i1] / l;
+    v[0] = n[1] * u[2] - n[2] * u[1], v[1] = n[2] * u[0] - n[0] * u[2], v[2] = n[0] * u[1] - n[1] * u[0];
+    float t[2][3][3];   // both triangles in the frame (u, v, n) around a's first corner
+    for (int i = 0; i < 3; i++) {
+        float p[3], q[3];
+        for (int c = 0; c < 3; c++) p[c] = a[i][c] - a[0][c], q[c] = b[i][c] - a[0][c];
+        t[0][i][0] = fbs_dot(p, u), t[0][i][1] = fbs_dot(p, v), t[0][i][2] = fbs_dot(p, n);
+        t[1][i][0] = fbs_dot(q, u), t[1][i][1] = fbs_dot(q, v), t[1][i][2] = fbs_dot(q, n);
+    }
+    // Separating axis test over the six edges: apart, or in contact only.
+    for (int e = 0; e < 6; e++) {
+        const float *p = t[e / 3][e % 3], *q = t[e / 3][(e + 1) % 3];
+        float x = p[1] - q[1], y = q[0] - p[0], lo[2] = {1e30f, 1e30f}, hi[2] = {-1e30f, -1e30f};
+        l = sqrtf(x * x + y * y);
+        if (!(l > 0.0f)) return 0;
+        for (int i = 0; i < 6; i++) {
+            float d = (t[i / 3][i % 3][0] * x + t[i / 3][i % 3][1] * y) / l;
+            if (d < lo[i / 3]) lo[i / 3] = d;
+            if (d > hi[i / 3]) hi[i / 3] = d;
+        }
+        float narrow = 0.25f * fminf(hi[0] - lo[0], hi[1] - lo[1]);
+        if (fminf(hi[0], hi[1]) - fmaxf(lo[0], lo[1]) <= fminf(touch, narrow)) return 0;
+    }
+    // The shared area: a clipped by b's edges. The height difference is linear in it, so its corners bound it.
+    float poly[2][9][2];
+    int m = 3, cur = 0;
+    for (int i = 0; i < 3; i++) poly[0][i][0] = t[0][i][0], poly[0][i][1] = t[0][i][1];
+    float turn = (t[1][1][0] - t[1][0][0]) * (t[1][2][1] - t[1][0][1]) -
+                 (t[1][1][1] - t[1][0][1]) * (t[1][2][0] - t[1][0][0]);
+    turn = turn < 0.0f ? -1.0f : 1.0f;
+    for (int e = 0; e < 3; e++) {
+        const float *o = t[1][e], *w = t[1][(e + 1) % 3];
+        float dx = (w[0] - o[0]) * turn, dy = (w[1] - o[1]) * turn;
+        float (*in)[2] = poly[cur], (*out)[2] = poly[cur ^= 1];
+        int c = 0;
+        for (int i = 0; i < m; i++) {
+            const float *p = in[i], *q = in[(i + 1) % m];
+            float dp = dx * (p[1] - o[1]) - dy * (p[0] - o[0]), dq = dx * (q[1] - o[1]) - dy * (q[0] - o[0]);
+            if (dp >= 0.0f) out[c][0] = p[0], out[c++][1] = p[1];
+            if ((dp >= 0.0f) != (dq >= 0.0f) && c < 9) {
+                float f = dp / (dp - dq);
+                out[c][0] = p[0] + f * (q[0] - p[0]), out[c++][1] = p[1] + f * (q[1] - p[1]);
+            }
+            if (c == 9) return 1;   // more corners than a clipped triangle has: rounding, taken as an overlap
+        }
+        m = c;
+    }
+    float lo = 1e30f, hi = -1e30f;
+    for (int i = 0; i < m; i++) {
+        const float *p = poly[cur][i];
+        float d = fbs_height(t[1], p[0], p[1]) - fbs_height(t[0], p[0], p[1]);
+        if (!(d == d)) return 1;
+        if (d < lo) lo = d;
+        if (d > hi) hi = d;
+    }
+    return !m || (lo <= gap && hi >= -gap);
+}
+
+// How fbs_layer_runs tests two pieces whose boxes meet. left counts triangle box tests down; at 0 the boxes decide.
+typedef struct {
+    float touch, gap;
+    int both_sides;
+    uint32_t left;
+} FbsSurface;
+
+// Whether runs q and r cover a common area of one surface (fbs_tris_overlap over their triangles).
+static inline int fbs_runs_overlap(const FbsScratch *sc, uint32_t q, uint32_t r, FbsSurface *sf) {
+    uint32_t q0 = q ? sc->run_end[q - 1] : 0, q1 = sc->run_end[q], r0 = r ? sc->run_end[r - 1] : 0, r1 = sc->run_end[r];
+    for (uint32_t i = q0; i < q1; i++) {
+        const float (*a)[3] = (const float (*)[3])sc->tri_pos[i];
+        const float *na = sc->tri_nrm[i];
+        if (!sf->left) return 1;
+        sf->left--;
+        if (fbs_dot(na, na) == 0.0f || !fbs_tri_box_meets(a, sc->box[r], sf->gap)) continue;
+        float box[6];
+        for (int c = 0; c < 3; c++)
+            box[c] = fminf(a[0][c], fminf(a[1][c], a[2][c])), box[3 + c] = fmaxf(a[0][c], fmaxf(a[1][c], a[2][c]));
+        if (sf->left < r1 - r0) return sf->left = 0, 1;
+        sf->left -= r1 - r0;
+        for (uint32_t j = r0; j < r1; j++) {
+            const float (*b)[3] = (const float (*)[3])sc->tri_pos[j];
+            const float *nb = sc->tri_nrm[j];
+            if (fbs_dot(nb, nb) != 0.0f && fbs_tri_box_meets(b, box, sf->gap) &&
+                fbs_tris_overlap(a, b, na, nb, sf->touch, sf->gap, sf->both_sides))
+                return 1;
+        }
+    }
+    return 0;
+}
+
+// Whether two boxes come within pad of each other. Unlike fbs_boxes_meet it takes boxes that share only a face: a whole
+// triangle of each piece can lie in that face, one on the other.
+static inline int fbs_boxes_near(const float *a, const float *b, float pad) {
+    for (int c = 0; c < 3; c++)
+        if (a[c] > b[3 + c] + pad || b[c] > a[3 + c] + pad) return 0;
+    return 1;
+}
+
+// Whether run r must come after the earlier run q: another piece whose box meets r's or, with sf, whose surface
+// overlaps r's. Only asked for a q that would raise r's layer above lay.
+static inline int fbs_after(const FbsScratch *sc, uint32_t q, uint32_t r, uint32_t lay, float eps, FbsSurface *sf) {
+    return sc->run_layer[q] + 1 > lay && sc->run_comp[q] != sc->run_comp[r] &&
+           (sf ? fbs_boxes_near(sc->box[r], sc->box[q], eps) && fbs_runs_overlap(sc, q, r, sf)
+               : fbs_boxes_meet(sc->box[r], sc->box[q], eps));
+}
+
+// Computes the overlap DAG longest-path layer for each run in draw order: for every q < r that r must come after
+// (fbs_after), layer[r] >= layer[q] + 1. Boxes of neighbouring patches of curved ground nearly always meet although the
+// patches only share an edge; sf (with sc->tri_pos and tri_nrm filled) tells those from pieces lying on each other.
+// NULL lets the boxes decide.
+// Uses a spatial grid of cube-shaped cells when nruns > FBS_GRID_THRESHOLD.
+// Returns the number of layers (1 + max layer) and sets *out_monotonic to 1 if layer[] is non-decreasing; 0 on OOM.
+static inline uint32_t fbs_layer_runs(FbsScratch *sc, uint32_t nruns, const float all[6], float eps, FbsSurface *sf,
+                                      int *out_monotonic) {
     const float (*box)[6] = sc->box;
     uint32_t *layer = sc->run_layer;
     uint32_t max_layer = 0;
@@ -296,12 +473,8 @@ static inline uint32_t fbs_layer_runs(FbsScratch *sc, uint32_t nruns, const floa
     if (nruns <= FBS_GRID_THRESHOLD) {
         for (uint32_t r = 0; r < nruns; r++) {
             uint32_t lay = 0;
-            for (uint32_t q = 0; q < r; q++) {
-                if (comp[q] != comp[r] && fbs_boxes_meet(box[r], box[q], eps)) {
-                    uint32_t cand = layer[q] + 1;
-                    if (cand > lay) lay = cand;
-                }
-            }
+            for (uint32_t q = 0; q < r; q++)
+                if (fbs_after(sc, q, r, lay, eps, sf)) lay = layer[q] + 1;
             layer[r] = lay;
             if (r && lay < layer[r - 1]) mono = 0;
             if (lay > max_layer) max_layer = lay;
@@ -310,82 +483,67 @@ static inline uint32_t fbs_layer_runs(FbsScratch *sc, uint32_t nruns, const floa
         return max_layer + 1;
     }
 
-    // Choose the two axes with the largest extents for the 2D uniform grid.
-    float ext[3] = {all[3] - all[0], all[4] - all[1], all[5] - all[2]};
-    int ax0 = 0, ax1 = 1;
-    if (ext[2] > ext[ax0]) ax1 = ax0, ax0 = 2;
-    else if (ext[2] > ext[ax1]) ax1 = 2;
-    if (ext[ax1] > ext[ax0]) { int t = ax0; ax0 = ax1; ax1 = t; }
-    float min0 = all[ax0], span0 = ext[ax0] > 1e-6f ? ext[ax0] : 1.0f;
-    float min1 = all[ax1], span1 = ext[ax1] > 1e-6f ? ext[ax1] : 1.0f;
-    float inv0 = (float)FBS_GRID_DIM / span0;
-    float inv1 = (float)FBS_GRID_DIM / span1;
-
-    uint32_t heads[FBS_GRID_CELLS];
-    memset(heads, 0xff, sizeof heads);
+    // Cube-shaped cells over the mesh's box, halved while the grid fits: a long mesh gets many cells along its length
+    // instead of a few crowded slices.
+    float cell = fmaxf(all[3] - all[0], fmaxf(all[4] - all[1], all[5] - all[2])) / 8.0f;
+    int dim[3] = {1, 1, 1};
+    if (cell > 1e-6f) {
+        for (;;) {
+            uint32_t cells = 1;
+            for (int c = 0; c < 3; c++) dim[c] = 1 + (int)((all[3 + c] - all[c]) / cell), cells *= (uint32_t)dim[c];
+            if (cells * 8 > FBS_GRID_CELLS || cell * 0.5f <= 1e-6f) break;
+            cell *= 0.5f;
+        }
+    } else {
+        cell = 1.0f;
+    }
+    uint32_t ncells = (uint32_t)dim[0] * (uint32_t)dim[1] * (uint32_t)dim[2];
+    if (!fbs_grow_u32(&sc->g_head, &sc->ghead_cap, ncells)) return 0;
+    uint32_t *heads = sc->g_head;
+    memset(heads, 0xff, sizeof *heads * ncells);
     uint32_t overflow = UINT32_MAX;
     uint32_t gused = 0;
     memset(sc->run_stamp, 0, sizeof *sc->run_stamp * nruns);
-    uint32_t *stamp = sc->run_stamp;
-    uint32_t cur_stamp = 0;
+    uint32_t *stamp = sc->run_stamp;   // the last run that looked at this one: r + 1, so each is tested once
 
     for (uint32_t r = 0; r < nruns; r++) {
-        const float *br = box[r];
-        int c0 = (int)floorf((br[ax0] - eps - min0) * inv0);
-        int c1 = (int)floorf((br[3 + ax0] + eps - min0) * inv0);
-        int d0 = (int)floorf((br[ax1] - eps - min1) * inv1);
-        int d1 = (int)floorf((br[3 + ax1] + eps - min1) * inv1);
-        if (c0 < 0) c0 = 0;
-        if (c1 >= FBS_GRID_DIM) c1 = FBS_GRID_DIM - 1;
-        if (d0 < 0) d0 = 0;
-        if (d1 >= FBS_GRID_DIM) d1 = FBS_GRID_DIM - 1;
-        if (c1 < c0) c0 = c1 = 0;
-        if (d1 < d0) d0 = d1 = 0;
-
-        if (++cur_stamp == 0) {
-            memset(stamp, 0, sizeof *stamp * nruns);
-            cur_stamp = 1;
+        int lo[3], hi[3];
+        for (int c = 0; c < 3; c++) {
+            lo[c] = (int)floorf((box[r][c] - eps - all[c]) / cell);
+            hi[c] = (int)floorf((box[r][3 + c] + eps - all[c]) / cell);
+            lo[c] = lo[c] < 0 ? 0 : lo[c] >= dim[c] ? dim[c] - 1 : lo[c];
+            hi[c] = hi[c] < lo[c] ? lo[c] : hi[c] >= dim[c] ? dim[c] - 1 : hi[c];
         }
         uint32_t lay = 0;
         for (uint32_t ni = overflow; ni != UINT32_MAX; ni = sc->g_next[ni]) {
             uint32_t q = sc->g_run[ni];
-            stamp[q] = cur_stamp;
-            if (comp[q] != comp[r] && fbs_boxes_meet(br, box[q], eps)) {
-                uint32_t cand = layer[q] + 1;
-                if (cand > lay) lay = cand;
-            }
+            if (fbs_after(sc, q, r, lay, eps, sf)) lay = layer[q] + 1;
         }
-        for (int cy = d0; cy <= d1; cy++) {
-            int row = cy * FBS_GRID_DIM;
-            for (int cx = c0; cx <= c1; cx++) {
-                for (uint32_t ni = heads[row + cx]; ni != UINT32_MAX; ni = sc->g_next[ni]) {
-                    uint32_t q = sc->g_run[ni];
-                    if (stamp[q] == cur_stamp) continue;
-                    stamp[q] = cur_stamp;
-                    if (comp[q] != comp[r] && fbs_boxes_meet(br, box[q], eps)) {
-                        uint32_t cand = layer[q] + 1;
-                        if (cand > lay) lay = cand;
+        for (int z = lo[2]; z <= hi[2]; z++)
+            for (int y = lo[1]; y <= hi[1]; y++)
+                for (int x = lo[0]; x <= hi[0]; x++)
+                    for (uint32_t ni = heads[(z * dim[1] + y) * dim[0] + x]; ni != UINT32_MAX; ni = sc->g_next[ni]) {
+                        uint32_t q = sc->g_run[ni];
+                        if (stamp[q] == r + 1) continue;
+                        stamp[q] = r + 1;
+                        if (fbs_after(sc, q, r, lay, eps, sf)) lay = layer[q] + 1;
                     }
-                }
-            }
-        }
         layer[r] = lay;
         if (r && lay < layer[r - 1]) mono = 0;
         if (lay > max_layer) max_layer = lay;
 
-        int cells = (c1 - c0 + 1) * (d1 - d0 + 1);
+        int cells = (hi[0] - lo[0] + 1) * (hi[1] - lo[1] + 1) * (hi[2] - lo[2] + 1);
+        if (!fbs_ensure_gnode(sc, gused + (cells > FBS_OVERFLOW_CELLS ? 1 : (uint32_t)cells))) return 0;
         if (cells > FBS_OVERFLOW_CELLS) {
-            if (!fbs_ensure_gnode(sc, gused + 1)) return 0;
             sc->g_run[gused] = r, sc->g_next[gused] = overflow, overflow = gused++;
-        } else {
-            if (!fbs_ensure_gnode(sc, gused + (uint32_t)cells)) return 0;
-            for (int cy = d0; cy <= d1; cy++) {
-                int row = cy * FBS_GRID_DIM;
-                for (int cx = c0; cx <= c1; cx++) {
-                    sc->g_run[gused] = r, sc->g_next[gused] = heads[row + cx], heads[row + cx] = gused++;
-                }
-            }
+            continue;
         }
+        for (int z = lo[2]; z <= hi[2]; z++)
+            for (int y = lo[1]; y <= hi[1]; y++)
+                for (int x = lo[0]; x <= hi[0]; x++) {
+                    uint32_t *head = &heads[(z * dim[1] + y) * dim[0] + x];
+                    sc->g_run[gused] = r, sc->g_next[gused] = *head, *head = gused++;
+                }
     }
     *out_monotonic = mono;
     return max_layer + 1;

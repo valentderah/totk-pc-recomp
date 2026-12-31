@@ -151,6 +151,21 @@ class LanguageTest(unittest.TestCase):
             with mock.patch.object(rl, 'windows_ui_language', return_value='de'):
                 self.assertEqual(rl.game_language(dest), 'auto')
 
+    def test_update_uses_recorded_language_for_unknown_ini_code(self):
+        args = SimpleNamespace(base=None, update=None, keys=None, firmware=None, dlss=False, fsr=False)
+        with tempfile.TemporaryDirectory() as d:
+            dest = Path(d)
+            state = {'lang': 'fr'}
+            (dest / 'totk-install.json').write_text(json.dumps(state))
+            path = dest / 'totk.ini'
+            path.write_text('lang = pt_BR\n')
+            command = rl.setup_command(args, dest.parent, dest)
+            self.assertNotIn('--lang', command)
+            ctx = SimpleNamespace(mode='update', dest=dest, state=state, options=SimpleNamespace(lang=None))
+            self.assertEqual(steps.requested_lang(ctx), 'fr')
+            path.write_text('locale = fr-CA\n')
+            self.assertEqual(rl.game_language(dest), 'auto')
+
     def test_unpicked_files_stay_off_the_command(self):
         args = SimpleNamespace(base=None, update=None, keys='k', firmware=None, dlss=False, fsr=True)
         with tempfile.TemporaryDirectory() as d, mock.patch.object(rl, 'game_language', return_value=None):

@@ -53,6 +53,9 @@ KIT = 'build-kit'   # the build kit's folder in the install folder
 # and THIRD_PARTY_NOTICES.md go along with the binaries they cover.
 KIT_ITEMS = ('python', 'llvm', 'runtime', 'bin', 'recomp', 'tools', 'data', 'installer', 'licenses',
              'THIRD_PARTY_NOTICES.md', 'totk.ini.example', 'VERSION')
+# Top-level entries that ship in a Windows release folder (tools/make_release.py): the build kit items plus the setup
+# launcher and RecompLauncher files. Check.run accepts these when installing into the release folder itself (#723).
+RELEASE_ITEMS = KIT_ITEMS + ('TotK-Setup.exe', 'recomplauncher.json', 'recomplauncher.cmd')
 # The temp folder inside the install folder, for a layout that names none (every release); the check step does not
 # count it when it requires an empty install folder. Linux keeps the name its installs already use.
 TEMP_IN_DEST = Path('build-cache', 'work') if WIN else Path('.setup-temp')

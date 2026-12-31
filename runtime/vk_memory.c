@@ -40,6 +40,7 @@ typedef struct { uint64_t lo, hi; } FlushRange;
 #define MASK_SLOTS 4                   // change-mask slots of a mirrored pool (PoolRec.kbuf)
 
 typedef struct PoolRec {
+    uint64_t id;                       // unique nonzero id assigned at vk_pool_init
     const pool_t *key;
     int kind;
     uint32_t flags;
@@ -120,6 +121,7 @@ static PlatMutex pool_lock = PLAT_MUTEX_INIT;
 // Bumped under pool_lock (exclusive) by every change to the index or a page table: vk_mem_resolve's per-thread hits
 // stay valid while it is unchanged.
 static uint64_t pool_gen = 1;
+static uint64_t next_pool_id;
 // TOTK_DRAWPLAN_CHECK=1 (vk_exec_draw.c drawplan_check): counts of vk_mem_resolve over the run.
 static int rc_check_on(void) {
     static int on = -1;
@@ -345,6 +347,16 @@ static void sp_drop_buf_and_free(VkBuffer buf, uint32_t *spages, uint32_t ngran)
 
 int vk_mem_sparse_pending(void) { return __atomic_load_n(&sp_pending, __ATOMIC_ACQUIRE); }
 
+// mirror_touch appends binds in touch order, so one buffer's pages can be interleaved with another
+// buffer's. Sort by buffer (then offset) so the flush's consecutive-run grouping below emits one
+// VkSparseBufferMemoryBindInfo per buffer. Compare integer keys since handles can be opaque pointers.
+static int sp_bind_cmp(const void *a, const void *b) {
+    const SparseBind *x = a, *y = b;
+    if (x->buf != y->buf) return (uint64_t)x->buf < (uint64_t)y->buf ? -1 : 1;
+    if (x->off != y->off) return x->off < y->off ? -1 : 1;
+    return 0;
+}
+
 int vk_mem_sparse_flush(VkSemaphore *out_sem, uint64_t *out_val) {
     if (!vk_mem_sparse_pending()) return 0;
     VkCtx *c = vk_ctx();
@@ -371,6 +383,7 @@ int vk_mem_sparse_flush(VkSemaphore *out_sem, uint64_t *out_val) {
     __atomic_store_n(&sp_pending, 0, __ATOMIC_RELEASE);
     plat_mutex_unlock(&sparse_lock);
 
+    if (n > 1) qsort(list, (size_t)n, sizeof *list, sp_bind_cmp);
     VkSparseMemoryBind *mb = calloc((size_t)n, sizeof *mb);
     VkSparseBufferMemoryBindInfo *bi = calloc((size_t)n, sizeof *bi);
     if (!mb || !bi) rt_fatal("vk: out of memory (sparse bind info)");
@@ -458,6 +471,7 @@ int vk_pool_init(pool_t *p) {
     if (!p->size) return 1;
     PoolRec *r = calloc(1, sizeof *r);
     if (!r) rt_fatal("vk: out of memory for a pool record");
+    r->id = __atomic_add_fetch(&next_pool_id, 1, __ATOMIC_RELAXED);
     r->key = p;
     r->flags = p->flags;
     r->lo = (uintptr_t)p->mem;
@@ -923,10 +937,6 @@ static int resolve_locked(uint64_t addr, uint64_t size, VkMemSpan *out, int fill
 
 uint64_t vk_mem_gen(void) {
     return __atomic_load_n(&pool_gen, __ATOMIC_ACQUIRE) + __atomic_load_n(&mirror_gen, __ATOMIC_ACQUIRE);
-}
-
-uint64_t vk_mem_pool_gen(void) {
-    return __atomic_load_n(&pool_gen, __ATOMIC_ACQUIRE);
 }
 
 int vk_mem_class_of(uint64_t addr) {
@@ -3548,11 +3558,12 @@ uint32_t vk_mem_geometry_source(void *pool, VkBuffer buf, uint64_t off, uint64_t
 
 // Host-readable geometry source for feedback_split: allows POOL_IMPORT in mirror, import, and non-shadowed shadow modes,
 // while rejecting POOL_PHYS, POOL_VIRT, shadowed pools, and any pool written back or written by the GPU.
-int vk_mem_host_source(void *pool, uint64_t addr, uint64_t size) {
+// Returns the pool's unique nonzero id, or 0 if not eligible.
+uint64_t vk_mem_host_source(void *pool, uint64_t addr, uint64_t size) {
     const PoolRec *r = pool;
     return r && r->kind == POOL_IMPORT && !r->smap && !r->wb_sub &&
            !__atomic_load_n(&r->gpu_written, __ATOMIC_RELAXED) &&
-           addr >= r->import_lo && addr < r->import_hi && size <= r->import_hi - addr;
+           addr >= r->import_lo && addr < r->import_hi && size <= r->import_hi - addr ? r->id : 0;
 }
 
 void vk_mem_pick(VkMemSpan *sp, uint64_t n) {
@@ -4009,7 +4020,7 @@ static void gpu_writes(const PoolRec *r, uint64_t off, uint64_t size) {
 static void gpu_wrote(const VkMemSpan *sp, uint64_t size, int shader) {
     PoolRec *r = sp->pool;
     if (r && size) {
-        if (vk_ctx()->feedback_bounds) __atomic_store_n(&r->gpu_written, 1, __ATOMIC_RELAXED);
+        if (!__atomic_load_n(&r->gpu_written, __ATOMIC_RELAXED)) __atomic_store_n(&r->gpu_written, 1, __ATOMIC_RELAXED);
         gpu_writes(r, sp->offset, size);
     }
     if (!r || !size) return;
@@ -5107,6 +5118,13 @@ static void free_staging(VkCtx *c, Batch *b) {
     b->nstg = 0;
 }
 
+static void upload_check(VkResult r, const char *operation) {
+    if (r != VK_SUCCESS) {
+        vk_device_fault_report(r);
+        rt_fatal("vk: upload %s failed (%d)", operation, (int)r);
+    }
+}
+
 // Batches complete in submission order (one queue): retire from the front while their fences are signalled.
 static void retire(VkCtx *c, int wait_all) {
     int k = 0;
@@ -5114,9 +5132,14 @@ static void retire(VkCtx *c, int wait_all) {
         Batch *b = &inflight[k];
         if (wait_all) {
             uint64_t p0 = perf_begin();
-            vkWaitForFences(c->device, 1, &b->fence, VK_TRUE, UINT64_MAX);
+            VkResult r = vkWaitForFences(c->device, 1, &b->fence, VK_TRUE, UINT64_MAX);
             perf_end(PERF_FENCE, p0);
-        } else if (vkGetFenceStatus(c->device, b->fence) != VK_SUCCESS) break;
+            upload_check(r, "fence wait");
+        } else {
+            VkResult r = vkGetFenceStatus(c->device, b->fence);
+            if (r == VK_NOT_READY) break;
+            upload_check(r, "fence status");
+        }
         free_staging(c, b);
         done_seq = b->seq;
         if (nspare == cap_spare) grow((void **)&spare, &cap_spare, sizeof *spare);
@@ -5145,7 +5168,7 @@ static void dead_destroy(VkCtx *c, const Dead *d, uint64_t tl) {
 static void collect_locked(VkCtx *c) {
     retire(c, 0);
     uint64_t tl = 0;
-    if (c->timeline) vkGetSemaphoreCounterValue(c->device, c->timeline, &tl);
+    if (c->timeline) upload_check(vkGetSemaphoreCounterValue(c->device, c->timeline, &tl), "timeline query");
     int k = 0;
     for (int i = 0; i < ndead; i++) {
         Dead *d = &dead[i];
@@ -5153,13 +5176,6 @@ static void collect_locked(VkCtx *c) {
         dead_destroy(c, d, tl);
     }
     ndead = k;
-}
-
-static void upload_check(VkResult r, const char *operation) {
-    if (r != VK_SUCCESS) {
-        vk_device_fault_report(r);
-        rt_fatal("vk: upload %s failed (%d)", operation, (int)r);
-    }
 }
 
 VkCommandBuffer vk_upload_begin(void) {
@@ -5679,7 +5695,7 @@ int vk_mem_reap(int max) {
     plat_rmutex_lock(&cmd_lock);
     retire(c, 0);
     uint64_t tl = 0;
-    if (c->timeline) vkGetSemaphoreCounterValue(c->device, c->timeline, &tl);
+    if (c->timeline) upload_check(vkGetSemaphoreCounterValue(c->device, c->timeline, &tl), "timeline query");
     if (reap_cap < max) {
         Dead *n = realloc(reap_buf, sizeof *n * (size_t)max);
         if (!n) rt_fatal("vk: out of memory (deferred frees)");
@@ -5729,8 +5745,9 @@ void vk_mem_shutdown(void) {
     if (!c) return;
     vk_upload_flush(1);
     vk_queue_lock();
-    vkDeviceWaitIdle(c->device);
+    VkResult idle = vkDeviceWaitIdle(c->device);
     vk_queue_unlock();
+    upload_check(idle, "shutdown wait");
     merge_release(c);
     vk_texture_shutdown();
     plat_mutex_lock(&reap_lock);   // no completion-thread destroy in flight from here on (vk_mem_reap)

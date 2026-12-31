@@ -71,6 +71,7 @@ typedef struct {
     int amd_prop;                      // AMD's own driver (VK_DRIVER_ID_AMD_PROPRIETARY: Windows), any branch
     int mesa;                          // a Mesa driver the game runs on: RADV, ANV or NVK
     int anv_discrete;                  // Mesa's Intel driver (ANV, Linux) on a discrete GPU (Arc)
+    int anv_preempt_bug;               // Mesa ANV iGPU before 26.2.8 / 26.3.2 (Gfx11 3DPRIMITIVE preemption fix)
     int intel_igpu_win;                // Intel's Windows driver on an integrated GPU (UHD, Iris Xe, Core Ultra graphics)
     int qualcomm_win;                  // Qualcomm's proprietary Windows driver (Adreno)
     int demote;                        // shaderDemoteToHelperInvocation enabled: modules may use OpDemoteToHelperInvocation
@@ -80,7 +81,7 @@ typedef struct {
     VkDeviceSize fill_limit;           // nonzero: vkCmdFillBuffer writes only below this buffer offset (vk_cmd_fill)
 } VkCaps;
 extern VkCaps vk_caps;
-void vk_caps_driver(VkPhysicalDevice p);             // first, before choosing device extensions: vk_caps.amd, amd_sc, amd_prop, mesa, anv_discrete, intel_igpu_win, qualcomm_win, fill_limit
+void vk_caps_driver(VkPhysicalDevice p);             // first, before choosing device extensions: vk_caps.amd, amd_sc, amd_prop, mesa, anv_discrete, anv_preempt_bug, intel_igpu_win, qualcomm_win, fill_limit
 // vkCmdFillBuffer of [off, off + size) of b (size a multiple of 4, never VK_WHOLE_SIZE) that keeps to vk_caps.fill_limit:
 // the part at or past it is filled by copies from a buffer holding the value (vk_memory.c). Every runtime fill goes
 // through it; the FidelityFX SDK's own clears (vk_fsr3.cpp) are of its small resources.
@@ -123,8 +124,9 @@ void vk_crumbs_report(void);         // logs the two codes and what they name
 // VK_AMD_buffer_marker the GPU writes the number of the last mark it started (TOP_OF_PIPE, before vkCmdBeginRendering
 // or the dispatch) and of the last it finished (BOTTOM_OF_PIPE, after vkCmdEndRendering or the dispatch) into the
 // breadcrumb buffer; with VK_NV_device_diagnostic_checkpoints the same two points are checkpoints, read with
-// vkGetQueueCheckpointData(2)NV after the loss. TOTK_PASS_CRUMBS: unset, AMD buffer marks only; 1, also NVIDIA
-// checkpoints (the extension is enabled at device creation); 0, none.
+// vkGetQueueCheckpointData(2)NV after the loss. Without a marker on the driver the ring is filled host-side only and
+// the loss report names the last fully recorded pass. TOTK_PASS_CRUMBS: unset, AMD buffer marks, host-side recording
+// elsewhere; 1, also NVIDIA checkpoints (the extension is enabled at device creation); 0, none.
 #define VK_PASS_MARKS 4096   // power of two
 enum { VK_MARK_PASS = 1, VK_MARK_DISPATCH };
 typedef struct {
@@ -143,7 +145,8 @@ extern int vk_pass_marks_on;
 // vk_device.c create_device, before vkCreateDevice: 1 when TOTK_PASS_CRUMBS asks for NVIDIA checkpoints.
 int vk_pass_marks_want_nv(void);
 // The next mark: records its start into cb (through the recorder thread when it owns cb) and returns its ring record,
-// id, kind and fence set, for the caller to fill. NULL when pass marks are off. Replay thread only.
+// id, kind and fence set, for the caller to fill. NULL when pass marks are off. Without a GPU marker on the driver
+// the record is filled host-side only and cb gets no commands. Replay thread only.
 VkPassMark *vk_pass_mark_begin(VkCommandBuffer cb, int kind, uint64_t fence);
 void vk_pass_mark_end(VkCommandBuffer cb, const VkPassMark *m);   // records the end of mark m into cb
 // The recorder thread's side of both (vk_rec.c): the marker and checkpoint commands themselves.
@@ -510,8 +513,6 @@ int vk_mem_resolve_memo(uint64_t addr, uint64_t size, VkMemSpan *out, VkResolveM
 // Changes whenever vk_mem_resolve plus VK_MEM_USE may give another span for an address: a pool added, finalized or
 // mapped, a mirror created, refused or forgotten, a submission started.
 uint64_t vk_mem_gen(void);
-// Changes only when a pool is added, finalized or mapped (guest memory layout; does not bump per submission).
-uint64_t vk_mem_pool_gen(void);
 // Page write generations over guest memory (mem_written_pages plus vk_guest_written). Returns 1 when a page of the
 // range was written after generation `since`, 0 when not, -1 when the range is not write-watched (treat as written);
 // *now is the generation to pass next time.
@@ -606,9 +607,9 @@ int vk_mem_span_live(const VkMemSpan *sp);
 // The mirror submission serial of a synced mirror over a CPU-written vertex or index range; 0 when its bytes cannot be
 // trusted (vk_memory.c vk_mem_geometry_source).
 uint32_t vk_mem_geometry_source(void *pool, VkBuffer buf, uint64_t off, uint64_t addr, uint64_t size);
-// 1 when [addr, addr + size) lies in a CPU-imported pool without shadow storage, write-back or recorded GPU writes,
-// so host reads plus write-watch track the bytes the GPU sees (vk_memory.c vk_mem_host_source).
-int vk_mem_host_source(void *pool, uint64_t addr, uint64_t size);
+// Returns the pool's unique nonzero id when [addr, addr + size) lies in a CPU-imported pool without shadow storage,
+// write-back or recorded GPU writes, so host reads plus write-watch track the bytes the GPU sees (vk_memory.c vk_mem_host_source).
+uint64_t vk_mem_host_source(void *pool, uint64_t addr, uint64_t size);
 // vk_sync.c, when it starts recording the submission that will signal ctx->timeline with this value: objects destroyed
 // from then on are freed once the timeline reaches it.
 void vk_mem_note_fence(uint64_t timeline_value);

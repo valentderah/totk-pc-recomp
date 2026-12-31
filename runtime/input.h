@@ -98,6 +98,12 @@ int input_menu_gate(int *held, int menu_open, uint64_t *buttons, int32_t sticks[
 int input_overlay_gate(int *held, uint64_t *buttons);   // L3+R3: 1 in the poll both go down
 // Optional overlay shortcut: off passes clicks through; after re-enabling, first release any held click.
 int input_overlay_pad_gate(int enabled, int *held, uint64_t *buttons);
+// Generic latched gamepad combo edge detector: mask 0 disables and waits for release on re-enable.
+int input_pad_combo_gate(uint32_t mask, int *held, uint32_t raw);
+// Live host shortcut keys (comma-separated key names, "none" disables) and Esc-to-open-menu toggle.
+int input_menu_key_match(int key);
+int input_menu_esc_enabled(void);
+int input_perf_overlay_key_match(int key);
 // A gamepad combo setting: buttons by position joined with '+' (guide+south: Home and the bottom face button, the
 // pad: names of the bind_ lines plus guide or home). Bit p is PAD_* p, bit PAD_COUNT the Home button; 0 for an empty
 // value or one with a name that is no button, which logs a line naming env.
@@ -110,9 +116,13 @@ int input_pad_layout(void);
 // or rebind), and optional test override (-1 clears). Callable from any thread.
 int input_pad_kind_now(char *name, size_t cap);
 int input_prompts_active_style(void);
+// The kind of pad the live prompts name (PAD_FAMILY_*, pad_family.h): the open gamepad's, Xbox without one. The Steam
+// Deck and the Steam Controller show PROMPTS_XBOX's face letters with names of their own for the rest.
+int input_prompts_pad_family(void);
 int input_prompts_pad_layout(void);
 uint32_t input_prompts_generation(void);
-void input_prompts_force_style(int style);
+// style: PROMPTS_* to keep, -1 clears; family: PAD_FAMILY_* to keep with it, -1 the open gamepad's.
+void input_prompts_force_style(int style, int family);
 
 // Free camera (freecam.c). input.c steps it with TOTK_FREECAM_PAD and, while it moves, hands it the gamepad and gives
 // the game none: sticks -1..1 with up +y after the dead zone, triggers 0..1; each L or R press is one speed click.
