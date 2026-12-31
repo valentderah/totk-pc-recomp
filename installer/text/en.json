@@ -10,8 +10,8 @@
  "step.shapes": "Laying out the game screens for your displays",
  "step.dlss": "Downloading NVIDIA DLSS",
  "step.fsr": "Downloading AMD FSR 4",
+ "step.renhdrum": "Downloading RenHDrum HD Rumble",
  "step.cleanup": "Cleaning up",
-
  "phase.check.host": "Checking the processor and the graphics card",
  "phase.check.verify": "Checking the files already installed",
  "phase.check.verify_romfs": "Checking the installed game data",
@@ -42,15 +42,14 @@
  "phase.shapes.layouts": "Writing the screen layouts and button prompts for each display shape",
  "phase.dlss.download": "Downloading nvngx_dlss.dll from NVIDIA's DLSS SDK",
  "phase.fsr.download": "Downloading the FSR 4 libraries from AMD's FSR SDK",
+ "phase.renhdrum.download": "Downloading RenHDrum 0.9.1 from GitHub",
  "phase.cleanup.ini": "Writing totk.ini",
  "phase.cleanup.temp": "Removing temporary files",
-
  "cli.usage": "Invalid command line: {detail}",
  "internal": "Unexpected error ({exception}): {detail}",
  "state.unreadable": "{path} cannot be read. Choose another folder or delete that file.",
  "state.newer_format": "{path} was written by a newer installer. Use that installer or another folder.",
  "state.output_changed": "Installed files of step '{step}' changed since they were made; that step runs again.",
-
  "check.release_incomplete": "The installer folder is incomplete; missing: {paths}. Unpack the release again.",
  "check.dest_not_folder": "The install location {path} is a file, not a folder.",
  "check.dest_not_empty": "The install folder {path} is not empty and holds no earlier installation. Choose an empty folder.",
@@ -94,7 +93,6 @@
  "check.firmware_missing": "The firmware folder {path} does not exist. Choose the firmware's Contents/registered folder.",
  "check.firmware_empty": "The firmware folder {path} holds no NCA files. Choose the firmware's Contents/registered folder.",
  "check.fonts_keys_needed": "The shared fonts for this language are not installed yet; choose prod.keys so the setup can extract them from the firmware.",
-
  "extract.exefs_mismatch": "The extracted game code does not match version {version} ({modules}).",
  "extract.romfs_merge_failed": "Applying the update to the game data failed: {detail}. Details: {log}",
  "extract.romfs_mismatch": "The extracted game data does not match version {version} (size {size}, checksum {sha256}...).",
@@ -115,7 +113,6 @@
  "cleanup.romfs_unreadable": "The game data in {path} is missing or cannot be read after the install. Restart Windows, then run the installer again on the same folder: it extracts the game data again and keeps the rest.",
  "prepare.pack_failed": "Packing the shader cache failed (exit code {code}). Details: {log}",
  "cleanup.ini_failed": "totk.ini cannot be written: {detail}",
-
  "warn.lang_needs_fonts": "Text in {lang} needs the Switch system fonts, and none were given. The game will not start in this language until they are added. Choose the firmware folder (Contents/registered), or see \"Switch system fonts\" in docs/installer.md.",
  "warn.npdm_differs": "main.npdm differs from the reference {version} dump; only the code modules are used.",
  "warn.cheats_skipped": "The cheats of the mods folder that change the game's code could not be built; the game installs without them. Details: {log}",
@@ -128,9 +125,9 @@
  "warn.dlss_download_failed": "NVIDIA DLSS could not be downloaded from {url}: {detail}. The game runs without it; the next setup run tries again.",
  "warn.fsr_kept": "An FSR library is already in the install folder ({path}); the setup keeps the libraries there.",
  "warn.fsr_download_failed": "AMD FSR 4 could not be downloaded from {url}: {detail}. The game runs without it; the next setup run tries again.",
-
+ "warn.renhdrum_kept": "A RenHDrum library is already in the install folder ({path}); the setup keeps it.",
+ "warn.renhdrum_download_failed": "RenHDrum 0.9.1 could not be downloaded from {url}: {detail}. The game runs with standard rumble without it; the next setup run tries again.",
  "ui.dark_mode": "Dark mode",
-
  "ui.title": "TotK Setup",
  "ui.rebuild_title": "Rebuilding the game for your mods",
  "ui.start_game": "Start the game",
@@ -157,6 +154,8 @@
  "ui.shortcut_warning": "Setup completed, but some shortcuts could not be created.",
  "ui.fsr": "Download AMD FSR 4 (AMD's FSR SDK libraries) for AMD Radeon graphics cards",
  "ui.fsr_help": "From AMD's FSR SDK on GitHub, under AMD's FSR SDK license (github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK). It makes the AMD FSR 4 choice of the 3D scene upscaler work on the Radeon cards AMD's libraries offer FSR 4 for; without it that choice does nothing. Ticked at start when the computer has an AMD graphics card.",
+ "ui.renhdrum": "Download RenHDrum 0.9.1 ({file}) for HD Rumble",
+ "ui.renhdrum_help": "From RenHDrum on GitHub, pinned to v0.9.1 under the MIT / Apache-2.0 license (github.com/trzz1214/RenHDrum). Enables native HD Rumble on Switch Pro, DualSense HD Haptics, Xbox, and DualShock 4 controllers; without it the game uses standard rumble.",
  "ui.compressed_help": "Compressed NSZ and XCZ files work as they are: the setup unpacks them by itself (until the game data is extracted, that needs as much free space as the unpacked files take).",
  "ui.section_files": "Game files",
  "ui.section_install": "Install",
@@ -216,10 +215,8 @@
  "param.input.base": "base game",
  "param.input.update": "update",
  "param.input.keys": "keys",
-
  "launcher.title": "TotK Setup",
  "launcher.python_missing": "The setup files are incomplete: the python folder next to TotK-Setup.exe is missing. Unpack the whole archive again and start TotK-Setup.exe from the unpacked folder.",
-
  "lang.ja": "Japanese",
  "lang.auto": "Automatic",
  "lang.en-US": "English (US)",

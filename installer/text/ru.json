@@ -10,8 +10,8 @@
  "step.shapes": "Раскладка экранов игры под ваши мониторы",
  "step.dlss": "Загрузка NVIDIA DLSS",
  "step.fsr": "Загрузка AMD FSR 4",
+ "step.renhdrum": "Загрузка RenHDrum HD Rumble",
  "step.cleanup": "Уборка",
-
  "phase.check.host": "Проверка процессора и видеокарты",
  "phase.check.verify": "Проверка уже установленных файлов",
  "phase.check.verify_romfs": "Проверка установленных данных игры",
@@ -42,15 +42,14 @@
  "phase.shapes.layouts": "Запись раскладок экрана и кнопок для каждой формы монитора",
  "phase.dlss.download": "Загрузка nvngx_dlss.dll из DLSS SDK от NVIDIA",
  "phase.fsr.download": "Загрузка библиотек FSR 4 из FSR SDK от AMD",
+ "phase.renhdrum.download": "Загрузка RenHDrum 0.9.1 с GitHub",
  "phase.cleanup.ini": "Запись totk.ini",
  "phase.cleanup.temp": "Удаление временных файлов",
-
  "cli.usage": "Неверные параметры командной строки: {detail}",
  "internal": "Непредвиденная ошибка ({exception}): {detail}",
  "state.unreadable": "Не удаётся прочитать {path}. Выберите другую папку или удалите этот файл.",
  "state.newer_format": "Файл {path} создан более новой версией установки. Используйте её или выберите другую папку.",
  "state.output_changed": "Установленные файлы шага «{step}» изменились после создания; этот шаг выполнится заново.",
-
  "check.release_incomplete": "Папка установки неполная, не хватает: {paths}. Распакуйте архив заново.",
  "check.dest_not_folder": "Место установки {path} — это файл, а не папка.",
  "check.dest_not_empty": "Папка установки {path} не пуста и не содержит прежней установки. Выберите пустую папку.",
@@ -94,7 +93,6 @@
  "check.firmware_missing": "Папки прошивки {path} нет. Выберите папку Contents/registered прошивки.",
  "check.firmware_empty": "В папке прошивки {path} нет файлов NCA. Выберите папку Contents/registered прошивки.",
  "check.fonts_keys_needed": "Общие шрифты для этого языка ещё не установлены; выберите prod.keys, чтобы установка извлекла их из прошивки.",
-
  "extract.exefs_mismatch": "Распакованный код игры не соответствует версии {version} ({modules}).",
  "extract.romfs_merge_failed": "Не удалось применить обновление к данным игры: {detail}. Подробности: {log}",
  "extract.romfs_mismatch": "Распакованные данные игры не соответствуют версии {version} (размер {size}, контрольная сумма {sha256}...).",
@@ -115,7 +113,6 @@
  "cleanup.romfs_unreadable": "Данные игры в {path} пропали или не читаются после установки. Перезагрузите Windows и запустите установщик снова на ту же папку: он заново распакует данные игры, остальное сохранится.",
  "prepare.pack_failed": "Не удалось упаковать кэш шейдеров (код выхода {code}). Подробности: {log}",
  "cleanup.ini_failed": "Не удаётся записать totk.ini: {detail}",
-
  "warn.lang_needs_fonts": "Для языка «{lang}» нужны системные шрифты Switch, а они не указаны. Игра не запустится на этом языке, пока их не добавят. Выберите папку прошивки (Contents/registered) или см. раздел «Switch system fonts» в docs/installer.md.",
  "warn.npdm_differs": "main.npdm отличается от эталонного дампа {version}; используются только модули с кодом.",
  "warn.cheats_skipped": "Не удалось собрать читы из папки модов, меняющие код игры; игра установится без них. Подробности: {log}",
@@ -128,9 +125,9 @@
  "warn.dlss_download_failed": "Не удалось загрузить NVIDIA DLSS с {url}: {detail}. Игра работает и без него; при следующем запуске установка попробует снова.",
  "warn.fsr_kept": "В папке установки уже есть библиотека FSR ({path}); установка оставляет имеющиеся библиотеки.",
  "warn.fsr_download_failed": "Не удалось загрузить AMD FSR 4 с {url}: {detail}. Игра работает и без него; при следующем запуске установка попробует снова.",
-
+ "warn.renhdrum_kept": "Библиотека RenHDrum уже находится в папке установки ({path}); установщик сохраняет её.",
+ "warn.renhdrum_download_failed": "Не удалось загрузить RenHDrum 0.9.1 с {url}: {detail}. Игра работает со стандартной вибрацией; при следующем запуске попытка повторится.",
  "ui.dark_mode": "Тёмная тема",
-
  "ui.title": "Установка TotK",
  "ui.rebuild_title": "Пересборка игры под ваши моды",
  "ui.start_game": "Запустить игру",
@@ -157,6 +154,8 @@
  "ui.shortcut_warning": "Установка завершена, но не все ярлыки удалось создать.",
  "ui.fsr": "Загрузить AMD FSR 4 (библиотеки FSR SDK от AMD) для видеокарт AMD Radeon",
  "ui.fsr_help": "Из FSR SDK от AMD на GitHub, по лицензии AMD FSR SDK (github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK). С ними работает вариант AMD FSR 4 в апскейлере 3D-сцены на тех видеокартах Radeon, для которых библиотеки AMD предлагают FSR 4; без них этот выбор ничего не делает. Отмечено по умолчанию, если в компьютере есть видеокарта AMD.",
+ "ui.renhdrum": "Загрузить RenHDrum 0.9.1 ({file}) для HD Rumble",
+ "ui.renhdrum_help": "Из репозитория RenHDrum на GitHub, версия v0.9.1 под лицензией MIT / Apache-2.0 (github.com/trzz1214/RenHDrum). Включает нативный HD Rumble для Switch Pro, DualSense, Xbox и DualShock 4; без неё используется обычная вибрация.",
  "ui.compressed_help": "Сжатые файлы NSZ и XCZ подходят как есть: установка сама их распакует (для этого, пока извлекаются данные игры, нужно столько свободного места, сколько занимают распакованные файлы).",
  "ui.section_files": "Файлы игры",
  "ui.section_install": "Установка",
@@ -216,10 +215,8 @@
  "param.input.base": "базовая игра",
  "param.input.update": "обновление",
  "param.input.keys": "ключи",
-
  "launcher.title": "Установка TotK",
  "launcher.python_missing": "Файлы установки неполные: рядом с TotK-Setup.exe нет папки python. Распакуйте архив целиком заново и запустите TotK-Setup.exe из распакованной папки.",
-
  "lang.ja": "Японский",
  "lang.auto": "Автоматически",
  "lang.en-US": "Английский (США)",

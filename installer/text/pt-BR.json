@@ -10,8 +10,8 @@
  "step.shapes": "Ajustando as telas do jogo aos seus monitores",
  "step.dlss": "Baixando o NVIDIA DLSS",
  "step.fsr": "Baixando o AMD FSR 4",
+ "step.renhdrum": "Baixando RenHDrum HD Rumble",
  "step.cleanup": "Finalizando",
-
  "phase.check.host": "Verificando o processador e a placa de vídeo",
  "phase.check.verify": "Verificando os arquivos já instalados",
  "phase.check.verify_romfs": "Verificando os dados do jogo instalados",
@@ -42,15 +42,14 @@
  "phase.shapes.layouts": "Gravando os layouts de tela e os botões para cada formato de monitor",
  "phase.dlss.download": "Baixando o nvngx_dlss.dll do DLSS SDK da NVIDIA",
  "phase.fsr.download": "Baixando as bibliotecas do FSR 4 do FSR SDK da AMD",
+ "phase.renhdrum.download": "Baixando RenHDrum 0.9.1 do GitHub",
  "phase.cleanup.ini": "Gravando o totk.ini",
  "phase.cleanup.temp": "Removendo os arquivos temporários",
-
  "cli.usage": "Linha de comando inválida: {detail}",
  "internal": "Erro inesperado ({exception}): {detail}",
  "state.unreadable": "Não foi possível ler {path}. Escolha outra pasta ou apague esse arquivo.",
  "state.newer_format": "{path} foi gravado por um instalador mais novo. Use esse instalador ou outra pasta.",
  "state.output_changed": "Os arquivos instalados da etapa '{step}' mudaram desde que foram criados; essa etapa será executada de novo.",
-
  "check.release_incomplete": "A pasta do instalador está incompleta; faltam: {paths}. Extraia o pacote de novo.",
  "check.dest_not_folder": "O local de instalação {path} é um arquivo, não uma pasta.",
  "check.dest_not_empty": "A pasta de instalação {path} não está vazia e não tem uma instalação anterior. Escolha uma pasta vazia.",
@@ -94,7 +93,6 @@
  "check.firmware_missing": "A pasta de firmware {path} não existe. Escolha a pasta Contents/registered do firmware.",
  "check.firmware_empty": "A pasta de firmware {path} não contém arquivos NCA. Escolha a pasta Contents/registered do firmware.",
  "check.fonts_keys_needed": "As fontes compartilhadas deste idioma ainda não estão instaladas; escolha o prod.keys para que a instalação possa extraí-las do firmware.",
-
  "extract.exefs_mismatch": "O código do jogo extraído não corresponde à versão {version} ({modules}).",
  "extract.romfs_merge_failed": "Falha ao aplicar a atualização aos dados do jogo: {detail}. Detalhes: {log}",
  "extract.romfs_mismatch": "Os dados do jogo extraídos não correspondem à versão {version} (tamanho {size}, checksum {sha256}...).",
@@ -115,7 +113,6 @@
  "cleanup.romfs_unreadable": "Os dados do jogo em {path} estão faltando ou não podem ser lidos depois da instalação. Reinicie o Windows e execute o instalador de novo na mesma pasta: ele extrai os dados do jogo outra vez e mantém o resto.",
  "prepare.pack_failed": "Falha ao juntar o cache de shaders (código de saída {code}). Detalhes: {log}",
  "cleanup.ini_failed": "Não foi possível gravar o totk.ini: {detail}",
-
  "warn.lang_needs_fonts": "Textos em {lang} precisam das fontes de sistema do Switch, e nenhuma foi informada. O jogo não inicia neste idioma até que sejam adicionadas. Escolha a pasta do firmware (Contents/registered) ou veja \"Switch system fonts\" em docs/installer.md.",
  "warn.cheats_skipped": "Não foi possível compilar os cheats da pasta de mods que alteram o código do jogo; o jogo é instalado sem eles. Detalhes: {log}",
  "warn.exefs_skipped": "Não foi possível compilar os patches ExeFS dos mods (.ips, .pchtxt); o jogo é instalado sem eles. Detalhes: {log}",
@@ -128,9 +125,9 @@
  "warn.dlss_download_failed": "Não foi possível baixar o NVIDIA DLSS de {url}: {detail}. O jogo funciona sem ele; a próxima execução da instalação tenta de novo.",
  "warn.fsr_kept": "Já existe uma biblioteca FSR na pasta de instalação ({path}); a instalação mantém as bibliotecas que estão lá.",
  "warn.fsr_download_failed": "Não foi possível baixar o AMD FSR 4 de {url}: {detail}. O jogo funciona sem ele; a próxima execução da instalação tenta de novo.",
-
+ "warn.renhdrum_kept": "Já existe uma biblioteca RenHDrum na pasta de instalação ({path}); a instalação a mantém.",
+ "warn.renhdrum_download_failed": "Não foi possível baixar o RenHDrum 0.9.1 de {url}: {detail}. O jogo funciona com vibração padrão sem ele; a próxima execução tenta novamente.",
  "ui.dark_mode": "Modo escuro",
-
  "ui.title": "Instalação do TotK",
  "ui.rebuild_title": "Recompilando o jogo para os seus mods",
  "ui.start_game": "Iniciar o jogo",
@@ -157,6 +154,8 @@
  "ui.shortcut_warning": "A instalação foi concluída, mas não foi possível criar todos os atalhos.",
  "ui.fsr": "Baixar o AMD FSR 4 (bibliotecas do FSR SDK da AMD) para placas de vídeo AMD Radeon",
  "ui.fsr_help": "Do FSR SDK da AMD no GitHub, sob a licença do AMD FSR SDK (github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK). Elas fazem a opção AMD FSR 4 do upscaler da cena 3D funcionar nas placas Radeon para as quais as bibliotecas da AMD oferecem o FSR 4; sem elas essa opção não faz nada. Vem marcada quando o computador tem uma placa de vídeo AMD.",
+ "ui.renhdrum": "Baixar RenHDrum 0.9.1 ({file}) para Vibração HD",
+ "ui.renhdrum_help": "Do RenHDrum no GitHub, fixado na v0.9.1 sob a licença MIT / Apache-2.0 (github.com/trzz1214/RenHDrum). Ativa HD Rumble nativo em controles Switch Pro, DualSense, Xbox e DualShock 4; sem ele o jogo usa vibração padrão.",
  "ui.compressed_help": "Arquivos compactados NSZ e XCZ funcionam do jeito que estão: a instalação os descompacta sozinha (para isso, até os dados do jogo serem extraídos, ela precisa de tanto espaço livre quanto ocupam os arquivos descompactados).",
  "ui.section_files": "Arquivos do jogo",
  "ui.section_install": "Instalação",
@@ -216,10 +215,8 @@
  "param.input.base": "jogo base",
  "param.input.update": "atualização",
  "param.input.keys": "chaves",
-
  "launcher.title": "Instalação do TotK",
  "launcher.python_missing": "Os arquivos de instalação estão incompletos: a pasta python ao lado do TotK-Setup.exe não existe. Extraia o arquivo compactado inteiro de novo e abra o TotK-Setup.exe a partir da pasta extraída.",
-
  "lang.ja": "Japonês",
  "lang.auto": "Automático",
  "lang.en-US": "Inglês (EUA)",

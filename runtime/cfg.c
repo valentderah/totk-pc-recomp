@@ -230,6 +230,38 @@ static const char *const known[] = {
     "HDR_HUE",
     "HDR_PEAK_NITS",
     "HDR_UI_NITS",
+    "HD_RUMBLE",
+    "HD_RUMBLE_BT_AFTER_INPUT",
+    "HD_RUMBLE_BT_CRISP_NOTES",
+    "HD_RUMBLE_CRISP_NOTES",
+    "HD_RUMBLE_DS4_ENABLED",
+    "HD_RUMBLE_DS4_STRENGTH",
+    "HD_RUMBLE_DUALSENSE_CRISP_NOTES",
+    "HD_RUMBLE_DUALSENSE_HAPTICS",
+    "HD_RUMBLE_DUALSENSE_HD_HAPTICS",
+    "HD_RUMBLE_DUALSENSE_SPEAKER_TAPS",
+    "HD_RUMBLE_DUALSENSE_SPEAKER_TAPS_VOLUME",
+    "HD_RUMBLE_DUALSENSE_VOLUME",
+    "HD_RUMBLE_ENVELOPE_5MS",
+    "HD_RUMBLE_FREQUENCY_BOTH_BANDS",
+    "HD_RUMBLE_FREQUENCY_IN_PACKET",
+    "HD_RUMBLE_GAIN",
+    "HD_RUMBLE_LOW_BOOST",
+    "HD_RUMBLE_STEAM_PAD_TONES",
+    "HD_RUMBLE_SWITCH_BT_MODE",
+    "HD_RUMBLE_TRIGGER_SENSITIVITY",
+    "HD_RUMBLE_TRIGGER_STRENGTH",
+    "HD_RUMBLE_USB_AUTO_SLOW",
+    "HD_RUMBLE_USB_INTERVAL_MS",
+    "HD_RUMBLE_USB_NO_QUEUE",
+    "HD_RUMBLE_XBOX_ACCENTS",
+    "HD_RUMBLE_XBOX_DETAIL",
+    "HD_RUMBLE_XBOX_ENABLED",
+    "HD_RUMBLE_XBOX_MODE",
+    "HD_RUMBLE_XBOX_REACTIVE_TRIGGERS",
+    "HD_RUMBLE_XBOX_STRENGTH",
+    "HD_RUMBLE_XBOX_TRIGGER_MIX",
+    "HD_RUMBLE_XBOX_TRIGGER_RUMBLE",
     "HEAP_LAZY",
     "HIGHFPS_FIX",
     "HORSE_SPUR_CHIME_FIX",
@@ -612,6 +644,38 @@ static const struct { const char *key, *section; } sections[] = {
     {"RUMBLE_STRENGTH", "input"},
     {"RUMBLE_CURVE", "input"},
     {"RUMBLE_TRIGGERS", "input"},
+    {"HD_RUMBLE", "input"},
+    {"HD_RUMBLE_BT_AFTER_INPUT", "input"},
+    {"HD_RUMBLE_BT_CRISP_NOTES", "input"},
+    {"HD_RUMBLE_CRISP_NOTES", "input"},
+    {"HD_RUMBLE_DS4_ENABLED", "input"},
+    {"HD_RUMBLE_DS4_STRENGTH", "input"},
+    {"HD_RUMBLE_DUALSENSE_CRISP_NOTES", "input"},
+    {"HD_RUMBLE_DUALSENSE_HAPTICS", "input"},
+    {"HD_RUMBLE_DUALSENSE_HD_HAPTICS", "input"},
+    {"HD_RUMBLE_DUALSENSE_SPEAKER_TAPS", "input"},
+    {"HD_RUMBLE_DUALSENSE_SPEAKER_TAPS_VOLUME", "input"},
+    {"HD_RUMBLE_DUALSENSE_VOLUME", "input"},
+    {"HD_RUMBLE_ENVELOPE_5MS", "input"},
+    {"HD_RUMBLE_FREQUENCY_BOTH_BANDS", "input"},
+    {"HD_RUMBLE_FREQUENCY_IN_PACKET", "input"},
+    {"HD_RUMBLE_GAIN", "input"},
+    {"HD_RUMBLE_LOW_BOOST", "input"},
+    {"HD_RUMBLE_STEAM_PAD_TONES", "input"},
+    {"HD_RUMBLE_SWITCH_BT_MODE", "input"},
+    {"HD_RUMBLE_TRIGGER_SENSITIVITY", "input"},
+    {"HD_RUMBLE_TRIGGER_STRENGTH", "input"},
+    {"HD_RUMBLE_USB_AUTO_SLOW", "input"},
+    {"HD_RUMBLE_USB_INTERVAL_MS", "input"},
+    {"HD_RUMBLE_USB_NO_QUEUE", "input"},
+    {"HD_RUMBLE_XBOX_ACCENTS", "input"},
+    {"HD_RUMBLE_XBOX_DETAIL", "input"},
+    {"HD_RUMBLE_XBOX_ENABLED", "input"},
+    {"HD_RUMBLE_XBOX_MODE", "input"},
+    {"HD_RUMBLE_XBOX_REACTIVE_TRIGGERS", "input"},
+    {"HD_RUMBLE_XBOX_STRENGTH", "input"},
+    {"HD_RUMBLE_XBOX_TRIGGER_MIX", "input"},
+    {"HD_RUMBLE_XBOX_TRIGGER_RUMBLE", "input"},
     {"GYRO_BIAS_X", "input"},
     {"GYRO_BIAS_Y", "input"},
     {"GYRO_BIAS_Z", "input"},
@@ -879,6 +943,7 @@ static const CfgMeta metas[] = {
     {"GYRO_BIAS_Z", "", NULL, RESTART},
     {"GYRO_BIAS_PAD", "", NULL, RESTART},
     {"RUMBLE_TRIGGERS", "0", "0|1", LIVE},
+    {"HD_RUMBLE", "1", "0|1", LIVE},
     {"PAD_LAYOUT", "auto", "auto|nintendo|xbox", LIVE},
     {"MENU_KEY", "f1", NULL, LIVE},
     {"MENU_ESC", "1", "0|1", LIVE},
@@ -1077,12 +1142,24 @@ static char *norm_key(char *key) {
     return strncmp(key, PREFIX, PREFIX_LEN) ? key : key + PREFIX_LEN;
 }
 
+// Enhanced-branch haptics keys that may remain in a shared totk.ini: preserve silently without warning spam.
+static int is_compat_ignored(const char *key) {
+    static const char *const compat[] = {
+        "HAPTICS_ADAPTIVE_TRIGGERS", "HAPTICS_BODY", "HAPTICS_CLIMB", "HAPTICS_MODE",
+        "HAPTICS_SENSOR_PRIORITY", "HAPTICS_SPEAKER", "HAPTICS_TRIGGER_VIBRATION",
+        "HAPTICS_WALK", "SPEAKER_ROUTING", "VCM_SPEAKER_COUPLING",
+    };
+    for (size_t i = 0; i < sizeof compat / sizeof *compat; i++)
+        if (!strcmp(key, compat[i])) return 1;
+    return 0;
+}
+
 static void add(char *key, char *value, int line) {
     key = norm_key(key);
     size_t vl = strlen(value);
     if (vl >= 2 && value[0] == '"' && value[vl - 1] == '"') value[vl - 1] = 0, value++;
     if (!*key) return;
-    if (!is_known(key)) rt_log("cfg: totk.ini line %d: unknown key '%s'", line, key);
+    if (!is_known(key) && !is_compat_ignored(key)) rt_log("cfg: totk.ini line %d: unknown key '%s'", line, key);
     if (!*value) return;   // "key =" leaves the setting at its default
     for (int i = 0; i < n_entries; i++)
         if (!strcmp(entries[i].key, key)) {   // a repeated key: the later line wins

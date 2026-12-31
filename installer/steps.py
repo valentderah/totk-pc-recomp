@@ -32,6 +32,7 @@ import hashlib
 import http.client
 import json
 import os
+import platform
 import re
 import shutil
 import tempfile
@@ -966,7 +967,10 @@ class Kit(Step):
     id = 'kit'
 
     def key(self, ctx):
-        return fingerprint('kit-1', ctx.layout.release if layouts.uses_kit(ctx.layout) else 'none')
+        if not layouts.uses_kit(ctx.layout):
+            return fingerprint('kit-1', 'none')
+        rtlib = ctx.layout.runtime_lib_for(getattr(ctx, 'cpu', 'v3'))
+        return fingerprint('kit-2', ctx.layout.release, rtlib if rtlib.is_file() else 'missing')
 
     def current(self, ctx, record):
         if not layouts.uses_kit(ctx.layout):
@@ -974,8 +978,15 @@ class Kit(Step):
         kit = layouts.kit_folder(ctx.dest)
         if not layouts.is_release(kit):
             return False
+        cpu = getattr(ctx, 'cpu', 'v3')
         found = layouts.release_layout(kit)
-        return found.release == ctx.layout.release and not found.missing(getattr(ctx, 'cpu', 'v3'))
+        if found.release != ctx.layout.release or found.missing(cpu):
+            return False
+        src_lib = ctx.layout.runtime_lib_for(cpu)
+        dst_lib = found.runtime_lib_for(cpu)
+        if src_lib.is_file() and dst_lib.is_file() and file_sha256(src_lib) != file_sha256(dst_lib):
+            return False
+        return True
 
     def run(self, ctx):
         layout, rep = ctx.layout, ctx.reporter
@@ -2150,6 +2161,100 @@ class Fsr(Step):
         return {'installed': FSR_VERSION}
 
 
+# ---- 8b. RenHDrum HD Rumble
+
+# RenHDrum 0.9.1 (MIT OR Apache-2.0): dynamic library beside totk.exe (Windows) or totk (Linux) for native HD Rumble
+# and DualSense HD Haptics+. Pinned to v0.9.1 with exact byte size and SHA-256 verification so newer upstream releases
+# cannot change the installed binary silently. Existing player-supplied libraries (other versions) are kept.
+RENHDRUM_VERSION = '0.9.1'
+RENHDRUM_BASE = f'https://github.com/trzz1214/RenHDrum/releases/download/v{RENHDRUM_VERSION}/'
+RENHDRUM_LICENSE = f'https://github.com/trzz1214/RenHDrum/blob/v{RENHDRUM_VERSION}/LICENSE-MIT'
+RENHDRUM_WIN = ('renhdrum.dll', 'renhdrum.dll', 2088960,
+                '4961f1d3d03e64c74fbb0905c4b96c677b0744475defee9678a7007993885bfc')
+RENHDRUM_LINUX_X64 = ('librenhdrum-linux-x64.so', 'librenhdrum-linux-x64.so', 2067688,
+                      '1f0c099bd1eab0a6c5da78a65486fbaf2d2164c90256fd4879e571d2e352d391')
+
+
+def renhdrum_asset():
+    """(remote_name, local_name, size, sha256) for Windows or Linux x86-64, or None when unsupported."""
+    if os.name == 'nt':
+        return RENHDRUM_WIN
+    if sys.platform == 'linux' and platform.machine().lower() in ('x86_64', 'amd64'):
+        return RENHDRUM_LINUX_X64
+    return None
+
+
+class RenHDrum(Step):
+    """With --renhdrum on Windows/Linux: pinned RenHDrum 0.9.1 library next to totk.exe / totk. A library the player
+    put there (another version) is kept with a warning. A failed download warns and retries on the next run; the game
+    runs with standard rumble without it."""
+
+    id = 'renhdrum'
+
+    def key(self, ctx):
+        if not getattr(ctx.options, 'renhdrum', False):
+            return fingerprint('renhdrum-1', 'off')
+        asset = renhdrum_asset()
+        if not asset:
+            return fingerprint('renhdrum-1', 'unsupported')
+        return fingerprint('renhdrum-1', RENHDRUM_VERSION, asset[1], asset[3])
+
+    def current(self, ctx, record):
+        if record.get('failed'):
+            return False
+        asset = renhdrum_asset()
+        if not asset:
+            return True
+        target = ctx.dest / asset[1]
+        if record.get('kept'):
+            return target.is_file() and file_sha256(target) != asset[3]
+        return not record.get('installed') or target.is_file()
+
+    def run(self, ctx):
+        if not getattr(ctx.options, 'renhdrum', False):
+            return {}
+        asset = renhdrum_asset()
+        if not asset:
+            return {'skipped': 'unsupported_platform'}
+        remote_name, local_name, size, sha = asset
+        rep = ctx.reporter
+        target = ctx.dest / local_name
+        if target.is_file():
+            if file_sha256(target) != sha:
+                rep.warning('warn.renhdrum_kept', path=str(target))
+                return {'kept': True}
+            return {'installed': RENHDRUM_VERSION}
+        url = RENHDRUM_BASE + remote_name
+        part = ctx.temp / (local_name + '.part')
+        rep.progress('renhdrum', 'download', 0, size, 'bytes', force=True)
+        rep.log(f'renhdrum: {url} (license {RENHDRUM_LICENSE})')
+        try:
+            part.parent.mkdir(parents=True, exist_ok=True)
+            h, got = hashlib.sha256(), 0
+            with urllib.request.urlopen(url, timeout=60) as r, open(part, 'wb') as f:
+                while block := r.read(1 << 20):
+                    f.write(block)
+                    h.update(block)
+                    got += len(block)
+                    rep.progress('renhdrum', 'download', min(got, size), size, 'bytes')
+            if got != size or h.hexdigest() != sha:
+                raise OSError(f'{remote_name}: {got} bytes, SHA-256 {h.hexdigest()[:16]}, not the expected file')
+            replace_file(part, target)
+            if os.name != 'nt':
+                target.chmod(0o755)
+            remove(part)
+        except (OSError, http.client.HTTPException, KeyboardInterrupt) as e:
+            try:
+                remove(part)
+            except OSError as cleanup_error:
+                rep.log(f'renhdrum: could not remove incomplete install file {part}: {cleanup_error}')
+            if isinstance(e, KeyboardInterrupt):
+                raise
+            rep.warning('warn.renhdrum_download_failed', url=url, detail=str(e)[:300])
+            return {'failed': True}
+        return {'installed': RENHDRUM_VERSION}
+
+
 # ---- 9. clean up
 
 class Cleanup(Step):
@@ -2233,4 +2338,4 @@ def romfs_problem(romfs, expected):
 
 def all_steps():
     return [Check(), Kit(), Fonts(), Extract(), Lift(), Compile(), Prepare(), PcPrompts(), Shapes(), Dlss(), Fsr(),
-            Cleanup()]
+            RenHDrum(), Cleanup()]

@@ -170,6 +170,30 @@ int input_rumble(uint16_t low, uint16_t high, uint32_t ms);
 uint16_t rumble_motor(float a, float curve, float strength);
 // TOTK_RUMBLE_TRIGGERS=1: input_rumble also drives the impulse triggers (Xbox) with the high motor's value.
 int input_rumble_triggers_enabled(void);
+// Shut down input and release controllers cleanly before plat_exit (ExitProcess skips atexit). Idempotent.
+void input_shutdown(void);
+
+// RenHDrum 0.9.1 bridge helpers (Windows and Linux; no-ops / 0 elsewhere).
+enum {
+    INPUT_HD_DEV_SWITCH = 1,
+    INPUT_HD_DEV_DUALSENSE = 2,
+    INPUT_HD_DEV_XBOX = 4,
+    INPUT_HD_DEV_STEAM = 8,
+    INPUT_HD_DEV_DS4 = 16,
+    INPUT_HD_DEV_FLYDIGI = 32,
+    INPUT_HD_LINK_NONE = 0,
+    INPUT_HD_LINK_USB = 1,
+    INPUT_HD_LINK_BT = 2,
+};
+int input_hd_vibration(int side, float al, float fl, float ah, float fh);
+void input_hd_permit(int on);
+void input_hd_set_enabled(int on);
+int input_hd_active(void);
+int input_hd_available(void);
+const char *input_hd_status(void);
+void input_hd_pad_info(uint32_t *dev_mask, int *link, char *name, size_t name_cap);
+uint32_t input_hd_connected_devs(void);
+void input_hd_test_rumble(void);
 
 // Motion (TOTK_MOTION=0 turns it off, live). input_motion_start starts the sensor thread once: every 4 ms it reads the
 // gamepad's gyro and accelerometer (when it has them) and feeds motion_global(). Callable from any thread.

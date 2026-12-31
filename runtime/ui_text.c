@@ -39,16 +39,21 @@ typedef struct { const char *lang; const char *const *text; } Row;
 // AMD's FSR 4 libraries (Windows only), as the setup downloads them next to the executable.
 #define FFX_FILES "amd_fidelityfx_loader_vk.dll, amd_fidelityfx_upscaler_vk.dll"
 
+#include "ui_text_hd_rumble.inc"
+
 static const char *const text_en[UI_TEXT_COUNT] = {
 #include "ui_text/en.inc"
+    HD_RUMBLE_EN_TEXTS,
 };
 
 static const char *const text_ru[UI_TEXT_COUNT] = {
 #include "ui_text/ru.inc"
+    HD_RUMBLE_RU_TEXTS,
 };
 
 static const char *const text_pt_br[UI_TEXT_COUNT] = {
 #include "ui_text/pt_br.inc"
+    HD_RUMBLE_PT_BR_TEXTS,
 };
 
 // Simplified Chinese: this row covers the software keyboard and the whole menu, so the menu and the overlay read Chinese
@@ -56,47 +61,56 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
 // English length; an id without a Chinese entry falls back to English.
 static const char *const text_zh_hans[UI_TEXT_COUNT] = {
 #include "ui_text/zh_hans.inc"
+    HD_RUMBLE_ZH_HANS_TEXTS,
 };
 
 // German
 static const char *const text_de[UI_TEXT_COUNT] = {
 #include "ui_text/de.inc"
+    HD_RUMBLE_DE_TEXTS,
 };
 
 // French
 static const char *const text_fr[UI_TEXT_COUNT] = {
 #include "ui_text/fr.inc"
+    HD_RUMBLE_FR_TEXTS,
 };
 
 // Spanish
 static const char *const text_es[UI_TEXT_COUNT] = {
 #include "ui_text/es.inc"
+    HD_RUMBLE_ES_TEXTS,
 };
 
 // Italian
 static const char *const text_it[UI_TEXT_COUNT] = {
 #include "ui_text/it.inc"
+    HD_RUMBLE_IT_TEXTS,
 };
 
 // Dutch
 static const char *const text_nl[UI_TEXT_COUNT] = {
 #include "ui_text/nl.inc"
+    HD_RUMBLE_NL_TEXTS,
 };
 
 // Japanese
 static const char *const text_ja[UI_TEXT_COUNT] = {
 #include "ui_text/ja.inc"
+    HD_RUMBLE_JA_TEXTS,
 };
 
 // Korean
 static const char *const text_ko[UI_TEXT_COUNT] = {
 #include "ui_text/ko.inc"
+    HD_RUMBLE_KO_TEXTS,
 };
 
 // Vietnamese: the software keyboard and the whole menu, so the menu and the overlay read Vietnamese when the menu
 // language is vi (ui_text.h menu_text). An id without a Vietnamese entry falls back to English.
 static const char *const text_vi[UI_TEXT_COUNT] = {
 #include "ui_text/vi.inc"
+    HD_RUMBLE_VI_TEXTS,
 };
 
 // The rows with the software keyboard's texts and the game's own menus' (exit_buttons.c) only

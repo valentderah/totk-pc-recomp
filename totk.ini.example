@@ -641,6 +641,10 @@
 # rumble_strength = 130
 # rumble_curve = 0.6
 # rumble_triggers = 0
+# Supports game HD Rumble through RenHDrum (renhdrum.dll on Windows, librenhdrum-linux-x64.so on Linux; settings in totk.ini):
+# Switch Pro Controller / Joy-Con and DualSense / DualSense Edge, translated for Xbox One / Series, and experimental for
+# Xbox 360 / XInput, DualShock 4, Flydigi Apex 5, Switch 2 Pro Controller / Joy-Con 2, Steam Controller (2026), and Steam Deck.
+# hd_rumble = 1
 # Which gamepad button is Switch A: nintendo (by position: east A, south B, west Y, north X), xbox (south A, east B,
 # west X, north Y, as an Xbox pad labels them; cross A on a PlayStation pad) or auto (nintendo for a pad with Nintendo
 # labels, xbox for the others). The bind_ lines below apply on top. Changes while the game runs take effect at once.
