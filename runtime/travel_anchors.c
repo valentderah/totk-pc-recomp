@@ -107,6 +107,13 @@ static const uint8_t *load_table(const char *path, Byml *file) {
 }
 
 int travel_anchors(unsigned id, float anchors[2][3], float outdoor[3]) {
+    static unsigned cached_id = UINT_MAX;
+    static float cached_anchors[2][3], cached_outdoor[3];
+    if (id == cached_id) {
+        memcpy(anchors, cached_anchors, sizeof cached_anchors);
+        memcpy(outdoor, cached_outdoor, sizeof cached_outdoor);
+        return 1;
+    }
     if (id > 999) return 0;
     char path[64], key[32];
     snprintf(path, sizeof path, "Banc/SmallDungeon/Dungeon%03u_Static.bcett.byml.zs", id);
@@ -123,6 +130,11 @@ int travel_anchors(unsigned id, float anchors[2][3], float outdoor[3]) {
     const uint8_t *cell = field(outside, gate, NULL, DICT);
     ok = position(field(outside, cell, "Trans", ARRAY), outdoor);
     free(outside.data);
-    if (ok) memcpy(anchors, exits, sizeof exits);
+    if (ok) {
+        memcpy(anchors, exits, sizeof exits);
+        memcpy(cached_anchors, exits, sizeof exits);
+        memcpy(cached_outdoor, outdoor, sizeof cached_outdoor);
+        cached_id = id;
+    }
     return ok;
 }

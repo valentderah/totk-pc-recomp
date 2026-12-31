@@ -13,10 +13,10 @@
 #include "travel_anchors.h"
 #include "travel_prefetch.h"
 
-enum { BUDGET = 96 << 20, MAX_RANGES = 128, MAP_SETTLE_MS = 250 };
+enum { BUDGET = 96 << 20, MAX_RANGES = 128, MAP_SETTLE_MS = 250, REQUEST_CAP = 8 };
 typedef struct { int x, z, valid; } Cell;
 typedef enum { NONE, WARP, WARP_PREVIEW, ENTER, EXIT, ANCHORS, DUNGEON } Task;
-typedef struct { Task task; Cell cell; unsigned dungeon; uint64_t index; } Request;
+typedef struct { Task task; Cell cell; unsigned dungeon; uint64_t index, generation; unsigned priority; } Request;
 typedef struct { WIN32_MEMORY_RANGE_ENTRY ranges[MAX_RANGES]; unsigned count, bytes; } Batch;
 
 static BOOL (WINAPI *prefetch)(HANDLE, ULONG_PTR, PWIN32_MEMORY_RANGE_ENTRY, ULONG);
@@ -29,9 +29,10 @@ static _Atomic int enabled;
 // Only short copies and scalar updates under this lock. All file work runs on the worker.
 static PlatMutex lock = PLAT_MUTEX_INIT;
 static PlatCond ready = PLAT_COND_INIT;
-static Request pending;
+static Request requests[REQUEST_CAP];
+static unsigned request_count;
 static Cell cursor, player, outside;
-static uint64_t cursor_time, last_warp, last_entry, last_exit, tile_until;
+static uint64_t cursor_time, last_warp, last_entry, last_exit, tile_until, map_generation;
 static int dungeon_id = -1, have_anchors, near_exit;
 static float anchors[2][3];
 static float previous_distance;
@@ -67,6 +68,13 @@ static void add_range(Batch *batch, uint64_t index) {
     batch->ranges[batch->count++] = (WIN32_MEMORY_RANGE_ENTRY){(void *)(view + offset), (SIZE_T)size};
 }
 
+static void add_dungeon_banc(Batch *batch, unsigned dungeon) {
+    char path[96];
+    snprintf(path, sizeof path, "Banc/SmallDungeon/Dungeon%03u_Static.bcett.byml.zs", dungeon);
+    add_files(batch, path);
+    add_files(batch, "Banc/MainField/StartPos/MainField.startpos.byml.zs");
+}
+
 static unsigned touch_ranges(const Batch *batch) {
     unsigned checksum = 0;
     for (unsigned i = 0; i < batch->count; i++) {
@@ -90,6 +98,7 @@ static void warm(Request req) {
         // The first DungeonNNN bundle read identifies the destination. Warm that exact
         // bundle while the native entrance animation is still running.
         add_range(&batch, req.index);
+        add_dungeon_banc(&batch, req.dungeon);
         add_files(&batch, "Scene/Component/SmallDungeonParam/");
         add_files(&batch, "WorldMgr/ResSmallDungeon/");
         add_files(&batch, "Sound/Resource/BGM_SmallDungeon");
@@ -131,6 +140,7 @@ static void warm(Request req) {
             add_files(&batch, "Model/DgnObj_Small_Warpin_B");
             add_files(&batch, "TexToGo/DungeonEntrance_Square_");
             if (req.dungeon) {
+                add_dungeon_banc(&batch, req.dungeon);
                 char volume[64];
                 snprintf(volume, sizeof volume, "VolumeStats/Dungeon%03u/", req.dungeon);
                 add_files(&batch, volume);
@@ -153,10 +163,15 @@ static void worker(void *arg) {
     plat_thread_priority(PLAT_PRIO_BELOW_NORMAL);
     for (;;) {
         plat_mutex_lock(&lock);
-        while (!pending.task) plat_cond_wait(&ready, &lock);
-        Request req = pending;
-        pending.task = NONE;
+        while (!request_count) plat_cond_wait(&ready, &lock);
+        unsigned best = 0;
+        for (unsigned i = 1; i < request_count; i++)
+            if (requests[i].priority > requests[best].priority) best = i;
+        Request req = requests[best];
+        requests[best] = requests[--request_count];
+        int stale = (req.task == WARP || req.task == WARP_PREVIEW) && req.generation != map_generation;
         plat_mutex_unlock(&lock);
+        if (stale) continue;
         plat_thread_priority(req.task == WARP || req.task == ENTER || req.task == EXIT || req.task == DUNGEON ?
                              PLAT_PRIO_NORMAL : PLAT_PRIO_BELOW_NORMAL);
         if (req.task != ANCHORS && req.task != DUNGEON) {
@@ -178,31 +193,62 @@ static void worker(void *arg) {
     }
 }
 
-static void queue(Request req) {
-    pending = req;
+static unsigned request_priority(Task task) {
+    return task == WARP_PREVIEW ? 0 : task == WARP ? 3 : 4;
+}
+
+// Called with lock held. New map generations replace only equivalent requests.
+static void queue_locked(Request req) {
+    req.priority = request_priority(req.task);
+    for (unsigned i = 0; i < request_count; i++) {
+        Request *old = &requests[i];
+        if (old->task == req.task && old->cell.valid == req.cell.valid &&
+            (!req.cell.valid || (old->cell.x == req.cell.x && old->cell.z == req.cell.z)) &&
+            old->dungeon == req.dungeon) {
+            *old = req;
+            plat_cond_signal(&ready);
+            return;
+        }
+        if (req.task == WARP_PREVIEW && old->task == WARP_PREVIEW) {
+            *old = req;
+            plat_cond_signal(&ready);
+            return;
+        }
+    }
+    if (request_count == REQUEST_CAP) {
+        unsigned worst = 0;
+        for (unsigned i = 1; i < request_count; i++)
+            if (requests[i].priority < requests[worst].priority) worst = i;
+        if (requests[worst].priority > req.priority) return;
+        requests[worst] = req;
+    } else {
+        requests[request_count++] = req;
+    }
     plat_cond_signal(&ready);
 }
 
 static void queue_map_preview(Cell cell) {
     // Map motion is speculative. Replace only another map request so a preview cannot
     // displace an entrance, dungeon or exit warm-up already accepted by the worker.
-    if (pending.task == NONE || pending.task == WARP || pending.task == WARP_PREVIEW)
-        queue((Request){WARP_PREVIEW, cell, 0});
+    queue_locked((Request){.task = WARP_PREVIEW, .cell = cell, .generation = map_generation});
 }
 
 static void map_commit_locked(Cell cell, uint64_t now, int force) {
     if (!cell.valid) return;
     if (map_warm.valid && map_warm.x == cell.x && map_warm.z == cell.z) return;
-    if (!force && pending.task != NONE && pending.task != WARP && pending.task != WARP_PREVIEW) return;
+    if (!force) {
+        for (unsigned i = 0; i < request_count; i++)
+            if (requests[i].task == ENTER || requests[i].task == EXIT || requests[i].task == DUNGEON) return;
+    }
     map_warm = cell;
     atomic_store(&active_until, now + 10000);
-    queue((Request){WARP, cell, 0});
+    queue_locked((Request){.task = WARP, .cell = cell, .generation = map_generation});
 }
 
 static void warm_exit(uint64_t now) {
     if (!outside.valid || (last_exit && now - last_exit < 10000)) return;
     last_exit = now;
-    queue((Request){EXIT, outside, dungeon_id > 0 ? (unsigned)dungeon_id : 0});
+    queue_locked((Request){.task = EXIT, .cell = outside, .dungeon = dungeon_id > 0 ? (unsigned)dungeon_id : 0});
 }
 
 void travel_prefetch_player(float x, float y, float z) {
@@ -232,7 +278,12 @@ void travel_prefetch_player(float x, float y, float z) {
 
 void travel_prefetch_map(float x, float z, uint32_t layer) {
     if (!atomic_load(&enabled) || !plat_mutex_trylock(&lock)) return;
-    cursor = layer == 1 ? surface(x, z) : (Cell){0};
+    Cell next = layer == 1 ? surface(x, z) : (Cell){0};
+    if (next.valid != cursor.valid || (next.valid && (next.x != cursor.x || next.z != cursor.z))) {
+        map_generation++;
+        map_candidate = map_preview = map_warm = (Cell){0};
+    }
+    cursor = next;
     cursor_time = plat_now_ms();
     if (cursor.valid) {
         // Keep speculative motion cheap and replaceable. The full request waits until
@@ -303,7 +354,7 @@ void travel_prefetch_read(uint64_t index) {
             dungeon_id = id;
             have_anchors = near_exit = 0;
             last_exit = 0;
-            queue((Request){.task = DUNGEON, .dungeon = (unsigned)id, .index = index});
+            queue_locked((Request){.task = DUNGEON, .dungeon = (unsigned)id, .index = index});
         }
     } else if (index == outside_event) {
         dungeon_id = -1;
@@ -328,7 +379,7 @@ void travel_prefetch_read(uint64_t index) {
             outside = player;
             dungeon_id = -1;
             have_anchors = 0;
-            queue((Request){.task = ENTER});
+            queue_locked((Request){.task = ENTER});
         }
     } else {
         atomic_store(&active_until, now + 10000);

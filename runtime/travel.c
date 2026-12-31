@@ -92,16 +92,28 @@ static int travel_layout(uint8_t *raw, size_t n) {
     return 1;
 }
 
-// Both flows finish the player and camera fork before sound ducking. Continue from there
-// past the extra fade, keeping the return's pouch restoration and completion checks.
+// ReserveBancChange queues the destination scene. IsWaitEnd=1 makes the event thread wait
+// for the complete scene before it can continue the native Link animation. Let the reserve
+// worker overlap that wait with the animation, while later nodes retain scene-ready checks.
+static void reserve_async(uint8_t *data, uint16_t offset) {
+    uint32_t wait = 0;
+    memcpy(data + offset, &wait, sizeof wait);
+}
+
+static void warp_in(uint8_t *data) {
+    reserve_async(data, 0x1990);  // EventReserveBancChange event 0, IsWaitEnd
+}
+
 static void shrine_enter(uint8_t *data) {
+    reserve_async(data, 0x548);   // EventReserveBancChange event 0, IsWaitEnd
     uint16_t reserve = 0;
-    memcpy(data + 0x372, &reserve, 2);
+    memcpy(data + 0x372, &reserve, sizeof reserve);
 }
 
 static void shrine_return(uint8_t *data) {
+    reserve_async(data, 0x710);   // EventReserveBancChangeExitSmallDungeon event 0, IsWaitEnd
     uint16_t restore = 8;
-    memcpy(data + 0x572, &restore, 2);
+    memcpy(data + 0x572, &restore, sizeof restore);
 }
 
 static void shrine_arrive(uint8_t *data) {
@@ -116,6 +128,8 @@ typedef struct {
 } TravelEvent;
 
 static const TravelEvent events[] = {
+    {"Event/EventFlow/DmF_SY_WarpIn.110.bfevfl.zs",
+     "4ca98f19aca2f6701fdeccba26d97ee9a7337547ae19fe3b704b29726793ca63", warp_in},
     {"Event/EventFlow/DmF_SY_SmallDungeon4Return.bfevfl.zs",
      "8cc3a386cff62e50560dfa0af7923197a7143e0745a5315045e6d915306d0842", shrine_return},
     {"Event/EventFlow/DmF_SY_SmallDungeon2Go.bfevfl.zs",
