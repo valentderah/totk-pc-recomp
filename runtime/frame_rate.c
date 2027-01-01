@@ -232,23 +232,32 @@ static uint64_t read_ptr(uint64_t a) {
     uint64_t p = 0;
     return read_guest(a, &p, 8) ? p : 0;
 }
-// 1.2.1: [main+0x4728538] (1.1.0: [[main+0x4630a68]], 1.4.3: [main+0x3add238]) +0x1e8 scene, its component 13 lists the
-// resident actors; the one named "Player" has its position at +0x2b4 (MacNativeGames world_survey.c, game_version.h
-// TOTK_GAME_V121/V143). The 1.1.0 slot was measured from its own dereference chain: 181 scene accesses in that build
-// read it, and one of them reproduces this walk (the 14-component check, component 13, the 0x70 stride and the name
-// compare) instruction for instruction. Its slot is a GOT entry pointing to the singleton's storage, so it needs
-// one more dereference than the direct singleton slots of 1.2.1 and 1.4.3. The 1.1.1 slot ([main+0x4732b78], direct
-// like 1.2.1's) was mapped from 1.4.3's: of the 760 places that load 1.4.3's slot, the 35 whose instruction window
-// matches exactly one place in 1.1.1 (offsets and branch targets masked) all load this one.
+// 1.2.1: [main+0x4728538] (1.1.0: [[main+0x4630a68]], 1.4.3: [main+0x3add238]) +0x1e8 scene, whose component table at
+// +0x50 (count) / +0x58 (array) holds the active scene components (MacNativeGames world_survey.c, game_version.h
+// TOTK_GAME_V121/V143). Component 13 lists the resident actors ("Player" has its position at +0x2b4); component 6 holds
+// the single-stage sead::FixedSafeString at +0x18 (mStringTop at +0x20, mBufferSize at +0x28), non-empty inside shrines
+// and single-stage maps and empty on the grid-based overworld (checked on 1.4.3 at 0x657428). The 1.1.0 slot was
+// measured from its own dereference chain: 181 scene accesses in that build read it, and one of them reproduces this
+// walk (the 14-component check, component 13, the 0x70 stride and the name compare) instruction for instruction. Its
+// slot is a GOT entry pointing to the singleton's storage, so it needs one more dereference than the direct singleton
+// slots of 1.2.1 and 1.4.3. The 1.1.1 slot ([main+0x4732b78], direct like 1.2.1's) was mapped from 1.4.3's: of the 760
+// places that load 1.4.3's slot, the 35 whose instruction window matches exactly one place in 1.1.1 (offsets and branch
+// targets masked) all load this one.
 // Reads only (plat_mem_read: 0 instead of a fault), from any host thread: the speed lines, the world clock and control.c.
-uint64_t frame_step_player_actor(void) {
+static uint64_t scene_component(int index) {
     uint64_t module = read_ptr(MOD_MAIN_BASE + (RT_V143 ? 0x3add238 : RT_V111 ? 0x4732b78 : RT_V110 ? 0x4630a68
                                                                                                   : 0x4728538));
     if (RT_V110) module = read_ptr(module);
     uint64_t scene = module ? read_ptr(module + 0x1e8) : 0;
     int32_t count = 0;
-    if (!scene || !read_guest(scene + 0x50, &count, 4) || count < 14 || count > 256) return 0;
-    uint64_t comps = read_ptr(scene + 0x58), resident = comps ? read_ptr(comps + 13 * 8) : 0;
+    if (!scene || !read_guest(scene + 0x50, &count, 4) || count <= index || count > 256) return 0;
+    uint64_t comps = read_ptr(scene + 0x58);
+    return comps ? read_ptr(comps + (uint64_t)index * 8) : 0;
+}
+
+uint64_t frame_step_player_actor(void) {
+    uint64_t resident = scene_component(13);
+    int32_t count = 0;
     if (!resident || !read_guest(resident + 0x20, &count, 4) || count < 1 || count > 64) return 0;
     uint64_t links = read_ptr(resident + 0x28);
     for (int i = 0; links && i < count; i++) {
@@ -258,6 +267,26 @@ uint64_t frame_step_player_actor(void) {
         if (name && read_guest(name, text, 7) && !memcmp(text, "Player", 7)) return actor;
     }
     return 0;
+}
+
+int frame_step_stage_name(char *out, size_t cap) {
+    if (!out || cap < 2) return 0;
+    uint64_t comp = scene_component(6);
+    if (!comp) return 0;
+    uint64_t str = read_ptr(comp + 0x20);
+    int32_t buf_size = 0;
+    if (!str || !read_guest(comp + 0x28, &buf_size, 4) || buf_size < 1 || buf_size > 1024) return 0;
+    size_t n = (size_t)buf_size < cap ? (size_t)buf_size : cap;
+    if (!read_guest(str, out, n)) return 0;
+    size_t len = 0;
+    while (len < n && out[len] != '\0') {
+        unsigned char c = (unsigned char)out[len];
+        if (c < 0x20 || c >= 0x7f) return 0;
+        len++;
+    }
+    if (len == n) return 0;
+    out[len] = '\0';
+    return 1;
 }
 
 int frame_step_player_pos(float xyz[3]) {
