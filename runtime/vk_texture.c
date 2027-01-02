@@ -845,7 +845,7 @@ static int addr_index(AddrIndex *x) {
     x->end = malloc(sizeof *x->end * (size_t)(by_key.n + 1));
     if (!x->e || !x->end) { free(x->e), free(x->end); return 0; }
     for (uint32_t i = 0; i < by_key.cap; i++)
-        if (by_key.vals[i]) x->e[x->n++] = by_key.vals[i];
+        if (by_key.ctrl[i]) x->e[x->n++] = nvn_hm_val_at(&by_key, i);
     qsort(x->e, (size_t)x->n, sizeof *x->e, tex_by_addr);
     uint64_t top = 0;
     for (int i = 0; i < x->n; i++) {
@@ -2092,8 +2092,9 @@ void vk_texture_range_gone(uint64_t lo, uint64_t size, VmaAllocation alloc) {
     Tex **list = malloc(sizeof *list * (size_t)(by_key.n + 1));
     int n = 0;
     for (uint32_t i = 0; i < by_key.cap; i++) {
-        Tex *e = by_key.vals[i];
-        if (e && ((e->key.addr >= lo && e->key.addr - lo < size) || (alloc && e->bound_to == alloc))) list[n++] = e;
+        if (!by_key.ctrl[i]) continue;
+        Tex *e = nvn_hm_val_at(&by_key, i);
+        if ((e->key.addr >= lo && e->key.addr - lo < size) || (alloc && e->bound_to == alloc)) list[n++] = e;
     }
     for (int i = 0; i < n; i++) destroy_tex(list[i]);
     free(list);
@@ -3510,8 +3511,8 @@ void vk_texture_census(VkTexCensus *s) {
     memset(s, 0, sizeof *s);
     lock();
     for (uint32_t i = 0; i < by_key.cap; i++) {
-        const Tex *e = by_key.vals[i];
-        if (!e) continue;
+        if (!by_key.ctrl[i]) continue;
+        const Tex *e = nvn_hm_val_at(&by_key, i);
         uint64_t bytes = 0;
         if (e->alloc && c) {
             VmaAllocationInfo ai;
@@ -3599,15 +3600,16 @@ void vk_texture_shutdown(void) {
     Tex **list = malloc(sizeof *list * (size_t)(by_key.n + 1));
     int n = 0;
     for (uint32_t i = 0; i < by_key.cap; i++)
-        if (by_key.vals[i]) list[n++] = by_key.vals[i];
+        if (by_key.ctrl[i]) list[n++] = nvn_hm_val_at(&by_key, i);
     for (int i = 0; i < n; i++) destroy_tex(list[i]);
     free(list);
     for (uint32_t i = 0; i < samplers.cap; i++)
-        if (samplers.vals[i] && c) {
-            rec_check_handle(REC_SAMPLER, (uint64_t)(uintptr_t)samplers.vals[i], 1, 0, vk_sync_fence_done());
-            vkDestroySampler(c->device, (VkSampler)samplers.vals[i], NULL);
+        if (samplers.ctrl[i] && c) {
+            VkSampler sm = (VkSampler)nvn_hm_val_at(&samplers, i);
+            rec_check_handle(REC_SAMPLER, (uint64_t)(uintptr_t)sm, 1, 0, vk_sync_fence_done());
+            vkDestroySampler(c->device, sm, NULL);
         }
-    free(by_key.keys), free(by_key.vals), free(by_addr.keys), free(by_addr.vals), free(samplers.keys), free(samplers.vals);
+    free(by_key.slots), free(by_addr.slots), free(samplers.slots);
     by_key = (nvn_hmap){.klen = sizeof(TexKey)};
     by_addr = (nvn_hmap){.klen = 8};
     samplers = (nvn_hmap){.klen = sizeof(samp_par)};
