@@ -9,15 +9,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-import capstone
-import unicorn as uc
-from unicorn import arm64_const as A
-
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'recomp'))
 
 BUF, BUF_SIZE = 0x7200000000, 0x40000
-UC_INVALID = (uc.UC_ERR_INSN_INVALID, uc.UC_ERR_EXCEPTION)
 
 # Record layouts of struct In / struct Out in harness.c.
 IN_FMT = '<QQ32QQQ'
@@ -47,10 +42,14 @@ F64 = [0, 1 << 63, 0x7ff0000000000000, 0xfff0000000000000, 0x7ff8000000000000, 0
 F16 = [0, 0x8000, 0x7c00, 0xfc00, 0x7e00, 0xfe00, 0x7d00, 0x7e55, 0x0001, 0x8001, 0x03ff, 0x0400, 0x7bff, 0xfbff,
        0x3c00, 0xbc00, 0x3800, 0x4000, 0x3e00, 0x7fff, 0xffff]
 
-_md = capstone.Cs(capstone.CS_ARCH_ARM64, capstone.CS_MODE_ARM)
+_md = None
 
 
 def dis(w, pc=0):
+    global _md
+    if _md is None:
+        import capstone
+        _md = capstone.Cs(capstone.CS_ARCH_ARM64, capstone.CS_MODE_ARM)
     d = next(_md.disasm(struct.pack('<I', w), pc), None)
     return f'{d.mnemonic} {d.op_str}' if d else '?'
 
@@ -159,7 +158,11 @@ class Emu:
     """Unicorn as a Cortex-A57, the Switch's CPU, unless another model is given (LSE atomics need
     UC_CPU_ARM64_MAX). Images are (base, bytes) pairs mapped at their guest address."""
 
-    def __init__(self, images, model=A.UC_CPU_ARM64_A57):
+    def __init__(self, images, model=None):
+        import unicorn as uc
+        from unicorn import arm64_const as A
+        if model is None:
+            model = A.UC_CPU_ARM64_A57
         mu = uc.Uc(uc.UC_ARCH_ARM64, uc.UC_MODE_ARM)
         mu.ctl_set_cpu_model(model)
         mu.mem_map(BUF, BUF_SIZE)
@@ -168,12 +171,14 @@ class Emu:
             mu.mem_write(base, bytes(data))
         mu.reg_write(A.UC_ARM64_REG_CPACR_EL1, 0x300000)  # enable FP/SIMD
         self.mu = mu
+        self.A = A
         self.xregs = [A.UC_ARM64_REG_X0 + i for i in range(29)] + [A.UC_ARM64_REG_X29, A.UC_ARM64_REG_X30]
         self.qregs = [A.UC_ARM64_REG_Q0 + i for i in range(32)]
         self.out_regs = self.xregs + [A.UC_ARM64_REG_SP, A.UC_ARM64_REG_NZCV, A.UC_ARM64_REG_PC] + self.qregs
 
     def run(self, pc, fpcr, x, sp, nzcv, v, count=1):
         """Run count instructions from pc. Returns (x[31], sp, nzcv, pc, v[32])."""
+        A = self.A
         mu = self.mu
         mu.reg_write_batch(list(zip(self.xregs, x[:31])) + list(zip(self.qregs, v)) +
                            [(A.UC_ARM64_REG_SP, sp), (A.UC_ARM64_REG_NZCV, nzcv), (A.UC_ARM64_REG_FPCR, fpcr)])

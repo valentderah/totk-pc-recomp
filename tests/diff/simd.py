@@ -28,10 +28,12 @@ from collections import Counter, defaultdict
 import unicorn as uc
 from unicorn import arm64_const as A
 
-from common import BUF, BUF_SIZE, ROOT, UC_INVALID, Emu, build_harness, diff_state, dis, mnemonic, rand_fpcr, \
+from common import BUF, BUF_SIZE, ROOT, Emu, build_harness, diff_state, dis, mnemonic, rand_fpcr, \
     rand_v, rand_x, run_harness
 from lifter import Lifter, Unsupported
 import vlocals
+
+UC_INVALID = (uc.UC_ERR_INSN_INVALID, uc.UC_ERR_EXCEPTION)
 
 print = functools.partial(print, flush=True)
 BASE_AREA = BUF + 0x8000
