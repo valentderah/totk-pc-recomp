@@ -284,6 +284,8 @@
     [UI_MENU_CLIMB_FIX] = "Correctif d'escalade",
     [UI_MENU_CLIMB_FIX_DESC] = "Garde l'escalade des parois et des échelles à pleine vitesse au-delà de 60 images par "
                                "seconde, pour que Link atteigne le sommet.",
+    [UI_MENU_AIM_YAW_FIX] = "Correctif de précision de visée horizontale",
+    [UI_MENU_AIM_YAW_FIX_DESC] = "Garde fluides les petits mouvements horizontaux de visée loin du centre de la carte avec l'arc, la longue-vue ou les pouvoirs (1.4.3 et 1.2.1).",
     [UI_MENU_GAME_LANG] = "Langue du jeu",
     [UI_MENU_GAME_LANG_DESC] = "Langue des textes et des voix du jeu.",
     [UI_MENU_GAME_LANG_AUTO] = "Automatique",

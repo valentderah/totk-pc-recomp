@@ -228,6 +228,8 @@
     [UI_MENU_HIGHFPS_FIX_DESC] = "30 fps を超えるとおかしくなる物理と、60 を超えると透けたり見えなくなったりする物体を修正します。",
     [UI_MENU_CLIMB_FIX] = "登る速さの修正",
     [UI_MENU_CLIMB_FIX_DESC] = "60 fps を超えても壁やはしごを登る速さを保ち、リンクが上まで登れるようにします。",
+    [UI_MENU_AIM_YAW_FIX] = "水平エイム精度の修正",
+    [UI_MENU_AIM_YAW_FIX_DESC] = "マップ中央から離れた場所でも、弓や望遠鏡、能力使用時の細かな水平エイムを滑らかに保ちます（1.4.3・1.2.1）。",
     [UI_MENU_GAME_LANG] = "ゲームの言語",
     [UI_MENU_GAME_LANG_DESC] = "ゲームのテキストと音声の言語です。",
     [UI_MENU_GAME_LANG_AUTO] = "自動",

@@ -227,6 +227,8 @@
     [UI_MENU_HIGHFPS_FIX_DESC] = "Corrects physics that misbehave above 30 frames per second, and objects that stay see-through or invisible above 60.",
     [UI_MENU_CLIMB_FIX] = "Climbing speed fix",
     [UI_MENU_CLIMB_FIX_DESC] = "Keeps climbing walls and ladders at full speed above 60 frames per second, so Link reaches the top.",
+    [UI_MENU_AIM_YAW_FIX] = "Horizontal aiming precision fix",
+    [UI_MENU_AIM_YAW_FIX_DESC] = "Keeps small horizontal aiming movements smooth far from the centre of the map when using the bow, scope or abilities (1.4.3 and 1.2.1).",
     [UI_MENU_GAME_LANG] = "Game language", [UI_MENU_GAME_LANG_DESC] = "Language of the game's text and voices.",
     [UI_MENU_GAME_LANG_AUTO] = "Automatic",
     [UI_MENU_OPERATION_MODE] = "Console mode",

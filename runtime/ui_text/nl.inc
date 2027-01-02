@@ -279,6 +279,8 @@
     [UI_MENU_CLIMB_FIX] = "Correctie klimsnelheid",
     [UI_MENU_CLIMB_FIX_DESC] = "Houdt klimmen tegen muren en ladders op volle snelheid boven 60 beelden per seconde, "
                                "zodat Link de top bereikt.",
+    [UI_MENU_AIM_YAW_FIX] = "Correctie horizontale richtprecisie",
+    [UI_MENU_AIM_YAW_FIX_DESC] = "Houdt kleine horizontale richtbewegingen ver van het midden van de kaart soepel bij boog, verrekijker of vaardigheden (1.4.3 en 1.2.1).",
     [UI_MENU_GAME_LANG] = "Taal van het spel",
     [UI_MENU_GAME_LANG_DESC] = "Taal van de teksten en stemmen van het spel.",
     [UI_MENU_GAME_LANG_AUTO] = "Automatisch",

@@ -278,6 +278,8 @@
     [UI_MENU_CLIMB_FIX] = "Correzione arrampicata",
     [UI_MENU_CLIMB_FIX_DESC] = "Mantiene a piena velocità l'arrampicata su pareti e scale sopra i 60 fotogrammi al "
                                "secondo, così Link arriva in cima.",
+    [UI_MENU_AIM_YAW_FIX] = "Correzione precisione mira orizzontale",
+    [UI_MENU_AIM_YAW_FIX_DESC] = "Mantiene fluidi i piccoli movimenti orizzontali della mira lontano dal centro della mappa con arco, cannocchiale o abilità (1.4.3 e 1.2.1).",
     [UI_MENU_GAME_LANG] = "Lingua del gioco",
     [UI_MENU_GAME_LANG_DESC] = "Lingua dei testi e delle voci del gioco.",
     [UI_MENU_GAME_LANG_AUTO] = "Automatica",

@@ -215,6 +215,8 @@
     [UI_MENU_HIGHFPS_FIX_DESC] = "Sửa vật lý hoạt động sai trên 30 khung hình mỗi giây, và các vật thể vẫn trong suốt hoặc vô hình trên 60.",
     [UI_MENU_CLIMB_FIX] = "Sửa tốc độ leo trèo",
     [UI_MENU_CLIMB_FIX_DESC] = "Giữ tốc độ leo tường và thang đầy đủ trên 60 khung hình mỗi giây, để Link lên được tới đỉnh.",
+    [UI_MENU_AIM_YAW_FIX] = "Sửa độ chính xác ngắm ngang",
+    [UI_MENU_AIM_YAW_FIX_DESC] = "Giữ các chuyển động ngắm ngang nhỏ mượt mà khi ở xa trung tâm bản đồ với cung, ống nhòm hoặc năng lực (1.4.3 và 1.2.1).",
     [UI_MENU_GAME_LANG] = "Ngôn ngữ game", [UI_MENU_GAME_LANG_DESC] = "Ngôn ngữ của văn bản và giọng nói trong game.",
     [UI_MENU_GAME_LANG_AUTO] = "Tự động",
     [UI_MENU_OPERATION_MODE] = "Chế độ máy",
