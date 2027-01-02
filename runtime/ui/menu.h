@@ -59,7 +59,9 @@ typedef struct {
 // path when the test hook wants this frame's swapchain image saved, else NULL. The first open starts ImGui's Vulkan
 // back end and uploads the font. With the menu closed it costs two loads and a compare.
 int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const char **shot);
-// Records the frame menu_overlay_frame laid out into cb, which is inside dynamic rendering on the image.
+// Records the frame menu_overlay_frame laid out into cb, which is inside dynamic rendering on the image. Records nothing
+// while there is no memory for its vertices. An open in-game menu that was not drawn for a second closes
+// (menu_overlay_frame) and can be opened again.
 void menu_overlay_draw(VkCommandBuffer cb);
 void menu_vk_release(void);               // before the device goes away (gfx_window_release_vk)
 // The check the font atlas runs on a system font, on the embedded font and damaged copies of it: 1 when it takes the

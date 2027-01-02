@@ -24,6 +24,10 @@
 //   the backend itself (imgui_impl_vulkan.cpp), but should PROBABLY NOT be used by your own engine/app code.
 // Read comments in imgui_impl_vulkan.h.
 
+// Changes of our own are marked "TotK Recomp": ImGui_ImplVulkan_CreateFontsTexture() and ImGui_ImplVulkan_AddTexture()
+// check their Vulkan calls, and the font image falls back to other memory types when device-local memory is full.
+// ImGui_ImplVulkan_RenderDrawData() returns false and records nothing when it has no room for its vertices.
+
 // CHANGELOG
 // (minor and older changes stripped away, please see git history for details)
 //  2025-02-14: *BREAKING CHANGE*: Added uint32_t api_version to ImGui_ImplVulkan_LoadFunctions().
@@ -88,6 +92,9 @@
 #ifndef IMGUI_DISABLE
 #include "imgui_impl_vulkan.h"
 #include <stdio.h>
+extern "C" {
+#include "host.h"   // TotK Recomp: rt_log, rt_oom_forced
+}
 #ifndef IM_MAX
 #define IM_MAX(A, B)    (((A) >= (B)) ? (A) : (B))
 #endif
@@ -409,7 +416,21 @@ static inline VkDeviceSize AlignBufferSize(VkDeviceSize size, VkDeviceSize align
     return (size + alignment - 1) & ~(alignment - 1);
 }
 
-static void CreateOrResizeBuffer(VkBuffer& buffer, VkDeviceMemory& buffer_memory, VkDeviceSize& buffer_size, VkDeviceSize new_size, VkBufferUsageFlagBits usage)
+// TotK Recomp: reports a failed step of ImGui_ImplVulkan_RenderDrawData(), which tries again every frame: the first 8 only.
+static bool RenderBuffersFailed(const char* step, VkResult err)
+{
+    static int reports;
+    if (reports < 8)
+    {
+        reports++;
+        rt_log("menu: vertex and index buffers: %s failed (%d); the menu is not drawn this frame", step, (int)err);
+    }
+    return false;
+}
+
+// TotK Recomp: every step is checked. After a failed one the buffer is gone and its size is 0, so the next frame that uses
+// it makes it again. Failed calls leave their output undefined, so each handle is cleared before it is looked at.
+static bool CreateOrResizeBuffer(VkBuffer& buffer, VkDeviceMemory& buffer_memory, VkDeviceSize& buffer_size, VkDeviceSize new_size, VkBufferUsageFlagBits usage)
 {
     ImGui_ImplVulkan_Data* bd = ImGui_ImplVulkan_GetBackendData();
     ImGui_ImplVulkan_InitInfo* v = &bd->VulkanInitInfo;
@@ -418,6 +439,15 @@ static void CreateOrResizeBuffer(VkBuffer& buffer, VkDeviceMemory& buffer_memory
         vkDestroyBuffer(v->Device, buffer, v->Allocator);
     if (buffer_memory != VK_NULL_HANDLE)
         vkFreeMemory(v->Device, buffer_memory, v->Allocator);
+    buffer = VK_NULL_HANDLE;
+    buffer_memory = VK_NULL_HANDLE;
+    buffer_size = 0;
+    auto give_up = [&](const char* step)
+    {
+        if (buffer)        { vkDestroyBuffer(v->Device, buffer, v->Allocator); buffer = VK_NULL_HANDLE; }
+        if (buffer_memory) { vkFreeMemory(v->Device, buffer_memory, v->Allocator); buffer_memory = VK_NULL_HANDLE; }
+        return RenderBuffersFailed(step, err);
+    };
 
     VkDeviceSize buffer_size_aligned = AlignBufferSize(IM_MAX(v->MinAllocationSize, new_size), bd->BufferMemoryAlignment);
     VkBufferCreateInfo buffer_info = {};
@@ -427,6 +457,7 @@ static void CreateOrResizeBuffer(VkBuffer& buffer, VkDeviceMemory& buffer_memory
     buffer_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     err = vkCreateBuffer(v->Device, &buffer_info, v->Allocator, &buffer);
     check_vk_result(err);
+    if (err != VK_SUCCESS) { buffer = VK_NULL_HANDLE; return give_up("vkCreateBuffer"); }
 
     VkMemoryRequirements req;
     vkGetBufferMemoryRequirements(v->Device, buffer, &req);
@@ -435,12 +466,16 @@ static void CreateOrResizeBuffer(VkBuffer& buffer, VkDeviceMemory& buffer_memory
     alloc_info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
     alloc_info.allocationSize = req.size;
     alloc_info.memoryTypeIndex = ImGui_ImplVulkan_MemoryType(VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, req.memoryTypeBits);
-    err = vkAllocateMemory(v->Device, &alloc_info, v->Allocator, &buffer_memory);
+    err = rt_oom_forced(RT_OOM_MENU_BUFFER) ? VK_ERROR_OUT_OF_HOST_MEMORY : vkAllocateMemory(v->Device, &alloc_info, v->Allocator, &buffer_memory);
     check_vk_result(err);
+    if (err != VK_SUCCESS) { buffer_memory = VK_NULL_HANDLE; return give_up("vkAllocateMemory"); }
 
     err = vkBindBufferMemory(v->Device, buffer, buffer_memory, 0);
     check_vk_result(err);
+    if (err != VK_SUCCESS)
+        return give_up("vkBindBufferMemory");
     buffer_size = buffer_size_aligned;
+    return true;
 }
 
 static void ImGui_ImplVulkan_SetupRenderState(ImDrawData* draw_data, VkPipeline pipeline, VkCommandBuffer command_buffer, ImGui_ImplVulkan_FrameRenderBuffers* rb, int fb_width, int fb_height)
@@ -488,13 +523,14 @@ static void ImGui_ImplVulkan_SetupRenderState(ImDrawData* draw_data, VkPipeline 
 }
 
 // Render function
-void ImGui_ImplVulkan_RenderDrawData(ImDrawData* draw_data, VkCommandBuffer command_buffer, VkPipeline pipeline)
+// TotK Recomp: false when the vertices could not be stored; nothing is recorded then.
+bool ImGui_ImplVulkan_RenderDrawData(ImDrawData* draw_data, VkCommandBuffer command_buffer, VkPipeline pipeline)
 {
     // Avoid rendering when minimized, scale coordinates for retina displays (screen coordinates != framebuffer coordinates)
     int fb_width = (int)(draw_data->DisplaySize.x * draw_data->FramebufferScale.x);
     int fb_height = (int)(draw_data->DisplaySize.y * draw_data->FramebufferScale.y);
     if (fb_width <= 0 || fb_height <= 0)
-        return;
+        return true;
 
     ImGui_ImplVulkan_Data* bd = ImGui_ImplVulkan_GetBackendData();
     ImGui_ImplVulkan_InitInfo* v = &bd->VulkanInitInfo;
@@ -520,17 +556,26 @@ void ImGui_ImplVulkan_RenderDrawData(ImDrawData* draw_data, VkCommandBuffer comm
         VkDeviceSize vertex_size = AlignBufferSize(draw_data->TotalVtxCount * sizeof(ImDrawVert), bd->BufferMemoryAlignment);
         VkDeviceSize index_size = AlignBufferSize(draw_data->TotalIdxCount * sizeof(ImDrawIdx), bd->BufferMemoryAlignment);
         if (rb->VertexBuffer == VK_NULL_HANDLE || rb->VertexBufferSize < vertex_size)
-            CreateOrResizeBuffer(rb->VertexBuffer, rb->VertexBufferMemory, rb->VertexBufferSize, vertex_size, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+            if (!CreateOrResizeBuffer(rb->VertexBuffer, rb->VertexBufferMemory, rb->VertexBufferSize, vertex_size, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT))
+                return false;
         if (rb->IndexBuffer == VK_NULL_HANDLE || rb->IndexBufferSize < index_size)
-            CreateOrResizeBuffer(rb->IndexBuffer, rb->IndexBufferMemory, rb->IndexBufferSize, index_size, VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+            if (!CreateOrResizeBuffer(rb->IndexBuffer, rb->IndexBufferMemory, rb->IndexBufferSize, index_size, VK_BUFFER_USAGE_INDEX_BUFFER_BIT))
+                return false;
 
         // Upload vertex/index data into a single contiguous GPU buffer
         ImDrawVert* vtx_dst = nullptr;
         ImDrawIdx* idx_dst = nullptr;
         VkResult err = vkMapMemory(v->Device, rb->VertexBufferMemory, 0, vertex_size, 0, (void**)&vtx_dst);
         check_vk_result(err);
+        if (err != VK_SUCCESS)
+            return RenderBuffersFailed("vkMapMemory", err);
         err = vkMapMemory(v->Device, rb->IndexBufferMemory, 0, index_size, 0, (void**)&idx_dst);
         check_vk_result(err);
+        if (err != VK_SUCCESS)
+        {
+            vkUnmapMemory(v->Device, rb->VertexBufferMemory);
+            return RenderBuffersFailed("vkMapMemory", err);
+        }
         for (int n = 0; n < draw_data->CmdListsCount; n++)
         {
             const ImDrawList* draw_list = draw_data->CmdLists[n];
@@ -550,6 +595,8 @@ void ImGui_ImplVulkan_RenderDrawData(ImDrawData* draw_data, VkCommandBuffer comm
         check_vk_result(err);
         vkUnmapMemory(v->Device, rb->VertexBufferMemory);
         vkUnmapMemory(v->Device, rb->IndexBufferMemory);
+        if (err != VK_SUCCESS)
+            return RenderBuffersFailed("vkFlushMappedMemoryRanges", err);
     }
 
     // Setup desired Vulkan state
@@ -630,8 +677,59 @@ void ImGui_ImplVulkan_RenderDrawData(ImDrawData* draw_data, VkCommandBuffer comm
     // We perform a call to vkCmdSetScissor() to set back a full viewport which is likely to fix things for 99% users but technically this is not perfect. (See github #4644)
     VkRect2D scissor = { { 0, 0 }, { (uint32_t)fb_width, (uint32_t)fb_height } };
     vkCmdSetScissor(command_buffer, 0, 1, &scissor);
+    return true;
 }
 
+// TotK Recomp: reports a failed step of ImGui_ImplVulkan_CreateFontsTexture().
+static bool FontsTextureFailed(const char* step, VkResult err)
+{
+    rt_log("menu: font texture: %s failed (%d)", step, (int)err);
+    return false;
+}
+
+// TotK Recomp: memory for the font image. Device-local memory first; when that is full, every other type the image allows
+// (system memory on a discrete GPU), as vk_memory.c vk_texture_image_fallback does for game textures. Types that need a
+// device feature or usage this image does not have are left out. *memory is VK_NULL_HANDLE when all of them failed.
+static VkResult AllocateFontsMemory(const VkMemoryRequirements& req, VkDeviceMemory* memory)
+{
+    ImGui_ImplVulkan_InitInfo* v = &ImGui_ImplVulkan_GetBackendData()->VulkanInitInfo;
+    const VkMemoryPropertyFlags unusable = VK_MEMORY_PROPERTY_PROTECTED_BIT | VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT |
+                                           VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD | VK_MEMORY_PROPERTY_DEVICE_UNCACHED_BIT_AMD;
+    VkPhysicalDeviceMemoryProperties prop;
+    vkGetPhysicalDeviceMemoryProperties(v->PhysicalDevice, &prop);
+    const uint32_t first = ImGui_ImplVulkan_MemoryType(VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, req.memoryTypeBits);
+    VkResult err = VK_ERROR_OUT_OF_DEVICE_MEMORY, first_err = err;
+    for (uint32_t n = 0; n <= prop.memoryTypeCount; n++) // n = 0 is the device-local type, n = i + 1 type i
+    {
+        const uint32_t type = n == 0 ? first : n - 1;
+        if (type == 0xFFFFFFFF) // no device-local type
+            continue;
+        if (n != 0 && (type == first || !(req.memoryTypeBits & (1u << type)) || (prop.memoryTypes[type].propertyFlags & unusable)))
+            continue;
+        VkMemoryAllocateInfo alloc_info = {};
+        alloc_info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        alloc_info.allocationSize = IM_MAX(v->MinAllocationSize, req.size);
+        alloc_info.memoryTypeIndex = type;
+        err = rt_oom_forced(RT_OOM_MENU) ? VK_ERROR_OUT_OF_DEVICE_MEMORY : vkAllocateMemory(v->Device, &alloc_info, v->Allocator, memory);
+        check_vk_result(err);
+        if (err == VK_SUCCESS)
+        {
+            if (n != 0)
+                rt_log("menu: font texture: no room in memory type %u (%d), made in type %u (flags %#x)", first, (int)first_err, type, (unsigned)prop.memoryTypes[type].propertyFlags);
+            return VK_SUCCESS;
+        }
+        if (n == 0)
+            first_err = err;
+        if (err != VK_ERROR_OUT_OF_DEVICE_MEMORY && err != VK_ERROR_OUT_OF_HOST_MEMORY)
+            break;
+    }
+    *memory = VK_NULL_HANDLE;
+    return err;
+}
+
+// TotK Recomp: every step is checked. A failed one frees what this call made and returns false; the command pool and buffer
+// stay for the next call, which resets them, or for ImGui_ImplVulkan_DestroyDeviceObjects(). Failed calls leave their
+// output undefined, so each handle is cleared before the clean-up looks at it.
 bool ImGui_ImplVulkan_CreateFontsTexture()
 {
     ImGuiIO& io = ImGui::GetIO();
@@ -639,10 +737,23 @@ bool ImGui_ImplVulkan_CreateFontsTexture()
     ImGui_ImplVulkan_InitInfo* v = &bd->VulkanInitInfo;
     VkResult err;
 
+    VkDeviceMemory upload_buffer_memory = VK_NULL_HANDLE;
+    VkBuffer upload_buffer = VK_NULL_HANDLE;
+    auto give_up = [&](const char* step)
+    {
+        if (upload_buffer)        { vkDestroyBuffer(v->Device, upload_buffer, v->Allocator); }
+        if (upload_buffer_memory) { vkFreeMemory(v->Device, upload_buffer_memory, v->Allocator); }
+        ImGui_ImplVulkan_DestroyFontsTexture();
+        return FontsTextureFailed(step, err);
+    };
+
     // Destroy existing texture (if any)
     if (bd->FontTexture.DescriptorSet)
     {
-        vkQueueWaitIdle(v->Queue);
+        err = vkQueueWaitIdle(v->Queue);
+        check_vk_result(err);
+        if (err != VK_SUCCESS)
+            return FontsTextureFailed("vkQueueWaitIdle", err); // the GPU may still read the old texture: it stays
         ImGui_ImplVulkan_DestroyFontsTexture();
     }
 
@@ -653,7 +764,9 @@ bool ImGui_ImplVulkan_CreateFontsTexture()
         info.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
         info.flags = 0;
         info.queueFamilyIndex = v->QueueFamily;
-        vkCreateCommandPool(v->Device, &info, v->Allocator, &bd->TexCommandPool);
+        err = vkCreateCommandPool(v->Device, &info, v->Allocator, &bd->TexCommandPool);
+        check_vk_result(err);
+        if (err != VK_SUCCESS) { bd->TexCommandPool = VK_NULL_HANDLE; return give_up("vkCreateCommandPool"); }
     }
     if (bd->TexCommandBuffer == VK_NULL_HANDLE)
     {
@@ -663,17 +776,22 @@ bool ImGui_ImplVulkan_CreateFontsTexture()
         info.commandBufferCount = 1;
         err = vkAllocateCommandBuffers(v->Device, &info, &bd->TexCommandBuffer);
         check_vk_result(err);
+        if (err != VK_SUCCESS) { bd->TexCommandBuffer = VK_NULL_HANDLE; return give_up("vkAllocateCommandBuffers"); }
     }
 
     // Start command buffer
     {
         err = vkResetCommandPool(v->Device, bd->TexCommandPool, 0);
         check_vk_result(err);
+        if (err != VK_SUCCESS)
+            return give_up("vkResetCommandPool");
         VkCommandBufferBeginInfo begin_info = {};
         begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         begin_info.flags |= VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         err = vkBeginCommandBuffer(bd->TexCommandBuffer, &begin_info);
         check_vk_result(err);
+        if (err != VK_SUCCESS)
+            return give_up("vkBeginCommandBuffer");
     }
 
     unsigned char* pixels;
@@ -700,16 +818,16 @@ bool ImGui_ImplVulkan_CreateFontsTexture()
         info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         err = vkCreateImage(v->Device, &info, v->Allocator, &backend_tex->Image);
         check_vk_result(err);
+        if (err != VK_SUCCESS) { backend_tex->Image = VK_NULL_HANDLE; return give_up("vkCreateImage"); }
         VkMemoryRequirements req;
         vkGetImageMemoryRequirements(v->Device, backend_tex->Image, &req);
-        VkMemoryAllocateInfo alloc_info = {};
-        alloc_info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        alloc_info.allocationSize = IM_MAX(v->MinAllocationSize, req.size);
-        alloc_info.memoryTypeIndex = ImGui_ImplVulkan_MemoryType(VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, req.memoryTypeBits);
-        err = vkAllocateMemory(v->Device, &alloc_info, v->Allocator, &backend_tex->Memory);
-        check_vk_result(err);
+        err = AllocateFontsMemory(req, &backend_tex->Memory);
+        if (err != VK_SUCCESS)
+            return give_up("vkAllocateMemory for the image");
         err = vkBindImageMemory(v->Device, backend_tex->Image, backend_tex->Memory, 0);
         check_vk_result(err);
+        if (err != VK_SUCCESS)
+            return give_up("vkBindImageMemory");
     }
 
     // Create the Image View:
@@ -724,14 +842,18 @@ bool ImGui_ImplVulkan_CreateFontsTexture()
         info.subresourceRange.layerCount = 1;
         err = vkCreateImageView(v->Device, &info, v->Allocator, &backend_tex->ImageView);
         check_vk_result(err);
+        if (err != VK_SUCCESS) { backend_tex->ImageView = VK_NULL_HANDLE; return give_up("vkCreateImageView"); }
     }
 
     // Create the Descriptor Set:
     backend_tex->DescriptorSet = ImGui_ImplVulkan_AddTexture(bd->TexSampler, backend_tex->ImageView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    if (backend_tex->DescriptorSet == VK_NULL_HANDLE)
+    {
+        err = VK_ERROR_UNKNOWN; // AddTexture() does not pass its error on
+        return give_up("vkAllocateDescriptorSets");
+    }
 
     // Create the Upload Buffer:
-    VkDeviceMemory upload_buffer_memory;
-    VkBuffer upload_buffer;
     {
         VkBufferCreateInfo buffer_info = {};
         buffer_info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
@@ -740,6 +862,7 @@ bool ImGui_ImplVulkan_CreateFontsTexture()
         buffer_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         err = vkCreateBuffer(v->Device, &buffer_info, v->Allocator, &upload_buffer);
         check_vk_result(err);
+        if (err != VK_SUCCESS) { upload_buffer = VK_NULL_HANDLE; return give_up("vkCreateBuffer"); }
         VkMemoryRequirements req;
         vkGetBufferMemoryRequirements(v->Device, upload_buffer, &req);
         bd->BufferMemoryAlignment = (bd->BufferMemoryAlignment > req.alignment) ? bd->BufferMemoryAlignment : req.alignment;
@@ -749,8 +872,11 @@ bool ImGui_ImplVulkan_CreateFontsTexture()
         alloc_info.memoryTypeIndex = ImGui_ImplVulkan_MemoryType(VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, req.memoryTypeBits);
         err = vkAllocateMemory(v->Device, &alloc_info, v->Allocator, &upload_buffer_memory);
         check_vk_result(err);
+        if (err != VK_SUCCESS) { upload_buffer_memory = VK_NULL_HANDLE; return give_up("vkAllocateMemory for the upload buffer"); }
         err = vkBindBufferMemory(v->Device, upload_buffer, upload_buffer_memory, 0);
         check_vk_result(err);
+        if (err != VK_SUCCESS)
+            return give_up("vkBindBufferMemory");
     }
 
     // Upload to Buffer:
@@ -758,6 +884,8 @@ bool ImGui_ImplVulkan_CreateFontsTexture()
         char* map = nullptr;
         err = vkMapMemory(v->Device, upload_buffer_memory, 0, upload_size, 0, (void**)(&map));
         check_vk_result(err);
+        if (err != VK_SUCCESS)
+            return give_up("vkMapMemory");
         memcpy(map, pixels, upload_size);
         VkMappedMemoryRange range[1] = {};
         range[0].sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
@@ -765,6 +893,8 @@ bool ImGui_ImplVulkan_CreateFontsTexture()
         range[0].size = upload_size;
         err = vkFlushMappedMemoryRanges(v->Device, 1, range);
         check_vk_result(err);
+        if (err != VK_SUCCESS)
+            return give_up("vkFlushMappedMemoryRanges");
         vkUnmapMemory(v->Device, upload_buffer_memory);
     }
 
@@ -816,11 +946,19 @@ bool ImGui_ImplVulkan_CreateFontsTexture()
     end_info.pCommandBuffers = &bd->TexCommandBuffer;
     err = vkEndCommandBuffer(bd->TexCommandBuffer);
     check_vk_result(err);
+    if (err != VK_SUCCESS)
+        return give_up("vkEndCommandBuffer");
     err = vkQueueSubmit(v->Queue, 1, &end_info, VK_NULL_HANDLE);
     check_vk_result(err);
+    if (err != VK_SUCCESS)
+        return give_up("vkQueueSubmit");
 
     err = vkQueueWaitIdle(v->Queue);
     check_vk_result(err);
+    // The copy may still run after a failed wait, so nothing it uses is freed here: the texture goes with the next call or
+    // at shutdown, the upload buffer is lost.
+    if (err != VK_SUCCESS)
+        return FontsTextureFailed("vkQueueWaitIdle after the upload", err);
 
     vkDestroyBuffer(v->Device, upload_buffer, v->Allocator);
     vkFreeMemory(v->Device, upload_buffer_memory, v->Allocator);
@@ -1234,6 +1372,8 @@ VkDescriptorSet ImGui_ImplVulkan_AddTexture(VkSampler sampler, VkImageView image
         alloc_info.pSetLayouts = &bd->DescriptorSetLayout;
         VkResult err = vkAllocateDescriptorSets(v->Device, &alloc_info, &descriptor_set);
         check_vk_result(err);
+        if (err != VK_SUCCESS) // TotK Recomp: no set to update or to use
+            return VK_NULL_HANDLE;
     }
 
     // Update the Descriptor Set:
