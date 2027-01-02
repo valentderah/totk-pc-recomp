@@ -96,7 +96,10 @@ static const uint8_t cunq_data[] = {
 static const uint16_t cunq_off[16] = {0,6,14,24,36,52,72,96,128,168,216,280,360,456,584,744};
 _Static_assert(sizeof wunq_data == 142 && sizeof cunq_data == 936, "unquantization table size");
 
-enum { TAB_BYTES = 28 * 4, TAB_WUNQ = TAB_BYTES, TAB_CUNQ = TAB_BYTES + 144, TAB_SIZE = TAB_CUNQ + 936 };
+// TAB_CQ: the colour quantization of a block by its colour values (2..18, even) and the bits left for them, adapted from
+// mkw-recomp @ 276b751 runtime/gfx/vk/tex/vk_astc.c (MIT); TAB_CQ and CQ_BITS must match astc_decode.comp.
+enum { TAB_BYTES = 28 * 4, TAB_WUNQ = TAB_BYTES, TAB_CUNQ = TAB_BYTES + 144, TAB_CQ = TAB_CUNQ + 936, CQ_BITS = 112,
+       TAB_SIZE = TAB_CQ + 9 * CQ_BITS };
 
 typedef struct {
     uint32_t in_base, out_base, width, height, bw, bh, bx, bslice, srgb;
@@ -110,6 +113,7 @@ static struct {
     VkDescriptorSetLayout dsl;
     VkPipelineLayout layout;
     VkPipeline pipe;
+    VkPipeline pipe8;             // 8x8 specialized decoder (constant_id 0=8, 1=8)
     VkPipeline bc_pipe;           // the BC3 encoder (TOTK_ASTC_BC): the decoder's layout, bindings 0 and 1
     int bc;                       // 1: ASTC images are BC3 (vk_astc_bc)
     PFN_vkCmdPushDescriptorSetKHR push;
@@ -250,6 +254,13 @@ void vk_astc_time_summary(void) {
     plat_mutex_unlock(&t_lock);
 }
 
+// Bits of count values at quantization level q (0..20: QUANT_2..QUANT_256), matching astc_decode.comp ise_bitcount.
+static int ise_bits(int count, int q) {
+    int g = q < 2 ? 0 : (q - 2) / 3, r = q < 2 ? -1 : (q - 2) % 3;
+    int bits = q < 2 ? !q : r == 0 ? g + 2 : r == 1 ? g : g + 1;
+    return count * bits + (q == 1 || r == 2 ? (8 * count + 4) / 5 : 0) + (r == 1 ? (7 * count + 2) / 3 : 0);
+}
+
 static void fill_tables(uint8_t *p) {
     uint32_t off[28];
     for (int i = 0; i < 12; i++) off[i] = TAB_WUNQ + wunq_off[i];
@@ -258,6 +269,12 @@ static void fill_tables(uint8_t *p) {
     memcpy(p, off, sizeof off);
     memcpy(p + TAB_WUNQ, wunq_data, sizeof wunq_data);
     memcpy(p + TAB_CUNQ, cunq_data, sizeof cunq_data);
+    for (int n = 2; n <= 18; n += 2)
+        for (int bits = 0; bits < CQ_BITS; bits++) {
+            int q = 20;
+            while (q >= 0 && ise_bits(n, q) > bits) q--;
+            p[TAB_CQ + (n / 2 - 1) * CQ_BITS + bits] = (uint8_t)(q < 0 ? 255 : q);
+        }
 }
 
 // Objects of the current device; under g_lock (exclusive).
@@ -293,6 +310,15 @@ static int create_pipeline(VkCtx *c) {
                                                 .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = m, .pName = "main"},
                                       .layout = G.layout};
     VkResult r = vkCreateComputePipelines(c->device, VK_NULL_HANDLE, 1, &ci, NULL, &G.pipe);
+    if (r == VK_SUCCESS) {
+        const int32_t fp8[2] = {8, 8};
+        const VkSpecializationMapEntry me[2] = {{0, 0, 4}, {1, 4, 4}};
+        const VkSpecializationInfo si = {.mapEntryCount = 2, .pMapEntries = me, .dataSize = sizeof fp8, .pData = fp8};
+        VkComputePipelineCreateInfo ci8 = ci;
+        ci8.stage.pSpecializationInfo = &si;
+        if (vkCreateComputePipelines(c->device, VK_NULL_HANDLE, 1, &ci8, NULL, &G.pipe8) != VK_SUCCESS)
+            G.pipe8 = VK_NULL_HANDLE;
+    }
     vkDestroyShaderModule(c->device, m, NULL);
     if (r != VK_SUCCESS) return 0;
     VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = TAB_SIZE,
@@ -300,7 +326,8 @@ static int create_pipeline(VkCtx *c) {
     VmaAllocationCreateInfo aci = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
     if (vmaCreateBuffer(c->vma, &bi, &aci, &G.tab, &G.tab_alloc, NULL) != VK_SUCCESS) {
         vkDestroyPipeline(c->device, G.pipe, NULL);
-        G.pipe = VK_NULL_HANDLE;
+        if (G.pipe8) vkDestroyPipeline(c->device, G.pipe8, NULL);
+        G.pipe = G.pipe8 = VK_NULL_HANDLE;
         G.tab = VK_NULL_HANDLE;
         return 0;
     }
@@ -528,7 +555,8 @@ int vk_astc_record(VkCommandBuffer cb, VkBuffer src, VkDeviceSize src_size, cons
     VkCtx *c = vk_ctx();
     if (!c || !vk_astc_gpu() || bw < 4 || bh < 4 || bw > 12 || bh > 12) return 0;
     plat_mutex_lock_shared(&g_lock);
-    VkPipeline pipe = G.dev == c->device ? G.pipe : VK_NULL_HANDLE, bc_pipe = G.dev == c->device ? G.bc_pipe : VK_NULL_HANDLE;
+    VkPipeline pipe = G.dev == c->device ? (bw == 8 && bh == 8 && G.pipe8 ? G.pipe8 : G.pipe) : VK_NULL_HANDLE;
+    VkPipeline bc_pipe = G.dev == c->device ? G.bc_pipe : VK_NULL_HANDLE;
     plat_mutex_unlock_shared(&g_lock);
     if (!pipe || (bc && !bc_pipe)) return 0;
     if (bc) {
@@ -649,7 +677,7 @@ int vk_astc_record(VkCommandBuffer cb, VkBuffer src, VkDeviceSize src_size, cons
             Push pc = {.in_base = (uint32_t)(ib / 16), .out_base = (uint32_t)(ob / 4), .width = r->w, .height = r->h,
                        .bw = bw, .bh = bh, .bx = bx, .bslice = bx * by, .srgb = (uint32_t)(srgb != 0)};
             vkCmdPushConstants(cb, G.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
-            uint32_t bpw = bw * bh <= 64 ? 64 / (bw * bh) : 1;   // blocks per workgroup, as astc_decode.comp main
+            uint32_t bpw = bw * bh < 64 ? 4 : 1;   // blocks per workgroup, as astc_decode.comp main
             vkCmdDispatch(cb, (bx + bpw - 1) / bpw, by, r->slices);
             copies[i - i0] = (VkBufferImageCopy){.bufferOffset = cap_in + ob, .bufferRowLength = r->w,
                                                  .bufferImageHeight = r->h, .imageSubresource = {aspect, r->level, r->layer, 1},
@@ -723,6 +751,7 @@ void vk_astc_release(void) {
     plat_mutex_lock(&g_lock);
     if (c && G.dev == c->device) {
         if (G.pipe) vkDestroyPipeline(c->device, G.pipe, NULL);
+        if (G.pipe8) vkDestroyPipeline(c->device, G.pipe8, NULL);
         if (G.bc_pipe) vkDestroyPipeline(c->device, G.bc_pipe, NULL);
         if (G.layout) vkDestroyPipelineLayout(c->device, G.layout, NULL);
         if (G.dsl) vkDestroyDescriptorSetLayout(c->device, G.dsl, NULL);

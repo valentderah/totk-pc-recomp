@@ -85,11 +85,14 @@ static void free_image(VkCtx *c) {
 
 static int ensure_image(VkCtx *c, uint32_t w, uint32_t h) {
     if (C.img && C.w == w && C.h == h) return 1;
-    // another crop size (a resolution change): earlier presents may still read the old image
-    vk_queue_lock();
-    vkDeviceWaitIdle(c->device);
-    vk_queue_unlock();
-    free_image(c);
+    // Adapted from xcx-recomp @ 5a40493e runtime/vk_color.c (MIT): only a resize replaces an image in flight.
+    if (C.img) {
+        vk_queue_lock();
+        VkResult idle = vkDeviceWaitIdle(c->device);
+        vk_queue_unlock();
+        if (idle != VK_SUCCESS) return 0;
+        free_image(c);
+    }
     VkImageCreateInfo ii = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
                             .format = VK_FORMAT_R16G16B16A16_SFLOAT, .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1,
                             .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
