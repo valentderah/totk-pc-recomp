@@ -2767,7 +2767,7 @@ static void feedback_barrier(VkExec *ex, uint32_t mask) {
     // Gate VK_DEPENDENCY_FEEDBACK_LOOP_BIT_EXT on VK_FEEDBACK_LAYOUT so non-layout callers (anv_vs_barrier under
     // VK_FEEDBACK_RESTART) stay spec-valid (SavageWindRecomp 33b0869, MIT).
     VkDependencyFlags dflags = VK_DEPENDENCY_BY_REGION_BIT;
-    if (vk_ctx()->feedback == VK_FEEDBACK_LAYOUT) dflags |= VK_DEPENDENCY_FEEDBACK_LOOP_BIT_EXT;
+    if (vk_ctx()->feedback == VK_FEEDBACK_LAYOUT && !vk_ctx()->fb_general) dflags |= VK_DEPENDENCY_FEEDBACK_LOOP_BIT_EXT;
     VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .dependencyFlags = dflags,
                            .memoryBarrierCount = 1, .pMemoryBarriers = &mb};
     vkCmdPipelineBarrier2(ex->cb, &di);
@@ -3404,7 +3404,7 @@ static void tex_info_lookup(VkExec *ex, const GfxShaderRes *r, uint64_t h, int s
             m->epoch = ep;
         }
         *out = (VkDescriptorImageInfo){m->sampler, m->view,
-                                       m->image && ex->nfbl && in_fbl(ex, m->image) ? VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT
+                                       m->image && ex->nfbl && in_fbl(ex, m->image) ? vk_ctx()->fb_layout
                                                                                      : VK_IMAGE_LAYOUT_GENERAL};
         if (td_on == 2) {
             VkDescriptorImageInfo full;
@@ -3440,7 +3440,7 @@ static void tex_info_full(VkExec *ex, const GfxShaderRes *r, uint64_t h, int sto
         if (ti) *ti = img;
         if (img) view = get_view(ex, img, &v, hv, r->type, storage), *image = img->image;
         if (img && storage) vk_texture_storage_bound_locked(img);
-        if (img && !storage && ex->nfbl && in_fbl(ex, img->image)) layout = VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT;
+        if (img && !storage && ex->nfbl && in_fbl(ex, img->image)) layout = vk_ctx()->fb_layout;
         if (!storage && !separate) {
             // A depth texture sampled without a compare reads one texel on the Switch, whatever the sampler's filter:
             // blending neighbouring depths puts reconstructed positions in mid-air at object edges (shadow masks).
@@ -6852,7 +6852,7 @@ static int fb_rect(VkExec *ex, const VkPipeState *s, const VkPipeInfo *info, uin
         }
         if (b->kind != GFX_RES_TEX) continue;
         if (b->count > 1 || b->type != VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) return 0;
-        if (d->image.imageLayout != VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT) continue;
+        if (d->image.imageLayout != vk_ctx()->fb_layout) continue;
         if (nvn_stage_of(b->stage) != NVN_STAGE_FS || r->type != 3 || r->separate ||
             (unsigned)r->slot > 24 || r->handle != 8 + 2 * r->slot ||
             !fb_sampler(ex->tex[NVN_STAGE_FS][r->slot], d->image.sampler)) return 0;

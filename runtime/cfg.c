@@ -43,6 +43,7 @@ static const char *const known[] = {
     "ACH_DEMO",
     "ACH_SOUND",
     "ADDR_REPORT",
+    "ADRENO_DIRECT",
     "ADRENO_DRIVER_WARNING",
     "ADRENO_TERRAIN",
     "AI_TURN_FIX",
@@ -684,6 +685,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"PIPE_SKIP", "performance"},
     {"PIPE_ICON_WAIT", "performance"},
     {"BARRIER_MERGE", "performance"},
+    {"ADRENO_DIRECT", "performance"},
     {"FEEDBACK_BOUNDS", "performance"},
     {"FEEDBACK_DEPTH_FIRST", "performance"},
     {"FEEDBACK_NARROW", "performance"},
@@ -969,6 +971,7 @@ static const CfgMeta metas[] = {
     {"PIPE_ICON_WAIT", "1", "0|1", RESTART},
     {"BARRIER_MERGE", "1", "0|1", RESTART},
     {"ADRENO_DRIVER_WARNING", "1", "0|1", RESTART},   // vk_device.c warn_adreno_driver
+    {"ADRENO_DIRECT", "auto", "auto|0|1", RESTART},   // vk_device.c adreno_settings_begin
     {"FEEDBACK_BOUNDS", "1", "0|1|force|check|ab", RESTART},
     {"FEEDBACK_DEPTH_FIRST", "1", "0|1|ab", RESTART},
     {"FEEDBACK_NARROW", "0", "0|1|ab", RESTART},

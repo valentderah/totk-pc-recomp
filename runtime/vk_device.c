@@ -164,7 +164,50 @@ static void vkbasalt_off(void) {
 #endif
 }
 
+#if defined(_WIN32)
+// Qualcomm's Windows driver picks tiled or direct rendering per pass by itself, and a pass that goes on through a barrier
+// then shows stale 16x4 pixel blocks (X1-85, driver 31.0.178.0, whatever the barrier says); with direct rendering it does
+// not. No Vulkan call asks for that, but the driver reads a settings file from the folder QGL_SETTINGS_PATH names when it
+// loads. TOTK_ADRENO_DIRECT (adreno_direct): the game writes one to a folder of its own under the temporary directory, for
+// this process alone, and deletes it once the device exists. The two extension lines make the driver list what it
+// otherwise hides: the feedback loop layout (133.1 and newer), and one the game does not use, which shows that the driver
+// took the file (create_device).
+// By default on the X1-85 (0C36) and the X1-45 (0D17), which share one Vulkan driver file (qcdx8380). The driver of the X2
+// GPUs (0F36 and 0FF5, qcdx8480 32.0.187.1) reads the file the same way, but the game never ran there, so only
+// adreno_direct = 1 turns it on. Windows' hardware IDs tell the GPUs apart before any Vulkan driver is loaded.
+static int qgl_asked;   // the settings file was written for this device
+static char qgl_dir[700], qgl_file[740];
+static void adreno_settings_begin(void) {
+    char tmp[600], own[PLAT_PATH_MAX * 2];   // a buffer the value does not fit in reads as unset
+    const char *v = cfg_get("TOTK_ADRENO_DIRECT");
+    int on = plat_display_adapter("VEN_QCOM&DEV_0C36") || plat_display_adapter("VEN_QCOM&DEV_0D17");
+    if (v && !strcmp(v, "1")) on |= plat_display_adapter("VEN_QCOM&DEV_0F36") || plat_display_adapter("VEN_QCOM&DEV_0FF5");
+    qgl_asked = 0;
+    if (!on || (v && !strcmp(v, "0")) || plat_getenv("QGL_SETTINGS_PATH", own, sizeof own) || !plat_temp_dir(tmp, sizeof tmp))
+        return;
+    snprintf(qgl_dir, sizeof qgl_dir, "%s/totk-adreno-%u", tmp, (unsigned)plat_process_id());
+    snprintf(qgl_file, sizeof qgl_file, "%s/qgl_config.txt", qgl_dir);
+    static const char text[] = "0x0=0x8675309\nRenderMode=Direct\nVK_EXT_attachment_feedback_loop_layout=1\n"
+                               "VK_EXT_rasterization_order_attachment_access=1\n";
+    plat_file_mkdir_p(qgl_dir);
+    qgl_asked = plat_file_write(qgl_file, text, sizeof text - 1) && plat_setenv("QGL_SETTINGS_PATH", qgl_dir);
+    if (!qgl_asked) rt_log("vk: adreno_direct: no settings file in %s", qgl_dir);
+}
+static void adreno_settings_end(void) {
+    if (!qgl_file[0]) return;
+    plat_setenv("QGL_SETTINGS_PATH", NULL);
+    plat_file_delete(qgl_file);
+    plat_fs_rmdir(qgl_dir);
+    qgl_file[0] = 0;
+}
+#else
+enum { qgl_asked = 0 };
+static void adreno_settings_begin(void) {}
+static void adreno_settings_end(void) {}
+#endif
+
 static int create_instance(void) {
+    adreno_settings_begin();   // before anything loads the driver
     mesa_cache_beside_exe();
     vkbasalt_off();
     const char *ext[12];
@@ -427,6 +470,10 @@ static int create_device(void) {
         ext[n_ext++] = VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME;
         CHAIN(fbl, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ATTACHMENT_FEEDBACK_LOOP_LAYOUT_FEATURES_EXT);
         CHAIN(lr, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES_KHR);
+    } else if (vk_caps.qualcomm_win && qgl_asked && has_ext(ep, ne, VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME)) {
+        has_lr = 1;
+        ext[n_ext++] = VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME;
+        CHAIN(lr, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES_KHR);
     }
     vk_dlaa_device_exts(ep, ne, ext, &n_ext, 40);   // NGX's or FSR 4's; the twelve slots after it stay for the nine below
     // FSR 4's shader extensions (vk_ffx_device_exts) are enabled with their features, as far as the driver reports them
@@ -545,7 +592,15 @@ static int create_device(void) {
         g_vk.feedback = want_off ? VK_FEEDBACK_OFF
                       : want_restart || (intel_gpu && !explicit) || !layout_ok ? VK_FEEDBACK_RESTART
                       : VK_FEEDBACK_LAYOUT;
-        const char *mode = g_vk.feedback == VK_FEEDBACK_OFF ? "off (TOTK_FEEDBACK=0)"
+        g_vk.fb_layout = VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT;
+        // adreno_direct: only when the driver shows that it read the settings file (adreno_settings_begin)
+        int direct = vk_caps.qualcomm_win && qgl_asked &&
+                     has_ext(ep, ne, VK_EXT_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_EXTENSION_NAME);
+        if (vk_caps.qualcomm_win) rt_log("vk: direct rendering on Adreno (TOTK_ADRENO_DIRECT) %s", direct ? "on" : "off");
+        if (!want_off && !want_restart && direct && !layout_ok && has_lr && c->lr.dynamicRenderingLocalRead)
+            g_vk.feedback = VK_FEEDBACK_LAYOUT, g_vk.fb_general = 1, g_vk.fb_layout = VK_IMAGE_LAYOUT_GENERAL;
+        const char *mode = g_vk.fb_general ? "GENERAL layout + by-region barrier"
+                         : g_vk.feedback == VK_FEEDBACK_OFF ? "off (TOTK_FEEDBACK=0)"
                          : g_vk.feedback == VK_FEEDBACK_LAYOUT ? "feedback layout + by-region barrier"
                          : want_restart ? "pass restart + full barrier (TOTK_FEEDBACK=restart)"
                          : !layout_ok ? "pass restart + full barrier (missing extension/feature)"
@@ -582,6 +637,7 @@ static int create_device(void) {
     VkDeviceCreateInfo di = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = features, .queueCreateInfoCount = nqi,
                              .pQueueCreateInfos = qi, .enabledExtensionCount = n_ext, .ppEnabledExtensionNames = ext};
     VkResult r = vkCreateDevice(g_vk.phys, &di, NULL, &g_vk.device);
+    adreno_settings_end();
     free(c);
     if (r != VK_SUCCESS) { rt_log("vk: vkCreateDevice failed (%d)", (int)r); return 0; }
     vkGetDeviceQueue(g_vk.device, g_vk.gfx_family, 0, &g_vk.gfx_queue);
@@ -625,6 +681,7 @@ static int create_device(void) {
 static long g_errors_total;     // outlives the device so the probe can print it after vk_shutdown
 
 static void destroy_all(void) {
+    adreno_settings_end();   // a start that failed before create_device
     gfx_window_release_vk();
     if (g_vk.device) vkDeviceWaitIdle(g_vk.device);
     if (g_vk.device) vk_fg_release();

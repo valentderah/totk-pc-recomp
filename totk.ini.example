@@ -146,6 +146,10 @@
 # touch each other on screen run together instead of one after another. 0 if surface detail flickers. force does it
 # whatever the limit; check only tests the rectangles, slowly. Read at start.
 # feedback_bounds = 1
+# On Snapdragon X laptops (Windows) make Qualcomm's driver render directly instead of in tiles and keep render passes
+# open, for more fps where the GPU is the limit: auto (on with an Adreno X1 GPU), 1 (also with an Adreno X2 GPU, where
+# nobody has tested it) or 0. Other GPUs ignore it. Read at start. Default: auto.
+# adreno_direct = auto
 # Draw the soft ground and floor surfaces depth first, in two steps, so that no small dark squares flicker on shrine
 # floors. 0 draws them in one step, as before. Read at start.
 # feedback_depth_first = 1

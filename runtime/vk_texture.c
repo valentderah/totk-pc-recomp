@@ -520,7 +520,7 @@ static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init) {
     // grass tile maps once).
     int fb_usage = c->feedback == VK_FEEDBACK_LAYOUT && !block_views &&
                    (usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT));
-    if (fb_usage) ci.usage = usage |= VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT;
+    if (fb_usage && !c->fb_general) ci.usage = usage |= VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT;
     // Narrow MUTABLE_FORMAT to the image's own format (and its UNORM/SRGB twin) so RADV/iGPUs keep DCC compression.
     // Default it off on AMD's Windows driver branch for RDNA 2 and older (vk_caps.amd_sc), where pool-aliased colour
     // targets such as the minimap show tiled colour noise (#2187), and whenever attachment feedback loops do not use
