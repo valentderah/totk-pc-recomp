@@ -58,8 +58,8 @@ Report problems as issues, following [CONTRIBUTING.md](CONTRIBUTING.md).
 ## Languages
 
 The game keeps the text and voices of every language it shipped with. The port's own setup and in-game menu (F1) come
-in these; both follow the Windows display language, and you can change the menu language on the Game tab. A Traditional
-Chinese Windows gets the Simplified Chinese setup and menu.
+in these languages. Both follow the Windows display language. Change the menu language on the Game tab.
+Taiwan, Hong Kong and Macau default to Traditional Chinese. Other Chinese locales default to Simplified Chinese.
 
 | Language | Setup | In-game menu |
 |---|:---:|:---:|
@@ -67,6 +67,7 @@ Chinese Windows gets the Simplified Chinese setup and menu.
 | Русский | ✅ | ✅ |
 | Português (Brasil) | ✅ | ✅ |
 | 简体中文 | ✅ | ✅ |
+| 繁體中文 | ✅ | ✅ |
 | Deutsch | ✅ | ✅ |
 | Français | ✅ | ✅ |
 | Español | ✅ | ✅ |
