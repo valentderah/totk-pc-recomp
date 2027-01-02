@@ -438,6 +438,7 @@ static const char *const known[] = {
     "STARTUP_MONITOR",
     "STICK_DEADZONE",
     "STICK_SENS",
+    "SUBMIT_INDEX",
     "SWKBD_ANSWER",
     "SWKBD_TEST",
     "SYNC_AHEAD",

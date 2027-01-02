@@ -164,6 +164,10 @@ void nvn_endhand_stats(nvn_endhand_counts *out);
 // called ones included: a copy made of its recording buffer must hash as at its EndRecording (others pass unread).
 extern int nvn_endhand_checking;
 void nvn_endhand_replay_check(uint64_t handle);
+// probes: TOTK_SUBMIT_INDEX's mode from now on (0 off, 1 on, 3 check)
+void nvn_subidx_force(int mode);
+typedef struct { uint64_t checks, mismatches; } nvn_subidx_counts;
+void nvn_subidx_stats(nvn_subidx_counts *out);
 // probes: while on, recording copies count as still read by a queued replay (gfx_replayed_submits stays at its value
 // from the call), as with TOTK_REPLAY_ASYNC behind; off sweeps nothing by itself
 void nvn_probe_hold_replay(int on);

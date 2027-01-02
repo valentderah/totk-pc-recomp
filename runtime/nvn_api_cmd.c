@@ -489,11 +489,19 @@ void nvn_pins_stats(uint64_t *live, uint64_t *freed) {
 // buffer's size below it: the block goes back to the recording buffer pool, not to the heap or the large-block cache
 // (copy_block_free). hsum: TOTK_ENDHAND=check's hash of such a copy's records at EndRecording (hand_sum), 0 otherwise.
 #define HAND_BIT ((uint64_t)1 << 63)
+#define SUB_TAG_SHIFT 30
+#define SUB_VAL_MASK ((1u << SUB_TAG_SHIFT) - 1u)
+#define SUBIDX_INLINE_UBOS 2u
+enum { SUB_UBO = 0, SUB_CALL = 1, SUB_DEF = 2 };
 typedef struct copy_prefix {
     uint64_t magic, bytes, made_at, used_at, deferred, pins, cap, hw, fsync, refs, calls, depth, has_def;
     uint64_t canary, sum, seen_at, hsum;
     const tex_t **pin_v;
     struct copy_prefix **call_v;
+    p_bind_buf *ubo_v;
+    uint32_t *sub_v;
+    uint32_t ubo_n, sub_n, sub_ok, sub_pad_;
+    p_bind_buf ubo_in[SUBIDX_INLINE_UBOS];
 } copy_prefix;
 _Static_assert(sizeof(copy_prefix) % 8 == 0, "records stay 8-byte aligned");
 typedef struct { uintptr_t lo, hi; uint8_t *copy; } cmd_copy;
@@ -665,7 +673,9 @@ static void copy_unref(copy_prefix *pf) {
     free((void *)pf->pin_v);
     for (uint64_t i = 0; i < pf->calls; i++) copy_unref(pf->call_v[i]);
     free(pf->call_v);
+    if (pf->ubo_v != pf->ubo_in) free(pf->ubo_v);
     pf->pin_v = NULL, pf->call_v = NULL, pf->calls = 0;
+    pf->ubo_v = NULL, pf->sub_v = NULL, pf->ubo_n = 0, pf->sub_n = 0, pf->sub_ok = 0;
     __atomic_store_n(&pf->canary, COPY_FREED, __ATOMIC_RELEASE);
     int hand = (pf->cap & HAND_BIT) != 0;
     if (hand) {
@@ -766,11 +776,46 @@ static uint64_t copy_touch(uint64_t handle, uint64_t now, const char *what, uint
 // corrupt one stops here, not in the replay. The pins the records name are counted and listed (copy_prefix.pin_v) on the
 // way, and so are the copies its OP_CALL records name (copy_prefix.call_v): the refs inline_recording took for them pass
 // to the copy. Returns the handle.
+static int subidx_mode = -1;   // 0 off, 1 on, 2 ab, 3 check; -1 not read
+static uint64_t subidx_checks, subidx_mismatches;
+static uint64_t subidx_built, subidx_zero, subidx_inline, subidx_hit, subidx_fallback;
+
+static int subidx_get(void) {
+    int m = __atomic_load_n(&subidx_mode, __ATOMIC_RELAXED);
+    if (__builtin_expect(m < 0, 0)) {
+        const char *e = cfg_get("TOTK_SUBMIT_INDEX");
+        m = e && !strcmp(e, "check") ? 3 : rt_knob("SUBMIT_INDEX", "1");
+        if (m) rt_log("nvn: submit index (TOTK_SUBMIT_INDEX): EndRecording indexes UBOs, calls and deferred binds %s",
+                      m == 2 ? "in the B blocks (TOTK_AB)" : m == 3 ? "(checked against full walk)" : "on");
+        __atomic_store_n(&subidx_mode, m, __ATOMIC_RELAXED);
+    }
+    return m;
+}
+
+static int subidx_active(void) {
+    int m = subidx_get();
+    return m == 3 || RT_KNOB_ON(m);
+}
+
+void nvn_subidx_force(int mode) { __atomic_store_n(&subidx_mode, mode, __ATOMIC_RELAXED); }
+
+void nvn_subidx_stats(nvn_subidx_counts *out) {
+    *out = (nvn_subidx_counts){
+        .checks = __atomic_load_n(&subidx_checks, __ATOMIC_RELAXED),
+        .mismatches = __atomic_load_n(&subidx_mismatches, __ATOMIC_RELAXED),
+    };
+}
+
 static uint8_t *copy_finish(copy_prefix *block, size_t n) {
     uint8_t *r = (uint8_t *)(block + 1);
     static __thread struct { const tex_t **v; uint64_t cap; } named;   // the pins of this recording, reused
+    static __thread struct { p_bind_buf *v; uint32_t n, cap; } ubo_tmp;
+    static __thread struct { uint32_t *v; uint32_t n, cap; } sub_tmp;
     uint64_t pins_named = 0;
     int listed = 1;   // 0 after a failed growth: the copy goes without a list
+    int build_sub = subidx_active(), sub_ok = build_sub;
+    uint32_t ubo_run = 0;
+    ubo_tmp.n = 0, sub_tmp.n = 0;
     // Looked for only once some recording held the op (fence_sync_recorded): the game's own recordings never do.
     int find_fsync = __atomic_load_n(&fence_sync_recorded, __ATOMIC_RELAXED), fsync = 0;
     static __thread struct { copy_prefix **v; uint64_t n, cap; } called;   // OP_CALL targets of this recording, reused
@@ -797,10 +842,81 @@ static uint8_t *copy_finish(copy_prefix *block, size_t n) {
             }
             called.v[called.n++] = callee;
             if (callee->depth + 1 > depth) depth = callee->depth + 1;
+            if (sub_ok) {
+                if (ubo_run) {
+                    if (sub_tmp.n == sub_tmp.cap) {
+                        uint32_t cap = sub_tmp.cap ? sub_tmp.cap * 2 : 64;
+                        uint32_t *v = realloc(sub_tmp.v, sizeof *v * cap);
+                        if (v) sub_tmp.v = v, sub_tmp.cap = cap;
+                        else sub_ok = 0;
+                    }
+                    if (sub_ok) sub_tmp.v[sub_tmp.n++] = (SUB_UBO << SUB_TAG_SHIFT) | ubo_run;
+                    ubo_run = 0;
+                }
+                uint32_t cidx = (uint32_t)(called.n - 1);
+                if (cidx > SUB_VAL_MASK || !sub_ok) sub_ok = 0;
+                else {
+                    if (sub_tmp.n == sub_tmp.cap) {
+                        uint32_t cap = sub_tmp.cap ? sub_tmp.cap * 2 : 64;
+                        uint32_t *v = realloc(sub_tmp.v, sizeof *v * cap);
+                        if (v) sub_tmp.v = v, sub_tmp.cap = cap;
+                        else sub_ok = 0;
+                    }
+                    if (sub_ok) sub_tmp.v[sub_tmp.n++] = (SUB_CALL << SUB_TAG_SHIFT) | cidx;
+                }
+            }
+        } else if (sub_ok && h.op == OP_BIND_UBO) {
+            if (h.size < 8 + sizeof(p_bind_buf)) sub_ok = 0;
+            else {
+                if (ubo_tmp.n == ubo_tmp.cap) {
+                    uint32_t cap = ubo_tmp.cap ? ubo_tmp.cap * 2 : 64;
+                    p_bind_buf *v = realloc(ubo_tmp.v, sizeof *v * cap);
+                    if (v) ubo_tmp.v = v, ubo_tmp.cap = cap;
+                    else sub_ok = 0;
+                }
+                if (sub_ok) {
+                    memcpy(&ubo_tmp.v[ubo_tmp.n++], r + at + 8, sizeof(p_bind_buf));
+                    if (++ubo_run == SUB_VAL_MASK) {
+                        if (sub_tmp.n == sub_tmp.cap) {
+                            uint32_t cap = sub_tmp.cap ? sub_tmp.cap * 2 : 64;
+                            uint32_t *v = realloc(sub_tmp.v, sizeof *v * cap);
+                            if (v) sub_tmp.v = v, sub_tmp.cap = cap;
+                            else sub_ok = 0;
+                        }
+                        if (sub_ok) sub_tmp.v[sub_tmp.n++] = (SUB_UBO << SUB_TAG_SHIFT) | ubo_run;
+                        ubo_run = 0;
+                    }
+                }
+            }
         }
-        if ((h.op == OP_BIND_TEX || h.op == OP_BIND_IMG || h.op == OP_BIND_SAMP) &&
-            ((const p_bind_handles *)(const void *)(r + at + 8))->src)
-            has_def = 1;
+        if (h.op == OP_BIND_TEX || h.op == OP_BIND_IMG || h.op == OP_BIND_SAMP) {
+            const p_bind_handles *b = (const p_bind_handles *)(const void *)(r + at + 8);
+            if (b->src) {
+                has_def = 1;
+                if (sub_ok && b->n > 0 && b->n <= 32) {
+                    if (ubo_run) {
+                        if (sub_tmp.n == sub_tmp.cap) {
+                            uint32_t cap = sub_tmp.cap ? sub_tmp.cap * 2 : 64;
+                            uint32_t *v = realloc(sub_tmp.v, sizeof *v * cap);
+                            if (v) sub_tmp.v = v, sub_tmp.cap = cap;
+                            else sub_ok = 0;
+                        }
+                        if (sub_ok) sub_tmp.v[sub_tmp.n++] = (SUB_UBO << SUB_TAG_SHIFT) | ubo_run;
+                        ubo_run = 0;
+                    }
+                    if ((at >> 3) > SUB_VAL_MASK || !sub_ok) sub_ok = 0;
+                    else {
+                        if (sub_tmp.n == sub_tmp.cap) {
+                            uint32_t cap = sub_tmp.cap ? sub_tmp.cap * 2 : 64;
+                            uint32_t *v = realloc(sub_tmp.v, sizeof *v * cap);
+                            if (v) sub_tmp.v = v, sub_tmp.cap = cap;
+                            else sub_ok = 0;
+                        }
+                        if (sub_ok) sub_tmp.v[sub_tmp.n++] = (SUB_DEF << SUB_TAG_SHIFT) | (uint32_t)(at >> 3);
+                    }
+                }
+            }
+        }
         const tex_t *pinned[9];
         int k = op_pins(h.op, r + at + 8, pinned);
         for (int i = 0; i < k; i++) pin_ref(pinned[i], 1, 0);
@@ -828,9 +944,51 @@ static uint8_t *copy_finish(copy_prefix *block, size_t n) {
         if (!(call_v = malloc(sizeof *call_v * called.n))) rt_fatal("nvn: out of memory (called recordings of a copy)");
         memcpy(call_v, called.v, sizeof *call_v * called.n);
     }
+    int need_sub = sub_ok && (called.n || has_def || sub_tmp.n);
+    if (need_sub && ubo_run) {
+        if (sub_tmp.n == sub_tmp.cap) {
+            uint32_t cap = sub_tmp.cap ? sub_tmp.cap * 2 : 64;
+            uint32_t *v = realloc(sub_tmp.v, sizeof *v * cap);
+            if (v) sub_tmp.v = v, sub_tmp.cap = cap;
+            else sub_ok = 0, need_sub = 0;
+        }
+        if (sub_ok) sub_tmp.v[sub_tmp.n++] = (SUB_UBO << SUB_TAG_SHIFT) | ubo_run;
+    }
+    p_bind_buf *ubo_v = NULL;
+    uint32_t *sub_v = NULL, ubo_n = 0, sub_n = 0;
+    int inline_ubos = 0;
+    if (sub_ok) {
+        ubo_n = ubo_tmp.n;
+        sub_n = need_sub ? sub_tmp.n : 0;
+        if (!sub_n && ubo_n > 0 && ubo_n <= SUBIDX_INLINE_UBOS) {
+            inline_ubos = 1;
+            __atomic_fetch_add(&subidx_inline, 1, __ATOMIC_RELAXED);
+        } else {
+            size_t ub = (size_t)ubo_n * sizeof(p_bind_buf), sb = (size_t)sub_n * sizeof(uint32_t);
+            if (ub + sb) {
+                uint8_t *buf = malloc(ub + sb);
+                if (buf) {
+                    if (ub) memcpy(buf, ubo_tmp.v, ub);
+                    if (sb) memcpy(buf + ub, sub_tmp.v, sb);
+                    ubo_v = (p_bind_buf *)buf;
+                    sub_v = sb ? (uint32_t *)(buf + ub) : NULL;
+                    __atomic_fetch_add(&subidx_built, 1, __ATOMIC_RELAXED);
+                } else {
+                    sub_ok = 0, ubo_n = 0, sub_n = 0;
+                }
+            } else {
+                __atomic_fetch_add(&subidx_zero, 1, __ATOMIC_RELAXED);
+            }
+        }
+    }
     *block = (copy_prefix){.magic = COPY_MAGIC, .bytes = n, .pins = pins_named, .cap = block->cap, .fsync = (uint64_t)fsync,
                            .refs = 1, .calls = called.n, .depth = depth, .has_def = has_def, .canary = COPY_CANARY,
-                           .pin_v = pin_v, .call_v = call_v};
+                           .pin_v = pin_v, .call_v = call_v, .ubo_v = ubo_v, .sub_v = sub_v,
+                           .ubo_n = ubo_n, .sub_n = sub_n, .sub_ok = (uint32_t)sub_ok};
+    if (inline_ubos) {
+        memcpy(block->ubo_in, ubo_tmp.v, (size_t)ubo_n * sizeof(p_bind_buf));
+        block->ubo_v = block->ubo_in;
+    }
     return r;
 }
 
@@ -1979,6 +2137,35 @@ static int ubo_log_push(const p_bind_buf *b) {
     return 1;
 }
 
+static int ubo_log_push_n(const p_bind_buf *src, uint32_t count) {
+    if (!count) return 1;
+    if (ubo_log.n + count > ubo_log.cap) {
+        uint32_t cap = ubo_log.cap ? ubo_log.cap : 4096;
+        while (cap < ubo_log.n + count) {
+            if (cap > UINT32_MAX / 2) return 0;
+            cap *= 2;
+        }
+        p_bind_buf *v = realloc(ubo_log.v, sizeof *v * cap);
+        if (!v) return 0;
+        ubo_log.v = v, ubo_log.cap = cap;
+    }
+    memcpy(ubo_log.v + ubo_log.n, src, sizeof *src * (size_t)count);
+    ubo_log.n += count;
+    return 1;
+}
+
+static inline void resolve_one_def(p_bind_handles *b) {
+    uint64_t cur[32];
+    memcpy(cur, (const void *)(uintptr_t)b->src, 8 * (size_t)b->n);
+    __atomic_fetch_add(&def_reads, 1, __ATOMIC_RELAXED);
+    if (memcmp(cur, b->h, 8 * (size_t)b->n)) {
+        if (__atomic_fetch_add(&def_changed, 1, __ATOMIC_RELAXED) < 6)
+            NVN_LOG("deferred bind read new handles at submit: stage %d slot %d, %#llx at record -> %#llx",
+                    b->stage, b->first, (unsigned long long)b->h[0], (unsigned long long)cur[0]);
+        memcpy(b->h, cur, 8 * (size_t)b->n);
+    }
+}
+
 static int resolve_deferred(const uint8_t *p, int depth, int *log) {   // returns the number of deferred binds
     int nd = 0;
     for (;;) {
@@ -2003,19 +2190,143 @@ static int resolve_deferred(const uint8_t *p, int depth, int *log) {   // return
             p_bind_handles *b = (p_bind_handles *)(uintptr_t)(p + 8);
             if (b->src && b->n > 0 && b->n <= 32) {
                 nd++;
-                uint64_t cur[32];
-                memcpy(cur, (const void *)(uintptr_t)b->src, 8 * (size_t)b->n);
-                __atomic_fetch_add(&def_reads, 1, __ATOMIC_RELAXED);
-                if (memcmp(cur, b->h, 8 * (size_t)b->n)) {
-                    if (__atomic_fetch_add(&def_changed, 1, __ATOMIC_RELAXED) < 6)
-                        NVN_LOG("deferred bind read new handles at submit: stage %d slot %d, %#llx at record -> %#llx",
-                                b->stage, b->first, (unsigned long long)b->h[0], (unsigned long long)cur[0]);
-                    memcpy(b->h, cur, 8 * (size_t)b->n);
-                }
+                resolve_one_def(b);
             }
         }
         p += h.size;
     }
+}
+
+typedef struct {
+    const p_bind_handles **defs;
+    uint32_t ndefs, cdefs;
+    p_bind_buf *ubos;
+    uint32_t nubos, cubos;
+    int bad;
+} SubChk;
+
+static void subchk_def(SubChk *ck, const p_bind_handles *b) {
+    if (!ck) return;
+    if (ck->ndefs == ck->cdefs) {
+        uint32_t c = ck->cdefs ? ck->cdefs * 2 : 256;
+        const p_bind_handles **v = realloc(ck->defs, sizeof *v * c);
+        if (!v) { ck->bad = 1; return; }
+        ck->defs = v, ck->cdefs = c;
+    }
+    ck->defs[ck->ndefs++] = b;
+}
+
+static void subchk_ubo(SubChk *ck, const p_bind_buf *src, uint32_t n) {
+    if (!ck || !n) return;
+    if (ck->nubos + n > ck->cubos) {
+        uint32_t c = ck->cubos ? ck->cubos : 4096;
+        while (c < ck->nubos + n) c *= 2;
+        p_bind_buf *v = realloc(ck->ubos, sizeof *v * c);
+        if (!v) { ck->bad = 1; return; }
+        ck->ubos = v, ck->cubos = c;
+    }
+    memcpy(ck->ubos + ck->nubos, src, sizeof *src * (size_t)n);
+    ck->nubos += n;
+}
+
+static int verify_walk(const uint8_t *p, int depth, SubChk *ck) {
+    int nd = 0;
+    for (;;) {
+        op_hdr h;
+        memcpy(&h, p, sizeof h);
+        if (h.op == OP_END) return nd;
+        if (h.op == OP_JUMP) { memcpy(&p, p + 8, 8); continue; }
+        if (h.op == OP_CALL) {
+            uint64_t t;
+            memcpy(&t, p + 8, 8);
+            nd += verify_walk((const uint8_t *)(uintptr_t)t, depth + 1, ck);
+        } else if (h.op == OP_BIND_UBO) {
+            subchk_ubo(ck, (const p_bind_buf *)(uintptr_t)(p + 8), 1);
+        } else if (h.op == OP_BIND_TEX || h.op == OP_BIND_IMG || h.op == OP_BIND_SAMP) {
+            const p_bind_handles *b = (const p_bind_handles *)(uintptr_t)(p + 8);
+            if (b->src && b->n > 0 && b->n <= 32) { nd++; subchk_def(ck, b); }
+        }
+        p += h.size;
+    }
+}
+
+static int resolve_indexed(const copy_prefix *pf, int depth, int *log, SubChk *ck) {
+    if (!pf->sub_ok) {
+        __atomic_fetch_add(&subidx_fallback, 1, __ATOMIC_RELAXED);
+        if (!ck) return resolve_deferred((const uint8_t *)(pf + 1), depth, log);
+        const uint8_t *p = (const uint8_t *)(pf + 1);
+        int nd = 0;
+        for (;;) {
+            op_hdr h;
+            memcpy(&h, p, sizeof h);
+            if (h.op == OP_END) return nd;
+            if (h.op == OP_JUMP) { memcpy(&p, p + 8, 8); continue; }
+            if (h.op == OP_CALL) {
+                uint64_t t;
+                memcpy(&t, p + 8, 8);
+                if (depth >= 16) rt_fatal("nvn: deferred bind resolution: call depth over 16");
+                nd += resolve_indexed((const copy_prefix *)(uintptr_t)t - 1, depth + 1, log, ck);
+            } else if (h.op == OP_BIND_UBO) {
+                const p_bind_buf *ub = (const p_bind_buf *)(uintptr_t)(p + 8);
+                if (log && *log && !ubo_log_push(ub)) *log = 0;
+                subchk_ubo(ck, ub, 1);
+            } else if (h.op == OP_BIND_TEX || h.op == OP_BIND_IMG || h.op == OP_BIND_SAMP) {
+                p_bind_handles *b = (p_bind_handles *)(uintptr_t)(p + 8);
+                if (b->src && b->n > 0 && b->n <= 32) { nd++; resolve_one_def(b); subchk_def(ck, b); }
+            }
+            p += h.size;
+        }
+    }
+    if (!pf->sub_n) {
+        __atomic_fetch_add(&subidx_hit, 1, __ATOMIC_RELAXED);
+        if (pf->ubo_n) {
+            if (log && *log && !ubo_log_push_n(pf->ubo_v, pf->ubo_n)) *log = 0;
+            if (ck) subchk_ubo(ck, pf->ubo_v, pf->ubo_n);
+        }
+        return 0;
+    }
+    __atomic_fetch_add(&subidx_hit, 1, __ATOMIC_RELAXED);
+    const uint8_t *r = (const uint8_t *)(pf + 1);
+    uint32_t ui = 0;
+    int nd = 0;
+    for (uint32_t i = 0; i < pf->sub_n; i++) {
+        uint32_t e = pf->sub_v[i], tag = e >> SUB_TAG_SHIFT, val = e & SUB_VAL_MASK;
+        if (tag == SUB_UBO) {
+            if (log && *log && !ubo_log_push_n(pf->ubo_v + ui, val)) *log = 0;
+            if (ck) subchk_ubo(ck, pf->ubo_v + ui, val);
+            ui += val;
+        } else if (tag == SUB_CALL) {
+            if (depth >= 16) rt_fatal("nvn: deferred bind resolution: call depth over 16");
+            nd += resolve_indexed(pf->call_v[val], depth + 1, log, ck);
+        } else {
+            p_bind_handles *b = (p_bind_handles *)(uintptr_t)(r + ((size_t)val << 3) + 8);
+            resolve_one_def(b);
+            if (ck) subchk_def(ck, b);
+            nd++;
+        }
+    }
+    return nd;
+}
+
+static int resolve_checked(const copy_prefix *pf, int *log, uint64_t submit_now) {
+    static __thread SubChk got, want;
+    got.ndefs = got.nubos = got.bad = 0;
+    want.ndefs = want.nubos = want.bad = 0;
+    int nd_got = resolve_indexed(pf, 0, log, &got);
+    int nd_want = verify_walk((const uint8_t *)(pf + 1), 0, &want);
+    uint64_t nchk = __atomic_add_fetch(&subidx_checks, 1, __ATOMIC_RELAXED);
+    int ok = nd_got == nd_want && !got.bad && !want.bad &&
+             got.ndefs == want.ndefs && got.nubos == want.nubos &&
+             (!got.ndefs || !memcmp(got.defs, want.defs, sizeof *got.defs * got.ndefs)) &&
+             (!got.nubos || !memcmp(got.ubos, want.ubos, sizeof *got.ubos * got.nubos));
+    if (!ok && __atomic_fetch_add(&subidx_mismatches, 1, __ATOMIC_RELAXED) < 8)
+        rt_log("nvn: subidx check mismatch at submit %llu: nd %d/%d, defs %u/%u, ubos %u/%u, sub_ok %u",
+               (unsigned long long)submit_now, nd_got, nd_want, got.ndefs, want.ndefs, got.nubos, want.nubos,
+               pf->sub_ok);
+    if (nchk % 600 == 0)
+        rt_log("nvn: subidx check: %llu checks, %llu mismatches", (unsigned long long)nchk,
+               (unsigned long long)__atomic_load_n(&subidx_mismatches, __ATOMIC_RELAXED));
+    return nd_got;
 }
 
 static uint64_t prep_ns, prep_n;   // TOTK_TRACE=perf: nvn_submit_prepare's time (nvn_submit_prepare_ns)
@@ -2035,11 +2346,25 @@ void nvn_submit_prepare(const uint64_t *handles, int n) {
         if (h) ubo_log.h = h, ubo_log.ch = (uint32_t)n;
         else log = 0;
     }
-    for (int i = 0; i < n; i++) resolve_deferred((const uint8_t *)(uintptr_t)handles[i], 0, log ? &log : NULL);
+    int sm = subidx_get();
+    for (int i = 0; i < n; i++) {
+        const copy_prefix *pf = (const copy_prefix *)(uintptr_t)handles[i] - 1;
+        if (sm == 3) resolve_checked(pf, log ? &log : NULL, now);
+        else if (RT_KNOB_ON(sm)) resolve_indexed(pf, 0, log ? &log : NULL, NULL);
+        else resolve_deferred((const uint8_t *)(uintptr_t)handles[i], 0, log ? &log : NULL);
+    }
     if (log) memcpy(ubo_log.h, handles, sizeof *handles * (size_t)n), ubo_log.nh = (uint32_t)n, ubo_log.valid = 1;
     if (maincopy_count) maincopy_submit(handles, n, now);
     maincopy_log(now);
     endhand_log();
+    if (sm && (rt_trace & RT_TRACE_PERF) && now % 3600 == 0)
+        rt_log("nvn: subidx stats at submit %llu: built %llu, zero %llu, inline %llu; walks: hit %llu, fallback %llu",
+               (unsigned long long)now,
+               (unsigned long long)__atomic_load_n(&subidx_built, __ATOMIC_RELAXED),
+               (unsigned long long)__atomic_load_n(&subidx_zero, __ATOMIC_RELAXED),
+               (unsigned long long)__atomic_load_n(&subidx_inline, __ATOMIC_RELAXED),
+               (unsigned long long)__atomic_load_n(&subidx_hit, __ATOMIC_RELAXED),
+               (unsigned long long)__atomic_load_n(&subidx_fallback, __ATOMIC_RELAXED));
     if (t0) __atomic_add_fetch(&prep_ns, kern_now_ns() - t0, __ATOMIC_RELAXED), __atomic_add_fetch(&prep_n, 1, __ATOMIC_RELAXED);
 }
 
@@ -2074,6 +2399,9 @@ void nvn_submit_prepare_async(const uint64_t *handles, uint64_t *out, int n) {
             size_t cap = cl->cap;
             memcpy(cl, pf, sizeof *pf + pf->bytes);
             cl->cap = cap;
+            cl->ubo_v = NULL;
+            cl->sub_v = NULL;
+            cl->ubo_n = cl->sub_n = cl->sub_ok = 0;
             cl->pin_v = NULL;
             if (pf->pin_v && (cl->pin_v = malloc(sizeof *cl->pin_v * pf->pins)))
                 memcpy((void *)cl->pin_v, (const void *)pf->pin_v, sizeof *cl->pin_v * pf->pins);
@@ -2097,8 +2425,12 @@ void nvn_submit_prepare_async(const uint64_t *handles, uint64_t *out, int n) {
     }
     plat_mutex_unlock(&copy_lock);
     dead_free();
+    int sm = subidx_get();
     for (int i = 0; i < n; i++) {
-        int nd = resolve_deferred((const uint8_t *)(uintptr_t)out[i], 0, NULL);
+        const copy_prefix *pf = (const copy_prefix *)(uintptr_t)out[i] - 1;
+        int nd = sm == 3 ? resolve_checked(pf, NULL, now)
+               : RT_KNOB_ON(sm) ? resolve_indexed(pf, 0, NULL, NULL)
+               : resolve_deferred((const uint8_t *)(uintptr_t)out[i], 0, NULL);
         if (out[i] == handles[i]) ((copy_prefix *)(uintptr_t)out[i] - 1)->deferred = nd ? 2 : 1;
     }
     if (maincopy_count) maincopy_submit(out, n, now);
