@@ -376,6 +376,8 @@
     [UI_MENU_RUMBLE_CURVE_DESC] = "Valori più bassi rendono più forte la vibrazione debole.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Vibrazione dei grilletti (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Fa vibrare anche i grilletti di un controller Xbox.",
+    [UI_MENU_GAMEPAD_ONLY] = "Solo controller",
+    [UI_MENU_GAMEPAD_ONLY_DESC] = "Il gioco ignora mouse e tastiera quando è collegato un controller. F1 e F10 restano attivi.",
     [UI_MENU_PERF_OVERLAY_PAD] = "Scorciatoia overlay prestazioni",
     [UI_MENU_PERF_OVERLAY_PAD_DEFAULT] = "Predefinito (L3 + R3)",
     [UI_MENU_GROUP_SHORTCUTS] = "Scorciatoie",

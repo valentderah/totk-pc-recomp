@@ -308,6 +308,8 @@
     [UI_MENU_RUMBLE_CURVE_DESC] = "값을 낮추면 약한 진동이 강해집니다.",
     [UI_MENU_RUMBLE_TRIGGERS] = "트리거 진동 (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Xbox 컨트롤러의 트리거도 진동시킵니다.",
+    [UI_MENU_GAMEPAD_ONLY] = "게임패드만 사용",
+    [UI_MENU_GAMEPAD_ONLY_DESC] = "게임패드가 연결된 동안 게임에서 키보드와 마우스 입력을 무시합니다. F1과 F10은 계속 사용할 수 있습니다.",
     [UI_MENU_PERF_OVERLAY_PAD] = "성능 오버레이 단축키",
     [UI_MENU_PERF_OVERLAY_PAD_DEFAULT] = "기본값 (L3 + R3)",
     [UI_MENU_GROUP_SHORTCUTS] = "단축키",

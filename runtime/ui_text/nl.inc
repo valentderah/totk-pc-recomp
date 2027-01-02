@@ -372,6 +372,8 @@
     [UI_MENU_RUMBLE_CURVE_DESC] = "Lagere waarden maken zwak trillen sterker.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Triggertrilling (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Laat ook de triggers van een Xbox-controller trillen.",
+    [UI_MENU_GAMEPAD_ONLY] = "Alleen controller",
+    [UI_MENU_GAMEPAD_ONLY_DESC] = "Het spel negeert het toetsenbord en de muis zolang er een controller is aangesloten. F1 en F10 blijven werken.",
     [UI_MENU_PERF_OVERLAY_PAD] = "Sneltoets prestatie-overlay",
     [UI_MENU_PERF_OVERLAY_PAD_DEFAULT] = "Standaard (L3 + R3)",
     [UI_MENU_GROUP_SHORTCUTS] = "Sneltoetsen",

@@ -306,6 +306,8 @@
     [UI_MENU_RUMBLE_CURVE_DESC] = "値を下げると弱い振動が強くなります。",
     [UI_MENU_RUMBLE_TRIGGERS] = "トリガーの振動 (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Xbox コントローラーのトリガーも振動させます。",
+    [UI_MENU_GAMEPAD_ONLY] = "コントローラーのみ",
+    [UI_MENU_GAMEPAD_ONLY_DESC] = "コントローラー接続中はゲーム内のキーボードとマウスの入力を無視します。F1 と F10 は引き続き使えます。",
     [UI_MENU_PERF_OVERLAY_PAD] = "パフォーマンスオーバーレイのショートカット",
     [UI_MENU_PERF_OVERLAY_PAD_DEFAULT] = "既定 (L3 + R3)",
     [UI_MENU_GROUP_SHORTCUTS] = "ショートカット",

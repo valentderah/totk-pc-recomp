@@ -378,6 +378,8 @@
     [UI_MENU_RUMBLE_CURVE_DESC] = "Los valores bajos refuerzan la vibración débil.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Vibración de gatillos (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Hace vibrar también los gatillos de un mando Xbox.",
+    [UI_MENU_GAMEPAD_ONLY] = "Solo mando",
+    [UI_MENU_GAMEPAD_ONLY_DESC] = "El juego ignora el teclado y el ratón mientras haya un mando conectado. F1 y F10 siguen funcionando.",
     [UI_MENU_PERF_OVERLAY_PAD] = "Atajo de la superposición de rendimiento",
     [UI_MENU_PERF_OVERLAY_PAD_DEFAULT] = "Predeterminado (L3 + R3)",
     [UI_MENU_GROUP_SHORTCUTS] = "Atajos",

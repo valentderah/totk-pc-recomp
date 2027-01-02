@@ -295,6 +295,8 @@
     [UI_MENU_RUMBLE_CURVE_DESC] = "Giá trị thấp hơn làm rung yếu mạnh lên.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Rung cò (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Rung cả các cò của tay cầm Xbox.",
+    [UI_MENU_GAMEPAD_ONLY] = "Chỉ dùng tay cầm",
+    [UI_MENU_GAMEPAD_ONLY_DESC] = "Bỏ qua bàn phím và chuột trong trò chơi khi có kết nối tay cầm. F1 và F10 vẫn hoạt động.",
     [UI_MENU_PERF_OVERLAY_PAD] = "Phím tắt lớp phủ hiệu năng",
     [UI_MENU_PERF_OVERLAY_PAD_DEFAULT] = "Mặc định (L3 + R3)",
     [UI_MENU_GROUP_SHORTCUTS] = "Phím tắt",

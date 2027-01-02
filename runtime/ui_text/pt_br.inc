@@ -183,6 +183,8 @@
     [UI_MENU_RUMBLE_CURVE_DESC] = "Valores menores deixam a vibração fraca mais forte.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Vibração dos gatilhos (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Também vibra os gatilhos de um controle de Xbox.",
+    [UI_MENU_GAMEPAD_ONLY] = "Apenas controle",
+    [UI_MENU_GAMEPAD_ONLY_DESC] = "Ignora o teclado e o mouse no jogo enquanto um controle estiver conectado. F1 e F10 continuam funcionando.",
     [UI_MENU_PERF_OVERLAY_PAD] = "Atalho da sobreposição de desempenho",
     [UI_MENU_PERF_OVERLAY_PAD_DEFAULT] = "Padrão (L3 + R3)",
     [UI_MENU_GROUP_SHORTCUTS] = "Atalhos",

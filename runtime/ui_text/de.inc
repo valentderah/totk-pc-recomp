@@ -379,6 +379,8 @@
     [UI_MENU_RUMBLE_CURVE_DESC] = "Niedrigere Werte verstärken schwache Vibration.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Trigger-Vibration (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Lässt auch die Trigger eines Xbox-Controllers vibrieren.",
+    [UI_MENU_GAMEPAD_ONLY] = "Nur Controller",
+    [UI_MENU_GAMEPAD_ONLY_DESC] = "Solange ein Controller verbunden ist, ignoriert das Spiel Tastatur und Maus. F1 und F10 bleiben aktiv.",
     [UI_MENU_PERF_OVERLAY_PAD] = "Leistungs-Overlay-Tastenkürzel",
     [UI_MENU_PERF_OVERLAY_PAD_DEFAULT] = "Standard (L3 + R3)",
     [UI_MENU_GROUP_SHORTCUTS] = "Tastenkürzel",

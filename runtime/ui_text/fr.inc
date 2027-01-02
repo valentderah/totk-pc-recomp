@@ -383,6 +383,8 @@
     [UI_MENU_RUMBLE_CURVE_DESC] = "Des valeurs plus basses renforcent les vibrations faibles.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Vibration des gâchettes (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Fait aussi vibrer les gâchettes d'une manette Xbox.",
+    [UI_MENU_GAMEPAD_ONLY] = "Manette uniquement",
+    [UI_MENU_GAMEPAD_ONLY_DESC] = "Le jeu ignore le clavier et la souris tant qu’une manette est connectée. F1 et F10 restent disponibles.",
     [UI_MENU_PERF_OVERLAY_PAD] = "Raccourci de l'overlay de performances",
     [UI_MENU_PERF_OVERLAY_PAD_DEFAULT] = "Par défaut (L3 + R3)",
     [UI_MENU_GROUP_SHORTCUTS] = "Raccourcis",

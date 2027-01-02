@@ -215,6 +215,8 @@
     [UI_MENU_RUMBLE_CURVE_DESC] = "数值越低，弱振动越强。",
     [UI_MENU_RUMBLE_TRIGGERS] = "扳机振动（Xbox）",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Xbox 手柄的扳机也会振动。",
+    [UI_MENU_GAMEPAD_ONLY] = "仅使用手柄",
+    [UI_MENU_GAMEPAD_ONLY_DESC] = "连接手柄时，游戏会忽略键盘和鼠标输入。F1 和 F10 仍然可用。",
     [UI_MENU_PERF_OVERLAY_PAD] = "性能叠层快捷键",
     [UI_MENU_PERF_OVERLAY_PAD_DEFAULT] = "默认 (L3 + R3)",
     [UI_MENU_GROUP_SHORTCUTS] = "快捷键",

@@ -312,6 +312,8 @@
     [UI_MENU_RUMBLE_CURVE_DESC] = "Lower values make weak vibration stronger.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Trigger vibration (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Vibrates the triggers of an Xbox controller too.",
+    [UI_MENU_GAMEPAD_ONLY] = "Gamepad only",
+    [UI_MENU_GAMEPAD_ONLY_DESC] = "Ignore keyboard and mouse input in the game while a controller is connected. F1 and F10 still work.",
     [UI_MENU_PERF_OVERLAY_PAD] = "Performance overlay shortcut",
     [UI_MENU_PERF_OVERLAY_PAD_DEFAULT] = "Default (L3 + R3)",
     [UI_MENU_GROUP_SHORTCUTS] = "Shortcuts",

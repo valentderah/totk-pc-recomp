@@ -310,6 +310,8 @@
     [UI_MENU_RUMBLE_CURVE_DESC] = "Чем ниже значение, тем сильнее слабая вибрация.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Вибрация триггеров (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Вибрация и в триггерах контроллера Xbox.",
+    [UI_MENU_GAMEPAD_ONLY] = "Только геймпад",
+    [UI_MENU_GAMEPAD_ONLY_DESC] = "Пока подключён геймпад, игра игнорирует клавиатуру и мышь. F1 и F10 по-прежнему работают.",
     [UI_MENU_PERF_OVERLAY_PAD] = "Сочетание оверлея производительности",
     [UI_MENU_PERF_OVERLAY_PAD_DEFAULT] = "По умолчанию (L3 + R3)",
     [UI_MENU_GROUP_SHORTCUTS] = "Горячие клавиши",
