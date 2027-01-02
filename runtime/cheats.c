@@ -162,13 +162,15 @@ static uint64_t region(int m) {
     }
 }
 
-static int in_main(uint64_t a, unsigned n) { return a >= g_main && a + n <= g_main + g_main_size; }
+static int in_main(uint64_t a, unsigned n) {
+    return a >= g_main && a - g_main <= g_main_size && n <= g_main_size - (a - g_main);
+}
 
 static int guest_ok(uint64_t a, unsigned n, uint32_t perm) {
     if (in_main(a, n)) return 1;
     RtMemoryInfo mi;
     if (mem_query(a, &mi) || !mi.state || (mi.perm & perm) != perm) return 0;
-    return a + n <= mi.base + mi.size;
+    return a >= mi.base && a - mi.base <= mi.size && n <= mi.size - (a - mi.base);
 }
 
 static int rd(uint64_t a, int width, uint64_t *v) {

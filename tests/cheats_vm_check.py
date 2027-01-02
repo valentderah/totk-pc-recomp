@@ -336,6 +336,14 @@ int main(void) {
     cheats_init();
     assert(nsets == 4 && !switched[0] && switched[1] && !switched[2] && switched[3]);
 
+    // Addresses near UINT64_MAX must not wrap past the end of main or a queried region.
+    g_main = (uintptr_t)image, g_main_size = sizeof image;
+    uint64_t tmp_val = 0x1234;
+    assert(in_main(g_main + g_main_size - 4, 4) && !in_main(g_main + g_main_size - 3, 4));
+    assert(!in_main(UINT64_MAX, 1) && !in_main(UINT64_MAX - 3, 4) && !in_main(UINT64_MAX - 3, 8));
+    assert(!guest_ok(UINT64_MAX - 3, 8, 1) && !rd(UINT64_MAX - 3, 8, &tmp_val) && tmp_val == 0x1234);
+    assert(guest_ok((uintptr_t)heap + sizeof heap - 8, 8, 3) && !guest_ok((uintptr_t)heap + sizeof heap - 7, 8, 3));
+
     puts("cheats_vm_check: runtime/cheats.c ok");
     return 0;
 }
