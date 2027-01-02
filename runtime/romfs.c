@@ -1284,12 +1284,17 @@ int romfs_prompts_off(const char *folder) {
     return folder && prompts_wanted && !strcmp(folder, prompts_wanted) ? prompts_off : ROMFS_PROMPTS_OK;
 }
 
+static int is_layout_archive(const char *name);
+
 // The first RomFS file that the overlays [a, b) and [c, d) both replace, or NULL.
-static const char *overlay_clash(size_t a, size_t b, size_t c, size_t d) {
+// skip_layout: romfs-patches-live leaves Common.Product.* with no button-prompt edits, so a mod's copy only takes
+// over the layout archive (which overlay_contest and layout_overlay handle).
+static const char *overlay_clash(size_t a, size_t b, size_t c, size_t d, int skip_layout) {
     for (size_t i = a; i < b; i++)
         for (size_t j = c; j < d; j++)
             if (overlays[i].index != ADDED && overlays[i].index == overlays[j].index &&
-                strcmp(overlays[i].name, restbl_rel))   // restbl_overlay merges both tables
+                strcmp(overlays[i].name, restbl_rel) &&   // restbl_overlay merges both tables
+                !(skip_layout && is_layout_archive(overlays[i].name)))
                 return overlays[i].name;
     return NULL;
 }
@@ -1373,7 +1378,8 @@ static void overlay_init(void) {
     // romfs-patches-<w>x<h> as the folder replaces romfs-patches. Without it the Switch prompts stay with the shape's
     // layout. So they do when a RomFS mod (the TOTK_ROMFS_MODS manifest or a player mod) replaces one of the prompts'
     // fonts: romfs-patches loads in their place, so the mod's file is not served beside prompts files made for the
-    // game's own. A mod's resource size table is no clash: restbl_overlay merges it with the prompts' one.
+    // game's own. A mod's resource size table is no clash: restbl_overlay merges it with the prompts' one. With live
+    // prompts, Common.Product.* holds no prompt edits either, so a mod's copy stays and layout_overlay edits it.
     char def[2100], path[2100];
     const char *patches = cfg_get("TOTK_ROMFS_PATCHES"), *mods = cfg_get("TOTK_ROMFS_MODS");
     int wide = 0;
@@ -1488,7 +1494,8 @@ static void overlay_init(void) {
     size_t mods_first = noverlay;
     if (mods && *mods && strcmp(mods, "0")) overlay_load(mods, 0, 1);
     mods_overlay_init();
-    const char *clash = prompts_loaded ? overlay_clash(first, prompts_end, mods_first, noverlay) : NULL;
+    int live_loaded = prompts_loaded && !strcmp(prompts_loaded, "romfs-patches-live");
+    const char *clash = prompts_loaded ? overlay_clash(first, prompts_end, mods_first, noverlay, live_loaded) : NULL;
     if (clash) {
         rt_log("RomFS overlay: a RomFS mod replaces %s, which the %s prompts change too; Switch prompts stay", clash,
                style);
