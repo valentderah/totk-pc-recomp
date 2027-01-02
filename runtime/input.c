@@ -24,6 +24,7 @@
 #include "input.h"
 #include "input_map.h"
 #include "input_wsys.h"
+#include "sensors_win.h"
 #include "nvn_api.h"
 #include "ui/menu.h"
 #include "vk.h"
@@ -177,6 +178,7 @@ static int pad_hidden;               // the open gamepad is a controller Steam h
 static uint64_t next_motion_scan;
 static SDL_JoystickID sensor_pad;    // the gamepad whose sensors the motion thread set up, 0 none
 static int sensor_ok;                // ... and it has both sensors, enabled
+static int sensor_win;               // ... using the Windows sensor fallback (sensors_win.c) instead of SDL
 static int motion_want;              // the game started the six-axis sensor (or the menu calibrates): the gamepad thread
                                      // reads the sensors; under lock
 static char calib_pad_name[128];     // the controller the bias belongs to; empty when there is none
@@ -737,7 +739,7 @@ static int unhidden_pad_present(void) {
 static void pad_release(void) {
     plat_xchg32(&rumble_ready, 0);
     rumble_cancel();
-    sensor_pad = 0; sensor_ok = 0;
+    sensor_pad = 0; sensor_ok = 0; sensor_win = 0;
     motion_bias_reset(motion_global());
     plat_mutex_lock(&lock);
     calib_pad_name[0] = 0;
@@ -2152,6 +2154,17 @@ static SDL_Gamepad *motion_source(void) {
     return motion_extra ? motion_extra : pad_on ? pad : NULL;
 }
 
+// Under sdl_lock: choose the Windows sensors when SDL has none for the pad, or has them without a data rate, on a
+// handheld sensors_win.c knows. Sets sensor_win, and sensor_ok when they are used; 1 if they are.
+static int sensors_win_ready(SDL_Gamepad *src, float gyro_rate, float accel_rate) {
+    sensor_win = win_sensors_ally_fallback(SDL_GetGamepadVendor(src), SDL_GetGamepadProduct(src), gyro_rate, accel_rate);
+    if (!sensor_win) return 0;
+    sensor_ok = 1;
+    rt_log("input: ROG Ally RC71L: using Windows accelerometer and gyrometer sensors");
+    motion_restart(motion_global());   // another controller: its own orientation, from its first reading
+    return 1;
+}
+
 // Under sdl_lock. A controller that has both sensors may fail to enable them while connecting.
 // Retry at the discovery cadence without reselecting the calibration or logging on every poll.
 static int sensors_ready(SDL_Gamepad *src) {
@@ -2165,6 +2178,7 @@ static int sensors_ready(SDL_Gamepad *src) {
         pad_bias_select(src);
         if (!has_motion(src)) {
             retry_at = 0;
+            if (sensors_win_ready(src, 0.0f, 0.0f)) return 1;
             rt_log("input: \"%s\" has no gyro and accelerometer: the six-axis sensor reads a controller at rest",
                    SDL_GetGamepadName(src));
             sensor_ok = 0;
@@ -2175,11 +2189,13 @@ static int sensors_ready(SDL_Gamepad *src) {
     }
     sensor_ok = SDL_SetGamepadSensorEnabled(src, SDL_SENSOR_GYRO, true) &&
                 SDL_SetGamepadSensorEnabled(src, SDL_SENSOR_ACCEL, true);
-    if (sensor_ok) {
+    float gr = sensor_ok ? SDL_GetGamepadSensorDataRate(src, SDL_SENSOR_GYRO) : 0.0f;
+    float ar = sensor_ok ? SDL_GetGamepadSensorDataRate(src, SDL_SENSOR_ACCEL) : 0.0f;
+    if (sensors_win_ready(src, gr, ar)) {
         retry_at = 0;
-        rt_log("input: motion sensors on (gyro %.0f Hz, accelerometer %.0f Hz)",
-               (double)SDL_GetGamepadSensorDataRate(src, SDL_SENSOR_GYRO),
-               (double)SDL_GetGamepadSensorDataRate(src, SDL_SENSOR_ACCEL));
+    } else if (sensor_ok) {
+        retry_at = 0;
+        rt_log("input: motion sensors on (gyro %.0f Hz, accelerometer %.0f Hz)", (double)gr, (double)ar);
         motion_restart(motion_global());   // another controller: its own orientation, from its first reading
     } else {
         retry_at = plat_now_ns() + RESCAN_MS * 1000000ull;
@@ -2230,8 +2246,12 @@ static void pad_main(void *arg) {
         int on = pad_sample(&s);
         if (motion && !(n & 1)) {
             SDL_Gamepad *src = motion_source();
-            have = src && sensors_ready(src) && SDL_GetGamepadSensorData(src, SDL_SENSOR_ACCEL, a, 3) &&
-                   SDL_GetGamepadSensorData(src, SDL_SENSOR_GYRO, g, 3);
+            if (src && sensors_ready(src)) {
+                have = sensor_win
+                           ? win_sensors_read(input_motion_enabled(), a, g)
+                           : (SDL_GetGamepadSensorData(src, SDL_SENSOR_ACCEL, a, 3) &&
+                              SDL_GetGamepadSensorData(src, SDL_SENSOR_GYRO, g, 3));
+            }
         }
         plat_mutex_unlock(&sdl_lock);
         int paused = pad_pause && ikb_other_program();
