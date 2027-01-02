@@ -163,6 +163,9 @@ typedef struct VkExec {
     // ---- internal to vk_exec.c
     VkExecFrame fr;                      // counters of this context, added to vk_exec_frame at the end of a submission
     int split_draws, part_start;         // draws and dispatches since the last part; recorded at its start
+    int rb_at;                           // split_draws of the last small readback write in this part
+    uint8_t rb_pending, rb_splits;       // pending small readback writes awaiting a part boundary; splits this submit
+    uint8_t part_direct;                 // chunked replay: this chunk wrote directly to a CPU-visible pool (needs host barrier)
     uint64_t part_t0;                    // replay time at its start
     void *views;                         // image views created for this command buffer (freed at its fence)
     int nviews, cap_views;
@@ -241,6 +244,10 @@ void vk_exec_feedback_end(VkExec *ex);
 void vk_exec_barrier(VkExec *ex);
 // After a dispatch of one workgroup outside a pass: TOTK_SPLIT_VISIBILITY ends the part when it is the visibility pass.
 void vk_exec_visibility_split(VkExec *ex, const GfxShader *cs);
+// Before heavy rendering or after a batch of small CPU-readback writes (TOTK_SPLIT_READBACK): end the part so the
+// readback results reach guest memory without waiting for the rest of the part's draws.
+void vk_exec_readback_split(VkExec *ex);
+int vk_exec_split_readback_on(void);    // TOTK_SPLIT_READBACK is active for the current A/B block
 int vk_exec_barrier_merge_on(void);   // TOTK_BARRIER_MERGE, read once (vk_exec.c barrier_merges)
 // UpdateUniformBuffer overlays (vk_exec_draw.c): the copies into the real buffers that updates inside a pass left for
 // the next barrier (barrier_to records them first), and a GPU write of another kind into [addr, addr+n) of this
@@ -302,6 +309,9 @@ extern VkExecFrame vk_exec_frame;
 void vk_exec_frame_written(const tex_t *t);                    // vk_texture_gpu_written: t rendered or copied into
 uint64_t vk_exec_recording_fence(void);                        // fence of the submission this thread records, else 0
 uint32_t vk_exec_replay_pos(void);                             // the op this thread records in a chunk, else UINT32_MAX
+int vk_exec_current_chunk(void);                               // chunk index this thread records, or -1 outside chunk_record
+uint64_t vk_exec_part_seq(void);                               // part_sem value of the part or chunk this thread records, else 0
+void vk_exec_note_part_direct(void);                           // chunk recorded a GPU write to a CPU-visible pool (needs host barrier)
 // A chunk that is about to make a texture entry whose content depends on the textures at its storage (vk_texture.c
 // entry_of): whether a chunk before it is still being recorded, and the wait until none is. The caller holds no lock
 // but the texture lock, which it releases for the wait.

@@ -269,6 +269,8 @@
 # split_us = 1000
 # On discrete NVIDIA GPUs, also submit right after the game's visibility pass, so the game culls with the newest result.
 # split_visibility = 1
+# Also submit right after small CPU-readback batches (such as Depths gloom probes) and synchronize their Part-1 signal at the frame wait while active, avoiding alternating frame-time saw-tooth stalls.
+# split_readback = 1
 # Replay the draws and binds inside a pass in one call (0: one record at a time, as before).
 # draw_runs = 1
 # Intel: narrow the barrier at feedback restarts to the attachment writes when nothing else was written (0: full barrier).

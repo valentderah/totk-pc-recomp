@@ -49,6 +49,7 @@ static VkSemaphore part_sem;
 static uint64_t part_seq;     // sub_lock (atomic for readers): the number the latest part submitted signals
 static int part_untracked;    // sub_lock: the submission being recorded has chunks
 static struct { uint64_t fence, seq; } part_last[PART_RING];
+static struct { uint64_t fence, seq; } part_rb[PART_RING];   // Part-1 readback split of recent values (TOTK_SPLIT_READBACK)
 // The queue marker (vk_queue_marker_wait): a timeline semaphore of its own, made and destroyed with part_sem, whose
 // values only empty submissions signal. drain_val: under the queue lock.
 static VkSemaphore drain_sem;
@@ -627,14 +628,14 @@ static CmdSlot *take_slot(VkCtx *c, uint64_t fence) {
 // First brings the shadow storage up to date with the CPU's writes, which needs no command buffer.
 // direct: the calling thread records, ends and submits it itself while the part being replayed stays the recorder's
 // (vk_sync_part, which the caller made the recorder idle for).
-static VkCommandBuffer prologue(VkCtx *c, uint64_t fence, int direct, int *pair) {
+static VkCommandBuffer prologue(VkCtx *c, uint64_t fence, int direct, int chunk, int *pair) {
     *pair = -1;
     // Shadow storage: the CPU's writes go in before the part is submitted (TOTK_SYNC_AHEAD: queued for the GPU or
     // made after the GPU finished the readers the game may think done, vk_memory.c). The mirror copies queued before it
     // are the ones this prologue makes, as they read the shadow (vk_mem_mirror_seal).
-    vk_mem_mirror_seal();
+    vk_mem_mirror_seal(chunk);
     vk_mem_shadow_sync(fence);
-    if (!vk_mem_mirror_pending() && !vk_mem_shadow_deferred()) return VK_NULL_HANDLE;
+    if (!vk_mem_mirror_pending(chunk) && !vk_mem_shadow_deferred()) return VK_NULL_HANDLE;
     int i = claim_slot(c, fence);   // before reading slots: the claim may move it
     VkCommandBuffer cb = slots[i].cb;
     if (direct) {
@@ -646,7 +647,7 @@ static VkCommandBuffer prologue(VkCtx *c, uint64_t fence, int direct, int *pair)
     }
     *pair = ts_open(cb);
     vk_mem_shadow_prologue(cb, fence);   // before the mirror copies, which read the shadow these bring up to date
-    vk_mem_mirror_prologue(cb, fence);
+    vk_mem_mirror_prologue(cb, fence, chunk);
     vk_sync_ts_close(cb, *pair);
     if (direct || !rec_end_cb(cb, 0, 0)) vkEndCommandBuffer(cb);
     return cb;
@@ -677,7 +678,7 @@ int vk_submit_should_retry(VkResult r, int *waited_ms) {
     return 1;
 }
 
-void vk_sync_part(VkCommandBuffer cb, int pair) {
+void vk_sync_part(VkCommandBuffer cb, int pair, int chunk) {
     VkCtx *c = vk_ctx();
     vk_upload_flush(0);
     rec_drain();
@@ -685,17 +686,35 @@ void vk_sync_part(VkCommandBuffer cb, int pair) {
     uint64_t sp_val = 0;
     int has_sp = vk_mem_sparse_pending() ? vk_mem_sparse_flush(&sp_sem, &sp_val) : 0;
     int pre;
-    VkCommandBuffer pro = prologue(c, cur_fence, 1, &pre);
+    VkCommandBuffer pro = prologue(c, cur_fence, 1, chunk, &pre);
+    uint64_t seq = chunk >= 0 && part_sem && !part_untracked ? part_seq + 1 : 0;
+    VkCommandBuffer epi = VK_NULL_HANDLE;
+    if (seq && chunk >= 0 && vk_mem_mirror_chunk_has_wb(chunk)) {
+        int ei = claim_slot(c, cur_fence);
+        epi = slots[ei].cb;
+        VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+                                       .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+        vkBeginCommandBuffer(epi, &bi);
+        int wrote = vk_mem_mirror_chunk_end(epi, cur_fence, seq, chunk);
+        vkEndCommandBuffer(epi);
+        if (!wrote) epi = VK_NULL_HANDLE;
+    }
     RecSubmitTimes times = ts_submit_times(pre, pair);
-    VkCommandBufferSubmitInfo cbi[2] = {{.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = pro},
-                                        {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = cb}};
+    VkCommandBufferSubmitInfo cbi[3];
+    uint32_t ncbi = 0;
+    if (pro) cbi[ncbi++] = (VkCommandBufferSubmitInfo){.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = pro};
+    cbi[ncbi++] = (VkCommandBufferSubmitInfo){.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = cb};
+    if (epi) cbi[ncbi++] = (VkCommandBufferSubmitInfo){.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = epi};
     VkSemaphoreSubmitInfo wait_sp = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = sp_sem,
                                      .value = sp_val, .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
+    VkSemaphoreSubmitInfo psig = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = part_sem,
+                                  .value = seq, .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
     VkLatencySubmissionPresentIdNV lsid = {.sType = VK_STRUCTURE_TYPE_LATENCY_SUBMISSION_PRESENT_ID_NV,
                                            .presentID = vk_reflex_submit_id()};   // every part carries its frame (vk_sync_split)
     VkSubmitInfo2 si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .pNext = c->has_nv_reflex ? &lsid : NULL,
                         .waitSemaphoreInfoCount = has_sp ? 1u : 0u, .pWaitSemaphoreInfos = has_sp ? &wait_sp : NULL,
-                        .commandBufferInfoCount = pro ? 2 : 1, .pCommandBufferInfos = pro ? cbi : cbi + 1};
+                        .commandBufferInfoCount = ncbi, .pCommandBufferInfos = cbi,
+                        .signalSemaphoreInfoCount = seq ? 1u : 0u, .pSignalSemaphoreInfos = seq ? &psig : NULL};
     VkResult r;
     int ms = 0;
     vk_queue_lock();
@@ -708,6 +727,7 @@ void vk_sync_part(VkCommandBuffer cb, int pair) {
         vk_queue_lock();
     }
     vk_queue_unlock();
+    if (seq) __atomic_store_n(&part_seq, seq, __ATOMIC_RELEASE);
     if (r != VK_SUCCESS) {
         vk_device_fault_report(r);
         rt_fatal("vk: vkQueueSubmit2 of a part of value %llu failed (%d)", (unsigned long long)cur_fence, (int)r);
@@ -724,7 +744,7 @@ VkCommandBuffer vk_sync_split(void) {
     uint64_t sp_val = 0;
     int has_sp = 0;
     if (vk_mem_sparse_pending()) { rec_drain(); has_sp = vk_mem_sparse_flush(&sp_sem, &sp_val); }
-    VkCommandBuffer pro = prologue(c, cur_fence, 0, &pre);
+    VkCommandBuffer pro = prologue(c, cur_fence, 0, -1, &pre);
     VkCommandBufferSubmitInfo cbi[2] = {{.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = pro},
                                         {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = cb}};
     VkSemaphoreSubmitInfo wait_sp = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = sp_sem,
@@ -757,6 +777,10 @@ uint64_t vk_sync_part_seq(void) {
     return part_sem && !part_untracked ? __atomic_load_n(&part_seq, __ATOMIC_ACQUIRE) + 1 : 0;
 }
 
+uint64_t vk_sync_part_base(void) {
+    return part_sem ? __atomic_load_n(&part_seq, __ATOMIC_ACQUIRE) + 1 : 0;
+}
+
 void vk_sync_parts_untracked(void) { part_untracked = 1; }
 
 uint64_t vk_sync_last_part(uint64_t fence) {
@@ -764,15 +788,44 @@ uint64_t vk_sync_last_part(uint64_t fence) {
     return __atomic_load_n(&part_last[fence % PART_RING].fence, __ATOMIC_ACQUIRE) == fence ? s : 0;
 }
 
+void vk_sync_note_readback_part(uint64_t fence, uint64_t seq) {
+    if (!fence || !seq) return;
+    __atomic_store_n(&part_rb[fence % PART_RING].seq, seq, __ATOMIC_RELAXED);
+    __atomic_store_n(&part_rb[fence % PART_RING].fence, fence, __ATOMIC_RELEASE);
+}
+
+uint64_t vk_sync_readback_part(uint64_t fence) {
+    if (!fence) return 0;
+    if (__atomic_load_n(&part_rb[fence % PART_RING].fence, __ATOMIC_ACQUIRE) != fence) return 0;
+    return __atomic_load_n(&part_rb[fence % PART_RING].seq, __ATOMIC_RELAXED);
+}
+
+static uint64_t part_done_hi;
+
+static void part_done_bump(uint64_t v) {
+    uint64_t cur = __atomic_load_n(&part_done_hi, __ATOMIC_RELAXED);
+    while (v > cur && !__atomic_compare_exchange_n(&part_done_hi, &cur, v, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {}
+}
+
 uint64_t vk_sync_part_done(void) {
     uint64_t v = 0;
     if (part_sem && vkGetSemaphoreCounterValue(vk_ctx()->device, part_sem, &v) != VK_SUCCESS) v = 0;
+    if (v) part_done_bump(v);
     return v;
+}
+
+// Fast non-blocking check before releasing the guest virtual core (NVN_BLOCKING) in ahead_read: once the first read in
+// a batch waits for a part, the remaining reads of that same part return without a vcore handoff or Vulkan call.
+int vk_sync_part_reached(uint64_t seq, uint64_t fence) {
+    if (fence && vk_sync_fence_done() >= fence) return 1;
+    if (!seq || !part_sem) return 0;
+    if (__atomic_load_n(&part_done_hi, __ATOMIC_ACQUIRE) >= seq) return 1;
+    return vk_sync_part_done() >= seq;
 }
 
 int vk_sync_part_wait(uint64_t seq, uint64_t fence) {
     if (!seq || !part_sem || (fence && fence > vk_sync_issued())) return fence ? vk_sync_fence_wait(fence, UINT64_MAX) : 1;
-    if (fence && vk_sync_fence_done() >= fence) return 1;
+    if (vk_sync_part_reached(seq, fence)) return 1;
     VkCtx *c = vk_ctx();
     VkSemaphore sem[2] = {part_sem, c->timeline};
     uint64_t val[2] = {seq, fence};
@@ -783,6 +836,7 @@ int vk_sync_part_wait(uint64_t seq, uint64_t fence) {
     perf_end(PERF_FENCE, p0);
     perf_gpu_wait(p0);
     if (r != VK_SUCCESS) return fence ? vk_sync_fence_wait(fence, UINT64_MAX) : 0;   // a lost device: as the value does
+    vk_sync_part_done();   // refresh cached part_done_hi so follow-up reads of this part skip NVN_BLOCKING
     return 1;
 }
 
@@ -830,7 +884,7 @@ uint64_t vk_sync_submit(const uint64_t *handles, int n) {
     uint64_t sp_val = 0;
     int has_sp = 0;
     if (vk_mem_sparse_pending()) { rec_drain(); has_sp = vk_mem_sparse_flush(&sp_sem, &sp_val); }
-    VkCommandBuffer pro = prologue(c, fence, 0, &pre);
+    VkCommandBuffer pro = prologue(c, fence, 0, -1, &pre);
     s = &slots[cur_slot];
     VkCommandBufferSubmitInfo cbi[2] = {{.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = pro},
                                         {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = s->cb}};
@@ -1049,6 +1103,7 @@ void vk_sync_shutdown(void) {
         ts_pool = VK_NULL_HANDLE;
         if (c && part_sem) vkDestroySemaphore(c->device, part_sem, NULL);
         part_sem = VK_NULL_HANDLE;
+        __atomic_store_n(&part_done_hi, 0, __ATOMIC_RELEASE);
         if (c && drain_sem) vkDestroySemaphore(c->device, drain_sem, NULL);
         drain_sem = VK_NULL_HANDLE;
         __atomic_store_n(&ts_state, 0, __ATOMIC_RELEASE);

@@ -650,7 +650,11 @@ NVN_API(nvnSyncWait) {
                !__atomic_compare_exchange_n(&pa_guard, &g, s->fence, 1, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {}
         vk_mem_shadow_fence();   // a shadow sync that read the old guard finishes before the game writes again
     }
-    if (b->fence_done() >= want) {
+    // While the game is actively reading back small early-frame GPU probes (such as Depths gloom probes every other
+    // frame), wait for the split Part-1 readback of s->fence on every frame at the frame wait rather than stalling a
+    // worker mid-frame on even frames only (which creates an alternating even/odd frame-time saw-tooth).
+    int rb_sync = mode == 1 && want < s->fence;
+    if (b->fence_done() >= want && (!rb_sync || vk_mem_readback_frame_ready(s->fence))) {
         if (det) vk_ahead_frame_lag(s->fence, lag, behind);
         b->cpu_synced(want == s->fence ? s->fence : b->fence_done());
         if (det) vk_ahead_frame_done(1);
@@ -659,10 +663,11 @@ NVN_API(nvnSyncWait) {
         ret_x(c, NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED);
         return;
     }
-    int ok;
+    int ok = 1;
     {
         NVN_BLOCKING();
-        ok = b->fence_wait(want, timeout);
+        if (b->fence_done() < want) ok = b->fence_wait(want, timeout);
+        if (ok && rb_sync) ok = vk_mem_readback_frame_wait(s->fence);
     }
     if (det) vk_ahead_frame_lag(s->fence, lag, behind);
     if (ok) b->cpu_synced(want == s->fence ? s->fence : b->fence_done());
