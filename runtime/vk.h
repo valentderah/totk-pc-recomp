@@ -446,10 +446,12 @@ int vk_mem_mirror_end(VkCommandBuffer cb, uint64_t fence);
 // At a split (vk_exec.c maybe_split), before vk_sync_split, outside a render pass: merge mirror writes into guest
 // memory and make directly written imports or shadows visible to host readers. Returns the commands recorded.
 int vk_mem_mirror_part_end(VkCommandBuffer cb, uint64_t fence);
+int vk_mem_mirror_chunk_has_wb(int chunk);   // chunk has mirror writes (snl/wbl) to merge or copy at its part end
+int vk_mem_mirror_chunk_end(VkCommandBuffer cb, uint64_t fence, uint64_t seq, int chunk);
 int vk_mem_parts_on(void);   // the part being recorded is tracked: its writes count as landing at its end
-void vk_mem_mirror_seal(void);   // before vk_mem_shadow_sync: the copies the next vk_mem_mirror_prologue takes
-int vk_mem_mirror_pending(void);
-void vk_mem_mirror_prologue(VkCommandBuffer cb, uint64_t fence);   // fence: the value of the part it precedes
+void vk_mem_mirror_seal(int chunk);   // before vk_mem_shadow_sync: the copies the next vk_mem_mirror_prologue takes
+int vk_mem_mirror_pending(int chunk);
+void vk_mem_mirror_prologue(VkCommandBuffer cb, uint64_t fence, int chunk);   // fence: the value of the part it precedes
 int vk_mem_sparse_pending(void);
 int vk_mem_sparse_flush(VkSemaphore *out_sem, uint64_t *out_val);  // binds pending sparse pages; returns 1 with timeline signal to wait on
 void vk_mem_sparse_configure(void);  // enables TOTK_MIRROR_SPARSE after vk_caps.sparse_buf is probed
@@ -467,7 +469,8 @@ int vk_mem_shadow_deferred(void);
 void vk_mem_shadow_prologue(VkCommandBuffer cb, uint64_t fence);
 void vk_mem_shadow_read_log(void);   // at exit, with TOTK_SYNC_AHEAD: the run total of vk_mem_shadow_read's waits
 void vk_mem_verify_log(void);       // at exit, with TOTK_MEMORY=verify: the run total of the mirror verify counts
-void vk_mem_gpu_pending(uint64_t addr, uint64_t size);
+int vk_mem_gpu_pending(uint64_t addr, uint64_t size);
+int vk_mem_is_readback_pool(uint64_t addr, uint64_t size);
 void vk_gpu_written(uint64_t addr, uint64_t size);
 int vk_mem_flush_add_probe(void);        // --probe-vkexec: the flush range list; 0 or the number of the failed check
 uint64_t vk_mem_mirror_uploaded(void);   // --probe-vkexec: bytes copied into mirrors since the last summary line
@@ -825,14 +828,18 @@ VkCommandBuffer vk_sync_split(void);
 // not known. vk_sync_part_wait: until the GPU is past part seq or value fence (0: the part alone), whichever comes
 // first; seq 0 waits for the value; 0 returned: the wait failed.
 uint64_t vk_sync_part_seq(void);
+uint64_t vk_sync_part_base(void);   // part_sem value the next submitted part (or chunk 0) will signal, 0 if no part_sem
 void vk_sync_parts_untracked(void);
 uint64_t vk_sync_last_part(uint64_t fence);
 int vk_sync_part_wait(uint64_t seq, uint64_t fence);
 // vk_sync_part_done: the highest part number the GPU is past (0: parts not tracked or the query failed).
 uint64_t vk_sync_part_done(void);
+int vk_sync_part_reached(uint64_t seq, uint64_t fence);
+void vk_sync_note_readback_part(uint64_t fence, uint64_t seq);
+uint64_t vk_sync_readback_part(uint64_t fence);
 // Inside vk_exec_record: submits cb, a part recorded and ended on another thread, after the upload batch and the
-// mirror copies queued so far, without a signal (the submitting thread, in the order of the submission).
-void vk_sync_part(VkCommandBuffer cb, int pair);
+// mirror copies queued so far, with any chunk mirror write-back epilogue and a part_sem signal (submitting thread).
+void vk_sync_part(VkCommandBuffer cb, int pair, int chunk);
 // GPU time of a part recorded on another thread (vk_sync.c "GPU time"): the start timestamp after vkBeginCommandBuffer,
 // the pair or -1; the end before vkEndCommandBuffer.
 int vk_sync_ts_open(VkCommandBuffer cb);

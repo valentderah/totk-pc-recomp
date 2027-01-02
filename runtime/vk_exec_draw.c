@@ -1021,7 +1021,7 @@ static void note_written(VkExec *ex, uint64_t addr, uint64_t size) {
         if (r->written[i].addr == addr && r->written[i].size == size) return;
     if (r->nwritten == r->cwritten) r->written = grow(r->written, &r->cwritten, sizeof *r->written);
     r->written[r->nwritten++] = (Range){addr, size};
-    vk_mem_gpu_pending(addr, size);
+    if (vk_mem_gpu_pending(addr, size)) ex->rb_pending = 1, ex->rb_at = ex->split_draws;
 }
 
 // ---- stand-ins for what a binding names but the game did not bind (zeros, a 1x1 image, the default sampler)
@@ -9240,22 +9240,29 @@ const op_hdr *vk_exec_op_draw(VkExec *ex, const op_hdr *h, int run) {
             break;
         case OP_UPDATE_UB: op_update_ub(ex, payload); break;
         case OP_DRAW:
+            if (ex->rb_pending && !ex->in_pass && !ex->clear_pending) vk_exec_readback_split(ex);
             ex->fr.draws_seen++, ex->split_draws++;
             op_draw(ex, payload);
             break;
         case OP_DRAW_IDX:
+            if (ex->rb_pending && !ex->in_pass && !ex->clear_pending) vk_exec_readback_split(ex);
             ex->fr.draws_seen++, ex->split_draws++;
             op_draw_idx(ex, payload);
             break;
-        case OP_DISPATCH:
+        case OP_DISPATCH: {
+            const p_dispatch *d = payload;
+            if (ex->rb_pending && !ex->in_pass && (d->x > 1 || d->y > 1 || d->z > 1)) vk_exec_readback_split(ex);
             ex->fr.dispatches++, ex->split_draws++;
             op_dispatch(ex, payload);
             break;
+        }
         case OP_DRAW_IDX_IND:
+            if (ex->rb_pending && !ex->in_pass && !ex->clear_pending) vk_exec_readback_split(ex);
             ex->fr.draws_seen++, ex->split_draws++;
             op_draw_idx_ind(ex, payload);
             break;
         case OP_DISPATCH_IND:
+            if (ex->rb_pending && !ex->in_pass) vk_exec_readback_split(ex);
             ex->fr.dispatches++, ex->split_draws++;
             op_dispatch_ind(ex, payload);
             break;

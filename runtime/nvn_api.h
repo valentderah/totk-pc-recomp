@@ -60,6 +60,10 @@ void vk_counter_log(void);   // the run total, once (gfx_exit_log)
 int vk_mem_shadow_on(void);   // vk_memory.c: 1 with shadow storage on (valid once the Vulkan back end is up)
 int vk_mem_mirror_on(void);   // vk_memory.c: 1 when pools used as buffers get VRAM mirrors (memory = mirror or auto on a discrete GPU)
 void vk_mem_shadow_fence(void);   // vk_memory.c: returns once every shadow sync that read the old guard is done
+// vk_memory.c (TOTK_SPLIT_READBACK): while small early-frame readbacks are active, check/wait for fence's Part-1
+// readback split at the frame wait so even and odd frames wake in the same phase instead of stalling mid-frame.
+int vk_mem_readback_frame_ready(uint64_t fence);
+int vk_mem_readback_frame_wait(uint64_t fence);
 // vk_memory.c: the game is about to read [addr, addr+size) of pool storage; waits for a GPU write into it that the game
 // was told is done, unless the range still holds the result of the write before
 void vk_mem_shadow_read(uint64_t addr, uint64_t size);

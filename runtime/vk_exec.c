@@ -1192,7 +1192,7 @@ static void set_rt(VkExec *ex, const p_set_rt *r) {
 // A part also spans at least TOTK_SPLIT_US (1000) of replay time: a split costs about 40 us of the render thread
 // (vkQueueSubmit2, a command buffer, the mirror prologue), and a fight frame of 2,000 draws made 15 parts on the 7900X;
 // a millisecond of recording is a fraction of a millisecond of GPU work, so the GPU still starts early.
-static int split_n = -1, split_visibility;   // split_visibility: TOTK_SPLIT_VISIBILITY on discrete NVIDIA GPUs
+static int split_n = -1, split_visibility, split_readback;   // split_visibility: discrete NVIDIA; split_readback: small CPU readbacks
 static uint64_t split_ns;
 static uint64_t n_parts, n_subs;
 // TOTK_SPLIT_ALT: the draws and microseconds of TOTK_SPLIT_ALT_DRAWS / TOTK_SPLIT_ALT_US replace the normal ones in the
@@ -1232,6 +1232,7 @@ static void maybe_split(VkExec *ex, int readback) {
         if (need_ns && kern_now_ns() - ex->part_t0 < need_ns) return;   // split_draws stays: the next draw asks again
     }
     ex->split_draws = 0;
+    ex->rb_pending = 0;
     clear_flush(ex);
     if (ex->recorded == ex->part_start) return;
     // A part's GPU writes count as landing at its end (vk_mem_mirror_part_end): overlaid uniform updates still waiting
@@ -1262,6 +1263,20 @@ void vk_exec_visibility_split(VkExec *ex, const GfxShader *cs) {
     if (RT_KNOB_ON(split_visibility) && pass_changes(ex) &&
         !memcmp(gfx_shader_input_id(cs), id, sizeof id) && vk_mem_parts_on() && !vk_exec_ub_pending(ex))
         maybe_split(ex, 1);
+}
+
+// Single-pixel GPU readbacks (such as TotK's gloom/ground probes in the Depths, main+0x407ed8) run as a short batch of
+// tiny compute dispatches near the start of a submission. Without a split before the heavy passes that follow, Part 1
+// bundles hundreds of draws with them, so ahead_read on the next frame stalls waiting for those draws every time the
+// game reads a probe (every even frame while moving in the Depths, causing a saw-tooth frame-time oscillation).
+void vk_exec_readback_split(VkExec *ex) {
+    if (!ex->rb_pending || ex->chunked || ex->in_pass || ex->clear_pending || ex->rb_splits >= 4) return;
+    if (RT_KNOB_ON(split_readback) && !vk_dump_armed && vk_mem_parts_on()) {
+        uint64_t seq = (ex->part_start == 0 && ex->split_draws <= 32) ? vk_sync_part_seq() : 0;
+        ex->rb_splits++;
+        maybe_split(ex, 1);
+        if (seq && ex->part_start > 0) vk_sync_note_readback_part(ex->fence, seq);
+    }
 }
 
 // --probe-vkexec: a split every `draws` draws between passes, parts of at least `us` (0: no minimum); the parts made
@@ -1418,8 +1433,14 @@ static int walk(VkExec *ex, const op_hdr *h, int depth, const op_hdr *stop) {
             walk(ex, nvn_op_first(((const p_jump *)a)->target), depth + 1, NULL);
             break;
         case OP_SET_RT: set_rt(ex, a); break;
-        case OP_CLEAR_COLOR: clear_color(ex, a); break;
-        case OP_CLEAR_DS: clear_ds(ex, a); break;
+        case OP_CLEAR_COLOR:
+            if (ex->rb_pending && !ex->in_pass && !ex->clear_pending) vk_exec_readback_split(ex);
+            clear_color(ex, a);
+            break;
+        case OP_CLEAR_DS:
+            if (ex->rb_pending && !ex->in_pass && !ex->clear_pending) vk_exec_readback_split(ex);
+            clear_ds(ex, a);
+            break;
         case OP_BARRIER:
             if (barrier_merges(ex, ((const p_barrier *)a)->bits)) {   // barrier_merge: the pass goes on (see barrier_merges)
                 ex->pass_merged = 1;
@@ -1449,6 +1470,7 @@ static int walk(VkExec *ex, const op_hdr *h, int depth, const op_hdr *stop) {
         default:
             if (!state_op(ex, h->op, a)) rt_fatal("vk: op %s has no replay handler", nvn_op_name(h->op));
         }
+        if (ex->rb_pending && !ex->in_pass && ex->split_draws >= ex->rb_at + 8) vk_exec_readback_split(ex);
         if (ex->split_draws >= split_gate && !ex->chunked) maybe_split(ex, 0);
         h = nvn_op_next(h);
     }
@@ -1499,6 +1521,7 @@ typedef struct {
     VkExec *by;                          // the context that recorded it
     uint64_t ns, start;                  // its recording time, and when it began after SC.t0
     int draws;                           // draws and dispatches in it
+    uint8_t rb_hit;                      // recorded a small write to a marked readback pool
     volatile int32_t done;
 } Chunk;
 
@@ -1535,6 +1558,9 @@ static struct {
                                          // ones after them wait until they are done
     int per, open, in_chunk;             // scan: draws for this chunk, a pass of the replay may be open, draws in it
     int sub;                             // chunks submitted
+    uint64_t base_seq;                   // part_sem value of chunk 0 (chunk k signals base_seq + k), 0 if untracked
+    int rb_at;                           // scan: in_chunk of the last small readback write in chunk 0
+    uint8_t rb_pending, rb_splits;       // scan: small readback write awaiting chunk 0 end; readback splits this submit
     uint64_t t0;                         // the submission's start
     // TOTK_TRACE=perf, per chunked submission: the scan, the first and the last chunk submitted after t0, the chunks'
     // recording summed and the longest
@@ -1672,7 +1698,11 @@ static void scan_writes(VkExec *s, uint32_t op) {
     SC.drop_n++;
     SC.wpos[SC.nwpos++] = s->pos;
     if (n < 0) scan_hold(HOLD_WRITES);
-    for (int i = 0; i < n; i++) scan_drop(w[i][0], w[i][1]);
+    for (int i = 0; i < n; i++) {
+        scan_drop(w[i][0], w[i][1]);
+        if (SC.nch == 1 && RT_KNOB_ON(split_readback) && !vk_dump_armed && vk_mem_is_readback_pool(w[i][0], w[i][1]))
+            SC.rb_pending = 1, SC.rb_at = SC.in_chunk;
+    }
 }
 
 // The next chunk of submission gen nobody took: -1 none yet, -2 none left (or a later submission).
@@ -1738,6 +1768,7 @@ static void chunk_record(Rec *r, int k) {
     ex->clear_pending = 0, ex->nfbl = 0;
     ex->fbl_serial++;
     ex->part_start = 0;
+    ex->rb_pending = ex->part_direct = 0;
     x_cur = ex;
     chunk_k = k;
     vk_completion_defer(&c->defer);
@@ -1762,6 +1793,10 @@ static void chunk_record(Rec *r, int k) {
         __atomic_store_n(&job_turn, ex->job_i + 1, __ATOMIC_RELEASE);
     }
     vk_exec_barrier(ex);
+    if (ex->part_direct)
+        memory_barrier(ex->cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
+                       VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
+    c->rb_hit = ex->rb_pending;
     vk_exec_oq_flush(ex);
     ex->chunked = 0, ex->njobs = ex->job_i = 0;
     views_release(ex);
@@ -1834,7 +1869,11 @@ static void chunks_submit(int wait) {
             plat_mutex_unlock(&RP.m);
         }
         vk_completion_flush(&c->defer);
-        vk_sync_part(c->cb, c->timestamp_pair);
+        int k = SC.sub;
+        uint64_t seq = k == 0 ? SC.base_seq : 0;
+        vk_sync_part(c->cb, c->timestamp_pair, k == 0 ? 0 : -1);
+        if (seq && RT_KNOB_ON(split_readback) && (SC.rb_splits || (c->rb_hit && c->draws <= 64)))
+            vk_sync_note_readback_part(RP.fence, seq);
         uint64_t t = kern_now_ns() - SC.t0;
         if (!SC.sub) SC.first_ns += t, SC.start0_ns += c->start;
         SC.last_ns += SC.sub == SC.nch - 1 ? t : 0;
@@ -1944,6 +1983,15 @@ static void scan(VkExec *s, int hi, const op_hdr *h, int depth) {
         check_op(h);
         const void *a = nvn_op_payload(h);
         if (h->op == OP_END) return;
+        if (!depth && SC.rb_pending && !SC.open && SC.nch == 1 && SC.nch < SC.chunks &&
+            (h->op == OP_CLEAR_COLOR || h->op == OP_CLEAR_DS || draw_op(h->op) ||
+             (h->op == OP_DISPATCH &&
+              (((const p_dispatch *)a)->x > 1 || ((const p_dispatch *)a)->y > 1 || ((const p_dispatch *)a)->z > 1)) ||
+             h->op == OP_DISPATCH_IND || SC.in_chunk >= SC.rb_at + 8)) {
+            SC.rb_pending = 0;
+            SC.rb_splits++;
+            chunk_start(s, hi, h);
+        }
         if (!depth && SC.in_chunk >= SC.per && SC.nch < SC.chunks &&
             (!SC.open || scan_ends_pass(s, h->op, a) || 2 * SC.in_chunk >= 3 * SC.per))
             chunk_start(s, hi, h);
@@ -1995,7 +2043,11 @@ static void scan(VkExec *s, int hi, const op_hdr *h, int depth) {
             break;
         case OP_COPY_B2B: case OP_COPY_T2B: case OP_CLEAR_BUF: {
             uint64_t at, size = vk_exec_xfer_written(s, h->op, a, &at);
-            if (size) scan_drop(at, size);
+            if (size) {
+                scan_drop(at, size);
+                if (SC.nch == 1 && RT_KNOB_ON(split_readback) && !vk_dump_armed && vk_mem_is_readback_pool(at, size))
+                    SC.rb_pending = 1, SC.rb_at = SC.in_chunk;
+            }
             if (vk_exec_xfer_revive(h->op, a, s->pos)) scan_hold(HOLD_TEX);
             SC.open = 0;
             break;
@@ -2038,7 +2090,10 @@ static int state_differs(const VkExec *a, const VkExec *b) {
 static void record_chunks(VkExec *ex, const uint64_t *handles, int n, const OpCounts *cnt) {
     uint64_t t0 = SC.t0 = kern_now_ns();
     SC.prep_ns += t0 - SC.rec_t0;
-    vk_sync_parts_untracked();   // the chunks' writes are noted on other threads, in parts not known there
+    SC.base_seq = vk_sync_part_base();
+    if (!SC.base_seq) vk_sync_parts_untracked();
+    SC.rb_pending = SC.rb_splits = 0;
+    SC.rb_at = 0;
     recs_start();
     if (!SC.ch && !(SC.ch = calloc((size_t)SC.chunks + 1, sizeof *SC.ch))) rt_fatal("vk: out of memory");
     while (SC.cupd < cnt->upd) SC.upd = grow_n(SC.upd, &SC.cupd, sizeof *SC.upd);
@@ -2079,6 +2134,18 @@ static void record_chunks(VkExec *ex, const uint64_t *handles, int n, const OpCo
     // The bound slots are the scan's now, not what the last draw of this context bound: bind_sig compares them again
     // (vk_exec_bind bumps bind_gen only on a bind op that changes them).
     vk_exec_draw_new_cb(ex);
+}
+
+int vk_exec_current_chunk(void) { return chunk_k == 0 ? 0 : -1; }
+
+uint64_t vk_exec_part_seq(void) {
+    if (chunk_k == 0) return SC.base_seq;
+    if (chunk_k > 0) return 0;
+    return vk_sync_part_seq();
+}
+
+void vk_exec_note_part_direct(void) {
+    if (x_cur) x_cur->part_direct = 1;
 }
 
 int vk_exec_replay_workers(void) { return SC.workers; }
@@ -2126,6 +2193,9 @@ int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t 
             if (split_visibility) rt_log("vk_exec: split after the visibility dispatch (TOTK_SPLIT_VISIBILITY) %s",
                                          split_visibility == 2 ? "in B blocks" : "on");
         }
+        split_readback = rt_knob("SPLIT_READBACK", "1");
+        if (split_readback) rt_log("vk_exec: split after small CPU readback batches (TOTK_SPLIT_READBACK) %s",
+                                   split_readback == 2 ? "in B blocks" : "on");
         state_reset(ex);
         vk_dump_init();
         x_ready = 1;
@@ -2157,6 +2227,8 @@ int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t 
     ex->fbl_serial++;
     ex->fr.submits++;
     ex->split_draws = ex->part_start = 0;
+    ex->rb_pending = ex->rb_splits = 0;
+    ex->rb_at = 0;
     ex->part_t0 = kern_now_ns();
     ex->draw_runs = RT_KNOB_ON(draw_runs_mode());   // for the sequential walk below; nested walks (calls, jumps) keep it
     x_cur = ex;

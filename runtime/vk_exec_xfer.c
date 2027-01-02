@@ -79,7 +79,7 @@ static void note_gpu_write(VkExec *ex, uint64_t addr, uint64_t size) {
     Range *r = malloc(sizeof *r);
     if (!r) rt_fatal("vk: out of memory");
     *r = (Range){addr, size};
-    vk_mem_gpu_pending(addr, size);
+    if (vk_mem_gpu_pending(addr, size)) ex->rb_pending = 1, ex->rb_at = ex->split_draws;
     vk_completion_add(ex->fence, guest_written_cb, r);
 }
 
