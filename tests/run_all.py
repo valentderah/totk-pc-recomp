@@ -111,6 +111,7 @@ TESTS = {
     'sparse_bind_check':        ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the sparse mirror bind grouping with a mock driver'),
     'adreno_driver_check':      ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the Adreno too-old driverVersion decision'),
     'ach_icon_check':           ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the achievement icon BNTX bounds checks'),
+    'mods_data_limit_check':    ('.venv', 'cc', ['--cc', '<cc>'], 'compiles exefs_file_cb data-only patch limit handling'),
     'msbt_names_check':         ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the MSBT name offset bounds checks'),
     'submit_oom_check':         ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the submit retry memory request'),
     'pass_marks_host_check':    ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the host-side pass marks for drivers without a GPU marker'),

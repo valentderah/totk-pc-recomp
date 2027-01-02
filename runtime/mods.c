@@ -403,7 +403,15 @@ static int exefs_file_cb(const char *leaf, int kind, uint64_t size, void *ctx) {
             w->unsupported = 1;
             return 1;   // this file's data writes stay out with its code
         }
-    } else if (!strcmp(kind_s, "data") && m->ndata < (int)(sizeof m->data / sizeof *m->data)) {
+    } else if (!strcmp(kind_s, "data")) {
+        if (m->ndata >= (int)(sizeof m->data / sizeof *m->data)) {
+            rt_log("mods: %s: cannot add %s: more than %d data-only ExeFS patch files in one mod", m->name, leaf,
+                   (int)(sizeof m->data / sizeof *m->data));
+            if (!m->unsupported) snprintf(m->note, sizeof m->note, "%s", leaf);
+            m->unsupported++;
+            w->unsupported = 1;
+            return 1;   // this file's data writes stay out so data_bytes matches owns()
+        }
         m->data[m->ndata++] = (uint32_t)strtoul(key, NULL, 16);
     } else if (!strcmp(kind_s, "other")) {
         m->other_version++;
