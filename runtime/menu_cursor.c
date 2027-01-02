@@ -403,7 +403,7 @@ static void log_screen(const Focus *f, const char *nm, int n, float lw, float lh
 }
 
 // Once per pad read on the game thread: the pointer's hover and clicks, as pad buttons (A, B) for this read
-void menu_cursor_poll(uint64_t *buttons) {
+void menu_cursor_poll(uint64_t *buttons, int l, int r) {
     static int inited, pending_a, held_l, held_r, anchored;
     static uint64_t pending_node, pending_until, hold_until, hold_bit, menu_seen;
     static uint64_t ptr_node, last_focus;   // the item the pointer last pointed at, the focus at the last read
@@ -479,7 +479,6 @@ void menu_cursor_poll(uint64_t *buttons) {
     // is, for up to 300 ms: releasing it there captured it again and centred it when the next tab took the focus
     int gap = !menu && !f.screen && menu_seen && now - menu_seen < 300 && ikb_foreground() && input_kbm_last();
     set_pointer(menu || gap);
-    int l = ikb_down(KEY_MOUSE_L), r = ikb_down(KEY_MOUSE_R);
     int click_l = l && !held_l, click_r = r && !held_r;
     held_l = l, held_r = r;
     if (now < hold_until) {   // a click's button, held for 60 ms so the game sees one press whatever its read rate
