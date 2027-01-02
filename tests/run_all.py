@@ -118,6 +118,7 @@ TESTS = {
     'submit_oom_check':         ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the submit retry memory request'),
     'pass_marks_host_check':    ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the host-side pass marks for drivers without a GPU marker'),
     'loadwin_pace':             ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the loading window into a harness'),
+    'save_symlink_test':        ('.venv', 'cc', ['--cc', '<cc>'], 'compiles plat_fs and save-tx helpers with clang'),
     'pgo_test':                 ('.venv', None, [], ''),
     'patches_v110_check':       ('.venv', 'cc', [], 'compiles synthetic patch contracts for comparison with Unicorn'),
     'patches_v110_highfps_check': ('.venv', 'cc', [], 'compiles synthetic high-fps contracts for comparison with Unicorn'),
