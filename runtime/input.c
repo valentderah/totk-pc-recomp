@@ -1257,12 +1257,21 @@ static void wheel_route(uint64_t *bp, int32_t sl[2], int32_t sr[2], int *kind) {
 // Under sdl_lock, on the gamepad thread: the touchpad click in s held as its left or right half too, the half the finger
 // is on when the click starts (SDL's touchpad 0, the first finger down). The click keeps that half until it is released,
 // so a finger that slides over the middle does not press the other half's binding. A click with no finger down takes the
-// half of the last touch, so it still reaches a binding.
+// half of the last touch, so it still reaches a binding. A gamepad without capacitive touchpoints leaves both halves 0.
 static void touchpad_halves(PadState *s) {
+    static SDL_Gamepad *last_pad;
     static float touch_x = 0.5f;   // the last finger's x: 0 left, 1 right
     static int clicked;            // the click was held at the last sample
+    if (pad != last_pad) { last_pad = pad; clicked = 0; touch_x = 0.5f; }
+    int touchpads = SDL_GetNumGamepadTouchpads(pad);
+    if (touchpads <= 0) {
+        clicked = 0;
+        s->pd[PAD_TOUCHPAD_LEFT] = 0;
+        s->pd[PAD_TOUCHPAD_RIGHT] = 0;
+        return;
+    }
     if (!clicked) {
-        int fingers = SDL_GetNumGamepadTouchpads(pad) > 0 ? SDL_GetNumGamepadTouchpadFingers(pad, 0) : 0;
+        int fingers = SDL_GetNumGamepadTouchpadFingers(pad, 0);
         for (int f = 0; f < fingers; f++) {
             bool down = false;
             float x = 0.0f, y = 0.0f, pressure = 0.0f;

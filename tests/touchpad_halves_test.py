@@ -67,6 +67,13 @@ int main(void) {
     sample("release", -1, 0, '-');
     touchpads = 0;
     sample("a gamepad without a touchpad", 0.2f, 0, '-');
+    sample("click on a gamepad without touchpoints", -1, 1, '-');
+    touchpads = 1;
+    finger[1].down = false;
+    sample("hold left on pad A", 0.2f, 1, 'L');
+    pad = (SDL_Gamepad *)0x1;
+    sample("switch to pad B while held, finger right", 0.8f, 1, 'R');
+    sample("release on pad B", 0.8f, 0, '-');
     if (!fails) puts("touchpad_halves_test: all cases pass");
     return fails != 0;
 }
