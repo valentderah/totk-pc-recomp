@@ -52,6 +52,7 @@
 // alias calls, svc and import counts, the tick offset, a refusal), plugin<N>.img (the plugin's image after its init,
 // all segments) and plugin<N>.pre.img (the same after loading and relocation, before the init).
 // TOTK_PLUGIN_TICK_OFFSET adds to every GetSystemTick, so two runs pick different aliases.
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -79,7 +80,6 @@
 // exlaunch maps a page alias for every patch it writes and unmaps it after; Zonai Fieldworks makes over 211 in its
 // init. Each slot is 48 bytes, and only the live aliases hold a copy of their pages.
 #define MAX_ALIASES 2048
-#define MAX_IMPORTS 64
 #define CUR_PROCESS 0xFFFF8001u
 // Horizon memory states and permissions of QueryMemory, and results.
 enum { ST_FREE = 0, ST_CODE = 3, ST_CODEDATA = 4, ST_SHARED_CODE = 0xF, ST_INACCESSIBLE = 0x10 };
@@ -104,8 +104,9 @@ static int running;   // a plugin's init runs: svcs and imports are counted
 static int play;      // plugins_start: a refused SVC fails the plugin instead of ending the process
 static char failed[256];   // play: why the running init was refused
 static uint64_t svc_count[0x80], info_count[18], info_65001;
-static struct { const char *name; uint64_t calls; } imports[MAX_IMPORTS];
-static int nimports;
+typedef struct { const char *name; uint64_t calls; } ImportCount;
+static ImportCount *imports;
+static int nimports, cap_imports;
 static uint8_t **pre;   // per loaded module: its image before the plugins' inits
 static uint8_t *ran;    // service run, per loaded module: its init ran
 
@@ -290,10 +291,35 @@ uint64_t plugins_import_caller(void) { return import_lr; }
 // except nn::oe::GetDisplayVersion, which gets this build's game version.
 static void plugin_import(Cpu *c) {
     const char *name = hostfn_name(c->pc);
-    int i = 0;
-    while (i < nimports && strcmp(imports[i].name, name)) i++;
-    if (i == nimports && nimports < MAX_IMPORTS) imports[nimports++].name = name;
-    if (i < MAX_IMPORTS && running) imports[i].calls++;
+    // Only record while a plugin's DT_INIT runs (single-threaded); gameplay calls skip the table and avoid races.
+    if (running) {
+        int i = 0;
+        while (i < nimports && strcmp(imports[i].name, name)) i++;
+        if (i == nimports) {
+            if (nimports == cap_imports) {
+                if (cap_imports > INT_MAX / 2) {
+                    refuse("too many distinct plugin imports");
+                    i = -1;
+                } else {
+                    int next = cap_imports ? cap_imports * 2 : 64;
+                    ImportCount *grown = realloc(imports, (size_t)next * sizeof *grown);
+                    if (!grown) {
+                        refuse("out of memory recording plugin imports");
+                        i = -1;
+                    } else {
+                        imports = grown;
+                        cap_imports = next;
+                    }
+                }
+            }
+            if (i == nimports) {
+                imports[nimports].name = name;
+                imports[nimports].calls = 0;
+                nimports++;
+            }
+        }
+        if (i >= 0) imports[i].calls++;
+    }
     if (!strcmp(name, SYM_DISPLAY_VERSION)) {   // DisplayVersion { char value[16]; }
         char v[16] = {0};
         snprintf(v, sizeof v, "%d.%d.%d", rt_game_version / 100, rt_game_version / 10 % 10, rt_game_version % 10);
