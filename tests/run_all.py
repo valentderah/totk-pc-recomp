@@ -90,6 +90,7 @@ TESTS = {
     'menu_reset_bindings_test': ('.venv', 'cc', ['--cc', '<cc>', '--out', '<out>'], 'checks reset of bindings and settings'),
     'settings_exit_test':       ('.venv', 'cc', ['--cc', '<cc>', '--out', '<out>'], 'checks settings and profile persistence on exit'),
     'settings_doc_check':       ('.venv', None, [], ''),
+    'color_float_check':        ('system', 'cc', ['--cc', '<cc>'], 'compiles color settings conversion with clang'),
     'mouse_direct_check':       ('.venv', 'cc', ['--cc', '<cc>'], 'compiles its checks with clang'),
     'patch_log_check':          ('.venv', 'cc', ['--cc', '<cc>'], 'checks startup logs with synthetic patch sets'),
     'cheats_vm_check':          ('.venv', 'cc', ['--cc', '<cc>'], 'compiles runtime/cheats.c into a harness with clang'),
