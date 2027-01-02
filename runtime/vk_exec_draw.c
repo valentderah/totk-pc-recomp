@@ -6883,7 +6883,7 @@ static int fb_order(VkExec *ex, const VkPipeState *s, const VkPipeInfo *info, ui
     FBC.shared += share;
     if (!share || FBC.on == 3) feedback_barrier(ex, fbl & ex->fb_dirty);
     if (on && idx && FBC.on == 3) idx->probe = 1, idx->rect = r;
-    return on == FB_NOTHING;
+    return on == FB_NOTHING && FBC.on != 3;
 }
 
 static int fb_probe_ready(void) {
