@@ -7,8 +7,11 @@
 // memory back (rt_oom_request: released textures and headroom blocks, at its next submit, where its locks are free) and
 // retry for up to OOM_WAIT_MS before they end the game.
 //
-// TOTK_TEST_OOM=<site>:<n>[,<site>:<n>...] (sites commit, staging, image, chunk) fails the first n attempts at a site, so
-// the wait can be tested without running out of memory; the probes arm it with rt_oom_force.
+// The menu's font texture (third_party/imgui/backends/imgui_impl_vulkan.cpp AllocateFontsMemory) does not wait: it tries
+// the other memory types the image allows, and the menu stays closed when all of them fail.
+//
+// TOTK_TEST_OOM=<site>:<n>[,<site>:<n>...] (sites commit, staging, image, chunk, menu) fails the first n attempts at a
+// site, so the wait or the fallback can be tested without running out of memory; the probes arm it with rt_oom_force.
 #include <stdlib.h>
 #include <string.h>
 
@@ -23,7 +26,7 @@
 
 volatile int32_t rt_oom_req;
 
-static const char *const site_name[RT_OOM_SITES] = {"commit", "staging", "image", "chunk"};
+static const char *const site_name[RT_OOM_SITES] = {"commit", "staging", "image", "chunk", "menu"};
 static volatile int32_t force_left[RT_OOM_SITES];
 static volatile int32_t forced_parsed;
 static PlatOnce force_once = PLAT_ONCE_INIT;
