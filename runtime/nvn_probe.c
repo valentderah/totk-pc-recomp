@@ -1261,6 +1261,72 @@ static void probe_end_hand(void) {
     nvn_endhand_force(0, 0);
 }
 
+static void probe_subidx(void) {
+    uint8_t *ctl_a = mem_kernel_alloc(0x1000, 16), *ctl_b = mem_kernel_alloc(0x1000, 16), *ctl_x = mem_kernel_alloc(0x1000, 16);
+    static uint64_t th[2] = {0x500001, 0x600002};
+    NVNbufferRange r0 = {0x100000, 256}, r1 = {0x200000, 512}, r2 = {0x300000, 1024};
+
+    nvn_maincopy_force(1, 0);
+    nvn_subidx_force(3);
+    nvn_subidx_counts s0, s1;
+    nvn_subidx_stats(&s0);
+    mc_setup(&cmd, ctl_a, 0x3a000);
+    mc_setup(&cmd2, ctl_b, 0x3c000);
+
+    // Leaf recording with UBOs only (sub_n == 0 fast path)
+    CALL(nvnCommandBufferBeginRecording, U(&cmd));
+    CALL(nvnCommandBufferBindUniformBuffer, U(&cmd), NVN_SHADER_STAGE_VERTEX, 3, r0.address, r0.size);
+    CALL(nvnCommandBufferBindUniformBuffer, U(&cmd), NVN_SHADER_STAGE_FRAGMENT, 4, r1.address, r1.size);
+    // Pad past CALL_MIN_BYTES so CallCommands goes by reference
+    for (int i = 0; i < 32; i++) CALL(nvnCommandBufferBarrier, U(&cmd), 1);
+    uint64_t ha = mc_end(&cmd);
+
+    // Outer recording interleaving UBO, deferred bind, OP_CALL, and UBO
+    CALL(nvnCommandBufferBeginRecording, U(&cmd2));
+    CALL(nvnCommandBufferBindUniformBuffer, U(&cmd2), NVN_SHADER_STAGE_VERTEX, 5, r2.address, r2.size);
+    CALL(nvnCommandBufferBindTexturesDeferred, U(&cmd2), NVN_SHADER_STAGE_FRAGMENT, 0, 2, U(th));
+    CALL(nvnCommandBufferCallCommands, U(&cmd2), 1, U(&ha));
+    CALL(nvnCommandBufferBindUniformBuffer, U(&cmd2), NVN_SHADER_STAGE_COMPUTE, 3, r0.address, r0.size);
+    uint64_t hb = mc_end(&cmd2);
+
+    // Synchronous submit with ubo_log enabled (checks exact order against full walk)
+    nvn_submit_ubo_log(1);
+    nvn_submit_prepare(&hb, 1);
+    const p_bind_buf *ub = NULL;
+    uint32_t nub = 0;
+    int got_log = nvn_submit_ubo_binds(&hb, 1, &ub, &nub);
+    nvn_submit_ubo_log(0);
+    CHECK(got_log && nub == 4 && ub[0].addr == r2.address && ub[1].addr == r0.address && ub[2].addr == r1.address &&
+              ub[3].addr == r0.address,
+          "subidx preserves exact UBO bind order across calls (got_log=%d nub=%u)", got_log, nub);
+
+    // Async clone path (must not double-free ubo_v and must match full walk)
+    nvn_probe_hold_replay(1);
+    uint64_t out1 = 0, out2 = 0;
+    nvn_submit_prepare_async(&hb, &out1, 1);
+    th[0] = 0x500009;
+    nvn_submit_prepare_async(&hb, &out2, 1);
+    const p_bind_handles *b2 = nvn_op_payload(nvn_op_next(nvn_op_next(nvn_op_first(out2))));
+    CHECK(out1 == hb && out2 != hb && b2->h[0] == 0x500009,
+          "subidx async clone resolves its own deferred bind (%#llx)", (unsigned long long)b2->h[0]);
+    gfx_backend()->submit(&out1, 1);
+    gfx_backend()->submit(&out2, 1);
+    CALL(nvnCommandBufferAddControlMemory, U(&cmd), U(ctl_a), 0x1000);
+    CALL(nvnCommandBufferAddControlMemory, U(&cmd2), U(ctl_b), 0x1000);
+    nvn_probe_hold_replay(0);
+    CALL(nvnCommandBufferAddControlMemory, U(&cmd2), U(ctl_x), 0x1000);
+
+    nvn_subidx_stats(&s1);
+    CHECK(s1.checks >= s0.checks + 3 && s1.mismatches == s0.mismatches,
+          "subidx check mode: %llu checks, %llu mismatches",
+          (unsigned long long)(s1.checks - s0.checks), (unsigned long long)(s1.mismatches - s0.mismatches));
+
+    CALL(nvnCommandBufferFinalize, U(&cmd2));
+    CALL(nvnCommandBufferFinalize, U(&cmd));
+    nvn_subidx_force(0);
+    nvn_maincopy_force(0, 0);
+}
+
 static void probe_main(Cpu *unused) {
     (void)unused;
     probe_device_and_pools();
@@ -1273,6 +1339,7 @@ static void probe_main(Cpu *unused) {
     probe_call_by_ref();
     probe_call_cases();
     probe_end_hand();
+    probe_subidx();
     CALL(nvnQueueFinalize, U(&queue));
     CALL(nvnDeviceFinalize, U(&dev));
 }
