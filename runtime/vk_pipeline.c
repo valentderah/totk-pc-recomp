@@ -4121,12 +4121,18 @@ static void dyn_vals(const VkPipeState *s, DynVals *o) {
     o->clamp = s->depth_clamp != 0, o->a2c = s->ms.a2c != 0;
     o->poly = polygon_mode(pl->mode);
     o->n = target_count(s);
+    uint32_t fs_outs = s->fs ? gfx_shader_outputs(s->fs, NULL) : ~0u;
+    int dual_src = s->fs && P.f_dual_src && uses_src1(s);
     for (int i = 0; i < o->n; i++) {
         const blend_st *b = &s->blend[i];
         o->en[i] = (s->color.blend_en >> i & 1) && blendable(target_format(s->color_fmt[i], NULL, NULL));
         o->eq[i] = (VkColorBlendEquationEXT){blend_factor(b->src_rgb), blend_factor(b->dst_rgb), blend_op(b->eq_rgb),
                                              blend_factor(b->src_a), blend_factor(b->dst_a), blend_op(b->eq_a)};
-        o->wm[i] = target_wmask(s, i);
+        uint32_t wm = s->chmask.mask >> (4 * i) & 0xf;
+        if (!(fs_outs >> i & 1)) wm = 0;
+        if (i == 1 && dual_src) wm = 0;
+        if (!s->color_fmt[i] && vk_caps.null_attach) wm = 0;
+        o->wm[i] = wm;
     }
 }
 

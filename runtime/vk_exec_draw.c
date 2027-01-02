@@ -487,9 +487,10 @@ typedef struct { uint32_t n, bytes; uint8_t sup, c0, ok, np; RsPtr p[RS_PTRS]; B
 typedef struct { uint64_t serial, h; int stage; int used; GfxShaderAnswers a; const GfxShader *s; uint32_t wt; } ShaderEnt;   // h: hash of a
 
 // Which shader of a program serves each NVN stage, and its code length, per program serial (new at every
-// nvnProgramSetShaders): the scan reads two words of every stage's control block, cold guest cache lines, and runs
-// several times a draw. Direct-mapped; a collision only scans again.
-#define STAGEM_N 512
+// nvnProgramSetShaders): 4-way set-associative (adapted from mkw-recomp @ eb7fa30f, MIT) so a busy frame's programs do
+// not evict each other and re-read cold guest control blocks.
+#define STAGEM_SETS 256
+#define STAGEM_WAYS 4
 typedef struct { uint64_t serial; int8_t idx[6]; uint32_t len[6]; } StageMemo;
 
 // Texture and image types of a stage's first 32 slots, each kept with the handle and the generation and slot token it
@@ -819,7 +820,7 @@ typedef struct VkExecDraw {
     uint64_t usnap_hits;                 // ubo_info's bindings from the uniform snapshot, until vk_exec_draw_flush
     uint64_t dd_calls, dd_cmds, dd_empty;   // prepare_draw's dynamic state calls for DD, until vk_exec_draw_flush
     ShaderEnt shader_tab[SHADER_SETS][SHADER_WAYS];
-    StageMemo stagem[STAGEM_N];
+    StageMemo stagem[STAGEM_SETS][STAGEM_WAYS];
     AcSlots AC[6];
     SlotMask slotm[SLOTM_N];
     FbMemo FM[FM_N];
@@ -1700,10 +1701,17 @@ static int find_stage_scan(const prog_t *p, int nvn_stage, const uint8_t **ctl, 
 
 static int find_stage(VkExecDraw *D, const prog_t *p, int nvn_stage, const uint8_t **ctl, const uint8_t **code, uint32_t *len) {
     if (!p->serial || (unsigned)nvn_stage >= 6) return find_stage_scan(p, nvn_stage, ctl, code, len);
-    typeof(D->stagem[0]) *m = &D->stagem[p->serial * 0x9E3779B97F4A7C15ull >> 55];
-    if (m->serial != p->serial) {
+    StageMemo *set = D->stagem[p->serial * 0x9E3779B97F4A7C15ull >> 56];
+    int hit = -1;
+    for (int k = 0; k < STAGEM_WAYS; k++) {
+        if (set[k].serial == p->serial) { hit = k; break; }
+    }
+    if (hit < 0) {
+        for (int k = STAGEM_WAYS - 1; k > 0; k--) set[k] = set[k - 1];
+        StageMemo *m = &set[0];
         m->serial = p->serial;
         memset(m->idx, -1, sizeof m->idx);
+        memset(m->len, 0, sizeof m->len);
         for (uint32_t i = 0; i < p->nstage && i < 6; i++) {
             const uint8_t *c = p->sd[i].control;
             if (!c || !p->sd[i].data) continue;
@@ -1711,7 +1719,12 @@ static int find_stage(VkExecDraw *D, const prog_t *p, int nvn_stage, const uint8
             memcpy(&st, c + 0x714, 4);
             if (st < 6 && m->idx[st] < 0) m->idx[st] = (int8_t)i, memcpy(&m->len[st], c + 0x704, 4);
         }
+    } else if (hit > 0) {
+        StageMemo t = set[hit];
+        for (int k = hit; k > 0; k--) set[k] = set[k - 1];
+        set[0] = t;
     }
+    const StageMemo *m = &set[0];
     int i = m->idx[nvn_stage];
     if (i < 0) return 0;
     *ctl = p->sd[i].control, *code = (const uint8_t *)(uintptr_t)p->sd[i].data, *len = m->len[nvn_stage];
