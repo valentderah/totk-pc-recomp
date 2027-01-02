@@ -574,6 +574,8 @@
     [UI_PAD_LPADDLE1] = "Nút lưng trái", [UI_PAD_RPADDLE1] = "Nút lưng phải",
     [UI_PAD_LPADDLE2] = "Nút lưng trái 2", [UI_PAD_RPADDLE2] = "Nút lưng phải 2",
     [UI_PAD_TOUCHPAD] = "Nhấn touchpad",
+    [UI_PAD_TOUCHPAD_LEFT] = "Touchpad trái",
+    [UI_PAD_TOUCHPAD_RIGHT] = "Touchpad phải",
     [UI_PAD_CROSS] = "Chữ X", [UI_PAD_CIRCLE] = "Tròn", [UI_PAD_SQUARE] = "Vuông", [UI_PAD_TRIANGLE] = "Tam giác",
 
     [UI_MENU_AMIIBO_DIR] = "Thư mục amiibo",

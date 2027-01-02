@@ -99,6 +99,7 @@ TESTS = {
     'crash_report_test':        ('.venv', 'cc', ['--cc', '<cc>'], 'compiles crash_explain.c and bug_report.c into a harness'),
     'cursor_art_check':         ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the cursor with zero and pattern stack initialization'),
     'pad_remap_test': ('.venv', 'cc', ['--cc', '<cc>'], 'checks shared gamepad bindings and persistence'),
+    'touchpad_halves_test':     ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the split of the touchpad click with a mock touchpad'),
     'romfs_shapes_check':       ('.venv', 'cc', ['--cc', '<cc>'], 'compiles the production overlay selection helpers'),
     'romfs_live_clash_check':   ('.venv', 'cc', ['--cc', '<cc>'], 'compiles overlay_clash for live prompts and Common mods'),
     'mouse_shortcut_test':      ('system', 'cc', ['--cc', '<cc>'], 'checks mouse routing for wheel and D-pad screens'),

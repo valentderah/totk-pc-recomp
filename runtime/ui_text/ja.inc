@@ -563,6 +563,8 @@
     [UI_PAD_LPADDLE2] = "左背面ボタン 2",
     [UI_PAD_RPADDLE2] = "右背面ボタン 2",
     [UI_PAD_TOUCHPAD] = "タッチパッド押し込み",
+    [UI_PAD_TOUCHPAD_LEFT] = "タッチパッド左",
+    [UI_PAD_TOUCHPAD_RIGHT] = "タッチパッド右",
     [UI_PAD_CROSS] = "×ボタン",
     [UI_PAD_CIRCLE] = "○ボタン",
     [UI_PAD_SQUARE] = "□ボタン",

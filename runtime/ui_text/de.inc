@@ -687,6 +687,8 @@
     [UI_PAD_LPADDLE2] = "Linke Rücktaste 2",
     [UI_PAD_RPADDLE2] = "Rechte Rücktaste 2",
     [UI_PAD_TOUCHPAD] = "Touchpad-Klick",
+    [UI_PAD_TOUCHPAD_LEFT] = "Touchpad links",
+    [UI_PAD_TOUCHPAD_RIGHT] = "Touchpad rechts",
     [UI_PAD_CROSS] = "Kreuz",
     [UI_PAD_CIRCLE] = "Kreis",
     [UI_PAD_SQUARE] = "Quadrat",

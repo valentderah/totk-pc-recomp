@@ -691,6 +691,8 @@
     [UI_PAD_LPADDLE2] = "Pulsante posteriore sinistro 2",
     [UI_PAD_RPADDLE2] = "Pulsante posteriore destro 2",
     [UI_PAD_TOUCHPAD] = "Pressione touchpad",
+    [UI_PAD_TOUCHPAD_LEFT] = "Touchpad sinistro",
+    [UI_PAD_TOUCHPAD_RIGHT] = "Touchpad destro",
     [UI_PAD_CROSS] = "Croce",
     [UI_PAD_CIRCLE] = "Cerchio",
     [UI_PAD_SQUARE] = "Quadrato",

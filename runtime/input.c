@@ -191,7 +191,7 @@ static const SDL_GamepadButton pad_sdl[PAD_COUNT] = {
     [PAD_DPAD_RIGHT] = SDL_GAMEPAD_BUTTON_DPAD_RIGHT, [PAD_DPAD_DOWN] = SDL_GAMEPAD_BUTTON_DPAD_DOWN,
     [PAD_LPADDLE1] = SDL_GAMEPAD_BUTTON_LEFT_PADDLE1, [PAD_RPADDLE1] = SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1,
     [PAD_LPADDLE2] = SDL_GAMEPAD_BUTTON_LEFT_PADDLE2, [PAD_RPADDLE2] = SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2,
-    [PAD_TOUCHPAD] = SDL_GAMEPAD_BUTTON_TOUCHPAD,
+    [PAD_TOUCHPAD] = SDL_GAMEPAD_BUTTON_TOUCHPAD,   // PAD_TOUCHPAD_LEFT and PAD_TOUCHPAD_RIGHT are set in touchpad_halves
 };
 
 // The open gamepad as the gamepad thread last read it (pad_sample): inputs by position (pd[PAD_*] != 0 held),
@@ -1254,6 +1254,35 @@ static void wheel_route(uint64_t *bp, int32_t sl[2], int32_t sr[2], int *kind) {
     else pick(&sl[0], &sl[1], 0, v);
 }
 
+// Under sdl_lock, on the gamepad thread: the touchpad click in s held as its left or right half too, the half the finger
+// is on when the click starts (SDL's touchpad 0, the first finger down). The click keeps that half until it is released,
+// so a finger that slides over the middle does not press the other half's binding. A click with no finger down takes the
+// half of the last touch, so it still reaches a binding. A gamepad without capacitive touchpoints leaves both halves 0.
+static void touchpad_halves(PadState *s) {
+    static SDL_Gamepad *last_pad;
+    static float touch_x = 0.5f;   // the last finger's x: 0 left, 1 right
+    static int clicked;            // the click was held at the last sample
+    if (pad != last_pad) { last_pad = pad; clicked = 0; touch_x = 0.5f; }
+    int touchpads = SDL_GetNumGamepadTouchpads(pad);
+    if (touchpads <= 0) {
+        clicked = 0;
+        s->pd[PAD_TOUCHPAD_LEFT] = 0;
+        s->pd[PAD_TOUCHPAD_RIGHT] = 0;
+        return;
+    }
+    if (!clicked) {
+        int fingers = SDL_GetNumGamepadTouchpadFingers(pad, 0);
+        for (int f = 0; f < fingers; f++) {
+            bool down = false;
+            float x = 0.0f, y = 0.0f, pressure = 0.0f;
+            if (SDL_GetGamepadTouchpadFinger(pad, 0, f, &down, &x, &y, &pressure) && down) { touch_x = x; break; }
+        }
+    }
+    clicked = s->pd[PAD_TOUCHPAD] != 0;
+    s->pd[PAD_TOUCHPAD_LEFT] = clicked && touch_x < 0.5f;
+    s->pd[PAD_TOUCHPAD_RIGHT] = clicked && touch_x >= 0.5f;
+}
+
 // Under sdl_lock, on the gamepad thread: the open gamepad read into s (scanning for one when none is open, or while the
 // open one is a controller Steam hid); 0 without a connected gamepad.
 static int pad_sample(PadState *s) {
@@ -1273,8 +1302,9 @@ static int pad_sample(PadState *s) {
     for (int p = PAD_SOUTH; p < PAD_ZL; p++) s->pd[p] = SDL_GetGamepadButton(pad, pad_sdl[p]);
     s->pd[PAD_ZL] = s->axis[SDL_GAMEPAD_AXIS_LEFT_TRIGGER] > TRIGGER_ON;
     s->pd[PAD_ZR] = s->axis[SDL_GAMEPAD_AXIS_RIGHT_TRIGGER] > TRIGGER_ON;
-    for (int p = PAD_ZR + 1; p < PAD_COUNT; p++) s->pd[p] = SDL_GetGamepadButton(pad, pad_sdl[p]);   // false without paddles or touchpad
+    for (int p = PAD_ZR + 1; p <= PAD_TOUCHPAD; p++) s->pd[p] = SDL_GetGamepadButton(pad, pad_sdl[p]);   // false without paddles or touchpad
     s->pd[PAD_GUIDE] = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_GUIDE);
+    touchpad_halves(s);
     return 1;
 }
 
@@ -1913,8 +1943,10 @@ int input_capture(int reset, int *id) {
         if (esc && !prev_esc) got = INPUT_CAPTURE_CANCEL;
         for (int i = 1; i < KEY_COUNT && !got; i++)
             if (k[i] && !prev_k[i]) got = INPUT_CAPTURE_KEY, *id = i;
+        // A touchpad click captures its half, not the whole click (which stays bindable in the text of a bind_ line).
+        int halves = p[PAD_TOUCHPAD_LEFT] || p[PAD_TOUCHPAD_RIGHT];
         for (int i = 1; i < PAD_COUNT && !got; i++)
-            if (p[i] && !prev_p[i]) got = INPUT_CAPTURE_PAD, *id = i;
+            if (p[i] && !prev_p[i] && !(halves && i == PAD_TOUCHPAD)) got = INPUT_CAPTURE_PAD, *id = i;
     }
     memcpy(prev_k, k, sizeof k);
     memcpy(prev_p, p, sizeof p);

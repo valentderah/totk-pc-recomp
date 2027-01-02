@@ -687,6 +687,8 @@
     [UI_PAD_LPADDLE2] = "Botón trasero izquierdo 2",
     [UI_PAD_RPADDLE2] = "Botón trasero derecho 2",
     [UI_PAD_TOUCHPAD] = "Pulsar panel táctil",
+    [UI_PAD_TOUCHPAD_LEFT] = "Panel táctil izq.",
+    [UI_PAD_TOUCHPAD_RIGHT] = "Panel táctil der.",
     [UI_PAD_CROSS] = "Cruz",
     [UI_PAD_CIRCLE] = "Círculo",
     [UI_PAD_SQUARE] = "Cuadrado",
