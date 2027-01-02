@@ -99,6 +99,7 @@ struct RtThread {
     uint64_t ap_rip;           // the interrupted host rip kern_ap_stub returns to
     uint64_t ap_last;          // the last redirect attempt on this owner
     int ap_pending;            // redirected to kern_ap_stub, which has not reached kern_ap_yield yet
+    int ap_busy;               // another thread is inside plat_intr_stop..resume on this thread (G released)
     // TOTK_CORE_DIAG (holding G, except dg_host_end, which only the thread itself writes)
     uint64_t dg_since;         // as a waiter: core wait start
     int dg_cls;                // as a waiter: DG_* class at the start of the wait
@@ -727,8 +728,30 @@ __asm__(".text\n"
 
 enum { AP_NONE, AP_RETRY, AP_SENT };
 
-// The waiter w interrupts its target owner if that runs top-level game code (holding G; the owner is stopped only
-// between plat_intr_stop and plat_intr_resume, during which nothing here takes a lock).
+// Adapted from mkw-recomp @ a3fde9b0 runtime/core/kernel/kernel_preempt.c (MIT): release G around plat_intr_stop/resume
+// so a stalled owner cannot block every thread needing G. Called holding G; thr_stop returns 1 without G (0 holding G),
+// thr_resume takes G back.
+static int thr_stop(RtThread *o, uint64_t *rip, uint64_t *rsp) {
+    if (!o->hthr || o->ap_busy || (tcur && tcur->ap_busy)) return 0;
+    o->ap_busy = 1;
+    unlock();
+    if (plat_intr_stop(o->hthr, rip, rsp)) return 1;
+    lock();
+    o->ap_busy = 0;
+    plat_cond_broadcast(&o->cv);
+    return 0;
+}
+
+static int thr_resume(RtThread *o, uint64_t to) {
+    int ok = plat_intr_resume(o->hthr, to);
+    lock();
+    o->ap_busy = 0;
+    plat_cond_broadcast(&o->cv);
+    return ok;
+}
+
+// The waiter w interrupts its target owner if that runs top-level game code (holding G; G is released across the OS
+// suspend/resume through thr_stop/thr_resume).
 static int ap_try(RtThread *w) {
     RtThread *o = w->target;
     if (!o || o->cur_core < 0 || !o->preempt) return AP_NONE;
@@ -747,30 +770,36 @@ static int ap_try(RtThread *w) {
     if (o->ap_last && now - o->ap_last < AP_GAP_NS) return AP_RETRY;
     o->ap_last = now;
     uint64_t rip, rsp;
-    if (!plat_intr_stop(o->hthr, &rip, &rsp)) {
+    if (!thr_stop(o, &rip, &rsp)) {
         g_ap_fail++;
         return AP_RETRY;
     }
-    int r = AP_RETRY;
+    int r = AP_RETRY, why = 0;
     uint64_t to = 0;
     if (rip < g_gen_lo || rip > g_gen_hi)
-        g_ap_pc++;
+        why = 1;
     else if (__atomic_load_n(&o->host_depth, __ATOMIC_RELAXED) > 0)
-        g_ap_host++;
+        why = 2;
     else if (tl[0]) {
         tl[1] = 1;
-        g_ap_deferred++;
+        why = 3;
     } else {
         o->ap_rip = rip;
         o->ap_pending = 1;
         to = (uint64_t)(uintptr_t)kern_ap_stub;
     }
-    if (!plat_intr_resume(o->hthr, to)) {
+    if (!thr_resume(o, to)) {
         o->ap_pending = 0;
         g_ap_fail++;
     } else if (to) {
         g_ap_sent++;
         r = AP_SENT;
+    } else if (why == 1) {
+        g_ap_pc++;
+    } else if (why == 2) {
+        g_ap_host++;
+    } else if (why == 3) {
+        g_ap_deferred++;
     }
     if (r == AP_SENT && g_ap_log < AP_LOG_N) {
         g_ap_log++;
@@ -899,9 +928,10 @@ static void dg_sample(RtThread *t) {
     RtThread *o = t->target;
     if (!o || o->cur_core < 0 || !o->hthr || g_dg_samples >= DG_SAMPLES) return;
     uint64_t rip, rsp;
-    if (!plat_intr_stop(o->hthr, &rip, &rsp)) return;
+    if (!thr_stop(o, &rip, &rsp)) return;
     int depth = __atomic_load_n(&o->host_depth, __ATOMIC_RELAXED);
-    plat_intr_resume(o->hthr, 0);
+    uint64_t guest_lr = o->cur ? o->cur->x[30] : 0;
+    thr_resume(o, 0);
     g_dg_samples++;
     char mn[256] = "?";
     uintptr_t m = 0;
@@ -909,7 +939,7 @@ static void dg_sample(RtThread *t) {
     char lr[128];
     rt_log("core-diag: sample owner %#x p%d depth %d rip %s+%#llx, last svc %#x, guest lr %s (waiter %#x p%d, %s, "
            "%.2f ms)", o->handle, o->prio, depth, mn, (unsigned long long)(rip - m), o->dg_svc,
-           o->cur ? ldr_describe(o->cur->x[30], lr, sizeof lr) : "-", t->handle, t->prio,
+           guest_lr ? ldr_describe(guest_lr, lr, sizeof lr) : "-", t->handle, t->prio,
            t->dg_cls == DG_HOST ? "host" : "game", (kern_now_ns() - t->dg_since) / 1e6);
 }
 
@@ -1128,6 +1158,7 @@ static void core_take(RtThread *t) {
     while (t->cur_core < 0) {
         uint32_t ms = 0;   // 0: until signalled
         if (g_ap_int && ap_try(t) != AP_NONE) ms = 1;   // the owner keeps its core: again in a millisecond
+        if (t->cur_core >= 0) break;   // ap_try released G: a core may have been granted meanwhile
         int sample = g_diag > 0 && !sampled && (t->dg_cls == DG_GAME || t->dg_cls == DG_HOST);
         if (sample && !ms) ms = 2;
         if (ms) plat_cond_wait_ms(&t->cv, &G, ms);
@@ -1676,6 +1707,7 @@ static void thread_finish(RtThread *t) {
     tcur = NULL;
     lock();
     core_put(t);
+    while (t->ap_busy) plat_cond_wait(&t->cv, &G);
     acct(t, S_OFF);
     if (t->hthr) plat_intr_free(t->hthr);   // no waiter interrupts a thread without a core
     t->hthr = NULL;

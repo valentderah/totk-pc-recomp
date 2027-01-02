@@ -733,7 +733,8 @@ void audio_mixer_update_effects(AudioRenderer *r) {
 }
 
 /* ---------- voice decoding along the voice clock's sample path ---------- */
-typedef struct { ServerVoice *v; unsigned index; uint64_t offset; int32_t loops; uint8_t valid[4]; int ended; int16_t h1, h2; int32_t abuf; uint64_t aat; } Walk;
+// Stretch decoding (voice_run) adapted from mkw-recomp @ 956a6bee runtime/audio/audio_mixer.c (MIT).
+typedef struct { ServerVoice *v; unsigned index; uint64_t offset; int32_t loops; uint8_t valid[4]; int ended; int16_t h1, h2; int32_t abuf; uint64_t aat, aaddr; } Walk;
 static int fmt_bytes(int f) { return f == FMT_PCM8 ? 1 : f == FMT_PCM16 ? 2 : f==FMT_PCM24?3:f == FMT_PCM32 || f == FMT_PCMF32 ? 4 : 0; }
 /* DSP-ADPCM: 8-byte frames of a predictor/scale byte and 14 4-bit samples; the history runs across samples. */
 static int16_t adpcm_next(Walk *w, const AudrenWaveBuffer *b, const int16_t *coef, uint64_t i) {
@@ -746,26 +747,7 @@ static int16_t adpcm_next(Walk *w, const AudrenWaveBuffer *b, const int16_t *coe
     s >>= 11; if (s > 32767) s = 32767; if (s < -32768) s = -32768;
     w->h2 = w->h1; w->h1 = (int16_t)s; return (int16_t)s;
 }
-static float sample_at(Walk *w, int ch) {
-    if (w->ended || !w->valid[w->index]) return 0;
-    ServerVoice *v = w->v; const AudrenWaveBuffer *b = &v->buffers[w->index];
-    uint64_t i = (uint64_t)b->start + w->offset; int f = v->in.sample_format, cc = (int)v->in.channel_count;
-    if (f == FMT_ADPCM) {
-        if (cc != 1 || !v->in.extra_address || v->in.extra_size < 32) return 0;
-        const int16_t *coef = (const int16_t *)(uintptr_t)v->in.extra_address;
-        if (w->abuf != (int32_t)w->index || w->aat > i + 1) {   /* (re)start this buffer: from its context, else from the frame boundary with carried history */
-            w->abuf = (int32_t)w->index;
-            if (b->context_address && b->context_size >= 6) { const int16_t *c = (const int16_t *)(uintptr_t)b->context_address; w->h1 = c[1]; w->h2 = c[2]; w->aat = (uint64_t)b->start; }
-            else w->aat = (uint64_t)b->start - (uint64_t)b->start % 14;
-            if (i < w->aat) w->aat = i;
-        }
-        while (w->aat <= i) adpcm_next(w, b, coef, w->aat++);
-        return w->h1 / 32768.0f;
-    }
-    int bytes = fmt_bytes(f); if (!bytes || ch >= cc) return 0;
-    uint64_t at = (i * (uint64_t)cc + (uint64_t)ch) * (uint64_t)bytes;
-    if (at + (uint64_t)bytes > b->size) return 0;
-    const uint8_t *p = (const uint8_t *)(uintptr_t)b->address + at;
+static inline float pcm_value(int f, const uint8_t *p) {
     switch (f) {
     case FMT_PCM8: return (int8_t)p[0] / 128.0f;
     case FMT_PCM16: { int16_t s; memcpy(&s, p, 2); return s / 32768.0f; }
@@ -773,6 +755,27 @@ static float sample_at(Walk *w, int ch) {
     case FMT_PCM32: { int32_t s; memcpy(&s, p, 4); return (float)(s / 2147483648.0); }
     default: { float s; memcpy(&s, p, 4); return s; }
     }
+}
+static float sample_at(Walk *w, int ch) {
+    if (w->ended || !w->valid[w->index]) return 0;
+    ServerVoice *v = w->v; const AudrenWaveBuffer *b = &v->buffers[w->index];
+    uint64_t i = (uint64_t)b->start + w->offset; int f = v->in.sample_format, cc = (int)v->in.channel_count;
+    if (f == FMT_ADPCM) {
+        if (cc != 1 || !v->in.extra_address || v->in.extra_size < 32) return 0;
+        const int16_t *coef = (const int16_t *)(uintptr_t)v->in.extra_address;
+        if (w->abuf != (int32_t)w->index || w->aaddr != b->address || w->aat > i + 2) {   /* (re)start this buffer: from its context, else from the frame boundary with carried history */
+            w->abuf = (int32_t)w->index; w->aaddr = b->address;
+            if (b->context_address && b->context_size >= 6) { const int16_t *c = (const int16_t *)(uintptr_t)b->context_address; w->h1 = c[1]; w->h2 = c[2]; w->aat = (uint64_t)b->start; }
+            else w->aat = (uint64_t)b->start - (uint64_t)b->start % 14;
+            if (i < w->aat) w->aat = i;
+        }
+        while (w->aat <= i) adpcm_next(w, b, coef, w->aat++);
+        return (w->aat == i + 1 ? w->h1 : w->h2) / 32768.0f;   /* h2 is sample i when lookahead carried i + 1 */
+    }
+    int bytes = fmt_bytes(f); if (!bytes || ch >= cc) return 0;
+    uint64_t at = (i * (uint64_t)cc + (uint64_t)ch) * (uint64_t)bytes;
+    if (at + (uint64_t)bytes > b->size) return 0;
+    return pcm_value(f, (const uint8_t *)(uintptr_t)b->address + at);
 }
 static void walk_skip_empty(Walk *w) {   /* the same as skip_empty in audio_renderer.c: no samples, played on arrival */
     while (!w->ended && w->valid[w->index] && audio_buffer_empty(&w->v->buffers[w->index])) {
@@ -810,19 +813,131 @@ uint64_t audio_voice_consumed(const AudioRenderer *r, ServerVoice *v, int frames
     v->fraction = frac;
     return consumed;
 }
+/* The output samples from `from` on that end before the walk reaches an edge of the wave buffer it is in: every input
+   sample is decoded once, in order, into s, and the output read off it. Same to the bit as sample-by-sample walking. */
+enum { RUN_MAX = 1024 };
+static int voice_run(Walk *w, double *fraction, double step, float out[6][MAX_FRAME], int from, int frames) {
+    if (w->ended || !w->valid[w->index]) return 0;
+    const ServerVoice *v = w->v; const AudrenWaveBuffer *b = &v->buffers[w->index];
+    const int f = v->in.sample_format, cc = (int)v->in.channel_count, adpcm = f == FMT_ADPCM, bytes = fmt_bytes(f);
+    const uint64_t i = (uint64_t)b->start + w->offset;
+    const int16_t *coef = (const int16_t *)(uintptr_t)v->in.extra_address;
+    if (adpcm) {
+        if (cc != 1 || !coef || v->in.extra_size < 32) return 0;
+        if (w->abuf != (int32_t)w->index || w->aaddr != b->address || w->aat > i + 2) return 0;
+    } else if (!bytes) return 0;
+    const uint64_t held = adpcm ? b->size / 8 * 14 : b->size / (uint64_t)(bytes * cc);
+    if (held <= i) return 0;
+    const int64_t left = b->end - (int64_t)i, stored = held - i < RUN_MAX ? (int64_t)(held - i) : RUN_MAX;
+    const int64_t have = stored < left ? stored : left;
+    uint16_t pos[MAX_FRAME]; double frac[MAX_FRAME], next = *fraction; int64_t at = 0; int n = 0;
+    for (; from + n < frames; n++) {
+        const double sum = next + step, whole = floor(sum); const int64_t then = at + (int64_t)whole;
+        if (at + 1 >= have || then >= left) break;
+        pos[n] = (uint16_t)at, frac[n] = next;
+        at = then, next = sum - whole;
+    }
+    if (!n) return 0;
+    const int count = pos[n - 1] + 2;
+    float s[RUN_MAX];
+    for (int c = 0; c < cc; c++) {
+        if (adpcm) {
+            if (w->aat == i + 1) s[0] = w->h1 / 32768.0f;
+            if (w->aat == i + 2) s[0] = w->h2 / 32768.0f, s[1] = w->h1 / 32768.0f;
+            while (w->aat < i + (uint64_t)count) {
+                const uint64_t j = w->aat++; const int16_t x = adpcm_next(w, b, coef, j);
+                if (j >= i) s[j - i] = x / 32768.0f;
+            }
+        } else {
+            const size_t stride = (size_t)(cc * bytes);
+            const uint8_t *p = (const uint8_t *)(uintptr_t)b->address + (size_t)i * stride + (size_t)(c * bytes);
+            for (int j = 0; j < count; j++) s[j] = pcm_value(f, p + (size_t)j * stride);
+        }
+        for (int k = 0; k < n; k++) {
+            const float s0 = s[pos[k]], s1 = s[pos[k] + 1];
+            out[c][from + k] = (float)(s0 + (s1 - s0) * frac[k]);
+        }
+    }
+    w->offset += (uint64_t)at, *fraction = next;
+    return n;
+}
+static int audio_stretch_mode = -1;
+static uint64_t stretch_checks, stretch_mismatches;
+static uint64_t vr_ns[2], vr_n[2];   // [0] = plain, [1] = stretch (TOTK_TRACE=perf)
+static int audio_stretch_get(void) {
+    int m = __atomic_load_n(&audio_stretch_mode, __ATOMIC_RELAXED);
+    if (__builtin_expect(m < 0, 0)) {
+        const char *e = cfg_get("TOTK_AUDIO_STRETCH");
+        m = e && !strcmp(e, "check") ? 3 : rt_knob("AUDIO_STRETCH", "1");
+        if (m) rt_log("audio: stretch voice decode (TOTK_AUDIO_STRETCH) %s",
+                      m == 2 ? "in the B blocks (TOTK_AB)" : m == 3 ? "(checked bit-exact)" : "on");
+        __atomic_store_n(&audio_stretch_mode, m, __ATOMIC_RELAXED);
+    }
+    return m;
+}
+static void voice_render_plain(Walk *w, double step, double frac, int cc, float out[6][MAX_FRAME], int frames) {
+    for (int k = 0; k < frames; k++) {
+        float s0[6];
+        for (int c = 0; c < cc; c++) s0[c] = sample_at(w, c);
+        Walk next = *w; walk_step(&next);
+        for (int c = 0; c < cc; c++) { float s1 = sample_at(&next, c); out[c][k] = (float)(s0[c] + (s1 - s0[c]) * frac); }
+        if (next.abuf == (int32_t)w->index && next.index == w->index && next.offset > w->offset && next.aat > w->aat)
+            w->h1 = next.h1, w->h2 = next.h2, w->aat = next.aat, w->abuf = next.abuf, w->aaddr = next.aaddr;
+        frac += step;
+        while (frac >= 1.0) { frac -= 1.0; walk_step(w); }
+    }
+}
+static void voice_render_stretch(Walk *w, double step, double frac, int cc, float out[6][MAX_FRAME], int frames) {
+    for (int k = 0; k < frames; k++) {
+        k += voice_run(w, &frac, step, out, k, frames);
+        if (k == frames) break;
+        float s0[6];
+        for (int c = 0; c < cc; c++) s0[c] = sample_at(w, c);
+        Walk next = *w; walk_step(&next);
+        for (int c = 0; c < cc; c++) { float s1 = sample_at(&next, c); out[c][k] = (float)(s0[c] + (s1 - s0[c]) * frac); }
+        if (next.abuf == (int32_t)w->index && next.index == w->index && next.offset > w->offset && next.aat > w->aat)
+            w->h1 = next.h1, w->h2 = next.h2, w->aat = next.aat, w->abuf = next.abuf, w->aaddr = next.aaddr;
+        frac += step;
+        while (frac >= 1.0) { frac -= 1.0; walk_step(w); }
+    }
+}
 static void voice_render(AudioRenderer *r, ServerVoice *v, float out[6][MAX_FRAME], int frames) {
     const double step = voice_step(r, v);
-    Walk w = {v, v->index, v->offset, v->loops_done, {0}, 0, v->adpcm.history[0], v->adpcm.history[1], v->adpcm.buffer, v->adpcm.at};
+    Walk w = {v, v->index, v->offset, v->loops_done, {0}, 0, v->adpcm.history[0], v->adpcm.history[1], v->adpcm.buffer, v->adpcm.at, v->adpcm.address};
     memcpy(w.valid, v->valid, sizeof w.valid);
     walk_skip_empty(&w);
     int cc = (int)v->in.channel_count; double frac = v->fraction;
-    for (int k = 0; k < frames; k++) {
-        Walk next = w; walk_step(&next);
-        for (int c = 0; c < cc; c++) { float s0 = sample_at(&w, c), s1 = sample_at(&next, c); out[c][k] = (float)(s0 + (s1 - s0) * frac); }
-        frac += step;
-        while (frac >= 1.0) { frac -= 1.0; walk_step(&w); }
+    int m = audio_stretch_get();
+    if (m == 3) {
+        Walk wp = w;
+        float ref[6][MAX_FRAME];
+        voice_render_stretch(&w, step, frac, cc, out, frames);
+        voice_render_plain(&wp, step, frac, cc, ref, frames);
+        int bad = w.h1 != wp.h1 || w.h2 != wp.h2 || w.abuf != wp.abuf || w.aat != wp.aat;
+        for (int c = 0; c < cc && !bad; c++)
+            if (memcmp(out[c], ref[c], (size_t)frames * sizeof(float))) bad = 1;
+        uint64_t nc = __atomic_add_fetch(&stretch_checks, 1, __ATOMIC_RELAXED);
+        if (bad && __atomic_fetch_add(&stretch_mismatches, 1, __ATOMIC_RELAXED) < 8)
+            rt_log("audio: stretch check mismatch: fmt %u cc %d frames %d h=(%d,%d)/(%d,%d) at=%llu/%llu",
+                   v->in.sample_format, cc, frames, w.h1, w.h2, wp.h1, wp.h2,
+                   (unsigned long long)w.aat, (unsigned long long)wp.aat);
+        if (nc % 50000 == 0)
+            rt_log("audio: stretch check: %llu voices checked, %llu mismatches",
+                   (unsigned long long)nc, (unsigned long long)__atomic_load_n(&stretch_mismatches, __ATOMIC_RELAXED));
+    } else {
+        int on = RT_KNOB_ON(m);
+        uint64_t t0 = (rt_trace & RT_TRACE_PERF) ? plat_now_ns() : 0;
+        if (on) voice_render_stretch(&w, step, frac, cc, out, frames);
+        else voice_render_plain(&w, step, frac, cc, out, frames);
+        if (t0) {
+            vr_ns[on] += plat_now_ns() - t0;
+            uint64_t c = ++vr_n[on];
+            if (c % 20000 == 0)
+                rt_log("audio: voice_render %s: %.2f us/voice (%llu voices)", on ? "stretch" : "plain",
+                       (double)vr_ns[on] / 1e3 / (double)c, (unsigned long long)c);
+        }
     }
-    v->adpcm.history[0] = w.h1; v->adpcm.history[1] = w.h2; v->adpcm.buffer = w.abuf; v->adpcm.at = w.aat;
+    v->adpcm.history[0] = w.h1; v->adpcm.history[1] = w.h2; v->adpcm.buffer = w.abuf; v->adpcm.at = w.aat; v->adpcm.address = w.aaddr;
 }
 
 /* ---------- mixing ---------- */
