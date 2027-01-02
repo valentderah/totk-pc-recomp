@@ -42,6 +42,7 @@
 #include "input_map.h"
 #include "input_wsys.h"
 #include "layout.h"
+#include "romfs_prefetch.h"
 #include "platform/platform.h"
 
 #define SCREEN_MGR_V143 0x3acf960ull   // eui::ScreenMgr::sInstance
@@ -196,7 +197,7 @@ enum { SM_COUNT = 0x8, SM_SCREENS = 0x10 };
 // The settings read at every pad read, looked up again only after a setting changed (cfg_version): MS_CURSOR
 // TOTK_MENU_CURSOR, MS_DIALOGUE TOTK_DIALOGUE_CLICK (both off with TOTK_INPUT=none), MS_LOG TOTK_MENU_CURSOR_LOG=1.
 // The bits sit under the cfg_version read + 1, so one load gives both.
-enum { MS_CURSOR = 1, MS_DIALOGUE = 2, MS_LOG = 4 };
+enum { MS_CURSOR = 1, MS_DIALOGUE = 2, MS_LOG = 4, MS_PREFETCH = 8 };
 static int settings(void) {
     static uint64_t packed;   // (cfg_version + 1) << 8 | MS_* bits; 0: never read
     unsigned v = cfg_version();
@@ -206,6 +207,9 @@ static int settings(void) {
     int none = in && !strcmp(in, "none");
     int b = (!(mc && !strcmp(mc, "0")) && !none ? MS_CURSOR : 0) |
             (cfg_bool("TOTK_DIALOGUE_CLICK") && !none ? MS_DIALOGUE : 0) | (lg && !strcmp(lg, "1") ? MS_LOG : 0);
+#ifdef _WIN32
+    if (RT_V143 && rt_knob("ROMFS_PREFETCH", "0")) b |= MS_PREFETCH;
+#endif
     __atomic_store_n(&packed, ((uint64_t)v + 1) << 8 | (unsigned)b, __ATOMIC_RELEASE);
     return b;
 }
@@ -219,7 +223,8 @@ static int map_open(int *strip, int *camera) {
     uint64_t arr = rd64(sm + SM_SCREENS);
     *strip = *camera = 0;
     if (n <= 0 || n > 1024 || !ok_at(arr, 8ull * (uint64_t)n)) return 0;
-    int verbose = (settings() & MS_LOG) != 0, pad = 0, map = 0, bg = 0, pointer = 0;
+    int verbose = (settings() & MS_LOG) != 0, pad = 0, bg = 0, pointer = 0;
+    uint64_t map_screen = 0;
     char list[1024];
     size_t len = 0;
     uint64_t h = 1469598103934665603ull;
@@ -229,7 +234,7 @@ static int map_open(int *strip, int *camera) {
         char nm[48];
         layout_name(scr, nm, sizeof nm);
         pad |= !strcmp(nm, "AppMenuOverlay_00");
-        map |= !strcmp(nm, "AppMap_00");
+        if (!strcmp(nm, "AppMap_00")) map_screen = scr;
         bg |= !strcmp(nm, "AppMenuBG_00");
         if (!strcmp(nm, DIALOGUE_SCREEN)) __atomic_store_n(&dialogue_scr, scr, __ATOMIC_RELAXED);
         pointer |= !strcmp(nm, "CameraPointer_00");
@@ -242,6 +247,12 @@ static int map_open(int *strip, int *camera) {
     static uint64_t last;
     static int lines;
     if (verbose && h != last && lines < 200) last = h, lines++, rt_log("menu_cursor: open screens: %s", list);
+    int map = map_screen != 0;
+#ifdef _WIN32
+    // The 1.4.3 map stores the selected layer and target (X, -Z) separately from the smoothed display position.
+    if (pad && map && bg && RT_V143 && (settings() & MS_PREFETCH) && game_object(map_screen, 0x2e0))
+        romfs_prefetch_map(rdf(map_screen + 0x2c8), -rdf(map_screen + 0x2cc), rd32(map_screen + 0x2c0));
+#endif
     *camera = pad && pointer && !map && !bg;
     return pad && map && bg;
 }
@@ -417,6 +428,12 @@ void menu_cursor_poll(uint64_t *buttons) {
     // the menu cursor off and that zoom on, the map is still looked for, as the dialogue is for dialogue_click; the
     // pointer and the menus stay off (#1376).
     int cursor = enabled(), talk = dialogue_enabled(), zoom = !cursor && RT_V143 && gameplay_tweaks_map_zoom();
+    // The open screens are scanned every 100 ms, not at every pad read: each screen costs memory queries
+    uint64_t now = plat_now_ms();
+    static uint64_t map_at;
+    static int map, map_logged, dialogue_logged, strip, camera;
+    if ((cursor || talk || zoom || (settings() & MS_PREFETCH)) && (!map_at || now - map_at >= 100))
+        map_at = now, map = map_open(&strip, &camera);
     if (!cursor && !talk && !zoom) {
         set_pointer(0);
         __atomic_store_n(&g_map, 0, __ATOMIC_RELAXED);
@@ -426,11 +443,6 @@ void menu_cursor_poll(uint64_t *buttons) {
         __atomic_store_n(&g_camera, 0, __ATOMIC_RELAXED);
         return;
     }
-    // The open screens are scanned every 100 ms, not at every pad read: each screen costs memory queries
-    uint64_t now = plat_now_ms();
-    static uint64_t map_at;
-    static int map, map_logged, dialogue_logged, strip, camera;
-    if (!map_at || now - map_at >= 100) map_at = now, map = map_open(&strip, &camera);
     // Between two lines of a conversation the game closes the box and opens it again, so a click made in that gap still
     // counts as dialogue for DIALOGUE_GAP_MS after the box was last open. The first clicks after a conversation fall
     // in it too and are B or A, as they are for a player who taps the button through the last line.

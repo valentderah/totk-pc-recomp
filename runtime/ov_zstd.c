@@ -25,6 +25,7 @@
 #if __has_include("patches.h")
 #include "patches.h"
 #include "platform/platform.h"
+#include "romfs_prefetch.h"
 #endif
 
 #ifdef RT_PATCH_PAGE
@@ -133,6 +134,12 @@ static size_t host_decode(uint64_t dst, uint64_t cap, uint64_t src, uint64_t siz
     }
     if (!dctx && !(dctx = ZSTD_createDCtx())) return 0;
     *ok = 1;
+#ifdef _WIN32
+    if (!dd && size >= AWAY_BYTES) {
+        size_t decoded = romfs_prefetch_decoded(gp(dst), (size_t)cap, gp(src), (size_t)size);
+        if (decoded) return decoded;
+    }
+#endif
     return dd ? ZSTD_decompress_usingDDict(dctx, gp(dst), (size_t)cap, gp(src), (size_t)size, dd)
               : ZSTD_decompressDCtx(dctx, gp(dst), (size_t)cap, gp(src), (size_t)size);
 }

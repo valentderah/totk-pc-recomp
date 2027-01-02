@@ -398,6 +398,7 @@ static const char *const known[] = {
     "ROMFS_MMAP",
     "ROMFS_MODS",
     "ROMFS_PATCHES",
+    "ROMFS_PREFETCH",
     "ROMFS_PROOF_DIR",
     "ROMFS_VERIFY",
     "RSTICK_DEADZONE",
