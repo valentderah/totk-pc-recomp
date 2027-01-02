@@ -729,6 +729,9 @@
     [UI_GAME_EXIT_CONFIRM] = "要退出到桌面吗？\n上次存档之后的进度将会丢失。",
     [UI_GAME_EXIT_CONFIRM_TITLE] = "要退出到桌面吗？",
     [UI_GAME_EXIT_YES] = "退出",
+    [UI_MENU_TRAVEL_FAST] = "加快传送（实验性）",
+    [UI_MENU_TRAVEL_FAST_DESC] = "保留林克在地图传送和进出神庙时的原有动作，尽量缩短加载画面的显示时间。Windows 预读默认启用，此开关只启用实验性的过渡和事件修改。",
+    [UI_MENU_TRAVEL_FAST_V143] = "仅限游戏版本 1.4.3。",
     [UI_MENU_EXIT_BUTTONS] = "在游戏菜单中退出到桌面",
     [UI_MENU_EXIT_BUTTONS_DESC] = "在暂停菜单“系统”页（“返回标题画面”上方）和标题菜单底部显示“退出到桌面”，即未购买升级包的 "
         "Switch 2 显示 Nintendo Switch 2 Edition 的位置。先确认，再像“退出游戏”一样关闭游戏：上次存档之后的进度会丢失。仅限游戏版本 "

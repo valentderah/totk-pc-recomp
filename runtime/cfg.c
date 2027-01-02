@@ -460,6 +460,7 @@ static const char *const known[] = {
     "TIMER_1MS",
     "TOGGLE_ZL",
     "TRACE",
+    "TRAVEL_FAST",
     "TXD_TRANSPOSE",
     "UBO_LEAN",
     "UBO_SNAPSHOT",
@@ -680,6 +681,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"REPLAY_WORKERS", "performance"},
     {"FREE_CORES", "performance"},
     {"TIMER_1MS", "performance"},
+    {"TRAVEL_FAST", "performance"},
     {"PIPE_WAIT", "performance"},
     {"PIPE_SKIP", "performance"},
     {"PIPE_ICON_WAIT", "performance"},
@@ -963,6 +965,7 @@ static const CfgMeta metas[] = {
     {"SHADOW_DEFER", "1", "0|1", RESTART},
     {"FREE_CORES", "0", "0|1", RESTART},
     {"TIMER_1MS", "1", "0|1", RESTART},
+    {"TRAVEL_FAST", "0", "0|1", RESTART},
     // shaders and pipelines
     {"PIPE_WAIT", "default", "default|draw", RESTART},
     {"PIPE_SKIP", "fullscreen", "strict|any|fullscreen", RESTART},

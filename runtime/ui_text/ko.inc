@@ -385,6 +385,9 @@
     [UI_GAME_EXIT_CONFIRM] = "데스크톱으로 나가시겠습니까?\n마지막 저장 이후의 진행 상황은 사라집니다.",
     [UI_GAME_EXIT_CONFIRM_TITLE] = "데스크톱으로 나가시겠습니까?",
     [UI_GAME_EXIT_YES] = "나가기",
+    [UI_MENU_TRAVEL_FAST] = "빠른 이동 시간 단축(실험적)",
+    [UI_MENU_TRAVEL_FAST_DESC] = "지도에서 워프하거나 사당에 드나들 때 링크의 원래 동작을 유지하면서 로딩 화면 표시 시간을 최소화합니다. Windows에서는 목적지 주변의 리소스도 미리 불러옵니다.",
+    [UI_MENU_TRAVEL_FAST_V143] = "게임 버전 1.4.3 전용입니다.",
     [UI_MENU_EXIT_BUTTONS] = "게임 메뉴에서 데스크톱으로 나가기",
     [UI_MENU_EXIT_BUTTONS_DESC] = "일시 정지 메뉴의 시스템 탭(타이틀 화면으로 돌아가기 위)과 타이틀 "
         "메뉴 맨 아래에 '데스크톱으로 나가기'를 표시합니다(업그레이드 팩이 "

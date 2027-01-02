@@ -641,6 +641,9 @@
     [UI_GAME_EXIT_CONFIRM] = "Sair para a área de trabalho?\nO progresso desde o último salvamento será perdido.",
     [UI_GAME_EXIT_CONFIRM_TITLE] = "Sair para a área de trabalho?",
     [UI_GAME_EXIT_YES] = "Sair",
+    [UI_MENU_TRAVEL_FAST] = "Viagem mais rápida (experimental)",
+    [UI_MENU_TRAVEL_FAST_DESC] = "Mantém as animações originais de Link ao se teletransportar pelo mapa e ao entrar e sair de santuários. Reduz o tempo das telas de carregamento. No Windows, o jogo pré-carrega recursos da área de destino.",
+    [UI_MENU_TRAVEL_FAST_V143] = "Somente na versão 1.4.3 do jogo.",
     [UI_MENU_EXIT_BUTTONS] = "Sair para a área de trabalho nos menus do jogo",
     [UI_MENU_EXIT_BUTTONS_DESC] = "Mostra Sair para a área de trabalho na aba Sistema do menu de pausa (acima de Ir para a tela "
         "de título) e no fim do menu de título, onde um Switch 2 sem o pacote de melhoria mostra "

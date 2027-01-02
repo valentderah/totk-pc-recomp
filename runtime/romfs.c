@@ -46,6 +46,8 @@
 #include "platform/platform.h"
 #include "restbl.h"
 #include "sha256.h"
+#include "travel.h"
+#include "travel_prefetch.h"
 
 #include <zstd.h>
 
@@ -67,6 +69,12 @@ static size_t index_size;
 static uint64_t file_count, strings_offset;
 static PlatFile *image;
 static const uint8_t *image_map;
+#ifdef _WIN32
+// Windows resource prefetch is a general 1.4.3 optimization. It is initialized
+// independently from travel_enabled, which is reserved for the experimental
+// travel animation and event overlay.
+static int travel_prefetch_enabled;
+#endif
 static char image_file[2048];
 static char index_dir[2048];         // the directory of romfs-index.bin: the proof file's default place
 // The RomFS mount names, under lock: [0] is the first MountRom (the game's), which stays mounted; "" is a free slot.
@@ -225,6 +233,14 @@ static uint32_t overlay_slot(uint64_t i) {
     }
     return lo < noverlay && overlays[lo].index == i ? (uint32_t)(lo + 1) : 0;
 }
+
+#ifdef _WIN32
+uint64_t romfs_travel_lower(const char *prefix) { return lower(prefix); }
+
+int romfs_travel_range(uint64_t index, uint64_t *offset, uint64_t *size) {
+    return index < file_count && !overlay_slot(index) && romfs_entry(index, offset, size);
+}
+#endif
 
 // ---- overlays
 // Loads and checks one overlay folder. A failed check stops the game, except with optional set (the Xbox prompts
@@ -1178,6 +1194,33 @@ void *romfs_zs_unpack(const void *in, size_t n, size_t max, size_t *out_n) {
     return out;
 }
 
+// Build from the selected button prompts and screen shape. Leave files supplied by mods alone.
+static int travel_enabled;
+int romfs_travel_enabled(void) { return travel_enabled; }
+
+static void travel_overlay(void) {
+    if (rt_game_version != 143 || !cfg_bool("TOTK_TRAVEL_FAST")) return;
+    static const char keeps[] = "keeping the current travel file";
+    for (unsigned i = 0; travel_path(i); i++) {
+        const char *path = travel_path(i);
+        Overlay *base;
+        size_t n, out_n;
+        void *in = read_served(path, &base, &n, keeps);
+        if (!in) continue;
+        if (base && base->prio) {
+            free(in);
+            continue;
+        }
+        void *out = travel_build(i, in, n, &out_n);
+        free(in);
+        if (!out) {
+            rt_log("RomFS: cannot apply faster travel to %s; %s", path, keeps);
+            continue;
+        }
+        if (serve_generated(path, base, out, out_n, "travel", "faster travel", keeps) && !i) travel_enabled = 1;
+    }
+}
+
 static void camera_overlay(void) {
     if (cam_speed_wanted() == 1.0f) return;
     static const char keeps[] = "the camera keeps its own speed";
@@ -1518,6 +1561,7 @@ static void overlay_init(void) {
     lw_count_end(LW_FILES);
     int actor_grown = heapdef_overlay();
     camera_overlay();
+    travel_overlay();
     draw_distance_overlay(actor_grown);
     added_init();
     if (noverlay) qsort(overlays, noverlay, sizeof *overlays, overlay_order);
@@ -1899,6 +1943,13 @@ static void init_once(void *param) {
         }
     }
     overlay_init();
+#ifdef _WIN32
+    // Keep harmless page prefetching available even when the experimental
+    // travel transition is disabled. The overlay itself is gated in
+    // travel_overlay() by TOTK_TRAVEL_FAST.
+    if (rt_game_version == 143)
+        travel_prefetch_enabled = travel_prefetch_init(image, image_map);
+#endif
     lw_end(LW_FILES);
     rt_log("RomFS ready: %llu files, %zu overlays, %zu added, %.2f s", (unsigned long long)file_count, noverlay,
            nadded, now_s() - t0);
@@ -2123,7 +2174,7 @@ uint32_t romfs_open(uint64_t *out, const char *path, int mode) {
 
 // The handle's index row (an added file's is empty: its bytes are all in its overlay), and where its bytes come from:
 // the overlay file, or the original's range of the image.
-static int handle_source(uint64_t h, PlatFile **f, uint64_t *base, uint64_t *size) {
+static int handle_source(uint64_t h, PlatFile **f, uint64_t *base, uint64_t *size, uint64_t *index) {
     if (!romfs_handle(h)) return 0;
     uint64_t j = h - ROMFS_HANDLE_BASE;
     plat_mutex_lock_shared(&lock);
@@ -2132,6 +2183,7 @@ static int handle_source(uint64_t h, PlatFile **f, uint64_t *base, uint64_t *siz
     PlatFile *of = handle_file[j];
     plat_mutex_unlock_shared(&lock);
     if (!i) return 0;
+    if (index) *index = i - 1;
     if (ov) {
         *f = of;
         *base = 0;
@@ -2147,10 +2199,13 @@ static int handle_source(uint64_t h, PlatFile **f, uint64_t *base, uint64_t *siz
 
 uint32_t romfs_read(uint64_t *out, uint64_t h, int64_t offset, void *buffer, uint64_t size) {
     PlatFile *f;
-    uint64_t base, fsize;
-    if (!out || offset < 0 || !handle_source(h, &f, &base, &fsize)) return FS_R_INVALID;
+    uint64_t base, fsize, index;
+    if (!out || offset < 0 || !handle_source(h, &f, &base, &fsize, &index)) return FS_R_INVALID;
     if ((uint64_t)offset > fsize || (!buffer && size)) return FS_R_INVALID;
     uint64_t n = size < fsize - (uint64_t)offset ? size : fsize - (uint64_t)offset, done = 0;
+#ifdef _WIN32
+    if (travel_prefetch_enabled && n) travel_prefetch_read(index);
+#endif
     if (f == image && image_map) {
         memcpy(buffer, image_map + base + (uint64_t)offset, (size_t)n);
         done = n;
@@ -2173,7 +2228,7 @@ uint32_t romfs_read(uint64_t *out, uint64_t h, int64_t offset, void *buffer, uin
 uint32_t romfs_size(int64_t *out, uint64_t h) {
     PlatFile *f;
     uint64_t base, size;
-    if (!out || !handle_source(h, &f, &base, &size)) return FS_R_INVALID;
+    if (!out || !handle_source(h, &f, &base, &size, NULL)) return FS_R_INVALID;
     *out = (int64_t)size;
     return 0;
 }

@@ -474,6 +474,9 @@
     [UI_GAME_EXIT_CONFIRM] = "¿Salir al escritorio?\nSe perderá el progreso desde la última partida guardada.",
     [UI_GAME_EXIT_CONFIRM_TITLE] = "¿Salir al escritorio?",
     [UI_GAME_EXIT_YES] = "Al escritorio",
+    [UI_MENU_TRAVEL_FAST] = "Viajes más rápidos (experimental)",
+    [UI_MENU_TRAVEL_FAST_DESC] = "Conserva las animaciones originales de Link al viajar desde el mapa y al entrar y salir de los santuarios. Reduce el tiempo en las pantallas de carga. En Windows, el juego precarga recursos del entorno del destino.",
+    [UI_MENU_TRAVEL_FAST_V143] = "Solo para la versión 1.4.3 del juego.",
     [UI_MENU_EXIT_BUTTONS] = "Salir al escritorio en los menús del juego",
     [UI_MENU_EXIT_BUTTONS_DESC] = "Muestra «Salir al escritorio» en la pestaña Sistema del menú de pausa (encima de la vuelta "
         "a la pantalla de título) y al final del menú de título, donde una Switch 2 sin el paquete "

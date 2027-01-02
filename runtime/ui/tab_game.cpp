@@ -26,6 +26,7 @@ int control_status(void);   // control.c
 static const char *const kGameKeys[] = {
     "LANG", "MENU_LANG", "OPERATION_MODE", "ASSUME_FOCUS", "DISCORD_RPC", "CONTROL",
     "QUICKSAVE", "QUICKSAVE_KEY", "QUICKLOAD_KEY", "EXIT_BUTTONS",
+    "TRAVEL_FAST",
     "FREECAM_PATCH", "FREECAM_PAD", "FREECAM_KEY",
     "GAMEPLAY_TWEAKS_ENABLED", "GAMEPLAY_ULTRAHAND_ROTATE", "GAMEPLAY_ULTRAHAND_C_AXIS",
     "GAMEPLAY_ROTATION_SENSITIVITY", "GAMEPLAY_ULTRAHAND_DISTANCE", "GAMEPLAY_DISTANCE_SENSITIVITY",
@@ -243,6 +244,8 @@ void tab_game_rows(float scale, const updates::State &u) {
     }
     if (rt_game_version != 143) opt_disable_next(UI_MENU_FREECAM_PAD_V143);
     opt_toggle("TOTK_EXIT_BUTTONS", UI_MENU_EXIT_BUTTONS, UI_MENU_EXIT_BUTTONS_DESC);
+    if (rt_game_version != 143) opt_disable_next(UI_MENU_TRAVEL_FAST_V143);
+    opt_toggle("TOTK_TRAVEL_FAST", UI_MENU_TRAVEL_FAST, UI_MENU_TRAVEL_FAST_DESC);
     rows_freecam();
     rows_gameplay_tweaks();
 

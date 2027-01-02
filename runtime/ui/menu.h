@@ -43,6 +43,9 @@ void menu_event_mouse_button(int button, int down);   // 0 left, 1 right, 2 midd
 void menu_event_wheel(float dx, float dy);
 void menu_event_focus(int focused);
 
+// The game thread publishes the loading screen state for the travel transition.
+void menu_travel_screen(int open);
+
 // ---- the overlay, drawn into the swapchain image after the game image (gfx_present.c, present lock held)
 typedef struct {
     VkInstance instance;

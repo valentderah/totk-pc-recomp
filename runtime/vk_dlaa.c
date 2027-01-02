@@ -27,6 +27,10 @@
 #include "vk.h"
 #include "vk_dlaa.h"
 #include "input.h"
+#include "fs.h"
+#include "travel_prefetch.h"
+#include "gfx.h"
+#include "ui/menu.h"
 #include "nvn_api.h"
 #include "vk_exec.h"
 #include "vk_ffx.h"
@@ -1354,11 +1358,36 @@ void vk_dlaa_game_present(void) {
     // frame generation stops while a menu's background (the map, the pause menu; AppMap_00 is open all through play:
     // the minimap) or a loading or event fade is up (the game's screens, read on its thread);
     // the frame after it starts without history
-    if (!vk_fg_active()) return;
+    // Reuse the frame generation scan for the travel overlay. Only the game thread reads guest screens.
+    int travel = romfs_travel_enabled();
+#ifdef _WIN32
+    if (travel_prefetch_available()) {
+        static uint64_t sample_at;
+        uint64_t now = plat_now_ms();
+        if (now >= sample_at) {
+            float xyz[3];
+            if (frame_step_player_pos(xyz)) travel_prefetch_player(xyz[0], xyz[1], xyz[2]);
+            sample_at = now + 100;
+        }
+    }
+#endif
+    if (!vk_fg_active()) {
+        if (travel) {
+            static uint64_t next;
+            uint64_t now = plat_now_ms();
+            if (now >= next) {
+                int loading = menu_ui_open("LoadingFade_00");
+                menu_travel_screen(loading);
+                next = now + (loading || travel_prefetch_active() ? 0 : 50);
+            }
+        }
+        return;
+    }
     static const char *const ui[] = {"AppMenuBG_00", "LoadingFade_00", "EventFade_00"};
     static int last = -1;
     int m = 0;
     for (int i = 0; i < 3; i++) m |= menu_ui_open(ui[i]) << i;
+    if (travel) menu_travel_screen((m & 2) != 0);
     if (m != last) rt_log("fg: screens open: %s%s%s%s", m & 1 ? "menu background (map, pause menu) " : "", m & 2 ? "loading fade " : "",
                           m & 4 ? "event fade" : "", m ? "" : "none (frame generation may run)");
     last = m;

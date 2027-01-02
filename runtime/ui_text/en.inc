@@ -385,6 +385,9 @@
     [UI_GAME_EXIT_CONFIRM] = "Exit to the desktop?\nProgress since your last save will be lost.",
     [UI_GAME_EXIT_CONFIRM_TITLE] = "Exit to the desktop?",
     [UI_GAME_EXIT_YES] = "Exit",
+    [UI_MENU_TRAVEL_FAST] = "Faster travel (experimental)",
+    [UI_MENU_TRAVEL_FAST_DESC] = "Keeps Link’s original animations during map warps and shrine visits while minimizing time on loading screens. Windows prefetching runs by default; this switch enables the experimental transition and event edits.",
+    [UI_MENU_TRAVEL_FAST_V143] = "Game version 1.4.3 only.",
     [UI_MENU_EXIT_BUTTONS] = "Exit to Desktop in the game's menus",
     [UI_MENU_EXIT_BUTTONS_DESC] = "Shows Exit to Desktop on the System tab of the pause menu (above To Title Screen) and at the "
         "bottom of the title menu, where a Switch 2 without the upgrade pack shows Nintendo Switch "

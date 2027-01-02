@@ -474,6 +474,9 @@
     [UI_GAME_EXIT_CONFIRM] = "Uscire al desktop?\nI progressi dall'ultimo salvataggio andranno persi.",
     [UI_GAME_EXIT_CONFIRM_TITLE] = "Uscire al desktop?",
     [UI_GAME_EXIT_YES] = "Esci",
+    [UI_MENU_TRAVEL_FAST] = "Viaggi più rapidi (sperimentale)",
+    [UI_MENU_TRAVEL_FAST_DESC] = "Mantiene le animazioni originali di Link durante il teletrasporto dalla mappa e all’ingresso e all’uscita dei sacrari. Riduce la durata delle schermate di caricamento. Su Windows, il gioco precarica le risorse dell’area di destinazione.",
+    [UI_MENU_TRAVEL_FAST_V143] = "Solo per la versione 1.4.3 del gioco.",
     [UI_MENU_EXIT_BUTTONS] = "Esci al desktop nei menu del gioco",
     [UI_MENU_EXIT_BUTTONS_DESC] = "Mostra «Esci al desktop» nella scheda Sistema del menu di pausa (sopra il ritorno alla schermata "
         "del titolo) e in fondo al menu del titolo, dove una Switch 2 senza il pacchetto di aggiornamento "
