@@ -1,5 +1,5 @@
 // Screen tab (merged Screen + Graphics): Window & Display, Frame Rate, Resolution & Upscaling, Camera,
-// World Quality & Shadows, Color & HDR. Shared by F1 in-game menu and totk --config.
+// World Quality & Shadows, Grass, Color & HDR. Shared by F1 in-game menu and totk --config.
 #include <stdio.h>
 #include <string.h>
 
@@ -22,8 +22,9 @@ static const char *const kScreenKeys[] = {
     "DLAA_EFFECTS_AFTER",
     "UPSCALER", "SHARPNESS", "FXAA",
     "FOV", "VERT_PLUS",
-    "ANISO", "DRAW_DISTANCE", "LOD_STEADY", "GRASS_RANGE", "GRASS_FADE",
+    "ANISO", "DRAW_DISTANCE", "LOD_STEADY",
     "SHADOW_RES", "SHADOW_SCALE", "SHADOW_RANGE", "SHADOW_CASCADE_BLEND", "PCSS", "CONTACT_SHADOWS",
+    "GRASS_RANGE", "GRASS_GRID", "GRASS_FLOOR", "GRASS_MAX_DENSITY", "GRASS_FADE",
     "COLOR_PRESET", "COLOR_BRIGHTNESS", "COLOR_CONTRAST", "COLOR_SATURATION", "COLOR_GAMMA",
     "HDR", "HDR_PEAK_NITS", "HDR_GAME_NITS", "HDR_UI_NITS", "HDR_HUE",
 };
@@ -393,8 +394,6 @@ void tab_screen_rows(float scale) {
     opt_choice_list("TOTK_ANISO", UI_MENU_ANISO, aniso, aniso_names, 5, UI_MENU_ANISO_DESC);
     row_draw_distance();
     opt_toggle("TOTK_LOD_STEADY", UI_MENU_LOD_STEADY, UI_MENU_LOD_STEADY_DESC);
-    row_grass_range();
-    opt_toggle("TOTK_GRASS_FADE", UI_MENU_GRASS_FADE, UI_MENU_GRASS_FADE_DESC);
     row_shadow_res();
     row_shadow_scale();
     row_shadow_range();
@@ -402,7 +401,19 @@ void tab_screen_rows(float scale) {
     opt_slider("TOTK_PCSS", UI_MENU_PCSS, 0, 200, UI_MENU_PCSS_DESC, 10, "%.0f %%");
     opt_slider("TOTK_CONTACT_SHADOWS", UI_MENU_CONTACT_SHADOWS, 0, 100, UI_MENU_CONTACT_SHADOWS_DESC, 10, "%.0f %%");
 
-    // 6. Color & HDR
+    // 6. Grass: the far grass distance (grass_range), the near grass grid, radius and density, and the fade
+    opt_group(UI_MENU_GRASS_GROUP);
+    row_grass_range();
+    bool big = cfg_int("TOTK_GRASS_GRID") > 32;   // the game's 32x32 cells or 128x128, nothing between
+    if (opt_toggle_text("TOTK_GRASS_GRID", menu_text(UI_MENU_GRASS_BIG_GRID), menu_text(UI_MENU_GRASS_BIG_GRID_DESC),
+                        big))
+        cfg_set("TOTK_GRASS_GRID", big ? "32" : "128"), opt_save_soon();
+    opt_slider("TOTK_GRASS_FLOOR", UI_MENU_GRASS_FLOOR, 0.0f, 120.0f, UI_MENU_GRASS_FLOOR_DESC, 5.0f, "%.0f m");
+    opt_slider("TOTK_GRASS_MAX_DENSITY", UI_MENU_GRASS_MAX_DENSITY, 0.0f, 100.0f, UI_MENU_GRASS_MAX_DENSITY_DESC, 5.0f,
+               "%.0f %%");
+    opt_toggle("TOTK_GRASS_FADE", UI_MENU_GRASS_FADE, UI_MENU_GRASS_FADE_DESC);
+
+    // 7. Color & HDR
     opt_group(UI_MENU_COLOR);
     rows_color();
     opt_group(UI_MENU_HDR_GROUP);

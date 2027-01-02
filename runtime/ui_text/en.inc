@@ -133,15 +133,23 @@
     [UI_MENU_SHADOW_RANGE_DESC] = "Moves the steps where shadows turn softer (the game's 20, 40, 80 and 160 m) further "
                                   "away. Spreads the shadow map over more ground: raise Shadow resolution with it. "
                                   "Takes effect at the next start.",
-    [UI_MENU_GRASS_RANGE] = "Grass range",
-    [UI_MENU_GRASS_RANGE_DESC] = "How far around the camera grass grows (the game's: 62.5 m). Higher keeps the grass "
-                                 "in meadows further out instead of growing it in just in front of you; lower draws "
-                                 "less of it. On game version 1.4.3 it also moves where grass blades pop in: blades "
-                                 "reach the square root of the setting as far (twice as far at 400 %), and high values "
-                                 "draw more far grass, which costs CPU and GPU time. Takes effect at the next start.",
     [UI_MENU_GRASS_FADE] = "Grass fade-in",
     [UI_MENU_GRASS_FADE_DESC] = "Near grass, flowers and small stones fade in as you get closer. In the game they pop "
                                 "in. Game version 1.4.3 only.",
+    [UI_MENU_GRASS_GROUP] = "Grass",
+    [UI_MENU_GRASS_RANGE] = "Far grass distance",
+    [UI_MENU_GRASS_RANGE_DESC] = "Increase or decrease the distance at which grass starts appearing. Takes effect at "
+                                 "the next start.",
+    [UI_MENU_GRASS_BIG_GRID] = "Increased grass grid size",
+    [UI_MENU_GRASS_BIG_GRID_DESC] = "Change the internal grid for grass cells to be 128x128 instead of 32x32. Allows "
+                                    "the range for spawning near grass to grow up to 120 m instead of 31 m. Takes "
+                                    "effect at the next start.",
+    [UI_MENU_GRASS_FLOOR] = "Full density radius",
+    [UI_MENU_GRASS_FLOOR_DESC] = "An area at which the grass is forced to its max density. Stops grass popping in and "
+                                 "out inside this radius. This is still capped at the distance the grass grid covers.",
+    [UI_MENU_GRASS_MAX_DENSITY] = "Max grass density",
+    [UI_MENU_GRASS_MAX_DENSITY_DESC] = "The maximum density for grass blades inside the Full density radius. 50 % is "
+                                       "recommended.",
     [UI_MENU_DRAW_DISTANCE] = "Draw distance",
     [UI_MENU_DRAW_DISTANCE_DESC] = "How far the game keeps static scenery (terrain props, trees, rocks, ruins, caves) alive. "
                                    "Higher scales the display and load radii (1.20x, 1.35x, 1.50x) and widens the LOD middle "

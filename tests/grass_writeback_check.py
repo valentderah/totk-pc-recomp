@@ -116,6 +116,7 @@ static void render(unsigned frame) {
 static int percent;
 static uint8_t patch_page[192];
 #define grass_pct() percent
+#define grass_pct_asked() percent
 #define rt_patch_set(name) 0
 #define rt_patch_page() patch_page
 #define rt_patch_switch(set, on) ((void)0)

@@ -168,16 +168,24 @@
     [UI_MENU_SHADOW_RANGE_DESC] = "Éloigne les paliers où les ombres deviennent plus douces (20, 40, 80 et 160 m dans "
                                   "le jeu). Étale la carte d'ombres sur plus de terrain : augmentez aussi la "
                                   "résolution des ombres. Prend effet au prochain démarrage.",
-    [UI_MENU_GRASS_RANGE] = "Portée de l'herbe",
-    [UI_MENU_GRASS_RANGE_DESC] = "Jusqu'où l'herbe pousse autour de la caméra (dans le jeu : 62,5 m). Plus haut garde "
-                                 "l'herbe des prairies plus loin au lieu de la faire pousser juste devant vous ; plus "
-                                 "bas en dessine moins. Dans la version 1.4.3 du jeu, il recule aussi l'endroit où les "
-                                 "brins d'herbe apparaissent : ils portent la racine carrée du réglage plus loin (deux "
-                                 "fois plus loin à 400 %), et les valeurs élevées dessinent plus d'herbe lointaine, ce "
-                                 "qui coûte du temps CPU et GPU. Prend effet au prochain démarrage.",
     [UI_MENU_GRASS_FADE] = "Apparition progressive de l'herbe",
     [UI_MENU_GRASS_FADE_DESC] = "L'herbe proche, les fleurs et les petites pierres apparaissent peu à peu quand vous "
                                 "approchez. Dans le jeu, elles surgissent d'un coup. Version 1.4.3 du jeu uniquement.",
+    [UI_MENU_GRASS_GROUP] = "Herbe",
+    [UI_MENU_GRASS_RANGE] = "Distance de l'herbe lointaine",
+    [UI_MENU_GRASS_RANGE_DESC] = "Augmente ou réduit la distance à laquelle l'herbe commence à apparaître. Prend "
+                                 "effet au prochain démarrage.",
+    [UI_MENU_GRASS_BIG_GRID] = "Taille de grille d'herbe accrue",
+    [UI_MENU_GRASS_BIG_GRID_DESC] = "Passe la grille interne des cellules d'herbe à 128x128 au lieu de 32x32. L'herbe "
+                                    "proche peut alors apparaître jusqu'à 120 m au lieu de 31 m. Prend effet au "
+                                    "prochain démarrage.",
+    [UI_MENU_GRASS_FLOOR] = "Rayon de pleine densité",
+    [UI_MENU_GRASS_FLOOR_DESC] = "Une zone où l'herbe est forcée à sa densité maximale. Dans ce rayon, l'herbe "
+                                 "n'apparaît et ne disparaît plus brusquement. Le rayon reste limité à la distance "
+                                 "que couvre la grille d'herbe.",
+    [UI_MENU_GRASS_MAX_DENSITY] = "Densité maximale de l'herbe",
+    [UI_MENU_GRASS_MAX_DENSITY_DESC] = "La densité maximale des brins d'herbe dans le Rayon de pleine densité. 50 % "
+                                       "est recommandé.",
     [UI_MENU_DRAW_DISTANCE] = "Distance de rendu",
     [UI_MENU_DRAW_DISTANCE_DESC] = "Jusqu'où le jeu garde le décor statique (objets de terrain, arbres, rochers, ruines, grottes). "
                                    "Plus haut met à l'échelle les rayons d'affichage et de chargement (1,20x, 1,35x, 1,50x) et "

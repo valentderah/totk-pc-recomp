@@ -166,16 +166,24 @@
     [UI_MENU_SHADOW_RANGE_DESC] = "Aleja los escalones donde las sombras se vuelven más suaves (20, 40, 80 y 160 m en "
                                   "el juego). Reparte el mapa de sombras sobre más terreno: sube también la "
                                   "resolución de sombras. Se aplica en el próximo inicio.",
-    [UI_MENU_GRASS_RANGE] = "Alcance de hierba",
-    [UI_MENU_GRASS_RANGE_DESC] = "Hasta qué distancia alrededor de la cámara crece la hierba (en el juego: 62,5 m). "
-                                 "Más mantiene visible la hierba de los prados más lejos en lugar de hacerla crecer "
-                                 "justo delante de ti; menos dibuja menos hierba. En la versión 1.4.3 del juego "
-                                 "también aleja el punto donde aparecen las briznas: llegan la raíz cuadrada del valor "
-                                 "más lejos (el doble a 400 %), y los valores altos dibujan más hierba lejana, lo que "
-                                 "cuesta tiempo de CPU y de GPU. Se aplica en el próximo inicio.",
     [UI_MENU_GRASS_FADE] = "Aparición gradual de la hierba",
     [UI_MENU_GRASS_FADE_DESC] = "La hierba cercana, las flores y las piedras pequeñas aparecen poco a poco al "
                                 "acercarte. En el juego aparecen de golpe. Solo en la versión 1.4.3 del juego.",
+    [UI_MENU_GRASS_GROUP] = "Hierba",
+    [UI_MENU_GRASS_RANGE] = "Distancia de la hierba lejana",
+    [UI_MENU_GRASS_RANGE_DESC] = "Aumenta o reduce la distancia a la que empieza a aparecer la hierba. Se aplica en "
+                                 "el próximo inicio.",
+    [UI_MENU_GRASS_BIG_GRID] = "Tamaño de cuadrícula de hierba aumentado",
+    [UI_MENU_GRASS_BIG_GRID_DESC] = "Cambia la cuadrícula interna de celdas de hierba a 128x128 en lugar de 32x32. "
+                                    "Permite que la hierba cercana aparezca hasta a 120 m en lugar de 31 m. Se aplica "
+                                    "en el próximo inicio.",
+    [UI_MENU_GRASS_FLOOR] = "Radio de densidad completa",
+    [UI_MENU_GRASS_FLOOR_DESC] = "Un área en la que la hierba se fuerza a su densidad máxima. Dentro de este radio la "
+                                 "hierba deja de aparecer y desaparecer de golpe. El radio sigue limitado a la "
+                                 "distancia que cubre la cuadrícula de hierba.",
+    [UI_MENU_GRASS_MAX_DENSITY] = "Densidad máxima de la hierba",
+    [UI_MENU_GRASS_MAX_DENSITY_DESC] = "La densidad máxima de las briznas de hierba dentro del Radio de densidad "
+                                       "completa. Se recomienda 50 %.",
     [UI_MENU_DRAW_DISTANCE] = "Distancia de dibujo",
     [UI_MENU_DRAW_DISTANCE_DESC] = "Hasta dónde el juego mantiene el escenario estático (objetos de terreno, árboles, rocas, ruinas, cuevas). "
                                    "Más alto escala los radios de visualización y carga (1,20x, 1,35x, 1,50x) y ensancha la "

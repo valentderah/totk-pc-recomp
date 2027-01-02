@@ -166,16 +166,24 @@
     [UI_MENU_SHADOW_RANGE_DESC] = "Verlegt de stappen waar schaduwen zachter worden (in het spel 20, 40, 80 en 160 m) "
                                   "verder weg. Spreidt de schaduwkaart over meer grond: verhoog de schaduwresolutie "
                                   "mee. Werkt bij de volgende start.",
-    [UI_MENU_GRASS_RANGE] = "Grasbereik",
-    [UI_MENU_GRASS_RANGE_DESC] = "Hoe ver rond de camera gras groeit (in het spel: 62,5 m). Hoger houdt het gras in "
-                                 "weiden verder weg zichtbaar in plaats van het pas vlak voor je te laten opgroeien; "
-                                 "lager tekent er minder van. In spelversie 1.4.3 schuift het ook de plek op waar "
-                                 "grassprieten verschijnen: ze reiken de wortel van de waarde verder (twee keer zo ver "
-                                 "bij 400 %), en hoge waarden tekenen meer ver gras, wat CPU- en GPU-tijd kost. Werkt "
-                                 "bij de volgende start.",
     [UI_MENU_GRASS_FADE] = "Gras geleidelijk tonen",
     [UI_MENU_GRASS_FADE_DESC] = "Gras dichtbij, bloemen en kleine stenen verschijnen geleidelijk als je dichterbij "
                                 "komt. In het spel verschijnen ze plotseling. Alleen voor spelversie 1.4.3.",
+    [UI_MENU_GRASS_GROUP] = "Gras",
+    [UI_MENU_GRASS_RANGE] = "Afstand van ver gras",
+    [UI_MENU_GRASS_RANGE_DESC] = "Vergroot of verkleint de afstand waarop gras begint te verschijnen. Werkt bij de "
+                                 "volgende start.",
+    [UI_MENU_GRASS_BIG_GRID] = "Vergroot grasraster",
+    [UI_MENU_GRASS_BIG_GRID_DESC] = "Zet het interne raster van grascellen op 128x128 in plaats van 32x32. Daardoor "
+                                    "kan nabij gras tot 120 m ver verschijnen in plaats van 31 m. Werkt bij de "
+                                    "volgende start.",
+    [UI_MENU_GRASS_FLOOR] = "Straal met volle dichtheid",
+    [UI_MENU_GRASS_FLOOR_DESC] = "Een gebied waarin het gras op zijn maximale dichtheid wordt gehouden. Binnen deze "
+                                 "straal springt gras niet meer in en uit beeld. De straal blijft beperkt tot de "
+                                 "afstand die het grasraster dekt.",
+    [UI_MENU_GRASS_MAX_DENSITY] = "Maximale grasdichtheid",
+    [UI_MENU_GRASS_MAX_DENSITY_DESC] = "De maximale dichtheid van grassprieten binnen de Straal met volle dichtheid. "
+                                       "50 % wordt aanbevolen.",
     [UI_MENU_DRAW_DISTANCE] = "Tekenafstand",
     [UI_MENU_DRAW_DISTANCE_DESC] = "Hoe ver het spel statische decor (terreinobjecten, bomen, rotsen, ruïnes, grotten) laadt. "
                                    "Hoger schaalt de weergave- en laadradius (1,20x, 1,35x, 1,50x) en verbreeft de "

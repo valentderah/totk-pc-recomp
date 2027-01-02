@@ -164,16 +164,24 @@
     [UI_MENU_SHADOW_RANGE_DESC] = "Allontana i gradini in cui le ombre diventano più morbide (20, 40, 80 e 160 m nel "
                                   "gioco). Distribuisce la mappa delle ombre su più terreno: aumenta anche la "
                                   "risoluzione delle ombre. Ha effetto al prossimo avvio.",
-    [UI_MENU_GRASS_RANGE] = "Distanza dell'erba",
-    [UI_MENU_GRASS_RANGE_DESC] = "Fin dove cresce l'erba intorno alla telecamera (nel gioco: 62,5 m). Più alta "
-                                 "mantiene visibile l'erba dei prati più lontano invece di farla spuntare appena "
-                                 "davanti a te; più bassa ne disegna meno. Nella versione 1.4.3 del gioco sposta anche "
-                                 "il punto in cui compaiono i fili d'erba: arrivano la radice quadrata del valore più "
-                                 "lontano (il doppio a 400 %), e valori alti disegnano più erba lontana, che costa "
-                                 "tempo di CPU e GPU. Ha effetto al prossimo avvio.",
     [UI_MENU_GRASS_FADE] = "Comparsa graduale dell'erba",
     [UI_MENU_GRASS_FADE_DESC] = "L'erba vicina, i fiori e i sassolini compaiono gradualmente quando ti avvicini. Nel "
                                 "gioco compaiono all'improvviso. Solo per la versione 1.4.3 del gioco.",
+    [UI_MENU_GRASS_GROUP] = "Erba",
+    [UI_MENU_GRASS_RANGE] = "Distanza dell'erba lontana",
+    [UI_MENU_GRASS_RANGE_DESC] = "Aumenta o riduce la distanza a cui l'erba inizia ad apparire. Ha effetto al "
+                                 "prossimo avvio.",
+    [UI_MENU_GRASS_BIG_GRID] = "Dimensione della griglia dell'erba aumentata",
+    [UI_MENU_GRASS_BIG_GRID_DESC] = "Porta la griglia interna delle celle d'erba a 128x128 invece di 32x32. L'erba "
+                                    "vicina può così apparire fino a 120 m invece di 31 m. Ha effetto al prossimo "
+                                    "avvio.",
+    [UI_MENU_GRASS_FLOOR] = "Raggio a densità piena",
+    [UI_MENU_GRASS_FLOOR_DESC] = "Un'area in cui l'erba è forzata alla sua densità massima. Dentro questo raggio "
+                                 "l'erba smette di comparire e sparire di colpo. Il raggio resta limitato alla "
+                                 "distanza coperta dalla griglia dell'erba.",
+    [UI_MENU_GRASS_MAX_DENSITY] = "Densità massima dell'erba",
+    [UI_MENU_GRASS_MAX_DENSITY_DESC] = "La densità massima dei fili d'erba dentro il Raggio a densità piena. "
+                                       "Consigliato: 50 %.",
     [UI_MENU_DRAW_DISTANCE] = "Distanza di disegno",
     [UI_MENU_DRAW_DISTANCE_DESC] = "Fino a dove il gioco mantiene lo scenario statico (oggetti del terreno, alberi, rocce, rovine, grotte). "
                                    "Più alto scala i raggi di visualizzazione e caricamento (1,20x, 1,35x, 1,50x) e allarga la "

@@ -165,16 +165,23 @@
     [UI_MENU_SHADOW_RANGE_DESC] = "Verschiebt die Stufen, ab denen Schatten weicher werden (im Spiel 20, 40, 80 und "
                                   "160 m), weiter weg. Verteilt die Schattenkarte auf mehr Boden: Schattenauflösung "
                                   "mit erhöhen. Wirkt beim nächsten Start.",
-    [UI_MENU_GRASS_RANGE] = "Grasreichweite",
-    [UI_MENU_GRASS_RANGE_DESC] = "Wie weit um die Kamera herum Gras wächst (im Spiel 62,5 m). Höher hält das Gras auf "
-                                 "Wiesen weiter draußen, statt es erst direkt vor dir wachsen zu lassen; niedriger "
-                                 "zeichnet weniger davon. In Spielversion 1.4.3 verschiebt es auch die Stelle, an der "
-                                 "Grashalme auftauchen: Sie reichen um die Wurzel des Werts weiter (bei 400 % doppelt "
-                                 "so weit), und hohe Werte zeichnen mehr fernes Gras, was CPU- und GPU-Zeit kostet. "
-                                 "Wirkt beim nächsten Start.",
     [UI_MENU_GRASS_FADE] = "Gras einblenden",
     [UI_MENU_GRASS_FADE_DESC] = "Nahes Gras, Blumen und kleine Steine werden beim Näherkommen allmählich sichtbar. Im "
                                 "Spiel tauchen sie plötzlich auf. Nur für Spielversion 1.4.3.",
+    [UI_MENU_GRASS_GROUP] = "Gras",
+    [UI_MENU_GRASS_RANGE] = "Entfernung des fernen Grases",
+    [UI_MENU_GRASS_RANGE_DESC] = "Erhöht oder verringert die Entfernung, ab der Gras erscheint. Wirkt beim nächsten "
+                                 "Start.",
+    [UI_MENU_GRASS_BIG_GRID] = "Vergrößertes Grasraster",
+    [UI_MENU_GRASS_BIG_GRID_DESC] = "Ändert das interne Raster der Graszellen auf 128x128 statt 32x32. Damit kann "
+                                    "nahes Gras bis zu 120 m statt 31 m weit erscheinen. Wirkt beim nächsten Start.",
+    [UI_MENU_GRASS_FLOOR] = "Radius voller Dichte",
+    [UI_MENU_GRASS_FLOOR_DESC] = "Ein Bereich, in dem das Gras auf seine maximale Dichte gezwungen wird. Innerhalb "
+                                 "dieses Radius ploppt Gras nicht mehr auf und verschwindet. Der Radius bleibt auf "
+                                 "die Entfernung begrenzt, die das Grasraster abdeckt.",
+    [UI_MENU_GRASS_MAX_DENSITY] = "Maximale Grasdichte",
+    [UI_MENU_GRASS_MAX_DENSITY_DESC] = "Die maximale Dichte der Grashalme innerhalb des Radius voller Dichte. "
+                                       "Empfohlen: 50 %.",
     [UI_MENU_DRAW_DISTANCE] = "Zeichendistanz",
     [UI_MENU_DRAW_DISTANCE_DESC] = "Wie weit das Spiel statische Szenerie (Geländeobjekte, Bäume, Felsen, Ruinen, Höhlen) "
                                    "lädt. Höher skaliert Anzeige- und Laderadius (1,20x, 1,35x, 1,50x) und verbreitert "

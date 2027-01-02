@@ -745,16 +745,23 @@
     [UI_MENU_SHADOW_RANGE_DESC] = "Afasta os degraus em que as sombras ficam mais suaves (20, 40, 80 e 160 m no "
                                   "jogo). Espalha o mapa de sombras por mais terreno: aumente a Resolução das sombras "
                                   "junto. Vale no próximo início.",
-    [UI_MENU_GRASS_RANGE] = "Alcance da grama",
-    [UI_MENU_GRASS_RANGE_DESC] = "Até onde a grama cresce ao redor da câmera (62,5 m no jogo). Mais alto mantém a "
-                                 "grama dos campos mais longe em vez de ela surgir logo à sua frente; mais baixo "
-                                 "desenha menos grama. Na versão 1.4.3 do jogo também afasta o ponto onde as folhas de "
-                                 "grama surgem: elas vão a raiz quadrada do valor mais longe (o dobro a 400 %), e "
-                                 "valores altos desenham mais grama distante, o que custa tempo de CPU e de GPU. Vale "
-                                 "no próximo início.",
     [UI_MENU_GRASS_FADE] = "Surgimento gradual da grama",
     [UI_MENU_GRASS_FADE_DESC] = "A grama próxima, as flores e as pedrinhas surgem aos poucos quando você se aproxima. "
                                 "No jogo elas aparecem de repente. Só na versão 1.4.3 do jogo.",
+    [UI_MENU_GRASS_GROUP] = "Grama",
+    [UI_MENU_GRASS_RANGE] = "Distância da grama distante",
+    [UI_MENU_GRASS_RANGE_DESC] = "Aumenta ou diminui a distância em que a grama começa a aparecer. Vale no próximo "
+                                 "início.",
+    [UI_MENU_GRASS_BIG_GRID] = "Tamanho maior da grade de grama",
+    [UI_MENU_GRASS_BIG_GRID_DESC] = "Muda a grade interna das células de grama para 128x128 em vez de 32x32. Permite "
+                                    "que a grama próxima apareça até 120 m em vez de 31 m. Vale no próximo início.",
+    [UI_MENU_GRASS_FLOOR] = "Raio de densidade total",
+    [UI_MENU_GRASS_FLOOR_DESC] = "Uma área em que a grama é forçada à densidade máxima. Impede que a grama apareça e "
+                                 "suma dentro deste raio. O raio continua limitado à distância que a grade de grama "
+                                 "cobre.",
+    [UI_MENU_GRASS_MAX_DENSITY] = "Densidade máxima da grama",
+    [UI_MENU_GRASS_MAX_DENSITY_DESC] = "A densidade máxima das folhas de grama dentro do Raio de densidade total. 50 "
+                                       "% é o recomendado.",
     [UI_MENU_DRAW_DISTANCE] = "Alcance de renderização",
     [UI_MENU_DRAW_DISTANCE_DESC] = "Até onde objetos estáticos do cenário (árvores, rochas, ruínas e cavernas) "
                                    "permanecem visíveis. Níveis mais altos aumentam a distância de exibição e "

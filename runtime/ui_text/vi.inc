@@ -125,15 +125,21 @@
     [UI_MENU_SHADOW_RANGE_DESC] = "Dời các bậc mà bóng chuyển sang mềm hơn (20, 40, 80 và 160 m của game) ra xa hơn. Bản đồ "
                                   "bóng trải trên vùng đất rộng hơn: hãy tăng Độ phân giải bóng cùng lúc. Có hiệu lực từ "
                                   "lần khởi động kế tiếp.",
-    [UI_MENU_GRASS_RANGE] = "Tầm cỏ",
-    [UI_MENU_GRASS_RANGE_DESC] = "Cỏ mọc xa đến đâu quanh camera (của game: 62,5 m). Cao hơn thì cỏ ở đồng cỏ xa vẫn "
-                                 "còn thay vì chỉ mọc ngay trước mặt bạn; thấp hơn thì vẽ ít cỏ hơn. Ở phiên bản game "
-                                 "1.4.3, nó còn đẩy xa chỗ các ngọn cỏ hiện ra: ngọn cỏ vươn xa gấp căn bậc hai của "
-                                 "giá trị (gấp đôi ở 400 %), và giá trị cao vẽ nhiều cỏ ở xa hơn, tốn thêm thời gian "
-                                 "CPU và GPU. Có hiệu lực từ lần khởi động kế tiếp.",
     [UI_MENU_GRASS_FADE] = "Cỏ hiện dần",
     [UI_MENU_GRASS_FADE_DESC] = "Cỏ gần, hoa và đá nhỏ hiện dần khi bạn đến gần. Trong game chúng hiện ra đột ngột. "
                                 "Chỉ dành cho phiên bản game 1.4.3.",
+    [UI_MENU_GRASS_GROUP] = "Cỏ",
+    [UI_MENU_GRASS_RANGE] = "Khoảng cách cỏ xa",
+    [UI_MENU_GRASS_RANGE_DESC] = "Tăng hoặc giảm khoảng cách mà cỏ bắt đầu xuất hiện. Có hiệu lực từ lần khởi động kế "
+                                 "tiếp.",
+    [UI_MENU_GRASS_BIG_GRID] = "Tăng kích thước lưới cỏ",
+    [UI_MENU_GRASS_BIG_GRID_DESC] = "Đổi lưới ô cỏ bên trong thành 128x128 thay vì 32x32. Cho phép cỏ gần mọc xa đến "
+                                    "120 m thay vì 31 m. Có hiệu lực từ lần khởi động kế tiếp.",
+    [UI_MENU_GRASS_FLOOR] = "Bán kính mật độ đầy đủ",
+    [UI_MENU_GRASS_FLOOR_DESC] = "Vùng mà trong đó cỏ bị ép ở mật độ tối đa. Cỏ không còn chợt hiện rồi biến mất "
+                                 "trong bán kính này. Bán kính vẫn bị giới hạn ở khoảng cách mà lưới cỏ bao phủ.",
+    [UI_MENU_GRASS_MAX_DENSITY] = "Mật độ cỏ tối đa",
+    [UI_MENU_GRASS_MAX_DENSITY_DESC] = "Mật độ tối đa của lá cỏ bên trong Bán kính mật độ đầy đủ. Khuyên dùng 50 %.",
     [UI_MENU_DRAW_DISTANCE] = "Khoảng cách vẽ",
     [UI_MENU_DRAW_DISTANCE_DESC] = "Game giữ cảnh vật tĩnh (đối tượng địa hình, cây, đá, tàn tích, hang động) đến đâu. Cao hơn thì tỷ lệ bán kính hiển thị và tải (1,20x, 1,35x, 1,50x) và mở rộng dải LOD giữa (50 -> 60, 70, 80 m). Bán kính hiển thị tối đa 1000 m; bán kính tải ít nhất 20 m hơn hiển thị và tối đa 1050 m. Có hiệu lực từ lần khởi động kế tiếp.",
     [UI_MENU_DRAW_DISTANCE_SUBTLE] = "Nhẹ (1,20x)",
