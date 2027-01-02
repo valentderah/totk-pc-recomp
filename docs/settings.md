@@ -154,6 +154,7 @@ Many rows below are developer tools that only act together with another setting 
 | `shader_cache` | Folder of the translated shader cache (default `shader-cache` beside `totk.exe`). | A new folder starts empty, so shaders are translated again during play. | Caution |
 | `shadow_cascade_blend` (default `0`) | `1` blends the first two sun shadow maps over one metre. Restart after changing it. | Reduces a moving dark band under trees. The blend can lighten shadows near the split. Set to `0` to restore the original shading. | Experimental |
 | `shared_fonts` | Folder of the extracted system fonts; the default is `shared-fonts` beside `totk.exe`, else beside the RomFS. | Simplified Chinese, Traditional Chinese and Korean need these fonts: without them the game exits before its first frame in those languages. Other languages do not use them. | Caution |
+| `zstd_cache` (default `0`) | `1` keeps up to eight recent dictionary-free native decodes in RAM after the first world frame (64 to 512 KiB inputs). A request for the same compressed bytes can reuse the output during travel. Requires `zstd_native = 1` on game 1.4.3. | Uses up to 12 MiB for compressed inputs and decoded data. Saves decoding work on hits and adds copies on misses. Restart to apply. | Caution |
 
 ## Shader translation
 

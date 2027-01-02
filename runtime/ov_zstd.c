@@ -105,6 +105,52 @@ static ZSTD_DDict *dict_for(uint64_t guest, uint64_t content, uint64_t size) {
     return dd;
 }
 
+// Travel often asks for the same large dictionary-free frames a few calls apart. Keep both sides of
+// successful decodes. Guest buffers are reused, so a hit has to match every input byte, even at the same address.
+#define CACHE_BYTES (1536u << 10)
+#define CACHE_WAYS 4
+typedef struct {
+    uint8_t *data;
+    size_t in, out;
+} RecentFrame;
+typedef struct {
+    PlatMutex lock;
+    RecentFrame frames[CACHE_WAYS];
+    unsigned next;
+} FrameSet;
+
+static size_t decode_recent(ZSTD_DCtx *ctx, void *dst, size_t cap, const void *src, size_t size) {
+    static FrameSet sets[2];
+    FrameSet *set = &sets[size & 1];
+    // A busy set costs a miss. Decode outside the lock so other threads can still use the set.
+    if (plat_mutex_trylock_shared(&set->lock)) {
+        for (unsigned i = 0; i < CACHE_WAYS; i++) {
+            RecentFrame *frame = &set->frames[i];
+            if (frame->in == size && frame->out <= cap && !memcmp(frame->data, src, size)) {
+                size_t out = frame->out;
+                memcpy(dst, frame->data + size, out);
+                plat_mutex_unlock_shared(&set->lock);
+                return out;
+            }
+        }
+        plat_mutex_unlock_shared(&set->lock);
+    }
+    size_t out = ZSTD_decompressDCtx(ctx, dst, cap, src, size);
+    if (out && !ZSTD_isError(out) && out <= CACHE_BYTES - size && plat_mutex_trylock(&set->lock)) {
+        RecentFrame *frame = &set->frames[set->next];
+        if (!frame->data) frame->data = malloc(CACHE_BYTES);
+        if (frame->data) {
+            memcpy(frame->data, src, size);
+            memcpy(frame->data + size, dst, out);
+            frame->in = size;
+            frame->out = out;
+            set->next = (set->next + 1) % CACHE_WAYS;
+        }
+        plat_mutex_unlock(&set->lock);
+    }
+    return out;
+}
+
 // Decodes on this thread's host context. Returns libzstd's result; *ok 0 when the inputs cannot be taken.
 static size_t host_decode(uint64_t dst, uint64_t cap, uint64_t src, uint64_t size, uint64_t dict, uint64_t dict_size,
                           uint64_t ddict, int *ok) {
@@ -133,8 +179,15 @@ static size_t host_decode(uint64_t dst, uint64_t cap, uint64_t src, uint64_t siz
     }
     if (!dctx && !(dctx = ZSTD_createDCtx())) return 0;
     *ok = 1;
-    return dd ? ZSTD_decompress_usingDDict(dctx, gp(dst), (size_t)cap, gp(src), (size_t)size, dd)
-              : ZSTD_decompressDCtx(dctx, gp(dst), (size_t)cap, gp(src), (size_t)size);
+    if (dd) return ZSTD_decompress_usingDDict(dctx, gp(dst), (size_t)cap, gp(src), (size_t)size, dd);
+    if (size >= AWAY_BYTES && size <= (512u << 10)) {
+        static __thread int cache = -1;
+        if (cache < 0) cache = cfg_bool("TOTK_ZSTD_CACHE");
+        // The initial load has little reuse and pays for copying misses before the player reaches the world.
+        if (cache && frame_step_world_us() >= 0 && mem_guest_readable(src, size))
+            return decode_recent(dctx, gp(dst), (size_t)cap, gp(src), (size_t)size);
+    }
+    return ZSTD_decompressDCtx(dctx, gp(dst), (size_t)cap, gp(src), (size_t)size);
 }
 
 // The host call inside the thread's host depth, as hostfn.c counts it for asynchronous preemption.
