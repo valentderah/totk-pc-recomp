@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'tools'))
 import worktree  # noqa: E402
 
-IGNORED = ''.join(f'/{p}\n' for p in [d + '/' for d in worktree.LINK_DIRS] + worktree.LINK_FILES + ['.worktrees/'])
+IGNORED = ''.join(f'/{p}\n' for p in worktree.LINK_DIRS + worktree.LINK_FILES + ['.worktrees/'])
 
 
 def git(cwd, *a):
@@ -90,7 +90,7 @@ def main():
             worktree.drop_link(alias)
         for d in worktree.LINK_DIRS:
             if (main_dir / d).is_dir():
-                assert os.path.isjunction(wt / d), d
+                assert os.path.isjunction(wt / d) if os.name == 'nt' else os.path.islink(wt / d), d
         assert (wt / 'build' / 'deep' / 'marker.txt').read_text() == 'keep'
         assert os.path.samefile(wt / 'config.local.toml', main_dir / 'config.local.toml')
         status = git(wt, 'status', '--porcelain', '--ignored=no')
