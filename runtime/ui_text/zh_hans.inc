@@ -169,6 +169,8 @@
                                  "以及帧率高于 60 时一直半透明或不可见的物体。",
     [UI_MENU_CLIMB_FIX] = "攀爬速度修正",
     [UI_MENU_CLIMB_FIX_DESC] = "帧率高于 60 时让攀爬墙壁和梯子保持正常速度，林克能爬到顶。",
+    [UI_MENU_AIM_YAW_FIX] = "水平瞄准精度修正",
+    [UI_MENU_AIM_YAW_FIX_DESC] = "远离地图中心时，使用弓箭、望远镜或能力进行细微水平瞄准也能保持顺滑（1.4.3 和 1.2.1）。",
     [UI_MENU_GAME_LANG] = "游戏语言",
     [UI_MENU_GAME_LANG_DESC] = "游戏文本和语音的语言。",
     [UI_MENU_GAME_LANG_AUTO] = "自动",

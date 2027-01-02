@@ -1246,5 +1246,11 @@ site lightning main ab8f90 bd46f101 bd46f101 d001dbaa f9401d4a f940014a f940654a
 #   each: the game's load; adrp x10, main+0x462e000; ldr x10, [x10, #0x38]; ldr x10, [x10]; ldr x10, [x10, #0xc8];
 #   ldr s2, [x10, #0x38] (ratio); fmov s3, #1.0; fminnm s2, s2, s3; fmul (chance * ratio)
 
+# Preserve unrounded camera look vectors across the float32 at = pos + dir round-trip (runtime/ov_aim_yaw.c,
+# page +0xf20/+0xf30). Avoids horizontal aiming deadzones far from the world origin (#2099, #2026).
+set aim_yaw TOTK_AIM_YAW_FIX 1
+site aim_yaw main 1d33920 f9401008 14a7e184   # ldr x8, [x0, #0x20] -> b page+0xf30 (set_at_from_dir leaf)
+site aim_yaw main be5424 bc1f83a0 94ed1abf    # stur s0, [x29, #-8] -> bl page+0xf20 (before bl 0xbe55d0)
+
 # hook. nn::ui2d::Layout::Calculate (runtime/prompts_diamond.c): swaps DoCommand_00 diamond letters/layout live.
 hook main 7b6668

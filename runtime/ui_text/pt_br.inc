@@ -142,6 +142,8 @@
     [UI_MENU_HIGHFPS_FIX_DESC] = "Corrige a física que se comporta mal acima de 30 quadros por segundo e objetos que ficam transparentes ou invisíveis acima de 60.",
     [UI_MENU_CLIMB_FIX] = "Correção da velocidade de escalada",
     [UI_MENU_CLIMB_FIX_DESC] = "Mantém a escalada de paredes e escadas na velocidade normal acima de 60 quadros por segundo, para que Link chegue ao topo.",
+    [UI_MENU_AIM_YAW_FIX] = "Correção de precisão da mira horizontal",
+    [UI_MENU_AIM_YAW_FIX_DESC] = "Mantém suaves os pequenos movimentos horizontais da mira longe do centro do mapa ao usar arco, luneta ou habilidades (1.4.3 e 1.2.1).",
     [UI_MENU_GAME_LANG] = "Idioma do jogo", [UI_MENU_GAME_LANG_DESC] = "Idioma dos textos e das vozes do jogo.",
     [UI_MENU_GAME_LANG_AUTO] = "Automático",
     [UI_MENU_OPERATION_MODE] = "Modo do console",

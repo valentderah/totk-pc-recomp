@@ -282,6 +282,8 @@
     [UI_MENU_CLIMB_FIX] = "Corrección de escalada",
     [UI_MENU_CLIMB_FIX_DESC] = "Mantiene la escalada por paredes y escaleras a velocidad completa por encima de 60 "
                                "fotogramas por segundo, para que Link llegue arriba.",
+    [UI_MENU_AIM_YAW_FIX] = "Corrección de precisión de apuntado horizontal",
+    [UI_MENU_AIM_YAW_FIX_DESC] = "Mantiene suaves los pequeños movimientos horizontales al apuntar lejos del centro del mapa con el arco, el catalejo o habilidades (1.4.3 y 1.2.1).",
     [UI_MENU_GAME_LANG] = "Idioma del juego",
     [UI_MENU_GAME_LANG_DESC] = "Idioma de los textos y las voces del juego.",
     [UI_MENU_GAME_LANG_AUTO] = "Automático",

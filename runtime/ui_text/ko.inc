@@ -231,6 +231,8 @@
     [UI_MENU_HIGHFPS_FIX_DESC] = "30 fps를 넘으면 이상해지는 물리와 60을 넘으면 비치거나 사라지는 물체를 수정합니다.",
     [UI_MENU_CLIMB_FIX] = "등반 속도 수정",
     [UI_MENU_CLIMB_FIX_DESC] = "초당 60프레임을 넘어도 벽과 사다리를 오르는 속도를 제대로 유지해 링크가 꼭대기까지 오르게 합니다.",
+    [UI_MENU_AIM_YAW_FIX] = "수평 조준 정밀도 수정",
+    [UI_MENU_AIM_YAW_FIX_DESC] = "지도 중앙에서 먼 곳에서도 활, 망원경, 능력 사용 시 미세한 수평 조준을 부드럽게 유지합니다 (1.4.3 및 1.2.1).",
     [UI_MENU_GAME_LANG] = "게임 언어",
     [UI_MENU_GAME_LANG_DESC] = "게임 텍스트와 음성의 언어입니다.",
     [UI_MENU_GAME_LANG_AUTO] = "자동",

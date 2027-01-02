@@ -282,6 +282,8 @@
     [UI_MENU_CLIMB_FIX] = "Klettertempo-Korrektur",
     [UI_MENU_CLIMB_FIX_DESC] = "Hält das Klettern an Wänden und Leitern über 60 Bildern pro Sekunde auf voller "
                                "Geschwindigkeit, sodass Link oben ankommt.",
+    [UI_MENU_AIM_YAW_FIX] = "Korrektur der horizontalen Zielgenauigkeit",
+    [UI_MENU_AIM_YAW_FIX_DESC] = "Hält kleine horizontale Zielbewegungen weit weg von der Kartenmitte bei Bogen, Fernglas und Fähigkeiten flüssig (1.4.3 und 1.2.1).",
     [UI_MENU_GAME_LANG] = "Spielsprache",
     [UI_MENU_GAME_LANG_DESC] = "Sprache der Texte und Stimmen des Spiels.",
     [UI_MENU_GAME_LANG_AUTO] = "Automatisch",

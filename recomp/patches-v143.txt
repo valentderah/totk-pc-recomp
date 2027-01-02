@@ -1464,3 +1464,9 @@ site exitbtn main 2b79e80 977f1150 943d97e4  # bl 0xb3e3c0 (message lookup) -> p
 # x0 holds mgr, x30 is already saved in the prologue, and NZCV is dead around the site.
 set cubemap_div TOTK_CUBEMAP_DIV 0
 site cubemap_div main bf360 3954c108 94e882f8   # ldrb w8, [x8, #0x530] -> bl page+0xf40
+
+# Preserve unrounded camera look vectors across the float32 at = pos + dir round-trip (runtime/ov_aim_yaw.c,
+# page +0xf20/+0xf30). Avoids horizontal aiming deadzones far from the world origin (#2099, #2026).
+set aim_yaw TOTK_AIM_YAW_FIX 1
+site aim_yaw main 23c20b0 f9401008 145c77a0   # ldr x8, [x0, #0x20] -> b page+0xf30 (set_at_from_dir leaf)
+site aim_yaw main 2e230c bc1fc3a0 94dff705    # stur s0, [x29, #-4] -> bl page+0xf20 (before bl 0x2e2468)

@@ -40,6 +40,8 @@
 # ai_turn_fix = 1
 # Climbing walls and ladders at full speed above 60 fps; 30 and 60 fps are unchanged. Needs realtime = 1.
 # climb_fix = 1
+# Preserve small horizontal aiming inputs far from the world origin (1.4.3 and 1.2.1). Restart to apply.
+# aim_yaw_fix = 1
 # The game's audio thread takes every queued sound command list each 5 ms instead of one, so the queue does not stay
 # full above 200 fps. With the queue full through 300 updates the game switches its sound off for good: measured with
 # audio = none and after the game's audio stream was paused for 2 s and for 5 s in test runs, not while a device plays.
