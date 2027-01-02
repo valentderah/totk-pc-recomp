@@ -247,6 +247,7 @@ void vk_exec_visibility_split(VkExec *ex, const GfxShader *cs);
 // Before heavy rendering or after a batch of small CPU-readback writes (TOTK_SPLIT_READBACK): end the part so the
 // readback results reach guest memory without waiting for the rest of the part's draws.
 void vk_exec_readback_split(VkExec *ex);
+int vk_exec_split_readback_on(void);    // TOTK_SPLIT_READBACK is active for the current A/B block
 int vk_exec_barrier_merge_on(void);   // TOTK_BARRIER_MERGE, read once (vk_exec.c barrier_merges)
 // UpdateUniformBuffer overlays (vk_exec_draw.c): the copies into the real buffers that updates inside a pass left for
 // the next barrier (barrier_to records them first), and a GPU write of another kind into [addr, addr+n) of this

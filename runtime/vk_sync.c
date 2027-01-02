@@ -790,14 +790,14 @@ uint64_t vk_sync_last_part(uint64_t fence) {
 
 void vk_sync_note_readback_part(uint64_t fence, uint64_t seq) {
     if (!fence || !seq) return;
-    part_rb[fence % PART_RING].seq = seq;
+    __atomic_store_n(&part_rb[fence % PART_RING].seq, seq, __ATOMIC_RELAXED);
     __atomic_store_n(&part_rb[fence % PART_RING].fence, fence, __ATOMIC_RELEASE);
 }
 
 uint64_t vk_sync_readback_part(uint64_t fence) {
     if (!fence) return 0;
-    uint64_t s = part_rb[fence % PART_RING].seq;
-    return __atomic_load_n(&part_rb[fence % PART_RING].fence, __ATOMIC_ACQUIRE) == fence ? s : 0;
+    if (__atomic_load_n(&part_rb[fence % PART_RING].fence, __ATOMIC_ACQUIRE) != fence) return 0;
+    return __atomic_load_n(&part_rb[fence % PART_RING].seq, __ATOMIC_RELAXED);
 }
 
 static uint64_t part_done_hi;

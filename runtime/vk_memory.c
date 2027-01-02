@@ -2195,13 +2195,21 @@ static int shadow_read_part(uint64_t addr, uint64_t size, uint64_t part, uint64_
 static int32_t rb_pools_any;
 static uint64_t rb_read_at;    // latest issued fence when ahead_read or shadow_read saw a pending small readback
 
-static uint64_t readback_frame_seq(uint64_t fence) {
-    if ((!vk_ahead_g.reads && !(shadow_is_on() && RT_KNOB_ON(shadow_parts))) || !fence) return 0;
+static uint64_t readback_frame_seq(uint64_t fence, uint64_t *rfence) {
+    if (!vk_exec_split_readback_on() || (!vk_ahead_g.reads && !(shadow_is_on() && RT_KNOB_ON(shadow_parts))) || !fence)
+        return 0;
     uint64_t at = __atomic_load_n(&rb_read_at, __ATOMIC_ACQUIRE);
     if (!at || vk_sync_issued() > at + RB_ACTIVE_WINDOW) return 0;
     uint64_t seq = vk_sync_readback_part(fence);
-    if (!seq && fence > 1) seq = vk_sync_readback_part(fence - 1);
-    return seq;
+    if (seq) {
+        *rfence = fence;
+        return seq;
+    }
+    if (fence > 1 && (seq = vk_sync_readback_part(fence - 1))) {
+        *rfence = fence - 1;
+        return seq;
+    }
+    return 0;
 }
 
 int vk_mem_is_readback_pool(uint64_t addr, uint64_t size) {
@@ -2216,14 +2224,14 @@ int vk_mem_is_readback_pool(uint64_t addr, uint64_t size) {
 }
 
 int vk_mem_readback_frame_ready(uint64_t fence) {
-    uint64_t seq = readback_frame_seq(fence);
-    return !seq || vk_sync_part_reached(seq, fence);
+    uint64_t rfence = 0, seq = readback_frame_seq(fence, &rfence);
+    return !seq || vk_sync_part_reached(seq, rfence);
 }
 
 int vk_mem_readback_frame_wait(uint64_t fence) {
-    uint64_t seq = readback_frame_seq(fence);
-    if (!seq || vk_sync_part_reached(seq, fence)) return 1;
-    return vk_sync_part_wait(seq, fence);
+    uint64_t rfence = 0, seq = readback_frame_seq(fence, &rfence);
+    if (!seq || vk_sync_part_reached(seq, rfence)) return 1;
+    return vk_sync_part_wait(seq, rfence);
 }
 
 static void mark_readback_pool(uint64_t addr, uint64_t size) {
@@ -4185,6 +4193,12 @@ static void gpu_wrote(const VkMemSpan *sp, uint64_t size, int shader) {
         return;
     }
     wbl_add(r, sp->offset, size, owner);
+    // Non-shadow part/chunk write-backs only copy small wbl entries (<= RB_SPLIT_MAX_SIZE).
+    // Clear part tracking in aw[] so larger deferred copies wait for the full submission fence.
+    if (!shadow_is_on() && size > RB_SPLIT_MAX_SIZE && vk_ahead_g.lag) {
+        uint64_t f = vk_exec_recording_fence();
+        aw_add(r->import_lo + sp->offset, r->import_lo + sp->offset + size, f ? f : vk_sync_issued() + 1, 0);
+    }
     plat_mutex_unlock(&mirror_lock);
 }
 void vk_mem_gpu_wrote(const VkMemSpan *sp, uint64_t size) { gpu_wrote(sp, size, 0); }

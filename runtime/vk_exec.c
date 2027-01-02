@@ -1279,6 +1279,8 @@ void vk_exec_readback_split(VkExec *ex) {
     }
 }
 
+int vk_exec_split_readback_on(void) { return RT_KNOB_ON(split_readback); }
+
 // --probe-vkexec: a split every `draws` draws between passes, parts of at least `us` (0: no minimum); the parts made
 // so far.
 uint64_t vk_exec_split_set(int draws, int us) {
