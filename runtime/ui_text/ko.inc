@@ -99,6 +99,8 @@
     [UI_MENU_SHARPNESS] = "FSR 선명도",
     [UI_MENU_SHARPNESS_DESC] = "FSR로 확대한 뒤의 선명화입니다. 0이면 꺼집니다.",
     [UI_MENU_COLOR] = "색상",
+    [UI_MENU_COLOR_PRESET_KEY] = "색상 프로필 전환 키",
+    [UI_MENU_COLOR_PRESET_KEY_DESC] = "색상 프로필을 순서대로 전환합니다. 게임을 종료할 때까지 사용자 설정도 포함됩니다.",
     [UI_MENU_COLOR_PRESET] = "색상 프로필",
     [UI_MENU_COLOR_PRESET_DESC] = "아래 네 값을 한 번에 설정합니다. 비비드: 대비와 채도를 높이고 어두운 부분을 조금 밝게 합니다(OLED 화면용). 클리어: 대비, 채도, 밝기를 "
                                   "조금 높입니다. 값을 움직이면 프로필이 '사용자 지정'으로 바뀝니다. HUD는 영상과 함께 바뀌지만 이 메뉴는 바뀌지 않습니다.",

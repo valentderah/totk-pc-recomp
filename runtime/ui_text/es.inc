@@ -116,6 +116,8 @@
     [UI_MENU_SHARPNESS] = "Nitidez de FSR",
     [UI_MENU_SHARPNESS_DESC] = "Enfoque tras el escalado FSR; 0 lo desactiva.",
     [UI_MENU_COLOR] = "Color",
+    [UI_MENU_COLOR_PRESET_KEY] = "Tecla de perfil de color",
+    [UI_MENU_COLOR_PRESET_KEY_DESC] = "Alterna entre perfiles de color. El perfil personalizado se incluye durante esta sesión.",
     [UI_MENU_COLOR_PRESET] = "Perfil de color",
     [UI_MENU_COLOR_PRESET_DESC] = "Fija los cuatro valores de abajo. Vivo: más contraste y saturación, sombras algo "
                                   "más abiertas (pensado para pantallas OLED). Claridad: algo más de contraste, "

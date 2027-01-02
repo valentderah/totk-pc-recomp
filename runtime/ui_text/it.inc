@@ -116,6 +116,8 @@
     [UI_MENU_SHARPNESS] = "Nitidezza FSR",
     [UI_MENU_SHARPNESS_DESC] = "Nitidezza dopo il ridimensionamento FSR; 0 la disattiva.",
     [UI_MENU_COLOR] = "Colore",
+    [UI_MENU_COLOR_PRESET_KEY] = "Tasto profilo colore",
+    [UI_MENU_COLOR_PRESET_KEY_DESC] = "Scorre i profili colore. Il profilo personalizzato resta nel ciclo per questa sessione.",
     [UI_MENU_COLOR_PRESET] = "Profilo colore",
     [UI_MENU_COLOR_PRESET_DESC] = "Imposta i quattro valori qui sotto. Vivido: più contrasto e saturazione, ombre un "
                                   "po' più aperte (pensato per schermi OLED). Nitidezza: un po' più di contrasto, "

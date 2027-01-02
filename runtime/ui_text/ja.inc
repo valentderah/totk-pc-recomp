@@ -99,6 +99,8 @@
     [UI_MENU_SHARPNESS] = "FSR シャープネス",
     [UI_MENU_SHARPNESS_DESC] = "FSR で拡大した後のシャープ化です。0 でオフになります。",
     [UI_MENU_COLOR] = "色",
+    [UI_MENU_COLOR_PRESET_KEY] = "カラープロファイル切替キー",
+    [UI_MENU_COLOR_PRESET_KEY_DESC] = "カラープロファイルを順に切り替えます。ゲームを終了するまでカスタム設定も選べます。",
     [UI_MENU_COLOR_PRESET] = "カラープロファイル",
     [UI_MENU_COLOR_PRESET_DESC] = "下の 4 つの値をまとめて設定します。ビビッド: コントラストと彩度を上げ、暗部を少し明るくします (OLED 画面向け)。クリア: "
                                   "コントラスト、彩度、明るさを少し上げます。値を動かすとプロファイルは「カスタム」になります。HUD は映像と一緒に変わりますが、このメニューは変わりません。",

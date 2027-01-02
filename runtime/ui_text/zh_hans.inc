@@ -127,6 +127,8 @@
     [UI_MENU_SHARPNESS] = "FSR 锐度",
     [UI_MENU_SHARPNESS_DESC] = "FSR 缩放后的锐化强度；0 为关闭。",
     [UI_MENU_COLOR] = "色彩",
+    [UI_MENU_COLOR_PRESET_KEY] = "色彩配置切换键",
+    [UI_MENU_COLOR_PRESET_KEY_DESC] = "循环切换色彩配置。自定义配置会保留在本次游戏的循环中。",
     [UI_MENU_COLOR_PRESET] = "色彩配置",
     [UI_MENU_COLOR_PRESET_DESC] = "同时设置下面四项。鲜艳：对比度和饱和度更高，暗部略微提亮（为 OLED 屏幕调校）。"
                                   "清晰：对比度、饱和度和亮度都略高。改动任一项后，配置变为自定义。"

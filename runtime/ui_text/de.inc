@@ -116,6 +116,8 @@
     [UI_MENU_SHARPNESS] = "FSR-Schärfe",
     [UI_MENU_SHARPNESS_DESC] = "Nachschärfen nach der FSR-Skalierung; 0 schaltet es aus.",
     [UI_MENU_COLOR] = "Farbe",
+    [UI_MENU_COLOR_PRESET_KEY] = "Farbprofil-Taste",
+    [UI_MENU_COLOR_PRESET_KEY_DESC] = "Wechselt durch die Farbprofile. Eigene Werte bleiben für diese Sitzung in der Auswahl.",
     [UI_MENU_COLOR_PRESET] = "Farbprofil",
     [UI_MENU_COLOR_PRESET_DESC] = "Setzt die vier Werte darunter. Lebendig: mehr Kontrast und Sättigung, Schatten "
                                   "etwas aufgehellt (für OLED-Bildschirme). Klarheit: etwas mehr Kontrast, Sättigung "

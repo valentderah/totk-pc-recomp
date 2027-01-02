@@ -117,6 +117,8 @@
     [UI_MENU_SHARPNESS] = "Netteté FSR",
     [UI_MENU_SHARPNESS_DESC] = "Accentuation après la mise à l'échelle FSR ; 0 la désactive.",
     [UI_MENU_COLOR] = "Couleur",
+    [UI_MENU_COLOR_PRESET_KEY] = "Touche de profil de couleur",
+    [UI_MENU_COLOR_PRESET_KEY_DESC] = "Parcourt les profils de couleur. Le profil personnalisé reste dans le cycle pendant cette session.",
     [UI_MENU_COLOR_PRESET] = "Profil de couleur",
     [UI_MENU_COLOR_PRESET_DESC] = "Règle les quatre valeurs ci-dessous. Vif : plus de contraste et de saturation, "
                                   "ombres un peu éclaircies (pour les écrans OLED). Clarté : un peu plus de "

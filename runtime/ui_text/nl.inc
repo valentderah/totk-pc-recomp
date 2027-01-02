@@ -117,6 +117,8 @@
     [UI_MENU_SHARPNESS] = "FSR-scherpte",
     [UI_MENU_SHARPNESS_DESC] = "Verscherpen na FSR-schaling; 0 zet het uit.",
     [UI_MENU_COLOR] = "Kleur",
+    [UI_MENU_COLOR_PRESET_KEY] = "Kleurprofieltoets",
+    [UI_MENU_COLOR_PRESET_KEY_DESC] = "Wissel van kleurprofiel. Je eigen instellingen blijven tijdens deze sessie in de reeks.",
     [UI_MENU_COLOR_PRESET] = "Kleurprofiel",
     [UI_MENU_COLOR_PRESET_DESC] = "Stelt de vier waarden hieronder in. Levendig: meer contrast en verzadiging, "
                                   "schaduwen iets lichter (voor OLED-schermen). Helderheid: iets meer contrast, "

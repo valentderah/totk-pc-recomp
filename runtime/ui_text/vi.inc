@@ -84,6 +84,8 @@
     [UI_MENU_SHARPNESS] = "Độ sắc nét FSR",
     [UI_MENU_SHARPNESS_DESC] = "Làm nét sau khi FSR phóng to; 0 là tắt.",
     [UI_MENU_COLOR] = "Màu sắc",
+    [UI_MENU_COLOR_PRESET_KEY] = "Phím đổi hồ sơ màu",
+    [UI_MENU_COLOR_PRESET_KEY_DESC] = "Chuyển lần lượt giữa các hồ sơ màu. Hồ sơ tùy chỉnh được giữ trong vòng chuyển của phiên này.",
     [UI_MENU_COLOR_PRESET] = "Hồ sơ màu",
     [UI_MENU_COLOR_PRESET_DESC] = "Đặt bốn giá trị bên dưới. Sống động: tương phản và độ bão hòa cao hơn, vùng tối được mở "
                                   "nhẹ (dành cho màn hình OLED). Rõ nét: tăng nhẹ tương phản, độ bão hòa và độ sáng. Kéo "

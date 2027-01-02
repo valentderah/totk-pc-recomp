@@ -1394,6 +1394,23 @@ static int freecam_key(void) {
     return key;
 }
 
+// Under the input lock. Track presses even during text entry and binding capture so closing
+// either with the key held does not change the picture. Quick save and load get first use.
+static void color_preset_key(uint8_t *down, int act) {
+    static unsigned seen;
+    static int read, key, held;
+    unsigned v = cfg_version();
+    if (!read || seen != v) {
+        const char *s = cfg_value("TOTK_COLOR_PRESET_KEY");
+        key = !*s || !strcasecmp(s, "none") ? KEY_NONE : input_key_id(s);
+        read = 1, seen = v;
+    }
+    int pressed = key != KEY_NONE && down[key];
+    if (pressed && !held && act) menu_cycle_color();
+    held = pressed;
+    if (pressed) down[key] = 0;
+}
+
 // Live host shortcut key lists (window thread or input thread, lock-free 128-bit mask keyed by cfg_version).
 enum { SHORTCUT_KEYS_MAX = 8, PAD_COMBO_ALT_MAX = 4 };
 _Static_assert(KEY_COUNT <= 128, "shortcut key mask fits in 128 bits");
@@ -1721,6 +1738,7 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
             // The quick save and quick load keys are quicksave's while it is on (quicksave.c): they reach no binding
             // then, and do nothing while the settings menu or a text entry is open
             if (quicksave_on()) quicksave_keys(down, !g_menu && !g_block);
+            color_preset_key(down, !g_menu && !g_block);
             // With the camera and wheel controls off, A/D item selection still works without grabbing the mouse.
             keyboard_items = !cap && !g_menu && !g_block && mouse_sens_get() == 0 && !gameplay_tweaks_capture_needed();
             if (keyboard_items || (cap && !g_menu && !g_block)) gameplay_tweaks_prepare_keys(down, b);

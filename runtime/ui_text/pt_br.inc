@@ -578,6 +578,8 @@
                                 "de quadros cai, como faz o mod de emulador Disable LOD Quality Reduction. Só nas "
                                 "versões 1.1.0, 1.2.1 e 1.4.3 do jogo. Deixe desligado em PCs fracos: lá essa redução mantém a taxa de quadros.",
     [UI_MENU_COLOR] = "Cor",
+    [UI_MENU_COLOR_PRESET_KEY] = "Tecla de perfil de cor",
+    [UI_MENU_COLOR_PRESET_KEY_DESC] = "Alterna entre perfis de cor. O perfil personalizado fica no ciclo durante esta sessão.",
     [UI_MENU_COLOR_PRESET] = "Perfil de cor",
     [UI_MENU_COLOR_PRESET_DESC] = "Define os quatro valores abaixo. Vívido: mais contraste e saturação, sombras um "
                                   "pouco mais abertas (feito para telas OLED). Clareza: um pouco mais de contraste, "

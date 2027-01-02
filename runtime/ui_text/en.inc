@@ -91,6 +91,8 @@
     [UI_MENU_SHARPNESS] = "FSR sharpness",
     [UI_MENU_SHARPNESS_DESC] = "Sharpening after FSR scaling; 0 turns it off.",
     [UI_MENU_COLOR] = "Colour",
+    [UI_MENU_COLOR_PRESET_KEY] = "Colour profile key",
+    [UI_MENU_COLOR_PRESET_KEY_DESC] = "Cycle through colour profiles. A custom mix stays in the cycle for this session.",
     [UI_MENU_COLOR_PRESET] = "Colour profile",
     [UI_MENU_COLOR_PRESET_DESC] = "Sets the four values below. Vivid: more contrast and saturation, shadows opened a "
                                   "little (made for OLED screens). Clarity: a little more contrast, saturation and "
