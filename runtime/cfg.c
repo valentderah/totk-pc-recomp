@@ -65,6 +65,7 @@ static const char *const known[] = {
     "AUDIO_DRAIN_FIX",
     "AUDIO_OFF",
     "AUDIO_PREFILL_MS",
+    "AUDIO_STRETCH",
     "AUTOBUILD_GUARD",
     "BACKGROUND_WINDOW",
     "BARRIER_MERGE",
