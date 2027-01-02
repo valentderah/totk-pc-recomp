@@ -4,18 +4,24 @@
 // texel = (e0 * (64 - w) + e1 * w + 32) >> 6, top 8 bits. Error blocks are magenta; HDR endpoint modes give magenta
 // endpoints for their partition.
 //
-// A workgroup of 64 lanes takes up to four blocks of one block row (main below): every lane decodes its block's header,
-// the block's lanes share the integer-sequence decode of its weights and colour values through shared memory, and
-// each lane then interpolates its own texels.
+// A workgroup of 64 lanes takes four blocks of one block row, or one of 64 texels and more (main below): the first lane
+// of each block decodes its header into shared memory, the block's lanes share the integer-sequence decode of its
+// weights and colour values through shared memory, and all lanes then share out the texels of the strip in 8x2 pieces.
+// TAB_CQ, specialization constants BW/BH, 1-lane header and 8x2 writes adapted from mkw-recomp @ 276b751, 853c9448 (MIT).
 // Compiled to runtime/astc_decode_spv.h by tools/build_shaders.py; vk_astc.c records the dispatch.
 #version 450
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+// The block footprint fixed when the pipeline is made (vk_astc.c: 8x8), so the compiler folds divisions; 0: push const.
+layout(constant_id = 0) const int BW = 0;
+layout(constant_id = 1) const int BH = 0;
 
 layout(std430, set = 0, binding = 0) readonly buffer Blocks { uvec4 blk[]; };
 layout(std430, set = 0, binding = 1) writeonly buffer Texels { uint px[]; };
 // uint 0..11: byte offsets of the weight unquantization rows (QUANT_2..QUANT_32), 12..27: of the colour rows
-// (QUANT_6..QUANT_256 minus one); the bytes follow (vk_astc.c astc_tables).
+// (QUANT_6..QUANT_256 minus one); the bytes follow (vk_astc.c fill_tables), then at TAB_CQ the colour quantization of a
+// block by its count of colour values (2..18, even) and the bits left for them (0..111), 255: none fits.
+const uint TAB_CQ = 1192u, CQ_BITS = 112u;
 layout(std430, set = 0, binding = 2) readonly buffer Tables { uint tab[]; };
 
 layout(push_constant) uniform Params {
@@ -237,6 +243,7 @@ const uint MAGENTA = 0xFFFF00FFu;
 struct Hdr {
     uint konst;      // the colour of a void-extent or error block
     bool solid;      // konst is the whole block
+    int seed;        // of the partitions' pattern
     int wx, wy, dual, quant, wtotal, pcount, cem0, cem1, cem2, cem3, n0, n1, n2, ccount, cq, ccs;
 };
 
@@ -320,41 +327,39 @@ Hdr header(uvec4 b, int bw, int bh) {
     int ccount = n0 + n1 + n2 + n3;
     if (ccount > 18) return H;
     int cbits = max((pcount == 1 ? 111 : 99) - wbits - high - (dual != 0 ? 2 : 0), 0);
-    int cq = -1;
-    for (int q = 20; q >= 0; q--) {
-        if (ise_bitcount(ccount, q) <= cbits) { cq = q; break; }
-    }
-    if (cq < 4) return H;   // QUANT_6
+    int cq = int(tab_byte(TAB_CQ + uint(ccount / 2 - 1) * CQ_BITS + uint(cbits)));
+    if (cq < 4 || cq > 20) return H;   // QUANT_6
 
     H.solid = false;
     H.wx = wx; H.wy = wy; H.dual = dual; H.quant = quant; H.wtotal = wtotal; H.pcount = pcount;
     H.cem0 = cem0; H.cem1 = cem1; H.cem2 = cem2; H.cem3 = cem3; H.n0 = n0; H.n1 = n1; H.n2 = n2;
-    H.ccount = ccount; H.cq = cq;
+    H.ccount = ccount; H.cq = cq; H.seed = int((b.x >> 13) & 0x3FFu);
     H.ccs = dual != 0 ? int(rbits(b, below - 2, 2)) : -1;
     return H;
 }
 
-// A workgroup decodes BPW blocks of one block row when a block has 64 texels or fewer (64 / texels of them), else one
-// block: S lanes per block (its texels, at most 64). The lanes of a block decode its weights and colour values into
-// shared memory, the first pcount lanes then unpack the endpoints, and each lane writes its texels.
-const int MAXB = 4;   // 4x4: 4 blocks of 16 lanes
+// A workgroup decodes BPW blocks side by side in one block row: four when a block has fewer than 64 texels, else one. S
+// lanes per block decode its weights and colour values into shared memory, and the first pcount of them then unpack its
+// endpoints. Then the 64 lanes share out the texels of the whole strip in pieces of 8 x 2 (64 bytes together).
+const int MAXB = 4;
 shared uint s_w[MAXB][64];       // unquantized weights 0..64 (dual plane: interleaved as in the bit stream)
 shared int s_cv[MAXB][18];       // unquantized colour values
 shared uvec2 s_e0[MAXB][4], s_e1[MAXB][4];   // 16-bit endpoints, two channels per uint
+shared Hdr s_h[MAXB];            // each block's header, decoded once by its first lane
 
 uvec2 pack16(ivec4 e) { return uvec2(uint(e.x) | uint(e.y) << 16, uint(e.z) | uint(e.w) << 16); }
 int ch16(uvec2 p, int c) { return int(((c < 2 ? p.x : p.y) >> (16 * (c & 1))) & 0xFFFFu); }
 
 void main() {
-    int bw = int(pc.bw), bh = int(pc.bh), G = bw * bh;
-    int bpw = G <= 64 ? 64 / G : 1, S = G <= 64 ? G : 64;
+    int bw = BW > 0 ? BW : int(pc.bw), bh = BH > 0 ? BH : int(pc.bh), G = bw * bh;
+    int bpw = G < 64 ? 4 : 1, S = 64 / bpw;
     int l = int(gl_LocalInvocationID.x), lb = l / S, lane = l - lb * S;
-    bool live = lb < bpw;
-    int bxi = int(gl_WorkGroupID.x) * bpw + lb, byi = int(gl_WorkGroupID.y);
-    live = live && bxi < int(pc.bx);
-    lb = min(lb, MAXB - 1);
+    int bx0 = int(gl_WorkGroupID.x) * bpw, bxi = bx0 + lb, byi = int(gl_WorkGroupID.y);
+    bool live = bxi < int(pc.bx);
     uvec4 b = live ? blk[pc.in_base + gl_WorkGroupID.z * pc.bslice + uint(byi) * pc.bx + uint(bxi)] : uvec4(0u);
-    Hdr H = header(b, bw, bh);
+    if (live && lane == 0) s_h[lb] = header(b, bw, bh);   // one lane per block: the header is the same for all
+    barrier();
+    Hdr H = s_h[lb];
     bool work = live && !H.solid;
 
     if (work) {
@@ -387,18 +392,19 @@ void main() {
         s_e1[lb][p] = pack16(e1);
     }
     barrier();
-    if (!live) return;
 
     bool small = G < 32;
-    int seed = int((b.x >> 13) & 0x3FFu);
     int sx = int((1024 + bw / 2) / (bw - 1)), sy = int((1024 + bh / 2) / (bh - 1));
-    for (int t = lane; t < G; t += S) {
-        int x = t % bw, y = t / bw;
-        uint gx = uint(bxi * bw + x), gy = uint(byi * bh + y);
-        if (gx >= pc.width || gy >= pc.height) continue;
+    int W = bpw * bw, high = 2 - (bh & 1), rows = bh / high;   // the strip's width, a piece's height, pieces in a column
+    for (int t = l; t < (W + 7) / 8 * 8 * bh; t += 64) {
+        int q = t / (8 * high), X = q / rows * 8 + (t & 7), y = q % rows * high + (t >> 3 & high - 1);
+        int k = X / bw, x = X - k * bw;
+        uint gx = uint(bx0 * bw + X), gy = uint(byi * bh + y);
+        if (X >= W || gx >= pc.width || gy >= pc.height) continue;   // (past the row's last block is past the width too)
+        H = s_h[k];
         uint o = H.konst;
         if (!H.solid) {
-            int p = H.pcount > 1 ? part_of(seed, H.pcount, small ? x << 1 : x, small ? y << 1 : y) : 0;
+            int p = H.pcount > 1 ? part_of(H.seed, H.pcount, small ? x << 1 : x, small ? y << 1 : y) : 0;
             int vx = (sx * x * (H.wx - 1) + 32) >> 6, vy = (sy * y * (H.wy - 1) + 32) >> 6;
             int fs = vx & 0xF, ft = vy & 0xF;
             int i0 = (vy >> 4) * H.wx + (vx >> 4);
@@ -413,11 +419,11 @@ void main() {
                     int idx = i0 + (c == 0 ? 0 : c == 1 ? 1 : c == 2 ? H.wx : H.wx + 1);
                     int f = c == 0 ? w00 : c == 1 ? w10 : c == 2 ? w01 : w11;
                     if (f == 0 || idx >= wcount) continue;
-                    acc += int(s_w[lb][H.dual != 0 ? 2 * idx + pl : idx]) * f;
+                    acc += int(s_w[k][H.dual != 0 ? 2 * idx + pl : idx]) * f;
                 }
                 w[pl] = (acc + 8) >> 4;
             }
-            uvec2 q0 = s_e0[lb][p], q1 = s_e1[lb][p];
+            uvec2 q0 = s_e0[k][p], q1 = s_e1[k][p];
             o = 0u;
             for (int c = 0; c < 4; c++) {
                 int wc = c == H.ccs ? w[1] : w[0];
