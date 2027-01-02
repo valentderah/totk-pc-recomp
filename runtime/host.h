@@ -403,6 +403,8 @@ double frame_step_pace_hz(void);                          // the pacer's effecti
 uint64_t frame_step_player_actor(void);                     // the guest address of the Player actor, 0 when none
 int frame_step_player_pos(float xyz[3]);                   // the Player actor's world position (y up); 0 when
                                                            // there is none (title screen, loading)
+int frame_step_stage_name(char *out, size_t cap);          // single-stage name from scene component 6 ("" on the grid
+                                                           // overworld); 0 when unavailable
 int64_t frame_step_world_us(void);                         // game time since the loaded save's first frame, -1 before
                                                            // (TOTK_FPS_LIMIT, live)
 double frame_step_now_s(void);                             // the step the game reads now (s): the one the frame being presented ran with

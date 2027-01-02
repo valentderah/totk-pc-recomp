@@ -45,11 +45,13 @@ $ python -c "import socket; s=socket.create_connection(('127.0.0.1',7777)); s.se
 | command | what it answers |
 |---|---|
 | `help` | `commands`: each command's `name`, `args` and `help` |
-| `pos` | Link's world position `x`, `y`, `z` (y up, the same coordinates as `PlayerStatus.SavePos` in a save), `yaw` (the way he faces in degrees: 0 along +z, 90 along +x, as Savage Wind's `pos`), `heading` (the same direction as a map bearing, clockwise from north, -z), and `place`, one line with all of it. `No save loaded` on the title screen and while a save loads. No layer field: the sky, surface and Depths follow from y |
-| `state` | `game` (1.4.3), `recomp` (this build's version), `frame` (presents since the start), `fps` (over the last second), `uptime_s`, `world_s` (game time since the save loaded, left out before), `in_world` |
+| `pos` | Link's world position `x`, `y`, `z` (y up, the same coordinates as `PlayerStatus.SavePos` in a save), `yaw` (the way he faces in degrees: 0 along +z, 90 along +x, as Savage Wind's `pos`), `heading` (the same direction as a map bearing, clockwise from north, -z), `in_overworld` (`true` on the open-world grid — Surface, Sky and Depths; `false` in single-stage maps such as shrines), `stage` (present when `in_overworld` is `false`, e.g. `Work/Banc/Scene/SmallDungeon/Dungeon030.bcett.json`), and `place`, one line with all of it. `No save loaded` on the title screen and while a save loads. No layer field: the sky, surface and Depths follow from y |
+| `state` | `game` (1.4.3), `recomp` (this build's version), `frame` (presents since the start), `fps` (over the last second), `uptime_s`, `world_s` (game time since the save loaded, left out before), `in_world`, and while in the world `in_overworld` and `stage` (when `in_overworld` is `false`) |
 
 The position and facing come from the resident Player actor, found as `runtime/frame_rate.c` finds it for the frame
-step's speed lines; the facing was measured on 1.4.3 (`runtime/control.c` has the details).
+step's speed lines (scene component 13); the facing was measured on 1.4.3 (`runtime/control.c` has the details). The
+single-stage name comes from scene component 6 (`+0x20`, `sead::FixedSafeString` `mStringTop`), which is empty on the
+grid overworld (`MainField` / `MinusField`) and holds the stage name inside shrines and single-stage maps.
 
 ## Checking it
 

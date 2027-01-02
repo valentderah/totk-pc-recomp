@@ -163,6 +163,11 @@ static void cmd_pos(Reply *r) {
         field_num(r, "yaw", yaw, 1);
         field_num(r, "heading", h >= 360.0f ? h - 360.0f : h < 0.0f ? h + 360.0f : h, 1);
     }
+    char stage[128];
+    if (frame_step_stage_name(stage, sizeof stage)) {
+        field_bool(r, "in_overworld", stage[0] == '\0');
+        if (stage[0]) field_str(r, "stage", stage);
+    }
     char place[160];
     int n = snprintf(place, sizeof place, "totk:1 x=%.2f y=%.2f z=%.2f", p[0], p[1], p[2]);
     if (isfinite(yaw) && n > 0 && (size_t)n < sizeof place) snprintf(place + n, sizeof place - (size_t)n, " yaw=%.1f", yaw);
@@ -181,7 +186,13 @@ static void cmd_state(Reply *r) {
     field_num(r, "uptime_s", plat_process_uptime_ns() / 1e9, 1);
     int64_t w = frame_step_world_us();
     if (w >= 0) field_num(r, "world_s", w / 1e6, 1);   // game time since the save loaded
-    field_bool(r, "in_world", player(p, &yaw));
+    int in_world = player(p, &yaw);
+    field_bool(r, "in_world", in_world);
+    char stage[128];
+    if (in_world && frame_step_stage_name(stage, sizeof stage)) {
+        field_bool(r, "in_overworld", stage[0] == '\0');
+        if (stage[0]) field_str(r, "stage", stage);
+    }
 }
 
 static const Cmd cmds[] = {
