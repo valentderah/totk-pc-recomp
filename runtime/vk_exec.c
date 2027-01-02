@@ -2233,6 +2233,7 @@ int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t 
     ex->rb_at = 0;
     ex->part_t0 = kern_now_ns();
     ex->draw_runs = RT_KNOB_ON(draw_runs_mode());   // for the sequential walk below; nested walks (calls, jumps) keep it
+    ex->gpu_ts = (uint8_t)vk_exec_gpu_ts_sub();     // sampled once per submission (never per report or in workers)
     x_cur = ex;
     for (int i = 0; i < n; i++)
         if (!handles[i]) rt_fatal("vk: command handle %d of a submission is null", i);

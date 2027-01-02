@@ -159,6 +159,7 @@ typedef struct VkExec {
     // samples-passed counting (vk_exec_xfer.c): a reset since the last report, a report since the last reset, the game
     // reported twice without a reset (every draw counts from then on)
     int oq_counting, oq_reported, oq_keep;
+    uint8_t gpu_ts;                      // TOTK_GPU_TIMESTAMPS latched once per submission (vk_exec_record)
 
     // ---- internal to vk_exec.c
     VkExecFrame fr;                      // counters of this context, added to vk_exec_frame at the end of a submission
@@ -379,5 +380,7 @@ void vk_exec_oq_draw(VkExec *ex);
 void vk_exec_oq_pass_end(VkExec *ex);
 void vk_exec_oq_forget(VkExec *ex);
 void vk_exec_oq_flush(VkExec *ex);    // the end of a chunk: its closed queries counted as a segment without a report   // vk_exec_xfer_shutdown: the context's queries belonged to the old pool
+int vk_exec_gpu_ts_sub(void);         // TOTK_GPU_TIMESTAMPS sampled once per submission (vk_exec_record)
+int vk_exec_gpu_ts_active(void);      // 1 when GPU timestamp query pool is active and TOTK_GPU_TIMESTAMPS is on
 // vk_exec.c: fn on every recording context (teardown, the device idle).
 void vk_exec_contexts(void (*fn)(VkExec *ex));

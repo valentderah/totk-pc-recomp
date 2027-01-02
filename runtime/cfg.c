@@ -217,6 +217,7 @@ static const char *const known[] = {
     "GPU",
     "GPU_INDEX",
     "GPU_NAME",
+    "GPU_TIMESTAMPS",
     "GRASS_FADE",
     "GRASS_RANGE",
     "GYRO_AUTO_BIAS",
