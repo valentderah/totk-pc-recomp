@@ -65,6 +65,7 @@ TESTS = {
     'perf_wait_test':           ('.venv', 'cc', ['--cc', '<cc>'], 'checks replay waits across frame and window boundaries'),
     'crit_path_test':           ('.venv', None, [], ''),
     'perf_summary_test':        ('.venv', None, [], ''),
+    'playtime_parse_test': ('.venv', 'cc', [], 'compiles the production playtime parser'),
     'pack_shader_cache_test':   ('.venv', None, [], ''),
     'spin_waits_test':          ('.venv', None, [], ''),
     'prof_report_test':         ('.venv', None, [], ''),

@@ -17,6 +17,12 @@ int main(int argc, char **argv) {
     char file[1200];
     snprintf(file, sizeof file, "%s/playtime.txt", argv[1]);
     plat_file_mkdir_p(argv[1]);
+    // The first 66 bytes alone form a valid record. Preview must reject the trailing data.
+    char long_record[80];
+    int len = snprintf(long_record, sizeof long_record, "total_seconds %052dextra", 42);
+    assert(len == 71 && plat_file_write_atomic(file, long_record, len));
+    uint64_t preview = 0;
+    assert(!playtime_preview(file, &preview));
     static const char original[] = "total_seconds 360000\n";
     assert(plat_file_write_atomic(file, original, sizeof original - 1));
 #ifdef _WIN32
