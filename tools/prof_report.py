@@ -209,7 +209,9 @@ def main():
         print(f'  {100 * n / total:6.2f}%  {"" if k.startswith(blocked) else format(100 * n / act, "6.2f") + "%":>7}  {n:8d}  {k}')
     print(f'\ntop {a.top} functions (% of samples{", ms per frame" if conv else ""})')
     for k, n in funcs.most_common(a.top):
-        print(f'  {100 * n / total:6.2f}%  {format(conv[0] * n, "7.3f") if conv else ""}  {n:8d}  {k}')
+        # The ms column and its separator exist only with a window: an old profile keeps the old two columns.
+        ms_col = f'{conv[0] * n:7.3f}  ' if conv else ''
+        print(f'  {100 * n / total:6.2f}%  {ms_col}{n:8d}  {k}')
     print('\nthreads (samples, % of them inside the exe)')
     for tid, n, ie in sorted(prof['threads'], key=lambda t: -t[1])[:12]:
         print(f'  tid {tid:6d} {n:8d}  {100 * ie / max(n, 1):5.1f}% in exe')
