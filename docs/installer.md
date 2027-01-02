@@ -263,7 +263,8 @@ type-2 runtime: no libfuse2 needed on the host). The player makes it executable 
 Desktop Mode. The command-line setup needs the desktop session's display (`DISPLAY` or `WAYLAND_DISPLAY`) because preparing the
 shaders opens a window; the check step fails at once without it. Building the release also needs `make` and `pkg-config`. The bundled Tcl/Tk 9.0.4 is rebuilt with
 Xft against the sniper sysroot so Russian text uses system TrueType fonts. The setup builds the game into the folder they pick, as on Windows, and the game is `totk` there with
-`libSDL3.so.0` beside it. The folder inside the AppImage:
+`libSDL3.so.0` and `libdecor-0.so.0` beside it. Both are direct dependencies so the executable's
+`$ORIGIN` search path finds the matching pair even on systems with an older libdecor (#512). The folder inside the AppImage:
 
 ```
 AppRun                starts python/bin/python3 -m installer.gui (no bytecode written into the read-only mount)
@@ -276,12 +277,12 @@ llvm/                 LLVM 23 (clang, lld, llvm-ar) and llvm/sysroot: the files 
                       game's compile and link read (about 130 files)
 runtime/              libtotkrt.a, libtotkrt-v2.a, headers, the install-side sources, totk.png; deps/ with the Vulkan
                       headers, VMA and a static zstd
-bin/                  totk_xlate, hactool, ninja, libSDL3.so.0
+bin/                  totk_xlate, hactool, ninja, libSDL3.so.0, libdecor-0.so.0
 ```
 
 - What we compile is built against the sniper sysroot (glibc 2.31): the game, hostcheck, hactool and the translator
   need no newer glibc. The game links Opus, libvpx, zstd and libstdc++ statically and needs only glibc, the system's
-  Vulkan loader and the SDL3 beside it. The setup itself needs glibc 2.34 (Ubuntu 22.04, Debian 12, Fedora 35,
+  Vulkan loader and the SDL3 and libdecor beside it. The setup itself needs glibc 2.34 (Ubuntu 22.04, Debian 12, Fedora 35,
   SteamOS 3): the official LLVM binaries and the `cryptography` wheel are built against it. `make_release_linux.py`
   checks every ELF file in the folder against that floor (`check_glibc`), and the setup's check step stops with one
   message on an older system.
