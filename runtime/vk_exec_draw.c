@@ -1167,7 +1167,7 @@ typedef struct {
 
 static struct {
     FbMesh mesh[1024][4];
-    struct { const GfxShader *s; int kind; } program[2048];
+    struct { const GfxShader *s; const struct FbProgram *p; } program[2048];
     struct { uint32_t gen; VkSampler sampler; } sampler[16];
     FbBatch batch;
 } FB;
@@ -6660,48 +6660,49 @@ static int draw_skipped(const GfxShader *vs, const GfxShader *fs);   // TOTK_SKI
 // write attachments only inside their own screen rectangle. For the exact programs below the rectangle can be bounded
 // from the vertex data and the camera and model constants: consecutive draws whose padded rectangles miss every earlier
 // one in their group share the group's first barrier (vk_feedback_bounds.h fb_append). Anything not proven takes its
-// own barrier. The vertex programs transform packed XYZ with c7 and c4; their varying at location 5 is
-// ((W + X) / 2, (W - Y) / 2, ..., W), and the fragment programs divide that XY by W when they read handles 8 and 10,
-// some also 14 or 16. The modules are matched whole (length and FNV-1a hash of the translated SPIR-V), so another
-// translation or material keeps the barrier. kind: -1 a qualifying vertex program; else the fragment program's
-// feedback mask (fbl).
-static int draw_program(const GfxShader *s) {
-    if (!s) return 0;
+// own barrier. The vertex programs transform packed XYZ with c7 and c4 and pass ((W + X) / 2, (W - Y) / 2, ..., W) on at
+// one location (at); the fragment programs divide the XY of that input by its W when they read their attachments, and
+// read them nowhere else. A pair must agree on the location. The modules are matched whole (length and FNV-1a hash of
+// the translated SPIR-V), so another translation or material keeps the barrier. fbl: the attachments a fragment program
+// reads (the draw's feedback mask), 0 for a vertex program.
+typedef struct FbProgram { uint16_t words, fbl; uint8_t at; uint64_t hash; } FbProgram;
+static const FbProgram *draw_program(const GfxShader *s) {
+    if (!s) return NULL;
     const uint8_t *id = gfx_shader_input_id(s);
     // A collision only costs a new hash of the whole module. 2,048 slots hold the alternating vertex and fragment
     // programs of a long feedback pass.
     unsigned slot = id[0] | ((id[1] & 7u) << 8);
-    if (FB.program[slot].s == s) return FB.program[slot].kind;
-    static const struct { unsigned words; uint64_t hash; int kind; } programs[] = {
-        {4127, 0xdc1f3b3928651ca6ull, -1},
-        {4178, 0xabb3f8decc2f5b3bull, -1},
-        {4277, 0xffa3b84ad91e8591ull, -1},
-        {4204, 0x0cce0f6a99117373ull, -1},
-        // The same four with exact storage buffer offsets, as on AMD (vk_caps.sbuf_align 0). The alignment only affects
-        // output 6; the position still comes from attribute 0, c4 and c7.
-        {3954, 0xdcc45e858440eeedull, -1},
-        {4005, 0xeffc5c40067cf8dbull, -1},
-        {4104, 0x4033b702cd38bed6ull, -1},
-        {4031, 0x335baa4525215adbull, -1},
-        {4043, 0x08d90d77ef4c07dfull, 0x0a},
-        {4147, 0x59411c7aae366ef6ull, 0x0a},
-        {5717, 0x7225355f4cf9e02cull, 0x8a},
-        {3975, 0x9227b162aca00d33ull, 0x0a},
-        {3964, 0xadcdc043c21ff486ull, 0x0a},
-        {4619, 0xedb6b644b425a7bdull, 0x2a},
-        {4092, 0xeca3008f8dd6b919ull, 0x0a},
+    if (FB.program[slot].s == s) return FB.program[slot].p;
+    static const FbProgram programs[] = {
+        {4127, 0, 5, 0xdc1f3b3928651ca6ull}, {4178, 0, 5, 0xabb3f8decc2f5b3bull}, {4277, 0, 5, 0xffa3b84ad91e8591ull},
+        {4204, 0, 5, 0x0cce0f6a99117373ull}, {4236, 0, 5, 0x2790d2b9b10e7efcull}, {4378, 0, 5, 0xf31bd8057dae75d7ull},
+        {4060, 0, 5, 0x3cb0115765136078ull}, {4137, 0, 5, 0xb388e14a16d860c6ull}, {4439, 0, 6, 0x9b05103d359e15eeull},
+        {3314, 0, 3, 0xdb3d548332e32c8eull}, {2796, 0, 4, 0x55ecd01c172a94b6ull}, {4060, 0, 4, 0x2200183ac75512a6ull},
+        // The same with exact storage buffer offsets, as on AMD (vk_caps.sbuf_align 0), where a program reads one. The
+        // position still comes from attribute 0, c4 and c7. (0x55ecd01c172a94b6 reads none.)
+        {3954, 0, 5, 0xdcc45e858440eeedull}, {4005, 0, 5, 0xeffc5c40067cf8dbull}, {4104, 0, 5, 0x4033b702cd38bed6ull},
+        {4031, 0, 5, 0x335baa4525215adbull}, {4063, 0, 5, 0xef8a6ec4dcc6eb87ull}, {4205, 0, 5, 0x7837793543e3cd1aull},
+        {3887, 0, 5, 0xb6cf775cbed80c90ull}, {3964, 0, 5, 0xff5d6c692c06a8fcull}, {4266, 0, 6, 0x5c753eadbfd03b7cull},
+        {3141, 0, 3, 0xc7db6f8f4d50679aull}, {3887, 0, 4, 0xd6b8e9588f790b1eull},
+        {4043, 0x0a, 5, 0x08d90d77ef4c07dfull}, {4147, 0x0a, 5, 0x59411c7aae366ef6ull}, {3975, 0x0a, 5, 0x9227b162aca00d33ull},
+        {3964, 0x0a, 5, 0xadcdc043c21ff486ull}, {4092, 0x0a, 5, 0xeca3008f8dd6b919ull}, {4132, 0x0a, 5, 0x7139768b51379c27ull},
+        {3136, 0x0a, 3, 0x255063bf2166aa25ull}, {3727, 0x0a, 4, 0x53bfe59f4a322ebfull}, {3938, 0x0a, 4, 0x567b80a93846feefull},
+        {3658, 0x0a, 4, 0xabe6c026eda8627cull},   // 0x53bfe59f4a322ebf with exact storage buffer offsets
+        {4619, 0x2a, 5, 0xedb6b644b425a7bdull}, {4738, 0x2a, 5, 0x951951b3ac95f901ull},
+        {5717, 0x8a, 5, 0x7225355f4cf9e02cull}, {5557, 0x8a, 5, 0xffe19084493f9587ull}, {4611, 0x8a, 5, 0x9b2f0410c3d0ed7full},
+        {5674, 0x8a, 5, 0x131508153257e6d2ull}, {4483, 0x8a, 5, 0x397e77193888ff69ull}, {4937, 0x8a, 6, 0x3ce21ecdbeef787bull},
     };
     uint64_t n;
     const uint8_t *p = (const uint8_t *)gfx_shader_spirv(s, &n);
-    int kind = 0;
+    const FbProgram *found = NULL;
     for (unsigned i = 0; i < sizeof programs / sizeof *programs; i++) {
         if (n != programs[i].words || !p) continue;
         uint64_t h = 0xcbf29ce484222325ull;
         for (uint64_t k = 0; k < n * 4; k++) h = (h ^ p[k]) * 0x100000001b3ull;
-        if (h == programs[i].hash) kind = programs[i].kind;
+        if (h == programs[i].hash) found = &programs[i];
     }
-    FB.program[slot].s = s, FB.program[slot].kind = kind;
-    return kind;
+    FB.program[slot].s = s, FB.program[slot].p = found;
+    return found;
 }
 
 // Index streams have two-byte elements, position streams six or twelve.
@@ -6812,9 +6813,9 @@ static int fb_sampler(uint64_t h, VkSampler sampler) {
     return 1;
 }
 
-// The padded screen rectangle of this draw's reads and writes, or 0 when any part of it is not proven: the pass, the
-// programs, the viewport, the attachments, the bindings actually built, the samplers and the constants the snapshot
-// holds for exactly these descriptors.
+// The padded screen rectangle of this draw's reads and writes (FB_RECT), FB_NOTHING when it misses the screen, or
+// FB_UNKNOWN (0) when any part of it is not proven: the pass, the programs, the viewport, the attachments, the bindings
+// actually built, the samplers and the constants the snapshot holds for exactly these descriptors.
 // With a scene upscaler the camera carries a jitter of less than a pixel (vk_dlaa.c, "jitter in the game's camera"). The
 // snapshot read here has it too; after the upscaler's point cam_unjitter takes it off the GPU's copy alone, which the
 // four pixels of padding cover. On the other game versions the viewport moves instead, and the test below refuses it.
@@ -6824,7 +6825,8 @@ static int fb_rect(VkExec *ex, const VkPipeState *s, const VkPipeInfo *info, uin
         s->prim != NVN_DRAW_PRIMITIVE_TRIANGLES || s->poly.mode != NVN_POLYGON_MODE_FILL ||
         ex->fb_sampled != fbl || D->BI.info != info || bind_inc_mode() != 1) return 0;
     if (fbl != 0x0a && fbl != 0x2a && fbl != 0x8a) return 0;
-    if (draw_program(s->vs) != -1 || draw_program(s->fs) != (int)fbl) return 0;
+    const FbProgram *vs = draw_program(s->vs), *fs = draw_program(s->fs);
+    if (!vs || !fs || vs->fbl || fs->fbl != fbl || vs->at != fs->at) return 0;
     VkViewport v = draw_viewport(ex);
     if (v.x != 0 || v.y != ex->pass_h || v.width != ex->pass_w || v.height != -(float)ex->pass_h) return 0;
     for (uint32_t bits = fbl; bits; bits &= bits - 1) {
@@ -6858,25 +6860,30 @@ static int fb_rect(VkExec *ex, const VkPipeState *s, const VkPipeInfo *info, uin
     }
     if (!camera || !base) return 0;
     unsigned slots = 3u | (fbl == 0x2a ? 1u << 3 : fbl == 0x8a ? 1u << 4 : 0);
-    if (seen != slots || !fb_project(rect, box, base, camera, ex->pass_w, ex->pass_h)) return 0;
+    if (seen != slots) return 0;
+    int on = fb_project(rect, box, base, camera, ex->pass_w, ex->pass_h);
     // AMD's colour compression works on blocks of up to 8x8 pixels. No fault was seen without this (Radeon 680M), but
     // with it two draws never meet in a block, whatever a driver does in the feedback layout; it costs 6 to 15% of the
     // shared barriers.
-    if (vk_caps.amd) fb_blocks(rect, ex->pass_w, ex->pass_h);
-    return 1;
+    if (on == FB_RECT && vk_caps.amd) fb_blocks(rect, ex->pass_w, ex->pass_h);
+    return on;
 }
 
 // The feedback dependency of a draw with bounds: it shares the group's barrier when its rectangle misses every earlier
-// one in the group (fb_append), else it records its own. check keeps every barrier and counts what would be shared.
-static void fb_order(VkExec *ex, const VkPipeState *s, const VkPipeInfo *info, uint32_t fbl, DrawIndex *idx) {
+// one in the group (fb_append), else it records its own. A draw that misses the screen needs none; it goes out whole
+// (fb_self), as pieces that cover no pixel have no order either. check keeps every barrier and counts what would be
+// shared.
+static int fb_order(VkExec *ex, const VkPipeState *s, const VkPipeInfo *info, uint32_t fbl, DrawIndex *idx) {
     FBC.considered++;
-    FbRect r;
-    int ok = fb_rect(ex, s, info, fbl, &r, idx);
-    int share = fb_append(&FB.batch, ok ? &r : NULL, ex->fence, ex->pass_serial, ex->fr.draws, ex->fr.clears);
-    FBC.bounded += ok;
+    FbRect r = {0};   // empty when the draw misses the screen: check then probes all of it
+    int on = fb_rect(ex, s, info, fbl, &r, idx), share = on == FB_NOTHING;
+    if (share) fb_skip(&FB.batch, ex->fr.draws);
+    else share = fb_append(&FB.batch, on ? &r : NULL, ex->fence, ex->pass_serial, ex->fr.draws, ex->fr.clears);
+    FBC.bounded += on != FB_UNKNOWN;
     FBC.shared += share;
     if (!share || FBC.on == 3) feedback_barrier(ex, fbl & ex->fb_dirty);
-    if (ok && idx && FBC.on == 3) idx->probe = 1, idx->rect = r;
+    if (on && idx && FBC.on == 3) idx->probe = 1, idx->rect = r;
+    return on == FB_NOTHING && FBC.on != 3;
 }
 
 static int fb_probe_ready(void) {
@@ -7279,7 +7286,7 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart, DrawIn
     else bind_resources(ex, info, NULL, bgb);
     if ((fbl & ex->fb_dirty) && FBC.on && !ex->chunked) {
         bind_vertex_buffers(ex);   // fb_model checks the buffer and range actually bound
-        fb_order(ex, sp, info, fbl, idx);
+        if (fb_order(ex, sp, info, fbl, idx)) fbl = 0;   // no pixel: nothing in it to order
         D->fb_wr = feedback_written(ex, sp, fbl);
     } else {
         if (fbl & ex->fb_dirty) feedback_barrier(ex, fbl & ex->fb_dirty);

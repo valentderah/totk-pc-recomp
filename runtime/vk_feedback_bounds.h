@@ -111,49 +111,53 @@ static inline int fb_within(uint32_t end, int32_t base, uint32_t limit) {
     return base >= 0 && end && (uint64_t)base + end <= limit;
 }
 
-// The image of an axis-aligned box under a row is its transformed centre plus or minus
-// the dot product of the absolute row and the half-extents. Widen each interval before
-// the next transform, including the magnitudes of terms that cancel in the dot product.
-static inline int fb_transform(FbBox *box, const float *m, unsigned last) {
-    float c[3], r[3];
-    for (unsigned i = 0; i < 3; i++) {
-        c[i] = (box->hi[i] + box->lo[i]) * .5f;
-        r[i] = (box->hi[i] - box->lo[i]) * .5f;
-    }
+// One point through three rows of a transform, with a bound e on its error so far: the rounding of these terms, and what
+// the rows make of the error it came with.
+static inline int fb_point(float p[3], float e[3], const float *m, unsigned last) {
+    float q[3], f[3];
     for (unsigned i = 0; i < 3; i++) {
         const float *a = m + 4 * (i == 2 ? last : i);
-        float x = c[0] * a[0], y = c[1] * a[1], z = c[2] * a[2];
-        float mid = x + y + z + a[3];
-        float rad = r[0] * fabsf(a[0]) + r[1] * fabsf(a[1]) + r[2] * fabsf(a[2]);
-        float mag = fabsf(x) + fabsf(y) + fabsf(z) + fabsf(a[3]) + rad;
+        float x = p[0] * a[0], y = p[1] * a[1], z = p[2] * a[2];
+        float mag = fabsf(x) + fabsf(y) + fabsf(z) + fabsf(a[3]);
         if (!(mag < 1.e15f)) return 0;
-        rad += (1.f + mag) * .00001f;
-        box->lo[i] = mid - rad;
-        box->hi[i] = mid + rad;
+        q[i] = x + y + z + a[3];
+        f[i] = e[0] * fabsf(a[0]) + e[1] * fabsf(a[1]) + e[2] * fabsf(a[2]) + (1.f + mag) * .00001f;
+        if (!(f[i] < 1.e15f)) return 0;
     }
+    memcpy(p, q, sizeof q), memcpy(e, f, sizeof f);
     return 1;
 }
 
-// Model rows 0..2, camera rows 0..2, then projection rows 7, 8 and 10 give clip X, Y and W.
-// With positive W the extrema after perspective division are at interval endpoints. Keep
-// partially visible boxes intact. Each interval intersects the screen, so clamping its
-// texture reads to the nearest edge cannot move them outside it. Limit the projection to
-// two half-screens on either side of the centre. Both the inverted viewport and projected
-// reads have Y up here. Include four pixels for rasterization, interpolation and filtering.
+// Model rows 0..2, camera rows 0..2, then projection rows 7, 8 and 10 give clip X, Y and W. In front of the eye the
+// projection of a box is the hull of its projected corners, so their extrema bound every point inside. A box that
+// reaches within W 4 of the eye is left alone. FB_NOTHING: the box misses the screen, the draw covers no pixel. Else
+// *rect is its rectangle; reads outside the screen clamp to the nearest edge and cannot leave it either. Limit the
+// projection to two half-screens on either side of the centre. Both the inverted viewport and projected reads have Y up
+// here. Include four pixels for rasterization, interpolation and filtering.
+enum { FB_UNKNOWN, FB_RECT, FB_NOTHING };
 static inline int fb_project(FbRect *rect, FbBox b, const float *model, const float *camera,
                              uint32_t width, uint32_t height) {
-    if (!width || !height || width > 8192 || height > 8192 ||
-        !fb_transform(&b, model, 2) || !fb_transform(&b, camera, 2) || !fb_transform(&b, camera + 28, 3) ||
-        !(b.lo[2] > 4.f && b.hi[2] <= b.lo[2] * 2.f)) return 0;
-    float near_inv = 1.f / b.lo[2], far_inv = 1.f / b.hi[2];
-    for (unsigned i = 0; i < 2; i++) {
-        b.lo[i] *= b.lo[i] < 0 ? near_inv : far_inv;
-        b.hi[i] *= b.hi[i] > 0 ? near_inv : far_inv;
-        if (!(b.lo[i] > -2.f && b.hi[i] < 2.f && b.lo[i] < 1.f && b.hi[i] > -1.f)) return 0;
+    if (!width || !height || width > 8192 || height > 8192) return FB_UNKNOWN;
+    float lo[2] = {INFINITY, INFINITY}, hi[2] = {-INFINITY, -INFINITY};
+    for (unsigned k = 0; k < 8; k++) {
+        float p[3] = {k & 1 ? b.hi[0] : b.lo[0], k & 2 ? b.hi[1] : b.lo[1], k & 4 ? b.hi[2] : b.lo[2]}, e[3] = {0};
+        if (!fb_point(p, e, model, 2) || !fb_point(p, e, camera, 2) || !fb_point(p, e, camera + 28, 3)) return FB_UNKNOWN;
+        float near_w = p[2] - e[2], far_w = p[2] + e[2];
+        if (!(near_w > 4.f)) return FB_UNKNOWN;
+        for (unsigned i = 0; i < 2; i++) {
+            float l = p[i] - e[i], h = p[i] + e[i];
+            l /= l < 0 ? near_w : far_w, h /= h > 0 ? near_w : far_w;
+            if (l < lo[i]) lo[i] = l;
+            if (h > hi[i]) hi[i] = h;
+        }
     }
     float x = width * .5f, y = height * .5f;
-    *rect = (FbRect){b.lo[0] * x - 4, b.lo[1] * y - 4, b.hi[0] * x + 4, b.hi[1] * y + 4};
-    return 1;
+    FbRect r = {lo[0] * x - 4, lo[1] * y - 4, hi[0] * x + 4, hi[1] * y + 4};
+    if (r.left >= x || r.bottom >= y || r.right <= -x || r.top <= -y) return FB_NOTHING;
+    if (!(lo[0] > -2.f && lo[1] > -2.f && hi[0] < 2.f && hi[1] < 2.f)) return FB_UNKNOWN;
+    // A box that ends just past an edge still reads at that edge, where its clamped coordinates land.
+    *rect = (FbRect){fminf(r.left, x - 4), fminf(r.bottom, y - 4), fmaxf(r.right, 4 - x), fmaxf(r.top, 4 - y)};
+    return FB_RECT;
 }
 
 // Out to whole blocks of 8x8 pixels, counted from the picture's top left corner.
@@ -185,6 +189,11 @@ static inline int fb_append(FbBatch *b, const FbRect *r, uint64_t fence, uint32_
     b->rect[b->n++] = *r;
     b->fence = fence, b->pass = pass, b->next_draw = draw + 1, b->clears = clears;
     return share;
+}
+
+// A draw that covers no pixel needs no barrier and leaves the group as it is.
+static inline void fb_skip(FbBatch *b, uint64_t draw) {
+    if (b->next_draw == draw) b->next_draw++;
 }
 
 #endif
