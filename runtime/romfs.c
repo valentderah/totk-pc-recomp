@@ -9,7 +9,7 @@
 // the file's volume, file id, size and times skips it on later starts, TOTK_ROMFS_VERIFY=force ignores the proof.
 //
 // Reads are positional (platform.h plat_file_pread), so threads read the image in parallel without a file-pointer
-// lock. TOTK_ROMFS_MMAP=1 maps the image instead.
+// lock. TOTK_ROMFS_MMAP=1 maps the image for all reads, small for reads up to 64 KiB.
 //
 // Overlays: files listed in a directory's manifest.tsv are served in place of the originals. Each line names a RomFS
 // path, the overlay's size and SHA-256 and the original's SHA-256 ("-" adds a file the RomFS lacks; it is numbered
@@ -67,6 +67,7 @@ static size_t index_size;
 static uint64_t file_count, strings_offset;
 static PlatFile *image;
 static const uint8_t *image_map;
+static uint64_t map_limit;   // zero until the image is mapped successfully
 static char image_file[2048];
 static char index_dir[2048];         // the directory of romfs-index.bin: the proof file's default place
 // The RomFS mount names, under lock: [0] is the first MountRom (the game's), which stays mounted; "" is a free slot.
@@ -1893,7 +1894,9 @@ static void init_once(void *param) {
         const void *v = plat_file_map(image);
         if (v) {
             image_map = v;
-            rt_log("RomFS: mapped read path enabled");
+            // On Windows small reads save a kernel call, while large copies can fault in many mapped pages.
+            map_limit = !strcmp(mm, "small") ? 64u << 10 : UINT64_MAX;
+            rt_log("RomFS: mapped read path enabled%s", map_limit == UINT64_MAX ? "" : " for reads up to 64 KiB");
         } else {
             rt_log("RomFS: mapping failed; using positional reads");
         }
@@ -2151,7 +2154,7 @@ uint32_t romfs_read(uint64_t *out, uint64_t h, int64_t offset, void *buffer, uin
     if (!out || offset < 0 || !handle_source(h, &f, &base, &fsize)) return FS_R_INVALID;
     if ((uint64_t)offset > fsize || (!buffer && size)) return FS_R_INVALID;
     uint64_t n = size < fsize - (uint64_t)offset ? size : fsize - (uint64_t)offset, done = 0;
-    if (f == image && image_map) {
+    if (f == image && n && n <= map_limit) {
         memcpy(buffer, image_map + base + (uint64_t)offset, (size_t)n);
         done = n;
     }
